@@ -409,8 +409,9 @@ def test_shape_b_route_is_preserved(tmp_path, monkeypatch):
             "prompt_path": str(prompt),
             "candidate_snapshot": {"rtl_paths": [str(frozen / "00_neutral_core.v")]}}
     (run / "needs_ai_review.jsonl").write_text(json.dumps(task) + "\n")
-    dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
-    assert len(called) == 1
+    with pytest.raises(SystemExit, match="solve_report"):
+        dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
+    assert not called
 
     (run / "solve_report.json").write_text(json.dumps({
         "results": [{"id": "neutral_core", "exit": "1",
@@ -419,7 +420,7 @@ def test_shape_b_route_is_preserved(tmp_path, monkeypatch):
                          "selected_steps": 1, "steps_recorded": 1}}}],
     }) + "\n")
     dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
-    assert len(called) == 2
+    assert len(called) == 1
     solve = json.loads((run / "solve_report.json").read_text())
     assert solve["results"][0].get("export_guard_notes") == [
         "NOTE: worked-example oracle SKIP (applicable, non-blocking)"]

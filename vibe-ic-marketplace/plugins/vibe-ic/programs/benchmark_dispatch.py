@@ -303,6 +303,24 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
                 or any(not isinstance(name, str) or not name for name in names)
                 or len(set(names)) != count or [row["name"] for row in rows] != names):
             raise ValueError("incomplete native Router window")
+        from flow_engine_evidence import bound_files, rtl_inputs
+
+        current_rtl = rtl_inputs(project)
+        bound_rtl = False
+        for row in rows:
+            evidence = row["gate_evidence"]
+            inputs, artifacts = evidence["rtl"], evidence["reports"]
+            if not isinstance(inputs, dict) or not isinstance(artifacts, dict):
+                raise ValueError("malformed native row binding")
+            if inputs and inputs != current_rtl:
+                raise ValueError(f"{row['name']}: measured RTL differs from the current candidate")
+            bound_rtl |= bool(inputs)
+            origin = Path(invocation["project"])
+            references = {Path(p).relative_to(origin).as_posix() for p in row["reports"]}
+            if references != artifacts.keys() or bound_files(project, artifacts) != artifacts:
+                raise ValueError(f"{row['name']}: missing or changed native artifact")
+        if not bound_rtl:
+            raise ValueError("no Router row binds the candidate's RTL")
         report, why = fpa.step_report(project)
         native_summary = fpa.phase3_verifying(report, why)
         if any(key not in summary or summary[key] != value
@@ -4745,10 +4763,8 @@ def _require_program_first_ai_acceptance(run_p: Path) -> bool:
     failures = []
     for result in solve.get("results") or []:
         pid = str(result.get("id"))
-        native_reason = _current_native_gate_reason(by_id[pid], result)
-        ledger = _required_gate_ledger(result)
-        if native_reason or ledger.get("eligibility") != "ELIGIBLE":
-            failures.append(f"{pid}: {native_reason or _gate_status_note(ledger)}")
+        failures.extend(f"{pid}: {reason}"
+                        for reason in _gate_publication_reasons(by_id[pid], result))
     for pid in expected:
         task = by_id[pid]
         verdict = _validate_ai_review(task)
@@ -4863,11 +4879,17 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
     if recorded_rtl_gen not in {_V.Verdict.PASS.value,
                                 _V.Verdict.NOT_APPLICABLE.value}:
         reasons.append("RTL-owning Program gate did not pass its allowed status")
-    # Export and acceptance require the same measured, in-scope ledger.
-    native_reason = _current_native_gate_reason(task, solve_result)
+    reasons.extend(_gate_publication_reasons(task, solve_result))
+    return reasons
+
+
+def _gate_publication_reasons(task: dict, result: dict) -> list[str]:
+    """The same live evidence predicate for B, C and CVDP Open export."""
+    reasons = []
+    native_reason = _current_native_gate_reason(task, result)
     if native_reason:
         reasons.append(native_reason)
-    ledger = _required_gate_ledger(solve_result)
+    ledger = _required_gate_ledger(result)
     for name in ledger.get("failed_required") or []:
         reasons.append(
             f"required in-scope PROGRAM gate {name} reported "
@@ -5173,32 +5195,25 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
                     for row in bio.problems(fmt, dataset)}
         tasks = _read_jsonl(run_p / _REVIEW_WORKLIST)
         solve_p = run_p / "solve_report.json"
-        solve = (_strict_json_loads(solve_p.read_text(errors="replace"))
-                 if solve_p.is_file() else None)
+        solve = _strict_json_loads(solve_p.read_text(errors="replace"))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(f"accepted sample export setup failed: {exc}") from exc
 
-    if solve is not None and not isinstance(solve, dict):
-        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report "
-                         "root is not an object")
-    if solve is not None:
-        solve_results = solve.get("results")
-        if (not isinstance(solve_results, list)
-                or any(not isinstance(row, dict) for row in solve_results)):
-            raise SystemExit("accepted Shape-B sample export BLOCKED: "
-                             "solve_report results are malformed")
-        task_ids = [str(task.get("id")) for task in tasks]
-        solve_ids = [str(row.get("id")) for row in solve_results]
-        if (len(set(task_ids)) != len(task_ids)
-                or len(set(solve_ids)) != len(solve_ids)
-                or sorted(task_ids) != sorted(solve_ids)):
-            raise SystemExit("accepted Shape-B sample export BLOCKED: review "
-                             "worklist does not exactly match solve_report")
-        for row in solve_results:
-            ledger = _required_gate_ledger(row)
-            if ledger.get("eligibility") != "ELIGIBLE":
-                raise SystemExit("accepted Shape-B sample export BLOCKED: "
-                                 + _gate_status_note(ledger))
+    if not isinstance(solve, dict):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report root is not an object")
+    solve_results = solve.get("results")
+    if (not isinstance(solve_results, list)
+            or any(not isinstance(row, dict) for row in solve_results)):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report results are malformed")
+    by_id = {str(task.get("id")): task for task in tasks}
+    solve_ids = [str(row.get("id")) for row in solve_results]
+    if (not tasks or len(by_id) != len(tasks) or len(set(solve_ids)) != len(solve_ids)
+            or sorted(by_id) != sorted(solve_ids)):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: review worklist does not exactly match solve_report")
+    for row in solve_results:
+        reasons = _gate_publication_reasons(by_id[str(row.get("id"))], row)
+        if reasons:
+            raise SystemExit("accepted Shape-B sample export BLOCKED: " + "; ".join(reasons))
 
     failures = []
     guard_notes_by_id: dict[str, list[str]] = {}
@@ -5235,11 +5250,7 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
     if failures:
         raise SystemExit("accepted Shape-B sample export BLOCKED:\n  "
                          + "\n  ".join(failures))
-    if solve is not None:
-        _record_export_guard_notes(run_p, solve, guard_notes_by_id)
-    elif any(guard_notes_by_id.values()):
-        print("Program First export guard notes (solve_report unavailable): "
-              + json.dumps(guard_notes_by_id, sort_keys=True))
+    _record_export_guard_notes(run_p, solve, guard_notes_by_id)
     print(f"Program First export: {len(tasks)}/{len(tasks)} accepted frozen "
           f"candidate(s) passed Shape-B emit -> {samples}")
 
@@ -8972,9 +8983,6 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             result.update({"accepted": False, "candidate_ready": False,
                            "awaiting_ai_review": False})
             not_measured.append({"id": pid, "reasons": [native_reason]})
-            review_outcomes.append({"id": pid, "status": _NOT_MEASURED,
-                                    "reasons": [native_reason]})
-            continue
         verdict = _validate_ai_review(task)
         _attach_ai_review_attribution(result, verdict, task)
         review_outcomes.append({"id": pid, **verdict})
@@ -9091,6 +9099,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                         "a fresh AI review for the new hash"),
                 })
             continue
+        if native_reason:
+            continue  # Independent diagnostics above are not gate authority.
         supplied_rtl = _review_collection_supplied_rtl(task, result)
         # Only an authenticated explicit reentry may supply a PROGRAM-owned
         # postimage declaration. Ordinary author repairs retain their exact

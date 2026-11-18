@@ -22,7 +22,7 @@ from typing import Any
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
-from flow_engine_evidence import evidence_summary, milestone_readiness
+from flow_engine_evidence import bound_files, evidence_summary, milestone_readiness, rtl_inputs
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -379,6 +379,8 @@ class ToolResult:
     detail: str = ""
     native_steps: list = field(default_factory=list)
     power_netlist_sha256: str | None = None
+    measured_inputs: dict | None = None
+    measured_reports: dict | None = None
 
 
 def power_netlist_sha256(project: Path, state) -> str | None:
@@ -1256,6 +1258,25 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         result = finish_step(project, row, tool, native, context["config"], features,
             elapsed=context["elapsed"], preparation=context["preparation"],
             previous=context.get("previous"), workload_result=workload_result)
+        try:
+            current_rtl = rtl_inputs(project)
+            measured_rtl = context["rtl_inputs"]
+            if tool.get("function") == "step_rtl_gen":
+                measured_rtl = current_rtl  # This row produces, not measures, RTL.
+            if tool["kind"] == "native_report" and context.get("previous"):
+                measured_rtl = context["previous"].get("gate_evidence", {}).get("rtl")
+            artifacts = bound_files(project, result["reports"])
+            if (measured_rtl is not None and measured_rtl == current_rtl
+                    and (native.measured_inputs is None or all(
+                        current_rtl.get(path) == digest
+                        for path, digest in native.measured_inputs.items()))
+                    and (native.measured_reports is None or all(
+                        artifacts.get(path) == digest
+                        for path, digest in native.measured_reports.items()))):
+                result["gate_evidence"] = {"rtl": measured_rtl, "reports": artifacts,
+                                           "tool_inputs": native.measured_inputs}
+        except (OSError, ValueError, TypeError):
+            pass  # Keep the native result; no unbound row can authorize export.
         write_json(step_root / row["name"] / "result.json", result)
         if row["name"] in selected_names:
             results[row["name"]] = result
@@ -1350,7 +1371,12 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         if directory.exists() and row["name"] in selected_names and row["name"] not in prepared and not refresh_author:
             shutil.rmtree(directory)
         directory.mkdir(exist_ok=True)
+        try:
+            measured_rtl = rtl_inputs(project)
+        except (OSError, ValueError):
+            measured_rtl = None
         context = {"row": row, "tool": tool, "preparation": preparation,
+                   "rtl_inputs": measured_rtl,
                    "config": chain.config,
                    "elapsed": time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1]}
         if unresolved_dft:

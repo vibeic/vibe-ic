@@ -5,6 +5,7 @@ import pytest
 import benchmark_dispatch as dispatch
 import emit_attestation
 import flow_phase_attribution as attribution
+from flow_engine_evidence import rtl_inputs
 
 
 def binding_inputs(root, origin, owner_status="PASS"):
@@ -20,12 +21,13 @@ def binding_inputs(root, origin, owner_status="PASS"):
     reports = project / "reports"
     reports.mkdir()
     started_ns = rtl.stat().st_mtime_ns
+    row_binding = {"gate_evidence": {"rtl": rtl_inputs(project), "reports": {}}, "reports": []}
     (reports / "flow_engine.json").write_text(json.dumps({
         "route": {"entry_step": "2", "verify_through": "2"},
         "selected": 2, "run": 2,
         "selected_names": ["rtl_authoring", "rtl_validation_and_lint"], "steps": [
-            {"name": "rtl_authoring", "status": owner_status},
-            {"name": "rtl_validation_and_lint", "status": "PASS"}]}))
+            {"name": "rtl_authoring", "status": owner_status, **row_binding},
+            {"name": "rtl_validation_and_lint", "status": "PASS", **row_binding}]}))
     owner = reports / "orchestrator/phase2_one_shot.json"
     owner.parent.mkdir()
     legacy = [{"name": "rtl_validate", "status": "PASS"}]
