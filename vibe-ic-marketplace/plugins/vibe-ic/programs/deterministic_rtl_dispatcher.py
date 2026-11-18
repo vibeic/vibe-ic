@@ -240,7 +240,8 @@ def _fsm_schema(spec):
         reset = spec.get("reset")
         _fields(reset, {"name", "mode", "polarity", "to"}, "FSM reset")
         if (set(reset) != {"name", "mode", "polarity", "to"} or reset["mode"] not in ("sync", "async")
-                or reset["polarity"] not in ("high", "low") or reset["to"] not in enc):
+                or reset["polarity"] not in ("high", "low")
+                or not isinstance(reset["to"], str) or reset["to"] not in enc):
             raise Handoff("FSM reset needs name, sync/async mode, high/low polarity and an encoded state")
         names += [_ident(reset["name"], "FSM reset"), "state", "next_state"]
         if kind == "mealy_seq":
@@ -257,7 +258,8 @@ def _fsm_schema(spec):
 _HEADER = re.compile(r"\bmodule\s+([A-Za-z_]\w*)\s*([#(;])")
 _HEADER_PORT = re.compile(
     r"(input|output)\b(?:\s+(?:wire|reg|logic)\b)?\s*(?:\[\s*(\d+)\s*:\s*0\s*\])?\s*([A-Za-z_]\w*)")
-_BULLET_LIKE = re.compile(r"^[ \t]*[-*+][ \t]*[*_`]*(?:input|output|inout)\b.*$", re.I | re.M)
+# Numbered list items count as port-like too; only -/* bullets are in the grammar.
+_BULLET_LIKE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]*[*_`]*(?:input|output|inout)\b.*$", re.I | re.M)
 _BULLET = re.compile(r"[ \t]*[-*][ \t]*(input|output)[ \t]+([A-Za-z_]\w*)"
                      r"[ \t]*(?:\([ \t]*(\d+)[ \t]*bits?[ \t]*\))?[ \t]*", re.I)
 

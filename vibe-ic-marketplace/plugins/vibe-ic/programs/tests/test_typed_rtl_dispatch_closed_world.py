@@ -115,10 +115,22 @@ def test_l9_field_outside_closed_schema_hands_off(tmp_path, l9):
     {**VEC_SPEC, "chunk": 8.0},
     {**VEC_SPEC, "inputs": [{"name": "in", "width": True}]},
     {**FSM_SPEC, "state_outputs": {"done": ["D"]}},
-], ids=["spec-signed", "spec-parameters", "port-signed", "float-chunk", "bool-width", "fsm-extra"])
+    {**SEQ, "reset": {**SEQ["reset"], "to": ["A"]}},
+    {**SEQ, "reset": {**SEQ["reset"], "to": {"A": 1}}},
+], ids=["spec-signed", "spec-parameters", "port-signed", "float-chunk", "bool-width", "fsm-extra",
+        "reset-to-list", "reset-to-dict"])
 def test_spec_field_outside_closed_schema_hands_off(tmp_path, spec):
     family = dispatcher.project_family(spec)
     _handoff(_project(tmp_path, {SPEC: spec}), family)
+
+
+@pytest.mark.parametrize("operator", [
+    BULLETS + "1. output valid (1 bit)\n",
+    "Implement a module named chip_top.\n1) input in (32 bits)\n2) output out (32 bits)\n",
+], ids=["numbered-extra-port", "numbered-only"])
+def test_numbered_port_line_hands_off(tmp_path, operator):
+    detail = _handoff(_project(tmp_path, {SPEC: VEC_SPEC, OPERATOR: operator}), "vector_op")
+    assert "closed bullet grammar" in detail
 
 
 @pytest.mark.parametrize("operator", [
