@@ -57,16 +57,20 @@ def test_declared_lower_bound_uses_native_coldest_not_hottest(tmp_path):
 
 @pytest.mark.parametrize('power_text,sta_name,placed,reason', [
     ('[{"name":"active0","total":0.0005}]', 'active0',
-     [('active0', 'CORE'), ('active1', 'CORE')], r'missing native power.*active1'),
+     [('active0', 'CORE', ('SIGNAL',)), ('active1', 'CORE', ('SIGNAL',))], r'missing native power.*active1'),
     ('[{"name":"literal/slash","total":0.0005}]', 'literal/slash',
-     [(r'literal\/slash', 'CORE')], r'name differs between OpenSTA and OpenDB:.*literal/slash'),
+     [(r'literal\/slash', 'CORE', ('SIGNAL',))], r'name differs between OpenSTA and OpenDB:.*literal/slash'),
     (r'[{"name":"sample\[3\]","total":0.0005}]', 'sample[3]',
      [], r'native power report is not valid JSON at .*instance-power.json.*line 1'),
     ('[{"name":"bad"quote","total":0.0005}]', 'bad"quote',
      [], r'native power report is not valid JSON at .*instance-power.json.*line 1'),
     ('[{"name":"active0","total":0.0005}]', 'active0',
-     [('active0', 'CORE'), ('arbitrary', 'CORE_SPACER'), ('tap', 'CORE_WELLTAP'),
-      ('padf', 'PAD_SPACER'), ('endcap', 'ENDCAP_PRE')], None),
+     [('active0', 'CORE_WELLTAP', ('SIGNAL', 'SIGNAL', 'POWER', 'GROUND')),
+      ('active1', 'CORE_WELLTAP', ('SIGNAL', 'SIGNAL', 'POWER', 'GROUND'))],
+     r'missing native power.*active1'),
+    ('[{"name":"active0","total":0.0005}]', 'active0',
+     [('active0', 'CORE', ('SIGNAL',)), ('arbitrary', 'CORE_SPACER', ()), ('tap', 'CORE_WELLTAP', ('POWER', 'GROUND')),
+      ('padf', 'PAD_SPACER', ('POWER',)), ('endcap', 'ENDCAP_PRE', ('GROUND',))], None),
 ])
 def test_opensta_power_covers_placed_open_db_instances(
         tmp_path, monkeypatch, power_text, sta_name, placed, reason):
@@ -88,8 +92,10 @@ def test_opensta_power_covers_placed_open_db_instances(
     bounds = SimpleNamespace(xMin=lambda: 0, xMax=lambda: 1000,
                              yMin=lambda: 0, yMax=lambda: 1000)
     instances = {name: SimpleNamespace(getName=lambda name=name: name, isPlaced=lambda: True,
-                                       getMaster=lambda kind=kind: SimpleNamespace(getType=lambda: kind),
-                                       getBBox=lambda: bounds) for name, kind in placed}
+                                       getMaster=lambda kind=kind, uses=uses: SimpleNamespace(
+                                           getType=lambda: kind, getMTerms=lambda: [
+                                               SimpleNamespace(getSigType=lambda use=use: use) for use in uses]),
+                                       getBBox=lambda: bounds) for name, kind, uses in placed}
 
     @contextmanager
     def block(*args, **kwargs):
