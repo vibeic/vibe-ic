@@ -181,3 +181,86 @@ def test_step76_keeps_empty_native_corner_unmeasured(
         assert report['corners_without_paths'] == ['slow']
     assert metrics.get('spice_setup_violations') == violations
     assert metrics['spice_correlation_paths_sampled'] == (1 if missing else 2)
+
+
+STEP76_PATH = """Startpoint: r1 (rising edge-triggered flip-flop clocked by c)
+Endpoint: r2 (rising edge-triggered flip-flop clocked by c)
+Path Group: c
+Path Type: max
+
+     Cap     Slew    Delay     Time   Description
+          0.000000 0.000000 0.000000 ^ r1/CLK (dff)
+0.001000  0.100000 0.300000 0.300000 ^ r1/Q (dff)
+          0.100000 0.000000 0.300000 ^ u1/A (inv)
+0.001000  0.100000 0.200000 0.500000 v u1/Y (inv)
+          0.100000 0.000000 0.500000 v r2/D (dff)
+                            0.500000   data arrival time
+
+"""
+
+
+@pytest.mark.parametrize('case,blocks,decks,verdict,violations', [
+    ('complete', 3, 3, 'PASS', 0),
+    ('one_path', 1, 1, 'PASS', 0),
+    ('orphan_deck', 2, 3, 'NOT_MEASURED', None),
+    ('native_alias', 3, 3, 'PASS', 0),
+    ('lost_corner', 3, 3, None, None),
+])
+def test_step76_samples_every_native_path_and_scene(
+        tmp_path, monkeypatch, case, blocks, decks, verdict, violations):
+    import subprocess
+    import sys
+    import path_spice_tool as tool
+    from test_step76_native_sta_folder import native_project
+    project, folder, lib = native_project(tmp_path)
+    config = json.loads((folder / 'config.json').read_text())
+    corners = ['nom_typ', 'slow_scene'] + (['slow_alias'] if case == 'native_alias' else [])
+    config.update(STA_CORNERS=corners, DESIGN_NAME='neutral', VDD_PIN='VDD', GND_PIN='VSS',
+                  LIB={'nom_*': ['/pdk/neutral/neutral.lib'], 'slow_*': ['/pdk/neutral/slow.lib']})
+    (folder / 'config.json').write_text(json.dumps(config))
+    if case == 'lost_corner':
+        (folder / 'slow_scene/sta.log').unlink()
+        state = json.loads((folder / 'state_out.json').read_text())
+        del state['metrics']['timing__setup__ws__corner:slow_scene']
+        (folder / 'state_out.json').write_text(json.dumps(state))
+    library = SimpleNamespace(args=['typ'], children=[SimpleNamespace(id='operating_conditions', args=['typ'])])
+    monkeypatch.setitem(sys.modules, 'libparse', SimpleNamespace(LibertyParser=lambda _: SimpleNamespace(ast=library)))
+
+    def sta(image, project, mounts, argv, cwd):
+        count = (blocks, decks) if cwd.name == 'slow_scene' else (3, 3)
+        (cwd / 'path_1.rpt').write_text(STEP76_PATH * count[0])
+        for n in range(1, count[1] + 1):
+            (cwd / f'path_1.sp_{n}.sp').write_text('* native deck\n')
+        return subprocess.CompletedProcess(argv, 0, '', '')
+
+    def simulate(*args, **kwargs):
+        process = subprocess.CompletedProcess([], 0, '', '')
+        process._vibeic_transient_complete = True
+        return process
+
+    for name, value in [('_docker', sta), ('_simulate', simulate),
+                        ('cell_view', lambda *a, **k: {'sources': []}),
+                        ('fold_subckts', lambda *a, **k: {'path': str(lib)}),
+                        ('supply_voltages', lambda *a: {}),
+                        ('model_file', lambda *a, **k: {'path': str(lib)}),
+                        ('_copy_ngspice_startup', lambda *a: None),
+                        ('transient_step_s', lambda *a: (1e-11, 1e-11)),
+                        ('path_stages', lambda *a: []),
+                        ('measure', lambda *a: {'status': 'MEASURED', 'spice_ns': 3.0})]:
+        monkeypatch.setattr(tool, name, value)
+    monkeypatch.setattr(tool._scc, 'is_sequential_cell', lambda *a: False)
+    monkeypatch.setattr(tool._scc, 'correlation_conditions', lambda *a: {})
+    step = SimpleNamespace(step_dir=str(tmp_path), config={'DESIGN_DIR': str(project),
+                           'PDK_ROOT': str(project / 'fixture_pdk'), 'PDK': 'neutral'})
+    state = {DesignFormat.SDF: str(folder / 'nom_typ/design.sdf')}
+    if case == 'lost_corner':
+        with pytest.raises(checks.StepException, match='NOT_MEASURED: LL_CORNER_NOT_ANALYSED: slow_scene'):
+            checks.SpiceCorrelation.run(step, state)
+        return
+    _, metrics = checks.SpiceCorrelation.run(step, state)
+    report = json.loads((tmp_path / 'spice_correlation.json').read_text())
+    assert report['verdict'] == verdict
+    assert report['corners'] == ['nom_typ', 'slow_scene']
+    assert metrics.get('spice_setup_violations') == violations
+    slow = [row['status'] for row in report['paths'] if row['corner'] == 'slow_scene']
+    assert slow == ['MEASURED'] * blocks + ['NOT_MEASURED'] * (decks - blocks)
