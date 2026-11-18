@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
@@ -2524,25 +2526,26 @@ def _read_project_desc(project_dir: Path) -> Tuple[str, str]:
     # 1) input/design_description.txt
     cand = p / "input" / "design_description.txt"
     if cand.exists():
-        return cand.read_text(errors="replace"), str(cand)
+        return cand.read_text(encoding="utf-8"), str(cand)
     # 2) input/*.txt
     idir = p / "input"
     if idir.is_dir():
         for f in sorted(idir.glob("*.txt")):
-            return f.read_text(errors="replace"), str(f)
+            return f.read_text(encoding="utf-8"), str(f)
     # also a top-level design_description.txt (common layout)
     cand = p / "design_description.txt"
     if cand.exists():
-        return cand.read_text(errors="replace"), str(cand)
+        return cand.read_text(encoding="utf-8"), str(cand)
     # 3) phase1/generated_docs/L*.json prose
     gd = p / "phase1" / "generated_docs"
     if gd.is_dir():
         blob = ""
         for f in sorted(gd.glob("L*.json")):
+            text = f.read_text(encoding="utf-8")
             try:
-                blob += json.dumps(json.loads(f.read_text()), ensure_ascii=False) + "\n"
-            except Exception:
-                blob += f.read_text(errors="replace") + "\n"
+                blob += json.dumps(json.loads(text), ensure_ascii=False) + "\n"
+            except json.JSONDecodeError:
+                blob += text + "\n"
         if blob.strip():
             return blob, str(gd)
     # 4) input_prompt/*
@@ -2550,7 +2553,7 @@ def _read_project_desc(project_dir: Path) -> Tuple[str, str]:
     if ip.is_dir():
         for f in sorted(ip.glob("*")):
             if f.is_file():
-                return f.read_text(errors="replace"), str(f)
+                return f.read_text(encoding="utf-8"), str(f)
     return "", ""
 
 
@@ -2611,26 +2614,57 @@ def _source_contract_metadata(shape: str, desc_text: str) -> Dict:
     }
 
 
-def _publish_source_bound_project(project: Path) -> Dict:
-    desc, _source = _read_project_desc(project)
-    shape = detect_shape(desc)
-    module = module_of_shape(shape, desc)
+def _write_project_candidate(project: Path, module: str, rtl: str) -> Path:
+    # Open each component relative to its held parent, never through a link.
+    # O_EXCL preserves occupied destinations, including dangling links.
     out = project / "phase2/stage1/rtl" / (module + ".v")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("x") as destination:
-        destination.write(emit_rtl(shape, desc))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        parent = os.open(project, flags)
+        stack.callback(os.close, parent)
+        for name in ("phase2", "stage1", "rtl"):
+            try:
+                child = os.open(name, flags, dir_fd=parent)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(name, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                child = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, child)
+            parent = child
+        try:
+            fd = os.open(out.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                         0o666, dir_fd=parent)
+        except FileExistsError as exc:
+            raise FileExistsError(exc.errno, exc.strerror, str(out)) from exc
+        with os.fdopen(fd, "w", encoding="utf-8") as destination:
+            destination.write(rtl)
+    return out
+
+
+def _publish_source_bound_project(project: Path, desc: str, source: str) -> Dict:
+    shape = _UNSIGNED_DIVISION_SHAPE
+    module = module_of_shape(shape, desc)
+    rtl = emit_rtl(shape, desc)
+    metadata = _source_contract_metadata(shape, desc)
+    if _read_project_desc(project) != (desc, source):
+        raise ValueError("held project description changed before publication")
+    out = _write_project_candidate(project, module, rtl)
     return {"verdict": "EMIT", "shape": shape, "module": module,
-            "written": str(out), **_source_contract_metadata(shape, desc)}
+            "written": str(out), **metadata}
 
 
-def _publish_declared_watchdog(project: Path) -> Optional[Dict]:
+def _publish_declared_watchdog(project: Path) -> Dict:
+    from in_order_watchdog_synth import load_declared
+
+    input_dir = project / "input"
+    population = set(input_dir.rglob("*"))
     watchdog = declared_watchdog(project)
-    if watchdog is None:
-        return None
-    out = project / "phase2/stage1/rtl" / (watchdog["module"] + ".v")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("x") as destination:
-        destination.write(watchdog["rtl"])
+    if (watchdog is None or set(input_dir.rglob("*")) != population
+            or load_declared(project) != watchdog):
+        raise ValueError("watchdog input changed before publication")
+    out = _write_project_candidate(project, watchdog["module"], watchdog["rtl"])
     return {"verdict": "EMIT", "written": str(out),
             **{key: value for key, value in watchdog.items() if key != "rtl"}}
 
@@ -2648,7 +2682,12 @@ def main(argv=None) -> int:
 
     # ---- direct mode -------------------------------------------------------
     if a.from_desc:
-        desc = Path(a.from_desc).read_text(errors="replace")
+        try:
+            desc = Path(a.from_desc).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print(json.dumps({"verdict": "REFUSED", "reason": "DESCRIPTION_INVALID_UTF8",
+                              "source": a.from_desc}))
+            return 2
         shape = detect_shape(desc)
         if shape is None:
             print(json.dumps({"verdict": "DEFER", "shape": None,
@@ -2690,7 +2729,11 @@ def main(argv=None) -> int:
         print(json.dumps({"verdict": "REFUSED", "shape": "in_order_watchdog",
                           "reason": "WATCHDOG_CONTRACT_REFUSED: " + str(exc)}))
         return 2
-    desc, _src = _read_project_desc(proj)
+    try:
+        desc, _src = _read_project_desc(proj)
+    except UnicodeDecodeError:
+        print(json.dumps({"verdict": "REFUSED", "reason": "DESCRIPTION_INVALID_UTF8"}))
+        return 2
     shape = detect_shape(desc)
     if shape is None:
         print(json.dumps({"verdict": "DEFER", "shape": None,
@@ -2699,13 +2742,10 @@ def main(argv=None) -> int:
         return 2
     if a.emit and shape == _UNSIGNED_DIVISION_SHAPE:
         try:
-            print(json.dumps(_publish_source_bound_project(proj)))
+            print(json.dumps(_publish_source_bound_project(proj, desc, _src)))
             return 0
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-            reason = ("occupied output preserved"
-                      if getattr(exc, "reason", None) ==
-                      "RTL_OUTPUT_ALREADY_EXISTS"
-                      else "SOURCE_BOUND_PROJECT_REFUSED: " + str(exc))
+            reason = "SOURCE_BOUND_PROJECT_REFUSED: " + str(exc)
             print(json.dumps({"verdict": "REFUSED", "shape": shape,
                               "module": module_name_of(desc),
                               "reason": reason}))
