@@ -290,7 +290,7 @@ def test_native_sby_proof_does_not_transfer_between_decks_with_the_same_label(tm
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (output / "status").read_text().split()[0] == "PASS"
         return {"task": config.name, "output": output, "config": config.read_text(),
-                "model": output / "model/design.json"}
+                "model": output / "model/cover_inputs.json"}
 
     prove = deck("other_subject", "check_top", "prove", "smtbmc yices")
     bmc = deck("bounded_subject", "check_top", "bmc", "smtbmc yices")
