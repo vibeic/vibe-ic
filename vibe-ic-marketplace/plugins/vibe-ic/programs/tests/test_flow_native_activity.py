@@ -256,10 +256,13 @@ def test_native_cocotb_activity_runs_hdl_and_reads_only_its_dump(activity_case, 
 
     project,state,config,tool=activity_case
     bench=project/"tb_activity.py"
-    bench.write_text("import cocotb\nfrom cocotb.triggers import Timer\n"
+    bench.write_text("import json, os\nfrom pathlib import Path\nimport cocotb\nfrom cocotb.triggers import Timer\n"
         f"@cocotb.test(skip={scenario=='skipped'})\nasync def workload(dut):\n"
-        "    for value in (0,1,0,1):\n        dut.a.value=value\n"
-        "        await Timer(1,unit='ns')\n        assert int(dut.y.value)==value\n"
+        "    checks = 0\n    for value in (0,1,0,1):\n        dut.a.value=value\n"
+        "        await Timer(1,unit='ns')\n        assert int(dut.y.value)==value\n        checks += 1\n"
+        "    path = os.environ.get('VIBEIC_COCOTB_COMPARISON_REPORT')\n"
+        "    if path:\n"
+        "        Path(path).write_text(json.dumps({'completed_checks': checks}))\n"
         + ("    assert False, 'native scenario failure'\n" if scenario=="failure" else ""))
     tool["testbenches"]=[str(bench)]
     if backend=="verilator":
@@ -278,6 +281,23 @@ def test_native_cocotb_activity_runs_hdl_and_reads_only_its_dump(activity_case, 
     original=bench.read_bytes()
     result=run_case(activity_case)
     expected="PASS" if scenario=="pass" else "FAIL" if scenario in {"failure","assertion"} else "NOT_MEASURED"
+    if backend == "verilator" and scenario == "pass":
+        import xml.etree.ElementTree as ET
+
+        activity = project / "result/activity"
+        manifest = json.loads((activity / "activity.json").read_text())
+        trace = Path(manifest["vcd"]).read_text().splitlines()
+        assert "$timescale 1ps $end" in trace
+        assert max(int(line[1:]) for line in trace if line.startswith("#")) == 3000
+        junit = ET.parse(activity / "verilator/results.xml")
+        properties = {p.get("name"): p.get("value") for p in junit.iter("property")}
+        assert properties["sim_time_unit"] == "ns"
+        assert float(properties["sim_time_stop"]) == 4.0
+        assert junit.find(".//testcase/failure") is None
+        assert junit.find(".//testcase/error") is None
+        expected = "NOT_MEASURED"
+        assert "VCD ends before the measured simulation window ends" in result["detail"]
+        assert not (project / "result/power.tcl").exists()
     assert evaluate(ToolResult(**result),[])==expected,result
     assert any(r["name"]=="make" for r in result["native_steps"]),result
     assert bench.read_bytes()==original
@@ -322,10 +342,13 @@ def test_native_cocotb_core_scenario_annotates_the_wrapper(activity_case, scoped
             'current_design package_unit\ncreate_clock -name reference -period 10\n'
             'set_load 0.1 [get_ports pad_y]\nputs "SCOPED_SDC_READ"\n')
     bench=project/"tb_activity.py"
-    bench.write_text("import cocotb\nfrom cocotb.triggers import Timer\n"
+    bench.write_text("import json, os\nfrom pathlib import Path\nimport cocotb\nfrom cocotb.triggers import Timer\n"
         "@cocotb.test()\nasync def workload(dut):\n"
-        "    for value in (0,1,0,1):\n        dut.a.value=value\n"
-        "        await Timer(1,unit='ns')\n        assert int(dut.y.value)==value\n")
+        "    checks = 0\n    for value in (0,1,0,1):\n        dut.a.value=value\n"
+        "        await Timer(1,unit='ns')\n        assert int(dut.y.value)==value\n        checks += 1\n"
+        "    path = os.environ.get('VIBEIC_COCOTB_COMPARISON_REPORT')\n"
+        "    if path:\n"
+        "        Path(path).write_text(json.dumps({'completed_checks': checks}))\n")
     tool["testbenches"]=[str(bench)]
     result=run_case(activity_case)
     if core_sdc_source == "missing":
@@ -351,6 +374,10 @@ def test_native_base_sdc_uses_each_linked_designs_captured_environment(activity_
     from librelane.common import get_script_dir
 
     project, state, config, tool = activity_case
+    bench = Path(tool["testbenches"][0])
+    bench.write_text("`timescale 1ns/1ps\nmodule workload; reg a=0; wire y;\n"
+        "unit dut(.a(a), .y(y)); always #12 a=~a;\n"
+        "initial begin repeat(4) @(posedge a); #1; if(y !== a) $fatal(1); $finish; end endmodule\n")
     base = str(Path(get_script_dir()) / "base.sdc")
     settings = {"DESIGN_NAME": "unit", "FALLBACK_SDC": base, "CLOCK_PORT": ["a"],
         "IO_DELAY_CONSTRAINT": 20, "MAX_FANOUT_CONSTRAINT": 4,
@@ -392,7 +419,8 @@ def test_native_base_sdc_uses_each_linked_designs_captured_environment(activity_
         assert "[INFO] Setting clock transition to: 0.1\n" in native
     else:
         assert result["metrics"] == {}
-        assert 'can\'t read "::env(CLOCK_PERIOD)"' in (project / "result/power.rpt").read_text()
+        assert 'can\'t read "::env(CLOCK_PERIOD)"' in "\n".join(
+            path.read_text() for path in (project / "result").glob("command_*.log"))
 
 
 @pytest.mark.parametrize("capture", ["producer", "sta", "stale_sta"])
@@ -418,8 +446,12 @@ def test_native_captured_environment_uses_the_native_deprecated_sdc_reader(activ
         'puts "NATIVE_DRIVING_PIN $::env(SYNTH_DRIVING_CELL_PIN)"\n'
         'set_driving_cell -lib_cell $::env(SYNTH_DRIVING_CELL) '
         '-pin $::env(SYNTH_DRIVING_CELL_PIN) [all_inputs]\n'
-        'create_clock -name reference -period $::env(CLOCK_PERIOD)\n'
+        'create_clock -name reference -period $::env(CLOCK_PERIOD) [get_ports a]\n'
         'set_load 0.1 [all_outputs]\n')
+    bench = Path(tool["testbenches"][0])
+    bench.write_text("`timescale 1ns/1ps\nmodule workload; reg a=0; wire y;\n"
+        "unit dut(.a(a),.y(y)); always #5 a=~a;\n"
+        "initial begin repeat(4) @(posedge a); #1; if(y !== a) $fatal(1); $finish; end endmodule\n")
     original = environment.read_bytes()
     result = run_case(activity_case)
     assert evaluate(ToolResult(**result), []) == "PASS", result
@@ -477,7 +509,7 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
     original = bench.read_bytes()
     run = Commands.run
     def probe(self, argv, cwd=None):
-        if argv[0] == "sta":
+        if argv[0] == "sta" and Path(argv[-1]).name == "power.tcl":
             script = Path(argv[-1])
             script.write_text(script.read_text() + '\nputs "CORE_ACTIVITY: [get_property [get_pins {'
                 + ('rewritten_0/Y' if flattened == "renamed" else instance

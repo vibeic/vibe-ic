@@ -268,6 +268,62 @@ def _local(argv: Sequence[str], cwd: str) -> Tuple[int, str, str]:
     return r.returncode, r.stdout, r.stderr
 
 
+def instrument_checks(text):
+    from _hdl_code_text import strip_hdl_comments_and_strings
+    from _specrtl_common import _skip_balanced_parens
+    from handshake_livelock_result_stability_check import _consume_stmt
+
+    code = strip_hdl_comments_and_strings(text)
+    observer = 'vibeic_activity_check'
+    while re.search(r'\b' + observer + r'\b', code):
+        observer += '_'
+    module = _MODULE.search(code)
+    module_end = re.search(r'\bendmodule\b', code[module.end():]) if module else None
+    guards, sites, edits = [], [], []
+    for match in re.finditer(r'\b(if|assert)\s*\(', code):
+        if not module_end or not module.end() <= match.start() < module.end() + module_end.start():
+            continue
+        opening = match.end() - 1
+        end = _skip_balanced_parens(code, opening)
+        if end is None:
+            continue
+        body_end = _consume_stmt(code, end)
+        body = text[end:body_end]
+        if match[1] == 'if' and re.search(r'\b(?:if\s*\(|initial\b|always\b)', code[end:body_end]):
+            continue
+        failure = match[1] == 'assert' or bool(re.search(
+            r'\$(?:fatal|error)\b|\$(?:display|write)\s*\(\s*"[^"\n]*\bFAIL\b', body, re.I))
+        increments = {m[1] for m in re.finditer(
+            r"\b([A-Za-z_]\w*)\s*(?:\+\+|\+=\s*1\b|=\s*\1\s*\+\s*1\b)", code[end:body_end])}
+        zero_summary = re.fullmatch(
+            r"!?\s*([A-Za-z_]\w*)\s*(?:(?:[!=]==?|[<>]=?)\s*(?:0|\d+'[sS]?[bBdDhHoO]0+))?",
+            code[opening + 1:end - 1].strip().strip('()').strip())
+        guards.append((match, opening, end, failure, increments,
+                       zero_summary[1] if zero_summary else None))
+    incremented = {name for _, _, _, _, names, _ in guards for name in names}
+    failure_counters = {name for _, _, _, failure, names, _ in guards if failure for name in names}
+    failure_counters.update(name for _, _, _, failure, _, name in guards
+                            if failure and name in incremented)
+    for match, opening, end, failure, increments, zero_summary in guards:
+        if not failure and not increments & failure_counters:
+            continue
+        if zero_summary in failure_counters:
+            continue  # A failure-count summary is not another completed comparison.
+        sites.append({'line': text.count('\n', 0, match.start()) + 1, 'kind': match[1]})
+        edits.append((opening + 1, end - 1))
+    for a, b in reversed(edits):
+        text = text[:a] + observer + '(!(!(' + text[a:b] + ')))' + text[b:]
+    if sites:
+        endmodule = re.search(r'\bendmodule\b', strip_hdl_comments_and_strings(text))
+        counter = observer + '_count'
+        monitor = (f'\ninteger {counter}=0;\n'
+                   f'function automatic {observer}(input value);\n'
+                   f'begin {counter}={counter}+1; {observer}=value; end\nendfunction\n'
+                   f'final $display("VIBEIC_ACTIVITY_CHECK_COUNT=%0d", {counter});\n')
+        text = text[:endmodule.start()] + monitor + text[endmodule.start():]
+    return text, sites
+
+
 def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
          out_dir: Path,
          exec_fn: Optional[Callable[[Sequence[str], str],
@@ -275,7 +331,8 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
          *, testbench_dut_module: Optional[str] = None,
          sample_clock: Optional[str] = None,
          sample_offset_ns: Optional[float] = None,
-         testbench_parameters: Optional[Dict[str, str]] = None
+         testbench_parameters: Optional[Dict[str, str]] = None,
+         observe_checks: bool = False
          ) -> Dict[str, Any]:
     """Simulate the first testbench that instantiates `dut_module`, dumping it."""
     exec_fn = exec_fn or _local
@@ -302,6 +359,13 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
         driver_adjustment = _settled_testbench(
             tb, staged, sample_clock, float(sample_offset_ns))
         tb = staged
+    bench_directory = tb.parent
+    check_sites = []
+    if observe_checks:
+        text, check_sites = instrument_checks(tb.read_text())
+        observed = out_dir / f"{tb.stem}.checks.v"
+        observed.write_text(text)
+        tb = observed
     vcd = out_dir / f"{tb.stem}.vcd"
     vcd.unlink(missing_ok=True)
     dumper = out_dir / f"{DUMP_TOP}.v"
@@ -316,12 +380,14 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
         dump_scope += ".vibeic_adopted"
         mapping = {"logical_module": logical_module, "adopted_module": dut_module,
                    "wrapper": str(wrapper), "ports": ports}
-    dumper.write_text(f"module {DUMP_TOP};\n  initial begin\n"
+    end_observer = ('  final $display("VIBEIC_ACTIVITY_END_S=%.17g", $realtime);\n'
+                    if observe_checks else "")
+    dumper.write_text(('`timescale 1s/1s\n' if observe_checks else "") + f"module {DUMP_TOP};\n  initial begin\n"
                       f"    $dumpfile(\"{vcd.name}\");\n"
-                      f"    $dumpvars(0, {dump_scope});\n  end\nendmodule\n")
+                      f"    $dumpvars(0, {dump_scope});\n  end\n{end_observer}endmodule\n")
     vvp = out_dir / f"{tb.stem}.vvp"
     dirs: List[str] = []
-    for d in [tb.parent] + [Path(f).parent for f in rtl]:
+    for d in [bench_directory, tb.parent] + [Path(f).parent for f in rtl]:
         if str(d) not in dirs:
             dirs.append(str(d))
     from flow_config import parameter_args
@@ -342,6 +408,18 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
                 "vcd": str(vcd), "scope": scope, "dut_module": dut_module,
                 "tb": str(tb), "vvp_rc": rc, "scope_verified": verified,
                 "vcd_sha256": hashlib.sha256(vcd.read_bytes()).hexdigest()}
+    if observe_checks:
+        ended = re.findall(r"^VIBEIC_ACTIVITY_END_S=(\S+)$", out, re.M)
+        manifest.update(simulation_end_s=ended[0] if len(ended) == 1 else None,
+                        simulation_end_source="iverilog_final_realtime")
+        if "Dump file limit" in out + err:
+            manifest["dump_limit_exceeded"] = True
+        observed = re.findall(r"VIBEIC_ACTIVITY_CHECK_COUNT=(\d+)", out)
+        reported = re.findall(r"\b(?:checks|comparisons)\s*[:=]\s*(\d+)", out, re.I)
+        measured = int(observed[-1]) if observed and check_sites else None
+        manifest.update(completed_checks=int(reported[-1]) if reported else measured,
+                        check_count_source="bench_reported" if reported else "executed_authored_conditions",
+                        observed_check_conditions=measured, check_sites=check_sites)
     if mapping:
         manifest["logical_to_adopted_mapping"] = mapping
     if driver_adjustment:
