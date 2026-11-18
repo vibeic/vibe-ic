@@ -271,3 +271,46 @@ def test_invalid_vector_input_does_not_prevent_available_independent_bound(tmp_p
     doc = json.loads((tmp_path/'transient_ir.json').read_text())
     assert doc['verdict'] == 'NOT_MEASURED'
     assert doc['vectorless_bound']['worst_drop_v'] == .2
+
+
+@pytest.mark.parametrize('drop,expected', [(.010, 'NOT_MEASURED'), (.050, 'FAIL')])
+def test_genuine_net_violation_is_not_masked_by_another_scaled_net(tmp_path, monkeypatch, drop, expected):
+    import flow_power_basis
+    text = ''
+    for index in range(3):
+        body = supplied(index, drop).replace(f'=== VIBEIC_TRANSIENT_WINDOW_DONE {index}\n', '')
+        body += ('=== VIBEIC_TRANSIENT_REF VSS\nCapacitance model: quasi-static\n'
+                 'Worst dynamic IR drop : 0.0700 V\n=== VIBEIC_TRANSIENT_NET VSS\n'
+                 'On-die capacitance: 1.00e-09 F\nWorst dynamic IR drop : 0.0700 V\n'
+                 f'=== VIBEIC_TRANSIENT_WINDOW_DONE {index}\n')
+        text += body
+    extra = {'selection': contract()} if 'selection' in inspect.signature(transient_findings).parameters else {}
+    doc = transient_findings(text, ['VDD','VSS'], 1., 1., 'selected windows', 1e-9, **extra)
+    assert doc['scaled_static_bound']  # The other rail has no resolved capacitance effect.
+    assert doc['per_net']['VDD']['decap']['genuine']
+    genuine = max(row['dynamic_drop_v'] for row in doc['per_net'].values() if row['decap']['genuine'])
+    assert doc.get('genuine_selected_drop_v', genuine) == pytest.approx(drop)
+    emitted = {'vibeic__ir_selected__coverage_complete': 0,
+        'vibeic__ir_selected__drop__worst': doc['worst_dynamic_drop_v'],
+        'vibeic__ir_selected__genuine_drop__worst': genuine,
+        'vibeic__ir_selected__scaled_static_bound': 1, 'vibeic__ir_dynamic__scaled_static_bound': 1}
+    monkeypatch.setattr(ir, 'every_corner', lambda *a, **k: {'nom_tt': {'voltage': 1., 'metrics': emitted}})
+    monkeypatch.setattr(ir, 'declared_supply_minimum', lambda *a: (None, 'not declared'))
+    monkeypatch.setattr(flow_power_basis, 'corner_libraries', lambda *a: ['one.lib'])
+    step = object.__new__(ir.TransientIRCorners)
+    step.config = {'STA_CORNERS': ['nom_tt'], 'DEFAULT_CORNER': 'nom_tt'}
+    step.toolbox = SimpleNamespace(get_lib_voltage=lambda *a: 1.)
+    step.step_dir = str(tmp_path)
+    _, metrics = step.run(object())
+    metrics.setdefault('vibeic__ir_selected__coverage_complete', 0)
+    native = engine.ToolResult(True, 0, {'ir__drop__worst__pct': 1., **metrics}, native_steps=[{
+        'name': 'VibeIC.TransientIRCorners', 'status': 'PASS', 'ran': True, 'exit_code': 0}])
+    monkeypatch.setattr(engine.NativeChain, 'execute', lambda *a, **k: native)
+    monkeypatch.setattr(ir.Flow, 'factory', SimpleNamespace(get=lambda _: SimpleNamespace(gating_config_vars=[])))
+    monkeypatch.setattr(engine, 'document_value', lambda *a, **k: {'max': 3.})
+    result = ir.execute(tmp_path, tmp_path/'row', {}, {'delivery_target': 'ip_hardmacro'},
+                        state=object(), config={'DESIGN_NAME': 'test'})
+    checks = [{'metric': 'ir__drop__dynamic__worst__pct', 'operator': 'within_declared_bounds', 'limit': {'max':3.}}]
+    if hasattr(ir, 'selected_limit_checks'):
+        checks += ir.selected_limit_checks(tmp_path, config={}, metrics=result['metrics'])
+    assert engine.evaluate(engine.ToolResult(**result), engine.measure(checks,result['metrics'],{}, {'always':True})) == expected

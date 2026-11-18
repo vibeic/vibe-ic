@@ -89,6 +89,10 @@ def transient_findings(report: str, nets: List[str], voltage: float,
                 result["steps"], result["timestep_s"], result["current_model"],
                 result["capacitance_model"], decap=decap))
         result["windows"] = measured
+        genuine = [net['dynamic_drop_v'] for window in measured for net in window['per_net'].values()
+                   if (net.get('decap') or {}).get('genuine')]
+        if genuine:
+            result['genuine_selected_drop_v'] = max(genuine)
         return result
     blocks = transient_blocks(report)
     per_net: Dict[str, Dict[str, Any]] = {}

@@ -386,6 +386,8 @@ class TransientIR(OpenROADStep):
                 metrics[f'vibeic__ir_dynamic__drop__worst__net:{net}'] = Decimal(str(row['dynamic_drop_v']))
         if doc['verdict'] == 'MEASURED':
             metrics[f'{prefix}__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
+            if selected and 'genuine_selected_drop_v' in doc:
+                metrics['vibeic__ir_selected__genuine_drop__worst'] = Decimal(str(doc['genuine_selected_drop_v']))
             if complete:
                 metrics['vibeic__ir_dynamic__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
         metrics[f'{prefix}__scaled_static_bound'] = int(doc.get('scaled_static_bound', False))

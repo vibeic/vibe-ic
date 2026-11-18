@@ -260,9 +260,10 @@ class TransientIRCorners(TransientIR):
                        for row in rows.values()) if sampled else True
         for corner, row in rows.items():
             emitted = row["metrics"]
-            if 'vibeic__ir_selected__drop__worst' in emitted:
-                target = selected_scaled if emitted.get('vibeic__ir_selected__scaled_static_bound') else selected
-                target.append(float(emitted['vibeic__ir_selected__drop__worst']) / float(row['voltage']) * 100)
+            if 'vibeic__ir_selected__genuine_drop__worst' in emitted:
+                selected.append(float(emitted['vibeic__ir_selected__genuine_drop__worst']) / float(row['voltage']) * 100)
+            if emitted.get('vibeic__ir_selected__scaled_static_bound') and 'vibeic__ir_selected__drop__worst' in emitted:
+                selected_scaled.append(float(emitted['vibeic__ir_selected__drop__worst']) / float(row['voltage']) * 100)
             if "vibeic__ir_dynamic__drop__worst" in emitted:
                 percentages.append(float(emitted["vibeic__ir_dynamic__drop__worst"]) / float(row["voltage"]) * 100)
             if "vibeic__ir_dynamic_bound__drop__worst" in emitted:
