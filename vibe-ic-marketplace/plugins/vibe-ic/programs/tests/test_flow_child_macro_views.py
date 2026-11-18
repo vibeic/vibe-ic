@@ -13,15 +13,18 @@ import flow_native_adapters as adapters
 def run_power_input(path, corner):
     from librelane.common import TclUtils
 
-    interpreter = shutil.which("tclsh")
-    if interpreter is None:
-        pytest.fail("The native Tcl interpreter is required to check emitted power inputs")
+    tclsh = shutil.which("tclsh")
+    openroad = shutil.which("openroad")
+    if not (tclsh or openroad):
+        pytest.fail("tclsh or OpenROAD is required to check emitted power inputs")
+    command = [tclsh] if tclsh else [openroad, "-no_init", "-no_splash", "-exit"]
     driver = path.with_name("exercise_power_input.tcl")
     driver.write_text("namespace eval lln {proc get_corner_names {} {return "
         + TclUtils.escape(corner) + "}}\n"
         + 'proc set_pdnsim_inst_power {args} {puts [list POWER {*}$args]}\n'
-        + "source " + TclUtils.escape(str(path)) + "\n")
-    return subprocess.run([interpreter, str(driver)], capture_output=True, text=True)
+        + "if {[catch {source " + TclUtils.escape(str(path)) + "} reason]} {\n"
+        + "  puts stderr $reason\n  exit 1\n}\nexit 0\n")
+    return subprocess.run([*command, str(driver)], capture_output=True, text=True)
 
 @pytest.fixture(autouse=True)
 def isolate_child_scheduling_from_view_reader(monkeypatch):
@@ -449,8 +452,10 @@ def test_native_power_input_cannot_substitute_zero_for_a_missing_corner(tmp_path
         {'tile': {'instances': {'left': {}}}})
     applied = run_power_input(path, 'absent_corner')
     assert applied.returncode != 0
-    assert 'has no native STA power for the loaded corner' in applied.stderr
-    assert 'POWER' not in applied.stdout
+    # The OpenROAD Tcl shell sends Tcl's stderr to its console output.
+    output = applied.stdout + applied.stderr
+    assert 'has no native STA power for the loaded corner absent_corner' in output
+    assert 'POWER' not in output
 
 
 def test_unknown_native_option_is_not_removed_to_prepare_views(tmp_path):

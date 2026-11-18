@@ -5,6 +5,7 @@ import pytest
 
 import flow_engine as engine
 import flow_native_adapters as adapters
+import flow_power
 from flow_engine_frontend import OwnerSession
 
 
@@ -37,6 +38,7 @@ def test_every_table_tool_dispatches_or_reports_unmeasured_reason(tmp_path, monk
     monkeypatch.setattr(engine.NativeChain, "snapshot", executed)
     monkeypatch.setattr(engine, "command_tool", executed)
     monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: vars(executed()))
+    monkeypatch.setattr(flow_power, "intent", lambda *args: vars(executed()))
     native_adapter = adapters.execute
 
     def adapter(project, directory, selected, route, **kwargs):
@@ -51,7 +53,10 @@ def test_every_table_tool_dispatches_or_reports_unmeasured_reason(tmp_path, monk
                "tool": deepcopy(tool), "checks": []}
     route = {"entry_step": row["name"], "verify_through": row["name"],
              "delivery_target": "rtl", "input_contract": "structured"}
-    result = engine.run(tmp_path, table={"steps": [neutral]}, route=route)["steps"][0]
+    table = {"steps": [neutral]}
+    if tool.get("adapter") == "security_requirements":
+        table["predicates"] = {"security": "requires_security"}
+    result = engine.run(tmp_path, table=table, route=route)["steps"][0]
     if (not called and tool["kind"] not in {"aggregate", "native_report"}) or not result["tool_ran"]:
         assert not result["tool_ran"], (row["name"], index, result)
         assert result["status"] == "NOT_MEASURED", (row["name"], index, result)

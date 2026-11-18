@@ -129,7 +129,9 @@ def test_native_pg_grid_reaches_ir_solver_on_a_cold_window(tmp_path,target,condi
     drops={key.removeprefix('ir__drop__worst__pct__corner:'):value for key,value in row['native_metrics'].items() if key.startswith('ir__drop__worst__pct__corner:')}
     assert set(drops)==set(config['STA_CORNERS'])
     assert all(value>0 for value in drops.values())
-    assert row['native_metrics']['dynamic_model']=='scaled_static_bound'
+    assert 'dynamic_model' not in row['native_metrics']
+    assert row['native_metrics']['vibeic__ir_dynamic__corner__count'] == 0
+    assert 'Dynamic IR not measured' in row['detail']
     assert 'ir__drop__dynamic__worst__pct' not in row['native_metrics']
     if condition in {'declared_fail','declared_pass'}:
         checks=[c for c in row['metrics'] if c.get('metric')=='ir__drop__worst__pct']
