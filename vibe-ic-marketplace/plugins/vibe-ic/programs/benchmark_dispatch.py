@@ -5846,6 +5846,45 @@ def _phase1_native_status(project: Path) -> str:
     return str(owner.get("verdict") or "NOT_MEASURED") if isinstance(owner, dict) else "NOT_MEASURED"
 
 
+def _d1_owner_result(project: Path) -> tuple[str, os.stat_result]:
+    """Read the document owner's typed completion, not a generic window PASS."""
+    from phase1_one_shot_runner import D1_STEP_NAME
+
+    path = project / "reports/orchestrator/phase1_one_shot.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Phase-1 owner report is absent")
+    with path.open("rb") as stream:
+        report = _strict_json_loads(stream.read())
+        written = os.fstat(stream.fileno())
+    code = report["delegated_rc"]
+    if (report["project"] != str(project) or report["phase"] != 1
+            or report["mode"] != "docs" or report["delegated_to"] != "phase1_doc_one_shot_runner"
+            or type(code) is not int or type(report["duration_s"]) not in (int, float)
+            or report["duration_s"] < 0 or report["expert_review"] != "PENDING"):
+        raise ValueError("Phase-1 owner completion is incomplete")
+    status = {0: "PASS", 1: "FAIL"}.get(code, "NOT_MEASURED")
+    rows = report["steps"]
+    if (report["verdict"] != status or not isinstance(rows, list) or len(rows) != 1
+            or rows[0]["name"] != D1_STEP_NAME or rows[0]["status"] != status
+            or type(rows[0]["exit_code"]) is not int or rows[0]["exit_code"] != code):
+        raise ValueError("Phase-1 owner completion disagrees with its native row")
+    return status, written
+
+
+def _d1_inputs_precede(project: Path, written: os.stat_result) -> bool:
+    """Reuse only when the existing source inventory predates the D1 result."""
+    from _qualified_by import _design_input_files
+
+    inputs = set(_design_input_files(project).values())
+    prompt = project / "input/phase1_prompt.md"
+    if prompt.is_file():
+        inputs.add(prompt)
+    # Directory changes also invalidate reuse after an input is removed.
+    input_root = project / "input"
+    sources = {*inputs, input_root, *(p for p in input_root.rglob("*") if p.is_dir())}
+    return bool(inputs) and all(p.stat().st_ctime_ns <= written.st_ctime_ns for p in sources)
+
+
 def _ensure_phase1_frontdoor(runner: Path, project: Path, runner_budget,
                              *, delivery_route: str = "ip",
                              route_receipt: dict | None = None,
@@ -5853,14 +5892,32 @@ def _ensure_phase1_frontdoor(runner: Path, project: Path, runner_budget,
     """Run document extraction when its native result is unavailable."""
     import emit_attestation as emit_attestation
     project = Path(project).resolve()
-    if _phase1_native_status(project) == "PASS" and not force_current:
-        return {"status": "REUSED", "runner_rc": None,
-                "provenance": emit_attestation.phase1_provenance(project)}
+    provenance = emit_attestation.phase1_provenance(project)
+    if not force_current and provenance.get("ran"):
+        try:
+            status, written = _d1_owner_result(project)
+            if status == "PASS" and _d1_inputs_precede(project, written):
+                return {"status": "REUSED", "runner_rc": None, "provenance": provenance}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     argv = _solver_argv(runner, project, "D1", "D1", delivery_route,
                         delivery_target=_rtl_delivery_target(route_receipt))
     process = runner_budget.run(argv)
-    diagnostic = _runner_diagnostics(process, argv, project, require_phase2=False)
-    status = _phase1_native_status(project)
+    name = "phase1_one_shot.json"
+    status = "NOT_MEASURED"
+    diagnostic = {"status": "NOT_MEASURED", "argv": argv, "rc": process.rc,
+                  "reason": "PROGRAM gates NOT_MEASURED: no current Phase-1 native result"}
+    try:
+        started_ns = (process.invocation or {}).get("started_ns")
+        native_status, written = _d1_owner_result(project)
+        if (not process.error and type(started_ns) is int
+                and min(written.st_mtime_ns, written.st_ctime_ns) >= started_ns
+                and _d1_inputs_precede(project, written)):
+            status = native_status
+            diagnostic = {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
+                          "argv": argv, "rc": process.rc, "native_verdict": status}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     result = {"status": "GENERATED" if status == "PASS" and not process.error else "BLOCKED",
               "runner_rc": process.rc, "native_verdict": status,
               "runner_diagnostics": diagnostic, "runner_invocation": process.invocation,

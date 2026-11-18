@@ -118,16 +118,22 @@ def test_runner_timeout_preserves_process_failure(tmp_path, monkeypatch):
 
 def test_phase1_frontdoor_reads_native_result_without_an_activation(tmp_path):
     project, script, _ = runner(tmp_path)
+    prompt = project / "input/phase1_prompt.md"
+    prompt.parent.mkdir(exist_ok=True)
+    prompt.write_text("Implement a neutral buffer.")
     script.write_text(
         "import json, pathlib, sys\n"
         "project = pathlib.Path(sys.argv[1])\n"
         "reports = project / 'reports/orchestrator'\n"
         "reports.mkdir(parents=True, exist_ok=True)\n"
-        "(reports / 'phase1_one_shot.json').write_text(json.dumps({'verdict': 'PASS', 'steps': [{'name': 'document_extraction', 'status': 'PASS'}]}))\n"
+        "row = {'name': 'phase1_ingest_render', 'status': 'PASS', 'exit_code': 0}\n"
+        "data = {'project': str(project), 'phase': 1, 'mode': 'docs', 'verdict': 'PASS', "
+        "'duration_s': 0.0, 'delegated_to': 'phase1_doc_one_shot_runner', "
+        "'delegated_rc': 0, 'steps': [row], 'expert_review': 'PENDING'}\n"
+        "(reports / 'phase1_one_shot.json').write_text(json.dumps(data))\n"
         "docs = project / 'phase1/generated_docs'\n"
         "docs.mkdir(parents=True, exist_ok=True)\n"
-        "(docs / 'L1_REQUIREMENTS.json').write_text('{}')\n"
-        "print('document extraction completed')\n")
+        "(docs / 'L1_REQUIREMENTS.json').write_text('{}')\n")
     result = dispatch._ensure_phase1_frontdoor(
         script, project, dispatch._RunnerBudget(1, 1, 1), force_current=True)
     assert result["status"] == "GENERATED", result
@@ -137,6 +143,25 @@ def test_phase1_frontdoor_reads_native_result_without_an_activation(tmp_path):
     repeated = dispatch._ensure_phase1_frontdoor(
         script, project, dispatch._RunnerBudget(1, 1, 1))
     assert repeated["status"] == "REUSED"
+    prompt.write_text("Implement a neutral inverter instead.")
+    changed = dispatch._ensure_phase1_frontdoor(
+        script, project, dispatch._RunnerBudget(1, 1, 1))
+    assert changed["status"] == "GENERATED"
+
+
+def test_phase1_frontdoor_rejects_fresh_partial_native_result(tmp_path):
+    project, script, _ = runner(tmp_path)
+    script.write_text(
+        "import json, pathlib, sys\n"
+        "report = pathlib.Path(sys.argv[1]) / 'reports/orchestrator/phase1_one_shot.json'\n"
+        "report.parent.mkdir(parents=True, exist_ok=True)\n"
+        "report.write_text(json.dumps({'verdict':'PASS', 'steps':["
+        "{'name':'phase1_ingest_render','status':'PASS'}]}))\n")
+    result = dispatch._ensure_phase1_frontdoor(
+        script, project, dispatch._RunnerBudget(1, 1, 1), force_current=True)
+    assert result["status"] == "BLOCKED"
+    assert result["native_verdict"] == "NOT_MEASURED"
+
 
 
 def test_structured_route_reentry_reads_native_phase1(tmp_path, monkeypatch):
