@@ -645,3 +645,31 @@ def test_declared_port_driver_holds_the_victim(tmp_path):
     assert glitch.deck_gap(low, parsed, libs, ports_map) is None
     text, _, _ = glitch.deck(low, parsed, libs, "c", "m", "VDD", "VSS", ports_map, t_switch=6e-9, shifts={})
     assert "RDECL n_in_a 0 2000" in text and "Xvdrv" not in text
+
+
+def test_tier2_deck_aligns_ideal_aggressor_edges_in_one_pass(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={}, ideal=True)
+    tau = case["aggressors"][0]["ramp_s"]
+    assert "Xadrv0" not in text and f"EXP(0.0 5.0 {6e-9 - tau * math.log(2):.9g} {tau:.9g}" in text
+    seen = []
+
+    def run(argv, cwd):
+        seen.append(Path(argv[-1]).name)
+        return _fake_ngspice()(argv, cwd)
+    result = glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "d", run, tmp_path,
+                                  ideal=True)
+    assert seen == ["aligned.sp"] and result["receiver_max_v"] == pytest.approx(0.3)
+
+
+def test_a_contradiction_counts_only_where_the_receiver_stays_within_its_margin():
+    case = {"receivers": [{"cell": "INV", "inst": "a", "pin": "A", "margin_v": 1.0, "bound_v": 0.5,
+                           "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 3.0, "receivers_v": {"a/A": 3.0}})
+    assert case["verdict"] == "FAIL" and case["bound_exceeded"] == []  # switched: Miller is outside the bound
+    glitch._decide(case, {"receiver_max_v": 0.8, "receivers_v": {"a/A": 0.8}})
+    assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["a/A"]

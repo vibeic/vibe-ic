@@ -36,8 +36,11 @@ ASSUMPTIONS = [
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
     "driver node within that deviation.",
     "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
-    "load), as an exponential edge whose steepest slope is swing / time constant; an aggressor driver "
-    "without a PDK subcircuit is an ideal source with that edge in the deck.",
+    "load), as an exponential edge whose steepest slope is swing / time constant; every aggressor "
+    "in the tier-2 deck is an ideal source with that edge at its driver node (no driver resistance: at least "
+    "as strong as the real driver), its wire RC kept.",
+    "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
+    "(its input past the margin).",
     "The RC bound ignores all ground and receiver capacitance (it only lowers the bump), so it holds for "
     "any distribution of that capacitance along the extracted resistors.",
 ]
@@ -763,6 +766,9 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
     run = bounded(run, time.monotonic() + seconds)
     todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
             and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
+    todo.sort(key=lambda c: (c["holding_ohm"] or 0) * (spef["nets"][c["net"]]["ground_f"]
+                                                       + sum(spef["nets"][c["net"]]["coupling_f"].values()))
+              + 20 * max((a["ramp_s"] for a in c["aggressors"]), default=0))
     groups = [todo[i:i + chunk] for i in range(0, len(todo), chunk)]
 
     def one(indexed):
@@ -771,7 +777,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
         place = folder / f"linear_{index:04d}"
         place.mkdir(parents=True, exist_ok=True)
         path = place / "linear.sp"
-        path.write_text(text + f"\n.option method=gear\n.tran {stop / 4000:.6g} {stop:.6g} 0 {stop / 4000:.6g}\n.end\n")
+        path.write_text(text + f"\n.option method=gear\n.tran {stop / 1000:.6g} {stop:.6g} 0 {stop / 1000:.6g}\n.end\n")
         process = run(["ngspice", "-b", path], place)
         if process is None or process.returncode:
             return group, probes, None
@@ -980,7 +986,7 @@ def _node(name):
 
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
-         slews=None):
+         slews=None, ideal=False):
     """A transient deck: real cells for the victim driver and its receivers; every aggressor
     driver as its real cell when the cell has a PDK subcircuit and a drive plan, else as an
     ideal source at its driver node switching with the aggressor's own edge (OpenSTA's
@@ -1082,14 +1088,15 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         entry = nets[agg["net"]]
         adrv = entry["driver"]
         at = t_switch - shifts.get(agg["net"], 0.0)
-        if _modelled(adrv, libs, ports, 1 if target_low else 0, toggle=True):
+        if not ideal and _modelled(adrv, libs, ports, 1 if target_low else 0, toggle=True):
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
             instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
             tau = agg["ramp_s"] if agg["ramp_s"] > 0 else edge / 10
-            lines.append(f"VA{k} {_node(adrv['node'])} 0 EXP({v0} {v1} {at:.9g} {tau:.9g} 1 {tau:.9g})")
+            start = at - tau * math.log(2) if ideal else at  # ideal: 50 % points aligned at t_switch
+            lines.append(f"VA{k} {_node(adrv['node'])} 0 EXP({v0} {v1} {start:.9g} {tau:.9g} 1 {tau:.9g})")
         for j, sink in enumerate(entry["sinks"]):
             slib, scell = _cell(libs, sink["cell"])
             pin = scell["pins"].get(sink["pin"]) if scell else None
@@ -1215,8 +1222,13 @@ def _decide(case, result):
              f"the deck measured no bump at receiver {missing[0]['inst']}/{missing[0]['pin']}")
         return
     failing = [r for r in case["receivers"] if measured[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
+    # The bound decides only receivers it keeps within their margin (input below its unity-gain
+    # point, output quiet); a receiver the deck drives past its margin switches, and its own
+    # Miller feedback, which the bound leaves out, adds to the bump. A contradiction is a
+    # simulated bump above the bound at a receiver still within its margin.
     case["bound_exceeded"] = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
-                              if r["bound_v"] is not None and measured[f"{r['inst']}/{r['pin']}"] > r["bound_v"] * (1 + 1e-6)]
+                              if r["bound_v"] is not None
+                              and r["bound_v"] * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"] <= r["margin_v"]]
     _set(case, "FAIL" if failing else "PASS", "simulated", "simulated bump against every receiver's margin")
     case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
                                   "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
@@ -1249,18 +1261,20 @@ def _transient_complete(process, wave):
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None):
-    """Two passes: the first finds each aggressor driver's 50 % output time, the second aligns
-    every aggressor edge to the same instant (the formula's assumption), then the peak
-    deviation of every victim node from its settled value is measured."""
+                  slews=None, ideal=False):
+    """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
+    output time, the second aligns every aggressor edge to the same instant (the formula's
+    assumption). With `ideal` aggressors (tier 2: an ideal source with OpenSTA's edge at each
+    aggressor driver node, its wire RC kept) the edges are aligned by construction and one pass
+    runs. The peak deviation of every victim node from its settled value is measured."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
     shifts = {}
     measured = None
-    for attempt in ("probe", "aligned"):
+    for attempt in (("aligned",) if ideal else ("probe", "aligned")):
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                    t_switch=t_switch, shifts=shifts, slews=slews)
+                                    t_switch=t_switch, shifts=shifts, slews=slews, ideal=ideal)
         columns = watch + drivers
         wave = directory / f"{attempt}.txt"
         body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
@@ -1668,7 +1682,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
               "  if {[catch {get_property $pin slew_min_fall} fall]} {set fall NA}",
               "  puts \"SLEW [get_full_name $pin] $rise $fall\"",
-              "  if {![catch {get_property $pin direction} dir] && $dir == \"output\"} {",
+              "  if {![catch {get_property $pin direction} dir] && $dir != \"input\"} {",
               "    if {![catch {get_nets -of_objects $pin} net] && $net != \"\"} {",
               "      set loads 0",
               "      foreach other [get_pins -of_objects $net] {",
@@ -1817,7 +1831,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if gap:
             return {"error": gap, "reason": "no_deck"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             folder / f"deck_{next(numbers):04d}", run, place, slews)
+                             folder / f"deck_{next(numbers):04d}", run, place, slews, ideal=True)
 
     return resolve(pending, seconds, simulate, workers)
 
