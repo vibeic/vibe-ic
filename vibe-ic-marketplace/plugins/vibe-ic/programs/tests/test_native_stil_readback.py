@@ -8,6 +8,8 @@ import subprocess
 
 import pytest
 
+from _atpg_declared_fixture import atpg_features
+
 
 @pytest.fixture
 def subject():
@@ -221,10 +223,11 @@ def test_only_a_real_document_bound_grades_roundtrip_errors(subject, tmp_path, b
     if bound is not None:
         (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
             "export_roundtrip_errors": bound}}))
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
-               if row["name"] == "final_test_pattern_replay")
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "final_test_pattern_replay")
     native = SimpleNamespace(metrics={"export_roundtrip_errors": 2})
-    observations, checks = engine.report_observations(row, tmp_path, native, {}, {"requires_dft": True}, tmp_path)
+    features = atpg_features(tmp_path, table, "requires_dft")
+    observations, checks = engine.report_observations(row, tmp_path, native, {}, features, tmp_path)
     observation = next(item for item in observations if item["metric"] == "export_roundtrip_errors")
     assert observation["status"] == "OBSERVED"
     assert observation["values"] == {"export_roundtrip_errors": 2}
@@ -233,7 +236,7 @@ def test_only_a_real_document_bound_grades_roundtrip_errors(subject, tmp_path, b
         assert observation["limit"] is None
     else:
         assert len(checks) == 1
-        result = engine.measure(checks, native.metrics, {}, {"requires_dft": True}, tmp_path)
+        result = engine.measure(checks, native.metrics, {}, features, tmp_path)
         assert result[0]["status"] == status
         assert result[0]["limit"] == bound
 

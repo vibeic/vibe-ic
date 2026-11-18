@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from _atpg_declared_fixture import atpg_features
+
 pytest.importorskip("librelane")
 from librelane.state import DesignFormat
 from librelane.steps import StepError, StepException
@@ -313,9 +315,10 @@ def test_final_row_generates_and_replays_native_patterns_despite_a_diagnostic_ma
         netlist.write_text(changed)
     result = flow_atpg.final_patterns(tmp_path, tmp_path / "row", state=state, config=config)
     native = engine.ToolResult(**result)
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
-               if row["name"] == "final_test_pattern_replay")
-    checks = engine.measure(row["checks"], native.metrics, {}, {"requires_dft": True})
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "final_test_pattern_replay")
+    features = atpg_features(tmp_path, table, "requires_dft")
+    checks = engine.measure(row["checks"], native.metrics, {}, features)
     assert engine.evaluate(native, checks) == ("FAIL" if wrong_netlist else "PASS")
     if wrong_netlist:
         assert native.metrics["final_pattern_good_machine_errors"] > 0
