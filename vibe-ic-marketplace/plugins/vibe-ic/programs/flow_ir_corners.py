@@ -322,8 +322,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if percentage is not None and not result.metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
         result.metrics["dynamic_model"] = "transient"
         result.metrics["ir__drop__dynamic__worst__pct"] = percentage
-        result.detail += (" dynamic_model=transient; worst of the native-power-selected windows,"
-                          " not a full-trace worst. Source intervals are in each corner's transient_ir.json.")
+        result.detail += " dynamic_model=transient."
     elif percentage is not None:
         # No on-die decoupling capacitance is declared, so the solve is the
         # static drop times a constant: a bound, not a dynamic measurement.
@@ -336,6 +335,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             result.native_steps.remove(dynamic)
         result.detail += (" Dynamic IR not measured: "
                           + ((dynamic or {}).get("detail") or "native transient IR produced no dynamic drop."))
+    if percentage is not None:
+        result.detail += (" Worst of the native-power-selected windows only. Unselected windows NOT_MEASURED."
+                          " Source intervals are in each corner's transient_ir.json.")
     bound = result.metrics.get("vibeic__ir_dynamic_bound__drop__worst__pct")
     if bound is not None:
         result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
