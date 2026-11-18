@@ -894,11 +894,15 @@ def formal(project, directory, tool, commands):
             return assertions
         selected, deck = output / "cover_inputs.txt", output / "cover.sby"
         selected.write_text("\n".join(conditional) + "\n")
+        # chformal copies $check attributes to the generated enable cover.
+        parent_tags = "setattr -unset vibeic_enable_parent\n" + "".join(
+            f"setattr -set vibeic_enable_parent {index} {target}\n"
+            for index, target in enumerate(conditional, 1))
         native_options = re.sub(r"(?m)^mode[ \t]+\S+[ \t]*$", "mode cover", options)
         native_options = re.sub(r"(?m)^aigsmt[ \t]+[^\n]*\n?", "", native_options)
         deck.write_text("[options]\n" + native_options + "\n[engines]\nsmtbmc yices\n"
             "[script]\nread_rtlil design.il\n"
-            + ("select -read cover_inputs.txt\nchformal -assert -coverenable\nselect *\n" if conditional else "")
+            + (parent_tags + "select -read cover_inputs.txt\nchformal -assert -coverenable\nselect *\n" if conditional else "")
             + "[files]\ndesign.il " + str(model) + "\ncover_inputs.txt " + str(selected) + "\n")
         destination = output / "cover"
         result = commands.run(["sby", "-f", "-d", destination, deck], cwd=output)

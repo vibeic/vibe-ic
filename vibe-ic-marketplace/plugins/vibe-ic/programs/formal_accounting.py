@@ -10,6 +10,9 @@ with its document and line) against the property traces the authors recorded.
 A requirement the documents mark must-prove is decided only by an unbounded
 proof or a refutation of a property traced to its document line; otherwise it
 is NOT_MEASURED.
+
+A native safety proof does not establish non-vacuity. Enable covers are recorded
+with their engine and bound; separately identified antecedents are not inferred.
 """
 from __future__ import annotations
 
@@ -207,16 +210,39 @@ def _short(name: str) -> str:
     return re.sub(r"^\\", "", str(name).rsplit(".", 1)[-1])
 
 
+def _enable_cover_parents(cover_dir: Path) -> dict[str, str]:
+    """Recover assertion/cover links copied by Yosys into SBY's native model."""
+    try:
+        model = json.loads((cover_dir / "model/design.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    tagged = {}
+    for module in model.get("modules", []):
+        for sort in module.get("cell_sorts", []):
+            for cell in sort["cells"]:
+                tag = cell.get("attributes", {}).get("vibeic_enable_parent")
+                if tag is None:
+                    continue
+                flavor = cell.get("parameters", {}).get("FLAVOR")
+                group = tagged.setdefault(tag, {})
+                group.setdefault(flavor, []).append(f"{module['name']}.{cell['name']}")
+    return {group["cover"][0]: group["assert"][0] for group in tagged.values()
+            if len(group.get("assert", [])) == len(group.get("cover", [])) == 1}
+
+
 def account(project: Path, tasks: list[dict]) -> dict:
     """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
-    enables, sources, counterexamples = {}, {}, {}
+    enables, sources, counterexamples, enable_checks = {}, {}, {}, {}
+    identities = {}
     for task in tasks:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
         properties = native_properties(task["output"])
         cover_dir = task["output"] / "cover"
         cover_properties = native_properties(cover_dir)
+        parents = _enable_cover_parents(cover_dir) if cover_properties else {}
+        native_assertions = {row["name"] for row in properties if row["kind"] == "ASSERT"}
         cover_options = (sby_options((cover_dir / "config.sby").read_text())
                          if (cover_dir / "config.sby").is_file() else options)
         assumed = model_assumptions(task["model"])
@@ -228,6 +254,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         for row in properties:
             name = _short(row["name"])
             if row["kind"] == "ASSERT":
+                identities.setdefault(name, set()).add(row["name"])
                 state = verdicts.setdefault(name, {"proven": False, "refuted": False, "bounded": []})
                 if row["status"] == "FAIL":
                     state["refuted"] = True
@@ -243,6 +270,11 @@ def account(project: Path, tasks: list[dict]) -> dict:
                     (row["status"], cover_options["depth"] or 20))
                 # The companion cover of an assertion's own enable shares its source.
                 enables.setdefault(row["src"], []).append(row["status"])
+                parent = parents.get(row["name"])
+                if parent in native_assertions:
+                    enable_checks.setdefault(parent, []).append({
+                        "task": task["task"], "cover": row["name"], "status": row["status"],
+                        "depth": cover_options["depth"] or 20, "engines": cover_options["engines"]})
         for row in properties:
             if row["kind"] == "ASSERT" and row["status"] == "FAIL":
                 counterexamples[_short(row["name"])] = row.get("counterexample_frame")
@@ -269,6 +301,19 @@ def account(project: Path, tasks: list[dict]) -> dict:
                               f"NOT_REACHED_WITHIN_{max(depth for _, depth in seen)}" if "FAIL" in statuses
                               else "UNKNOWN")
 
+    # Covering a check's EN is not a reachability test for an implication
+    # encoded in A. Preserve the safety verdict and qualify non-vacuity.
+    attributed = {name: enable_checks.get(next(iter(native_names)), [])
+                  for name, native_names in identities.items() if len(native_names) == 1}
+    non_vacuity = {name: {
+        "status": "NOT_MEASURED",
+        "reason": ("Native enable covers are bounded observations; no separate implication-antecedent "
+                   "reachability result is associated with this predicate. Enable coverage alone "
+                   "does not establish non-vacuity."
+                   + ("" if attributed.get(name) else " No enable cover is uniquely linked to this predicate.")),
+        "enable_covers": attributed.get(name, []),
+    } for name, status in assertions.items() if status == "PROVEN"}
+
     traces = property_traces(project)
     try:
         contract = json.loads((project / "phase2/stage1/formal/property_contract.json").read_text())
@@ -293,6 +338,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         else:
             status = "BOUNDED_OR_UNKNOWN"
         requirements.append({**row, "properties": linked, "status": status,
+                             "non_vacuity": {name: non_vacuity[name] for name in linked if name in non_vacuity},
                              "verdict": (status if status in {"PROVEN", "REFUTED"} else
                                          "NOT_MEASURED" if row["must_prove"] else "OBSERVED")})
     counts = lambda values, word: sum(value == word or value.startswith(word + "_") for value in values)
@@ -304,7 +350,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
                        "bounded_only": counts(assertions.values(), "BOUNDED"),
                        "unknown": counts(assertions.values(), "UNKNOWN"),
                        "per_property": assertions,
-                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples},
+                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples,
+                       "non_vacuity": non_vacuity},
         "covers": {"reached": counts(cover_status.values(), "REACHED"),
                    "not_reached": counts(cover_status.values(), "NOT_REACHED"),
                    "unknown": counts(cover_status.values(), "UNKNOWN"),
@@ -349,6 +396,10 @@ def summary(accounting: dict) -> str:
             f"{len(accounting['assumptions'])} assumptions. "
             f"Document requirements with a property: {accounting['requirements_with_property']} of "
             f"{len(accounting['requirements'])}.")
+    if a.get("non_vacuity"):
+        text += (f" Non-vacuity NOT_MEASURED for {len(a['non_vacuity'])} proven predicates; "
+                 "per-property native enable-cover engines and bounds are in formal_accounting.json. "
+                 "No implication-antecedent reachability is inferred from enable coverage.")
     if accounting["must_prove_not_measured"]:
         text += " Must-prove requirements NOT_MEASURED: " + ", ".join(accounting["must_prove_not_measured"]) + "."
     return text
