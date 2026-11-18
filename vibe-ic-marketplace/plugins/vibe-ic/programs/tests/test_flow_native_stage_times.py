@@ -48,9 +48,10 @@ def test_ordinary_synthesis_keeps_native_strategy_without_search(tmp_path, monke
     assert chain.owner.config["SYNTH_STRATEGY"] == "AREA 0"
 
 
+@pytest.mark.parametrize("selector", ["-corner", "-scene"])
 @pytest.mark.parametrize("missing_corner", [False, True])
 @pytest.mark.parametrize("change", ["none", "master", "position", "pin", "port"])
-def test_routed_sizing_reads_corners_then_releases_only_signal_wires(tmp_path, missing_corner, change):
+def test_routed_sizing_reads_corners_then_releases_only_signal_wires(tmp_path, missing_corner, change, selector):
     changed = change != "none"
     tclsh = shutil.which("tclsh")
     if tclsh is None:
@@ -128,8 +129,10 @@ set ::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_SETUP_SEQUENCE) default
 set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
+set ::env(VIBEIC_PRR_CHANGE_METRIC) vibeic__postroute__changed
 '''
-    prefix += f"set ::edited 0\nset ::change {change}\n"
+    prefix += (f"namespace eval sta {{set cmd_args(read_spef) {{[-name spef_name] [{selector} name] filename}}}}\n"
+               f"set ::edited 0\nset ::change {change}\n")
     if missing_corner:
         prefix += "set ::env(VIBEIC_ROUTED_SPEFS) {nom_* nom.spef}\n"
     runner = tmp_path / "run.tcl"
@@ -144,13 +147,13 @@ set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
         assert result.returncode == 0, result.stderr
         lines = result.stdout.splitlines()
         assert lines[:5] == ["REMOVE_FILL", "ESTIMATE -detailed_routing",
-                             "SPEF -corner min_fast min.spef", "SPEF -corner nom_typ nom.spef",
-                             "SPEF -corner max_slow max.spef"]
+                             f"SPEF {selector} min_fast min.spef", f"SPEF {selector} nom_typ nom.spef",
+                             f"SPEF {selector} max_slow max.spef"]
         calls = [line for line in lines if line.startswith("CALL ")]
-        assert len(calls) == 3
-        assert calls[0] == "CALL repair_design -verbose"
-        assert calls[1].startswith("CALL repair_timing -setup ")
-        assert calls[2].startswith("CALL repair_timing -hold ")
+        assert calls[:2] == ["CALL repair_clock_nets", "CALL repair_design -verbose"]
+        assert len(calls) == 4
+        assert calls[2].startswith("CALL repair_timing -setup ")
+        assert calls[3].startswith("CALL repair_timing -hold ")
         assert all("-skip_buffer_removal" not in call for call in calls)
         assert [line for line in lines if line.startswith("DESTROY ")] == (
             ["DESTROY signal-wire"] if changed else [])
