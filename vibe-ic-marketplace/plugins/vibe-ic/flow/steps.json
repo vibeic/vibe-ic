@@ -1614,6 +1614,9 @@
         ],
         "steps": [
           "VibeIC.ScanInsertion"
+        ],
+        "check_readers": [
+          "flow_mbist.measurements"
         ]
       },
       "checks": [

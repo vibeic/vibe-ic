@@ -35,7 +35,7 @@ self-check, plus an argparse verdict gate).
     (`build_selfcheck`) emits a good RAM, a stuck-at-0 broken RAM, and an
     iverilog/cocotb-runnable testbench proving a correct RAM ends bist_fail=0
     and a broken RAM ends bist_fail=1. The March C- controller is REAL
-    synthesizable Verilog (single synchronous reset, no `!==`, no `initial`),
+    synthesizable Verilog (single synchronous reset, no `initial`),
     not a stub.
 
 THE GATE (argparse + verdict JSON + exit code):
@@ -550,7 +550,7 @@ _FSM_CORE = r"""
                         rphase <= 1'b1;              // wait 1 cycle for read data
                     end else begin
                         if (cur_read) begin          // rphase==1: data valid
-                            if (mb_dout != (cur_expv ? BG1 : BG0))
+                            if (mb_dout !== (cur_expv ? BG1 : BG0))
                                 bist_fail <= 1'b1;
                         end
                         rphase <= 1'b0;
@@ -583,6 +583,35 @@ _FSM_CORE = r"""
     end
 endmodule
 """
+
+
+def emit_controller(top: str, data_width: int, addr_width: int) -> str:
+    """Emit the same March FSM with muxes for an existing single-port SRAM.
+
+    The functional interface owns the SRAM with mode low. With mode high,
+    MBIST is destructive: hold functional access idle and reload data after test.
+    """
+    return f"""module {top} (
+    input clk, rst_n, mode, start,
+    output reg done, fail,
+    input func_en, func_we,
+    input [{addr_width - 1}:0] func_addr,
+    input [{data_width - 1}:0] func_din, func_mask, mb_dout,
+    output ram_en, ram_we,
+    output [{addr_width - 1}:0] ram_addr,
+    output [{data_width - 1}:0] ram_din, ram_mask
+);
+    localparam DATA_WIDTH = {data_width}, ADDR_WIDTH = {addr_width}, DEPTH = {2 ** addr_width};
+    reg [ADDR_WIDTH-1:0] mb_addr;
+    reg mb_we, mb_re;
+    reg [DATA_WIDTH-1:0] mb_din;
+    assign ram_en   = mode ? (mb_we | mb_re) : func_en;
+    assign ram_we   = mode ? mb_we : func_we;
+    assign ram_addr = mode ? mb_addr : func_addr;
+    assign ram_din  = mode ? mb_din : func_din;
+    assign ram_mask = mode ? {{DATA_WIDTH{{1'b1}}}} : func_mask;
+""" + _FSM_CORE.replace("!rst_n", "!(rst_n && mode)").replace(
+        "bist_start", "start").replace("bist_done", "done").replace("bist_fail", "fail")
 
 
 def _instance_lines(spec: RamSpec) -> List[str]:

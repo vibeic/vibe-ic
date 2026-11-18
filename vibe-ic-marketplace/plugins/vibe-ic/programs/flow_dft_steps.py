@@ -25,13 +25,18 @@ def declared_tap(project):
     return tap if isinstance(tap, dict) and tap.get("pins") else None
 
 
-def scan_intent(project):
+def scan_intent(project, *, allow_mbist=False):
     document = _l20(project)
     if document is None:
         raise StepException("NOT_MEASURED: L20 scan controls are missing")
     chains = document.get("scan_chains") or []
     if not chains and declared_tap(project):
         return None, None
+    if not chains and allow_mbist and ("scan_required" not in document or document["scan_required"] is False):
+        from flow_mbist import declared_memories
+
+        if declared_memories(document):
+            return None, None
     if len(chains) != 1 or not isinstance(chains[0], dict):
         raise StepException("NOT_MEASURED: serial replay needs one documented scan chain")
     chain = chains[0]
@@ -144,7 +149,7 @@ def _interface(step, state, block):
 
 
 def replay(step, state, metric):
-    chain, reset = scan_intent(step.config["DESIGN_DIR"])
+    chain, reset = scan_intent(step.config["DESIGN_DIR"], allow_mbist=metric == "scan_test_protocol_integrity")
     if chain is None:
         return {}
     _, block = _block(state[DesignFormat.ODB])
@@ -193,7 +198,7 @@ def _synthesize(step, folder, source, top):
     process = subprocess.run(["yosys", "-q", "-l", str(folder / f"{top}.yosys.log"), "-s", str(script)],
                              capture_output=True, text=True)
     if process.returncode:
-        raise StepError(f"Yosys boundary-scan synthesis exited {process.returncode}; see {top}.yosys.log")
+        raise StepError(f"Yosys {top} synthesis exited {process.returncode}; see {top}.yosys.log")
     return json.loads((folder / f"{top}.json").read_text())["modules"][top]
 
 
@@ -207,19 +212,19 @@ def _merge(block, module, bindings, prefix):
         for index, bit in enumerate(port["bits"]):
             net = bindings[(name, index)]
             if bit in nets and nets[bit] is not net:
-                raise StepError(f"Boundary-scan port {name} aliases another port")
+                raise StepError(f"Mapped port {name} aliases another port")
             nets[bit] = net
     create_net = getattr(odb.dbNet, "create", None) or odb.dbNet_create
     create_inst = getattr(odb.dbInst, "create", None) or odb.dbInst_create
     for number, (name, cell) in enumerate(module["cells"].items()):
         master = database.findMaster(cell["type"])
         if master is None:
-            raise StepError(f"Boundary-scan cell type {cell['type']} has no LEF master")
+            raise StepError(f"Mapped cell type {cell['type']} has no LEF master")
         instance = create_inst(block, master, f"{prefix}{number}")
         for pin, bits in cell["connections"].items():
             for bit in bits:
                 if bit in ("0", "1", "x", "z"):
-                    raise StepError(f"Boundary-scan cell {name} pin {pin} has a constant {bit}")
+                    raise StepError(f"Mapped cell {name} pin {pin} has a constant {bit}")
                 if bit not in nets:
                     nets[bit] = create_net(block, f"{prefix}n{bit}")
                 instance.findITerm(pin).connect(nets[bit])
@@ -386,7 +391,7 @@ class ScanTool(OpenROADStep):
     def get_script_path(self):
         from flow_chip_inputs import _tcl_word
 
-        chain, _ = scan_intent(self.config["DESIGN_DIR"])
+        chain, _ = scan_intent(self.config["DESIGN_DIR"], allow_mbist=not self.physical)
         if chain is None:
             path = Path(self.step_dir) / "scan.tcl"
             path.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
@@ -445,13 +450,24 @@ class ScanTool(OpenROADStep):
         return str(path)
 
     def run(self, state_in, **kwargs):
+        from flow_mbist import ATTACHED, attach, declared_memories
+
+        project = self.config["DESIGN_DIR"]
+        tap = None if self.physical else declared_tap(project)
+        document = None if self.physical else _l20(project)
+        memories = declared_memories(document)
+        if memories and (tap or (document or {}).get("jtag_tap")
+                         or scan_intent(project, allow_mbist=True)[0]):
+            raise StepException("NOT_MEASURED: combined scan/TAP and MBIST replay is unsupported")
         views, metrics = super().run(state_in, **kwargs)
         state = State(state_in, overrides=views)
-        tap = None if self.physical else declared_tap(self.config["DESIGN_DIR"])
         if tap:
             views, state, inserted = boundary_scan(self, state, tap)
             metrics.update(inserted)
         metrics.update(replay(self, state, self.metric))
+        if memories:
+            views = attach(self, state, memories)
+            metrics[ATTACHED] = len(memories)
         return views, metrics
 
 

@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 727
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 727)
+- **Total programs (excluding helpers / shims):** 728
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 728)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 726 |
+| `any` | 727 |
 
 ## Alphabetical listing
 
@@ -286,6 +286,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_ir_corners` | any | — | flow_ir_corners |
 | `flow_macro_views` | any | — | Produce declared child macros through the public IP entry, then use native views. |
 | `flow_manual_guidelines` | any | — | flow_manual_guidelines |
+| `flow_mbist` | any | — | Step-35 attachment for an L20-declared synchronous single-port SRAM. |
 | `flow_native_adapters` | any | — | flow_native_adapters |
 | `flow_native_analog` | any | — | Connect the native analog producers to the current flow's command runner. |
 | `flow_native_analog_die` | any | — | Connect analog physical rows to native State and earlier tool products. |
@@ -779,7 +780,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (726 programs)
+### `any` (727 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1041,6 +1042,7 @@ _(no programs in this group)_
 - `flow_ir_corners` — flow_ir_corners
 - `flow_macro_views` — Produce declared child macros through the public IP entry, then use native views.
 - `flow_manual_guidelines` — flow_manual_guidelines
+- `flow_mbist` — Step-35 attachment for an L20-declared synchronous single-port SRAM.
 - `flow_native_adapters` — flow_native_adapters
 - `flow_native_analog` — Connect the native analog producers to the current flow's command runner.
 - `flow_native_analog_die` — Connect analog physical rows to native State and earlier tool products.
