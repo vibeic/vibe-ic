@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter
 from dataclasses import asdict
 import json
@@ -123,6 +124,7 @@ def native_lint(project, top_name=None, container=None):
     import design_one_shot_runner as owner
     from _rtl_include_hub import silicon_rtl_selection
     import verilator_lint_gate as lint
+    from flow_engine_evidence import bound_files
     container = (container or os.environ.get("VIBEIC_EDA_CONTAINER")
                  or os.environ.get("EDA_CONTAINER", "")).strip()
     from _container_exec import no_container_route
@@ -134,6 +136,7 @@ def native_lint(project, top_name=None, container=None):
     started = time.monotonic()
     files = list(silicon_rtl_selection(owner._pl.rtl_dir(project)))
     metrics, outputs, runs = {}, [], []
+    measured_inputs = None
     status, detail, code = "NOT_MEASURED", "No RTL input for native lint.", None
     top = None
     if files:
@@ -161,7 +164,16 @@ def native_lint(project, top_name=None, container=None):
                           *map(str, files), "--json", str(output / "rom_init_lint.json")],
                          output / "native-rom-init.log"),
         ]
+        measured_paths = [*files, *support]
+        try:
+            measured_inputs = bound_files(project, measured_paths)
+        except (OSError, ValueError):
+            measured_inputs = None
         for name, command, log in commands:
+            # A structured result from an older tool invocation is not output
+            # of this one, even when the child fails to create a replacement.
+            if name != "verilator":
+                Path(command[-1]).unlink(missing_ok=True)
             if not container and shutil.which(command[0]) is None:
                 runs.append({"name": name, "ran": False, "exit_code": None,
                              "status": "NOT_MEASURED", "tool_seconds": 0.0})
@@ -226,11 +238,20 @@ def native_lint(project, top_name=None, container=None):
         if container:
             detail += f" Selected container: {container}."
     report_path = output / "native_lint.json"
+    try:
+        if measured_inputs != bound_files(project, measured_paths if files and top else []):
+            measured_inputs = None
+        artifacts = bound_files(project, outputs)
+    except (OSError, ValueError):
+        measured_inputs, artifacts = None, None
     report = {"status": status, "metrics": metrics, "tools": runs,
-              "detail": detail, "top": top, "files": list(map(str, files))}
-    report_path.write_text(json.dumps(report, indent=2) + "\n")
+              "detail": detail, "top": top, "files": list(map(str, files)),
+              "measured_inputs": measured_inputs, "artifacts": artifacts}
+    raw = (json.dumps(report, indent=2) + "\n").encode()
+    report_path.write_bytes(raw)
     return owner.StepResult("rtl_validate", status, time.monotonic() - started, detail,
         [*outputs, str(report_path)], extras={"exit_code": code, "native_lint": str(report_path),
+            "native_lint_sha256": hashlib.sha256(raw).hexdigest(),
             "metrics": metrics, "tool_seconds": sum(item["tool_seconds"] for item in runs),
             "native_steps": runs, "input_contract": owner._pl.rtl_input(project)},
         reason_class="input_absent" if not files else "inconclusive" if status == "NOT_MEASURED" else "")
@@ -416,7 +437,16 @@ class OwnerSession:
         else:
             own = [row for row in rows if row["name"] == kind]
         lint_path = self.project / "reports/phase2/lint/native_lint.json"
-        measured = json.loads(lint_path.read_text()) if kind == "rtl_validate" and lint_path.is_file() else {}
+        expected_report = next((row.get("extras", {}).get("native_lint_sha256")
+                                for row in own if row.get("name") == "rtl_validate"), None)
+        measured = {}
+        if kind == "rtl_validate" and lint_path.is_file():
+            try:
+                raw = lint_path.read_bytes()
+                if not expected_report or hashlib.sha256(raw).hexdigest() == expected_report:
+                    measured = json.loads(raw)
+            except (OSError, ValueError):
+                pass
         metrics = {key: value for row in own for key, value in row.get("extras", {}).get("metrics", {}).items()}
         metrics.update(measured.get("metrics", {}))
         tools = measured.get("tools", [])
@@ -487,7 +517,24 @@ class OwnerSession:
         retained = _publish_owner_outputs(directory, sources)
         if log_source in retained:
             self.log = retained[log_source]
+        binding = {}
+        if kind == "rtl_validate" and (expected_report or lint_path.is_file()):
+            inputs, artifacts = measured.get("measured_inputs"), measured.get("artifacts")
+            if (expected_report and isinstance(inputs, dict) and inputs
+                    and isinstance(artifacts, dict) and artifacts):
+                artifacts = {**artifacts, lint_path.relative_to(self.project).as_posix(): expected_report}
+                copied = {source.relative_to(self.project).as_posix(): target
+                          for source, target in retained.items() if source.is_relative_to(self.project)}
+                if all(key in copied for key in artifacts):
+                    binding = {"measured_inputs": inputs, "measured_reports": {
+                        copied[key].relative_to(self.project).as_posix(): digest
+                        for key, digest in artifacts.items()}}
+            if not binding:
+                # An incomplete native lint result must never gain a binding
+                # by having the engine hash whichever files happen to exist.
+                binding = {"measured_reports": {"missing native lint evidence": None}}
         return {"ran": bool(own) or authoring, "exit_code": None, "metrics": metrics,
+                **binding,
                 "reports": list(map(str, retained.values())), "tool_seconds": sum(item["tool_seconds"] for item in tools),
                 "native_steps": [*native, *tools],
                 "detail": handoff_detail or ("C7 reused canonical RTL without rerunning its author; rtl_output names its source or UNKNOWN_RETAINED, and native lint uses the current RTL."

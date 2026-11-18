@@ -312,3 +312,191 @@ def test_program_owned_supplied_rtl_still_requires_unchanged_native_binding(tmp_
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     assert json.loads((run / bd._ACCEPTANCE_REPORT).read_text())["accepted_ids"] == []
     assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]["candidate_origin"] == "PROGRAM"
+
+
+@pytest.mark.parametrize("scenario", ["window", "failed_log", "foreign_artifact",
+                                      "missing_artifacts", "pre_capture", "shape_b",
+                                      "shape_b_frozen", "shape_b_unlisted"])
+def test_public_router_window_cannot_publish_changed_gate_evidence(tmp_path, monkeypatch, scenario):
+    """Use actual Phase 2, lint and reviewed RTL, not synthetic gate rows."""
+    import os
+    import subprocess
+    import test_benchmark_program_first_ai_review as fixture
+
+    for tool in ('iverilog', 'vvp', 'verilator', 'yosys'):
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} is required for the native window")
+    run = tmp_path / "run"
+    project = run / "projects/p1"
+    prompt = project / "input/phase1_prompt.md"
+    prompt.parent.mkdir(parents=True)
+    invert = scenario in {"shape_b_frozen", "shape_b_unlisted"}
+    expression = "~a" if invert else "a"
+    prompt.write_text(
+        "Design module TopModule with one bit input a and one bit output y. y is the bitwise inverse of a.\n"
+        if invert else "Design module TopModule with input a and output y; assign y = a.\n")
+    rtl = project / "phase2/stage1/rtl/TopModule.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text(f"module TopModule(input wire a, output wire y); assign y = {expression}; endmodule\n")
+    bio._stage_public_original("p1", prompt.read_text(), {}, project)
+    (run / "responses").mkdir()
+    argv = bd._solver_argv(PROGRAMS / "vibe_ic_one_shot_runner.py", project,
+                          "2", "2", "ip", "original", "rtl")
+    report = project / "reports/flow_engine.json"
+    real_run = subprocess.run
+
+    def replay_at_child_return(args, **kwargs):
+        outcome = real_run(args, **kwargs)
+        if args == argv and outcome.returncode == 0:
+            old_report = report.read_bytes()
+            rtl.write_text(rtl.read_text().replace("assign y = a;", "assign y = (a ^ 1'b0);"))
+            report.write_bytes(old_report)
+        return outcome
+
+    with monkeypatch.context() as patch:
+        if scenario == "pre_capture":
+            patch.setattr(subprocess, "run", replay_at_child_return)
+        process = bd._RunnerBudget(1, 1, 1).run(argv)
+    assert process.rc == 0 and process.error is None, process.stderr
+    doc = json.loads(report.read_text())
+    assert doc["selected"] == doc["run"] == len(doc["steps"]) == 2
+    assert {row["name"]: row["status"] for row in doc["steps"]} == {
+        "rtl_authoring": "PASS", "rtl_validation_and_lint": "PASS"}
+    got = bd._collect_runner_result(process, argv, "verilogeval", "p1", project,
+                                    supplied_rtl=True, required_top="TopModule")
+    assert got["ok"], got.get("reason")
+    task = bd._make_ai_review_task("p1", project, got, fixture.ROUTING, process.rc, run,
+                                   "PROGRAM", runner_invocation=process.invocation)
+    bench = "rtllm" if scenario.startswith("shape_b") else "verilogeval-human"
+    fixture._solve_report(run, task, exit_step="2", benchmark=bench)
+    route = bd._read_jsonl(run / bd._ROUTE_WORKLIST)[0]
+    receipt = fixture._issue_pending_route_fixture(
+        run, route, requested_evidence="lint_validated", benchmark=bench)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    solve["results"][0].update(route_receipt=receipt, entry=receipt["entry_step"],
+                               rc=process.rc, review_task=task["review_path"])
+    solve_path.write_text(json.dumps(solve))
+    review = _human_review(task)
+    if invert:
+        test = review["verification_test"]
+        path = Path(test["path"])
+        source = path.read_text().replace("y !== 1'b0", "y !== 1'bX").replace(
+            "y !== 1'b1", "y !== 1'b0").replace("y !== 1'bX", "y !== 1'b1")
+        path.write_text(source)
+        test.update(sha256=bd._sha256_text(source),
+                    prompt_evidence=[{"excerpt": "y is the bitwise inverse of a",
+                                      "supports": "Checks inversion for both values of a."}],
+                    expected_behavior="y is one when a is zero and zero when a is one.",
+                    rationale="This test enumerates both input values and checks their inversion from the given design input without any oracle.")
+    fixture._write_review(task, review)
+    if scenario == "pre_capture":
+        assert bd.cmd_resume(bench, "/unused", str(run)) == 2
+        result = json.loads(solve_path.read_text())["results"][0]
+        assert result["candidate_ready"] is result["accepted"] is False
+        assert not Path(task["response_path"]).exists()
+        return
+    assert bd.cmd_resume(bench, "/unused", str(run)) == 0, bd._validate_ai_review(task).get("reasons")
+    lint = next(row for row in doc["steps"] if row["name"] == "rtl_validation_and_lint")
+    if scenario.startswith("shape_b"):
+        dataset = tmp_path / "rtllm"
+        design = dataset / "p1"
+        design.mkdir(parents=True)
+        marker = bio.FORMATS[bd._BENCH_FORMAT[bench]]["problem_marker"]
+        (design / marker).write_bytes(prompt.read_bytes())
+        bd._export_accepted_shape_b_samples(bench, dataset, run)
+        sample = run / "samples/p1.v"
+        frozen = Path(task["candidate_snapshot"]["rtl_paths"][0])
+        original = frozen.read_bytes()
+        assert sample.read_bytes() == original
+        shutil.rmtree(run / "samples")
+        if scenario == "shape_b_frozen":
+            frozen.write_bytes(original.replace(b"~a", b"a"))
+            assert frozen.read_bytes() != original
+            with pytest.raises(SystemExit, match="BLOCKED"):
+                bd._require_program_first_ai_acceptance(run)
+            with pytest.raises(SystemExit, match="BLOCKED"):
+                bd._export_accepted_shape_b_samples(bench, dataset, run)
+            assert not sample.exists()
+            assert not (sample.parent / ".emit_attestation.jsonl").exists()
+            return
+        if scenario == "shape_b_unlisted":
+            (frozen.parent / "-unlisted.v").write_bytes(original.replace(b"~a", b"a"))
+            bd._export_accepted_shape_b_samples(bench, dataset, run)
+            assert sample.read_bytes() == original
+            return
+        lint["status"] = "FAIL"
+        report.write_text(json.dumps(doc))
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._export_accepted_shape_b_samples(bench, dataset, run)
+        assert not (run / "samples/p1.v").exists()
+        solve_path.unlink()
+        with pytest.raises(SystemExit, match="solve_report"):
+            bd._export_accepted_shape_b_samples(bench, dataset, run)
+        return
+    if scenario != "window":
+        log = next(Path(path) for path in lint["reports"] if path.endswith("native-verilator.log"))
+        structured = next(Path(path) for path in lint["reports"] if path.endswith("native_lint.json"))
+        foreign = tmp_path / "Other.v"
+        foreign.write_text("module Other(input a, output y); MissingCell x(a,y); endmodule\n")
+        if scenario == "failed_log":
+            failed = subprocess.run(["verilator", "--lint-only", "--top-module", "Other", str(foreign)],
+                                    capture_output=True)
+            assert failed.returncode != 0
+            log.write_bytes(failed.stderr)
+        elif scenario == "foreign_artifact":
+            data = json.loads(structured.read_bytes())
+            data.update(files=[str(foreign)], top="Other")
+            structured.write_text(json.dumps(data))
+        else:
+            structured.unlink()
+            log.unlink()
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._require_program_first_ai_acceptance(run)
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._export_accepted_shape_c_samples(bench, run)
+        assert bd.cmd_resume(bench, "/unused", str(run)) == 2
+        result = json.loads(solve_path.read_text())["results"][0]
+        assert result["candidate_ready"] is result["accepted"] is False
+        assert not (run / "samples/p1_sample01.sv").exists()
+        return
+    assert _export_human_sample(run, task).is_file()
+    shutil.rmtree(run / "samples")
+    clean = tmp_path / "published"
+    shutil.copytree(run, clean)
+    for mutation in ("missing_row", "changed_row", "stale", "missing_counts",
+                     "frozen_rtl", "review_hash"):
+        # Absolute paths are part of the existing binding; restore each copy
+        # at its original path without touching the positive control.
+        shutil.rmtree(run)
+        shutil.copytree(clean, run)
+        variant = json.loads(report.read_text())
+        if mutation == "missing_row":
+            variant["steps"] = [row for row in variant["steps"] if row["name"] != "rtl_authoring"]
+            report.write_text(json.dumps(variant))
+        elif mutation == "changed_row":
+            next(row for row in variant["steps"]
+                 if row["name"] == "rtl_validation_and_lint")["status"] = "FAIL"
+            report.write_text(json.dumps(variant))
+        elif mutation == "stale":
+            stale_ns = rtl.stat().st_mtime_ns - 1_000_000_000
+            os.utime(report, ns=(stale_ns, stale_ns))
+        elif mutation == "missing_counts":
+            solve = json.loads(solve_path.read_text())
+            phase = solve["results"][0]["phases"]["phase3_verifying"]
+            del phase["steps_recorded"], phase["selected_steps"]
+            solve_path.write_text(json.dumps(solve))
+        elif mutation == "frozen_rtl":
+            Path(task["rtl_paths"][0]).write_text("module TopModule; endmodule\n")
+        else:
+            review = json.loads(Path(task["review_path"]).read_text())
+            review["rtl_sha256"] = "0" * 64
+            fixture._write_review(task, review)
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._export_accepted_shape_c_samples(bench, run)
+        assert bd.cmd_resume(bench, "/unused", str(run)) == 2, mutation
+        result = json.loads(solve_path.read_text())["results"][0]
+        assert result["candidate_ready"] is result["accepted"] is False, mutation
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._require_program_first_ai_acceptance(run)
+        assert not (run / "samples/p1_sample01.sv").exists(), mutation

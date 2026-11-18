@@ -251,6 +251,86 @@ def _candidate_material_snapshot(project: Path) -> dict:
     return material
 
 
+def _native_gate_evidence(project: Path, started_ns: int) -> dict:
+    """Read the authoritative window and its candidate from an actual invocation."""
+    window = project / "reports/flow_engine.json"
+    with window.open("rb") as stream:
+        raw = stream.read()
+        modified = os.fstat(stream.fileno()).st_mtime_ns
+    paths = _rtl_files(project)
+    prompt = project / "input/phase1_prompt.md"
+    if modified < max(started_ns, *(p.stat().st_mtime_ns for p in [prompt, *paths])):
+        raise ValueError("native Router window predates its invocation or input")
+    owner = project / "reports/orchestrator/phase2_one_shot.json"
+    return {
+        "window_sha256": hashlib.sha256(raw).hexdigest(),
+        "owner_sha256": hashlib.sha256(owner.read_bytes()).hexdigest() if owner.exists() else None,
+        "rtl_sha256": _sha256_text(_candidate_text(paths)),
+    }
+
+
+def _current_native_gate_reason(task: dict, result: dict) -> str | None:
+    """Match the published ledger to the live window bound by the runner."""
+    import flow_phase_attribution as fpa                      # noqa: PLC0415
+
+    project = Path(str(task.get("project") or ""))
+    verification = task.get("program_verification") or {}
+    invocation = verification.get("runner_invocation") or {}
+    expected = invocation.get("native_gate_evidence")
+    path = project / "reports/flow_engine.json"
+    phases = result.get("phases")
+    summary = phases.get("phase3_verifying") if isinstance(phases, dict) else None
+    if ("native_gate_evidence" not in invocation and not path.exists()
+            and (not isinstance(summary, dict) or not summary.get("selected_steps"))):
+        # Owner-only historical records do not claim a native Router window.
+        # The ledger still gates publication; allow independent repair review.
+        return None
+    if not isinstance(summary, dict):
+        return "PROGRAM gates NOT_MEASURED: the recorded ledger is absent or malformed"
+    try:
+        started_ns = invocation.get("started_ns")
+        if not isinstance(expected, dict) or type(started_ns) is not int:
+            raise ValueError("no gate evidence bound to the reviewed invocation")
+        if (_native_gate_evidence(project, started_ns) != expected
+                or expected["rtl_sha256"] != task.get("rtl_sha256")):
+            raise ValueError("native report or RTL differs from the reviewed invocation")
+        window = _strict_json_loads(path.read_bytes())
+        names, rows = window["selected_names"], window["steps"]
+        count, recorded = window["selected"], window["run"]
+        if (type(count) is not int or type(recorded) is not int
+                or not isinstance(names, list) or not isinstance(rows, list)
+                or not count or count != recorded or count != len(names) or count != len(rows)
+                or any(not isinstance(name, str) or not name for name in names)
+                or len(set(names)) != count or [row["name"] for row in rows] != names):
+            raise ValueError("incomplete native Router window")
+        from flow_engine_evidence import bound_files, rtl_inputs
+
+        current_rtl = rtl_inputs(project)
+        bound_rtl = False
+        for row in rows:
+            evidence = row["gate_evidence"]
+            inputs, artifacts = evidence["rtl"], evidence["reports"]
+            if not isinstance(inputs, dict) or not isinstance(artifacts, dict):
+                raise ValueError("malformed native row binding")
+            if inputs and inputs != current_rtl:
+                raise ValueError(f"{row['name']}: measured RTL differs from the current candidate")
+            bound_rtl |= bool(inputs)
+            origin = Path(invocation["project"])
+            references = {Path(p).relative_to(origin).as_posix() for p in row["reports"]}
+            if references != artifacts.keys() or bound_files(project, artifacts) != artifacts:
+                raise ValueError(f"{row['name']}: missing or changed native artifact")
+        if not bound_rtl:
+            raise ValueError("no Router row binds the candidate's RTL")
+        report, why = fpa.step_report(project)
+        native_summary = fpa.phase3_verifying(report, why)
+        if any(key not in summary or summary[key] != value
+               for key, value in native_summary.items()):
+            raise ValueError("the recorded ledger differs from the live native Router window")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"PROGRAM gates NOT_MEASURED: {exc}"
+    return None
+
+
 def _runner_diagnostics(process: _ProcessOutcome, argv: list[str],
                         project: Path, *, require_phase2: bool = True) -> dict | None:
     from flow_engine_frontend import native_diagnostics
@@ -591,6 +671,11 @@ class _RunnerBudget:
                 "record_path": str(path),
                 "status": "WORKER_ERROR" if error else "COMPLETED",
             }
+            if (project / "reports/flow_engine.json").exists():
+                try:
+                    invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                except (OSError, ValueError):
+                    invocation["native_gate_evidence"] = None
             try:
                 for stream, value in (("stdout", stdout), ("stderr", stderr)):
                     if value is not None:
@@ -1105,7 +1190,11 @@ def _required_gate_ledger(solve_result: Any) -> dict:
             ledger["failed_required"].append(name)
         elif status in _GATE_UNMEASURED or status not in {"PASS", "PASS_WITH_WAIVERS"}:
             ledger["unmeasured_required"].append(name)
-    if verification.get("selected_steps", 0) > verification.get("steps_recorded", 0):
+    selected = verification.get("selected_steps")
+    recorded = verification.get("steps_recorded")
+    if type(selected) is not int or type(recorded) is not int or min(selected, recorded) < 0:
+        ledger["unmeasured_required"].append("native step counts")
+    elif selected > recorded:
         ledger["unmeasured_required"].append("remaining selected steps")
     if ledger["failed_required"]:
         ledger["eligibility"] = "INELIGIBLE"
@@ -4673,9 +4762,9 @@ def _require_program_first_ai_acceptance(run_p: Path) -> bool:
                          "not account for every solve_report result")
     failures = []
     for result in solve.get("results") or []:
-        ledger = _required_gate_ledger(result)
-        if ledger.get("eligibility") != "ELIGIBLE":
-            failures.append(f"{result.get('id')}: {_gate_status_note(ledger)}")
+        pid = str(result.get("id"))
+        failures.extend(f"{pid}: {reason}"
+                        for reason in _gate_publication_reasons(by_id[pid], result))
     for pid in expected:
         task = by_id[pid]
         verdict = _validate_ai_review(task)
@@ -4790,8 +4879,17 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
     if recorded_rtl_gen not in {_V.Verdict.PASS.value,
                                 _V.Verdict.NOT_APPLICABLE.value}:
         reasons.append("RTL-owning Program gate did not pass its allowed status")
-    # Export and acceptance require the same measured, in-scope ledger.
-    ledger = _required_gate_ledger(solve_result)
+    reasons.extend(_gate_publication_reasons(task, solve_result))
+    return reasons
+
+
+def _gate_publication_reasons(task: dict, result: dict) -> list[str]:
+    """The same live evidence predicate for B, C and CVDP Open export."""
+    reasons = []
+    native_reason = _current_native_gate_reason(task, result)
+    if native_reason:
+        reasons.append(native_reason)
+    ledger = _required_gate_ledger(result)
     for name in ledger.get("failed_required") or []:
         reasons.append(
             f"required in-scope PROGRAM gate {name} reported "
@@ -5097,43 +5195,58 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
                     for row in bio.problems(fmt, dataset)}
         tasks = _read_jsonl(run_p / _REVIEW_WORKLIST)
         solve_p = run_p / "solve_report.json"
-        solve = (_strict_json_loads(solve_p.read_text(errors="replace"))
-                 if solve_p.is_file() else None)
+        solve = _strict_json_loads(solve_p.read_text(errors="replace"))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"accepted sample export setup failed: {exc}") from exc
+        raise SystemExit(f"accepted Shape-B sample export BLOCKED: {exc}") from exc
 
-    if solve is not None and not isinstance(solve, dict):
-        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report "
-                         "root is not an object")
-    if solve is not None:
-        solve_results = solve.get("results")
-        if (not isinstance(solve_results, list)
-                or any(not isinstance(row, dict) for row in solve_results)):
-            raise SystemExit("accepted Shape-B sample export BLOCKED: "
-                             "solve_report results are malformed")
-        task_ids = [str(task.get("id")) for task in tasks]
-        solve_ids = [str(row.get("id")) for row in solve_results]
-        if (len(set(task_ids)) != len(task_ids)
-                or len(set(solve_ids)) != len(solve_ids)
-                or sorted(task_ids) != sorted(solve_ids)):
-            raise SystemExit("accepted Shape-B sample export BLOCKED: review "
-                             "worklist does not exactly match solve_report")
-        for row in solve_results:
-            ledger = _required_gate_ledger(row)
-            if ledger.get("eligibility") != "ELIGIBLE":
-                raise SystemExit("accepted Shape-B sample export BLOCKED: "
-                                 + _gate_status_note(ledger))
+    if not isinstance(solve, dict):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report root is not an object")
+    solve_results = solve.get("results")
+    if (not isinstance(solve_results, list)
+            or any(not isinstance(row, dict) for row in solve_results)):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report results are malformed")
+    by_id = {str(task.get("id")): task for task in tasks}
+    solve_ids = [str(row.get("id")) for row in solve_results]
+    if (not tasks or len(by_id) != len(tasks) or len(set(solve_ids)) != len(solve_ids)
+            or sorted(by_id) != sorted(solve_ids)):
+        raise SystemExit("accepted Shape-B sample export BLOCKED: review worklist does not exactly match solve_report")
+    for row in solve_results:
+        reasons = _gate_publication_reasons(by_id[str(row.get("id"))], row)
+        if reasons:
+            raise SystemExit("accepted Shape-B sample export BLOCKED: " + "; ".join(reasons))
 
+    validated_sources = {}
     failures = []
+    for task in tasks:
+        pid = str(task["id"])
+        verdict = _validate_ai_review(task)  # Includes immutable snapshot validation.
+        if verdict.get("status") != "ACCEPTED":
+            failures.append(f"{pid}: hash-bound blind AI review is not ACCEPTED: "
+                            + "; ".join(verdict.get("reasons") or []))
+            continue
+        paths = [Path(p) for p in task["candidate_snapshot"]["rtl_paths"]]
+        if len({p.parent.resolve() for p in paths}) != 1:
+            failures.append(f"{pid}: frozen RTL is absent or spans directories")
+            continue
+        try:
+            sources = {path: path.read_text(errors="replace") for path in paths}
+        except OSError as exc:
+            failures.append(f"{pid}: frozen RTL is unreadable: {exc}")
+            continue
+        # The same ordered text digest the review signs, checked on the very
+        # values passed to the emitter. No directory rescan or second read.
+        if _sha256_text("\n".join(sources.values())) != task.get("rtl_sha256"):
+            failures.append(f"{pid}: frozen RTL bytes do not match the reviewed hash")
+            continue
+        validated_sources[pid] = sources
+    if failures:
+        raise SystemExit("accepted Shape-B sample export BLOCKED:\n  " + "\n  ".join(failures))
+
     guard_notes_by_id: dict[str, list[str]] = {}
     samples = run_p / "samples"
     for task in tasks:
-        pid = str(task.get("id"))
-        candidate = task.get("candidate_snapshot") or {}
-        paths = [Path(str(p)) for p in candidate.get("rtl_paths") or []]
-        if not paths or len({p.parent.resolve() for p in paths}) != 1:
-            failures.append(f"{pid}: frozen RTL is absent or spans directories")
-            continue
+        pid = str(task["id"])
+        sources = validated_sources[pid]
         problem = problems.get(pid)
         if problem is None:
             failures.append(f"{pid}: no dataset input record")
@@ -5145,10 +5258,10 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
             failures.append(f"{pid}: dataset problem root escapes dataset")
             continue
         result = sample_export.export(
-            paths[0].parent, pid, samples,
+            next(iter(sources)).parent, pid, samples,
             prompt=Path(str(task.get("prompt_path") or "")),
             project=Path(str(task.get("project") or "")),
-            rtl_input=_task_rtl_input(task))
+            rtl_input=_task_rtl_input(task), rtl_sources=sources)
         if result.get("verdict") != "PASS":
             failures.append(
                 f"{pid}: {result.get('reason') or 'emit rejected'}: "
@@ -5159,11 +5272,7 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
     if failures:
         raise SystemExit("accepted Shape-B sample export BLOCKED:\n  "
                          + "\n  ".join(failures))
-    if solve is not None:
-        _record_export_guard_notes(run_p, solve, guard_notes_by_id)
-    elif any(guard_notes_by_id.values()):
-        print("Program First export guard notes (solve_report unavailable): "
-              + json.dumps(guard_notes_by_id, sort_keys=True))
+    _record_export_guard_notes(run_p, solve, guard_notes_by_id)
     print(f"Program First export: {len(tasks)}/{len(tasks)} accepted frozen "
           f"candidate(s) passed Shape-B emit -> {samples}")
 
@@ -8891,6 +9000,11 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             review_outcomes.append({"id": pid, "status": "PENDING", "reasons": [
                 result.get("worker_error") or invocation_reason]})
             continue
+        native_reason = _current_native_gate_reason(task, result)
+        if native_reason:
+            result.update({"accepted": False, "candidate_ready": False,
+                           "awaiting_ai_review": False})
+            not_measured.append({"id": pid, "reasons": [native_reason]})
         verdict = _validate_ai_review(task)
         _attach_ai_review_attribution(result, verdict, task)
         review_outcomes.append({"id": pid, **verdict})
@@ -8954,6 +9068,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         if verdict["status"] != "ACCEPTED":
             needs_repair = verdict["status"] == "REPAIR_REQUIRED"
+            if verdict["status"] == "REJECTED":
+                result["candidate_ready"] = False
             result.update({"accepted": False, "awaiting_ai": True,
                            "awaiting_ai_review": not needs_repair,
                            "ai_repair_required": needs_repair})
@@ -9005,6 +9121,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                         "a fresh AI review for the new hash"),
                 })
             continue
+        if native_reason:
+            continue  # Independent diagnostics above are not gate authority.
         supplied_rtl = _review_collection_supplied_rtl(task, result)
         # Only an authenticated explicit reentry may supply a PROGRAM-owned
         # postimage declaration. Ordinary author repairs retain their exact
@@ -9032,7 +9150,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 "status": "ACCEPTED_REVIEW_MATERIAL_MISMATCH",
                 "reasons": reasons,
             })
-            result.update({"accepted": False, "awaiting_ai": True,
+            result.update({"accepted": False, "candidate_ready": False, "awaiting_ai": True,
                            "awaiting_ai_review": True,
                            "ai_repair_required": True})
             continue

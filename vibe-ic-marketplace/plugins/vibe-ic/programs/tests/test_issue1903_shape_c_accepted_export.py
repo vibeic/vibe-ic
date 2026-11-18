@@ -403,22 +403,32 @@ def test_shape_b_route_is_preserved(tmp_path, monkeypatch):
     prompt.write_text("Module name: neutral_core\n")
     (design / "design_description.txt").write_text(
         "Module name: neutral_core\n")
-    (frozen / "00_neutral_core.v").write_text(
-        "module neutral_core(input a, output y); assign y=a; endmodule\n")
+    rtl = frozen / "00_neutral_core.v"
+    rtl.write_text("module neutral_core(input a, output y); assign y=a; endmodule\n")
+    # Routing/note transport unit: the live acceptance predicate is exercised
+    # independently with actual reviewed RTL in test_runner_report_generation.
+    monkeypatch.setattr(dispatch, "_validate_ai_review", lambda task: {"status": "ACCEPTED"})
     task = {"id": "neutral_core", "project": str(project),
-            "prompt_path": str(prompt),
+            "prompt_path": str(prompt), "rtl_sha256": dispatch._sha256_text(rtl.read_text()),
             "candidate_snapshot": {"rtl_paths": [str(frozen / "00_neutral_core.v")]}}
     (run / "needs_ai_review.jsonl").write_text(json.dumps(task) + "\n")
-    dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
-    assert len(called) == 1
+    with pytest.raises(SystemExit, match="solve_report"):
+        dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
+    assert not called
 
+    # This unit exercises routing and audit-note transport for owner-only
+    # records; the public current-window control exercises actual Shape B emit.
+    owner = project / "reports/orchestrator/phase2_one_shot.json"
+    owner.parent.mkdir(parents=True)
+    owner.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS"}]}))
+    report, why = fpa.step_report(project)
     (run / "solve_report.json").write_text(json.dumps({
         "results": [{"id": "neutral_core", "exit": "1",
-                     "phases": {"phase3_verifying": {
-                         "ran": {"rtl_gen": "PASS"}}}}],
+                     "phases": {"phase3_verifying": fpa.phase3_verifying(report, why)}}],
     }) + "\n")
     dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
-    assert len(called) == 2
+    assert len(called) == 1
+    assert called[0][1]["rtl_sources"] == {rtl: rtl.read_text()}
     solve = json.loads((run / "solve_report.json").read_text())
     assert solve["results"][0].get("export_guard_notes") == [
         "NOTE: worked-example oracle SKIP (applicable, non-blocking)"]

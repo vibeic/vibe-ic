@@ -7,6 +7,29 @@ import html
 import json
 from pathlib import Path
 
+
+def bound_files(project, paths):
+    """Hash the files a native result names, using project-relative identities."""
+    from rtl_provenance import sha256_file
+
+    project = Path(project).resolve()
+    result = {}
+    for value in paths:
+        path = project / value
+        relative = path.resolve().relative_to(project).as_posix()
+        if not path.is_file():
+            raise ValueError(f"native evidence is not a file: {relative}")
+        result[relative] = sha256_file(path)
+    return result
+
+
+def rtl_inputs(project):
+    """Bind the RTL tree including headers and memories used by native tools."""
+    project = Path(project).resolve()
+    return bound_files(project, (p for p in (project / "phase2/stage1/rtl").rglob("*")
+                                 if p.is_file()))
+
+
 GROUPS = ("measured_within_limit", "observed_only", "reused_another_step_report", "not_measured")
 MILESTONES = ("prototype", "shuttle", "volume")
 
