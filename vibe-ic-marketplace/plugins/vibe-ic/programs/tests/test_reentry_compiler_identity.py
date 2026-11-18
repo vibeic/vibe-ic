@@ -15,6 +15,23 @@ from test_issue2852_2853_source_bound_repair import PUBLIC_FIXED, _matrix_decl
 def test_stock_compiler_promotes_first_reentry(tmp_path, monkeypatch):
     fx._rt_pair.assume_matching_runtime_pair(monkeypatch)
     monkeypatch.setenv('VIBEIC_CHALLENGE_BACKEND', 'host')
+    # An already-authored candidate has a native top binding. Materialize it
+    # with the real Step 2 owner before the historical task fingerprints L-docs.
+    create_project = fx.fx._project
+
+    def project_with_top(root):
+        project = create_project(root)
+        seeded = root / 'native-top-seed'
+        shutil.copytree(project, seeded)
+        runner = Path(fx.bd.__file__).with_name('vibe_ic_one_shot_runner.py')
+        argv = fx.bd._solver_argv(runner, seeded, '2', '2', 'ip', 'original', 'rtl')
+        outcome = fx.bd._RunnerBudget(1, 1, 1).run(argv)
+        assert outcome.rc == 0 and not outcome.error, (outcome.stdout, outcome.stderr)
+        relative = Path('phase1/generated_docs/L9_INTEGRATION_SPEC.json')
+        shutil.copyfile(seeded / relative, project / relative)
+        return project
+
+    monkeypatch.setattr(fx.fx, '_project', project_with_top)
     run, prior, signed, signature, record = fx._stuck(tmp_path, monkeypatch)
     monkeypatch.undo()
     fx._rt_pair.assume_matching_runtime_pair(monkeypatch)

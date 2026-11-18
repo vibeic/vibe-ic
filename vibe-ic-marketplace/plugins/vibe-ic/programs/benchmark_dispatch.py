@@ -8774,6 +8774,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     repair_outcomes = iter(_ordered_parallel_map(
         [(p["id"], p["project"], True, None, p["result"].get("exit"),
           ({"repair_contract": ((p.get("repair_provenance") or {}).get("repair_contract")),
+            "run_root": run_p,
             "require_repair_contract": _requires_repair_contract(
                 p["task"], (p.get("repair_provenance") or {}).get("repair_contract")),
             **({"expected_repaired_output_sha256": p["repaired_output_sha256"]}
@@ -9020,6 +9021,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                              if task.get("candidate_origin") == "AI_REPAIR" else None),
             require_repair_contract=(task.get("candidate_origin") == "AI_REPAIR"
                                      and _requires_repair_contract(task)),
+            run_root=run_p,
             required_top=_required_scorer_top(_entry(bench), fmt))
         if (not got.get("ok")
                 or _sha256_text(str(got.get("completion") or ""))
