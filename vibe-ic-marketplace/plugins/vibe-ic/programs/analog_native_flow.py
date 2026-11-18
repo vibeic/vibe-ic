@@ -175,6 +175,9 @@ def _a18_electrical_requirements(declaration, lengths, extraction):
         value = extraction.get("nets", {}).get(net, {}).get(key)
         if (not extraction.get("corner") or type(value) not in (int, float)
                 or not 0 <= value < math.inf or not positive(limit)):
+            refusal = extraction.get("net_refusals", {}).get(net)
+            if refusal:
+                details["missing"] = f"{net}: {refusal}"
             missing(requirement, **details)
             return
         # The sum across branches is a path upper bound. An excess alone does

@@ -9,33 +9,82 @@ from _native_postroute_timing import _q
 
 
 def _spef_terms(path, nets):
-    names, terms = {}, {}
-    section, net = None, None
-    text = path.read_text()
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeError):
+        return {}, dict.fromkeys(nets, "A18_SPEF_UNREADABLE")
     if not (re.search(r"^\*C_UNIT\s+1\s+PF\s*$", text, re.M)
             and re.search(r"^\*R_UNIT\s+1\s+OHM\s*$", text, re.M)):
-        raise ValueError("Unsupported OpenRCX SPEF capacitance or resistance units")
+        return {}, dict.fromkeys(nets, "A18_SPEF_UNSUPPORTED_UNITS")
+
+    names, terms, refusals, seen = {}, {}, {}, set()
+    section, net = None, None
+    absent_reason = "A18_SPEF_NET_ABSENT"
+
+    def number(token):
+        try:
+            value = float(token)
+        except ValueError:
+            return None
+        return value if 0 <= value < math.inf else None
+
     for line in text.splitlines():
         fields = line.split()
         if not fields:
             continue
         key = fields[0]
         if key == "*D_NET":
-            net = names.get(fields[1], fields[1]).replace(chr(92), "")
             if net in nets:
-                terms[net] = ([], [])
+                refusals.setdefault(net, "A18_SPEF_NET_INCOMPLETE")
+            net = names.get(fields[1], fields[1]).replace(chr(92), "") if len(fields) >= 2 else None
             section = None
-        elif key in {"*NAME_MAP", "*CAP", "*RES", "*CONN", "*END", "*PORTS"}:
+            if net is None:
+                absent_reason = "A18_SPEF_NET_HEADER_MALFORMED"
+            if net not in nets:
+                continue
+            total = number(fields[2]) if len(fields) == 3 else None
+            if net in seen or total is None:
+                terms.pop(net, None)
+                refusals[net] = "A18_SPEF_NET_HEADER_MALFORMED"
+            seen.add(net)
+            ground, capacitances, resistors = [], [], []
+        elif key == "*END":
+            if net in nets and net not in refusals:
+                if len(fields) != 1:
+                    refusals[net] = "A18_SPEF_NET_MALFORMED"
+                else:
+                    # OpenRCX prints both the total and the nonnegative CAP terms with %g.
+                    # Allow the combined rounding of the two six-significant-digit values.
+                    try:
+                        matches = (math.isfinite(math.fsum(ground))
+                                   and math.isclose(math.fsum(capacitances), total, rel_tol=1e-5))
+                    except OverflowError:
+                        matches = False
+                    if matches:
+                        terms[net] = (ground, resistors)
+                    else:
+                        refusals[net] = "A18_SPEF_CAP_TOTAL_MISMATCH"
+            net, section = None, None
+        elif key in {"*NAME_MAP", "*CAP", "*RES", "*CONN", "*PORTS"}:
             section = key
         elif section == "*NAME_MAP" and len(fields) == 2 and re.fullmatch(r"\*\d+", key):
             names[key] = fields[1]
-        elif net in terms:
-            ground, resistors = terms[net]
-            if section == "*CAP" and len(fields) == 3:
-                ground.append(float(fields[2]) * 1000)
-            elif section == "*RES" and len(fields) == 4:
-                resistors.append(float(fields[3]))
-    return terms
+        elif net in nets and net not in refusals and section in {"*CAP", "*RES"}:
+            widths = (3, 4) if section == "*CAP" else (4,)
+            value = number(fields[-1]) if len(fields) in widths and key.isascii() and key.isdecimal() else None
+            if value is None or (section == "*CAP" and not math.isfinite(value * 1000)):
+                refusals[net] = "A18_SPEF_NET_MALFORMED"
+            elif section == "*RES":
+                resistors.append(value)
+            else:
+                capacitances.append(value)
+                if len(fields) == 3:
+                    ground.append(value * 1000)
+    if net in nets:
+        refusals.setdefault(net, "A18_SPEF_NET_INCOMPLETE")
+    for name in nets - terms.keys():
+        refusals.setdefault(name, absent_reason)
+    return terms, refusals
 
 
 def _split_resistance(net, spef_resistors, odb):
@@ -96,7 +145,7 @@ def extract(odb_path, directory, openroad, config, selection, nets):
     labels = re.findall(r"Defined process_corner (\S+) with ext_model_index (\d+)", log.read_text())
     if len(labels) != 1:
         raise ValueError("OpenRCX did not report one extraction model")
-    terms = _spef_terms(spef, nets)
+    terms, refusals = _spef_terms(spef, nets)
     db = odb.dbDatabase.create()
     odb.read_db(db, str(extracted))
     block = db.getChip().getBlock()
@@ -112,4 +161,5 @@ def extract(odb_path, directory, openroad, config, selection, nets):
     extracted.unlink()
     return {"corner": {"pdk_default_corner": corner, "model": model, "index": int(index),
                        "rules": str(matches[0])},
-            "report": str(spef), "nets": values}
+            "report": str(spef), "nets": values,
+            **({"net_refusals": refusals} if refusals else {})}

@@ -291,5 +291,7 @@ def test_openrcx_reader_refuses_incomplete_net_by_name(tmp_path, tail, reason):
 *END
 """ + tail)
     terms, refusals = _spef_terms(path, {"intact", "affected"})
-    assert terms == {"intact": ([32.111], [60])}
+    assert terms.keys() == {"intact"}
+    assert terms["intact"][0] == pytest.approx([32.111])
+    assert terms["intact"][1] == [60]
     assert refusals == {"affected": reason}
