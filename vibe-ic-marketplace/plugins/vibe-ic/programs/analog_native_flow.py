@@ -161,37 +161,91 @@ class NativeCommands:
                 "native_environment": startup_environment}
 
 
+def _a18_electrical_requirements(declaration):
+    rows = []
+
+    def missing(requirement, **details):
+        rows.append({"requirement": requirement, "status": "NOT_MEASURED", "value": None,
+                     **details})
+
+    derivation = declaration.get("per_net_derivation", {})
+    if isinstance(derivation, dict):
+        for net, data in derivation.items():
+            if not isinstance(data, dict):
+                continue
+            for field, requirement, unit in (
+                ("CL_fF", "grounded_wire_capacitance", "fF"),
+                ("max_driver_thevenin_ohm", "driver_thevenin_resistance", "ohm"),
+                ("max_via_series_ohm", "via_series_resistance", "ohm"),
+                ("epsilon_V", "settling_error", "V"),
+            ):
+                if field in data:
+                    missing(requirement, net=net, declared={field: data[field]}, unit=unit)
+    coupling = declaration.get("coupling_limits_fF", {})
+    if isinstance(coupling, dict):
+        for net, limit in coupling.items():
+            missing("coupling_charge", net=net, declared={"coupling_limit_fF": limit,
+                    "aggressor_swing_max_V": declaration.get("aggressor_swing_max_V")})
+    requirements = declaration.get("new_electrical_co_requirements", [])
+    if isinstance(requirements, list):
+        for requirement in requirements:
+            if isinstance(requirement, str) and requirement.strip():
+                missing(requirement)
+    return rows
+
+
 def _a18_metrics(project, evidence):
-    """Compare native top connectivity and route lengths with declared limits."""
+    """Report the geometric length screen and the electrical evidence it cannot supply."""
+    from analog_macro_top_run import sensitive_route_nets
+
     keys = ("analog_top_pad_core_connectivity_errors", "analog_sensitive_route_constraints")
     rows = {key: {"status": "NOT_MEASURED", "reason": "Native measurement absent"} for key in keys}
     count = evidence.get("checks", {}).get(keys[0])
     if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
         rows[keys[0]] = {"status": "PASS" if count == 0 else "FAIL", "value": count, "unit": "count"}
     declaration = _read(Path(project) / "requirements/analog_top_route/analog_sensitive_route_constraints.json", {})
+    if not isinstance(declaration, dict):
+        return {"status": _aggregate(list(rows.values())), "metrics": rows}
+    nets = sensitive_route_nets(declaration)
     bounds, units = declaration.get("limits", {}), declaration.get("units", {})
+    bounds = bounds if isinstance(bounds, dict) else {}
+    units = units if isinstance(units, dict) else {}
     routes = evidence.get("route_measurements", [])
-    if (isinstance(bounds, dict) and bounds and isinstance(units, dict)
-            and isinstance(routes, list) and routes
-            and len({row.get("net") for row in routes}) == len(routes)
-            and {row.get("net") for row in routes} == set(bounds) == set(units)):
-        comparisons = []
-        for row in routes:
-            net = row["net"]
-            value, limits = row.get("length_um"), bounds[net]
-            result = {"net": net, "value": value, "unit": "um", "status": "NOT_MEASURED"}
-            if (units[net] == "um" and isinstance(value, (int, float))
-                    and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-                    and isinstance(limits, dict)):
-                low, high = limits.get("min"), limits.get("max")
-                declared = [limit for limit in (low, high) if limit is not None]
-                if (declared and all(isinstance(limit, (int, float))
-                        and not isinstance(limit, bool) and math.isfinite(limit) for limit in declared)
-                        and (low is None or high is None or low <= high)):
-                    result["status"] = "FAIL" if (low is not None and value < low
-                        or high is not None and value > high) else "PASS"
-            comparisons.append(result)
-        rows[keys[1]] = {"status": _aggregate(comparisons), "routes": comparisons}
+    routes = routes if isinstance(routes, list) else []
+    by_net = {row["net"]: row.get("length_um") for row in routes
+              if isinstance(row, dict) and isinstance(row.get("net"), str)}
+    comparisons = []
+    for net in sorted(nets):
+        value, limits = by_net.get(net), bounds.get(net)
+        result = {"net": net, "value": value, "unit": "um", "status": "NOT_MEASURED"}
+        missing = []
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value < 0):
+            result["value"] = None
+            missing.append("valid native length")
+        low, high = (limits.get("min"), limits.get("max")) if isinstance(limits, dict) else (None, None)
+        declared = {edge: limit for edge, limit in (("min", low), ("max", high)) if limit is not None}
+        if (not declared or not all(isinstance(limit, (int, float)) and not isinstance(limit, bool)
+                and math.isfinite(limit) for limit in declared.values())
+                or low is not None and high is not None and low > high):
+            missing.append("valid declared bound")
+        else:
+            result["limit"] = declared
+        if units.get(net) != "um":
+            missing.append("declared length unit (um)")
+        if missing:
+            result["missing"] = f"{net}: " + ", ".join(missing)
+        else:
+            result["status"] = "FAIL" if (low is not None and value < low
+                                           or high is not None and value > high) else "PASS"
+        comparisons.append(result)
+    electrical = _a18_electrical_requirements(declaration)
+    if nets or electrical:
+        valid_population = len(routes) == len(by_net) and by_net.keys() <= nets
+        length_status = _aggregate(comparisons) if valid_population else "NOT_MEASURED"
+        rows[keys[1]] = {"status": _aggregate([{"status": length_status}, *electrical]),
+                         "length_status": length_status, "routes": comparisons,
+                         "electrical_requirements": electrical}
     return {"status": _aggregate(list(rows.values())), "metrics": rows}
 
 

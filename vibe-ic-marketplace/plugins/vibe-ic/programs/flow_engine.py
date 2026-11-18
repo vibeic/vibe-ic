@@ -734,6 +734,19 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 "status": "OBSERVED", "missing_document_targets": [check["metric"]],
                 "reason": "No document acceptance bounds; native measurements are retained."})
             continue
+        if (check["metric"] == "analog_sensitive_route_constraints"
+                and check.get("operator") == "within_declared_bounds"):
+            report = metrics.get(check["metric"])
+            if isinstance(report, dict) and "length_status" in report:
+                electrical = report["electrical_requirements"]
+                status = report["status"]
+                observed.append({**check, "status": status, "value": None, "limit": None,
+                    "length_screen": {"status": report["length_status"], "routes": report["routes"]},
+                    "electrical_requirements": electrical,
+                    **({"missing": "Declared electrical route evidence is incomplete" if electrical
+                        else "Native route length or original bound is missing or invalid"}
+                       if status == "NOT_MEASURED" else {})})
+                continue
         limit = check.get("limit")
         if check.get("limit_config"):
             limit = config.get(check["limit_config"])

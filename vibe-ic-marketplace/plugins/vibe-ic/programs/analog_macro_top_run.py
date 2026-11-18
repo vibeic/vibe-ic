@@ -25,10 +25,18 @@ STEPS = (
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 
 
+def sensitive_route_nets(declaration):
+    """Take the population from all existing net declarations, including length-only inputs."""
+    return {net for field in ("per_net_derivation", "coupling_limits_fF", "limits", "units")
+            for entries in (declaration.get(field),) if isinstance(entries, dict)
+            for net in entries}
+
+
 def _route_measurements(project, odb_path, directory):
-    declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
-    limits = json.loads(declaration.read_text()).get("limits", {}) if declaration.is_file() else {}
-    if not isinstance(limits, dict) or not limits or not Path(odb_path).is_file():
+    path = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
+    declaration = json.loads(path.read_text()) if path.is_file() else {}
+    nets = sensitive_route_nets(declaration) if isinstance(declaration, dict) else set()
+    if not nets or not Path(odb_path).is_file():
         return []
     import odb
     db = odb.dbDatabase.create()
@@ -37,7 +45,7 @@ def _route_measurements(project, odb_path, directory):
     rows = []
     for net in block.getNets():
         wire = net.getWire()
-        if (net.getName() in limits and wire is not None and not net.isSpecial()
+        if (net.getName() in nets and wire is not None and not net.isSpecial()
                 and net.getSigType() not in ("POWER", "GROUND")):
             rows.append({"net": net.getName(), "length_um": block.dbuToMicrons(wire.getLength())})
     write_json(directory / "native-route-lengths.json", rows)

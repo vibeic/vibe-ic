@@ -103,6 +103,10 @@ def test_incomplete_measurements_refuse(carrier, fault):
     result = run()
     assert result["measurements"]["status"] == "NOT_MEASURED", result
     assert result["status"] == "NOT_MEASURED", result
+    if fault == "wrong_unit":
+        row, = result["measurements"]["metrics"]["analog_sensitive_route_constraints"]["routes"]
+        assert row["value"] == 9 and row["unit"] == "um"
+        assert "declared length unit" in row["missing"]
 
 
 def test_producer_failure_survives_missing_limits(carrier):
@@ -153,3 +157,71 @@ def test_partial_measurements_remain_visible(carrier):
     assert result["measurements"]["status"] == "NOT_MEASURED", result
     assert rows["analog_top_pad_core_connectivity_errors"]["status"] == "PASS", result
     assert rows["analog_sensitive_route_constraints"]["status"] == "NOT_MEASURED", result
+
+
+
+@pytest.mark.parametrize("lengths,expected", [
+    ({"VREF": 9, "BIAS": 20}, "PASS"),
+    ({"VREF": 11, "BIAS": 20}, "FAIL"),
+    ({"VREF": 9}, "NOT_MEASURED"),
+    ({"VREF": 9, "BIAS": 20}, "ELECTRICAL_MISSING"),
+    ({"VREF": 9}, "BOUND_AND_UNIT_MISSING"),
+])
+def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, expected):
+    import flow_engine as engine
+    import flow_native_analog as bridge
+    from test_flow_native_analog import CapturedCommands
+
+    project, evidence, run = carrier
+    bounds = {"VREF": {"max": 10}, "BIAS": {"min": 20}}
+    declaration = {"limits": bounds.copy(), "units": dict.fromkeys(bounds, "um")}
+    electrical = expected in ("ELECTRICAL_MISSING", "BOUND_AND_UNIT_MISSING")
+    missing_bound = expected == "BOUND_AND_UNIT_MISSING"
+    if electrical:
+        declaration.update(per_net_derivation={net: {
+            "CL_fF": 30, "max_driver_thevenin_ohm": 100, "max_via_series_ohm": 10,
+            "epsilon_V": 1e-6} for net in bounds},
+            coupling_limits_fF=dict.fromkeys(bounds, 0.01),
+            new_electrical_co_requirements=["Supply disturbance input-referred gain <= 1 V/V.",
+                                            "Acquisition window and switch Ron must be verified."])
+        expected = "NOT_MEASURED"
+    if missing_bound:
+        del declaration["limits"]["BIAS"]
+        del declaration["units"]["BIAS"]
+    put(project, LIMITS, declaration)
+    put(project, "phase1/generated_docs/L5_ADI_SPEC.json",
+        {"analog_blocks": [{"name": "core", "type": "ldo"}, {"name": "peer", "type": "ldo"}]})
+    evidence["route_measurements"] = [
+        {"net": net, "length_um": length} for net, length in lengths.items()
+    ]
+    monkeypatch.setattr(native, "_dispatch", lambda *args: {**run(), "native_ran": True})
+    name = "analog_top_interconnect_pads_and_power"
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == name)
+    output = project / "steps" / name
+    output.mkdir(parents=True)
+    result = bridge.execute(project, output, {"step": name}, CapturedCommands(output))
+    measured = engine.measure(row["checks"], result["metrics"], {},
+                              {"analog_physical": True, "digital_physical": False}, project)
+    route = next(item for item in measured if item["metric"] == "analog_sensitive_route_constraints")
+    assert route["status"] == expected
+    screen = route["length_screen"]
+    assert screen["status"] == ("PASS" if electrical and not missing_bound else expected)
+    if screen["status"] != "NOT_MEASURED":
+        assert {item["net"]: item["value"] for item in screen["routes"]} == lengths
+        assert {item["net"]: item["limit"] for item in screen["routes"]} == bounds
+    if missing_bound:
+        bias = next(item for item in screen["routes"] if item["net"] == "BIAS")
+        assert bias["status"] == "NOT_MEASURED" and bias["unit"] == "um"
+        assert "bound" in bias["missing"] and "unit" in bias["missing"]
+    if electrical:
+        rows = route["electrical_requirements"]
+        assert all(item["status"] == "NOT_MEASURED" and item["value"] is None for item in rows)
+        for net in bounds:
+            assert {item["requirement"] for item in rows if item.get("net") == net} == {
+                "grounded_wire_capacitance", "driver_thevenin_resistance", "via_series_resistance",
+                "settling_error", "coupling_charge"}
+        assert {item["requirement"] for item in rows if "net" not in item} == set(
+            declaration["new_electrical_co_requirements"])
+
+    assert len(result["native_steps"]) == 1 and result["native_steps"][0]["ran"] is True
+    assert engine.evaluate(engine.ToolResult(**result), measured) == expected
