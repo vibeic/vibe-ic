@@ -517,13 +517,13 @@ def test_a_retried_crash_reaches_the_row_detail(tmp_path, monkeypatch):
     assert "died by a signal 1 time(s)" in detail and "faults 0-1 exit -11" in detail
 
 
-def _second_simulator_inputs(tmp_path, monkeypatch, *, golden_errors=0, omit_fault=False):
+def _second_simulator_inputs(tmp_path, monkeypatch, *, golden_errors=0, omit_fault=False, golden_checks=2):
     from types import SimpleNamespace
     netlist = tmp_path / "chip.v"
     netlist.write_text("module chip(a,y);\n input a;\n output y;\n assign y=a;\n endmodule")
     (tmp_path / "production_fault_grade_tb.v").write_text("module production_fault_grade_tb; endmodule")
     (tmp_path / "events.waits").write_text("0000000000000010\n")
-    primary = {"netlist": str(netlist), "top": "chip", "classes": {
+    primary = {"netlist": str(netlist), "top": "chip", "fault_free": {"checks": 2, "mismatches": 0}, "classes": {
         "detected": ["a sa0", "y sa0"], "possibly_detected": [], "undetected": ["a sa1", "y sa1"]}}
     monkeypatch.setattr(grader.shutil, "which", lambda name: "/bin/xezim")
     commands = []
@@ -533,7 +533,7 @@ def _second_simulator_inputs(tmp_path, monkeypatch, *, golden_errors=0, omit_fau
         first = int(next(arg.split("=")[1] for arg in command if arg.startswith("+FIRST=")))
         last = int(next(arg.split("=")[1] for arg in command if arg.startswith("+LAST=")))
         if first < 0:
-            text = f"FAULT_GRADE -1 0 0 0 2 2 {golden_errors}\n"
+            text = f"FAULT_GRADE -1 0 0 0 2 {golden_checks} {golden_errors}\n" if golden_checks is not None else ""
         else:
             text = "".join(f"FAULT_GRADE {fault} {int(fault < 2)} {int(fault < 2)} 0 2 2 0\n"
                            for fault in range(first, last + 1) if not (omit_fault and fault == 3))
@@ -583,7 +583,7 @@ def test_matching_second_simulator_is_a_measured_comparison(tmp_path, monkeypatc
     assert observed["disagreements"] == []
 
 
-@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("requested", [False, True, "launch_error", "observation_error"])
 def test_second_comparison_is_opt_in_and_keeps_first_verdict(tmp_path, monkeypatch, requested):
     import flow_native_verification
     import sdf_gate_sim
@@ -605,9 +605,18 @@ def test_second_comparison_is_opt_in_and_keeps_first_verdict(tmp_path, monkeypat
         "status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
         "classes": {"detected": ["g.Z sa1"], "possibly_detected": [], "undetected": ["g.Z sa0"]}})
     monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
-    calls = []
+    calls, primary_saved = [], []
     def compare(*args, **kwargs):
         calls.append(True)
+        if isinstance(requested, str):
+            saved = next((tmp_path / "replay").rglob("production_test_grade.json"), None)
+            primary_saved.append(saved is not None)
+            if saved is not None:
+                data = json.loads(saved.read_text())
+                assert data["status"] == "PASS" and data["detected"] == 1
+            if requested == "launch_error":
+                raise OSError(8, "Exec format error")
+            raise RuntimeError("observer failed")
         return {"status": "NOT_MEASURED", "qualified": False, "detail": "Second engine not qualified: disagreement."}
     monkeypatch.setattr(grader, "second_simulator", compare)
     clock = iter([0.0, 722.0, 3281.0])
@@ -615,11 +624,39 @@ def test_second_comparison_is_opt_in_and_keeps_first_verdict(tmp_path, monkeypat
     metrics, steps, detail = flow_atpg._production_test_grading(
         tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
     assert calls == ([True] if requested else [])
+    if isinstance(requested, str):
+        assert primary_saved == [True]
     assert steps[0]["status"] == "PASS" and metrics["production_test_detected"] == 1
     report = json.loads(next((tmp_path / "replay").rglob("production_test_grade.json")).read_text())
     assert report["second_simulator"]["status"] == "NOT_MEASURED"
     if requested:
-        assert "not qualified" in detail and "NOT_MEASURED" in detail
+        reason = ("Exec format error" if requested == "launch_error" else
+                  "observer failed" if requested == "observation_error" else "not qualified")
+        assert reason in detail and "NOT_MEASURED" in detail
+        assert metrics["production_test_coverage_lower"] == 50.0
+        assert metrics["production_test_coverage_upper"] == 100.0
+        assert report["status"] == "PASS" and report["classes"]["detected"] == ["g.Z sa1"]
         assert "722.00 s -> 3281.00 s" in detail and "2559.00 s" in detail
     else:
         assert "not requested" in report["second_simulator"]["detail"]
+
+
+@pytest.mark.parametrize("first_golden", [{"checks": 20}, {}, {"checks": None}])
+def test_second_golden_must_cover_the_first_compare_population(tmp_path, monkeypatch, first_golden):
+    primary, commands = _second_simulator_inputs(tmp_path, monkeypatch, golden_checks=1)
+    primary["fault_free"] = first_golden
+    primary["classes"] = {"detected": ["a sa0", "a sa1"], "possibly_detected": [],
+                          "undetected": ["y sa0", "y sa1"]}
+    before = json.dumps(primary)
+    observed = grader.second_simulator(primary, [], tmp_path, jobs=2)
+    assert observed["status"] == "NOT_MEASURED" and observed["qualified"] is False
+    assert "golden compare count" in observed["detail"].lower()
+    assert "counts" not in observed and len(commands) == 1
+    assert json.dumps(primary) == before
+
+
+def test_missing_second_golden_count_is_not_measured(tmp_path, monkeypatch):
+    primary, commands = _second_simulator_inputs(tmp_path, monkeypatch, golden_checks=None)
+    observed = grader.second_simulator(primary, [], tmp_path)
+    assert observed["status"] == "NOT_MEASURED" and observed["qualified"] is False
+    assert "counts" not in observed and len(commands) == 1

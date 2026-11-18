@@ -896,10 +896,15 @@ def _production_test_grading(project, directory, *, state, config):
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
     report["structural_classes"] = classes
     report["pad_parametric"] = {"covered": covered, "ignored_already_detected_by_scan": ignored}
+    (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     first_seconds = time.monotonic() - started
     if os.environ.get("VIBEIC_SECOND_FAULT_SIMULATOR") == "xezim":
-        report["second_simulator"] = grader.second_simulator(report, [*closure["files"], stub_file], work,
-                                                           jobs=os.cpu_count() or 1)
+        try:
+            report["second_simulator"] = grader.second_simulator(report, [*closure["files"], stub_file], work,
+                                                               jobs=os.cpu_count() or 1)
+        except Exception as exc:
+            report["second_simulator"] = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True,
+                                          "qualified": False, "detail": f"Second engine failed: {type(exc).__name__}: {exc}"}
         total_seconds = time.monotonic() - started
         report["runtime_seconds"] = {"first_grading": first_seconds, "with_second_comparison": total_seconds,
                                      "added_comparison": total_seconds - first_seconds}

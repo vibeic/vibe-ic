@@ -312,8 +312,14 @@ def second_simulator(primary, models, directory, *, jobs=1):
     code, golden = run((-1, -1))
     report["fault_free"] = {"exit": code, **({"checks": golden[-1][4], "mismatches": golden[-1][5]}
                                            if -1 in golden else {})}
-    if code or -1 not in golden or not golden[-1][4] or golden[-1][5]:
-        report["detail"] = "Xezim fault-free replay did not match every compare; no cross-grading."
+    if code or -1 not in golden or golden[-1][5]:
+        report["detail"] = ("Xezim fault-free replay failed, lacks a golden compare count, "
+                            "or has compare mismatches; no cross-grading.")
+        return report
+    first_checks = (primary.get("fault_free") or {}).get("checks")
+    if not first_checks or not golden[-1][4] or golden[-1][4] != first_checks:
+        report["detail"] = (f"Golden compare count missing or different: first engine {first_checks}, "
+                            f"second engine {golden[-1][4]}; no cross-grading.")
         return report
     size = max(1, -(-len(names) // max(1, jobs)))
     spans = [(first, min(len(names), first + size) - 1) for first in range(0, len(names), size)]
