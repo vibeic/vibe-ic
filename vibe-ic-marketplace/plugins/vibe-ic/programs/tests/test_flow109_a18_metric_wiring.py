@@ -225,3 +225,39 @@ def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, 
 
     assert len(result["native_steps"]) == 1 and result["native_steps"][0]["ran"] is True
     assert engine.evaluate(engine.ToolResult(**result), measured) == expected
+
+
+
+@pytest.mark.parametrize("ground,via,wire,wanted", [
+    (2, 4, 5, ("PASS", "PASS", "PASS")),
+    (20, 14, 25, ("FAIL", "NOT_MEASURED", "NOT_MEASURED")),
+    (None, None, None, ("NOT_MEASURED", "NOT_MEASURED", "NOT_MEASURED")),
+])
+def test_native_cr_publishes_only_the_extracted_model(carrier, ground, via, wire, wanted):
+    from flow_engine import TABLE, measure, read_json
+
+    project, evidence, run = carrier
+    put(project, LIMITS, {"limits": {"VREF": {"max": 10}}, "units": {"VREF": "um"},
+        "assumptions": {"C_envelope_fF_per_um": 1, "R_envelope_ohm_per_um": 2},
+        "per_net_derivation": {"VREF": {"CL_fF": 30, "tau_max_s": 5e-9,
+            "max_via_series_ohm": 10, "max_driver_thevenin_ohm": 100, "epsilon_V": 1e-6}}})
+    corner = {"model": "MinMax0", "index": 0, "pdk_default_corner": "nominal"}
+    if ground is not None:
+        evidence["route_electrical"] = {"corner": corner, "nets": {"VREF": {
+            "grounded_C_fF": ground, "via_R_ohm": via, "wire_R_ohm": wire}}}
+    rich = run()["measurements"]["metrics"]
+    contract = next(row for row in read_json(TABLE)["steps"]
+                    if row["name"] == "analog_top_interconnect_pads_and_power")
+    record = next(row for row in measure(contract["checks"], rich, {},
+                  {"analog_physical": True, "digital_physical": False}, project)
+                  if row["metric"] == "analog_sensitive_route_constraints")
+    assert record["status"] == ("FAIL" if wanted[0] == "FAIL" else "NOT_MEASURED")
+    items = {row["requirement"]: row for row in record["electrical_requirements"]}
+    for key, status, value in zip(("grounded_wire_capacitance", "via_series_resistance",
+                                  "wire_series_resistance"), wanted, (ground, via, wire)):
+        assert items[key]["status"] == status and items[key]["value"] == value
+    assert items["settling_error"]["status"] == "NOT_MEASURED"
+    assert items["driver_thevenin_resistance"]["status"] == "NOT_MEASURED"
+    if ground is not None:
+        assert record["extraction"]["corner"] == corner
+        assert items["Other PVT corners were not extracted"]["status"] == "NOT_MEASURED"

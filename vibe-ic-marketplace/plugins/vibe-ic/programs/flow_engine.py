@@ -749,6 +749,7 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 observed.append({**check, "status": status, "value": None, "limit": None,
                     "length_screen": {"status": report["length_status"], "routes": report["routes"]},
                     "electrical_requirements": electrical,
+                    **({"extraction": report["extraction"]} if report.get("extraction") else {}),
                     **({"missing": "Declared electrical route evidence is incomplete" if electrical
                         else "Native route length or original bound is missing or invalid"}
                        if status == "NOT_MEASURED" else {})})
