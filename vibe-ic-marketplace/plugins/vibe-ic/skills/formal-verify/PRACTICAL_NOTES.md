@@ -14,11 +14,9 @@ sby -f design.sby
 
 ## Available Solvers
 
-| Solver | Path | Status | Best for |
-|--------|------|--------|----------|
-| yices | `/foss/tools/yosys/bin/yices` | ✅ Recommended | General use, fast |
-| z3 | — | ❌ Not in container | Would be better for large designs |
-| boolector | — | ❌ | Bit-vector heavy designs |
+Which engines run on the current image is stated in one place: SKILL.md,
+"Engines on the image" (bitwuzla and yices run on vibeic-eda 0.5.2/0.5.3; z3 and
+boolector are not shipped).
 
 ---
 

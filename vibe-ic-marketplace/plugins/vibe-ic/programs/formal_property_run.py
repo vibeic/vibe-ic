@@ -1090,6 +1090,19 @@ _PRAGMA_TASK_RE = re.compile(
     re.MULTILINE)
 
 
+_BLOCK_COMMENT_OR_STRING_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.DOTALL)
+
+
+def _pragma_text(text: str) -> str:
+    """Only the `//` comments that ARE pragmas, everything else blanked (pure).
+    A `@task` / `@observe` pragma is a `//` comment that starts with the token;
+    the token inside a block comment, a string, prose, or behind a second `//`
+    (a commented-out pragma) is not one."""
+    return _BLOCK_COMMENT_OR_STRING_RE.sub(
+        lambda m: m.group(0) if re.match(r"//[ \t]*@", m.group(0)) else
+        re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
 def parse_harness_pragmas(text: str) -> dict:
     """Extract the strengthened-harness directives (pure). A harness is treated
     as invariant-strengthened if it carries the `@invariant-harness` marker OR
@@ -1103,7 +1116,7 @@ def parse_harness_pragmas(text: str) -> dict:
     chparams = [(m.group("name"), m.group("val"))
                 for m in _PRAGMA_CHPARAM_RE.finditer(text)]
     tasks = []
-    for m in _PRAGMA_TASK_RE.finditer(text):
+    for m in _PRAGMA_TASK_RE.finditer(_pragma_text(text)):
         tasks.append({
             "name": m.group("name"),
             "mode": m.group("mode"),
@@ -1860,7 +1873,7 @@ def parse_observers(text: str) -> List[Tuple[str, str]]:
     """`// @observe <wire> = <inst>.<net>` pragmas of a harness (pure) — only
     the ones read WHOLE. See `unreadable_observers` for the rest."""
     out = []
-    for m in _OBSERVE_LINE_RE.finditer(text):
+    for m in _OBSERVE_LINE_RE.finditer(_pragma_text(text)):
         b = _OBSERVE_BODY_RE.match(m.group("rest"))
         if b:
             out.append((b.group("lhs"), b.group("rhs")))
@@ -1869,7 +1882,7 @@ def parse_observers(text: str) -> List[Tuple[str, str]]:
 
 def unreadable_observers(text: str) -> List[str]:
     """Every `@observe` pragma this program cannot read whole (pure)."""
-    return [m.group(0).strip() for m in _OBSERVE_LINE_RE.finditer(text)
+    return [m.group(0).strip() for m in _OBSERVE_LINE_RE.finditer(_pragma_text(text))
             if not _OBSERVE_BODY_RE.match(m.group("rest"))]
 
 
