@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import vibeic_temp as tempfile
 import os
+import stat
+from collections import deque
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -579,6 +581,56 @@ def validate_matrix_declaration(
     return report
 
 
+def _protected_compiler(launcher: Path, excluded: tuple[Path, ...]) -> Path:
+    """Validate the lookup chain before returning its canonical executable."""
+    current = Path('/')
+    parts = deque(launcher.parts[1:])
+    links = 0
+    while True:
+        info = current.lstat()
+        is_link = stat.S_ISLNK(info.st_mode)
+        # Linux symlink mode bits are synthesized as 0777, not permissions.
+        # A link's owner and the checked parent directory protect its entry.
+        if (info.st_uid != 0 or any(current.is_relative_to(p) for p in excluded)
+                or (not is_link and info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))):
+            raise ValueError(current)
+        if is_link:
+            links += 1
+            if links > 40:  # Linux's maximum symlink traversal count.
+                raise ValueError(current)
+            target = current.readlink()
+            current = Path('/') if target.is_absolute() else current.parent
+            parts.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+        elif not parts:
+            if not stat.S_ISREG(info.st_mode) or not os.access(current, os.X_OK, effective_ids=True):
+                raise ValueError(current)
+            return current
+        else:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError(current)
+            part = parts.popleft()
+            current = current.parent if part == '..' else current / part
+
+
+def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
+    cwd = Path.cwd()
+    for directory in os.get_exec_path():
+        launcher = cwd / directory / 'iverilog'
+        try:
+            launcher.lstat()
+        except FileNotFoundError:
+            continue
+        denied = [Path.home(), _vtmp.root(), Path('/tmp'), Path('/var/tmp'), Path('/dev/shm')]
+        denied.extend(Path(v) for key in ('TMPDIR', 'VIBEIC_RUN_DIR', 'VIBEIC_EXEC_TMP')
+                      if (v := os.environ.get(key)))
+        denied.extend(p for p in roots if p is not None)
+        if cwd != Path('/'):
+            denied.append(cwd)
+        excluded = tuple(path for p in denied for path in (cwd / p, p.resolve()))
+        return str(_protected_compiler(launcher, excluded))
+    return None
+
+
 def run_elaboration_matrix(
     candidate_path: Path,
     top: str,
@@ -586,6 +638,8 @@ def run_elaboration_matrix(
     *,
     original_source: Optional[Any],
     timeout: int = 30,
+    runtime_root: Optional[Path] = None,
+    run_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     candidate_path = Path(candidate_path).resolve()
     candidate_source = candidate_path.read_text(errors="replace")
@@ -607,17 +661,17 @@ def run_elaboration_matrix(
         # A deleted supported branch is a candidate finding. Keep the declared
         # matrix rows visible, but do not pretend to have run invalid evidence.
         return report
-    compiler = shutil.which("iverilog")
+    try:
+        compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        report["verdict"] = "REFUSED"
+        report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
+        return report
     if compiler is None:
         report["verdict"] = "NOT_MEASURED"
         report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": "iverilog is unavailable"})
         return report
     rows = _matrix_rows(declaration)
-    compiler = str(Path(compiler).resolve())
-    if not (compiler.startswith("/usr/bin/") or compiler.startswith("/usr/local/bin/") or compiler.startswith("/foss/")):
-        report["verdict"] = "REFUSED"
-        report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": compiler})
-        return report
     compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     macro_bindings = declaration.get("macro_bindings", {})
     parameter_bindings = declaration.get("parameter_bindings", {})
@@ -1223,6 +1277,7 @@ def validate_normal_repair_contract(
     requirement_sources: Optional[Mapping[str, str]] = None,
     require: bool = True,
     runtime_root: Optional[Path] = None,
+    run_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Single blocking consumer binding declared proofs before an emit is accepted.
 
@@ -1265,7 +1320,8 @@ def validate_normal_repair_contract(
                 {"code": "MATRIX_INPUT_MISSING", "message": "matrix consumer lacks candidate path or top"}]}
         else:
             result["elaboration_matrix"] = run_elaboration_matrix(
-                candidate_path, top, matrix, original_source=original_source)
+                candidate_path, top, matrix, original_source=original_source,
+                runtime_root=runtime_root, run_root=run_root)
         if result["elaboration_matrix"]["verdict"] != "PASS" and result["verdict"] == "PASS":
             result["verdict"] = result["elaboration_matrix"]["verdict"]
         result["findings"].extend(result["elaboration_matrix"].get("findings", []))

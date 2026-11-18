@@ -10064,6 +10064,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         preimage = bio.collect(
             fmt, pid, staged, supplied_rtl=True,
             repair_contract=provenance["repair_contract"], require_repair_contract=True,
+            run_root=run_p,
             required_top=_required_scorer_top(_entry(bench), fmt))
         if not preimage.get("ok") or (preimage.get("repair_contract") or {}).get("verdict") != "PASS":
             refuse("author preimage contract failed: " + str(preimage.get("reason")))
@@ -10110,7 +10111,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         got = _collect_runner_result(
             process, argv, fmt, pid, staged, supplied_rtl=True,
             repair_contract=output_contract,
-            require_repair_contract=True)
+            require_repair_contract=True, run_root=run_p)
         _write_immutable_json(archive / "runner_result.json", {
             "argv": argv, "rc": process.rc, "error": process.error,
             "runner_diagnostics": got.get("runner_diagnostics"),

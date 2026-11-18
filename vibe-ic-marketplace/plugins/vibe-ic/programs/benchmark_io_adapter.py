@@ -353,7 +353,8 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
             supplied_rtl: bool = False,
             required_top: Optional[str] = None,
             repair_contract=None,
-            require_repair_contract: bool = False) -> Dict[str, Any]:
+            require_repair_contract: bool = False,
+            run_root: Optional[Path] = None) -> Dict[str, Any]:
     """The answer artefact, in the shape the scorer reads — or a refusal.
 
     Always step 1's RTL (`phase2/stage1/rtl/*`) — measured: every open RTL
@@ -700,7 +701,7 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
                         original_source=source_for_matrix or source_for_structural,
                         top=top,
                         requirement_sources=requirement_sources,
-                        runtime_root=project,
+                        runtime_root=project, run_root=run_root,
                         require=True)))
         # Ordinary benchmark dispatch must consume both independently-bound
         # contracts immediately before completion; a single opt-in half is not
