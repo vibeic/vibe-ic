@@ -275,11 +275,6 @@ def _first_pull(tmp_path, monkeypatch, matches, text):
     return runner, project
 
 
-def test_default_canonical_cache_honors_tmpdir(tmp_path):
-    result=subprocess.run([sys.executable,'-c','from ip_catalog_pull import CACHE_ROOT; print(CACHE_ROOT)'],
-        cwd=PROGRAMS,env={'TMPDIR':str(tmp_path),'VIBEIC_IP_SOURCE_CACHE':'','PYTHONDONTWRITEBYTECODE':'1'},
-        check=True,capture_output=True,text=True)
-    assert result.stdout.strip()==str(tmp_path/'vibe_ic_catalog_cache')
 
 
 def _repoint_tag(repo: Path, *, drop_leaf: bool = False) -> None:

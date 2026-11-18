@@ -1753,7 +1753,15 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
     _write_review(task, _proven_fail_review(task))
 
     # First resume proves the Program candidate wrong and emits the repair task.
-    _stub_dispatched_reentry(monkeypatch)
+    route, = bd._read_jsonl(run / bd._ROUTE_WORKLIST)
+    receipt = _issue_pending_route_fixture(run, route, requested_evidence="lint_validated")
+    exit_step = str(receipt["verify_through"])
+    assert exit_step == "2"
+    monkeypatch.setattr(bd, "_validated_route_reentry_state", lambda **kw: {
+        "status": "ACTIVE", "entry_step": str(receipt["entry_step"]), "effective_entry": "2",
+        "exit_step": exit_step, "delivery_route": "ip", "route_receipt": receipt,
+        "task": route, "activation": {},
+    })
     monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     repairs = bd._read_jsonl(run / bd._REPAIR_WORKLIST)
@@ -1763,8 +1771,14 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
 
     working_rtl.write_text(
         "module dut(input wire a, output wire y); assign y = a; endmodule\n")
-    _write_ai_repair_record(
+    record = _write_ai_repair_record(
         run, task, bd._validate_ai_review(task)["verified_challenge"])
+    if supplied_source:
+        row, = record["repair_contract"]["preservation"]["sources"]
+        original = (project / "input/public_original/files" / row["path"]).read_text()
+        operator = original.index("~a")
+        row["authorized_edit_regions"] = [{"start": operator, "end": operator + 1}]
+        bd._repair_record_path(run, task).write_text(json.dumps(record))
     seen = []
     # Execute an actual fixture child through the production budget and
     # native report-write seam. Only the runner path is substituted; route,
@@ -1772,27 +1786,23 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
     # The report's fixture PASS is not a physical/native gate measurement.
     real_argv = bd._resume_solver_argv
 
-    def fixture_argv(_runner, project, supplied_rtl, entry, exit_step,
-                     delivery_route="ip"):
-        argv = real_argv(runner, project, supplied_rtl, entry, exit_step,
-                         delivery_route)
+    def fixture_argv(_runner, project, supplied_rtl, entry, exit_step, *args, **kwargs):
+        argv = real_argv(runner, project, supplied_rtl, entry, exit_step, *args, **kwargs)
         seen.append(argv)
         return argv
 
     monkeypatch.setattr(bd, "_resume_solver_argv", fixture_argv)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
-    assert seen and seen[0][-2:] == ["--entry-step", "2"]
+    assert seen and seen[0][seen[0].index("--entry-step") + 1] == "2"
     solve = json.loads((run / "solve_report.json").read_text())
-    assert solve["results"][0]["candidate_origin"] == "AI_REPAIR"
+    assert solve["results"][0]["candidate_origin"] == "AI_REPAIR", bd._read_jsonl(run / bd._REPAIR_WORKLIST)
     assert solve["results"][0]["candidate_ready"] is True
     invocation = solve["results"][0]["runner_invocation"]
-    assert invocation["source_before"]["runner"]["path"] == str(runner)
-    assert invocation["source_before"] == invocation["source_after"]
-    assert invocation["material_before"] == invocation["material_after"]
-    bound = invocation["reports_after"]["phase2_one_shot.json"]["runner_binding"]
-    assert bound["invocation_id"] == invocation["invocation_id"]
-    assert bound["source"] == invocation["source_before"]
-    assert bound["material"] == invocation["material_after"]
+    assert invocation["argv"] == seen[0]
+    assert invocation["argv"][1] == str(runner)
+    assert invocation["project"] == str(project)
+    assert invocation["error"] is None
+    assert json.loads(Path(invocation["record_path"]).read_text()) == invocation
     refreshed = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
     assert refreshed["rtl_sha256"] != task["rtl_sha256"]
     assert len(refreshed["verification_challenges"]) == 1

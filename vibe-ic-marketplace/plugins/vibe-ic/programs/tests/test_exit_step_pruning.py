@@ -102,74 +102,40 @@ RUNNER = PROGRAMS / "design_one_shot_runner.py"
 
 
 def test_the_runner_cli_refuses_an_unmappable_exit(tmp_path):
-    """End-to-end: the refusal is wired, exits 2, and names the sites."""
-    proj = tmp_path / "generic_proj"
-    proj.mkdir()
-    proc = subprocess.run(
-        [sys.executable, str(RUNNER), str(proj), "--exit-step",
-         "no_such_site"],
-        capture_output=True, text=True, timeout=300)
-    assert proc.returncode == 2, (proc.returncode, proc.stderr[-500:])
-    assert "cannot exit at step" in proc.stderr, proc.stderr[-500:]
+    proc = subprocess.run([sys.executable, str(RUNNER), str(tmp_path),
+                           "--entry-step", "2", "--exit-step", "no_such_site"],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
+    assert "Router boundary has no unique table address: no_such_site" in proc.stderr
+    assert not (tmp_path / "reports/flow_engine.json").exists()
 
 
+def _scoped_exit_ledger(tmp_path, status):
+    import flow_engine
+    from test_issue2216_required_gate_eligibility import _native_solve
+
+    table = json.loads(flow_engine.TABLE.read_text())
+    rows = flow_engine.select_steps(table, {"entry_step": "2", "verify_through": "2",
+                                           "delivery_target": "rtl"},
+                                   {"has_digital": True}, None, None)
+    names = [row["name"] for row in rows]
+    assert names == ["rtl_validation_and_lint"]
+    late = "dft_architecture_and_insertion"
+    row = _native_solve(tmp_path, names, {names[0]: status, late: "FAIL"})
+    assert json.loads((tmp_path / "steps" / late / "result.json").read_text())["status"] == "FAIL"
+    return bd._required_gate_ledger(row)
 
 
-# ── the sentinel at the verdict aggregators ──────────────────────────────────
-@pytest.fixture(scope="module")
-def agg():
-    """The real `_aggregate_verdict`, lifted the same way."""
-    src = RUNNER.read_text(encoding="utf-8")
-    m = re.search(r"def _aggregate_verdict.*?(?=\nif __name__)", src, re.S)
-    assert m, "could not locate _aggregate_verdict in the shipped runner"
-    ns: dict = {"sys": sys, "_V": __import__("verdict")}  # _V: R-0915-85 — the lifted source names the vocabulary module
-    exec(  # noqa: S102 — executing our own shipped source, by design
-        "from typing import List\n"
-        # R-0915-85 — the lifted aggregator builds real `verdict.StepVerdict`
-        # rows, which REFUSE a NOT_APPLICABLE with no `declared_by` and a
-        # NOT_MEASURED with no `reason_class`. The stub therefore carries the
-        # structured fields the shipped StepResult carries; a stub that did
-        # not would be testing a row shape the runner never emits.
-        "class StepResult:\n"
-        "    def __init__(self, name, status, declared_by='', "
-        "reason_class='', waiver_rows=None, attribution='', "
-        "disclosures=None):\n"
-        "        self.name = name; self.status = status\n"
-        "        self.declared_by = declared_by\n"
-        "        self.reason_class = reason_class\n"
-        "        self.waiver_rows = waiver_rows or []\n"
-        "        self.attribution = attribution\n"
-        "        self.disclosures = disclosures or []\n" + m.group(0),
-        ns,
-    )
-    return ns["_aggregate_verdict"], ns["StepResult"]
+def test_skipped_by_exit_is_a_designed_skip_not_noise(tmp_path):
+    ledger = _scoped_exit_ledger(tmp_path, "PASS")
+    assert ledger["in_scope"] == {"rtl_validation_and_lint": "PASS"}
+    assert ledger["eligibility"] == "ELIGIBLE"
 
 
-def _agg_run(fn, plan):
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        verdict = fn(plan)
-    return verdict, err.getvalue()
-
-
-def test_skipped_by_exit_is_a_designed_skip_not_noise(agg):
-    """Excused like SKIPPED-BY-ENTRY: no FAIL, no UNCLASSIFIED stderr noise,
-    and disclosed in the skipped-steps line like every other skip."""
-    fn, SR = agg
-    verdict, err = _agg_run(fn, [SR("rtl_gen", "PASS"),
-                                 SR("dft_lec_chain", "NOT_APPLICABLE",
-                                    declared_by="--exit-step 2")])
-    assert verdict == "PASS", verdict
-    assert "UNCLASSIFIED" not in err, err
-    assert "SKIPPED step(s)" in err and "dft_lec_chain" in err, err
-
-
-def test_skipped_by_exit_cannot_excuse_a_real_failure(agg):
-    fn, SR = agg
-    verdict, _ = _agg_run(fn, [SR("rtl_gen", "FAIL"),
-                               SR("dft_lec_chain", "NOT_APPLICABLE",
-                                  declared_by="--exit-step 2")])
-    assert verdict == "FAIL", verdict
+def test_skipped_by_exit_cannot_excuse_a_real_failure(tmp_path):
+    ledger = _scoped_exit_ledger(tmp_path, "FAIL")
+    assert ledger["failed_required"] == ["rtl_validation_and_lint"]
+    assert ledger["eligibility"] == "INELIGIBLE"
 
 
 def test_attribution_reads_the_sentinel_as_not_attempted(tmp_path):
@@ -409,25 +375,15 @@ def test_midflow_route_gets_d1_only_frontdoor_without_changing_rtl(tmp_path, mon
 
 
 def test_midflow_reentry_cannot_call_the_upstream_rtl_generator_for_repair():
-    """A failed reference TB must hand supplied RTL back to AI unchanged.
+    import flow_engine
 
-    Before this guard the retry loop ignored --entry-step, called rtl_gen, and
-    changed the last provenance verdict from SKIPPED-BY-ENTRY to WAIVED.  The
-    dispatcher then rejected real supplied RTL as generator scaffolding.
-    """
-    src = RUNNER.read_text(encoding="utf-8")
-    loop = src[src.index("    while True:\n", src.index(
-        "last_rtl_hash = _rtl_dir_sha256(project)")):
-        src.index("    # Step 4 acceptance is enforced inline")]
-    guard = loop.index('if _before_entry("rtl_gen", _entry_site):')
-    generator = loop.index("plan.append(step_rtl_gen(project, ic_class))")
-    assert guard < generator
-    guarded = loop[guard:generator]
-    # R-0915-85 — the guard records NOT_APPLICABLE and names the declaration
-    # that makes it N/A; `SKIP` was the same fact without the naming.
-    assert '"rtl_repair_retry_iter", "NOT_APPLICABLE"' in guarded
-    assert "candidate_owner\": \"SUPPLIED_RTL" in guarded
-    assert "break" in guarded
+    table = json.loads(flow_engine.TABLE.read_text())
+    route = {"entry_step": "functional_simulation_and_coverage",
+             "verify_through": "functional_simulation_and_coverage", "delivery_target": "rtl"}
+    selected = flow_engine.select_steps(table, route, {"has_digital": True}, None, None)
+    assert [r["name"] for r in selected] == ["functional_simulation_and_coverage"]
+    with pytest.raises(ValueError, match="outside the Router-selected window"):
+        flow_engine.select_steps(table, route, {"has_digital": True}, "rtl_authoring", None)
 
 
 # ── the runner subprocess ceiling ────────────────────────────────────────────

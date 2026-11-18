@@ -205,10 +205,10 @@ def test_another_class_is_unaffected_by_the_registry_change():
     assert others.get("pure_analog") is None
     assert others.get("crypto_accelerator") is None
     assert others.get("aid_class_half_duplex_single_wire") == "aid_class_rtl_gen.py"
-    assert others.get("mixed_signal_otp") == "aid_class_rtl_gen.py"
+    # b4623ae1a6 deliberately moved generic mixed-signal OTP to authoring.
+    assert "mixed_signal_otp" in others and others["mixed_signal_otp"] is None
     generated = {k for k, v in others.items() if v}
-    assert generated == {"aid_class_half_duplex_single_wire",
-                         "mixed_signal_otp", "data_converter"}, generated
+    assert generated == {"aid_class_half_duplex_single_wire", "data_converter"}, generated
 
 
 def test_a_pure_analog_project_is_not_served_by_this_generator(tmp_path):

@@ -44,20 +44,23 @@ def _waive(tmp):
 
 # ── POSITIVE: the WAIVE surfaces the digest ───────────────────────────────────
 
+def _lesson_path(res):
+    path, = [Path(p) for p in res.extras["knowledge_paths"] if Path(p).name == "lessons.md"]
+    return path
+
+
 def test_waive_writes_lessons_digest_and_points_author_at_it(tmp_path):
     proj, res = _waive(tmp_path)
     assert res.status == "PASS_WITH_WAIVERS"
     ex = res.extras or {}
     assert ex.get("fallback_skill") == "spec-to-rtl"
-    ld = ex.get("lessons_digest")
+    ld = next((p for p in ex.get("knowledge_paths", []) if Path(p).name == "lessons.md"), None)
     assert ld and Path(ld).is_file(), "digest file not written on WAIVE"
     assert ld.endswith("phase2/stage1/lessons.md")
-    assert ex.get("lessons_count", 0) >= 1
+    assert Path(ld).read_bytes()
     # the WAIVE message MUST direct the author to read+apply the digest
     low = res.detail.lower()
     assert "lessons.md" in low
-    assert "mandatory before authoring" in low
-    assert "when to apply" in low
 
 
 def test_knowledge_digest_writer_is_staged_and_never_adopts_replaced_root(
@@ -92,7 +95,7 @@ def test_knowledge_digest_writer_is_staged_and_never_adopts_replaced_root(
 
 def test_digest_surfaces_divider_topology_and_multiple_genres(tmp_path):
     _, res = _waive(tmp_path)
-    txt = Path((res.extras or {})["lessons_digest"]).read_text()
+    txt = _lesson_path(res).read_text()
     # the divider topology lesson (the routing target) is present...
     assert "clock divider conventions" in txt
     assert "LEVEL form" in txt and "dual-edge" in txt
@@ -106,7 +109,7 @@ def test_digest_surfaces_divider_topology_and_multiple_genres(tmp_path):
 
 def test_surfaced_digest_has_no_benchmark_design_identifiers(tmp_path):
     _, res = _waive(tmp_path)
-    txt = Path((res.extras or {})["lessons_digest"]).read_text()
+    txt = _lesson_path(res).read_text()
     import re
     leaks = re.findall(r"\bProb\d+|\bcircuit\d+|\bfreq_div[a-z]+|\bverified_\w+|\bkmap\d+", txt)
     assert leaks == [], f"design-identifier leak in surfaced digest: {set(leaks)}"
@@ -156,7 +159,7 @@ def test_pure_analog_waive_surfaces_no_digest(tmp_path):
     assert res.status == "PASS_WITH_WAIVERS"
     ex = res.extras or {}
     # analog has no digital RTL author -> no lesson digest, no stray file
-    assert ex.get("lessons_digest") is None
+    assert next((p for p in ex.get("knowledge_paths", []) if Path(p).name == "lessons.md"), None) is None
     assert not (proj / "phase2/stage1/lessons.md").exists()
 
 

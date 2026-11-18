@@ -110,11 +110,27 @@ def test_no_fallback_skill_is_a_deprecated_one():
 # --------------------------------------------------------------------------
 # CONTROLS -- these hold on main too; the fix must not have moved them.
 # --------------------------------------------------------------------------
-def test_control_the_two_already_correct_routes_are_untouched():
-    named = _named_skills()
-    for still in ("catalog-glue-author", "spec-to-rtl"):
-        assert still in named, f"{still} must remain a fallback route"
-        assert (SKILLS / still).is_dir()
+def test_control_the_two_already_correct_routes_are_untouched(tmp_path, monkeypatch):
+    from pathlib import Path
+    import design_one_shot_runner as runner
+
+    # A partial supplied implementation does not fill the RTL owner output;
+    # keep the real fallback/stager and select the branch at the supply seam.
+    def leave_unstaged(project, *args):
+        return runner.StepResult("reused_ip_consume", "NOT_MEASURED", reason_class="tool_absent")
+
+    monkeypatch.setattr(runner, "step_reused_ip_consume", leave_unstaged)
+    for skill, supplied in (("catalog-glue-author", True), ("spec-to-rtl", False)):
+        project = tmp_path / skill
+        project.mkdir()
+        if supplied:
+            source = project / "input/vendor_rtl/leaf.v"
+            source.parent.mkdir(parents=True)
+            source.write_text("module leaf; endmodule\n")
+        row = runner.step_rtl_gen(project, "unknown")
+        assert row.status == "PASS_WITH_WAIVERS", row
+        assert row.extras["fallback_skill"] == skill
+        assert Path(row.extras["fallback_skill_path"]).read_bytes() == (SKILLS / skill / "SKILL.md").read_bytes()
 
 
 def test_control_the_classification_file_is_readable_and_lists_deprecations():

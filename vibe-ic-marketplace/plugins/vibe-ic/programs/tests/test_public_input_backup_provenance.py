@@ -168,7 +168,7 @@ def test_source_only_admission_binds_the_live_prompt_independently(tmp_path, mon
         PROMPT + '\nAlso preserve every supplied identifier.\n')
     observed = 'ADMITTED'
     try:
-        bd._require_route_admission(run, task, receipt, require_d1=False)
+        bd._require_route_admission(run, task, receipt)
     except ValueError as exc:
         observed = str(exc)
     assert observed == 'ROUTE_ADMISSION_ORIGINAL_PROMPT_CHANGED'

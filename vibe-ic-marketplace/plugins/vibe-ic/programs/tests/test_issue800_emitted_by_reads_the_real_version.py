@@ -162,6 +162,7 @@ class TestEmittersFollowTheManifest:
 # fail loudly rather than drifting.
 _VERSION_READING_PROGRAMS = {
     "aid_class_rtl_gen",
+    "area_budget_basis_gen",
     "caravel_integration_runner",
     "caravel_wrapper_emit",
     # The audit artefact's own `version` field. It said "0.119.62" on all 28
@@ -190,6 +191,7 @@ _VERSION_READING_PROGRAMS = {
     "phase1_protocol_spec_extract",
     "signoff_ladder_run",
     "signoff_waiver_emit",
+    "spec_declaration_emit",
     "tapeout_declaration_gen",
     # #1744 — the live external-refusal gate. It stamps its report with
     # `_pmd.emitted_by` for the same reason the other emitters do: a verdict

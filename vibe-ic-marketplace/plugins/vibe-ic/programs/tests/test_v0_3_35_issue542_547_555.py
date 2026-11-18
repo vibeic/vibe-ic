@@ -20,43 +20,53 @@ sys.path.insert(0, str(PROG_DIR))
 # #555(a) — sdc_gen._is_async_io must NOT match sync bus signals
 # ===========================================================================
 
-def _load_is_async_io():
-    from sdc_gen import _is_async_io
-    return _is_async_io
+def _assert_boundary_timing(tmp_path, names, exception=None):
+    from test_sdc_gen import _generate
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L8_RTL_CONSTANTS.json").write_text(json.dumps({"clock_mhz": 50}))
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "top_module": "chip_top", "top_ports": [
+            {"name": p, "direction": "input"} for p in ("clk", *names)
+        ],
+    }))
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "chip_top.sv").write_text(
+        "module chip_top(" + ", ".join("input wire " + n for n in ("clk", *names))
+        + "); endmodule\n")
+    if exception:
+        constraints = tmp_path / "input/constraints"
+        constraints.mkdir(parents=True)
+        (constraints / "design.sdc").write_text(
+            f"set_false_path -from [get_ports {{{exception}}}] -to [all_clocks]\n")
+    cp, sdc = _generate(tmp_path)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    paths = [l for l in sdc.splitlines() if l.startswith("set_false_path ")]
+    assert len(paths) == bool(exception)
+    if exception:
+        assert f"[get_ports {{{exception}}}]" in paths[0]
+    for port in names:
+        if port != exception:
+            assert any(l.startswith("set_input_delay ") and f"{{{port}}}" in l
+                       for l in sdc.splitlines()), (port, sdc)
 
 
-def test_555a_async_io_gpio_still_matches():
-    fn = _load_is_async_io()
-    assert fn("gpio_in") is True
-    assert fn("GPIO_OUTPUT") is True
+def test_555a_async_io_gpio_still_matches(tmp_path):
+    _assert_boundary_timing(tmp_path, ("gpio_in", "GPIO_OUTPUT"), "gpio_in")
 
 
-def test_555a_async_io_key_sw_still_matches():
-    fn = _load_is_async_io()
-    assert fn("key_pressed") is True
-    assert fn("SW3") is True
-    assert fn("switch_n") is True
-    assert fn("id_bus") is True
+def test_555a_async_io_key_sw_still_matches(tmp_path):
+    _assert_boundary_timing(tmp_path, ("key_pressed", "SW3", "switch_n", "id_bus"), "SW3")
 
 
-def test_555a_async_io_data_no_longer_matches():
-    """'data' removed from _is_async_io (#555) — sync bus signals must NOT
-    be false_pathed."""
-    fn = _load_is_async_io()
-    assert fn("instr_rdata_i") is False
-    assert fn("data_addr_o") is False
-    assert fn("mem_wdata") is False
-    assert fn("rdata_o") is False
+def test_555a_async_io_data_no_longer_matches(tmp_path):
+    _assert_boundary_timing(tmp_path, ("instr_rdata_i", "data_addr_o", "mem_wdata", "rdata_o"))
 
 
-def test_555a_async_io_io_no_longer_matches():
-    """'io' removed (#555) — 'io' alone matched too broadly (gpio still OK
-    via the 'gpio' token)."""
-    fn = _load_is_async_io()
-    # 'io' suffix only, not 'gpio' → no match after the fix
-    assert fn("audio_io") is False
-    # but 'gpio_io' still matches via 'gpio'
-    assert fn("gpio_io") is True
+def test_555a_async_io_io_no_longer_matches(tmp_path):
+    _assert_boundary_timing(tmp_path, ("audio_io", "gpio_io"), "gpio_io")
 
 
 # ===========================================================================

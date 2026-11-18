@@ -62,20 +62,25 @@ def test_vector_spec_generates_deterministically(tmp_path):
 
 
 def test_no_spec_falls_through(tmp_path):
-    # No rtl_spec → not program-first; unregistered class → existing WAIVED path.
     proj = _proj(tmp_path, None)
     res = p2.step_rtl_gen(proj, ic_class="__no_such_class__")
-    assert res.status != "PASS"           # did not vacuously claim deterministic PASS
-    assert not res.extras.get("program_first")
+    assert res.status == "PASS_WITH_WAIVERS", res
+    assert res.extras["fallback_skill"] == "spec-to-rtl"
+    assert "deterministic_generator" not in res.extras
+    assert not res.output_files
+    assert not list(proj.rglob("*.sv"))
+
 
 
 def test_non_derivable_spec_falls_through(tmp_path):
-    # Spec present but no transitions/rows/gates/op → dispatcher exit 3 → fall through.
     proj = _proj(tmp_path, {"module": "chip_top", "description": "a complex datapath"})
     res = p2.step_rtl_gen(proj, ic_class="__no_such_class__")
-    assert not res.extras.get("program_first")
-    # falls to the class path → WAIVED (unregistered class)
-    assert res.status in ("PASS_WITH_WAIVERS", "FAIL", "SKIP")
+    assert res.status == "PASS_WITH_WAIVERS", res
+    assert res.extras["fallback_skill"] == "spec-to-rtl"
+    assert "deterministic_generator" not in res.extras
+    assert not res.output_files
+    assert not list(proj.rglob("*.sv"))
+
 
 
 def test_input_dir_spec_location_also_works(tmp_path):

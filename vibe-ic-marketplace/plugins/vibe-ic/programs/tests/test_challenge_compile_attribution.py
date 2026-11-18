@@ -379,23 +379,25 @@ def test_no_simulator_beats_a_broken_candidate(tmp_path, monkeypatch):
 
 
 def test_a_compile_timeout_is_never_CANDIDATE_BROKEN(tmp_path, monkeypatch):
+    import _progress_run
     _, task = _task(tmp_path, _DUP_PORT_RTL)
     challenge = _challenge(task, _CHECKING_TB)
-    monkeypatch.setattr(
-        bd.shutil, "which", lambda name, *a, **k: f"/stub/bin/{name}")
+    monkeypatch.setattr(bd.shutil, "which", lambda name: f"/stub/bin/{name}")
+    compile_calls = []
 
-    def _times_out(argv, *args, **kwargs):
-        # This control is about COMPILATION, not the earlier tool identity
-        # probe. The real version command is allowed to finish first.
+    def times_out(argv, **kwargs):
         if "-g2012" in argv:
-            raise subprocess.TimeoutExpired(cmd="iverilog", timeout=30)
+            compile_calls.append(argv)
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=30)
+        assert "-V" in argv
         return subprocess.CompletedProcess(argv, 0, "fixture tool version", "")
 
-    monkeypatch.setattr(bd.subprocess, "run", _times_out)
-    result = bd._run_verification_challenge(
-        task["candidate_snapshot"], challenge)
-    assert result["status"] not in (bd._CHALLENGE_CANDIDATE_BROKEN, "FAIL")
-    assert result["status"] == "INVALID"
+    monkeypatch.setattr(_progress_run, "run", times_out)
+    result = bd._run_verification_challenge(task["candidate_snapshot"], challenge)
+    assert len(compile_calls) == 1
+    assert result["status"] == "INVALID", result
+    assert any("timed out" in reason for reason in result["reasons"]), result
+
 
 
 @pytest.mark.parametrize('state',['progressing','compile_stalled','runtime_stalled'])

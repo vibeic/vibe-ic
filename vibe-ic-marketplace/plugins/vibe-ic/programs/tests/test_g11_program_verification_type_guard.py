@@ -43,6 +43,7 @@ def _minimal_task(tmp_path: Path, program_verification) -> dict:
     return {
         "schema": dispatch._REVIEW_TASK_SCHEMA,
         "id": "Prob900_neutral",
+        "project": str(tmp_path),
         "prompt_path": str(prompt.resolve()),
         "prompt_sha256": prompt_sha,
         "rtl_sha256": "0" * 64,

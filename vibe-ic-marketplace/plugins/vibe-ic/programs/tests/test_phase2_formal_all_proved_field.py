@@ -29,16 +29,27 @@ PROGRAMS = Path(__file__).resolve().parent.parent
 _SRC = (PROGRAMS / "design_one_shot_runner.py").read_text()
 
 
-def test_no_sim_to_all_proved_derivation_in_runner():
-    # the v1.6.53 derivation shapes are gone from the FORMAL step: the
-    # Step-5 window never reads sim results nor computes all_proved
-    assert "_derive_all_proved" not in _SRC
-    i = _SRC.index("Step 5: formal")
-    window = _SRC[i:i + 2600]
-    # the copy/derivation shapes are gone: nothing is READ from the sim
-    # results and `all_proved` is never WRITTEN by the runner
-    assert "json.loads" not in window
-    assert '"all_proved": ' not in window
+def _without_formal_deck(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    out = tmp_path / "formal-row"
+    out.mkdir()
+    commands = Commands(out)
+    result = formal(tmp_path, out, {"properties": ["absent.sby"]}, commands)
+    assert not commands.records
+    assert result["ran"] is False and result["exit_code"] is None
+    assert "has not emitted a native formal .sby input" in result["detail"]
+    return result
+
+
+def test_no_sim_to_all_proved_derivation_in_runner(tmp_path):
+    sim = tmp_path / "phase2/stage2/sim/results.json"
+    sim.parent.mkdir(parents=True)
+    sim.write_text(json.dumps({"verdict": "PASS", "vectors_passed": 4, "vectors_total": 4}))
+    result = _without_formal_deck(tmp_path)
+    assert not result["metrics"]
+    assert not list(tmp_path.rglob("*.sby"))
+    assert list(tmp_path.rglob("results.json")) == [sim]
 
 
 def test_no_placeholder_sby():
@@ -46,50 +57,49 @@ def test_no_placeholder_sby():
     assert "formal task placeholder" not in _SRC
 
 
-def test_formal_authoring_request_carries_real_fallback_not_skip():
-    i = _SRC.index("Issue #1974")
-    window = _SRC[i:i + 6000]
-    m = re.search(r'"fallback_skill": "([A-Za-z0-9\-_]+)"', window)
-    assert m, "the INCOMPLETE request must carry a fallback direction"
-    _skill = m.group(1)
-    _skills_dir = PROGRAMS.parent / "skills"
-    assert (_skills_dir / _skill).is_dir(), (
-        f"formal_authoring_request routes to {_skill!r}, which does not ship")
-    _dep = json.loads((_skills_dir / "_classification.json").read_text()
-                      ).get("deprecated_skills", {}).get("skills", [])
-    assert _skill not in _dep, (
-        f"formal_authoring_request routes to {_skill!r}, a DEPRECATED skill")
-    assert '"verdict": "INCOMPLETE"' in window
-    assert "formal_not_run.json" not in window
-    assert "unresolved_obligations" in window
+def test_formal_authoring_request_carries_real_fallback_not_skip(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    rtl = tmp_path / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit(input a, output y); assign y = a; endmodule\n")
+    out = tmp_path / "formal-row"
+    out.mkdir()
+    result = formal(tmp_path, out, {"top": "unit"}, Commands(out))
+    request = json.loads((out / "formal_authoring.json").read_text())
+    assert request["verdict"] == "INCOMPLETE"
+    assert request["unresolved_obligations"]
+    skill = request["fallback_skill"]
+    assert (PROGRAMS.parent / "skills" / skill / "SKILL.md").is_file()
+    assert result["ran"] is False
 
 
-def test_existing_real_results_not_clobbered():
-    i = _SRC.index("Issue #1974")
-    window = _SRC[i:i + 6500]
-    assert 'if not (formal_dir / "results.json").is_file():' in window
-    assert 'written.append("formal/results.json")' in window
-    assert '.unlink()' not in window, "a failed proof/counterexample was deleted"
+def test_existing_real_results_not_clobbered(tmp_path):
+    record = tmp_path / "phase2/stage1/formal/results.json"
+    record.parent.mkdir(parents=True)
+    recorded = b'{"verdict":"FAIL","counterexample":"formal counterexample"}\n'
+    record.write_bytes(recorded)
+    _without_formal_deck(tmp_path)
+    assert record.read_bytes() == recorded
+    assert sorted(record.parent.iterdir()) == [record]
 
 
-def test_issue1974_runner_never_replaces_formal_failure_with_skip():
-    """Compatible pre-fix control: inspect the public Step-5 source window."""
-    start = _SRC.index("Step 5: formal")
-    end = _SRC.index("Step 6: FPGA", start)
-    window = _SRC[start:end]
-    assert "formal_not_run.json" not in window
-    assert "_rp.unlink()" not in window
-    assert "formal_authoring_request.json" in window
+def test_issue1974_runner_never_replaces_formal_failure_with_skip(tmp_path):
+    from flow_native_adapters import Commands, formal
 
-
-
-
-def test_phase2_command_actually_invokes_formal_verify_fallback():
-    command = (PROGRAMS.parent / "commands" / "vibe-ic-phase2.md").read_text()
-    assert "formal_authoring_request.json" in command
-    assert "invoke `formal-verify` now" in command
-    assert "invocation_status: INVOKED" in command
-    assert "never replace it with a skip" in command
+    rtl = tmp_path / "unit.sv"
+    rtl.write_text("module unit(input a); always @* assert(a); endmodule\n")
+    deck = tmp_path / "unit.sby"
+    deck.write_text("[options]\nmode bmc\ndepth 1\ntimeout 15\n[engines]\n"
+                    "smtbmc z3\n[script]\nread_verilog -formal -sv unit.sv\n"
+                    "prep -top unit\n[files]\nunit.sv\n")
+    out = tmp_path / "formal-row"
+    out.mkdir()
+    result = formal(tmp_path, out, {"top": "unit", "properties": [str(deck)]}, Commands(out))
+    assert result["ran"] is True
+    assert [step["status"] for step in result["native_steps"]
+            if step["name"].startswith("SymbiYosys.")] == ["FAIL"], result
+    assert not list(tmp_path.rglob("formal_not_run.json"))
 
 
 def test_registry_has_assertion_fallback():

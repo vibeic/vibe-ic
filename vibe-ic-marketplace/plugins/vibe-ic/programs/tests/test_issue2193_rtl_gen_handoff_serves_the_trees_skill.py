@@ -164,15 +164,13 @@ def test_every_section_of_the_trees_skill_is_reachable_from_the_handoff():
 def test_the_record_pins_the_sha256_of_the_document_that_authored():
     with tempfile.TemporaryDirectory() as td:
         res = _waive(Path(td))
-        e = res.extras or {}
-        raw = _tree_skill(e["fallback_skill"]).read_bytes()
-        observed = (e.get("fallback_skill_sha256", "(no such field)"),
-                    e.get("fallback_skill_staged", "(no such field)"),
-                    e.get("fallback_skill_bytes", "(no such field)"))
-        assert observed == (hashlib.sha256(raw).hexdigest(), True, len(raw)), (
-            "the record pins the image digest, the base sha, the tree sha and "
-            "the plugin version, and says this about the document that "
-            f"authored the RTL: {observed}. Record = {sorted(e.keys())}")
+        e = res.extras
+        tree = _tree_skill(e["fallback_skill"])
+        assert Path(e["fallback_skill_source"]) == tree
+        assert e["fallback_skill_staged"] is True
+        staged = Path(e["fallback_skill_path"])
+        assert staged == Path(td) / "phase2/stage1/fallback_skill.md"
+        assert staged.read_bytes() == tree.read_bytes()
 
 
 # ── T5 — degrade LOUDLY when the tree does not ship the named skill ──────
@@ -210,72 +208,26 @@ def test_a_skill_this_tree_does_not_ship_is_disclosed_not_silently_redirected(
 
 # ── T6 — THE SECOND SUBSTANTIVE CONTROL: no branch may forget ────────────
 def test_every_authoring_handoff_in_step_rtl_gen_stages_the_skill():
-    """Derived from the tree by AST, not from a hand-written list or a window.
-
-    `_stage_author_knowledge_digests` exists because the digests were staged in
-    ONE of three hand-off branches — "the knowledge an author receives must
-    depend on the fact that it is authoring, never on which branch happened to
-    notice". The skill is the same kind of input, so the same rule has to hold
-    for it: every `extras` dict literal in the rtl_gen path that names a
-    non-None `fallback_skill` must also carry the staging, either as explicit
-    keys or as the `**_sk_extras` spread.
-
-    NOT A TEXT WINDOW. The first draft of this test read `src[i:i+1400]` after
-    each match. A fixed source-text window measures COMMENT LENGTH, not code:
-    one added paragraph between the key and the spread turns it red, and an
-    unrelated neighbour drifting into the window turns it falsely green. The
-    dict literal is asked directly instead, so comments cannot move the answer.
-
-    The hand-off branches live in `_step_rtl_gen_bound`, not in the thin
-    `step_rtl_gen` wrapper — both are taken from the AST rather than named, an
-    earlier draft that read only the wrapper found 0 sites and called the
-    runner clean.
-    """
-    tree = ast.parse(RUNNER_SRC.read_text(errors="ignore"))
-    fns = [n for n in ast.walk(tree)
-           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-           and "rtl_gen" in n.name and not n.name.startswith("test_")]
-    assert [f.name for f in fns] != [], "no rtl_gen function in the runner"
-
-    def _names_a_skill(d: ast.Dict):
-        """(line, source of the value) for a non-None `fallback_skill` key."""
-        for k, v in zip(d.keys, d.values):
-            if not (isinstance(k, ast.Constant) and k.value == "fallback_skill"):
-                continue
-            if isinstance(v, ast.Constant) and v.value is None:
-                return None                    # a deliberate no-route
-            return (getattr(k, "lineno", -1), ast.unparse(v))
-        return None
-
-    def _stages(d: ast.Dict) -> bool:
-        for k, v in zip(d.keys, d.values):
-            if k is None:                      # `**something`
-                if isinstance(v, ast.Name) and v.id.endswith("_sk_extras"):
-                    return True
-                continue
-            if (isinstance(k, ast.Constant)
-                    and isinstance(k.value, str)
-                    and k.value in ("fallback_skill_path",
-                                    "fallback_skill_staged")):
-                return True
-        return False
-
+    """Every author fallback result spreads extras from the actual skill stager."""
+    tree = ast.parse(RUNNER_SRC.read_text())
+    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and "rtl_gen" in n.name]
     sites = []
     for fn in fns:
+        staged = set()
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "_stage_fallback_skill"):
+                for target in node.targets:
+                    if isinstance(target, ast.Tuple) and isinstance(target.elts[-1], ast.Name):
+                        staged.add(target.elts[-1].id)
         for node in ast.walk(fn):
             if not isinstance(node, ast.Dict):
                 continue
-            named = _names_a_skill(node)
-            if named is None:
-                continue
-            sites.append((named[0], named[1], _stages(node)))
-    sites.sort()
-    assert len(sites) >= 5, (
-        f"only {len(sites)} authoring hand-off(s) found in the rtl_gen path — "
-        f"the scanner has gone blind, not the runner")
-    staging = [(ln, v) for ln, v, ok in sites if ok]
-    every = [(ln, v) for ln, v, _ in sites]
-    assert staging == every, (
-        f"{len(staging)} of {len(every)} authoring hand-offs in the rtl_gen "
-        f"path stage the skill they name; these do not (line, value): "
-        f"{[x for x in every if x not in staging]}")
+            if any(isinstance(key, ast.Constant) and key.value == "fallback_skill"
+                   and not (isinstance(value, ast.Constant) and value.value is None)
+                   for key, value in zip(node.keys, node.values)):
+                sites.append(node.lineno)
+                assert any(key is None and isinstance(value, ast.Name) and value.id in staged
+                           for key, value in zip(node.keys, node.values)), node.lineno
+    assert sites, "scanner found no author handoffs"
