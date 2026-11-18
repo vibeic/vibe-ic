@@ -604,6 +604,12 @@ def _protected_compiler(launcher: Path, excluded: tuple[Path, ...]) -> Path:
         elif not parts:
             if not stat.S_ISREG(info.st_mode) or not os.access(current, os.X_OK, effective_ids=True):
                 raise ValueError(current)
+            # The walk's Path components discard syntax such as a link
+            # target's trailing slash. Require the original lookup to work
+            # in the kernel and to name exactly the protected file we walked.
+            if (not os.path.samestat(launcher.stat(), info)
+                    or Path(os.path.realpath(launcher, strict=True)) != current):
+                raise ValueError(launcher)
             return current
         else:
             if not stat.S_ISDIR(info.st_mode):
@@ -615,7 +621,10 @@ def _protected_compiler(launcher: Path, excluded: tuple[Path, ...]) -> Path:
 def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
     cwd = Path.cwd()
     for directory in os.get_exec_path():
-        launcher = cwd / directory / 'iverilog'
+        path = Path(directory)
+        if not path.is_absolute():
+            raise ValueError(f"compiler PATH entry is not absolute: {directory!r}")
+        launcher = path / 'iverilog'
         try:
             launcher.lstat()
         except FileNotFoundError:
@@ -624,8 +633,6 @@ def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
         denied.extend(Path(v) for key in ('TMPDIR', 'VIBEIC_RUN_DIR', 'VIBEIC_EXEC_TMP')
                       if (v := os.environ.get(key)))
         denied.extend(p for p in roots if p is not None)
-        if cwd != Path('/'):
-            denied.append(cwd)
         excluded = tuple(path for p in denied for path in (cwd / p, p.resolve()))
         return str(_protected_compiler(launcher, excluded))
     return None
@@ -661,18 +668,22 @@ def run_elaboration_matrix(
         # A deleted supported branch is a candidate finding. Keep the declared
         # matrix rows visible, but do not pretend to have run invalid evidence.
         return report
-    try:
-        compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
-    except (OSError, RuntimeError, ValueError) as exc:
+    def refuse_compiler(exc: Exception) -> Dict[str, Any]:
         report["verdict"] = "REFUSED"
         report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
         return report
+
+    try:
+        compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
+        if compiler is not None:
+            compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return refuse_compiler(exc)
     if compiler is None:
         report["verdict"] = "NOT_MEASURED"
         report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": "iverilog is unavailable"})
         return report
     rows = _matrix_rows(declaration)
-    compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     macro_bindings = declaration.get("macro_bindings", {})
     parameter_bindings = declaration.get("parameter_bindings", {})
     aggregate = "PASS"
@@ -700,6 +711,8 @@ def run_elaboration_matrix(
                                                  "stderr": (exc.stderr or ""), "verdict": "NOT_MEASURED",
                                                  "candidate_sha256": sha256_text(candidate_source)})
                 continue
+            except OSError as exc:
+                return refuse_compiler(exc)
             if hashlib.sha256(candidate_path.read_bytes()).hexdigest() != sha256_text(candidate_source):
                 report["verdict"] = "REFUSED"
                 report["findings"].append({"code": "CANDIDATE_CHANGED_DURING_EXECUTION", "configuration": name})
