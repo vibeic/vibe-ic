@@ -245,3 +245,60 @@ def test_enable_coverage_keeps_its_engine_and_bound_without_becoming_antecedent_
     assert qualification["status"] == "NOT_MEASURED"
     assert {row["depth"] for row in qualification["enable_covers"]} == {8, 32}
     assert {row["status"] for row in qualification["enable_covers"]} == {"FAIL", "PASS"}
+
+
+def test_native_sby_proof_does_not_transfer_between_decks_with_the_same_label(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("sby"):
+        pytest.skip("SymbiYosys not installed")
+    original = os.environ.get("SPM_IP_PROOF_INPUT")
+    if original:
+        project = tmp_path
+        docs = project / "input/docs"
+        docs.mkdir(parents=True)
+        shutil.copy2(original, docs / "L7_verification_plan.md")
+        source, line = "input/docs/L7_verification_plan.md", 33
+        generated = project / "phase1/generated_docs"
+        generated.mkdir(parents=True)
+        (generated / "L22_VERIFICATION_PLAN.json").write_text('{"fields": {}}')
+    else:
+        project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+        source, line = "input/docs/plan.md", 3
+    emit_l22(project)
+    assert (source, line) in [(r["source"], r["line"]) for r in proof_obligations(project)]
+    formal = project / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
+        {"status": "AUTHORED", "property": "a_product", "source": source, "line": line}]}))
+
+    def deck(name, top, mode, engine):
+        config = formal / f"{name}.sby"
+        config.write_text(f"[options]\nmode {mode}\ndepth 5\n[engines]\n{engine}\n"
+                          f"[script]\nread -formal {top}.sv\nprep -top {top}\n"
+                          f"[file {top}.sv]\nmodule {top}(input clk);\n"
+                          "reg [1:0] q = 0;\nreg [1:0] r = 0;\n"
+                          "always @(posedge clk) begin\n q <= q + 1; r <= r - 1;\n"
+                          "a_product: assert(q == -r);\nend\nendmodule\n")
+        output = formal / name
+        proc = subprocess.run(["sby", "-d", str(output), str(config)], cwd=formal,
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (output / "status").read_text().split()[0] == "PASS"
+        return {"task": config.name, "output": output, "config": config.read_text(),
+                "model": output / "model/design.json"}
+
+    prove = deck("other_subject", "check_top", "prove", "smtbmc yices")
+    bmc = deck("bounded_subject", "check_top", "bmc", "smtbmc yices")
+    req = lambda result: next(r for r in result["requirements"] if r["line"] == line)
+    assert req(account(project, [prove]))["status"] == "PROVEN"
+    assert req(account(project, [bmc]))["status"] == "BOUNDED_OR_UNKNOWN"
+    result = account(project, [prove, bmc])
+    assert req(result)["verdict"] == "NOT_MEASURED"
+    assert "must_prove_requirement_coverage" not in metrics(result)
+    assert result["assertions"]["proven_unbounded"] == 1
+    assert result["assertions"]["bounded_only"] == 1

@@ -99,9 +99,9 @@ def native_properties(output: Path) -> list[dict]:
     for index, frame in failed:
         if int(index) < len(order):
             target = _short(order[int(index)][-1])
-            for row in properties:
-                if row["kind"] == "ASSERT" and _short(row["name"]) == target and row["status"] != "FAIL":
-                    row.update(status="FAIL", counterexample_frame=int(frame), status_source="abc output map")
+            matches = [row for row in properties if row["kind"] == "ASSERT" and _short(row["name"]) == target]
+            if len(matches) == 1 and matches[0]["status"] != "FAIL":
+                matches[0].update(status="FAIL", counterexample_frame=int(frame), status_source="abc output map")
     return properties
 
 
@@ -234,11 +234,30 @@ def account(project: Path, tasks: list[dict]) -> dict:
     """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
     enables, sources, counterexamples, enable_checks = {}, {}, {}, {}
+    # Task variants can report the same assertion. A short HDL label is not
+    # its identity: unrelated decks can reuse it, even under the same top.
+    evidence = [(task, native_properties(task["output"])) for task in tasks]
+    labels = {}
+    def identity(task, row):
+        deck = task["task"].rsplit(":", 1)[0]
+        return deck, row["name"], row["src"]
+
+    for task, properties in evidence:
+        for row in properties:
+            if row["kind"] == "ASSERT":
+                labels.setdefault(_short(row["name"]), set()).add(identity(task, row))
+
+    def property_key(task, row):
+        short = _short(row["name"])
+        if len(labels[short]) == 1:
+            return short
+        deck, name, source = identity(task, row)
+        return f"{deck}: {name} @ {source}"
+
     identities = {}
-    for task in tasks:
+    for task, properties in evidence:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
-        properties = native_properties(task["output"])
         cover_dir = task["output"] / "cover"
         cover_properties = native_properties(cover_dir)
         parents = _enable_cover_parents(cover_dir) if cover_properties else {}
@@ -254,6 +273,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         for row in properties:
             name = _short(row["name"])
             if row["kind"] == "ASSERT":
+                name = property_key(task, row)
                 identities.setdefault(name, set()).add(row["name"])
                 state = verdicts.setdefault(name, {"proven": False, "refuted": False, "bounded": []})
                 if row["status"] == "FAIL":
@@ -277,9 +297,9 @@ def account(project: Path, tasks: list[dict]) -> dict:
                         "depth": cover_options["depth"] or 20, "engines": cover_options["engines"]})
         for row in properties:
             if row["kind"] == "ASSERT" and row["status"] == "FAIL":
-                counterexamples[_short(row["name"])] = row.get("counterexample_frame")
+                counterexamples[property_key(task, row)] = row.get("counterexample_frame")
             if row["kind"] == "ASSERT":
-                sources.setdefault(_short(row["name"]), row["src"])
+                sources.setdefault(property_key(task, row), row["src"])
 
     def assertion_status(state):
         if state["refuted"]:
@@ -326,7 +346,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
     for row in document_requirements(project):
         linked = sorted({trace["property"] for trace in traces
                          if _stem(trace["source"]) == _stem(row["source"]) and trace["line"] == row["line"]})
-        states = [assertions.get(name, "UNKNOWN") for name in linked]
+        states = [assertions.get(name, "UNKNOWN") if len(labels.get(name, ())) == 1
+                  else "UNKNOWN" for name in linked]
         if not linked:
             status = "NO_PROPERTY"
         elif "REFUTED" in states:
