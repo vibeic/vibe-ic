@@ -7178,6 +7178,79 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     return task
 
 
+def _retained_program_rtl_reason(project: Path, route_task: dict,
+                                 invocation: dict | None) -> str | None:
+    """Require source or producer authority for the completed collection."""
+    import benchmark_io_adapter as bio
+    from design_one_shot_runner import retained_rtl_candidates, retained_rtl_refusal
+
+    candidates = retained_rtl_candidates(project)
+    refusal = retained_rtl_refusal(project, candidates)
+    if refusal:
+        _, detail = refusal
+        return detail
+    if _current_program_produced_rtl(project, invocation):
+        return None
+    try:
+        public = bio.public_original_input(project, str(route_task["id"]),
+                                           route_task["prompt_sha256"],
+                                           expected=route_task["public_original_input"])
+        sources = project / "input/public_original/files"
+        # Consume flattens supplied build RTL; direct supplied layouts preserve
+        # their tree. A filename alone is never authorization for changed bytes.
+        supplied = {}
+        for row in public["files"]:
+            source = sources / row["relative_path"]
+            supplied.setdefault(source.name, set()).add(source.read_bytes())
+        root = project / "phase2/stage1/rtl"
+        # Consume's generated index describes the staged source; it is not
+        # supplied RTL. Exclude it only for a current, non-reused owner row.
+        generated_index = root / "SOURCE_MANIFEST.json"
+        ignore_index = generated_index.is_file() and _current_program_produced_rtl(
+            project, invocation, require_generator=False)
+        if candidates and all(path.read_bytes() in supplied.get(path.name, ())
+                              for path in root.rglob("*") if path.is_file()
+                              and not (ignore_index and path == generated_index)):
+            return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"PROGRAM gates NOT_MEASURED: {exc}"
+    return ("PROGRAM gates NOT_MEASURED: retained RTL is not the supplied source; "
+            "a validated AI backup completion is required")
+
+
+def _current_program_produced_rtl(project: Path, invocation: dict | None,
+                                  *, require_generator: bool = True) -> bool:
+    """Only the current bound authoring row can attest a Program emission."""
+    import flow_phase_attribution as fpa
+
+    if not invocation:
+        return False
+    try:
+        window = _read_json_regular(project / "reports/flow_engine.json")
+        if not any(step.get("name") == "rtl_output" and step.get("status") == "PASS"
+                   and step.get("reused") is not True
+                   for row in window["steps"] if row["name"] == "rtl_authoring"
+                   for step in row["native_steps"]):
+            return False
+        if require_generator:
+            # OwnerSession's displayed source may come from the author's
+            # sidecar. Only the invocation-bound native owner's generator
+            # result can attest that an executable producer actually ran.
+            owner = _read_json_regular(project / "reports/orchestrator/phase2_one_shot.json")
+            if not any(row.get("name") == "rtl_gen" and row.get("status") == "PASS"
+                       and isinstance(row.get("extras", {}).get("deterministic_generator"), str)
+                       and row["extras"]["deterministic_generator"]
+                       for row in owner["steps"]):
+                return False
+        task = {"project": str(project),
+                "rtl_sha256": invocation["native_gate_evidence"]["rtl_sha256"],
+                "program_verification": {"runner_invocation": invocation}}
+        phases = {"phase3_verifying": fpa.phase3_verifying(*fpa.step_report(project))}
+        return _current_native_gate_reason(task, {"phases": phases}) is None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
                                run_p: Path, result: dict, state: dict):
     """Recover an unaccepted handoff from its unique native report owner.
@@ -7227,6 +7300,9 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     review, backup = None, None
     public = state["task"]["public_original_input"]
     if got.get("ok"):
+        reason = _retained_program_rtl_reason(project, state["task"], invocation)
+        if reason:
+            raise ValueError(reason)
         review = _make_ai_review_task(
             pid, project, got, routing, invocation["rc"], run_p, "PROGRAM",
             program_phases=phases, runner_invocation=invocation,
@@ -7574,6 +7650,13 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 got = _collect_runner_result(
                     process, argv, fmt, pid, proj,
                     required_top=_required_scorer_top(_entry(bench), fmt))
+                retained_reason = (_retained_program_rtl_reason(proj, route_task, process.invocation)
+                                   if got.get("ok") else None)
+                if retained_reason:
+                    got = {"id": pid, "ok": False, "reason": retained_reason,
+                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
+                               "status": "NOT_MEASURED", "reason": retained_reason,
+                               "reason_class": "NOT_MEASURED"}}
             if rtl_delivery:
                 import emit_attestation as ea              # noqa: PLC0415
                 import _path_layout as pl                  # noqa: PLC0415
@@ -8299,6 +8382,15 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         rc = int(outcome.rc)
         got = _strict_json_loads(str(outcome.collected_json))
+        if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
+            route_task = route_task_by_id.get(pid)
+            if route_task is not None:
+                reason = _retained_program_rtl_reason(proj, route_task, outcome.invocation)
+                if reason:
+                    got = {"id": pid, "ok": False, "reason": reason,
+                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
+                               "status": "NOT_MEASURED", "reason": reason,
+                               "reason_class": "NOT_MEASURED"}}
         _refresh_result(result, proj, rc, got)
         result["runner_invocation"] = outcome.invocation
         if got.get("ok"):
