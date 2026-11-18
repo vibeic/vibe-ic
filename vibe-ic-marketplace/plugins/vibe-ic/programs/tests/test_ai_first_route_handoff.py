@@ -840,9 +840,10 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, monkeypatc
         sha256=bd._sha256_text(text),
         prompt_evidence=[{"excerpt": "Assign y = ~a", "supports": "Check both inverter outputs."}],
         expected_behavior="The output inverts the input.",
-        rationale="Compare both binary inputs to the expected outputs from the prompt alone.")
+        rationale=("The independent challenge evaluates both binary input values and compares "
+                   "their outputs with the inversion specified in the visible design prompt."))
     _write_review(review_task, review)
-    assert bd.cmd_resume(bench, str(dataset), str(run)) == 0
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 0, (run / bd._ACCEPTANCE_REPORT).read_text()
     final, = json.loads((run / "solve_report.json").read_text())["results"]
     assert final["candidate_ready"] is final["accepted"] is True
     _export_human_sample(run, review_task)
