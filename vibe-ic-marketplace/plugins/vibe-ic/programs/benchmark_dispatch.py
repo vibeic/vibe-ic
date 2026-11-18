@@ -5215,16 +5215,38 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
         if reasons:
             raise SystemExit("accepted Shape-B sample export BLOCKED: " + "; ".join(reasons))
 
+    validated_sources = {}
     failures = []
+    for task in tasks:
+        pid = str(task["id"])
+        verdict = _validate_ai_review(task)  # Includes immutable snapshot validation.
+        if verdict.get("status") != "ACCEPTED":
+            failures.append(f"{pid}: hash-bound blind AI review is not ACCEPTED: "
+                            + "; ".join(verdict.get("reasons") or []))
+            continue
+        paths = [Path(p) for p in task["candidate_snapshot"]["rtl_paths"]]
+        if len({p.parent.resolve() for p in paths}) != 1:
+            failures.append(f"{pid}: frozen RTL is absent or spans directories")
+            continue
+        try:
+            sources = {path: path.read_text(errors="replace") for path in paths}
+        except OSError as exc:
+            failures.append(f"{pid}: frozen RTL is unreadable: {exc}")
+            continue
+        # The same ordered text digest the review signs, checked on the very
+        # values passed to the emitter. No directory rescan or second read.
+        if _sha256_text("\n".join(sources.values())) != task.get("rtl_sha256"):
+            failures.append(f"{pid}: frozen RTL bytes do not match the reviewed hash")
+            continue
+        validated_sources[pid] = sources
+    if failures:
+        raise SystemExit("accepted Shape-B sample export BLOCKED:\n  " + "\n  ".join(failures))
+
     guard_notes_by_id: dict[str, list[str]] = {}
     samples = run_p / "samples"
     for task in tasks:
-        pid = str(task.get("id"))
-        candidate = task.get("candidate_snapshot") or {}
-        paths = [Path(str(p)) for p in candidate.get("rtl_paths") or []]
-        if not paths or len({p.parent.resolve() for p in paths}) != 1:
-            failures.append(f"{pid}: frozen RTL is absent or spans directories")
-            continue
+        pid = str(task["id"])
+        sources = validated_sources[pid]
         problem = problems.get(pid)
         if problem is None:
             failures.append(f"{pid}: no dataset input record")
@@ -5236,10 +5258,10 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
             failures.append(f"{pid}: dataset problem root escapes dataset")
             continue
         result = sample_export.export(
-            paths[0].parent, pid, samples,
+            next(iter(sources)).parent, pid, samples,
             prompt=Path(str(task.get("prompt_path") or "")),
             project=Path(str(task.get("project") or "")),
-            rtl_input=_task_rtl_input(task))
+            rtl_input=_task_rtl_input(task), rtl_sources=sources)
         if result.get("verdict") != "PASS":
             failures.append(
                 f"{pid}: {result.get('reason') or 'emit rejected'}: "

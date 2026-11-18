@@ -52,17 +52,22 @@ def _module_names(txt: str) -> List[str]:
     return re.findall(r"\bmodule\s+([A-Za-z_]\w*)\b", _strip(txt))
 
 
-def _file_modules(rtl_dir: Path) -> Dict[str, Tuple[Path, str]]:
-    """Map module-name -> (file, full_file_text) over rtl_dir/*.{v,sv}.
-    First declaration wins (mirrors the runner's _rcvar_module_bodies)."""
+def _file_modules(rtl_dir: Path, rtl_sources: dict[Path, str] | None = None
+                  ) -> Dict[str, Tuple[Path, str]]:
+    """Map module-name -> (file, full_file_text); first declaration wins."""
     out: Dict[str, Tuple[Path, str]] = {}
-    for f in sorted(rtl_dir.rglob("*")):
-        if f.suffix not in (".v", ".sv") or not f.is_file():
+    for f in sorted(rtl_dir.rglob("*") if rtl_sources is None else rtl_sources):
+        if f.suffix not in (".v", ".sv"):
             continue
-        try:
-            txt = f.read_text(errors="replace")
-        except OSError:
-            continue
+        if rtl_sources is None:
+            if not f.is_file():
+                continue
+            try:
+                txt = f.read_text(errors="replace")
+            except OSError:
+                continue
+        else:
+            txt = rtl_sources[f]
         for name in _module_names(txt):
             out.setdefault(name, (f, txt))
     return out
@@ -94,15 +99,16 @@ def _module_body(txt: str, module: str) -> str:
 
 
 def resolve_tb_facing_file(rtl_dir: Path, leaf: str,
-                           spec_module: Optional[str] = None
+                           spec_module: Optional[str] = None, *,
+                           rtl_sources: dict[Path, str] | None = None
                            ) -> Tuple[Optional[Path], Optional[str], str]:
     """Resolve (file, selected_top, note) for a complete RTL export.
     Prefer a generated reset/clock wrapper and its file, otherwise the spec-stated
     module or leaf. Preserve the entire selected file, including inner modules.
     Return (None, None, note) when no candidate module is found."""
-    if not rtl_dir.is_dir():
+    if rtl_sources is None and not rtl_dir.is_dir():
         return (None, None, f"no rtl/ directory at {rtl_dir}")
-    mods = _file_modules(rtl_dir)
+    mods = _file_modules(rtl_dir, rtl_sources)
     if not mods:
         return (None, None, f"no Verilog modules under {rtl_dir}")
 
@@ -641,12 +647,14 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
            design: Optional[str] = None,
            prompt: Optional[Path] = None,
            project: Optional[Path] = None,
-           rtl_input: str = "structured") -> dict:
+           rtl_input: str = "structured", *,
+           rtl_sources: dict[Path, str] | None = None) -> dict:
     """Deterministic Shape-B export. Returns a result dict; writes
     `samples/<leaf>.v` on a passing guard. Never mutates rtl_dir.
 
     Port order and parameter declarations are preserved from the reviewed RTL.
-    Export reads the candidate and its authorized design prompt only.
+    For reviewed export, rtl_sources is the caller's checked in-memory RTL set;
+    no other RTL is discovered, reread or repaired at this boundary.
     """
     # The explicit project remains authoritative for immutable candidate
     # snapshots outside its ordinary RTL tree. Original input is opt-in and
@@ -659,13 +667,13 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"verdict": "FAIL", "reason": "input_provenance_invalid",
                 "note": str(exc), "exported": None}
-    src, top, note = resolve_tb_facing_file(rtl_dir, leaf, spec_module)
+    src, top, note = resolve_tb_facing_file(rtl_dir, leaf, spec_module, rtl_sources=rtl_sources)
     if src is None:
         return {"verdict": "FAIL", "reason": "no_tb_facing_top", "note": note,
                 "exported": None}
     samples_dir.mkdir(parents=True, exist_ok=True)
     dst = samples_dir / f"{leaf}.v"
-    original = src.read_text(errors="replace")
+    original = src.read_text(errors="replace") if rtl_sources is None else rtl_sources[src]
 
     # ── SHIFT-vs-ROTATE EMIT-BLOCK (ORGANIC-20260618, #529 class) ────────────
     # A Shape-B sample that implements a wrap-around ROTATE while the spec
@@ -693,7 +701,7 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     dst.write_text(original)
     ok, problems = guard_export(dst, spec_text)
     repair_note = None
-    if not ok:
+    if not ok and rtl_sources is None:
         # ── GATE-DIRECTED REPAIR (the guard names the defect; act on it) ─────
         # Rejecting here used to be the end of the road: the guard had already
         # identified the defect precisely and the flow then shipped nothing.
