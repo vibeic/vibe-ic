@@ -2417,12 +2417,15 @@ def _stage_fallback_skill(project: Path, skill: str) -> Tuple[str, Dict[str, Any
              "fallback_skill_source": str(source)})
 
 
-def _stage_author_knowledge_digests(project: Path) -> Tuple[str, Dict[str, Any]]:
+def _stage_author_knowledge_digests(project: Path, ic_class: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     import _lesson_digest
     directory = _pl.phase2_stage1_dir(project)
     directory.mkdir(parents=True, exist_ok=True)
     _lesson_digest.render_lesson_digest(directory)
-    _lesson_digest.render_ic_expert_db_digest(directory, _gather_phase1_plain_spec_text(project).text)
+    # The registered class selects the DB entries a profiled class may carry
+    # (#2094); an unprofiled or unregistered class keeps the lexical ranking.
+    _lesson_digest.render_ic_expert_db_digest(directory, _gather_phase1_plain_spec_text(project).text,
+                                              ic_class=ic_class)
     paths = [path for path in (directory / "lessons.md", directory / "ic_expert_db.md") if path.is_file()]
     return (" Read the expert guidance at " + ", ".join(map(str, paths)) + "." if paths else "",
             {"knowledge_paths": list(map(str, paths))})
@@ -2903,7 +2906,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                 return StepResult("rtl_gen", "FAIL", time.monotonic() - started, detail)
     skill = "catalog-glue-author" if supplied else (_lookup_class(ic_class) or {}).get("fallback_skill") or "spec-to-rtl"
     skill_hint, skill_extras = _stage_fallback_skill(project, skill)
-    knowledge_hint, knowledge_extras = _stage_author_knowledge_digests(project)
+    knowledge_hint, knowledge_extras = _stage_author_knowledge_digests(project, ic_class=ic_class)
     # What the producer chain itself reported: a declared obligation no producer
     # supports, an emit it would not stand behind, a producer that raised. A
     # hand-over after one of those is a different event from a prompt no

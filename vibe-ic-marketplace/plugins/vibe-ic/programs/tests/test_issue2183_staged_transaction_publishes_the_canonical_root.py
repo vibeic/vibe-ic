@@ -68,9 +68,9 @@ def _run(proj: Path):
     seen = []
     original = R._stage_author_knowledge_digests
 
-    def spy(project):
+    def spy(project, **kwargs):
         seen.append(str(project))
-        return original(project)
+        return original(project, **kwargs)
 
     R._stage_author_knowledge_digests = spy
     try:
