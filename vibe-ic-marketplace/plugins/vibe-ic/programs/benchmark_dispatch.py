@@ -269,6 +269,30 @@ def _native_gate_evidence(project: Path, started_ns: int) -> dict:
     }
 
 
+def _require_current_native_gate_evidence(project: Path, invocation: dict) -> dict:
+    expected = invocation.get("native_gate_evidence")
+    started_ns = invocation.get("started_ns")
+    if not isinstance(expected, dict) or type(started_ns) is not int:
+        raise ValueError("no gate evidence bound to the runner invocation")
+    if _native_gate_evidence(project, started_ns) != expected:
+        raise ValueError("native report or RTL differs from the runner invocation")
+    return expected
+
+
+def _complete_native_window_rows(project: Path) -> list[dict]:
+    """A report written after an early row is not a completed selected window."""
+    window = _strict_json_loads((project / "reports/flow_engine.json").read_bytes())
+    names, rows = window["selected_names"], window["steps"]
+    count, recorded = window["selected"], window["run"]
+    if (type(count) is not int or type(recorded) is not int
+            or not isinstance(names, list) or not isinstance(rows, list)
+            or not count or count != recorded or count != len(names) or count != len(rows)
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != count or [row["name"] for row in rows] != names):
+        raise ValueError("incomplete native Router window")
+    return rows
+
+
 def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     """Match the published ledger to the live window bound by the runner."""
     import flow_phase_attribution as fpa                      # noqa: PLC0415
@@ -276,7 +300,6 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     project = Path(str(task.get("project") or ""))
     verification = task.get("program_verification") or {}
     invocation = verification.get("runner_invocation") or {}
-    expected = invocation.get("native_gate_evidence")
     path = project / "reports/flow_engine.json"
     phases = result.get("phases")
     summary = phases.get("phase3_verifying") if isinstance(phases, dict) else None
@@ -288,21 +311,10 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     if not isinstance(summary, dict):
         return "PROGRAM gates NOT_MEASURED: the recorded ledger is absent or malformed"
     try:
-        started_ns = invocation.get("started_ns")
-        if not isinstance(expected, dict) or type(started_ns) is not int:
-            raise ValueError("no gate evidence bound to the reviewed invocation")
-        if (_native_gate_evidence(project, started_ns) != expected
-                or expected["rtl_sha256"] != task.get("rtl_sha256")):
+        expected = _require_current_native_gate_evidence(project, invocation)
+        if expected["rtl_sha256"] != task.get("rtl_sha256"):
             raise ValueError("native report or RTL differs from the reviewed invocation")
-        window = _strict_json_loads(path.read_bytes())
-        names, rows = window["selected_names"], window["steps"]
-        count, recorded = window["selected"], window["run"]
-        if (type(count) is not int or type(recorded) is not int
-                or not isinstance(names, list) or not isinstance(rows, list)
-                or not count or count != recorded or count != len(names) or count != len(rows)
-                or any(not isinstance(name, str) or not name for name in names)
-                or len(set(names)) != count or [row["name"] for row in rows] != names):
-            raise ValueError("incomplete native Router window")
+        rows = _complete_native_window_rows(project)
         from flow_engine_evidence import bound_files, rtl_inputs
 
         current_rtl = rtl_inputs(project)
@@ -348,7 +360,28 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
     if process.error:
         return {"id": pid, "ok": False, "reason": process.error,
                 "runner_diagnostics": diagnostic}
+    invocation = process.invocation
+    # Standalone native child collection does not claim coordinator readiness.
+    # Actual run-owned processes must present the current producer's window.
+    router = invocation is not None and ("native_gate_evidence" in invocation
+                                        or (project / "reports/flow_engine.json").exists())
+    def refusal(exc):
+        reason = f"PROGRAM gates NOT_MEASURED: {exc}"
+        return {"id": pid, "ok": False, "reason": reason,
+                "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
+                                       "reason": reason, "reason_class": "NOT_MEASURED"}}
+
+    if router:
+        try:
+            _require_current_native_gate_evidence(project, invocation)
+        except (OSError, ValueError) as exc:
+            return refusal(exc)
     got = bio.collect(fmt, pid, project, **kwargs)
+    if router and got.get("ok"):
+        try:
+            _complete_native_window_rows(project)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return refusal(exc)
     if diagnostic:
         got = {**got, "runner_diagnostics": diagnostic}
     return got
@@ -637,6 +670,10 @@ class _RunnerBudget:
                    and Path(argv[1]).name == "vibe_ic_one_shot_runner.py"
                    and not argv[2].startswith("-") else None)
         rc, error, stdout, stderr = None, None, None, None
+        # D1 has its own owner result, even if the Router aggregate cannot be written.
+        d1_only = ("--exit-step", "D1") in zip(argv, argv[1:])
+        window = project / "reports/flow_engine.json" if project is not None and not d1_only else None
+        prior_window = None
         started_ns = time.time_ns()
         try:
             with self._heavy:
@@ -647,6 +684,11 @@ class _RunnerBudget:
                     current = _sha256_text(_candidate_text(_rtl_files(project)))
                     if current != expected_repaired_output_sha256:
                         raise ValueError("AI-reviewed repair RTL changed before runner launch")
+                if window is not None:
+                    try:
+                        prior_window = window.open("rb")
+                    except FileNotFoundError:
+                        pass
                 proc = subprocess.run(argv, **kwargs)
                 rc = int(proc.returncode)
                 stdout, stderr = getattr(proc, "stdout", None), getattr(proc, "stderr", None)
@@ -671,11 +713,19 @@ class _RunnerBudget:
                 "record_path": str(path),
                 "status": "WORKER_ERROR" if error else "COMPLETED",
             }
-            if (project / "reports/flow_engine.json").exists():
+            if window is not None and window.exists():
+                invocation["native_gate_evidence"] = None
                 try:
-                    invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                    # Router publishes its summary by atomic replacement. A
+                    # touched pre-existing inode was not published by this run.
+                    # Hold the old inode open so it cannot be recycled.
+                    if not error and (prior_window is None or not os.path.samestat(
+                            os.fstat(prior_window.fileno()), window.stat())):
+                        invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
                 except (OSError, ValueError):
-                    invocation["native_gate_evidence"] = None
+                    pass
+            if prior_window is not None:
+                prior_window.close()
             try:
                 for stream, value in (("stdout", stdout), ("stderr", stderr)):
                     if value is not None:
@@ -7315,7 +7365,6 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     BLOCKING on missing or changed evidence. This is metadata consumption;
     the existing collector/builders retain all gate and acceptance decisions.
     """
-    import benchmark_io_adapter as bio
     import flow_phase_attribution as fpa
     pid = str(result["id"])
     project = state["project"]
@@ -7341,8 +7390,11 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
             or invocation.get("argv") != expected
             or result.get("public_original_input") != state["task"]["public_original_input"]):
         raise ValueError("RETAINED_HANDOFF_INVOCATION_MISMATCH")
-    got = bio.collect(fmt, pid, project,
-                      required_top=_required_scorer_top(_entry(bench), fmt))
+    process = _ProcessOutcome(rc=invocation["rc"], invocation=invocation)
+    got = _collect_runner_result(process, expected, fmt, pid, project,
+                                 required_top=_required_scorer_top(_entry(bench), fmt))
+    if (got.get("runner_diagnostics") or {}).get("reason"):
+        raise ValueError(got["reason"])
     after = _stored_runner_diagnostics(invocation)
     if after != diagnostic:
         raise ValueError("RETAINED_HANDOFF_CHANGED_DURING_COLLECTION")
