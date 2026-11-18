@@ -489,6 +489,8 @@ def declared_power_checks(project: Path, *, config: dict | None = None, metrics:
     for path in sorted((project / "phase1/generated_docs").glob("L*.json")):
         text = path.read_text(); document = json.loads(text, parse_float=Decimal)
         for prefix, holder in (("", document), ("fields.", document.get("fields", {}))):
+            if not isinstance(holder, dict):
+                continue
             for key, unit in (("power_budget_uw", "uW"), ("power_budget_mw", "mW"), ("total_power_mw", "mW")):
                 raw = holder.get(key); spec = raw if isinstance(raw, dict) else {"max": raw}
                 metadata = {**document, **holder, **holder.get("clock_target", {}), **spec}
