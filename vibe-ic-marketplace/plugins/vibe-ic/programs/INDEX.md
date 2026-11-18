@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 722
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 722)
+- **Total programs (excluding helpers / shims):** 723
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 723)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 721 |
+| `any` | 722 |
 
 ## Alphabetical listing
 
@@ -87,6 +87,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_macro_rtl_interface_check` | any | — | the digital side of an analog macro's interface, which nothing compared. |
 | `analog_macro_top_gen` | any | — | A18 macro-only chip producer. Missing declarations/views are BLOCKING. |
 | `analog_macro_top_pdn` | any | — | Native macro-top PDN geometry. All nets/pins come from the declaration/ODB. |
+| `analog_macro_top_rc` | any | — | Extract the grounded capacitance and split routed resistance for A18. |
 | `analog_macro_top_run` | any | — | Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING. |
 | `analog_mc_yield_run` | any | — | Run native Monte Carlo samples and report measured per-output yield. Only a document-declared yield target is an acceptance limit; reques... |
 | `analog_meas_from_spec_gen` | any | — | deterministic `.meas` statement generator from an analog block spec.json. |
@@ -774,7 +775,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (721 programs)
+### `any` (722 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -837,6 +838,7 @@ _(no programs in this group)_
 - `analog_macro_rtl_interface_check` — the digital side of an analog macro's interface, which nothing compared.
 - `analog_macro_top_gen` — A18 macro-only chip producer. Missing declarations/views are BLOCKING.
 - `analog_macro_top_pdn` — Native macro-top PDN geometry. All nets/pins come from the declaration/ODB.
+- `analog_macro_top_rc` — Extract the grounded capacitance and split routed resistance for A18.
 - `analog_macro_top_run` — Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING.
 - `analog_mc_yield_run` — Run native Monte Carlo samples and report measured per-output yield. Only a document-declared yield target is an acceptance limit; reques...
 - `analog_meas_from_spec_gen` — deterministic `.meas` statement generator from an analog block spec.json.

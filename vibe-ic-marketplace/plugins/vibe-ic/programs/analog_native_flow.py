@@ -161,26 +161,63 @@ class NativeCommands:
                 "native_environment": startup_environment}
 
 
-def _a18_electrical_requirements(declaration):
+def _a18_electrical_requirements(declaration, lengths, extraction):
     rows = []
 
     def missing(requirement, **details):
         rows.append({"requirement": requirement, "status": "NOT_MEASURED", "value": None,
                      **details})
 
+    def positive(value):
+        return type(value) in (int, float) and 0 < value < math.inf
+
+    def measured(requirement, key, limit, **details):
+        value = extraction.get("nets", {}).get(net, {}).get(key)
+        if (not extraction.get("corner") or type(value) not in (int, float)
+                or not 0 <= value < math.inf or not positive(limit)):
+            refusal = extraction.get("net_refusals", {}).get(net)
+            if refusal:
+                details["missing"] = f"{net}: {refusal}"
+            missing(requirement, **details)
+            return
+        # The sum across branches is a path upper bound. An excess alone does
+        # not prove an over-budget path for a particular pair of terminals.
+        status = "PASS" if value <= limit else "FAIL" if key == "grounded_C_fF" else "NOT_MEASURED"
+        rows.append({"requirement": requirement, "status": status, "value": value, "limit": limit,
+                     **details})
+
+    assumptions = declaration.get("assumptions", {})
+    assumptions = assumptions if isinstance(assumptions, dict) else {}
+    c, r = (assumptions.get(key) for key in ("C_envelope_fF_per_um", "R_envelope_ohm_per_um"))
     derivation = declaration.get("per_net_derivation", {})
     if isinstance(derivation, dict):
         for net, data in derivation.items():
             if not isinstance(data, dict):
                 continue
+            length = lengths.get(net)
+            cap, tau = data.get("CL_fF"), data.get("tau_max_s")
+            c_length = c * length if positive(c) and positive(length) else None
+            if "CL_fF" in data:
+                limit = min(cap, c_length) if positive(cap) and positive(c_length) else None
+                measured("grounded_wire_capacitance", "grounded_C_fF", limit,
+                         net=net, declared={"CL_fF": cap}, unit="fF")
+            if "max_via_series_ohm" in data:
+                limit = data["max_via_series_ohm"]
+                measured("via_series_resistance", "via_R_ohm", limit, net=net,
+                         declared={"max_via_series_ohm": limit}, unit="ohm")
+            if positive(r):
+                limit = (min(r * length, (tau / 4) / ((cap + c_length) * 1e-15))
+                         if all(positive(x) for x in (length, cap, c_length, tau)) else None)
+                measured("wire_series_resistance", "wire_R_ohm", limit, net=net,
+                         declared={"R_envelope_ohm_per_um": r}, unit="ohm")
             for field, requirement, unit in (
-                ("CL_fF", "grounded_wire_capacitance", "fF"),
                 ("max_driver_thevenin_ohm", "driver_thevenin_resistance", "ohm"),
-                ("max_via_series_ohm", "via_series_resistance", "ohm"),
                 ("epsilon_V", "settling_error", "V"),
             ):
                 if field in data:
                     missing(requirement, net=net, declared={field: data[field]}, unit=unit)
+    if extraction.get("corner"):
+        missing("Other PVT corners were not extracted")
     coupling = declaration.get("coupling_limits_fF", {})
     if isinstance(coupling, dict):
         for net, limit in coupling.items():
@@ -239,13 +276,16 @@ def _a18_metrics(project, evidence):
             result["status"] = "FAIL" if (low is not None and value < low
                                            or high is not None and value > high) else "PASS"
         comparisons.append(result)
-    electrical = _a18_electrical_requirements(declaration)
+    valid_population = len(routes) == len(by_net) and by_net.keys() <= nets
+    extraction = evidence.get("route_electrical", {}) if valid_population else {}
+    electrical = _a18_electrical_requirements(
+        declaration, {row["net"]: row["value"] for row in comparisons}, extraction)
     if nets or electrical:
-        valid_population = len(routes) == len(by_net) and by_net.keys() <= nets
         length_status = _aggregate(comparisons) if valid_population else "NOT_MEASURED"
         rows[keys[1]] = {"status": _aggregate([{"status": length_status}, *electrical]),
                          "length_status": length_status, "routes": comparisons,
-                         "electrical_requirements": electrical}
+                         "electrical_requirements": electrical,
+                         "extraction": {key: value for key, value in extraction.items() if key != "nets"}}
     return {"status": _aggregate(list(rows.values())), "metrics": rows}
 
 

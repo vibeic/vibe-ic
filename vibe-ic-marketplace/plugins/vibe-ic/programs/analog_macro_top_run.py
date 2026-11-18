@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import vibeic_temp as tempfile
 
@@ -112,6 +113,20 @@ def execute(project, state_dir=None):
     pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path())
     routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
               if generated.get("stand_in", False) is False else [])
+    electrical = {}
+    declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
+    if routes and declaration.is_file():
+        derived = json.loads(declaration.read_text()).get("per_net_derivation", {})
+        if isinstance(derived, dict) and derived:
+            from analog_macro_top_rc import extract
+            from librelane.config import InvalidConfig
+
+            try:
+                electrical = extract(state[DesignFormat.ODB], Path(run_dir),
+                                     AnalogMacroPDN.get_openroad_path(), flow.config, selection,
+                                     {row["net"] for row in routes} & derived.keys())
+            except (InvalidConfig, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+                electrical = {"reason": str(exc)}
     pnr = project / "phase3/stage3/pnr"
     pnr.mkdir(parents=True, exist_ok=True)
     outputs = []
@@ -130,7 +145,8 @@ def execute(project, state_dir=None):
             outputs.append(str(dest))
     for path in [Path(run_dir) / "check-final-pdn.log", Path(run_dir) / "check-final-pdn.tcl",
                  *Path(run_dir).glob("*/analog-pdn.json"),
-                 *Path(run_dir).glob("native-route-lengths.*")]:
+                 *Path(run_dir).glob("native-route-lengths.*"),
+                 *[p for p in Path(run_dir).glob("route-electrical.*") if p.suffix != ".odb"]]:
         outputs.append(str(path))
     final = project / DEST / "final_state.json"
     final.write_text(state.dumps())
@@ -158,7 +174,7 @@ def execute(project, state_dir=None):
         checks["analog_top_pad_core_connectivity_errors"] = sum(counts)
     return {"producer": "analog_macro_top_run", "component_status": status,
             "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
-            "route_measurements": routes,
+            "route_measurements": routes, "route_electrical": electrical,
             "steps": list(STEPS),
             "native_tools": tools,
             "core_inputs": [path for path in generated["inputs"] if Path(path).suffix == ".gds"],

@@ -225,3 +225,101 @@ def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, 
 
     assert len(result["native_steps"]) == 1 and result["native_steps"][0]["ran"] is True
     assert engine.evaluate(engine.ToolResult(**result), measured) == expected
+
+
+
+@pytest.mark.parametrize("ground,via,wire,wanted", [
+    (2, 4, 5, ("PASS", "PASS", "PASS")),
+    (20, 14, 25, ("FAIL", "NOT_MEASURED", "NOT_MEASURED")),
+    (None, None, None, ("NOT_MEASURED", "NOT_MEASURED", "NOT_MEASURED")),
+])
+def test_native_cr_publishes_only_the_extracted_model(carrier, ground, via, wire, wanted):
+    from flow_engine import TABLE, measure, read_json
+
+    project, evidence, run = carrier
+    put(project, LIMITS, {"limits": {"VREF": {"max": 10}}, "units": {"VREF": "um"},
+        "assumptions": {"C_envelope_fF_per_um": 1, "R_envelope_ohm_per_um": 2},
+        "per_net_derivation": {"VREF": {"CL_fF": 30, "tau_max_s": 5e-9,
+            "max_via_series_ohm": 10, "max_driver_thevenin_ohm": 100, "epsilon_V": 1e-6}}})
+    corner = {"model": "MinMax0", "index": 0, "pdk_default_corner": "nominal"}
+    if ground is not None:
+        evidence["route_electrical"] = {"corner": corner, "nets": {"VREF": {
+            "grounded_C_fF": ground, "via_R_ohm": via, "wire_R_ohm": wire}}}
+    rich = run()["measurements"]["metrics"]
+    contract = next(row for row in read_json(TABLE)["steps"]
+                    if row["name"] == "analog_top_interconnect_pads_and_power")
+    record = next(row for row in measure(contract["checks"], rich, {},
+                  {"analog_physical": True, "digital_physical": False}, project)
+                  if row["metric"] == "analog_sensitive_route_constraints")
+    assert record["status"] == ("FAIL" if wanted[0] == "FAIL" else "NOT_MEASURED")
+    items = {row["requirement"]: row for row in record["electrical_requirements"]}
+    for key, status, value in zip(("grounded_wire_capacitance", "via_series_resistance",
+                                  "wire_series_resistance"), wanted, (ground, via, wire)):
+        assert items[key]["status"] == status and items[key]["value"] == value
+    assert items["settling_error"]["status"] == "NOT_MEASURED"
+    assert items["driver_thevenin_resistance"]["status"] == "NOT_MEASURED"
+    if ground is not None:
+        assert record["extraction"]["corner"] == corner
+        assert items["Other PVT corners were not extracted"]["status"] == "NOT_MEASURED"
+
+
+
+@pytest.mark.parametrize("tail,reason", [
+    ("*D_NET", "A18_SPEF_NET_HEADER_MALFORMED"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0234467", "A18_SPEF_NET_INCOMPLETE"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0665240864\n*RES\n1 *2:1 *2:2 20",
+     "A18_SPEF_NET_INCOMPLETE"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0234467\n*END",
+     "A18_SPEF_CAP_TOTAL_MISMATCH"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 broken\n*END", "A18_SPEF_NET_MALFORMED"),
+])
+def test_openrcx_reader_refuses_incomplete_net_by_name(tmp_path, tail, reason):
+    from analog_macro_top_rc import _spef_terms
+
+    path = tmp_path / "route.spef"
+    path.write_text("""*C_UNIT 1 PF
+*R_UNIT 1 OHM
+*NAME_MAP
+*1 intact
+*2 affected
+*D_NET *1 0.0521845
+*CAP
+1 *1:1 0.032111
+2 *1:1 *2:1 0.0200736
+*RES
+1 *1:1 *1:2 60
+*END
+""" + tail)
+    terms, refusals = _spef_terms(path, {"intact", "affected"})
+    assert terms.keys() == {"intact"}
+    assert terms["intact"][0] == pytest.approx([32.111])
+    assert terms["intact"][1] == [60]
+    assert refusals == {"affected": reason}
+
+
+
+@pytest.mark.parametrize("control,reason", [
+    ("intact", None),
+    ("dropped", "A18_SPEF_CAP_TOTAL_MISMATCH"),
+    ("malformed_marker", "A18_SPEF_SECTION_MALFORMED"),
+])
+def test_openrcx_printed_precision_and_section_markers(tmp_path, control, reason):
+    from analog_macro_top_rc import _spef_terms
+
+    terms = ["0.0234467", "4.14817e-05", "0.0234467", "0.00550893", "0.00550893",
+             "0.00362288", "0.00366347", "0.00064205", "0.000601463", "4e-07"]
+    if control == "dropped":
+        terms.pop()
+    marker = "*CAP trailing-garbage" if control == "malformed_marker" else "*CAP"
+    path = tmp_path / "route.spef"
+    rows = [f"{i} sense:{i} {term}" for i, term in enumerate(terms, 1)]
+    path.write_text("\n".join(["*C_UNIT 1 PF", "*R_UNIT 1 OHM", "*D_NET sense 0.066483",
+                              marker, *rows, "*RES", "1 sense:1 sense:2 20", "*END", ""]))
+    values, refusals = _spef_terms(path, {"sense"})
+    if reason:
+        assert values == {}
+        assert refusals == {"sense": reason}
+    else:
+        assert refusals == {}
+        assert sum(values["sense"][0]) == pytest.approx(66.4830047)
+        assert values["sense"][1] == [20]
