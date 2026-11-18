@@ -149,6 +149,24 @@ def _merged_identity_fields(run, task, signed, *, before=_OLD_PROGRAM, after=Non
     return fields
 
 
+def _emit_validation_window(project, argv, rc):
+    """Model the native producer at the supplied-RTL Step 2 boundary."""
+    import flow_engine
+
+    entry = argv[argv.index("--entry-step") + 1]
+    exit_step = argv[argv.index("--exit-step") + 1]
+    assert entry == exit_step == "2", argv
+    name = "rtl_validation_and_lint"
+    flow_engine.write_json(project / "reports/flow_engine.json", {
+        "route": {"entry_step": entry, "verify_through": exit_step},
+        "selected": 1, "selected_names": [name], "steps": [],
+    })
+    flow_engine.write_json(project / "steps" / name / "result.json", {
+        "name": name, "status": "FAIL" if rc else "PASS",
+    })
+    flow_engine.refresh_report(project)
+
+
 def _gate(monkeypatch, produce: str):
     """Model the PROGRAM gates: normalize the work tree, then report PASS.
 
@@ -165,25 +183,7 @@ def _gate(monkeypatch, produce: str):
         seen.append(list(argv))
         project = Path(str(argv[2]))
         (project / "phase2" / "stage1" / "rtl" / "dut.v").write_text(produce)
-        report = project / "reports" / "orchestrator" / "phase2_one_shot.json"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        # R-0915-85 — THIS STUB MODELS THE PRODUCER, so it has to speak the
-        # producer's word. `design_one_shot_runner` writes `NOT_APPLICABLE`
-        # with `declared_by` naming the entry step at BOTH sites that leave
-        # `rtl_gen` on this tier; `benchmark_io_adapter.collect` accepts that
-        # word under `supplied_rtl=True`. Left as `SKIPPED-BY-ENTRY` the stub
-        # described a producer that no longer exists, `collect` answered
-        # ok=False, the re-gate took its rejection branch, and ONE fixture line
-        # turned 111 of this module's tests red — every one of them reporting
-        # `candidate_origin == "PROGRAM"` or an unpreserved `pre_gate_input`
-        # rather than naming the word that caused it.
-        from design_one_shot_runner import _write_phase2_report
-        _write_phase2_report(report, {
-            "verdict": "PASS",
-            "steps": [{"name": "rtl_gen", "status": "NOT_APPLICABLE",
-                       "declared_by": "--entry-step 2",
-                       "detail": "run declared --entry-step 2"}],
-        }, project, invocation_context=json.loads(kwargs["env"][bd._RUNNER_CONTEXT_ENV]))
+        _emit_validation_window(project, argv, 0)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(bd.subprocess, "run", fake_run)
@@ -362,14 +362,7 @@ def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
             current.write_text(current.read_text().replace("y = a", "y = 1'b0"))
         if state["mode"] == "drop_parameter":
             current.write_text(current.read_text().replace(" #(parameter MODE = 0)", ""))
-        report = candidate / "reports/orchestrator/phase2_one_shot.json"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        # R-0915-85 — the producer's word for a site upstream of --entry-step.
-        from design_one_shot_runner import _write_phase2_report
-        _write_phase2_report(report, {"verdict": "FAIL" if state["rc"] else "PASS",
-            "steps": [{"name": "rtl_gen", "status": "NOT_APPLICABLE",
-                       "declared_by": "--entry-step 2"}]}, candidate,
-                             invocation_context=json.loads(kwargs["env"][bd._RUNNER_CONTEXT_ENV]))
+        _emit_validation_window(candidate, argv, state["rc"])
         if state["on_run"]:
             state["on_run"](candidate)
         assert kwargs["env"]["OMP_NUM_THREADS"] == "1"
@@ -915,7 +908,7 @@ def test_retry_replaces_frozen_output_from_signed_input_then_normal_review_accep
     archive = Path(new["program_regate"]["archive_path"])
     assert (archive / "prior_review.json").read_bytes() == Path(old["review_path"]).read_bytes()
     assert (archive / "prior_project/phase2/stage1/rtl/dut.v").read_bytes() == old_rtl[0]
-    assert (archive / "staged_project/reports/orchestrator/phase2_one_shot.json").is_file()
+    assert (archive / "staged_project/reports/flow_engine.json").is_file()
     assert bd._read_jsonl(archive / "prior_state" / bd._REVIEW_WORKLIST)[0] == old
     argv = state["calls"][0]
     assert argv[argv.index("--entry-step") + 1] == "2"
@@ -1094,7 +1087,7 @@ def test_normal_internal_links_and_declared_exit_predicate_are_preserved(tmp_pat
     run, old, path, _, state = _case(tmp_path, monkeypatch)
     steps = Path(old["project"]) / "steps"
     steps.mkdir()
-    (steps / "report").symlink_to("../reports/orchestrator/phase2_one_shot.json")
+    (steps / "report").symlink_to("../reports/flow_engine.json")
     (steps / "optional").symlink_to("../reports/not-yet-emitted.json")
     state["rc"] = 1
     assert _resume(run, path) == 2
@@ -1884,13 +1877,14 @@ def test_a_task_that_also_has_a_pending_ai_backup_is_refused(
 # staged copy that did not come out as the signed input.  That is what the
 # refusal is for; reaching it any other way would not be reaching it.
 
-def _candidate_root(run, request_path, collected):
+def _candidate_root(run, task, request_path, collected):
     """The fresh snapshot path the operation is about to claim."""
-    key = "program-regate-" + bd._sha256_text(Path(request_path).read_text())
+    key = bd._same_candidate_review_key(
+        task, "program-regate-" + bd._sha256_text(Path(request_path).read_text()))
     # Use the actual contract-validated Program output. A second collection
     # without its derived repair contract can refuse and hash empty output.
     assert collected["ok"], collected
-    return (Path(run) / "candidate_snapshots" / "p1"
+    return (Path(run) / "candidate_snapshots" / task["id"]
             / f"{key}-{bd._sha256_text(collected['completion'])}")
 
 
@@ -1939,7 +1933,7 @@ def test_an_occupied_fresh_candidate_snapshot_is_refused(
 
     def collect_then_occupy(*args, **kwargs):
         collected = real(*args, **kwargs)
-        _candidate_root(run, path, collected).mkdir(parents=True, exist_ok=True)
+        _candidate_root(run, old, path, collected).mkdir(parents=True, exist_ok=True)
         return collected
 
     monkeypatch.setattr(bd, "_collect_runner_result", collect_then_occupy)
@@ -2008,7 +2002,7 @@ def test_a_candidate_snapshot_claimed_during_preparation_is_refused(
         if Path(target).name == "promotion_project":
             collected = json.loads(
                 (Path(source).parent / "runner_result.json").read_text())["collected"]
-            _candidate_root(run, path, collected).mkdir(parents=True, exist_ok=True)
+            _candidate_root(run, old, path, collected).mkdir(parents=True, exist_ok=True)
         return result
 
     monkeypatch.setattr(bd.shutil, "copytree", copy_then_claim)
