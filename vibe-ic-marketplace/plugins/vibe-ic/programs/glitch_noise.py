@@ -1297,8 +1297,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
-    lead = -min(0.0, *(offsets or {}).values())
-    late = max(0.0, *(offsets or {}).values())  # an edge after the instant keeps its full settling time
+    lead = -min([0.0, *(offsets or {}).values()])
+    late = max([0.0, *(offsets or {}).values()])  # an edge after the instant keeps its full settling time
     reuse = shifts is not None
     shifts = dict(shifts or {})
     measured = None
