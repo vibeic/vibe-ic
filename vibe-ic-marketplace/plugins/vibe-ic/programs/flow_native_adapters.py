@@ -778,8 +778,17 @@ def formal(project, directory, tool, commands):
     runtime_parameters = native_parameters(json.loads(runtime_file.read_text()) if runtime_file.is_file() else {})
     configured = tool.get("properties", [])
     paths = [Path(p) if Path(p).is_absolute() else project / p for p in configured]
+    kept = []
     if not paths:
         paths = sorted((project / "phase2/stage1/formal").glob("*.sby"))
+        # The expert fragment answers this step's authoring request. Only a
+        # harness and deck generated while it exists include it and run its own
+        # tasks, so a rerun regenerates them when no deck stages it yet.
+        fragment = project / "phase2/stage1/formal/formal_expert_properties.svh"
+        if fragment.is_file() and not any(
+                fragment.name in path.read_text(errors="replace").partition("[files]")[2].split()
+                for path in paths):
+            kept, paths = paths, []
     if not paths:
         from formal_harness_gen import generate
         from formal_property_run import (
@@ -819,6 +828,7 @@ def formal(project, directory, tool, commands):
         protocol = cdc_signoff.protocol_deck(project, formal_dir, files, top, parameters, directory)
         if protocol is not None:
             paths.append(protocol)
+        paths += [path for path in kept if path not in paths]
     if not paths or any(not path.is_file() for path in paths):
         return commands.result(detail="The owner program has not emitted a native formal .sby input.")
     deck_names = Counter(path.name for path in paths)

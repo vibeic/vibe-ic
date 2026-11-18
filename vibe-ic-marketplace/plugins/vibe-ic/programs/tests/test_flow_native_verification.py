@@ -53,6 +53,41 @@ def test_fresh_formal_deck_stages_the_existing_author_fragment(tmp_path, monkeyp
         assert header.read_text() == fragment
 
 
+def test_rerun_after_the_expert_answers_reads_the_fragment_and_its_task(tmp_path, monkeypatch):
+    header, output = _fresh_formal_include_project(tmp_path, None)
+    captured = []
+
+    def stop_at_native_listing(self, argv, cwd=None, **kwargs):
+        captured.append(Path(argv[-1]).read_text())
+        return None
+
+    monkeypatch.setattr(Commands, "run", stop_at_native_listing)
+    formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    harness = tmp_path / "phase2/stage1/formal/formal_unit.sv"
+    assert "include" not in harness.read_text()
+    fragment = ("// @task spec_prove prove depth=3 engine=smtbmc:bitwuzla -- -DSPEC_TASK\n"
+                "`ifdef SPEC_TASK\nalways @* a_authored: assert(1'b1);\n`endif\n")
+    header.write_text(fragment)
+    for _ in range(2):
+        formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    assert len(captured) == 3
+    for deck in captured[1:]:
+        assert "spec_prove" in deck.split("[options]")[0]
+        assert header.name in deck.split("[files]")[1].split()
+    assert f'`include "{header.name}"' in harness.read_text()
+    assert header.read_text() == fragment
+
+
+def test_rerun_without_a_fragment_reuses_the_deck_unchanged(tmp_path, monkeypatch):
+    _, output = _fresh_formal_include_project(tmp_path, None)
+    monkeypatch.setattr(Commands, "run", lambda self, argv, cwd=None, **kwargs: None)
+    formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    deck = tmp_path / "phase2/stage1/formal/formal_unit.sby"
+    deck.write_text(deck.read_text() + "# kept\n")
+    formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    assert deck.read_text().endswith("# kept\n")
+
+
 @pytest.mark.parametrize("bad", [False, True])
 def test_native_fresh_formal_author_fragment_keeps_false_properties_failing(tmp_path, bad):
     if not all(shutil.which(name) for name in ("sby", "yosys", "yices-smt2")):
