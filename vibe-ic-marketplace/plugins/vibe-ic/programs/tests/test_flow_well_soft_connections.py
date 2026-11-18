@@ -11,7 +11,7 @@ from librelane.steps import StepException
 import flow_ic_checks as checks
 
 
-def case(tmp_path, monkeypatch, report, pdk="gf180mcuD"):
+def case(tmp_path, monkeypatch, report, pdk="gf180mcuD", returncode=None):
     from flow_native_adapters import Commands
     import _klayout_launch
 
@@ -25,7 +25,8 @@ def case(tmp_path, monkeypatch, report, pdk="gf180mcuD"):
         calls.append(list(map(str, argv)))
         if report is not None:
             Path(argv[argv.index("--out") + 1]).write_text(json.dumps(report))
-        return SimpleNamespace(returncode=0 if (report or {}).get("status") == "PASS" else 1, stdout="", stderr="")
+        rc = 0 if isinstance(report, dict) and report.get("status") == "PASS" else 1
+        return SimpleNamespace(returncode=rc if returncode is None else returncode, stdout="", stderr="")
 
     monkeypatch.setattr(Commands, "run", run)
     gds = tmp_path / "chip.gds"
@@ -57,7 +58,7 @@ def test_incomplete_run_is_not_measured(tmp_path, monkeypatch, report):
 
 
 def test_other_pdk_is_not_measured(tmp_path, monkeypatch):
-    step, state, calls = case(tmp_path, monkeypatch, {"status": "PASS"}, pdk="sky130A")
+    step, state, calls = case(tmp_path, monkeypatch, {"status": "PASS"}, pdk="unsupported")
     with pytest.raises(StepException, match="NOT_MEASURED"):
         checks.WellSoftConnections.run(step, state)
     assert calls == []
@@ -79,5 +80,40 @@ def test_missing_report_cannot_reuse_old_success(tmp_path, monkeypatch):
     step, state, _ = case(tmp_path, monkeypatch, None, pdk="ihp-sg13g2")
     (tmp_path / "softcheck.json").write_text(json.dumps({
         "status": "PASS", "soft_connection_errors": 0, "extraction_errors": 0}))
+    with pytest.raises(StepException, match="NOT_MEASURED"):
+        checks.WellSoftConnections.run(step, state)
+
+
+def test_sky130_uses_installed_profile_default_deck(tmp_path, monkeypatch):
+    report = {"status": "PASS", "soft_connection_errors": 0, "extraction_errors": 0,
+              "floating_wells_observation": {"nwell": [], "deep_nwell": []}}
+    step, state, calls = case(tmp_path, monkeypatch, report, pdk="sky130A")
+    _, metrics = checks.WellSoftConnections.run(step, state)
+    assert metrics == {"klayout__soft_connection_error__count": 0,
+                       "klayout__extraction_error__count": 0,
+                       "klayout__floating_well__count": 0}
+    argv = calls[0]
+    assert argv[argv.index("--pdk") + 1] == "sky130A"
+    assert "--deck" not in argv
+    assert "--metal-level" not in argv and "--metal-top" not in argv
+
+
+@pytest.mark.parametrize("report_overrides,returncode", [
+    ({}, -9),
+    ({"status": "FAIL"}, 1),
+    ({"soft_connection_errors": -1}, 0),
+    ({"floating_wells_observation": None}, 0),
+    ({"floating_wells_observation": {"nwell": "not a list"}}, 0),
+])
+def test_aborted_or_malformed_report_is_not_measured(tmp_path, monkeypatch, report_overrides, returncode):
+    report = {"status": "PASS", "soft_connection_errors": 0, "extraction_errors": 0,
+              "floating_wells_observation": {"nwell": [], "deep_nwell": []}, **report_overrides}
+    step, state, _ = case(tmp_path, monkeypatch, report, returncode=returncode)
+    with pytest.raises(StepException, match="NOT_MEASURED"):
+        checks.WellSoftConnections.run(step, state)
+
+
+def test_non_object_report_is_not_measured(tmp_path, monkeypatch):
+    step, state, _ = case(tmp_path, monkeypatch, [])
     with pytest.raises(StepException, match="NOT_MEASURED"):
         checks.WellSoftConnections.run(step, state)

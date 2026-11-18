@@ -495,33 +495,43 @@ class WellSoftConnections(Step):
         from _klayout_launch import find_engine
         from pdk_family_identity import canonical_entry
 
-        ihp = self.config["PDK"] == "ihp-sg13g2"
-        if not self.config["PDK"].startswith("gf180mcu") and not ihp:
-            raise StepException("NOT_MEASURED: the native soft-connection engine supports GF180 and IHP SG13G2 LVS decks")
+        pdk = self.config["PDK"]
+        gf180 = pdk.startswith("gf180mcu")
+        if not gf180 and pdk not in {"ihp-sg13g2", "sky130A"}:
+            raise StepException("NOT_MEASURED: the native soft-connection engine supports GF180, IHP SG13G2 and SKY130A LVS decks")
         engine = find_engine("lvs_softcheck", "softcheck.py")
-        _, entry = canonical_entry(self.config["PDK"], exact_distribution=True)
+        _, entry = canonical_entry(pdk, exact_distribution=True)
         deck = entry.get("klayout_lvs_deck")
         parameters = (entry.get("native_gds_lvs") or {}).get("parameters", {})
-        if engine is None or not deck or (not ihp and (not parameters.get("metal_level") or not parameters.get("metal_top"))):
+        if (engine is None or (pdk != "sky130A" and not deck)
+                or (gf180 and (not parameters.get("metal_level") or not parameters.get("metal_top")))):
             raise StepException("NOT_MEASURED: the native soft-connection engine, LVS deck or metal stack is unavailable")
         root = Path(self.step_dir).resolve()
         report = root / "softcheck.json"
         report.unlink(missing_ok=True)
-        options = (["--pdk", "ihp-sg13g2"] if ihp else
-                   ["--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]])
+        options = (["--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]]
+                   if gf180 else ["--pdk", pdk])
+        if pdk != "sky130A":
+            options = ["--deck", Path(str(self.config["PDK_ROOT"])) / pdk / deck, *options]
         process = Commands(root).run(["python3", engine, "--gds", state_in[DesignFormat.GDS],
-            "--cell", self.config["DESIGN_NAME"], "--out", report,
-            "--deck", Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / deck,
-            *options])
+            "--cell", self.config["DESIGN_NAME"], "--out", report, *options])
         try:
             measured = json.loads(report.read_text())
         except (OSError, ValueError) as exc:
             raise StepException(f"NOT_MEASURED: soft-connection engine left no readable report: {exc}") from exc
-        if (process is None or measured.get("status") not in {"PASS", "FAIL"}
-                or type(measured.get("soft_connection_errors")) is not int
-                or type(measured.get("extraction_errors")) is not int):
+        if not isinstance(measured, dict):
+            raise StepException("NOT_MEASURED: soft-connection report is not an object")
+        status = measured.get("status")
+        soft = measured.get("soft_connection_errors")
+        errors = measured.get("extraction_errors")
+        floating = measured.get("floating_wells_observation")
+        if (process is None or status not in ("PASS", "FAIL")
+                or process.returncode != (0 if status == "PASS" else 1)
+                or type(soft) is not int or type(errors) is not int or not 0 <= soft <= errors
+                or (status == "PASS") != (errors == 0)
+                or not isinstance(floating, dict)
+                or any(not isinstance(rows, list) for rows in floating.values())):
             raise StepException(f"NOT_MEASURED: soft-connection engine did not complete: {measured.get('error')}")
-        floating = measured.get("floating_wells_observation") or {}
-        return {}, {"klayout__soft_connection_error__count": measured["soft_connection_errors"],
-                    "klayout__extraction_error__count": measured["extraction_errors"],
+        return {}, {"klayout__soft_connection_error__count": soft,
+                    "klayout__extraction_error__count": errors,
                     "klayout__floating_well__count": sum(len(rows) for rows in floating.values())}
