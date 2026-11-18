@@ -1996,21 +1996,27 @@ def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
     except (OSError, ValueError, ZeroDivisionError):
         pass
     rows, sta_rc = [], 0
+    corners_without_paths = []
     for corner in corners:
         prepared = prepare_arm(project, image, folder / 'state_out.json', corner,
             pdk_root=pdk_root, pdk=pdk, out_dir=project / 'phase3/tool_arms/30/ngspice/current' / corner,
             simulator='ngspice', paths=CASE_PATHS)
         sta_rc = sta_rc or prepared['sta_rc']
         native = simulate_arm(prepared, workers=workers, characterize=False)
+        if not native['paths']:
+            corners_without_paths.append(corner)
         rows.extend({**row, 'corner': corner} for row in native['paths'])
     result = {**judge_setup_paths(project, rows),
-              'corners': corners, 'simulator': 'ngspice',
+              'corners': corners, 'corners_without_paths': corners_without_paths,
+              'simulator': 'ngspice',
               'sta_rc': sta_rc, 'sta_state': str(folder / 'state_out.json'),
               'wall_seconds': time.monotonic() - started,
               'scope': f'sample: the {CASE_PATHS} worst register-to-register setup paths at each of '
                        f'{len(corners)} analysed corner(s); native extracted path SPICE vs STA at the '
                        'document-declared clock period. Correlation percentages are observations; '
                        'other paths and hold are not simulated.'}
+    if corners_without_paths and result['verdict'] == 'PASS':
+        result['verdict'] = 'NOT_MEASURED'
     write_json(project / 'reports/phase3/spice_correlation.json', result)
     return result
 

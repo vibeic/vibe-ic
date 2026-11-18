@@ -151,3 +151,33 @@ def test_ic_profile_keeps_published_engineering_tools_and_original_limits(tmp_pa
         assert limits.items() <= active.items()
         if name == "final_perc_esd_and_latch_up":
             assert active["final_perc_latchup_errors"] == ("==", 0)
+
+
+@pytest.mark.parametrize('delay,missing,verdict,violations', [
+    (5.0, True, 'NOT_MEASURED', None),
+    (30.0, True, 'FAIL', 1),
+    (5.0, False, 'PASS', 0),
+])
+def test_step76_keeps_empty_native_corner_unmeasured(
+        tmp_path, monkeypatch, delay, missing, verdict, violations):
+    import path_spice_tool as tool
+    monkeypatch.setattr(tool, 'native_sta_folder', lambda *a: tmp_path)
+    monkeypatch.setattr(tool, 'setup_slack_by_corner', lambda *a: {'fast': 1., 'slow': .5})
+    monkeypatch.setattr(tool, 'declared_setup_period', lambda *a: 25.9)
+    monkeypatch.setattr(tool, 'prepare_arm', lambda *a, **kw: {'sta_rc': 0, 'corner': a[3]})
+
+    def simulate(arm, **kwargs):
+        if missing and arm['corner'] == 'slow':
+            return {'paths': []}
+        return {'paths': [{'path': 1, 'status': 'MEASURED', 'spice_ns': delay, 'sim_rc': 0}]}
+
+    monkeypatch.setattr(tool, 'simulate_arm', simulate)
+    step = SimpleNamespace(step_dir=str(tmp_path), config={'DESIGN_DIR': str(tmp_path),
+                           'PDK_ROOT': str(tmp_path), 'PDK': 'technology'})
+    _, metrics = checks.SpiceCorrelation.run(step, timing_state(tmp_path))
+    report = json.loads((tmp_path / 'spice_correlation.json').read_text())
+    assert report['verdict'] == verdict
+    if missing and verdict != 'FAIL':
+        assert report['corners_without_paths'] == ['slow']
+    assert metrics.get('spice_setup_violations') == violations
+    assert metrics['spice_correlation_paths_sampled'] == (1 if missing else 2)
