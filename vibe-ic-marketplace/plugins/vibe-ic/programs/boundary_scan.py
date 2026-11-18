@@ -1,8 +1,9 @@
 """IEEE 1149.1 boundary scan for a chip whose documents ask for it.
 
 The design documents declare the test access port: a table in a boundary-scan
-(or JTAG / IEEE 1149.1) section names the signal that plays each TAP role, and
-the section states the IDCODE value and the maximum TCK frequency. Nothing is
+(or JTAG / IEEE 1149.1) section names the signal that plays each TAP role, and a
+Parameter / Value table in the same section binds ``IDCODE`` and ``TCK maximum
+frequency``. Values are read only from those table cells, never from prose. Nothing is
 inserted for a design whose documents do not declare it; a declared port with
 a missing value is reported with the question, never filled in.
 
@@ -26,8 +27,10 @@ IR_CAPTURE = 0b0001
 
 _SECTION_RE = re.compile(r"boundary[- ]scan|\bJTAG\b|1149\.1|test access port", re.I)
 _HEADING_RE = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*$")
-_IDCODE_RE = re.compile(r"\bIDCODE\b[^|]*?`?\b0x([0-9A-Fa-f_]+)\b`?")
-_TCK_RE = re.compile(r"\bTCK\b[^.|]*?(\d+(?:\.\d+)?)\s*(MHz|kHz|Hz)\b")
+_IDCODE_VALUE_RE = re.compile(r"0x([0-9A-Fa-f_]{1,11})")
+_FREQUENCY_VALUE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(MHz|kHz|Hz)")
+# Parameter-table keys (letters only, lower case) and what they bind.
+_PARAMETERS = {"idcode": "idcode", "tckmaximumfrequency": "tck_max_hz", "maximumtckfrequency": "tck_max_hz"}
 _UNIT = {"mhz": 1e6, "khz": 1e3, "hz": 1.0}
 
 
@@ -55,21 +58,23 @@ def declared_tap(project):
     project = Path(project)
     found = None
     for path in _documents(project):
-        headings, columns, text = [], None, []
-        rows = {}
+        headings, columns, parameters = [], None, None
+        rows, values = {}, {}
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         source = path.relative_to(project).as_posix()
 
         def close():
             if rows:
-                body = " ".join(text)
-                idcode = _IDCODE_RE.search(body)
-                tck = _TCK_RE.search(body)
+                idcode = _IDCODE_VALUE_RE.fullmatch(values.get("idcode", ""))
+                tck = _FREQUENCY_VALUE_RE.fullmatch(values.get("tck_max_hz", ""))
+                unreadable = [f"{name} value {values[name]!r}" for name, match in
+                              (("idcode", idcode), ("tck_max_hz", tck)) if name in values and not match]
                 return {
                     "pins": {role: rows[role][0] for role in ROLES if role in rows},
                     "package_pins": {name: pin for name, pin in rows.values() if pin is not None},
                     "idcode": int(idcode[1].replace("_", ""), 16) if idcode else None,
                     "tck_max_hz": float(tck[1]) * _UNIT[tck[2].lower()] if tck else None,
+                    "unreadable": unreadable,
                     "source": {"document": source, "section": " / ".join(headings)},
                 }
             return None
@@ -84,7 +89,8 @@ def declared_tap(project):
                     found = close()
                 title = heading[2]
                 headings = [title]
-                in_section, columns, text, rows = bool(_SECTION_RE.search(title)), None, [], {}
+                in_section, columns, parameters = bool(_SECTION_RE.search(title)), None, None
+                rows, values = {}, {}
                 continue
             if not in_section:
                 continue
@@ -92,16 +98,21 @@ def declared_tap(project):
             if cells is None:
                 if line.strip().startswith("|"):
                     continue
-                columns = None
-                text.append(line.strip())
+                columns = parameters = None
                 continue
             keys = [_key(cell) for cell in cells]
             if keys[0] in {"signal", "port", "pin"} and any("role" in key for key in keys):
                 columns = (next(i for i, key in enumerate(keys) if "role" in key),
                            next((i for i, key in enumerate(keys) if key.startswith("packagepin")), None))
+                parameters = None
+                continue
+            if keys[:2] == ["parameter", "value"]:
+                columns, parameters = None, True
+                continue
+            if parameters and len(cells) >= 2 and keys[0] in _PARAMETERS:
+                values[_PARAMETERS[keys[0]]] = cells[1].strip("` ")
                 continue
             if columns is None or len(cells) <= columns[0]:
-                text.append(" ".join(cells))
                 continue
             role = re.sub(r"[^A-Z]", "", cells[columns[0]].upper())
             role = "TRST" if role.startswith("TRST") else role
@@ -109,7 +120,6 @@ def declared_tap(project):
             if role in ROLES and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
                 pin = cells[columns[1]].strip("` ") if columns[1] is not None and len(cells) > columns[1] else ""
                 rows[role] = (name, int(pin) if pin.isdigit() else None)
-            text.append(" ".join(cells))
     return found
 
 
@@ -121,6 +131,8 @@ def questions(tap):
     for role in ROLES:
         if role not in tap["pins"]:
             asked.append(f"Which chip pin is the TAP {role} signal?")
+    for item in tap.get("unreadable") or []:
+        asked.append(f"The TAP parameter table states {item}, which is not a value of that kind. What is it?")
     if tap.get("idcode") is None:
         asked.append("What IDCODE value (32 bits: version, part number, JEDEC manufacturer identity, "
                      "bit 0 = 1) does the device identification register hold?")
@@ -128,7 +140,8 @@ def questions(tap):
         asked.append(f"The declared IDCODE 0x{tap['idcode']:X} is not 32 bits with bit 0 = 1 "
                      "(IEEE 1149.1 clause 12.1.1). What is the correct value?")
     if not tap.get("tck_max_hz"):
-        asked.append("What is the maximum TCK frequency the board tester may use?")
+        asked.append("What is the maximum TCK frequency the board tester may use? "
+                     "(Parameter table row `TCK maximum frequency`.)")
     return asked
 
 
@@ -153,13 +166,19 @@ def cells(pads, tap_pins, clocks):
     return result, unsupported
 
 
-def rtl(tap, register, module="vibeic_bscan"):
-    """The TAP controller and boundary register as one synthesizable module."""
+def rtl(tap, register, module="vibeic_bscan", enable_level=1):
+    """The TAP controller and boundary register as one synthesizable module.
+
+    ``tdo_enable`` drives the TDO pad's output-enable pin: ``enable_level`` (the
+    level the pad Liberty's ``three_state`` needs to drive) only while the TAP
+    is in Shift-IR or Shift-DR, updated on the falling TCK edge like TDO itself
+    (IEEE 1149.1 clause 4.5), and the released level otherwise and in reset.
+    """
     n = len(register)
     ins = [i for i, cell in enumerate(register) if cell["kind"] == "input"]
     outs = [i for i, cell in enumerate(register) if cell["kind"] == "output"]
     obs = [i for i, cell in enumerate(register) if cell["kind"] == "observe"]
-    ports = ["input tck", "input tms", "input tdi", "input trst_n", "output reg tdo"]
+    ports = ["input tck", "input tms", "input tdi", "input trst_n", "output reg tdo", "output reg tdo_enable"]
     ports += [f"input in_pad_{i}" for i in ins] + [f"output in_core_{i}" for i in ins]
     ports += [f"input out_core_{i}" for i in outs] + [f"output out_pad_{i}" for i in outs]
     ports += [f"input obs_pad_{i}" for i in obs]
@@ -201,6 +220,8 @@ def rtl(tap, register, module="vibeic_bscan"):
         "  else if (boundary && state == UDR) bsr_update <= bsr_shift;",
         "always @(negedge tck or negedge trst_n) if (!trst_n) tdo <= 1'b0;",
         "  else tdo <= state == SIR ? ir_shift[0] : bypass ? bypass_reg : idsel ? id_reg[0] : bsr_shift[0];",
+        f"always @(negedge tck or negedge trst_n) if (!trst_n) tdo_enable <= 1'b{1 - enable_level};",
+        f"  else tdo_enable <= (state == SIR || state == SDR) ? 1'b{enable_level} : 1'b{1 - enable_level};",
     ]
     lines += [f"assign in_core_{i} = extest ? bsr_update[{i}] : in_pad_{i};" for i in ins]
     lines += [f"assign out_pad_{i} = extest ? bsr_update[{i}] : out_core_{i};" for i in outs]
@@ -407,6 +428,8 @@ def svf(info, tck_hz):
         "TRST ON;", "TRST OFF;", "STATE RESET;", "STATE IDLE;",
         "! After test-logic reset the instruction register selects IDCODE.",
         f"SDR 32 TDI(00000000) TDO({info['idcode']:08X});",
+        "! TDO is released outside Shift-DR / Shift-IR: visit both pause and exit states.",
+        "STATE DRPAUSE;", "STATE IDLE;", "STATE IRPAUSE;", "STATE IDLE;",
         ir["IDCODE"], f"SDR 32 TDI(00000000) TDO({info['idcode']:08X});",
         "! BYPASS is a one-bit register that captures 0.",
         ir["BYPASS"], f"SDR {len(bypass)} TDI({_hex(bypass)}) TDO({_hex(shifted)});",
@@ -427,14 +450,23 @@ _PATHS = {  # (from, to): TMS bits, the SVF default state paths (IEEE 1149.1 Ann
     ("RESET", "IDLE"): [0], ("IDLE", "IDLE"): [], ("RESET", "RESET"): [1],
     ("IDLE", "RESET"): [1, 1, 1], ("IDLE", "DRSHIFT"): [1, 0, 0], ("IDLE", "IRSHIFT"): [1, 1, 0, 0],
     ("DREXIT1", "IDLE"): [1, 0], ("IREXIT1", "IDLE"): [1, 0],
+    ("IDLE", "DRPAUSE"): [1, 0, 1, 0], ("DRPAUSE", "IDLE"): [1, 1, 0],
+    ("IDLE", "IRPAUSE"): [1, 1, 0, 1, 0], ("IRPAUSE", "IDLE"): [1, 1, 0],
 }
+# IEEE 1149.1 TAP controller: state -> (next with TMS=0, next with TMS=1).
+_TAP = {"TLR": ("RTI", "TLR"), "RTI": ("RTI", "SDS"), "SDS": ("CDR", "SIS"), "CDR": ("SDR", "E1D"),
+        "SDR": ("SDR", "E1D"), "E1D": ("PDR", "UDR"), "PDR": ("PDR", "E2D"), "E2D": ("SDR", "UDR"),
+        "UDR": ("RTI", "SDS"), "SIS": ("CIR", "TLR"), "CIR": ("SIR", "E1I"), "SIR": ("SIR", "E1I"),
+        "E1I": ("PIR", "UIR"), "PIR": ("PIR", "E2I"), "E2I": ("SIR", "UIR"), "UIR": ("RTI", "SDS")}
 
 
 def vectors(text, ports):
     """Replay an SVF file as TCK cycles and pad actions (a minimal SVF player).
 
-    Returns a list of ("cycle", tms, tdi, expected_tdo_or_None), ("trst", level),
-    ("drive", port, value) and ("expect", port, value) steps.
+    Returns a list of ("cycle", tms, tdi, expected_tdo), ("trst", level),
+    ("drive", port, value) and ("expect", port, value) steps. ``expected_tdo``
+    follows the TAP state of that cycle: the SVF bit (0/1) or "driven" for an
+    unmasked/masked Shift-DR or Shift-IR bit, and "z" in every other state.
     """
     steps, state, piomap = [], "RESET", []
     body = re.sub(r"!.*", "", text)
@@ -472,6 +504,19 @@ def vectors(text, ports):
             state = "IDLE"
             continue
         raise ValueError(f"Unsupported SVF statement: {statement[:40]}")
+    tap, annotated = None, []
+    for step in steps:
+        if step[0] == "trst":
+            tap = "TLR" if step[1] == 0 else tap
+        elif step[0] == "cycle" and tap is not None:
+            shifting = tap in ("SDR", "SIR")
+            expected = ("driven" if step[3] is None else step[3]) if shifting else "z"
+            if not shifting and step[3] is not None:
+                raise ValueError(f"SVF expects a TDO bit in TAP state {tap}")
+            step = step[:3] + (expected,)
+            tap = _TAP[tap][step[1]]
+        annotated.append(step)
+    steps = annotated
     missing = {step[1] for step in steps if step[0] in ("drive", "expect")} - set(ports)
     if missing:
         raise ValueError("SVF names ports the netlist lacks: " + ", ".join(sorted(missing)))
@@ -503,7 +548,9 @@ def bench(top, ports, supplies, tap, steps, period_ns):
     body = []
     for step in steps:
         if step[0] == "trst":
-            body.append(f"{pins['TRST']}={step[1]}; #{period_ns};")
+            body.append(f"{pins['TRST']}={step[1]}; #{period_ns};" + ("" if step[1] else
+                        f" checked=checked+1; if ({pins['TDO']}!==1'bz) begin errors=errors+1; "
+                        f"$display(\"TDO not released in reset: %b\", {pins['TDO']}); end"))
         elif step[0] == "drive":
             body.append(f"{ref(step[1])}={step[2]};")
         elif step[0] == "expect":
@@ -511,13 +558,26 @@ def bench(top, ports, supplies, tap, steps, period_ns):
                         f"errors=errors+1; $display(\"PAD {step[1]} expected {step[2]} got %b\", {ref(step[1])}); end")
         else:
             _, tms, tdi, expected = step
-            check = ("" if expected is None else
-                     f" checked=checked+1; if ({pins['TDO']}!==1'b{expected}) errors=errors+1;")
-            body.append(f"{pins['TMS']}={tms}; {pins['TDI']}={tdi}; #{period_ns / 4};{check} "
-                        f"#{period_ns / 4}; {pins['TCK']}=1; #{period_ns / 2}; {pins['TCK']}=0;")
+            tdo = pins["TDO"]
+            if expected is None:
+                check = ""
+            elif expected == "driven":
+                check = f" checked=checked+1; if ({tdo}!==1'b0 && {tdo}!==1'b1) errors=errors+1;"
+            else:
+                bad = f"{tdo}!==1'b{expected}"
+                check = (f" checked=checked+1; if ({bad}) begin errors=errors+1; "
+                         f"$display(\"TDO expected {expected} got %b at %0t\", {tdo}, $time); end")
+            # TDO (data and enable) may change only on the falling TCK edge: it must
+            # hold its value across the rising edge.
+            hold = ("" if expected is None else
+                    f" checked=checked+1; if ({tdo}!==held) begin errors=errors+1; "
+                    f"$display(\"TDO changed on rising TCK at %0t\", $time); end")
+            body.append(f"{pins['TMS']}={tms}; {pins['TDI']}={tdi}; #{period_ns / 4};{check} held={tdo}; "
+                        f"#{period_ns / 4}; {pins['TCK']}=1; #{period_ns / 4};{hold} #{period_ns / 4}; "
+                        f"{pins['TCK']}=0;")
     return ("`timescale 1ns/1ps\nmodule tb;\n" + "\n".join(declarations) + "\n"
             + "\n".join(f"assign {ref(name)}=1'b{level};" for name, level in supplies.items())
             + f"\n{_identifier(top)} dut({','.join(connections)});\n"
-            + "integer errors=0, checked=0;\ninitial begin\n" + "\n".join(body)
+            + "integer errors=0, checked=0;\nreg held;\ninitial begin\n" + "\n".join(body)
             + '\n$display("BSCAN_REPLAY checked=%0d errors=%0d", checked, errors);\n'
             + 'if (errors) $fatal(1, "boundary-scan replay mismatch"); $finish;\nend\nendmodule\n')

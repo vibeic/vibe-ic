@@ -10,8 +10,11 @@ from l20_dft_scan_topology_extract import extract_dft_scan_topology  # noqa: E40
 DECLARATION = """# Boundary scan
 
 This revision adds an IEEE 1149.1 test access port for board test.
-The device identification register holds IDCODE `0x10A5C0DB`.
-The board tester runs TCK at up to 10 MHz.
+
+| Parameter | Value |
+|---|---|
+| IDCODE | `0x10A5C0DB` |
+| TCK maximum frequency | 10 MHz |
 
 | Signal | Direction | Pad side | Package pin | JTAG role |
 |---|---|---|---|---|
@@ -78,7 +81,7 @@ def test_design_without_declaration_has_no_tap(tmp_path):
 
 
 def test_missing_or_illegal_idcode_is_a_question(tmp_path):
-    tap = bsc.declared_tap(project(tmp_path, DECLARATION.replace("holds IDCODE `0x10A5C0DB`", "is present")))
+    tap = bsc.declared_tap(project(tmp_path, DECLARATION.replace("| IDCODE | `0x10A5C0DB` |\n", "")))
     assert tap["idcode"] is None and any("IDCODE" in item for item in bsc.questions(tap))
     tap["idcode"] = 0x10A5C0DA
     assert any("bit 0 = 1" in item for item in bsc.questions(tap))
@@ -136,3 +139,47 @@ def test_declared_tck_is_its_own_asynchronous_clock(tmp_path):
     assert "set_clock_groups -asynchronous -group [get_clocks jtag_tck]" in text
     assert "set_output_delay [sta::time_sta_ui [expr {20 * 1e-9}]] -clock jtag_tck" in text
     assert text.count("set_input_delay") == 2
+
+
+def test_frequencies_in_prose_are_never_read(tmp_path):
+    text = DECLARATION.replace("| TCK maximum frequency | 10 MHz |\n", "") + (
+        "\nThe TCK limit is not yet specified; the core clock runs at 40 MHz.\n"
+        "The device identification register holds IDCODE `0x12345679`.\n")
+    tap = bsc.declared_tap(project(tmp_path, text))
+    assert tap["tck_max_hz"] is None and tap["idcode"] == 0x10A5C0DB
+    assert any("TCK frequency" in item for item in bsc.questions(tap))
+
+
+def test_unreadable_parameter_value_is_a_question(tmp_path):
+    tap = bsc.declared_tap(project(tmp_path, DECLARATION.replace("| 10 MHz |", "| up to 10 MHz, see board spec |")))
+    assert tap["tck_max_hz"] is None
+    assert any("not a value of that kind" in item for item in bsc.questions(tap))
+
+
+def test_tdo_enable_follows_shift_states_on_falling_tck(tmp_path):
+    tap, register, _, _ = described(tmp_path)
+    for level in (0, 1):
+        text = bsc.rtl(tap, register, enable_level=level)
+        assert f"if (!trst_n) tdo_enable <= 1'b{1 - level};" in text
+        assert f"(state == SIR || state == SDR) ? 1'b{level} : 1'b{1 - level}" in text
+        assert "always @(negedge tck or negedge trst_n) if (!trst_n) tdo_enable" in text
+
+
+def test_replay_expects_tdo_released_outside_shift(tmp_path):
+    tap, register, _, text = described(tmp_path)
+    program = bsc.svf(bsc.read_bsdl(text), tap["tck_max_hz"])
+    steps = bsc.vectors(program, {cell["port"]: "INPUT" for cell in register})
+    cycles = [step for step in steps if step[0] == "cycle"]
+    # Walk the IEEE TAP state machine independently and compare each expectation.
+    state, seen = "TLR", set()
+    for _, tms, _, expected in cycles:
+        if state in ("SDR", "SIR"):
+            assert expected in (0, 1, "driven")
+        else:
+            assert expected == "z"
+            seen.add(state)
+        state = bsc._TAP[state][tms]
+    assert {"TLR", "RTI", "E1D", "E1I", "PDR", "PIR", "E2D", "E2I", "UDR", "UIR", "CDR", "CIR"} <= seen
+    bench = bsc.bench("chip", {cell["port"]: "INPUT" for cell in register} | {"tdo": "OUTPUT", "tck": "INPUT",
+                      "tms": "INPUT", "tdi": "INPUT", "trst_n": "INPUT"}, {}, tap, steps, 100.0)
+    assert "tdo!==1'bz" in bench and "TDO changed on rising TCK" in bench and "TDO not released in reset" in bench

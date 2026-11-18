@@ -269,10 +269,15 @@ def boundary_scan(step, state, tap):
     register, unsupported = bsc.cells(pads, tap["pins"], clocks)
     if unsupported:
         raise StepException("NOT_MEASURED: boundary cells for these pads are not built: " + ", ".join(unsupported))
+    tdo_pad = next((name for name, pad in pads.items() if pad.get("port") == tap["pins"]["TDO"]), None)
+    enable = (pads.get(tdo_pad) or {}).get("output_enable")
+    if not enable:
+        raise StepException("NOT_MEASURED: IEEE 1149.1 needs TDO released outside Shift-DR/Shift-IR, but the TDO "
+                            "pad master declares no single three_state enable pin. Which tri-state pad drives TDO?")
     folder = Path(step.step_dir) / "boundary_scan"
     folder.mkdir(parents=True, exist_ok=True)
     source = folder / "vibeic_bscan.v"
-    source.write_text(bsc.rtl(tap, register))
+    source.write_text(bsc.rtl(tap, register, enable_level=enable["level"]))
     module = _synthesize(step, folder, source, "vibeic_bscan")
 
     import odb
@@ -306,6 +311,17 @@ def boundary_scan(step, state, tap):
     roles = {"tck": "TCK", "tms": "TMS", "tdi": "TDI", "trst_n": "TRST", "tdo": "TDO"}
     for port, role in roles.items():
         bindings[(port, 0)] = net(f"vibeic_jtag_{port}", terminal(tap["pins"][role]))
+    # The TDO pad's enable pin leaves its tie and follows the TAP's tdo_enable.
+    pin = block.findInst(tdo_pad).findITerm(enable["pin"])
+    tie = pin.getNet()
+    pin.disconnect()
+    bindings[("tdo_enable", 0)] = net("vibeic_jtag_tdo_enable", pin)
+    if tie is not None and not tie.getBTerms() and all(item.isOutputSignal() for item in tie.getITerms()):
+        # The tie cell drove only that enable pin; nothing reads it any more.
+        drivers = [item.getInst() for item in tie.getITerms()]
+        (getattr(odb.dbNet, "destroy", None) or odb.dbNet_destroy)(tie)
+        for cell in drivers:
+            (getattr(odb.dbInst, "destroy", None) or odb.dbInst_destroy)(cell)
     for index, cell in enumerate(register):
         iterm = terminal(cell["port"])
         if cell["kind"] == "observe":

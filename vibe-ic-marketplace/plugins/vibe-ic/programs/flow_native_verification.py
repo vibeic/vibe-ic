@@ -268,6 +268,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                         signal_boundaries[side].setdefault(name, set()).add(instance)
         wrapped = any(signal_boundaries.values())
         scan_error = "EQY_SCAN_PREPARATION_INVALID: " if wrapped else ""
+        tdo_enable = None
         roles = [role for role in ("scan_enable", "scan_in", "scan_out", "tap_trst", "tap_tck", "tap_tms",
                                    "tap_tdi", "tap_tdo") if role in scan["chain"]]
         constants = scan.get("constants", {"scan_enable": scan["value"]})
@@ -299,6 +300,10 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                             instance in ports.get(signal, set()) for ports in signal_boundaries.values())):
                     return None, None, reports, scan_error + f"{signal} has no usable current scan-pad terminal."
                 bindings[role] = f"{instance}.{pin}"
+                enable = pad.get("output_enable") if role == "tap_tdo" else None
+                if enable:
+                    # IEEE 1149.1 releases TDO in Test-Logic-Reset; its enable is test logic.
+                    tdo_enable = (instance, enable["pin"])
             if len(set(bindings.values())) != len(bindings):
                 return None, None, reports, scan_error + "The current scan-pad terminals must be distinct."
         scan = {**scan, "bindings": bindings}
@@ -328,6 +333,9 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
             for role in outputs:
                 if not functional[role]:
                     scan_commands[side].append(f"delete -output {top}/{scan['bindings'][role]}")
+            if tdo_enable and f"{tdo_enable[0]}.{tdo_enable[1]}" in original_ports[side]:
+                scan_commands[side].append(f"delete -output {top}/{tdo_enable[0]}.{tdo_enable[1]}")
+                scan_ignored[side].add(f"pad:{tdo_enable[0]}:{tdo_enable[1]}:0")
             for role, name in scan["bindings"].items():
                 signal = scan["chain"][role]
                 if signal not in views["gold"]["ports"]:
@@ -731,7 +739,8 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         source = reset_script(source, reset_boundary(project))
     edges = set()
     clock_gates = eqy_clock_gates(used, liberty, edges)
-    both_edges = edges == {"rise", "fall"}
+    # Qualified only on the TAP's TCK, which IEEE 1149.1 uses on both edges.
+    both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
     if clock_gates or both_edges:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
@@ -785,6 +794,11 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                                 tool.get("metric", "unproved_equivalence")}, count or wrapper_count or 0)
     if wrapper_count:
         wrapper_detail += f" Native wrapper views disagree in {wrapper_count} connection/instance field(s)."
+    if scan_mode and "tap_tck" in scan_mode["chain"]:
+        wrapper_detail += (" Functional-mode equivalence only: TRST held low (TAP in Test-Logic-Reset)"
+                           + (", scan enable held at its functional level" if "scan_enable" in scan_mode["chain"] else "")
+                           + "; TDO data and enable are test logic and not compared; TAP operation is "
+                           "evidenced separately by step 35's SVF replay.")
     result = commands.result(metrics, [script, *earlier_reports, *reports, *wrapper_reports],
                              (detail + " " + wrapper_detail).strip())
     if refinement:
