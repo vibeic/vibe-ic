@@ -90,6 +90,51 @@ def validate_contract(c: dict) -> dict:
     return c
 
 
+def _unique_members(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"WATCHDOG_DUPLICATE_JSON_KEY: {key}")
+        result[key] = value
+    return result
+
+
+def read_interface(project: Path) -> dict:
+    from _path_layout import generated_docs_dir
+
+    path = generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
+    if not (path.exists() or path.is_symlink()):
+        return {}
+    interface = json.loads(path.read_bytes(), object_pairs_hook=_unique_members)
+    if not isinstance(interface, dict) or not isinstance(interface.get("top_module"), str) or not interface["top_module"]:
+        raise ValueError("WATCHDOG_INTERFACE_INVALID: L9 top_module is missing or invalid")
+    return interface
+
+
+def _validate_interface(contract: dict, interface: dict) -> None:
+    if interface.get("top_module") != contract["module"]:
+        return
+    ports = interface.get("top_ports")
+    if not isinstance(ports, list):
+        raise ValueError("WATCHDOG_INTERFACE_INVALID: L9 top_ports must be a list")
+    observed = {}
+    for port in ports:
+        if not isinstance(port, dict) or not isinstance(port.get("name"), str) or port["name"] in observed:
+            raise ValueError("WATCHDOG_INTERFACE_INVALID: missing or duplicate L9 port name")
+        observed[port["name"]] = port
+    expected = contract["ports"]
+    mismatches = [f"undeclared by watchdog: {name}" for name in sorted(observed.keys() - expected.values())]
+    for role, name in expected.items():
+        port = observed.get(name, {})
+        direction = "output" if role in ("timed_out", "violation") else "input"
+        width = contract["counter_bits"] if role == "threshold" else 1
+        if (port.get("direction") != direction or type(port.get("width")) is not int
+                or port["width"] != width):
+            mismatches.append(f"{name} requires {direction} width {width}")
+    if mismatches:
+        raise ValueError(f"WATCHDOG_INTERFACE_CONFLICT: {contract['module']}: " + "; ".join(mismatches))
+
+
 def load_declared(project: Path) -> dict | None:
     """No declaration => not applicable; present-but-bad => named refusal.
 
@@ -105,7 +150,8 @@ def load_declared(project: Path) -> dict | None:
         return None
     path.resolve().relative_to(project / "input")
     declared_bytes = path.read_bytes()
-    c = validate_contract(json.loads(declared_bytes))
+    c = validate_contract(json.loads(declared_bytes, object_pairs_hook=_unique_members))
+    _validate_interface(c, read_interface(project))
     source = (project / c["mapping"]["source"]).resolve()
     source.relative_to(project / "input")
     if source == path.resolve() or source.suffix.lower() not in (".md", ".txt"):
