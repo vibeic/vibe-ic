@@ -10,7 +10,7 @@ def atpg_features(project, table, feature, stuck_at=None):
     docs.mkdir(parents=True, exist_ok=True)
     topology = docs / "L20_DFT_SCAN_TOPOLOGY.json"
     fields = json.loads(topology.read_text())["fields"] if topology.is_file() else {}
-    topology.write_text(json.dumps({"fields": {**fields, feature: True}}))
+    topology.write_text(json.dumps({"fields": {**fields, "dft_intent_status": "REQUIRED", feature: True}}))
     targets = {model: {"declaration": "EXPLICIT_NONE"} for model in
                ("stuck_at", "transition", "path_delay", "small_delay")}
     if stuck_at is not None:
