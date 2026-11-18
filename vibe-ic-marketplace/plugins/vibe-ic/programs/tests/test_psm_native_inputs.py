@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -74,27 +75,29 @@ bx !
         _snapshot(vcd, 'unit/dut', ['payload[1]'])
 
 
-def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=False):
+def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=False, windowed=True):
     activity_dir = tmp_path / 'gls'
     activity_dir.mkdir()
     waveform = activity_dir / 'clock.vcd.gz'
     with gzip.open(waveform, 'wb') as stream:
-        stream.write(b'GLS waveform: the producer and window sampler are qualified separately.\n')
+        stream.write(b'$comment GLS waveform: qualified producers $end\n$timescale 1ps $end\n$scope module unit $end\n$scope module dut $end\n$var wire 1 ! clk $end\n$upscope $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n#1807200\n1!\n')
     activity = {'status': 'PASS', 'scope_verified': True, 'scope': 'unit/dut',
-                'vcd': str(waveform)}
+                'vcd': str(waveform), 'simulation_end_s': '0.0000018072',
+                'vcd_sha256': hashlib.sha256(gzip.decompress(waveform.read_bytes())).hexdigest()}
     (activity_dir / 'activity.json').write_text(json.dumps(activity))
     step_result = tmp_path / 'steps/candidate_gate_level_simulation/result.json'
     step_result.parent.mkdir(parents=True)
     step_result.write_text(json.dumps({'native_steps': [
         {'name': 'Icarus.GLS', 'corner': 'nominal', 'status': 'PASS', 'activity': activity}]}))
     native_report = Path(__file__).with_name('fixtures') / 'native-vectored-capacitance.rpt'
-    (tmp_path / 'transient_ir.rpt').write_text(native_report.read_text())
+    (tmp_path / 'transient_ir.rpt').write_text(('=== VIBEIC_TRANSIENT_WINDOW 0 1807.2\n' if windowed else '')+
+        native_report.read_text()+('\n=== VIBEIC_TRANSIENT_WINDOW_DONE 0\n' if windowed else ''))
     measured = Decimal('1.2442348131725498e-9')
     calls = []
 
     def capacitance_start(self, *, toolbox, step_dir, activity, period_ns, **kwargs):
         assert activity['scope'] == 'unit/dut'
-        assert Path(activity['vcd']).read_bytes().startswith(b'GLS waveform:')
+        assert Path(activity['vcd']).read_bytes().startswith(b'$comment GLS waveform:')
         assert period_ns == 24
         if pg_case:
             assert kwargs == {'pg_instances': ['pad'], 'prepare_only': True}
@@ -109,14 +112,24 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
     def native_psm(self, state_in, *, env, **kwargs):
         assert Decimal(env['VIBEIC_DECAP_CAP']) == measured
         assert self.config['VIBEIC_DECAP_CAP'] == measured
-        assert Path(env['_VIBEIC_ACTIVITY_CURRENT_TCL']).read_text().startswith('# Qualified native')
+        if windowed:
+            settings=Path(env['_VIBEIC_ACTIVITY_WINDOW_SETTINGS']).read_text()
+            producer=tmp_path/'window-0/activity-current.tcl'
+            assert str(producer) in settings
+        else:
+            assert '_VIBEIC_ACTIVITY_WINDOW_SETTINGS' not in env
+            producer=tmp_path/'activity-current.tcl'
+            assert env['_VIBEIC_ACTIVITY_CURRENT_TCL']==str(producer)
+            (tmp_path/'instance-current.txt').write_text('cell 0 1e-6 0.002\ncell 1e-6 1.8072e-6 0.004\n')
+        assert producer.read_text().startswith('# Qualified native')
         if pg_case:
-            assert 'VDD' in env['_VIBEIC_NET_CURRENT_FILES']
-            assert 'VSS' in env['_VIBEIC_NET_CURRENT_FILES']
-            assert 'file copy -force' in Path(env['_VIBEIC_ACTIVITY_CURRENT_TCL']).read_text()
-            assert 'pg-mean' in env['_VIBEIC_NET_MEAN_POWER']
+            assert 'VDD' in settings
+            assert 'VSS' in settings
+            assert 'file copy -force' in producer.read_text()
+            assert 'pg-mean' in settings
         calls.append('native PSM')
-        return {}, {}
+        return {}, {'design_powergrid__drop__worst_dynamic__net:VDD': .0145,
+                    'design_powergrid__drop__worst_dynamic__net:VDD__window:0': .0145}
 
     if pg_case:
         import psm_pg_current as pg
@@ -128,12 +141,26 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
             calls.append('native supply currents')
             return {net: {'current': str(tmp_path / ('pg-current-' + net)), 'mean': str(tmp_path / ('pg-mean-' + net))} for net in ['VDD','VSS']}
         monkeypatch.setattr(pg, 'characterize_currents', characterize)
+    def ranking_start(self, *, step_dir, **kwargs):
+        calls.append('native rank')
+        (Path(step_dir)/'selected.tsv').write_text('0\t1\n37\t38\n75\t76\n')
+        (Path(step_dir)/'probes.tsv').write_text('begin_tick\tend_tick\ttotal_w\n0\t24000\t0.001\n'
+            '888000\t912000\t0.001\n1800000\t1807200\t0.001\n# complete 3\n')
+        (Path(step_dir)/'full-mean-power.tcl').write_text('# native full-trace means\n')
+    # This capacitance/consumer fixture solves the full trace. Window-selection
+    # policy is exercised separately; use enough context to cover this fixture.
+    import psm_window_select
+    original_rank_inputs = psm_window_select.rank_inputs
+    monkeypatch.setattr(psm_window_select, 'rank_inputs',
+        lambda *args, **kwargs: original_rank_inputs(*args, **{**kwargs, 'context_periods': 100}))
+    monkeypatch.setattr(ir_drop.WindowPowerRank, '__init__', lambda self,*args: None)
+    monkeypatch.setattr(ir_drop.WindowPowerRank, 'start', ranking_start)
     monkeypatch.setattr(NativeCapacitance, 'start', capacitance_start)
     monkeypatch.setattr(NativeCapacitance, '__init__', lambda self, config, state: None)
     monkeypatch.setattr(current, 'window_power_tcl', power_windows)
     monkeypatch.setattr(ir_drop.OpenROADStep, 'run', native_psm)
     monkeypatch.setattr(dynamic, 'derive_period_ns', lambda path: (24, 'sdc_create_clock'))
-    step = object.__new__(ir_drop.TransientIR)
+    step = object.__new__(ir_drop.WindowedTransientIR if windowed else ir_drop.TransientIR)
     step.config = Config({'LIB': {}, 'VDD_NETS': ['VDD'], 'GND_NETS': ['VSS'],
                           'DESIGN_DIR': str(tmp_path), 'DEFAULT_CORNER': 'nominal'})
     step.step_dir = str(tmp_path)
@@ -142,8 +169,17 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
     step.extract_env = lambda kwargs: (kwargs, {})
     state = State.load({'spef': {'nominal': str(tmp_path / 'selected.spef')}}, validate_path=False)
     _, metrics = step.run(state)
+    assert metrics['design_powergrid__drop__worst_dynamic__net:VDD__window:0'] == .0145
+    assert ('design_powergrid__drop__worst_dynamic__net:VDD' in metrics) is not windowed
     result = json.loads((tmp_path / 'transient_ir.json').read_text(), parse_float=Decimal)
-    assert calls == (['native capacitance', 'activity coverage', 'native supply currents', 'native PSM'] if pg_case else ['native capacitance', 'native PSM'])
+    if windowed:
+        assert result['verdict'] == 'OBSERVED'
+        assert 'worst_dynamic_drop_v' not in result
+        assert not any(k.startswith('vibeic__ir_dynamic__drop__') for k in metrics)
+        result = result['selected_observation']
+    expected=(['native capacitance', 'activity coverage', 'native rank', 'native supply currents', 'native PSM'] if pg_case else ['native capacitance', 'native rank', 'native PSM'])
+    if not windowed:expected.remove('native rank')
+    assert calls==expected
     assert result['period_ns'] == Decimal('1807.2')
     assert result['decap_evidence']['requested_decap_f'] == measured
     assert result['worst_dynamic_drop_v'] == Decimal('0.0104')
@@ -152,3 +188,11 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
 
 def test_multi_pg_currents_reach_separate_grid_profiles_in_transient_consumer(tmp_path, monkeypatch):
     test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=True)
+
+
+def test_full_profile_consumer_keeps_root_currents_and_both_scan_modes(tmp_path, monkeypatch):
+    test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, windowed=False)
+    from scan_mode_power import mode_power
+    power=mode_power(tmp_path/'instance-current.txt',[(0,1e-6,'shift'),(1e-6,1.8072e-6,'capture')],5)
+    assert power['shift']['average_w']==pytest.approx(0.01)
+    assert power['capture']['average_w']==pytest.approx(0.02)

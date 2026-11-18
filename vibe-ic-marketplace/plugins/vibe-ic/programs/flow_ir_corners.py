@@ -13,7 +13,7 @@ from librelane.state import State
 from librelane.steps import Step, StepException
 from librelane.steps.openroad import IRDropReport
 
-from librelane_plugins.librelane_plugin_vibeic.ir_drop import TransientIR
+from librelane_plugins.librelane_plugin_vibeic.ir_drop import WindowedTransientIR as TransientIR
 
 
 def chip_pad_locations(step, state_in, root):
@@ -112,6 +112,11 @@ def droop_timing_coverage(rows, lowest_characterized, slow_corners, pad, scaling
     findings = {}
     for corner in slow_corners:
         metrics = rows[corner]["metrics"]
+        if 'vibeic__ir_selected__coverage_complete' in metrics:
+            findings[corner] = {'state': 'NOT_MEASURED', 'reason': 'unselected windows not solved'
+                if not metrics['vibeic__ir_selected__coverage_complete'] else
+                'selected-window scope metadata does not establish full-trace timing coverage'}
+            continue
         drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
                  if key.startswith("vibeic__ir_dynamic__drop__worst__net:")}
         basis = "vector run"
@@ -241,6 +246,7 @@ class TransientIRCorners(TransientIR):
         from timing_corner_coverage import supply_analysis_corners
         from flow_power_basis import corner_libraries
         metrics, percentages, bounds, scaled = {}, [], [], False
+        selected, selected_scaled = [], []
         liberty = {}
         for corner in supply_analysis_corners(self.config):
             files = corner_libraries(self.config, corner)[:1]
@@ -251,18 +257,35 @@ class TransientIRCorners(TransientIR):
         minimum, declared = declared_supply_minimum(self.config.get("DESIGN_DIR"))
         pads = {corner: minimum for corner in slow} if minimum is not None else {}
         rows = every_corner(self, self.report_class, state_in, kwargs, pad_supply=pads)
+        sampled = any('vibeic__ir_selected__coverage_complete' in row['metrics'] for row in rows.values())
+        complete = all(row['metrics'].get('vibeic__ir_selected__coverage_complete') == 1
+                       for row in rows.values()) if sampled else True
         for corner, row in rows.items():
             emitted = row["metrics"]
+            if 'vibeic__ir_selected__genuine_drop__worst' in emitted:
+                selected.append(float(emitted['vibeic__ir_selected__genuine_drop__worst']) / float(row['voltage']) * 100)
+            if emitted.get('vibeic__ir_selected__scaled_static_bound') and 'vibeic__ir_selected__drop__worst' in emitted:
+                selected_scaled.append(float(emitted['vibeic__ir_selected__drop__worst']) / float(row['voltage']) * 100)
             if "vibeic__ir_dynamic__drop__worst" in emitted:
                 percentages.append(float(emitted["vibeic__ir_dynamic__drop__worst"]) / float(row["voltage"]) * 100)
             if "vibeic__ir_dynamic_bound__drop__worst" in emitted:
                 bounds.append(float(emitted["vibeic__ir_dynamic_bound__drop__worst"]) / float(row["voltage"]) * 100)
             scaled |= bool(emitted.get("vibeic__ir_dynamic__scaled_static_bound"))
             metrics.update({f"{key}__corner:{corner}": value for key, value in emitted.items()})
-        if percentages:
+        if percentages and not sampled:
             # Measured only at corners with a gate-level trace (see the per-corner metrics).
             metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
         metrics["vibeic__ir_dynamic__corner__count"] = len(percentages)
+        if sampled:
+            metrics['vibeic__ir_selected__coverage_complete'] = int(complete)
+            metrics['vibeic__ir_selected__full_trace_mean'] = int(any(
+                row['metrics'].get('vibeic__ir_selected__full_trace_mean') for row in rows.values()))
+            metrics['vibeic__ir_selected__per_supply_overrides'] = int(any(
+                row['metrics'].get('vibeic__ir_selected__per_supply_overrides') for row in rows.values()))
+        if selected:
+            metrics['vibeic__ir_selected__drop__worst__pct'] = max(selected)
+        if selected_scaled:
+            metrics['vibeic__ir_selected__scaled_static_bound__worst__pct'] = max(selected_scaled)
         if bounds:
             # Solved only at corners with an on-die capacitance (see the per-corner metrics).
             metrics["vibeic__ir_dynamic_bound__drop__worst__pct"] = max(bounds)
@@ -277,8 +300,10 @@ class TransientIRCorners(TransientIR):
             states = {row["state"] for row in findings.values()}
             coverage = {"state": "COVERED" if states == {"COVERED"} else "NOT_MEASURED",
                         "declared_pad_minimum_v": minimum, "slow_corners": findings}
+            if sampled:
+                coverage.update(state='NOT_MEASURED', reason='selected-window observation only')
             worst = [row for row in findings.values() if "worst_instance_supply_v" in row]
-            if worst:
+            if worst and not sampled:
                 metrics["vibeic__droop_timing__instance_supply__min_v"] = min(
                     row["worst_instance_supply_v"] for row in worst)
                 metrics["vibeic__droop_timing__pad_floor_v"] = max(
@@ -287,6 +312,20 @@ class TransientIRCorners(TransientIR):
         (Path(self.step_dir).resolve() / "droop_timing.json").write_text(
             json.dumps(coverage, cls=GenericDictEncoder, indent=2) + "\n")
         return {}, metrics
+
+
+def selected_limit_checks(project, *, config=None, metrics=None):
+    """A sample can disprove an original upper limit; it cannot prove acceptance."""
+    from flow_engine import document_value, measure
+    key = 'ir__drop__dynamic_selected__worst__pct'
+    limit = document_value(project, {'kind': 'design_or_pdk', 'metric': 'ir__drop__dynamic__worst__pct'})
+    if not isinstance(limit, dict) or limit.get('max') is None:
+        return []
+    check = {'metric': key, 'operator': 'within_declared_bounds',
+             'limit': {'max': limit['max'], 'max_exclusive': limit.get('max_exclusive', False)},
+             'reason': 'A solved selected window violates the original full-trace upper limit.'}
+    return [check] if any(row['status'] == 'FAIL' for row in
+                         measure([check], metrics or {}, config or {}, {'always': True})) else []
 
 
 def execute(project, directory, tool, route, *, state=None, config=None):
@@ -318,6 +357,17 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     # own figure: it is compared only when the documents declare a bound for
     # ir__drop__dynamic__worst__pct, and then its absence is NOT_MEASURED.
     percentage = result.metrics.get("vibeic__ir_dynamic__drop__worst__pct")
+    sampled = 'vibeic__ir_selected__coverage_complete' in result.metrics
+    if sampled:
+        percentage = None
+        result.metrics.pop('vibeic__ir_dynamic__drop__worst__pct', None)
+        result.metrics.pop('ir__drop__dynamic__worst__pct', None)
+    selected = result.metrics.get('vibeic__ir_selected__drop__worst__pct')
+    if selected is not None:
+        result.metrics['ir__drop__dynamic_selected__worst__pct'] = selected
+    selected_bound = result.metrics.get('vibeic__ir_selected__scaled_static_bound__worst__pct')
+    if selected_bound is not None:
+        result.metrics['ir__drop__selected_scaled_static_bound__worst__pct'] = selected_bound
     dynamic = next((row for row in result.native_steps if row["name"] == "VibeIC.TransientIRCorners"), None)
     if percentage is not None and not result.metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
         result.metrics["dynamic_model"] = "transient"
@@ -330,18 +380,34 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         result.metrics["ir__drop__scaled_static_bound__worst__pct"] = percentage
         result.detail += (" Dynamic IR not measured (no on-die decoupling capacitance is declared);"
                           " dynamic_model=scaled_static_bound is reported, not compared.")
+    elif sampled:
+        result.metrics['dynamic_model'] = 'selected_window_observation'
     elif dynamic is None or dynamic.get("status") != "FAIL":
         if dynamic is not None:
             result.native_steps.remove(dynamic)
         result.detail += (" Dynamic IR not measured: "
                           + ((dynamic or {}).get("detail") or "native transient IR produced no dynamic drop."))
+    if sampled:
+        result.detail += (" Selected-window observation; full-trace acceptance and timing coverage are"
+                          " NOT_MEASURED; coverage_complete is scope metadata only."
+                          + (" Unselected windows not solved." if not result.metrics['vibeic__ir_selected__coverage_complete'] else ""))
+        result.detail += (" Mean basis: native OpenSTA full-trace instance_power. Per-supply native SPICE"
+                          " interval mean overrides: " +
+                          ('applied.' if result.metrics.get('vibeic__ir_selected__per_supply_overrides') else 'none.') +
+                          " Source intervals and per-window results are in transient_ir.json.")
     bound = result.metrics.get("vibeic__ir_dynamic_bound__drop__worst__pct")
     if bound is not None:
         result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
         result.detail += f" Vectorless dynamic IR bound {bound:.4g} % of the supply (no vectors)."
     if "vibeic__droop_timing__covered" in result.metrics:
-        covered = bool(result.metrics["vibeic__droop_timing__covered"])
-        result.metrics["droop_aware_timing_covered"] = int(covered)
+        incomplete = sampled
+        covered = bool(result.metrics["vibeic__droop_timing__covered"]) and not incomplete
+        if incomplete:
+            result.metrics.pop('droop_aware_timing_covered', None)
+            result.metrics.pop('vibeic__droop_timing__pad_floor_v', None)
+            result.metrics.pop('vibeic__droop_timing__instance_supply__min_v', None)
+        else:
+            result.metrics["droop_aware_timing_covered"] = int(covered)
         floor = result.metrics.get("vibeic__droop_timing__pad_floor_v")
         result.detail += (" Droop-aware timing: the slow-corner timing covers every instance at its own supply."
                           if covered else

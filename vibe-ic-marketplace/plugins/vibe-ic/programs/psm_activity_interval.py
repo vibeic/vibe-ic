@@ -58,7 +58,16 @@ def after_initial_reset(project, activity, destination):
                 'begin_tick': begin, 'end_tick': end,
                 'reset_releases': {row['name']: row['release'] for row in records},
                 'declarations': declarations, 'bench': activity.get('tb')}
-    return dict(activity, vcd=str(destination), analysis_interval=interval)
+    derived = dict(activity, vcd=str(destination), analysis_interval=interval)
+    if activity.get('simulation_end_s') is not None and activity.get('vcd_sha256'):
+        from ate_pattern_gen import sha256_file
+        import re
+        from decimal import Decimal
+        match = re.fullmatch(r'(\d+)\s*(s|ms|us|ns|ps|fs)', interval['source_timescale'])
+        tick = Decimal(match[1]) * Decimal({'s':'1','ms':'1e-3','us':'1e-6','ns':'1e-9','ps':'1e-12','fs':'1e-15'}[match[2]])
+        derived['simulation_end_s'] = str(Decimal(str(activity['simulation_end_s'])) - begin*tick)
+        derived['vcd_sha256'] = sha256_file(destination)
+    return derived
 
 
 def rebase(waveform, begin, end, destination):
@@ -66,6 +75,11 @@ def rebase(waveform, begin, end, destination):
 
     The first timestamp carries every signal's value at `begin`, so the cut starts from
     the native state, not from unknowns."""
+    last = None
+    for last, _ in vcd_changes(Path(waveform), set()):
+        pass
+    if last is None or begin < 0 or begin >= last or (end is not None and not begin < end <= last):
+        raise StepException('NOT_MEASURED: requested VCD interval extends beyond the observed source')
     header, widths = [], {}
     with Path(waveform).open() as stream:
         for line in stream:
@@ -77,6 +91,7 @@ def rebase(waveform, begin, end, destination):
                 break
     snapshot = {}
     started = False
+    ended = False
     with Path(destination).open('w') as output:
         output.write(''.join(header))
         for tick, updates in vcd_changes(Path(waveform), set(widths)):
@@ -96,3 +111,14 @@ def rebase(waveform, begin, end, destination):
             output.write(f'#{tick - begin}\n')
             for tag, value in updates.items():
                 output.write((value + tag if widths[tag] == 1 else 'b' + value + ' ' + tag) + '\n')
+            ended = tick == end
+        if end is not None:
+            if not started:
+                if snapshot.keys() != widths.keys():
+                    raise StepException('NOT_MEASURED: native VCD has no complete boundary snapshot')
+                output.write('#0\n$dumpvars\n')
+                for tag, value in snapshot.items():
+                    output.write((value + tag if widths[tag] == 1 else 'b' + value + ' ' + tag) + '\n')
+                output.write('$end\n')
+            if not ended:
+                output.write(f'#{end - begin}\n')

@@ -289,6 +289,36 @@ def comparison_record(path: Path) -> Dict[str, Any]:
     return result
 
 
+def completion_record(transcript, junit=None):
+    """Record the simulator's own endpoint, independently of the dump's EOF."""
+    from decimal import Decimal, InvalidOperation
+    import xml.etree.ElementTree as ET
+    ended = re.findall(r'^VIBEIC_ACTIVITY_END_S=(\S+)$', transcript, re.M)
+    source = 'iverilog_final_realtime'
+    try:
+        if junit is not None and Path(junit).is_file():
+            tests = list(ET.parse(junit).iter('testcase'))
+            if not ended:
+                stops = []
+                for test in tests:
+                    properties = {p.get('name'):p.get('value') for p in test.findall('properties/property')}
+                    if properties.get('sim_time_unit') != 'ns' or 'sim_time_stop' not in properties:
+                        stops = []
+                        break
+                    stop = Decimal(properties['sim_time_stop']) * Decimal('1e-9')
+                    if not stop.is_finite():
+                        raise ValueError('non-finite simulator endpoint')
+                    stops.append(stop)
+                ended = [str(max(stops))] if stops else []
+                source = 'cocotb_junit_sim_time_stop'
+        stop = Decimal(ended[0]) if len(ended) == 1 else None
+    except (InvalidOperation, ET.ParseError, OSError, ValueError, TypeError):
+        stop = None
+    return {'simulation_end_s': str(stop) if stop is not None and stop.is_finite() and stop > 0 else None,
+            'simulation_end_source': source,
+            'dump_limit_exceeded': 'Dump file limit' in transcript}
+
+
 def instrument_checks(text, report_name):
     from _hdl_code_text import strip_hdl_comments_and_strings
     from _specrtl_common import _skip_balanced_parens

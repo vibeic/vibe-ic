@@ -8,6 +8,7 @@ text.
 from __future__ import annotations
 
 import re
+import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -17,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # vibe-ic programs
 NET_MARKER = "=== VIBEIC_TRANSIENT_NET "
 REF_MARKER = "=== VIBEIC_TRANSIENT_REF "
 _MARK_RE = re.compile(r"^=== VIBEIC_TRANSIENT_(NET|REF) (\S+)[ \t]*$", re.M)
+_WINDOW_RE = re.compile(r"^=== VIBEIC_TRANSIENT_WINDOW (\S+) (\S+)[ \t]*$", re.M)
+_DONE_RE = re.compile(r"^=== VIBEIC_TRANSIENT_WINDOW_DONE (\d+)[ \t]*$", re.M)
 
 
 def transient_blocks(report: str) -> Dict[tuple, str]:
@@ -31,8 +34,81 @@ def transient_blocks(report: str) -> Dict[tuple, str]:
 
 def transient_findings(report: str, nets: List[str], voltage: float,
                        period_ns: float, period_source: str,
-                       decap_f: Optional[float] = None) -> Dict[str, Any]:
+                       decap_f: Optional[float] = None, *, selection=None) -> Dict[str, Any]:
     import dynamic_ir_vectored_emit as dyn
+    windows = list(_WINDOW_RE.finditer(report))
+    if windows or selection is not None or period_source.startswith('selected'):
+        from decimal import Decimal, InvalidOperation
+        refusal = {"verdict": "NOT_MEASURED", "per_net": {},
+                   "reason": "Selected windows have no complete matching native solves."}
+        try:
+            expected = selection['windows']
+            match = re.fullmatch(r'(\d+)\s*(s|ms|us|ns|ps|fs)', selection['timescale'])
+            unit = Decimal(match[1]) * Decimal({'s':'1e9','ms':'1e6','us':'1e3','ns':'1','ps':'1e-3','fs':'1e-6'}[match[2]])
+            ids = [row['index'] for row in expected]
+            if (not expected or ids != list(range(len(expected))) or
+                    [int(window[1]) for window in windows] != ids or
+                    [int(done[1]) for done in _DONE_RE.finditer(report)] != ids):
+                return refusal
+            for row, window in zip(expected, windows):
+                duration = Decimal(window[2])
+                if (not row.get('transitions') or not duration.is_finite() or
+                        not 0 <= row['begin_tick'] < row['end_tick'] <= selection['end_tick'] or
+                        duration != (row['end_tick']-row['begin_tick'])*unit):
+                    return refusal
+        except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError, IndexError):
+            return refusal
+        measured = []
+        for index, window in enumerate(windows):
+            end = windows[index + 1].start() if index + 1 < len(windows) else len(report)
+            body = report[window.end():end]
+            done = list(_DONE_RE.finditer(body))
+            if len(done) != 1 or re.search(r'Worst\s+dynamic\s+IR\s+drop|=== VIBEIC_TRANSIENT_', body[done[0].end():], re.I):
+                return refusal
+            body = body[:done[0].start()]
+            marks = [(m[1],m[2]) for m in _MARK_RE.finditer(body)]
+            required = [(kind,net) for net in nets for kind in (('REF','NET') if decap_f is not None else ('NET',))]
+            if marks != required:
+                return refusal
+            blocks = transient_blocks(body)
+            try:
+                for block in blocks.values():
+                    readings = list(dyn._DYN_TEXT_RE.finditer(block))
+                    if len(readings) != 1 or not math.isfinite(float(readings[0][1])):
+                        return refusal
+                    # Refuse non-finite native fields before the existing numerical readers.
+                    tokens = re.findall(r'(?<!\S)[+-]?(?:\d[\d.eE+-]*|nan|inf(?:inity)?)(?!\S)', block, re.I)
+                    if any(not math.isfinite(float(token)) for token in tokens):
+                        return refusal
+                row = transient_findings(body, nets, voltage,
+                                         float(window[2]), 'native selected-window solve', decap_f)
+            except (ValueError, ArithmeticError):
+                return refusal
+            measured.append(dict(row, window_index=int(window[1])))
+        missing = [row for row in measured if row["verdict"] != "MEASURED"]
+        if missing:
+            return {"verdict": "NOT_MEASURED", "per_net": {},
+                    "reason": "A selected window has no complete native dynamic IR result."}
+        result = dict(max(measured, key=lambda row: row["worst_dynamic_drop_v"]))
+        result["per_net"] = {}
+        for net in nets:
+            winner = max(measured, key=lambda row: row["per_net"][net]["dynamic_drop_v"])
+            result["per_net"][net] = dict(winner["per_net"][net], window_index=winner["window_index"])
+        if result.get("decap_evidence"):
+            decap = dict(result["decap_evidence"], genuine=all(
+                row["decap"].get("genuine") is True for row in result["per_net"].values()))
+            peak = result["per_net"][result["power_net"]]
+            result.update(dyn.build_result(peak["dynamic_drop_v"] * 1000, voltage,
+                peak["static_drop_v"] * 1000 if peak["static_drop_v"] is not None else None,
+                peak["ratio"], None, result["power_net"], result["period_ns"], period_source,
+                result["steps"], result["timestep_s"], result["current_model"],
+                result["capacitance_model"], decap=decap))
+        result["windows"] = measured
+        genuine = [net['dynamic_drop_v'] for window in measured for net in window['per_net'].values()
+                   if (net.get('decap') or {}).get('genuine')]
+        if genuine:
+            result['genuine_selected_drop_v'] = max(genuine)
+        return result
     blocks = transient_blocks(report)
     per_net: Dict[str, Dict[str, Any]] = {}
     missing: List[str] = []

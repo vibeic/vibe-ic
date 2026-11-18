@@ -4292,7 +4292,8 @@
               "kind": "adapter",
               "steps": ["VibeIC.IRDropCorners", "VibeIC.TransientIRCorners"],
               "imports": ["flow_ir_corners"],
-              "adapter": "ir_drop"
+              "adapter": "ir_drop",
+              "check_readers": ["flow_ir_corners.selected_limit_checks"]
             }
           },
           {
@@ -4306,7 +4307,8 @@
               "imports": [
                 "flow_ir_corners"
               ],
-              "adapter": "ir_drop"
+              "adapter": "ir_drop",
+              "check_readers": ["flow_ir_corners.selected_limit_checks"]
             }
           }
         ]
@@ -4324,6 +4326,14 @@
           },
           "operator": "within_declared_bounds",
           "limit": null
+        },
+        {
+          "metric": "selected_window_ir_drop",
+          "native_metrics": [
+            "ir__drop__dynamic_selected__worst__pct",
+            "ir__drop__selected_scaled_static_bound__worst__pct"
+          ],
+          "reason": "Observation of solved windows only, on native full-trace mean power with per-supply SPICE interval overrides when present. Unselected windows are NOT_MEASURED; only a solved-window violation can disprove an original upper limit."
         },
         {
           "metric": "dynamic_ir_vectorless_bound",

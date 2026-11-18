@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 725
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 725)
+- **Total programs (excluding helpers / shims):** 726
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 726)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 724 |
+| `any` | 725 |
 
 ## Alphabetical listing
 
@@ -567,6 +567,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `psm_native_capacitance` | any | — | Prepare ngspice rail-admittance decks from native routed and PDK inputs. |
 | `psm_native_pg_characterization` | any | — | Characterize native cell supply pins with ngspice, without a power split. |
 | `psm_pg_current` | any | — | Replay multi-supply cells and map native branch charge onto PSM windows. |
+| `psm_window_select` | any | — | Prepare validated source intervals selected by native OpenSTA total power. |
 | `ptp_protocol_synth` | any | — | IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76). |
 | `pulse_width_rearm_contract` | any | — | Source-bound pulse-width timeout/rearm contract extraction. |
 | `qsf_gen` | any | Wave 72 | auto-generate Quartus QSF (FPGA pin assignments). |
@@ -777,7 +778,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (724 programs)
+### `any` (725 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1320,6 +1321,7 @@ _(no programs in this group)_
 - `psm_native_capacitance` — Prepare ngspice rail-admittance decks from native routed and PDK inputs.
 - `psm_native_pg_characterization` — Characterize native cell supply pins with ngspice, without a power split.
 - `psm_pg_current` — Replay multi-supply cells and map native branch charge onto PSM windows.
+- `psm_window_select` — Prepare validated source intervals selected by native OpenSTA total power.
 - `ptp_protocol_synth` — IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76).
 - `pulse_width_rearm_contract` — Source-bound pulse-width timeout/rearm contract extraction.
 - `qsf_gen` — auto-generate Quartus QSF (FPGA pin assignments).  _[Wave 72]_
