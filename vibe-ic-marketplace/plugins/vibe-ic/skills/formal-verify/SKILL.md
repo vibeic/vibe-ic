@@ -58,8 +58,13 @@ writes `formal_authoring_request.json`, invocation of this skill is mandatory:
    `phase2/stage1/formal/formal_<top>.sby`, or an authored deck in that folder.
    The task is the `prove` task that elaborates the assertion, such as the
    fragment's own `// @task` name or the default `prove`. Use `""` when the deck
-   has no `[tasks]`. The name is the deck top module plus the assertion label,
-   for example `formal_spm.a_spec_product_bit`. Requirement accounting credits
+   has no `[tasks]`. Copy the name exactly as SBY reports it for that task
+   (the `hdlname` of the assertion in the task's `status.sqlite`, the same name
+   `formal_accounting.json` lists under that task's properties), for example
+   `formal_spm.a_spec_product_bit`. Do not build it from the deck top and the
+   label: an assertion inside a named or generate block or a submodule carries
+   that hierarchy in its name. Its last component is the row's `property`; a
+   binding to any other assertion is not credited. Requirement accounting credits
    only that exact native result. A row without the binding stays
    NOT_MEASURED, even when its label is unique. `UNANSWERABLE` keeps the row
    INCOMPLETE and names what declaration/property is missing.

@@ -382,10 +382,13 @@ def account(project: Path, tasks: list[dict]) -> dict:
                    if _stem(trace["source"]) == _stem(row["source"]) and trace["line"] == row["line"]]
         linked = sorted({trace["property"] for trace in matches})
         # A label is only a display name. A trace without an exact assertion
-        # binding has no authority to pick a deck or task, even if it is unique.
+        # binding has no authority to pick a deck or task, even if it is unique,
+        # and a binding to an assertion other than the traced property is no proof of it.
         states = []
         for trace in matches:
             binding = trace["native_assertion"]
+            if binding and _short(binding["name"]) != _short(trace["property"]):
+                binding = None
             values = exact.get(tuple(binding[key] for key in ("deck", "task", "name")), ()) if binding else ()
             states.append(values[0] if len(values) == 1 else "UNKNOWN")
         if not linked:

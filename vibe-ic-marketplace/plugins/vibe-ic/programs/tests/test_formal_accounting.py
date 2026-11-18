@@ -99,6 +99,22 @@ def test_traced_property_decides_the_requirement_only_when_unbounded(tmp_path):
     assert metrics(result)["must_prove_requirement_coverage"]["observed"] == []
 
 
+def test_a_binding_to_another_proven_assertion_does_not_prove_the_traced_property(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    formal = project / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr",
+                     [("a_product", "ASSERT", "UNKNOWN"), ("a_reset_safety_1", "ASSERT", "PASS")])
+    row = {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3,
+           "native_assertion": {"deck": "h.sby", "task": "prove", "name": "h.a_reset_safety_1"}}
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [row]}))
+    requirement = account(project, [task])["requirements"][0]
+    assert (requirement["status"], requirement["verdict"]) == ("BOUNDED_OR_UNKNOWN", "NOT_MEASURED")
+    row["property"] = "a_reset_safety_1"
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [row]}))
+    assert account(project, [task])["requirements"][0]["verdict"] == "PROVEN"
+
 def test_document_proof_obligation_reaches_the_expert_request(tmp_path):
     from formal_harness_gen import declaration_obligations
     project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
