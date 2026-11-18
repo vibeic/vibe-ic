@@ -47,11 +47,18 @@ def _magic_density_count(text, pdk):
         rule_suffix = r" \([A-Za-z0-9.]+\)"
     else:
         raise ValueError("unknown native Magic density report format")
-    headers = list(re.finditer(r"^Stepped area density results \(total tiles = ([1-9]\d*)\):$", text, re.M))
+    lines = text.splitlines()
+    header_pattern = r"Stepped area density results \(total tiles = ([1-9]\d*)\):"
+    headers = [i for i, line in enumerate(lines) if re.fullmatch(header_pattern, " ".join(line.split()))]
     if len(headers) != 1:
         raise ValueError("missing or repeated stepped density header")
-    header = headers[0]
-    rows = iter([line for line in text[header.end():].splitlines() if line.strip()])
+    header_index = headers[0]
+    header = re.fullmatch(header_pattern, lines[header_index])
+    if header is None:
+        raise ValueError("malformed stepped density header")
+    if any(line.lstrip().startswith("***Error:") for line in lines[:header_index]):
+        raise ValueError("native finding before stepped density header")
+    rows = iter(line for line in lines[header_index + 1:] if line.strip())
     line = next(rows, "")
 
     def read(pattern):

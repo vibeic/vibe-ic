@@ -350,3 +350,14 @@ def test_native_ihp_helper_keeps_stepped_and_global_findings(pdk):
     report.remove("TOP2 Density: 0.100")
     with pytest.raises(ValueError, match="unexpected native density record"):
         density._magic_density_count("\n".join(report), pdk)
+
+
+@pytest.mark.parametrize("prefix", [
+    pytest.param("***Error:  FOM Density < 33%\n", id="orphan-native-finding"),
+    pytest.param("  \tStepped area density results (total tiles = 1):\n", id="indented-duplicate-header"),
+])
+def test_density_rejects_orphan_findings_and_indented_duplicate_headers(driver, prefix):
+    step, state, write_report = driver
+    write_report(prefix + REPORT + "Done!\n")
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.MagicDensity.run(step, state)
