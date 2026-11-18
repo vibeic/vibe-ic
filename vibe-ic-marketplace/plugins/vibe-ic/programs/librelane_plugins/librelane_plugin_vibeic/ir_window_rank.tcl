@@ -50,6 +50,7 @@ while {1} {
     }
     if {!$divided} {break}
 }
+puts $probes "# complete [dict size $cache]"
 close $probes
 set selected [open "$::env(_VIBEIC_RANK_DIRECTORY)/selected.tsv" w]
 foreach interval $candidates {puts $selected [join $interval "\t"]}

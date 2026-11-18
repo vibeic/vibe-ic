@@ -147,132 +147,145 @@ class TransientIR(OpenROADStep):
         from psm_activity_current import previous_gls_activity
         activity_file = self.config.get("VIBEIC_ACTIVITY_MANIFEST") or previous_gls_activity(
             self.config.get("DESIGN_DIR"), self.config.get("DEFAULT_CORNER"))
+        activity, selection, vector_problem = {}, None, None
         if activity_file:
-            import gzip
-            import shutil
-            from psm_activity_current import window_power_tcl
+            try:
+                import gzip
+                import shutil
+                from psm_activity_current import window_power_tcl
 
-            activity = json.loads(Path(str(activity_file)).read_text())
-            if activity.get("status") != "PASS" or not activity.get("scope_verified"):
-                raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
-            from psm_activity_current import pg_current_cells
-            current_libraries = list(libs)
-            for key in ("PAD_LIBS", "EXTRA_LIBS"):
-                value = self.config.get(key)
-                if value:
-                    current_libraries.extend(self.toolbox.filter_views(self.config, value)
-                                             if isinstance(value, Mapping) else value)
-            pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
-            if activity.get("sdc"):
-                period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
-                clock_period, clock_source = period, period_source
-            if period_source == "default_fallback":
-                raise StepException("NOT_MEASURED: native GLS activity has no resolved SDC clock period")
-            waveform = Path(activity["vcd"])
-            if not waveform.is_absolute():
-                waveform = Path(str(activity_file)).parent / waveform
-            if waveform.suffix == ".gz":
-                uncompressed = Path(self.step_dir) / "activity.vcd"
-                with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-                waveform = uncompressed
-            need_capacitance = self.config.get("VIBEIC_DECAP_CAP") is None
-            native_directory = Path(self.step_dir) / "native_capacitance"
-            if need_capacitance or pg_cells:
-                from .native_capacitance import NativeCapacitance
-                from librelane_contract import Refusal
+                activity = json.loads(Path(str(activity_file)).read_text())
+                if activity.get("status") != "PASS" or not activity.get("scope_verified"):
+                    raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
+                from psm_activity_current import pg_current_cells
+                current_libraries = list(libs)
+                for key in ("PAD_LIBS", "EXTRA_LIBS"):
+                    value = self.config.get(key)
+                    if value:
+                        current_libraries.extend(self.toolbox.filter_views(self.config, value)
+                                                 if isinstance(value, Mapping) else value)
+                pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
+                if activity.get("sdc"):
+                    period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
+                    clock_period, clock_source = period, period_source
+                if period_source == "default_fallback":
+                    raise StepException("NOT_MEASURED: native GLS activity has no resolved SDC clock period")
+                waveform = Path(activity["vcd"])
+                if not waveform.is_absolute():
+                    waveform = Path(str(activity_file)).parent / waveform
+                if waveform.suffix == ".gz":
+                    uncompressed = Path(self.step_dir) / "activity.vcd"
+                    with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
+                        shutil.copyfileobj(source, output)
+                    waveform = uncompressed
+                if self.windowed:
+                    from psm_window_select import trace_details
+                    trace_details(waveform, activity["scope"], activity)
+                need_capacitance = self.config.get("VIBEIC_DECAP_CAP") is None
+                native_directory = Path(self.step_dir) / "native_capacitance"
+                if need_capacitance or pg_cells:
+                    from .native_capacitance import NativeCapacitance
+                    from librelane_contract import Refusal
 
-                native = NativeCapacitance(self.config, state_in)
-                options = {"pg_instances": list(pg_cells), "prepare_only": True} if pg_cells else {}
-                try:
-                    measured = native.start(toolbox=self.toolbox,
-                        step_dir=str(native_directory),
-                        activity=dict(activity, vcd=str(waveform)), period_ns=period, **options)
-                except Refusal as exc:
-                    if pg_cells and exc.code == "LL_SPICE_DEVICE_UNMODELLED":
-                        raise StepException(f"NOT_MEASURED: {exc}") from exc
-                    raise
-                if pg_cells:
-                    from psm_pg_current import replay_inputs, UnknownActivityInput
+                    native = NativeCapacitance(self.config, state_in)
+                    options = {"pg_instances": list(pg_cells), "prepare_only": True} if pg_cells else {}
                     try:
-                        for instance, cell in pg_cells.items():
-                            replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
-                    except UnknownActivityInput:
-                        from psm_activity_interval import after_initial_reset
-                        activity = after_initial_reset(self.config["DESIGN_DIR"], dict(activity, vcd=str(waveform)),
-                            Path(self.step_dir) / "operating-activity.vcd")
-                        waveform = Path(activity["vcd"])
-                        (Path(self.step_dir) / "analysis-interval.json").write_text(json.dumps(activity["analysis_interval"], indent=2) + "\n")
-                        for instance, cell in pg_cells.items():
-                            replay_inputs(native_directory, cell["library"], activity, instance)
-                if need_capacitance:
+                        measured = native.start(toolbox=self.toolbox,
+                            step_dir=str(native_directory),
+                            activity=dict(activity, vcd=str(waveform)), period_ns=period, **options)
+                    except Refusal as exc:
+                        if pg_cells and exc.code == "LL_SPICE_DEVICE_UNMODELLED":
+                            raise StepException(f"NOT_MEASURED: {exc}") from exc
+                        raise
                     if pg_cells:
-                        from psm_native_capacitance import measure
-                        sources = [str(path) for key in ("CELL_SPICE_MODELS", "PAD_SPICE_MODELS", "EXTRA_SPICE_MODELS")
-                                   for path in self.config.get(key) or []]
-                        capacitance = Decimal(str(measure(native_directory, self.config,
-                            dict(activity, vcd=str(waveform)), period, sources, current_libraries,
-                            self.run_subprocess)["total_capacitance_f"]))
-                    else:
-                        capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
-                    self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
-                    env["VIBEIC_DECAP_CAP"] = str(capacitance)
-            if self.windowed:
-                from psm_window_select import rank_inputs, selected_activity
-                from .transient import BOUND_PERIODS
-                ranking_dir = Path(self.step_dir) / "window-ranking"
-                try:
-                    rank_env, rank_info = rank_inputs(waveform, activity["scope"], period, ranking_dir, context_periods=BOUND_PERIODS)
-                    WindowPowerRank(self.config, state_in).start(toolbox=self.toolbox,
-                        step_dir=str(ranking_dir), env={**env, **rank_env})
-                    selection = selected_activity(rank_info, ranking_dir)
-                except ValueError as exc:
-                    raise StepException(f"NOT_MEASURED: native power window selection: {exc}") from exc
-            else:
-                selection = {"windows": [{"index": None, "vcd": str(waveform)}]}
-            steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
-            options = {"exclude_instances": pg_cells} if pg_cells else {}
-            settings = []
-            from librelane.common import TclUtils
-            for window in selection["windows"]:
-                window_dir = (Path(self.step_dir) if window["index"] is None
-                              else Path(self.step_dir) / f"window-{window['index']}")
-                window_dir.mkdir(exist_ok=True)
-                profile_script, profile = window_power_tcl(
-                    window["vcd"], activity["scope"], float(voltage), period,
-                    100 if steps is None else steps, window_dir, **options)
-                window_env = {
-                    "_VIBEIC_ACTIVITY_CURRENT_TCL": str(window_dir / "activity-current.tcl"),
-                    "_VIBEIC_ACTIVITY_CURRENT_FILE": str(window_dir / "instance-current.txt"),
-                    "_VIBEIC_ACTIVITY_MEAN_POWER": str(window_dir / "mean-power.tcl"),
-                    "_VIBEIC_ACTIVITY_STEPS": str(profile["windows"]),
-                    "_VIBEIC_PERIOD": str(Decimal(profile["duration_s"]) * Decimal("1e9"))}
-                if pg_cells:
-                    from psm_pg_current import characterize_currents, merge_current_tcl
-                    nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
-                    files = characterize_currents(native_directory, pg_cells,
-                        dict(activity, vcd=window["vcd"]), profile, nets,
-                        window_dir / "per_supply", float(voltage), self.run_subprocess)
-                    merge_script, mapping = merge_current_tcl(files, window_dir / "instance-current.txt", window_dir)
-                    profile_script += merge_script
-                    window_env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
-                    window_env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
-                        TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
-                    profile["per_supply"] = files
-                (window_dir / "activity-current.tcl").write_text(profile_script)
-                (window_dir / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
-                setting = window_dir / "settings.tcl"
-                setting.write_text("\n".join(f"set ::env({key}) {TclUtils.escape(value)}" for key, value in window_env.items()) + "\n")
-                settings.append(str(setting))
-            if self.windowed:
-                env["_VIBEIC_FULL_TRACE_MEAN_POWER"] = str(ranking_dir / "full-mean-power.tcl")
-                selection["mean_power_basis"] = "native OpenSTA full-trace mean; native per-supply SPICE interval overrides when present"
-                env["_VIBEIC_ACTIVITY_WINDOW_SETTINGS"] = " ".join(TclUtils.escape(path) for path in settings)
-                period_source = "selected native-power windows of the gate-level VCD"
-            else:
-                env.update(window_env)
-                period = Decimal(profile["duration_s"]) * Decimal("1e9")
-                period_source = "full gate-level VCD duration"
+                        from psm_pg_current import replay_inputs, UnknownActivityInput
+                        try:
+                            for instance, cell in pg_cells.items():
+                                replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
+                        except UnknownActivityInput:
+                            from psm_activity_interval import after_initial_reset
+                            activity = after_initial_reset(self.config["DESIGN_DIR"], dict(activity, vcd=str(waveform)),
+                                Path(self.step_dir) / "operating-activity.vcd")
+                            waveform = Path(activity["vcd"])
+                            (Path(self.step_dir) / "analysis-interval.json").write_text(json.dumps(activity["analysis_interval"], indent=2) + "\n")
+                            for instance, cell in pg_cells.items():
+                                replay_inputs(native_directory, cell["library"], activity, instance)
+                    if need_capacitance:
+                        if pg_cells:
+                            from psm_native_capacitance import measure
+                            sources = [str(path) for key in ("CELL_SPICE_MODELS", "PAD_SPICE_MODELS", "EXTRA_SPICE_MODELS")
+                                       for path in self.config.get(key) or []]
+                            capacitance = Decimal(str(measure(native_directory, self.config,
+                                dict(activity, vcd=str(waveform)), period, sources, current_libraries,
+                                self.run_subprocess)["total_capacitance_f"]))
+                        else:
+                            capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
+                        self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
+                        env["VIBEIC_DECAP_CAP"] = str(capacitance)
+                if self.windowed:
+                    from psm_window_select import rank_inputs, selected_activity
+                    from .transient import BOUND_PERIODS
+                    ranking_dir = Path(self.step_dir) / "window-ranking"
+                    try:
+                        rank_env, rank_info = rank_inputs(waveform, activity["scope"], period, ranking_dir, context_periods=BOUND_PERIODS, activity=activity)
+                        WindowPowerRank(self.config, state_in).start(toolbox=self.toolbox,
+                            step_dir=str(ranking_dir), env={**env, **rank_env})
+                        selection = selected_activity(rank_info, ranking_dir)
+                    except ValueError as exc:
+                        raise StepException(f"NOT_MEASURED: native power window selection: {exc}") from exc
+                else:
+                    selection = {"windows": [{"index": None, "vcd": str(waveform)}]}
+                steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
+                options = {"exclude_instances": pg_cells} if pg_cells else {}
+                settings = []
+                from librelane.common import TclUtils
+                for window in selection["windows"]:
+                    window_dir = (Path(self.step_dir) if window["index"] is None
+                                  else Path(self.step_dir) / f"window-{window['index']}")
+                    window_dir.mkdir(exist_ok=True)
+                    profile_script, profile = window_power_tcl(
+                        window["vcd"], activity["scope"], float(voltage), period,
+                        100 if steps is None else steps, window_dir, **options)
+                    window_env = {
+                        "_VIBEIC_ACTIVITY_CURRENT_TCL": str(window_dir / "activity-current.tcl"),
+                        "_VIBEIC_ACTIVITY_CURRENT_FILE": str(window_dir / "instance-current.txt"),
+                        "_VIBEIC_ACTIVITY_MEAN_POWER": str(window_dir / "mean-power.tcl"),
+                        "_VIBEIC_ACTIVITY_STEPS": str(profile["windows"]),
+                        "_VIBEIC_PERIOD": str(Decimal(profile["duration_s"]) * Decimal("1e9"))}
+                    if pg_cells:
+                        from psm_pg_current import characterize_currents, merge_current_tcl
+                        nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
+                        files = characterize_currents(native_directory, pg_cells,
+                            dict(activity, vcd=window["vcd"]), profile, nets,
+                            window_dir / "per_supply", float(voltage), self.run_subprocess)
+                        merge_script, mapping = merge_current_tcl(files, window_dir / "instance-current.txt", window_dir)
+                        profile_script += merge_script
+                        window_env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
+                        window_env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
+                            TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
+                        profile["per_supply"] = files
+                    (window_dir / "activity-current.tcl").write_text(profile_script)
+                    (window_dir / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
+                    setting = window_dir / "settings.tcl"
+                    setting.write_text("\n".join(f"set ::env({key}) {TclUtils.escape(value)}" for key, value in window_env.items()) + "\n")
+                    settings.append(str(setting))
+                if self.windowed:
+                    env["_VIBEIC_FULL_TRACE_MEAN_POWER"] = str(ranking_dir / "full-mean-power.tcl")
+                    selection["mean_power_basis"] = "native OpenSTA full-trace mean; native per-supply SPICE interval overrides when present"
+                    env["_VIBEIC_ACTIVITY_WINDOW_SETTINGS"] = " ".join(TclUtils.escape(path) for path in settings)
+                    period_source = "selected native-power windows of the gate-level VCD"
+                else:
+                    env.update(window_env)
+                    period = Decimal(profile["duration_s"]) * Decimal("1e9")
+                    period_source = "full gate-level VCD duration"
+
+            except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
+                if not self.windowed or (isinstance(exc, StepException) and not str(exc).startswith('NOT_MEASURED:')):
+                    raise
+                vector_problem = str(exc)
+                env = {key:value for key,value in env.items() if not key.startswith('_VIBEIC_ACTIVITY_')
+                       and key != '_VIBEIC_FULL_TRACE_MEAN_POWER'}
+                env['_VIBEIC_BOUND_ONLY'] = '1'
 
         else:
             # No trace at this corner: no dynamic measurement. Only the vectorless bound is
@@ -324,12 +337,13 @@ class TransientIR(OpenROADStep):
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
         nets = list(dict.fromkeys([*nets, *(net for kind, net in transient_blocks(report) if kind == "psm")]))
-        if activity_file:
+        if activity_file and not vector_problem:
             doc = transient_findings(report, nets, float(voltage), period, period_source,
-                                     decap_f=float(decap) if decap is not None else None)
+                                     decap_f=float(decap) if decap is not None else None,
+                                     selection=selection if self.windowed else None)
         else:
             doc = {"verdict": "NOT_MEASURED", "per_net": {}, "scaled_static_bound": False,
-                   "reason": "no gate-level trace at this corner: a vectorless current profile is "
+                   "reason": vector_problem or "no gate-level trace at this corner: a vectorless current profile is "
                              "not a dynamic measurement (the vectorless bound is reported instead)"}
         if activity_file and self.windowed:
             doc["window_selection"] = selection
@@ -337,25 +351,50 @@ class TransientIR(OpenROADStep):
         bound_report = Path(self.step_dir) / "transient_ir_bound.rpt"
         doc["vectorless_bound"] = vectorless_bound_findings(
             bound, bound_report.read_text() if bound_report.is_file() else "", nets, doc,
-            vector_run=bool(activity_file))
+            vector_run=bool(activity_file and not vector_problem))
         if activity_file and activity.get("analysis_interval"):
             doc["analysis_interval"] = activity["analysis_interval"]
+        selected = bool(activity_file and self.windowed)
+        complete = bool(selected and selection and selection.get('coverage_complete')
+                        and doc['verdict'] == 'MEASURED')
+        published = doc
+        if selected and not complete:
+            published = {'verdict': 'OBSERVED' if doc['verdict'] == 'MEASURED' else 'NOT_MEASURED',
+                'selected_observation': {key:value for key,value in doc.items()
+                                         if key not in ('window_selection','vectorless_bound')},
+                'window_selection': selection, 'vectorless_bound': doc['vectorless_bound'],
+                'coverage_complete': False, 'reason': vector_problem or 'unselected windows not solved'}
+        elif selected:
+            published['coverage_complete'] = True
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
-            json.dump(doc, stream, indent=2, cls=GenericDictEncoder)
-        if doc["verdict"] != "MEASURED" and activity_file:
-            self.err(f"transient IR: {doc['reason']}")
+            json.dump(published, stream, indent=2, cls=GenericDictEncoder)
+        if selected:
+            # Native PSM metrics from individual solves are never global maxima.
+            metrics = {key:value for key,value in metrics.items()
+                       if 'design_powergrid__' not in key or
+                       ('__window:' in key and doc['verdict'] == 'MEASURED')}
+            metrics['vibeic__ir_selected__coverage_complete'] = int(complete)
+            metrics['vibeic__ir_selected__full_trace_mean'] = int(bool(selection))
+            metrics['vibeic__ir_selected__per_supply_overrides'] = int(bool(pg_cells) and
+                not vector_problem and doc['verdict'] == 'MEASURED')
+        if doc['verdict'] != 'MEASURED' and activity_file and not self.windowed:
             raise StepException(f"NOT_MEASURED: vibe-ic transient IR: {doc['reason']}")
-        for net, row in doc["per_net"].items():
-            metrics[f"vibeic__ir_dynamic__drop__worst__net:{net}"] = Decimal(
-                str(row["dynamic_drop_v"]))
-        if doc["verdict"] == "MEASURED":
-            metrics["vibeic__ir_dynamic__drop__worst"] = Decimal(str(doc["worst_dynamic_drop_v"]))
+        prefix = 'vibeic__ir_selected' if selected else 'vibeic__ir_dynamic'
+        for net, row in doc['per_net'].items():
+            metrics[f'{prefix}__drop__worst__net:{net}'] = Decimal(str(row['dynamic_drop_v']))
+            if complete:
+                metrics[f'vibeic__ir_dynamic__drop__worst__net:{net}'] = Decimal(str(row['dynamic_drop_v']))
+        if doc['verdict'] == 'MEASURED':
+            metrics[f'{prefix}__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
+            if complete:
+                metrics['vibeic__ir_dynamic__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
+        metrics[f'{prefix}__scaled_static_bound'] = int(doc.get('scaled_static_bound', False))
         if doc["vectorless_bound"]["state"] == "SOLVED":
             for net, row in doc["vectorless_bound"]["per_net"].items():
                 metrics[f"vibeic__ir_dynamic_bound__drop__worst__net:{net}"] = Decimal(str(row["drop_v"]))
             metrics["vibeic__ir_dynamic_bound__drop__worst"] = Decimal(
                 str(doc["vectorless_bound"]["worst_drop_v"]))
-        metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(doc["scaled_static_bound"])
+        metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(doc.get("scaled_static_bound", False))
         metrics["vibeic__ir_dynamic__pad_supply_v"] = Decimal(str(voltage))
         metrics["vibeic__ir_dynamic__liberty_v"] = Decimal(str(liberty_voltage))
         return views, metrics

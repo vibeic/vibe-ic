@@ -53,7 +53,7 @@ foreach settings $window_settings {
     if {$settings ne ""} {
         source $settings
         puts "=== VIBEIC_TRANSIENT_WINDOW $window_index $::env(_VIBEIC_PERIOD)"
-        incr window_index
+        utl::push_metrics_stage "{}__window:$window_index"
     }
     if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_TCL)] } {
         source $::env(_VIBEIC_ACTIVITY_CURRENT_TCL)
@@ -107,6 +107,11 @@ foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NET
         log_cmd analyze_power_grid {*}$arg_list
     }
 }
+}
+if {$settings ne ""} {
+    utl::pop_metrics_stage
+    puts "=== VIBEIC_TRANSIENT_WINDOW_DONE $window_index"
+    incr window_index
 }
 }
 puts "%OL_END_REPORT"

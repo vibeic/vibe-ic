@@ -289,6 +289,43 @@ def comparison_record(path: Path) -> Dict[str, Any]:
     return result
 
 
+def waveform_sha256(waveform):
+    """Hash waveform contents without loading a potentially large dump into RAM."""
+    import gzip
+    path = Path(waveform)
+    digest = hashlib.sha256()
+    with (gzip.open(path, 'rb') if path.suffix == '.gz' else path.open('rb')) as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def completion_record(waveform, transcript, junit=None):
+    """Record the simulator's endpoint and hash the uncompressed waveform bytes."""
+    from decimal import Decimal, InvalidOperation
+    import xml.etree.ElementTree as ET
+    ended = re.findall(r'^VIBEIC_ACTIVITY_END_S=(\S+)$', transcript, re.M)
+    source = 'iverilog_final_realtime'
+    if not ended and junit is not None and Path(junit).is_file():
+        stops = []
+        for test in ET.parse(junit).iter('testcase'):
+            properties = {p.get('name'):p.get('value') for p in test.findall('properties/property')}
+            if properties.get('sim_time_unit') != 'ns' or 'sim_time_stop' not in properties:
+                stops = []
+                break
+            stops.append(Decimal(properties['sim_time_stop']) * Decimal('1e-9'))
+        ended = [str(max(stops))] if stops else []
+        source = 'cocotb_junit_sim_time_stop'
+    try:
+        stop = Decimal(ended[0]) if len(ended) == 1 else None
+    except InvalidOperation:
+        stop = None
+    return {'vcd_sha256': waveform_sha256(waveform),
+            'simulation_end_s': str(stop) if stop is not None and stop.is_finite() and stop > 0 else None,
+            'simulation_end_source': source,
+            'dump_limit_exceeded': 'Dump file limit' in transcript}
+
+
 def instrument_checks(text, report_name):
     from _hdl_code_text import strip_hdl_comments_and_strings
     from _specrtl_common import _skip_balanced_parens
