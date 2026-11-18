@@ -203,6 +203,7 @@ class _ProcessOutcome:
     stderr: str | None = None
     invocation_id: str | None = None
     invocation: dict | None = None
+    retained_rtl_diagnostic: dict | None = None
 
 
 def _candidate_material_snapshot(project: Path) -> dict:
@@ -343,8 +344,43 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     return None
 
 
+def _retained_rtl_diagnostic(window: Path, started_ns: int, argv: list[str],
+                             rc: int) -> dict | None:
+    """Project a native RTL-output refusal without opening the rejected RTL."""
+    from design_one_shot_runner import PROJECT_SNAPSHOT_OPEN_REFUSED, RETAINED_RTL_NOT_REGULAR
+
+    try:
+        with window.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_mtime_ns < started_ns:
+                return None
+            report = _strict_json_loads(stream.read())
+    except (OSError, ValueError):
+        return None
+    # The Router can intentionally finish early on a refused authoring row.
+    # Require its recorded rows, not completion of the requested gate window.
+    if (not isinstance(report, dict) or not isinstance(report.get("steps"), list)
+            or type(report.get("run")) is not int or report["run"] != len(report["steps"])):
+        return None
+    for row in report["steps"]:
+        if (not isinstance(row, dict) or row.get("status") != "NOT_MEASURED"
+                or not isinstance(row.get("native_steps"), list)):
+            continue
+        for native in row["native_steps"]:
+            if (isinstance(native, dict) and native.get("name") == "rtl_output"
+                    and native.get("status") == "NOT_MEASURED"
+                    and native.get("refusal") in (RETAINED_RTL_NOT_REGULAR,
+                                                  PROJECT_SNAPSHOT_OPEN_REFUSED)
+                    and isinstance(native.get("detail"), str) and native["detail"].strip()):
+                return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                        "refusal": native["refusal"], "reason": native["detail"],
+                        "fresh_reports": [window.name], "argv": argv, "rc": rc}
+    return None
+
+
 def _runner_diagnostics(process: _ProcessOutcome, argv: list[str],
                         project: Path, *, require_phase2: bool = True) -> dict | None:
+    if process.retained_rtl_diagnostic is not None:
+        return process.retained_rtl_diagnostic
     from flow_engine_frontend import native_diagnostics
     return native_diagnostics(process, argv, project, require_phase2)
 
@@ -703,6 +739,7 @@ class _RunnerBudget:
         if error is None:
             error = _runner_terminal_error(rc, stdout or "", stderr or "")
         invocation = None
+        retained_rtl_diagnostic = None
         if project is not None:
             directory = project / "reports/orchestrator/runner_invocations"
             path = directory / f"{invocation_id}.json"
@@ -721,7 +758,10 @@ class _RunnerBudget:
                     # Hold the old inode open so it cannot be recycled.
                     if not error and (prior_window is None or not os.path.samestat(
                             os.fstat(prior_window.fileno()), window.stat())):
-                        invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                        if rc in (1, 2):
+                            retained_rtl_diagnostic = _retained_rtl_diagnostic(window, started_ns, argv, rc)
+                        if retained_rtl_diagnostic is None:
+                            invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
                 except (OSError, ValueError):
                     pass
             if prior_window is not None:
@@ -736,7 +776,8 @@ class _RunnerBudget:
                 _atomic_write_json(directory / "latest.json", invocation)
             except OSError as exc:
                 invocation["log_error"] = str(exc)
-        return _ProcessOutcome(rc, error, stdout, stderr, invocation_id, invocation)
+        return _ProcessOutcome(rc, error, stdout, stderr, invocation_id, invocation,
+                               retained_rtl_diagnostic)
 
 
 @dataclass(frozen=True)
@@ -8160,9 +8201,17 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
 )
 
     queued = set(task_by_id) | {str(row.get("id")) for row in backup}
+    # A refused tree has no completed handoff to recover. Re-enter its
+    # admitted Program route instead, and let the new native result decide.
+    retained_rtl_retries = {
+        pid for pid, result in result_by_id.items()
+        if pid not in queued and result.get("accepted") is False
+        and not result.get("candidate_ready") and not result.get("ok")
+        and (result.get("runner_diagnostics") or {}).get("refusal")
+    }
     for result in results:
         pid = str(result.get("id"))
-        if (pid in queued or result.get("accepted") is not False
+        if (pid in queued or pid in retained_rtl_retries or result.get("accepted") is not False
                 or result.get("candidate_ready") or result.get("ok")
                 or result.get("candidate_origin") not in (None, "NONE")
                 or result.get("awaiting_ai")
@@ -8437,7 +8486,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     retry_blocked = []
     for result in results:
         if (result.get("id") == program_reentry[0] if program_reentry else
-                result.get("worker_status") == "ERROR" and result.get("worker_retryable") is True):
+                str(result.get("id")) in retained_rtl_retries or
+                (result.get("worker_status") == "ERROR" and result.get("worker_retryable") is True)):
             pid = str(result.get("id"))
             reentry_state = _route_reentry_state(pid, result, allow_d1_only=True)
             if reentry_state.get("status") == "REFUSED":
@@ -8469,28 +8519,39 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         pid = plan["id"]
         result = plan["result"]
         proj = plan["project"]
-        if outcome.error is not None:
+        got = (_strict_json_loads(outcome.collected_json)
+               if outcome.collected_json is not None else {})
+        diagnostic = got.get("runner_diagnostics") or {}
+        error = outcome.error
+        if diagnostic.get("reason") and not diagnostic.get("refusal"):
+            # A missing/unbound current window cannot authorize backup. Keep
+            # the ordinary worker retry live, even if the runner returned.
+            error = diagnostic["reason"]
+        if error is not None:
             result.pop("runner_diagnostics", None)
-            if outcome.diagnostics_json:
+            if diagnostic:
+                result["runner_diagnostics"] = diagnostic
+            elif outcome.diagnostics_json:
                 result["runner_diagnostics"] = _strict_json_loads(outcome.diagnostics_json)
             repairs.append({
                 "schema": "vibeic.benchmark.ai_repair_task.v2",
                 "id": pid, "project": str(proj),
                 "status": "PROJECT_WORKER_ERROR",
-                "reasons": [outcome.error],
+                "reasons": [error],
                 "required_next": (
                     "fix the named worker failure and run --resume again; "
                     "other coordinator-committed project results are retained"),
             })
             result.update({"rc": outcome.rc, "worker_status": "ERROR",
-                           "worker_error": outcome.error, "runner_invocation": outcome.invocation,
+                           "worker_error": error, "runner_invocation": outcome.invocation,
                            "ok": False, "candidate_ready": False, "accepted": False})
+            if pid in retained_rtl_retries:
+                result["worker_retryable"] = True
             if plan["candidate_origin"] == "AI_BACKUP":
                 refreshed.add(pid)
-            print(f"  {pid:44s} Program worker retry ERROR: {outcome.error}")
+            print(f"  {pid:44s} Program worker retry ERROR: {error}")
             continue
         rc = int(outcome.rc)
-        got = _strict_json_loads(str(outcome.collected_json))
         if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
             route_task = route_task_by_id.get(pid)
             if route_task is not None:
@@ -8526,6 +8587,9 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         if program_reentry is not None:
             break  # An explicit PROGRAM retry grants no AI backup permission.
+        if (got.get("runner_diagnostics") or {}).get("refusal"):
+            print(f"  {pid:44s} NOT_MEASURED: {got['reason']}")
+            continue  # Do not ask backup to author into a refused working tree.
         waive = _rtl_gen_waive(proj)
         route_backup = _declared_route_ai_backup(
             result.get("routing_verdict") or {})

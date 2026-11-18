@@ -264,3 +264,35 @@ def test_native_challenge_executes_without_a_runtime_passport(tmp_path, monkeypa
     assert result["status"] == "PASS", result
     assert not any(key.startswith("identity_") for key in result["execution"])
     assert not (tmp_path / "ai_verification_challenges/native_execution.json").exists()
+
+
+@pytest.mark.parametrize("publication", ["fresh", "untouched", "touched", "truncated"])
+def test_retained_rtl_diagnostic_requires_current_structured_publication(tmp_path, publication):
+    project, script, argv = runner(tmp_path)
+    report = project / "reports/flow_engine.json"
+    report.parent.mkdir()
+    detail = "The owner did not accept this RTL output."
+    raw = json.dumps({"run": 1, "steps": [{"status": "NOT_MEASURED", "native_steps": [{
+        "name": "rtl_output", "status": "NOT_MEASURED",
+        "refusal": "RETAINED_RTL_NOT_REGULAR", "detail": detail}]}]})
+    report.write_text(raw)
+    script.write_text(
+        "from pathlib import Path\nimport os, sys\n"
+        f"window = Path({str(report)!r})\n"
+        + ({"fresh": f"temporary = window.with_suffix('.new')\n"
+                     f"temporary.write_text({raw!r})\ntemporary.replace(window)\n",
+            "untouched": "",
+            "touched": "os.utime(window, None)\n",
+            "truncated": f"temporary = window.with_suffix('.new')\n"
+                         f"temporary.write_text({raw[:-1]!r})\ntemporary.replace(window)\n"}[publication])
+        + "sys.exit(2)\n")
+    outcome = dispatch._RunnerBudget(1, 1, 1).run(argv)
+    assert outcome.rc == 2 and outcome.error is None
+    diagnostic = dispatch._runner_diagnostics(outcome, argv, project)
+    if publication == "fresh":
+        assert diagnostic["status"] == "NOT_MEASURED"
+        assert diagnostic["refusal"] == "RETAINED_RTL_NOT_REGULAR"
+        assert diagnostic["reason"] == detail
+    else:
+        assert "refusal" not in diagnostic
+        assert diagnostic.get("native_verdict") != "PASS"

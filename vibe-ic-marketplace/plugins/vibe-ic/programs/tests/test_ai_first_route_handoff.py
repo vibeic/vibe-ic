@@ -696,3 +696,156 @@ def test_unsigned_rtl_arriving_at_runner_launch_is_not_admitted(tmp_path, monkey
     assert not result["candidate_ready"] and not result["accepted"]
     assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
     assert result["runner_diagnostics"]["reason"].startswith("PROGRAM gates NOT_MEASURED:")
+
+
+@pytest.mark.parametrize("shape,code", [
+    ("directory", "RETAINED_RTL_NOT_REGULAR"),
+    ("dangling", "RETAINED_RTL_NOT_REGULAR"),
+    ("unreadable", "PROJECT_SNAPSHOT_OPEN_REFUSED"),
+])
+def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, monkeypatch, shape, code):
+    """Exercise the real Router through refusal, remediation and accepted export."""
+    from test_benchmark_program_first_ai_review import _write_review
+    from test_runner_report_generation import _export_human_sample, _human_review
+    prompt = ("Design a combinational inverter named TopModule. Input a and output y "
+              "are one bit. Assign y = ~a.")
+    bench = "verilogeval-human"
+    dataset, run = _dataset(tmp_path), tmp_path / "run"
+    (dataset / "generic_pulse_prompt.txt").write_text(prompt + "\n")
+    assert bd.cmd_solve(bench, str(dataset), str(run)) == 2
+    task = _task(run)
+    answer = _answer(task, "spec_generation", "OVERRIDE")
+    answer.update(semantic_decision={"nature": "spec_generation", "delivery_target": "rtl",
+                                     "requested_evidence": "lint_validated"},
+                  prompt_evidence=[{"excerpt": prompt,
+                                    "supports": "The design request is spec_generation."}])
+    _write_answer(task, answer)
+    project = Path(task["project"])
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True, exist_ok=True)
+    source = b"module TopModule(input a, output y); assign y = ~a; endmodule\n"
+    (rtl / "TopModule.v").write_bytes(source)
+    bad = rtl / "bad.v"
+    if shape == "directory":
+        bad.mkdir()
+    elif shape == "dangling":
+        bad.symlink_to("absent.v")
+    else:
+        bad = rtl / "nested"
+        bad.mkdir()
+        (bad / "keep.txt").write_bytes(b"unchanged\n")
+        bad.chmod(0)
+    try:
+        if shape == "unreadable":
+            try:
+                list(bad.iterdir())
+            except PermissionError:
+                pass
+            else:
+                pytest.skip("runner user can enumerate a mode-000 directory")
+        assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        result, = json.loads((run / "solve_report.json").read_text())["results"]
+        # A returning worker that publishes no new window must not authorize
+        # backup using the previous invocation's retained-RTL result.
+        launch = bd.subprocess.run
+
+        def no_publication(argv, **kwargs):
+            if len(argv) > 2 and Path(argv[1]).name == "vibe_ic_one_shot_runner.py":
+                return SimpleNamespace(returncode=2, stdout="", stderr="")
+            return launch(argv, **kwargs)
+
+        with monkeypatch.context() as context:
+            context.setattr(bd.subprocess, "run", no_publication)
+            assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        stale, = json.loads((run / "solve_report.json").read_text())["results"]
+        assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+
+        # A real remeasurement while still obstructed must also refuse.
+        assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        still_blocked, = json.loads((run / "solve_report.json").read_text())["results"]
+        assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+        assert (rtl / "TopModule.v").read_bytes() == source
+        assert set(rtl.iterdir()) == {rtl / "TopModule.v", bad}
+        if shape == "directory":
+            assert bad.is_dir() and not list(bad.iterdir())
+        elif shape == "dangling":
+            assert bad.readlink() == Path("absent.v") and not bad.exists()
+        else:
+            assert bad.stat().st_mode & 0o777 == 0
+    finally:
+        if shape == "unreadable":
+            bad.chmod(0o700)
+    if shape == "unreadable":
+        assert (bad / "keep.txt").read_bytes() == b"unchanged\n"
+
+    report = json.loads((project / "reports/flow_engine.json").read_text())
+    native, = [n for row in report["steps"] for n in row["native_steps"] if n.get("refusal")]
+    assert native["status"] == "NOT_MEASURED" and native["refusal"] == code
+    checkpoint, = (run / "solve_checkpoints").glob("*.json")
+    worker = json.loads(json.loads(checkpoint.read_text())["outcome"]["result_json"])
+    for row in (worker, result, still_blocked):
+        diagnostic = row["runner_diagnostics"]
+        assert diagnostic["status"] == "NOT_MEASURED"
+        assert (diagnostic["refusal"], diagnostic["reason"]) == (code, native["detail"])
+        assert not row.get("worker_error")
+        assert not any(row[k] for k in ("ok", "candidate_ready", "accepted", "awaiting_ai"))
+    assert native["detail"] in capsys.readouterr().out
+    assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    with pytest.raises(SystemExit, match="Program First [+] AI Review acceptance BLOCKED"):
+        bd.cmd_score(bench, str(run), str(dataset))
+    assert not (run / "samples").exists()
+
+    if shape == "directory":
+        bad.rmdir()
+    elif shape == "dangling":
+        bad.unlink()
+    # For the unreadable tree only the user chmod above was needed.
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+    resumed, = json.loads((run / "solve_report.json").read_text())["results"]
+    backup = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert len(backup) == 1, (resumed.get("retained_handoff_recovery"),
+                              resumed.get("runner_diagnostics"))
+    assert stale["worker_retryable"] is True and not stale["candidate_ready"]
+    assert "refusal" not in stale["runner_diagnostics"]
+    assert (resumed["runner_invocation"]["invocation_id"]
+            != still_blocked["runner_invocation"]["invocation_id"])
+    assert resumed["awaiting_ai_backup"] and not resumed["candidate_ready"]
+    assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert (rtl / "TopModule.v").read_bytes() == source
+
+    authored = source.replace(b"~a", b"(a ^ 1'b1)")
+    (rtl / "TopModule.v").write_bytes(authored)
+    item, = backup
+    Path(item["completion_record_path"]).write_text(json.dumps({
+        "schema": "vibeic.benchmark.ai_backup_record.v1",
+        "id": item["id"], "task_sha256": item["task_sha256"],
+        "prompt_sha256": item["prompt_sha256"],
+        "source_sha256": item["public_original_input"]["source_sha256"],
+        "output_manifest": bd._backup_output_manifest(project),
+        "rtl_sha256": bd._sha256_text(bd._candidate_text(bd._rtl_files(project))),
+        "author": {"kind": "AI", "model": "backup-control"}, "oracle_accessed": False,
+        "disposition": "CHANGED",
+        "rationale": "Implement the prompt's inverter by XOR with one after restoring the workspace.",
+    }))
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+    review_task, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert review_task["candidate_origin"] == "AI_BACKUP"
+    review = _human_review(review_task)
+    challenge = Path(review["verification_test"]["path"])
+    text = (challenge.read_text().replace("y !== 1'b0", "y !== 1'bX")
+            .replace("y !== 1'b1", "y !== 1'b0").replace("y !== 1'bX", "y !== 1'b1"))
+    challenge.write_text(text)
+    review["verification_test"].update(
+        sha256=bd._sha256_text(text),
+        prompt_evidence=[{"excerpt": "Assign y = ~a", "supports": "Check both inverter outputs."}],
+        expected_behavior="The output inverts the input.",
+        rationale=("The independent challenge evaluates both binary input values and compares "
+                   "their outputs with the inversion specified in the visible design prompt."))
+    _write_review(review_task, review)
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 0, (run / bd._ACCEPTANCE_REPORT).read_text()
+    final, = json.loads((run / "solve_report.json").read_text())["results"]
+    assert final["candidate_ready"] is final["accepted"] is True
+    _export_human_sample(run, review_task)
+    if shape == "unreadable":
+        assert (bad / "keep.txt").read_bytes() == b"unchanged\n"
