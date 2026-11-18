@@ -649,3 +649,50 @@ def test_nonfinite_author_model_is_rejected_before_route_decision(
     assert any("non-finite" in reason.lower() for reason in reasons), reasons
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert calls == []
+
+
+@pytest.mark.parametrize("bench", ["verilogeval-human", "rtllm", "cvdp-open"])
+def test_unsigned_rtl_arriving_at_runner_launch_is_not_admitted(tmp_path, monkeypatch, bench):
+    prompt = ("Design a combinational inverter named TopModule. Input a and output y "
+              "are one bit. Assign y = ~a.")
+    if bench == "cvdp-open":
+        dataset = tmp_path / "dataset.jsonl"
+        dataset.write_text(json.dumps({"id": "neutral", "input": {"prompt": prompt,
+                                                                  "context": {}}}) + "\n")
+    else:
+        dataset = tmp_path / "dataset"
+        source = dataset / ("neutral/design_description.txt" if bench == "rtllm"
+                            else "neutral_prompt.txt")
+        source.parent.mkdir(parents=True)
+        source.write_text(prompt + "\n")
+    run = tmp_path / "run"
+    assert bd.cmd_solve(bench, str(dataset), str(run)) == 2
+    task = _task(run)
+    answer = _answer(task, "spec_generation", "OVERRIDE")
+    answer.update(semantic_decision={"nature": "spec_generation", "delivery_target": "rtl",
+                                     "requested_evidence": "lint_validated"},
+                  prompt_evidence=[{"excerpt": prompt,
+                                    "supports": "The design request is spec_generation."}])
+    _write_answer(task, answer)
+    output = Path(task["project"]) / "phase2/stage1/rtl/TopModule.v"
+    native = bd.subprocess.run
+    observed = []
+
+    def launch(argv, **kwargs):
+        if len(argv) > 2 and str(argv[1]).endswith("vibe_ic_one_shot_runner.py"):
+            assert not output.exists()
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("module TopModule(input wire a, output wire y); "
+                              "assign y = ~a; endmodule\n")
+            result = native(argv, **kwargs)
+            observed.append(result.returncode)
+            return result
+        return native(argv, **kwargs)
+
+    monkeypatch.setattr(bd.subprocess, "run", launch)
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+    assert observed == [0]
+    result, = json.loads((run / "solve_report.json").read_text())["results"]
+    assert not result["candidate_ready"] and not result["accepted"]
+    assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert result["runner_diagnostics"]["reason"].startswith("PROGRAM gates NOT_MEASURED:")
