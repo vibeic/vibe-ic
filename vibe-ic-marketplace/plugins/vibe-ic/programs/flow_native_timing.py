@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
+import shutil
 import time
 
 import librelane_prelayout as native
@@ -482,6 +484,138 @@ def test_mode_scenes(directory: Path, config: dict, *, project: Path | None = No
                       f"{measured}/{len(names) * len(corners) * len(gated)} native violation counts.")
     return {"metrics": metrics, "reports": reports, "detail": " ".join(details),
             "tool_seconds": seconds, "native_steps": steps}
+
+
+_HCI_QUERY = r"""@PRIOR@
+set hci_out [open "@OUT@/$corner_name.tsv" w]
+foreach net [get_nets -hierarchical *] {
+  set loads [get_pins -quiet -of_objects $net -filter "direction == input"]
+  set worst ""
+  set where ""
+  foreach pin $loads {
+    if {[catch {set slew [get_property $pin slew_max]}] || ![string is double -strict $slew]} { continue }
+    if {$worst eq "" || $slew > $worst} { set worst $slew; set where [get_full_name $pin] }
+  }
+  puts $hci_out "[get_full_name $net]\t[llength $loads]\t$worst\t$where"
+}
+close $hci_out
+"""
+
+
+def _liberty_condition(path):
+    import gzip
+    opener = gzip.open if str(path).endswith(".gz") else open
+    found = {}
+    with opener(path, "rt", errors="ignore") as stream:
+        for number, line in enumerate(stream):
+            match = re.match(r"\s*nom_(voltage|temperature)\s*:\s*([-0-9.eE+]+)", line)
+            if match:
+                found[match[1]] = float(match[2])
+            if len(found) == 2 or number > 2000:
+                break
+    return found
+
+
+def hot_carrier_observation(directory: Path, config: dict, *, project: Path | None = None) -> dict:
+    """Hot-carrier screen data at the fastest, highest-voltage corner, as an observation.
+
+    The open PDKs publish no hot-carrier lifetime model. The judged slew limit stays the
+    library's own max_transition (Checker.MaxSlewViolations, every corner). This reruns
+    the same native STAPostPNR on the corners with the highest Liberty voltage and, among
+    them, the lowest temperature, and records OpenSTA's own worst load slew per net and
+    each net's fanout: the slew x supply ranking and the nets above the fanout the GF180
+    design manual 14.1.4.1(c) names for review.
+    """
+    import fnmatch
+    directory = Path(directory)
+    if not (directory / "state_in.json").is_file():
+        return {}
+    resolved = dict(config)
+    try:
+        resolved.update(json.loads((directory / "config.json").read_text()))
+        state_in = json.loads((directory / "state_in.json").read_text())
+    except (OSError, ValueError) as exc:
+        return {"detail": f"Hot-carrier observation NOT_MEASURED: native STA metadata unreadable: {exc}"}
+    libs = resolved.get("LIB") or {}
+    conditions = {}
+    for corner in resolved.get("STA_CORNERS") or []:
+        paths = [path for pattern, values in (libs.items() if isinstance(libs, dict) else [])
+                 if fnmatch.fnmatchcase(corner, pattern) for path in values]
+        if paths and Path(paths[0]).is_file():
+            try:
+                found = _liberty_condition(paths[0])
+            except (OSError, EOFError, ValueError):
+                continue
+            if {"voltage", "temperature"} <= found.keys():
+                conditions[corner] = found
+    if not conditions:
+        return {"detail": "Hot-carrier observation NOT_MEASURED: no STA corner names a Liberty voltage and temperature."}
+    top = max(item["voltage"] for item in conditions.values())
+    cold = min(item["temperature"] for item in conditions.values() if item["voltage"] == top)
+    corners = sorted(c for c, item in conditions.items() if item["voltage"] == top and item["temperature"] == cold)
+    from librelane.config import Config
+    from librelane.state import State
+    from librelane.steps import Step, StepError
+
+    root = directory.parent / "hot_carrier_observation"
+    shutil.rmtree(root, ignore_errors=True)  # never read a table an earlier run left behind
+    (root / "sta").mkdir(parents=True, exist_ok=True)
+    prior = resolved.get("STA_EXTRA_CORNER_TCL_FILE")
+    hook = root / "hot_carrier_query.tcl"
+    hook.write_text(_HCI_QUERY.replace("@PRIOR@", f"source {{{prior}}}" if prior else "")
+                    .replace("@OUT@", str(root)))
+    record = {"name": "OpenROAD.STAPostPNR[hot-carrier corners]", "ran": True, "exit_code": 0,
+              "status": "PASS", "reports": str(root), "corners": corners}
+    started = time.perf_counter()
+    try:
+        Step.factory.get("OpenROAD.STAPostPNR")(
+            Config(resolved).copy(STA_CORNERS=corners, STA_EXTRA_CORNER_TCL_FILE=str(hook)),
+            State.load(state_in, validate_path=False)).start(step_dir=str(root / "sta"))
+    except Exception as exc:  # the observation never stops the row's own native checks
+        record.update(ran=isinstance(exc, StepError), exit_code=1 if isinstance(exc, StepError) else None,
+                      status="NOT_MEASURED", detail=str(exc))
+    seconds = time.perf_counter() - started
+    metrics, summary = {}, {"supply_v": top, "temperature_c": cold, "corners": {}}
+    for corner in corners if record["status"] == "PASS" else []:
+        table = root / f"{corner}.tsv"
+        if not table.is_file():
+            continue
+        nets, malformed = [], 0
+        for line in table.read_text().splitlines():
+            fields = line.split("\t")
+            # Four columns: a net name, a non-negative integer fanout, an empty or finite
+            # non-negative slew, and the load pin; anything else makes the table unusable.
+            try:
+                name, fanout, slew, pin = fields
+                value = float(slew) if slew else None
+            except ValueError:
+                malformed += 1
+                continue
+            if not name or not re.fullmatch(r"[0-9]+", fanout) or (value is not None and not (math.isfinite(value) and value >= 0)):
+                malformed += 1
+                continue
+            nets.append({"net": name, "fanout": int(fanout), "slew_ns": value, "load": pin})
+        if malformed:
+            record.update(status="NOT_MEASURED", detail=f"{table.name}: {malformed} malformed row(s)")
+            summary["corners"] = {}
+            metrics.clear()
+            break
+        timed = sorted((net for net in nets if net["slew_ns"] is not None), key=lambda net: -net["slew_ns"])
+        wide = sorted((net for net in nets if net["fanout"] > 10), key=lambda net: -net["fanout"])
+        if timed:
+            metrics[f"hci_observation_worst_load_slew_ns__corner:{corner}"] = timed[0]["slew_ns"]
+        metrics[f"hci_observation_nets_fanout_above_10__corner:{corner}"] = len(wide)
+        summary["corners"][corner] = {
+            "nets": len(nets), "timed_nets": len(timed),
+            "slew_x_supply_ranking": [{**net, "slew_x_supply_ns_v": round(net["slew_ns"] * top, 6)} for net in timed[:25]],
+            "fanout_above_10": wide[:200], "fanout_above_10_count": len(wide)}
+    if not summary["corners"]:
+        record.update(status="NOT_MEASURED", detail=record.get("detail") or "OpenSTA wrote no hot-carrier table")
+    # An observation: its own STA run is recorded here and never changes the row's verdict.
+    summary["native_step"] = record
+    (root / "hot_carrier_observation.json").write_text(json.dumps(summary, indent=1) + "\n")
+    return {"metrics": metrics, "reports": [str(root / "hot_carrier_observation.json")], "tool_seconds": seconds,
+            "detail": f"Hot-carrier observation at {', '.join(corners)} ({top} V, {cold} C): {record['status']}."}
 
 
 if __name__ == "__main__":

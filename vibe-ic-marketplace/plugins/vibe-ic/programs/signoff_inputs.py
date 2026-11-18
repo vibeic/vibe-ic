@@ -227,6 +227,109 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
     raise KeyError(name)
 
 
+_UNIT_V = {"v": 1.0, "mv": 0.001}
+_MAX_TEXT = (
+    # "maximum 5.50 V", "max: 1.98 V", "Vmax = 3.63 V"
+    rf"\b(?:V_?)?max(?:imum)?\b[^\d;]{{0,12}}?({_NUM})\s*(mV|V)\b",
+    # "4.50 V to 5.50 V", "1.62-1.98 V"
+    rf"{_NUM}\s*(?:mV|V)?\s*(?:to|–|—|-|\.\.)\s*({_NUM})\s*(mV|V)\b",
+)
+_TOLERANCE = rf"({_NUM})\s*(mV|V)\s*(?:±|\+/-)\s*({_NUM})\s*(%|mV|V)"
+
+
+def _explicit_maxima(text: str) -> set[float]:
+    """Explicitly stated maximum supply voltages in one clause, in volts: a maximum,
+    the upper end of a range, or a nominal with its tolerance. A nominal alone is none."""
+    found = {round(float(m[1]) * _UNIT_V[m[2].lower()], 6)
+             for pattern in _MAX_TEXT for m in re.finditer(pattern, text, re.I)}
+    for m in re.finditer(_TOLERANCE, text, re.I):
+        nominal = float(m[1]) * _UNIT_V[m[2].lower()]
+        tol = float(m[3])
+        found.add(round(nominal * (1 + tol / 100) if m[4] == "%" else nominal + tol * _UNIT_V[m[4].lower()], 6))
+    return found
+
+
+def _names(rail: str, text: str) -> bool:
+    """True when the text names the complete native rail: one whole token equal to it.
+    Tokens end only at spaces, commas, semicolons, brackets or quotes, or a sentence's
+    final full stop or colon; VDD-IO, VDD.IO and VDDX are other rails than VDD."""
+    tokens = {token.rstrip(".:") for token in re.findall(r"[^\s,;()'\"`*]+", text)}
+    return rail in tokens or rail.lstrip("/") in tokens
+
+
+def _answer_bindings(value, rails) -> list[tuple[str, set[float], str]]:
+    """(rail, explicit maxima, where) for each rail an owner answer names."""
+    if isinstance(value, str):
+        return [(rail, _explicit_maxima(clause), clause) for clause in re.split(r";|\n", value)
+                for rail in rails if _names(rail, clause)]
+    if isinstance(value, list):
+        return [found for item in value for found in _answer_bindings(item, rails)]
+    if not isinstance(value, dict):
+        return []
+    named = value.get("rail") or value.get("supply") or value.get("net") or value.get("name")
+    if isinstance(named, str):
+        scale = _UNIT_V.get(str(value.get("unit") or "V").lower())
+        maxima = {round(float(value[key]) * scale, 6) for key in ("max", "maximum", "hi")
+                  if scale and isinstance(value.get(key), (int, float))}
+        return [(rail, maxima, f"answer rail {named}") for rail in rails if _names(rail, named)]
+    found = []
+    for key, item in value.items():
+        for rail in rails:
+            if _names(rail, str(key)):
+                inner = item if not isinstance(item, dict) else {**item, "rail": str(key)}
+                found += _answer_bindings(inner if isinstance(inner, dict) else f"{key} {inner}", [rail])
+    return found
+
+
+def declared_supply_maxima(project, rails: dict) -> tuple[dict | None, dict]:
+    """Bind each supply rail, by the name the documents or the owner's answer give it, to
+    its own explicitly declared maximum. Returns (maxima, record) or (None, record).
+
+    A rail no declaration names, or named without an explicit maximum, or named with two
+    different maxima, is NOT_MEASURED, and so is the whole set. A nominal voltage is never
+    taken as a maximum and no rail is matched by its voltage."""
+    record = {"rails": {rail: {"nominal_v": volts} for rail, volts in rails.items()}}
+    if project is None:
+        return None, {**record, "not_measured": "no design directory"}
+    if not rails:
+        return None, {**record, "not_measured": "the CVC power file declares no supply rail"}
+    declared = resolve(Path(project), "ic")["inputs"].get("operating_supply_voltage_range") or {}
+    record["declaration"] = declared.get("status")
+    if declared.get("status") not in ("STATED", "ANSWERED"):
+        return None, {**record, "not_measured": "operating_supply_voltage_range is not declared"
+                      + (f": {declared['question']}" if declared.get("question") else "")}
+    bindings = []
+    if declared["status"] == "STATED":
+        seen = set()
+        for cited in declared.get("citations", []):
+            key = (cited.get("document"), cited.get("line"), cited.get("text"))
+            if key in seen:
+                continue
+            seen.add(key)
+            where = {"document": key[0], "line": key[1], "text": key[2]}
+            for clause in (key[2] or "").split(";"):
+                bindings += [(rail, _explicit_maxima(clause), where) for rail in rails if _names(rail, clause)]
+    else:
+        bindings = [(rail, maxima, {"answer": where}) for rail, maxima, where
+                    in _answer_bindings(declared.get("value"), rails)]
+    problems = []
+    for rail, entry in record["rails"].items():
+        mine = [(maxima, where) for name, maxima, where in bindings if name == rail]
+        values = {value for maxima, _ in mine for value in maxima}
+        if len(values) == 1:
+            entry.update(declared_max_v=values.pop(),
+                         citation=next(where for maxima, where in mine if maxima))
+            continue
+        entry["not_measured"] = ("no declaration names this rail" if not mine
+                                 else "named without an explicit maximum" if not values
+                                 else f"named with different maxima {sorted(values)}")
+        entry["citations"] = [where for _, where in mine]
+        problems.append(f"{rail}: {entry['not_measured']}")
+    if problems:
+        return None, {**record, "not_measured": "; ".join(problems)}
+    return {rail: entry["declared_max_v"] for rail, entry in record["rails"].items()}, record
+
+
 def _answer(project: Path, name: str):
     try:
         answers = json.loads((project / ANSWERS_REL).read_text())
