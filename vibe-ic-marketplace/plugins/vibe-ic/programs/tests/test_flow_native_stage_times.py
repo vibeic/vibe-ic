@@ -150,10 +150,10 @@ set ::env(VIBEIC_PRR_CHANGE_METRIC) vibeic__postroute__changed
                              f"SPEF {selector} min_fast min.spef", f"SPEF {selector} nom_typ nom.spef",
                              f"SPEF {selector} max_slow max.spef"]
         calls = [line for line in lines if line.startswith("CALL ")]
-        assert len(calls) == 3
-        assert calls[0] == "CALL repair_design -verbose"
-        assert calls[1].startswith("CALL repair_timing -setup ")
-        assert calls[2].startswith("CALL repair_timing -hold ")
+        assert calls[:2] == ["CALL repair_clock_nets", "CALL repair_design -verbose"]
+        assert len(calls) == 4
+        assert calls[2].startswith("CALL repair_timing -setup ")
+        assert calls[3].startswith("CALL repair_timing -hold ")
         assert all("-skip_buffer_removal" not in call for call in calls)
         assert [line for line in lines if line.startswith("DESTROY ")] == (
             ["DESTROY signal-wire"] if changed else [])
