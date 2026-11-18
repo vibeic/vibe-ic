@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from _atpg_declared_fixture import atpg_features
+
 from librelane.state import DesignFormat
 from librelane.steps.step import StepError, StepException
 from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay as PatternReplayStep
@@ -97,13 +99,13 @@ def test_diagnostic_manifest_without_native_manufacturing_data_is_unmeasured(
     import flow_native_adapters as adapters
 
     instance, state, _ = _subject(tmp_path, outcome, wrong_netlist=wrong_netlist)
-    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
-               if item["name"] == "final_test_pattern_replay")
+    table = engine.read_json(engine.TABLE)
+    row = next(item for item in table["steps"] if item["name"] == "final_test_pattern_replay")
     config = {"VIBEIC_PATTERN_MANIFEST": instance.config["VIBEIC_PATTERN_MANIFEST"]}
     native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "steps" / row["name"],
         row["tool"], {}, state={"nl": state[DesignFormat.NETLIST]}, config=config))
-    result = engine.finish_step(tmp_path, row, row["tool"], native, config,
-                                {"requires_dft": True}, elapsed=0)
+    features = atpg_features(tmp_path, table, "requires_dft")
+    result = engine.finish_step(tmp_path, row, row["tool"], native, config, features, elapsed=0)
 
     assert result["status"] == expected
     assert "export_roundtrip_errors" not in result["native_metrics"]
@@ -117,12 +119,12 @@ def test_final_replay_row_still_requires_native_patterns(tmp_path):
     import flow_engine as engine
     import flow_native_adapters as adapters
 
-    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
-               if item["name"] == "final_test_pattern_replay")
+    table = engine.read_json(engine.TABLE)
+    row = next(item for item in table["steps"] if item["name"] == "final_test_pattern_replay")
     native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "steps" / row["name"],
         row["tool"], {}, state={"nl": str(tmp_path / "missing.v")}, config={}))
-    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
-                                {"requires_dft": True}, elapsed=0)
+    features = atpg_features(tmp_path, table, "requires_dft")
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == "NOT_MEASURED"
 
 
@@ -261,14 +263,16 @@ def test_selected_pattern_row_requires_native_manufacturing_data(tmp_path, wrong
     import flow_native_adapters as adapters
 
     instance, state, folder = _subject(tmp_path, wrong_netlist=wrong_netlist)
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "final_test_pattern_replay")
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "final_test_pattern_replay")
     result = adapters.execute(tmp_path, tmp_path / "row", row["tool"], {},
         state={"nl": state[DesignFormat.NETLIST]}, config=instance.config)
     native = engine.ToolResult(**result)
     assert not native.ran
     assert "final_pattern_good_machine_errors" not in native.metrics
     assert "export_roundtrip_errors" not in native.metrics
-    checks = engine.measure(row["checks"], native.metrics, {}, {"requires_dft": True})
+    features = atpg_features(tmp_path, table, "requires_dft")
+    checks = engine.measure(row["checks"], native.metrics, {}, features)
     assert engine.evaluate(native, checks) == expected
 
 
@@ -298,9 +302,10 @@ def test_generated_native_manifest_keeps_partial_replay_and_missing_models(
     result = flow_atpg.final_patterns(tmp_path, tmp_path / "row",
         state={"nl": state[DesignFormat.NETLIST]}, config={})
     native = engine.ToolResult(**result)
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
-               if row["name"] == "final_test_pattern_replay")
-    checks = engine.measure(row["checks"], native.metrics, {}, {"requires_dft": True})
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "final_test_pattern_replay")
+    features = atpg_features(tmp_path, table, "requires_dft")
+    checks = engine.measure(row["checks"], native.metrics, {}, features)
     assert engine.evaluate(native, checks) == expected
     assert native.metrics["final_pattern_good_machine_errors"] == 0
     assert native.metrics["vibeic__pattern_replay__vector__count"] == 2
@@ -333,12 +338,12 @@ def test_partial_native_models_never_hide_the_producer_verdict(tmp_path, monkeyp
                         lambda *args, **kwargs: Path(instance.config["VIBEIC_PATTERN_MANIFEST"]))
     result = flow_atpg.final_patterns(tmp_path, tmp_path / "row",
         state={"nl": state[DesignFormat.NETLIST]}, config={})
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
-               if row["name"] == "final_test_pattern_replay")
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "final_test_pattern_replay")
     native = engine.ToolResult(**result)
     assert native.metrics["final_pattern_good_machine_errors"] == 0
-    assert engine.evaluate(native, engine.measure(row["checks"], native.metrics, {},
-                                                 {"requires_dft": True})) == expected
+    features = atpg_features(tmp_path, table, "requires_dft")
+    assert engine.evaluate(native, engine.measure(row["checks"], native.metrics, {}, features)) == expected
 
 
 @pytest.mark.parametrize("source", ["explicit", "default"])

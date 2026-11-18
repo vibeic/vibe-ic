@@ -118,3 +118,16 @@ def test_alias_cannot_hide_unmeasured_producer_result():
     summary=evidence_summary({'steps':[row]})
     assert summary['counts']['not_measured']==1
     assert summary['counts']['reused_another_step_report']==0
+
+
+def test_retained_step98_applicability_does_not_treat_missing_flags_as_false():
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "final_test_pattern_replay")
+    table = {"steps": [row]}
+    retained = {"features": {"requires_dft": False}}
+    closed = {"features": {**retained["features"], "production_coverage_declared": False,
+                           "production_coverage_unresolved": False}}
+    unknown = milestone_readiness(retained, table, engine.predicate)["milestones"]["volume"]
+    inapplicable = milestone_readiness(closed, table, engine.predicate)["milestones"]["volume"]
+    assert unknown["unknown_applicability"] == [row["name"]]
+    assert inapplicable["unknown_applicability"] == []
