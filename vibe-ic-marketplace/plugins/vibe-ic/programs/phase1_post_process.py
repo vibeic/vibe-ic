@@ -813,6 +813,9 @@ def emit_l_doc_skeleton(l_doc_code: str,
             fields_template.update(extracted.get("fields", {}))
         else:
             fields_template.update(extracted)
+    if not absent and project_dir is not None and str(l_doc_code).upper() == "L24":
+        from l24_fault_coverage import FIELD, reviewed_targets
+        fields_template[FIELD] = reviewed_targets(Path(project_dir))
     # L22 owns the width-by-regression obligation.  Preserve the relation when
     # the input states it, instead of emitting the historical empty skeleton.
     matrix = _extract_regression_matrix(project_dir) if str(l_doc_code).upper() == "L22" else {}
@@ -1268,8 +1271,16 @@ def post_process(project_dir: Path, ic_class: str) -> PostProcessResult:
             except Exception:
                 content = {}
             entries = scrub_l_doc(content, spec.full_name)
-            if entries:
-                scrub_log.extend(entries)
+            scrub_log.extend(entries)
+            changed = bool(entries)
+            if (spec.code == "L24" and spec.code in applicable and
+                    content.get("applicability") != "NOT_APPLICABLE" and isinstance(content.get("fields"), dict)):
+                from l24_fault_coverage import FIELD, reviewed_targets
+                fields = content["fields"]
+                targets = reviewed_targets(project_dir)
+                changed |= targets != fields.get(FIELD)
+                fields[FIELD] = targets
+            if changed:
                 _stamp.dump(target_path, content)
             continue
 

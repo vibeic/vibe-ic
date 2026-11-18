@@ -266,3 +266,48 @@ Write `<project>/reports/phase1_completeness_deep_review.md` with:
   native evidence is `NOT_MEASURED`; metadata or a waiver cannot establish PASS.
 - Sibling skill (lighter spot-check): `phase1-output-verify`
 - Backlog skill: `community-backlog-submit`
+
+## Captured rule — L24 production-test coverage declarations
+
+After the program extracts L24's sign-off rows, read the complete admitted
+documents and review the production test requirements for this delivery. Look
+for wording about production, manufacturing, factory testing, final test, or
+screening in any spelling, including hyphenated forms and equivalent wording.
+Interpret the obligation in context as the Phase 1 expert. The emitter only
+validates the cited text and publishes the structured declaration. Write
+`fault_coverage_targets` at the top level of the existing Phase 1 review
+sidecar. The L24 emitter carries this map into `fields.fault_coverage_targets`.
+Record all four models in every review: `stuck_at`, `transition`,
+`path_delay` and `small_delay`. Use `QUESTION` for a model with no clear
+declaration. Each entry has a `declaration` and `citations` with
+project-relative `document`, one-based starting `line` and verbatim `text`.
+Preserve wrapped sentences and the surrounding scope when interpreting them.
+
+- `STATED` carries a numeric `value` in percent only for a floor the input
+  imposes as an inclusive minimum on the production test set for this
+  delivery. Ask if the requirement cannot be represented as a floor.
+- `EXPLICIT_NONE` records an express absence of a coverage target. Omit
+  `value`. A requirement to report coverage may still apply.
+- `NOT_THIS_DELIVERY` records explicitly future, superseded or example-only
+  material without a current requirement for that model. Cite the scope
+  qualifier as well as the example or earlier requirement when separate.
+  Omit `value`. Check for a separate current declaration first.
+- `QUESTION` carries a `question` for the owner. Cite the conflicting or
+  ambiguous sentences when present. Use an empty citation list for silence.
+  Omit `value`.
+
+Distinguish production coverage from simulation coverage, standalone tool
+capability, achieved numbers and quoted recommendations. A recommendation
+can supply rationale for a floor the delivery explicitly adopts. Read fenced
+examples and heading scope in context. Keep each model independent and ask
+when authority, applicability or the number cannot be resolved. Never invent
+a floor or treat silence as explicit absence. A cited owner answer takes
+precedence for the models it answers.
+
+After saving the sidecar, materialize the reviewed field with
+`python3 programs/phase1_post_process.py <project> --ic-class <class>`
+using the project's resolved class. Inspect the resulting L24 field and
+return unresolved model questions to the owner. Each Phase 1 post-process
+run rechecks the sidecar citations against the current admitted input.
+Missing review entries and stale citations become questions, including on
+retained projects. Step 98's program reads the structured declaration.
