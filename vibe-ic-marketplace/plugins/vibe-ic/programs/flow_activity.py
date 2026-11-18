@@ -12,7 +12,6 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import xml.etree.ElementTree as ET
-from uuid import uuid4
 from pathlib import Path
 import re
 import shutil
@@ -81,7 +80,7 @@ def _cocotb_activity(files, bench, top, directory, commands):
     files = list(map(Path, files))
     simulator = "icarus" if shutil.which("iverilog") and shutil.which("vvp") else "verilator"
     run = directory / simulator
-    comparison_report = directory.resolve() / f"comparisons-{uuid4().hex}.json"
+    comparison_report = sim_activity_dump.new_comparison_report(directory)
     completed = cocotb_run(run, bench, files, top, commands, simulator,
                            sorted({Path(f).parent for f in files}), waves=True,
                            comparison_report=comparison_report)
@@ -110,20 +109,7 @@ def _cocotb_activity(files, bench, top, directory, commands):
             except (KeyError, InvalidOperation):
                 break
         ended = max(stops) if stops and len(stops) == len(tests) else None
-        count = None
-        if comparison_report.is_file():
-            activity["comparison_report"] = str(comparison_report)
-            try:
-                with comparison_report.open("rb") as stream:
-                    data = stream.read(4097)
-                record = json.loads(data) if len(data) <= 4096 else None
-                value = record.get("completed_checks") if isinstance(record, dict) else None
-                if type(value) is int and value >= 0:
-                    count = value
-            except (OSError, ValueError):
-                pass
-        activity.update(completed_checks=count,
-                        check_count_source="self-reported by the bench" if count is not None else None,
+        activity.update(sim_activity_dump.comparison_record(comparison_report),
                         simulation_end_s=str(ended) if ended is not None else None,
                         simulation_end_source="cocotb_junit_sim_time_stop")
         for trace in [*sorted(run.rglob("*.vcd")), *sorted(run.rglob("*.fst"))]:
@@ -444,8 +430,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                         activity_benches, simulation_top, directory / "activity", simulate,
                         testbench_parameters=testbench_parameters, observe_checks=True))
         activity_reports = [directory / "activity" / sim_activity_dump.MANIFEST]
-        if activity.get("comparison_report"):
-            activity_reports.append(Path(activity["comparison_report"]))
+        for observation in (activity, before_activity or {}):
+            if observation.get("comparison_report"):
+                activity_reports.append(Path(observation["comparison_report"]))
         if any(row["exit_code"] for row in commands.records) or python_scenario and activity.get("status") == "FAIL":
             return result("FAIL", activity.get("reason", "Native functional simulation failed."), reports=activity_reports)
         if activity.get("status") != "PASS":
@@ -460,10 +447,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         activity.update(measurement_window=window, clock_bindings=clock_bindings, clocks=after_clocks,
             workload={"before": {"completed_checks": before_activity.get("completed_checks"),
                                  "check_count_source": before_activity.get("check_count_source"),
+                                 "comparison_report": before_activity.get("comparison_report"),
                                  "vcd": before_activity.get("vcd"),
                                  "clocks": before_clocks, "window": before_window},
                       "after": {"completed_checks": activity.get("completed_checks"),
                                 "check_count_source": activity.get("check_count_source"),
+                                "comparison_report": activity.get("comparison_report"),
                                 "vcd": activity.get("vcd"),
                                 "clocks": after_clocks, "window": window}})
         missing = [f"Clock {row['name']} at {row['pin']}: declared {row['period_s']:g} s, "
@@ -537,7 +526,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         text = completed.stdout + completed.stderr
         report = directory / "power.rpt"
         report.write_text(text)
-        reports = [script, report, directory / "activity" / sim_activity_dump.MANIFEST]
+        reports = [script, report, *activity_reports]
         if instance_report.is_file():
             reports.append(instance_report)
         if leaf_report.is_file():

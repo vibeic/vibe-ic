@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -268,7 +269,27 @@ def _local(argv: Sequence[str], cwd: str) -> Tuple[int, str, str]:
     return r.returncode, r.stdout, r.stderr
 
 
-def instrument_checks(text):
+def new_comparison_report(directory: Path) -> Path:
+    return directory.resolve() / f"comparisons-{uuid4().hex}.json"
+
+
+def comparison_record(path: Path) -> Dict[str, Any]:
+    result = {"completed_checks": None, "check_count_source": None}
+    if path.is_file():
+        result["comparison_report"] = str(path)
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(4097)
+            record = json.loads(data) if len(data) <= 4096 else None
+            count = record.get("completed_checks") if isinstance(record, dict) else None
+            if type(count) is int and count >= 0:
+                result.update(completed_checks=count, check_count_source="self-reported by the bench")
+        except (OSError, ValueError):
+            pass
+    return result
+
+
+def instrument_checks(text, report_name):
     from _hdl_code_text import strip_hdl_comments_and_strings
     from _specrtl_common import _skip_balanced_parens
     from handshake_livelock_result_stability_check import _consume_stmt
@@ -319,7 +340,13 @@ def instrument_checks(text):
         monitor = (f'\ninteger {counter}=0;\n'
                    f'function automatic {observer}(input value);\n'
                    f'begin {counter}={counter}+1; {observer}=value; end\nendfunction\n'
-                   f'final $display("VIBEIC_ACTIVITY_CHECK_COUNT=%0d", {counter});\n')
+                   f'final begin\n'
+                   f'  integer report_fd;\n'
+                   f'  report_fd = $fopen("{report_name}", "w");\n'
+                   f'  if (report_fd != 0) begin\n'
+                   f'    $fdisplay(report_fd, "{{\\"completed_checks\\":%0d}}", {counter});\n'
+                   f'    $fclose(report_fd);\n'
+                   f'  end\nend\n')
         text = text[:endmodule.start()] + monitor + text[endmodule.start():]
     return text, sites
 
@@ -362,7 +389,8 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
     bench_directory = tb.parent
     check_sites = []
     if observe_checks:
-        text, check_sites = instrument_checks(tb.read_text())
+        comparison_report = new_comparison_report(out_dir)
+        text, check_sites = instrument_checks(tb.read_text(), comparison_report.name)
         observed = out_dir / f"{tb.stem}.checks.v"
         observed.write_text(text)
         tb = observed
@@ -414,12 +442,8 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
                         simulation_end_source="iverilog_final_realtime")
         if "Dump file limit" in out + err:
             manifest["dump_limit_exceeded"] = True
-        observed = re.findall(r"VIBEIC_ACTIVITY_CHECK_COUNT=(\d+)", out)
-        reported = re.findall(r"\b(?:checks|comparisons)\s*[:=]\s*(\d+)", out, re.I)
-        measured = int(observed[-1]) if observed and check_sites else None
-        manifest.update(completed_checks=int(reported[-1]) if reported else measured,
-                        check_count_source="bench_reported" if reported else "executed_authored_conditions",
-                        observed_check_conditions=measured, check_sites=check_sites)
+        manifest.update(comparison_record(comparison_report), check_sites=check_sites)
+        manifest["observed_check_conditions"] = manifest["completed_checks"]
     if mapping:
         manifest["logical_to_adopted_mapping"] = mapping
     if driver_adjustment:
