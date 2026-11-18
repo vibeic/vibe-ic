@@ -1101,8 +1101,6 @@ def formal(project, directory, tool, commands):
                    "status_file": str(output / "status"),
                    "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
             native_steps.append(row)
-            accounted.append({"task": key, "output": output, "model": output / "model/cover_inputs.json",
-                              "config": config.read_text() if config.is_file() else ""})
             if mode in {"prove", "bmc"}:
                 options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)
                 assertions = cover_model(output, key, options[1] if options else "mode cover\n")
@@ -1134,6 +1132,9 @@ def formal(project, directory, tool, commands):
                     status = row["status"] = "NOT_MEASURED"
                     row["detail"] = "The native proof model does not retain the selected parameter values."
                 covers.append(status)
+            accounted.append({"task": key, "deck": deck_path, "task_name": task, "qualified_status": row["status"],
+                              "output": output, "model": output / "model/cover_inputs.json",
+                              "config": config.read_text() if config.is_file() else ""})
             if status in {"PASS", "FAIL"}:
                 observed.append(key)
             reports.extend(native)

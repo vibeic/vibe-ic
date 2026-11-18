@@ -98,8 +98,17 @@ def native_properties(output: Path) -> list[dict]:
         order = []
     for index, frame in failed:
         if int(index) < len(order):
-            target = _short(order[int(index)][-1])
-            matches = [row for row in properties if row["kind"] == "ASSERT" and _short(row["name"]) == target]
+            path = order[int(index)]
+            if not isinstance(path, list) or not path or not all(isinstance(part, str) and part for part in path):
+                continue
+            target = ".".join(part.removeprefix("\\") for part in path)
+            candidates = [(row, re.sub(r"(^|\.)\\", r"\1", row["name"]))
+                          for row in properties if row["kind"] == "ASSERT"]
+            matches = [row for row, name in candidates if name == target]
+            if not matches:
+                # AIGER paths are relative to the elaborated top; preserve
+                # every instance component the witness provides.
+                matches = [row for row, name in candidates if name.endswith("." + target)]
             if len(matches) == 1 and matches[0]["status"] != "FAIL":
                 matches[0].update(status="FAIL", counterexample_frame=int(frame), status_source="abc output map")
     return properties
@@ -182,7 +191,7 @@ def document_requirements(project: Path) -> list[dict]:
 
 
 def property_traces(project: Path) -> list[dict]:
-    """Document traces the property authors recorded (program and AI)."""
+    """Authored traces; native_assertion is {deck (project-relative), task, name (SBY HDL name)}."""
     formal = project / "phase2/stage1/formal"
     traces = []
 
@@ -191,18 +200,27 @@ def property_traces(project: Path) -> list[dict]:
             return json.loads((formal / name).read_text())
         except (OSError, ValueError):
             return {}
+    def binding(row):
+        value = row.get("native_assertion")
+        if (isinstance(value, dict) and all(isinstance(value.get(key), str) for key in ("deck", "task", "name"))
+                and value["deck"] and value["name"]):
+            return {key: value[key] for key in ("deck", "task", "name")}
+        return None
+
     for row in load("property_contract.json").get("covered_obligations") or []:
-        if isinstance(row, dict) and row.get("property"):
+        # Expert closures mirrored into the contract are already read from
+        # their original authored disposition below, with its native binding.
+        if isinstance(row, dict) and row.get("property") and row.get("receipt") != "formal_expert_review.json":
             traces.append({"property": row["property"], "source": row.get("source"),
-                           "line": _line(row.get("line")), "author": row.get("author")})
+                           "line": _line(row.get("line")), "author": row.get("author"), "native_assertion": binding(row)})
     for row in load("cdc_protocol_obligations.json").get("obligations") or []:
         if isinstance(row, dict) and row.get("property") and not row.get("refused"):
             traces.append({"property": row["property"], "source": "phase2/stage1/formal/cdc_protocol_obligations.json",
-                           "line": _line(row.get("line")), "author": "cdc_signoff"})
+                           "line": _line(row.get("line")), "author": "cdc_signoff", "native_assertion": binding(row)})
     for row in load("formal_expert_review.json").get("dispositions") or []:
         if isinstance(row, dict) and row.get("status") == "AUTHORED" and row.get("property"):
             traces.append({"property": row["property"], "source": row.get("source"),
-                           "line": _line(row.get("line")), "author": "formal-verify"})
+                           "line": _line(row.get("line")), "author": "formal-verify", "native_assertion": binding(row)})
     return traces
 
 
@@ -254,7 +272,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         deck, name, source = identity(task, row)
         return f"{deck}: {name} @ {source}"
 
-    identities = {}
+    identities, exact = {}, {}
     for task, properties in evidence:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
@@ -265,6 +283,22 @@ def account(project: Path, tasks: list[dict]) -> dict:
         cover_options = (sby_options((cover_dir / "config.sby").read_text())
                          if (cover_dir / "config.sby").is_file() else options)
         assumed = model_assumptions(task["model"])
+        try:
+            terminal = (task["output"] / "status").read_text().split()[0]
+        except (OSError, IndexError, UnicodeError):
+            terminal = None
+        qualified = task.get("qualified_status", terminal)
+        for row in properties:
+            if row["kind"] != "ASSERT" or not isinstance(task.get("deck"), str) or not isinstance(task.get("task_name"), str):
+                continue
+            key = (task["deck"], task["task_name"], row["name"])
+            verdict = "UNKNOWN"
+            if terminal == qualified == "FAIL" and row["status"] == "FAIL":
+                verdict = "REFUTED"
+            elif terminal == qualified == "PASS" and row["status"] == "PASS" and options["mode"] == "prove":
+                checks = [item["status"] for item in cover_properties if parents.get(item["name"]) == row["name"]]
+                verdict = "ENABLE_NOT_REACHED" if "FAIL" in checks and "PASS" not in checks else "PROVEN"
+            exact.setdefault(key, []).append(verdict)
         assumptions.update(assumed)
         per_task.append({"task": task["task"], "mode": options["mode"], "depth": options["depth"],
                          "engines": options["engines"], "proof_kind": kind,
@@ -344,15 +378,21 @@ def account(project: Path, tasks: list[dict]) -> dict:
                                            if isinstance(row, dict)]
     requirements = []
     for row in document_requirements(project):
-        linked = sorted({trace["property"] for trace in traces
-                         if _stem(trace["source"]) == _stem(row["source"]) and trace["line"] == row["line"]})
-        states = [assertions.get(name, "UNKNOWN") if len(labels.get(name, ())) == 1
-                  else "UNKNOWN" for name in linked]
+        matches = [trace for trace in traces
+                   if _stem(trace["source"]) == _stem(row["source"]) and trace["line"] == row["line"]]
+        linked = sorted({trace["property"] for trace in matches})
+        # A label is only a display name. A trace without an exact assertion
+        # binding has no authority to pick a deck or task, even if it is unique.
+        states = []
+        for trace in matches:
+            binding = trace["native_assertion"]
+            values = exact.get(tuple(binding[key] for key in ("deck", "task", "name")), ()) if binding else ()
+            states.append(values[0] if len(values) == 1 else "UNKNOWN")
         if not linked:
             status = "NO_PROPERTY"
         elif "REFUTED" in states:
             status = "REFUTED"
-        elif any(name in vacuous for name in linked):
+        elif "ENABLE_NOT_REACHED" in states:
             status = "ENABLE_NOT_REACHED"
         elif all(state == "PROVEN" for state in states):
             status = "PROVEN"

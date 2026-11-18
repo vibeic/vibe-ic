@@ -31,7 +31,8 @@ def _sby_task(output: Path, mode: str, depth: int, engine: str, properties):
                    (index, index, trace, "FAIL" if trace else status, '{"step": 11}' if trace == 2 else "{}"))
     db.commit()
     db.close()
-    return {"task": f"h.sby:{mode}", "output": output, "model": output / "model/cover_inputs.json",
+    (output / "status").write_text(("FAIL" if any(status in {"FAIL", "FAIL_BASECASE"} for _, _, status in properties) else "PASS") + " 0 0\n")
+    return {"task": f"h.sby:{mode}", "deck": "h.sby", "task_name": mode, "output": output, "model": output / "model/cover_inputs.json",
             "config": (output / "config.sby").read_text()}
 
 
@@ -80,7 +81,8 @@ def test_traced_property_decides_the_requirement_only_when_unbounded(tmp_path):
     formal = project / "phase2/stage1/formal"
     formal.mkdir(parents=True)
     (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
-        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3}]}))
+        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3,
+         "native_assertion": {"deck": "h.sby", "task": "prove", "name": "h.a_product"}}]}))
     bounded = _sby_task(tmp_path / "run/bmc", "bmc", 25, "abc bmc3",
                         [("a_product", "ASSERT", "PASS"), ("c_product", "COVER", "PASS")])
     result = account(project, [bounded])
@@ -126,11 +128,12 @@ def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
     formal = project / "phase2/stage1/formal"
     formal.mkdir(parents=True)
     (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
-        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3}]}))
+        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3,
+         "native_assertion": {"deck": "h.sby", "task": "prove", "name": "h.a_product"}}]}))
     task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_product", "ASSERT", "PASS")])
     cover = tmp_path / "run/prove/cover"
     _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
-    _enable_links(cover, ("a_guard", "enable_cover", "1"))
+    _enable_links(cover, ("a_product", "enable_cover", "1"))
     result = account(project, [task])
     assert result["assertions"]["enable_not_reached"] == ["a_product"]
     assert result["requirements"][0]["status"] == "ENABLE_NOT_REACHED"
@@ -289,16 +292,59 @@ def test_native_sby_proof_does_not_transfer_between_decks_with_the_same_label(tm
                               capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert (output / "status").read_text().split()[0] == "PASS"
-        return {"task": config.name, "output": output, "config": config.read_text(),
+        return {"task": f"{config.name}:{mode}", "deck": config.name, "task_name": mode,
+                "output": output, "config": config.read_text(),
                 "model": output / "model/cover_inputs.json"}
 
     prove = deck("other_subject", "check_top", "prove", "smtbmc yices")
     bmc = deck("bounded_subject", "check_top", "bmc", "smtbmc yices")
     req = lambda result: next(r for r in result["requirements"] if r["line"] == line)
-    assert req(account(project, [prove]))["status"] == "PROVEN"
-    assert req(account(project, [bmc]))["status"] == "BOUNDED_OR_UNKNOWN"
-    result = account(project, [prove, bmc])
-    assert req(result)["verdict"] == "NOT_MEASURED"
-    assert "must_prove_requirement_coverage" not in metrics(result)
-    assert result["assertions"]["proven_unbounded"] == 1
-    assert result["assertions"]["bounded_only"] == 1
+    assert req(account(project, [prove, bmc]))["verdict"] == "NOT_MEASURED"  # unqualified trace
+
+    def bind(task):
+        receipt = formal / "formal_expert_review.json"
+        data = json.loads(receipt.read_text())
+        data["dispositions"][0]["native_assertion"] = {
+            "deck": task["deck"], "task": task["task_name"], "name": "check_top.a_product"}
+        receipt.write_text(json.dumps(data))
+
+    bind(prove)
+    assert req(account(project, [prove, bmc]))["status"] == "PROVEN"
+    bind(bmc)
+    assert req(account(project, [prove, bmc]))["verdict"] == "NOT_MEASURED"
+    # Exactly the same deck / HDL name / span, but disjoint task results.
+    replay = tmp_path / "review_replay"
+    shutil.copytree(bmc["output"], replay)
+    companion = {**bmc, "output": replay, "deck": prove["deck"], "task": f"{prove['deck']}:bmc"}
+    bind(companion)
+    assert req(account(project, [prove, companion]))["verdict"] == "NOT_MEASURED"
+    bind(prove)
+    with sqlite3.connect(companion["output"] / "status.sqlite") as db:
+        db.execute("UPDATE task_property SET src='moved.sv:8'")
+    assert req(account(project, [prove, companion]))["status"] == "PROVEN"
+    bind(companion)
+    with sqlite3.connect(companion["output"] / "status.sqlite") as db:
+        db.execute("UPDATE task_property SET kind='COVER'")
+    assert req(account(project, [prove, companion]))["verdict"] == "NOT_MEASURED"
+    (companion["output"] / "status.sqlite").unlink()
+    assert req(account(project, [prove, companion]))["verdict"] == "NOT_MEASURED"
+    bind(prove)
+    incomplete = tmp_path / "incomplete"
+    shutil.copytree(prove["output"], incomplete)
+    (incomplete / "status").unlink()
+    assert req(account(project, [{**prove, "output": incomplete}]))["verdict"] == "NOT_MEASURED"
+
+
+def test_abc_maps_full_native_witness_hierarchy(tmp_path):
+    from formal_accounting import native_properties
+
+    task = _sby_task(tmp_path / "fail", "bmc", 25, "abc bmc3",
+                     [("left.a_product", "ASSERT", "UNKNOWN"), ("right.a_product", "ASSERT", "UNKNOWN")])
+    output = task["output"]
+    (output / "model").mkdir()
+    (output / "model/design_aiger.ywa").write_text(json.dumps({"asserts": [["\\left", "\\a_product"]]}))
+    (output / "logfile.txt").write_text('Output 0 of miter "test" was asserted in frame 4\n')
+    rows = native_properties(output)
+    assert [(r["name"], r["status"]) for r in rows] == [
+        ("h.left.a_product", "FAIL"), ("h.right.a_product", "UNKNOWN")]
+    assert rows[0]["counterexample_frame"] == 4
