@@ -7178,6 +7178,38 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     return task
 
 
+def _retained_program_rtl_reason(project: Path, route_task: dict) -> str | None:
+    """Only the issued public input can authorize reusing pre-existing RTL."""
+    import benchmark_io_adapter as bio
+    from design_one_shot_runner import retained_rtl_candidates, retained_rtl_refusal
+
+    candidates = retained_rtl_candidates(project)
+    if not candidates:
+        return None
+    refusal = retained_rtl_refusal(project, candidates)
+    if refusal:
+        return refusal
+    try:
+        public = bio.public_original_input(project, str(route_task["id"]),
+                                           route_task["prompt_sha256"],
+                                           expected=route_task["public_original_input"])
+        sources = project / "input/public_original/files"
+        # Consume flattens supplied build RTL; direct supplied layouts preserve
+        # their tree. A filename alone is never authorization for changed bytes.
+        supplied = {}
+        for row in public["files"]:
+            source = sources / row["relative_path"]
+            supplied.setdefault(source.name, set()).add(source.read_bytes())
+        root = project / "phase2/stage1/rtl"
+        if all(path.read_bytes() in supplied.get(path.name, ())
+               for path in root.rglob("*") if path.is_file()):
+            return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"PROGRAM gates NOT_MEASURED: {exc}"
+    return ("PROGRAM gates NOT_MEASURED: retained RTL is not the supplied source; "
+            "a validated AI backup completion is required")
+
+
 def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
                                run_p: Path, result: dict, state: dict):
     """Recover an unaccepted handoff from its unique native report owner.
@@ -7567,6 +7599,7 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                     runner, proj, effective_entry, exit_step,
                     str(verdict.get("delivery_route") or "ip"), input_contract,
                     _rtl_delivery_target(route_receipt))
+                retained_reason = _retained_program_rtl_reason(proj, route_task)
                 process = runner_budget.run(argv)
                 if process.error is not None:
                     raise RuntimeError(process.error)
@@ -7574,6 +7607,11 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 got = _collect_runner_result(
                     process, argv, fmt, pid, proj,
                     required_top=_required_scorer_top(_entry(bench), fmt))
+                if got.get("ok") and retained_reason:
+                    got = {"id": pid, "ok": False, "reason": retained_reason,
+                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
+                               "status": "NOT_MEASURED", "reason": retained_reason,
+                               "reason_class": "NOT_MEASURED"}}
             if rtl_delivery:
                 import emit_attestation as ea              # noqa: PLC0415
                 import _path_layout as pl                  # noqa: PLC0415
