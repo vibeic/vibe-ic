@@ -172,7 +172,9 @@ def overvoltage_coverage(parsed, text):
     models = used_models(text)
     transistors = {name: item for name, item in models.items() if item["kind"] in ("nmos", "pmos")}
     unrated = sorted(name for name, item in transistors.items() if not item["ratings"])
-    if parsed["counts"].get("Model errors"):
+    if "Model errors" not in parsed["counts"]:
+        return None, "CVC report has no Model errors count"
+    if parsed["counts"]["Model errors"] != 0:
         return None, f"CVC reported {parsed['counts']['Model errors']} model error(s)"
     if not transistors:
         return None, "the CVC model list shows no MOS transistor in the design"
@@ -213,15 +215,22 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
         # The nominal CVC verdict stands; this added measurement records its own tool failure.
         record_path.write_text(json.dumps({**record, "not_measured": str(exc)}, indent=2) + "\n")
         return {}
-    text = report.read_text() if report.is_file() else ""
-    parsed = _parse_native_cvc_report(text)
     errors = Path(f"{report}.error.gz")
+    try:
+        text = report.read_text() if report.is_file() else ""
+        listed = overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else []
+    except (OSError, EOFError, ValueError, IndexError) as exc:
+        # The nominal CVC verdict stands; this added measurement records its unreadable output.
+        record_path.write_text(json.dumps({**record, "not_measured": f"CVC output at the declared maximum "
+                                           f"is unreadable: {type(exc).__name__}: {exc}"}, indent=2) + "\n")
+        return {}
+    parsed = _parse_native_cvc_report(text)
     models = used_models(text)
     record.update(declared_max_rails=maxima, result=parsed["result"], counts=parsed["counts"],
                   judged_transistor_models={n: m for n, m in models.items() if m["kind"] in ("nmos", "pmos")},
                   not_judged_unrated_models={n: m for n, m in models.items()
                                              if m["kind"] not in ("nmos", "pmos") and not m["ratings"]},
-                  overvoltage=overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else [])
+                  overvoltage=listed)
     if parsed["result"] not in {"PASS", "FAIL"}:
         record["not_measured"] = parsed.get("note") or "CVC did not complete at the declared maximum"
         record_path.write_text(json.dumps(record, indent=2) + "\n")

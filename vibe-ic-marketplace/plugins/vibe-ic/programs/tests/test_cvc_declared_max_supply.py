@@ -126,11 +126,12 @@ def report(models, overvoltage=(0, 0, 0, 0), model_errors=0, leaks=0):
             + "ModelList> end\n"
             f"CVC: Leaks:                 {leaks}\nCVC: Overvoltage-VBG:       {vbg}\n"
             f"CVC: Overvoltage-VBS:       {vbs}\nCVC: Overvoltage-VDS:       {vds}\n"
-            f"CVC: Overvoltage-VGS:       {vgs}\nCVC: Model errors:          {model_errors}\n"
-            f"CVC: Total:                 {sum(overvoltage) + model_errors + leaks}\nCVC: End: now\n")
+            f"CVC: Overvoltage-VGS:       {vgs}\n"
+            + ("" if model_errors is None else f"CVC: Model errors:          {model_errors}\n")
+            + f"CVC: Total:                 {sum(overvoltage) + (model_errors or 0) + leaks}\nCVC: End: now\n")
 
 
-def rerun(monkeypatch, tmp_path, text, errors="", returncode=0):
+def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False):
     import flow_ic_checks
     stated(monkeypatch, (SENTENCE, [4.5, 5.0, 5.5]))
     (tmp_path / "top.power").write_text("VSS power 0.0\nVDD power 5.0\n#define std_input min@VSS max@VDD\n")
@@ -142,8 +143,11 @@ def rerun(monkeypatch, tmp_path, text, errors="", returncode=0):
         seen.append(Path(argv[1]).read_text())
         if returncode == 0:
             (tmp_path / "report.declared_max.rpt").write_text(text)
-            with gzip.open(tmp_path / "report.declared_max.rpt.error.gz", "wt") as stream:
-                stream.write(errors)
+            if corrupt:
+                (tmp_path / "report.declared_max.rpt.error.gz").write_bytes(b"not a gzip stream")
+            else:
+                with gzip.open(tmp_path / "report.declared_max.rpt.error.gz", "wt") as stream:
+                    stream.write(errors)
         return SimpleNamespace(returncode=returncode)
 
     metrics = flow_ic_checks.declared_max_supply_overvoltage(tmp_path, cvcrc, SimpleNamespace(run=run), tmp_path)
@@ -221,3 +225,33 @@ def test_an_empty_power_file_reruns_nothing(monkeypatch, tmp_path):
     run = lambda argv: pytest.fail("CVC must not rerun the nominal deck unchanged")
     assert flow_ic_checks.declared_max_supply_overvoltage(tmp_path, "", SimpleNamespace(run=run), tmp_path) == {}
     assert "declares no supply rail" in record(tmp_path)["not_measured"]
+
+
+@pytest.mark.parametrize("foreign", ["VDD-IO", "VDD.IO", "VDDX"])
+def test_a_declaration_for_a_longer_rail_name_never_binds_vdd(monkeypatch, tmp_path, foreign):
+    stated(monkeypatch, (SENTENCE.replace("VDD,", f"{foreign},"), [4.5, 5.0, 5.5]))
+    maxima, record = signoff_inputs.declared_supply_maxima(tmp_path, {"VDD": 5.0})
+    assert maxima is None and record["not_measured"] == "VDD: no declaration names this rail"
+
+
+@pytest.mark.parametrize("foreign", ["VDD-IO", "VDD.IO", "VDDX"])
+def test_a_foreign_rail_name_reruns_nothing(monkeypatch, tmp_path, foreign):
+    pytest.importorskip("librelane")
+    import flow_ic_checks
+    stated(monkeypatch, (SENTENCE.replace("VDD,", f"{foreign},"), [4.5, 5.0, 5.5]))
+    (tmp_path / "top.power").write_text("VSS power 0.0\nVDD power 5.0\n")
+    run = lambda argv: pytest.fail("CVC must not rerun for a rail no declaration names")
+    assert flow_ic_checks.declared_max_supply_overvoltage(tmp_path, "", SimpleNamespace(run=run), tmp_path) == {}
+    assert record(tmp_path)["not_measured"] == "VDD: no declaration names this rail"
+
+
+def test_a_report_without_a_model_errors_count_is_not_a_zero(monkeypatch, tmp_path):
+    pytest.importorskip("librelane")
+    metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"], model_errors=None))
+    assert metrics == {} and record(tmp_path)["not_measured"] == "CVC report has no Model errors count"
+
+
+def test_an_unreadable_error_listing_keeps_the_nominal_verdict(monkeypatch, tmp_path):
+    pytest.importorskip("librelane")
+    metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"]), corrupt=True)
+    assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]

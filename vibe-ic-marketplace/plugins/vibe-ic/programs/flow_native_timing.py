@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -582,11 +583,18 @@ def hot_carrier_observation(directory: Path, config: dict, *, project: Path | No
         nets, malformed = [], 0
         for line in table.read_text().splitlines():
             fields = line.split("\t")
+            # Four columns: a net name, a non-negative integer fanout, an empty or finite
+            # non-negative slew, and the load pin; anything else makes the table unusable.
             try:
                 name, fanout, slew, pin = fields
-                nets.append({"net": name, "fanout": int(fanout), "slew_ns": float(slew) if slew else None, "load": pin})
+                value = float(slew) if slew else None
             except ValueError:
                 malformed += 1
+                continue
+            if not name or not re.fullmatch(r"[0-9]+", fanout) or (value is not None and not (math.isfinite(value) and value >= 0)):
+                malformed += 1
+                continue
+            nets.append({"net": name, "fanout": int(fanout), "slew_ns": value, "load": pin})
         if malformed:
             record.update(status="NOT_MEASURED", detail=f"{table.name}: {malformed} malformed row(s)")
             summary["corners"] = {}

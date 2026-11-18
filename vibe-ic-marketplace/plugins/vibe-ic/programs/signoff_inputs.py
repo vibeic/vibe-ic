@@ -250,7 +250,11 @@ def _explicit_maxima(text: str) -> set[float]:
 
 
 def _names(rail: str, text: str) -> bool:
-    return re.search(rf"(?<![\w/]){re.escape(rail.lstrip('/'))}(?!\w)", text, re.I) is not None
+    """True when the text names the complete native rail: one whole token equal to it.
+    Tokens end only at spaces, commas, semicolons, brackets or quotes, or a sentence's
+    final full stop or colon; VDD-IO, VDD.IO and VDDX are other rails than VDD."""
+    tokens = {token.rstrip(".:") for token in re.findall(r"[^\s,;()'\"`*]+", text)}
+    return rail in tokens or rail.lstrip("/") in tokens
 
 
 def _answer_bindings(value, rails) -> list[tuple[str, set[float], str]]:

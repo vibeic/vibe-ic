@@ -110,6 +110,17 @@ def test_a_malformed_table_is_not_measured_not_an_exception(monkeypatch, tmp_pat
     assert summary["native_step"]["status"] == "NOT_MEASURED" and "malformed" in summary["native_step"]["detail"]
 
 
+@pytest.mark.parametrize("row", [("n1", 2, "nan", "u1/I"), ("n1", 2, "inf", "u1/I"),
+                                 ("n1", -4, -0.5, "u1/I"), ("n1", 2, -0.5, "u1/I"), ("n1", 2, 0.4)])
+def test_a_non_finite_or_negative_value_publishes_nothing(monkeypatch, tmp_path, row):
+    fake_sta(monkeypatch, [("n0", 1, 0.2, "u0/I"), row], [])
+    result = timing.hot_carrier_observation(native_step(tmp_path, CORNERS), {})
+    assert result["metrics"] == {}
+    text = (tmp_path / "hot_carrier_observation/hot_carrier_observation.json").read_text()
+    assert "NaN" not in text and "Infinity" not in text
+    assert json.loads(text)["native_step"]["status"] == "NOT_MEASURED"
+
+
 def test_aged_timing_names_the_missing_aging_model_not_a_tool_gap():
     from flow_engine import TABLE, read_json
     row = next(row for row in read_json(TABLE)["steps"] if row["name"] == "final_electrical_analysis")
