@@ -562,7 +562,9 @@ def bench(top, ports, supplies, tap, steps, period_ns):
             if expected is None:
                 check = ""
             elif expected == "driven":
-                check = f" checked=checked+1; if ({tdo}!==1'b0 && {tdo}!==1'b1) errors=errors+1;"
+                # A masked SVF bit: its value is don't-care (may be X), but TDO must be driven.
+                check = (f" checked=checked+1; if ({tdo}===1'bz) begin errors=errors+1; "
+                         f"$display(\"TDO released during shift at %0t\", $time); end")
             else:
                 bad = f"{tdo}!==1'b{expected}"
                 check = (f" checked=checked+1; if ({bad}) begin errors=errors+1; "

@@ -602,7 +602,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                      local_tie_sources=electrical._local_pad_tie_sources(
                          pins, faces.ties, entry.get("power_connections", {})))
         tri = pads._product_literals(pins[faces.terminal].get("three_state"))
-        if str(entry["direction"]).startswith("out") and tri and len(tri) == 1:
+        if (str(entry["direction"]).startswith("out") and tri and len(tri) == 1
+                and "enable_connections" not in entry):
             # The one Liberty three_state literal and the level that drives the terminal.
             entry["output_enable"] = {"pin": tri[0][1], "level": 1 if tri[0][0] else 0}
     supplies = list(dict.fromkeys(str(entry["port"]) for entry in supply if entry.get("is_supply_pad")))
