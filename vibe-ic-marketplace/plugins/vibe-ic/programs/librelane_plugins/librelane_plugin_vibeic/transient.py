@@ -68,7 +68,7 @@ def transient_findings(report: str, nets: List[str], voltage: float,
             if sorted(marks) != sorted(required) or len(list(_DONE_RE.finditer(body))) != 1:
                 return refusal
             row = transient_findings(body, nets, voltage,
-                                     float(window[2]), period_source, decap_f)
+                                     float(window[2]), 'native selected-window solve', decap_f)
             measured.append(dict(row, window_index=int(window[1])))
         missing = [row for row in measured if row["verdict"] != "MEASURED"]
         if missing:
