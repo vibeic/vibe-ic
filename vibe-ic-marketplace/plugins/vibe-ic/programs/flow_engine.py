@@ -241,8 +241,23 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         observe("package_declared", "L1", "package_info")
         observe("package_interface", "L1", "package_info")
         observe("package_model_required", "L1", "package_info")
+    from flow109_package_electrical import BOUNDS
+    try:
+        consumed = json.loads((project / BOUNDS).read_text())
+    except OSError:
+        consumed = None
+    except ValueError:
+        consumed = {"sso": "not valid JSON"}
+    if isinstance(consumed, dict) and "sso" in consumed and not features.get("package_model_required"):
+        conflict = "package_model_required" in explicit
+        features["package_model_required"] = True
+        sources["package_model_required"] = BOUNDS + "#/sso" + (
+            f" (selects step 91 although {sources['package_model_required']} declares package_model_required=false)"
+            if conflict else "")
     elif not features.get("package_model_required") and "package_model_required" not in explicit:
-        sources["package_model_required"] = "No declared package type or model in L1 package_info/package_type or package_model."
+        if not (isinstance(package, dict) and present(package.get("package_type"))):
+            sources["package_model_required"] = ("No declared package type or model in L1 package_info/package_type "
+                                                 "or package_model, and no " + BOUNDS + "#/sso declaration.")
     observe("requires_aging", "L25", "aging_margin")
     observe("requires_em", "L25", "em_budget")
     observe("requires_system_scenarios", "L22", "system_scenarios")

@@ -5221,9 +5221,7 @@
       "when": "package_model_required",
       "tool": {
         "kind": "adapter",
-        "program": "flow109_package_electrical.py",
-        "function": "execute",
-        "gap": "Native invocation must be adapted without the old acceptance wrappers."
+        "adapter": "package_electrical"
       },
       "checks": [
         {

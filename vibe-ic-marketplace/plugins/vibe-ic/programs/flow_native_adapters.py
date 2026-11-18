@@ -1531,6 +1531,32 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                     "ran": row["check"] != "missing_input",
                     "exit_code": 1 if row["status"] == "FAIL" else 0,
                     "detail": row["detail"]} for row in result["checks"]]}
+    if tool.get("adapter") == "package_electrical":
+        import flow109_package_electrical as package
+        started = time.perf_counter()
+        report = package.execute(project, {"state": state or {}, "config": config or {},
+                                           "directory": work / "sso"})
+        sso = report.get("sso") or {}
+        steps = []
+        if sso:
+            steps.append({"name": "SSO worst supply-pad group (ngspice)", "status": sso["status"],
+                          "ran": "deck" in sso, "exit_code": 1 if sso["status"] == "FAIL" else 0,
+                          "detail": sso.get("reason")})
+        if not sso or report.get("native"):
+            started_cases = bool(report.get("native_started")) and bool(report.get("native"))
+            steps.append({"name": "Declared lumped package RLC models (ngspice)",
+                          "status": report["component_status"] if started_cases else "NOT_MEASURED",
+                          "ran": started_cases, "exit_code": 1 if report["component_status"] == "FAIL" else 0,
+                          "detail": report.get("detail") or report.get("reason")})
+        ran = any(step["ran"] for step in steps) or sso.get("status") == "NOT_APPLICABLE"
+        (work / "package_electrical.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
+        metrics = {key: sso[key] for key in ("bounce_v", "limit_v") if key in sso}
+        return {"ran": ran, "exit_code": (1 if report["component_status"] == "FAIL" else 0) if ran else None,
+                "metrics": {"sso_" + key: value for key, value in metrics.items()},
+                "reports": [str(work / "package_electrical.json")] + [str(sso[k]) for k in ("deck", "log") if k in sso],
+                "tool_seconds": time.perf_counter() - started,
+                "detail": sso.get("reason") or report.get("detail") or report.get("reason", ""),
+                "native_steps": steps}
     if tool.get("adapter") in {"analog", "mixed"}:
         import importlib
         native = importlib.import_module("flow_native_" + tool["adapter"])

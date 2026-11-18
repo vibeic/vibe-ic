@@ -464,6 +464,26 @@
           {"id": "PM.4", "what": "probe top metal overlap of opening", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_metal_top_enclosure_min_um", "value": 2}
         ]
       },
+      "io_sso": {
+        "supply_pins": {"io_power": "DVDD", "io_ground": "DVSS", "core_power": "VDD", "core_ground": "VSS"},
+        "data_pin": "A",
+        "pad_pin": "PAD",
+        "enable_pin": "OE",
+        "output_levels": {"IE": 0, "PU": 0, "PD": 0, "CS": 0},
+        "worst_drive": {"PDRV0": 1, "PDRV1": 1, "SL": 0},
+        "spice": "libs.ref/gf180mcu_fd_io/spice/gf180mcu_fd_io.spice",
+        "controls_source": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_io/tree/2aeec51ea2824b6cc0b396acfc39f4535f40b23a/docs/specs (09_Control_Pins1-5.csv: IE/OE, CS, PU/PD, SL 0 = fast, PDRV1/PDRV0 11 = 16 mA)",
+        "noise_margin": {
+          "vil_max_v": 0.8,
+          "vol_max_v": 0.5,
+          "dvdd_min_v": 4.5,
+          "dvdd_max_v": 5.5,
+          "temperature_min_c": -40,
+          "temperature_max_c": 125,
+          "cells": ["gf180mcu_fd_io__bi_t", "gf180mcu_fd_io__bi_24t"],
+          "source": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_io/blob/2aeec51ea2824b6cc0b396acfc39f4535f40b23a/docs/specs/18_Electrical_Characteristics.csv (VIL max 0.8 V; VOL 0.5 V at the rated IOL, drive strengths only @ DVDD 4.5-5.5 V); 15_Operating_Conditions.csv (junction -40 to 125 C); 02_Cell_List.csv (bidirectional cells bi_t, bi_24t)"
+        }
+      },
       "process_node_nm": 180,
       "open_source": true,
       "container_path": "/foss/pdks/gf180mcuD",

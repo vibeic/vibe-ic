@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 723
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 723)
+- **Total programs (excluding helpers / shims):** 724
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 724)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 722 |
+| `any` | 723 |
 
 ## Alphabetical listing
 
@@ -677,6 +677,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `spef_extraction_check` | any | — | Verify parasitic extraction (SPEF) was produced after routing. |
 | `spi_protocol_synth` | any | v0.1.77 | SPI-class protocol synth helper. |
 | `spice_correlation_check` | any | — | canonical Step-30 post-layout SPICE correlation |
+| `sso_bounce` | any | — | Simultaneous switching output noise with the declared package / bond RLC. |
 | `sta_corner_record_completeness_check` | any | — | the timing RECORD-completeness gate. |
 | `sta_signoff_rigor_check` | any | — | sign-off STA rigor gate for tapeout sign-off. |
 | `staged_rtl_closure_preflight` | any | — | ORGANIC #586. |
@@ -775,7 +776,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (722 programs)
+### `any` (723 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1428,6 +1429,7 @@ _(no programs in this group)_
 - `spef_extraction_check` — Verify parasitic extraction (SPEF) was produced after routing.
 - `spi_protocol_synth` — SPI-class protocol synth helper.  _[v0.1.77]_
 - `spice_correlation_check` — canonical Step-30 post-layout SPICE correlation
+- `sso_bounce` — Simultaneous switching output noise with the declared package / bond RLC.
 - `sta_corner_record_completeness_check` — the timing RECORD-completeness gate.
 - `sta_signoff_rigor_check` — sign-off STA rigor gate for tapeout sign-off.
 - `staged_rtl_closure_preflight` — ORGANIC #586.
