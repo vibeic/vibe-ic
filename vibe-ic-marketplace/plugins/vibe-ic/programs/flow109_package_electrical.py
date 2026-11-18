@@ -295,8 +295,57 @@ def consume(project, context, report):
             'physical_package_qualification': 'NOT_MEASURED'}
 
 
+def _sso(project, context):
+    """SSO on a declared package/bond RLC (requirements `sso`), else None."""
+    import os
+    import sso_bounce
+    try:
+        requirements = json.loads((project / BOUNDS).read_text())
+    except OSError:
+        return None, None
+    except ValueError as exc:
+        return ({'check': 'simultaneous_switching_output_noise', 'status': 'NOT_MEASURED',
+                 'reason': f'{BOUNDS} is not valid JSON: {exc}'}, {})
+    if not isinstance(requirements, dict) or 'sso' not in requirements:
+        return None, requirements
+    conflict = _declared_false(project)
+    context = context if isinstance(context, dict) else {}
+    state, config = context.get('state') or {}, context.get('config') or {}
+    directory = context.get('directory') or (tempfile.current_run() / 'package_electrical' / 'sso')
+    sso = sso_bounce.execute(project, requirements['sso'], netlist=state.get('pnl') or state.get('nl'),
+                             config=config, pdk_root=config.get('PDK_ROOT') or os.environ.get('PDK_ROOT', ''),
+                             directory=directory)
+    if conflict:
+        sso['declaration_conflict'] = (f'{conflict} declares package_model_required=false; the {BOUNDS}#/sso '
+                                       'declaration selects step 91')
+        sso['reason'] = f"{sso.get('reason')}; {sso['declaration_conflict']}"
+    return sso, requirements
+
+
+def _declared_false(project):
+    """The Phase-1 document that explicitly declares package_model_required=false, if any."""
+    for path in sorted((project / 'phase1/generated_docs').glob('L*.json')):
+        try:
+            document = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        for prefix, container in (('', document), ('fields/', document.get('fields')),
+                                  ('features/', document.get('features'))):
+            if isinstance(container, dict) and container.get('package_model_required') is False:
+                return f'{path.relative_to(project)}#/{prefix}package_model_required'
+    return None
+
+
 def execute(project, context):
     project = Path(project).resolve()
+    sso, requirements = _sso(project, context)
+    if sso is not None and 'cases' not in requirements:
+        report = {'schema': SCHEMA, 'step_id': 'D67', 'native_started': 'deck' in sso, 'native': [],
+                  'sso': sso, 'component_status': sso['status'], 'metric_acceptance_status': sso['status'],
+                  'flow109_acceptance': sso['status'], 'whole_flow_acceptance': 'NOT_MEASURED',
+                  'reason': 'SSO_' + sso['status'], 'detail': sso.get('reason')}
+        write_json(project / 'reports/flow109/components/D67.json', report)
+        return report
     report = {'schema': SCHEMA, 'step_id': 'D67',
               'component_status': 'NOT_MEASURED', 'native_started': False, 'native': [],
               'flow109_acceptance': 'NOT_MEASURED', 'whole_flow_acceptance': 'NOT_MEASURED',
@@ -334,6 +383,10 @@ def execute(project, context):
         report['component_status'] = getattr(exc, 'status', 'NOT_MEASURED')
         report['reason'] = getattr(exc, 'code', 'D67_NATIVE_INPUT_UNAVAILABLE')
         report['detail'] = str(exc)
+    if sso is not None:
+        report['sso'] = sso
+        if 'FAIL' in (sso['status'], report['component_status']):
+            report['component_status'] = 'FAIL'
     if attempt is not None:
         write_json(attempt / 'component.json', report)
     destination = project / 'reports/flow109/components/D67.json'
