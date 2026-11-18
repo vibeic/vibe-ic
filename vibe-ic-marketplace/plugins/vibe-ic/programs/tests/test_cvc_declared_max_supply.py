@@ -131,7 +131,7 @@ def report(models, overvoltage=(0, 0, 0, 0), model_errors=0, leaks=0):
             + f"CVC: Total:                 {sum(overvoltage) + (model_errors or 0) + leaks}\nCVC: End: now\n")
 
 
-def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False):
+def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False, payload=None):
     import flow_ic_checks
     stated(monkeypatch, (SENTENCE, [4.5, 5.0, 5.5]))
     (tmp_path / "top.power").write_text("VSS power 0.0\nVDD power 5.0\n#define std_input min@VSS max@VDD\n")
@@ -143,7 +143,9 @@ def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False):
         seen.append(Path(argv[1]).read_text())
         if returncode == 0:
             (tmp_path / "report.declared_max.rpt").write_text(text)
-            if corrupt:
+            if payload is not None:
+                (tmp_path / "report.declared_max.rpt.error.gz").write_bytes(payload)
+            elif corrupt:
                 (tmp_path / "report.declared_max.rpt.error.gz").write_bytes(b"not a gzip stream")
             else:
                 with gzip.open(tmp_path / "report.declared_max.rpt.error.gz", "wt") as stream:
@@ -254,4 +256,15 @@ def test_a_report_without_a_model_errors_count_is_not_a_zero(monkeypatch, tmp_pa
 def test_an_unreadable_error_listing_keeps_the_nominal_verdict(monkeypatch, tmp_path):
     pytest.importorskip("librelane")
     metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"]), corrupt=True)
+    assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]
+
+
+@pytest.mark.parametrize("overvoltage", [(0, 0, 0, 0), (1, 0, 0, 1)])
+def test_a_corrupt_deflate_stream_behind_a_valid_header_keeps_the_nominal_verdict(monkeypatch, tmp_path, overvoltage):
+    pytest.importorskip("librelane")
+    payload = bytearray(gzip.compress(ERROR_BLOCK.encode()))
+    payload[10] |= 0b110  # first deflate block type set to the reserved value; gzip header intact
+    with pytest.raises(Exception):
+        gzip.decompress(bytes(payload))
+    metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"], overvoltage), payload=bytes(payload))
     assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]

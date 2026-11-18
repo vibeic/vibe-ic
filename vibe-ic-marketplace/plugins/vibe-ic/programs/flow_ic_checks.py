@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zlib
 from pathlib import Path
 
 from librelane.state import DesignFormat
@@ -219,7 +220,7 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     try:
         text = report.read_text() if report.is_file() else ""
         listed = overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else []
-    except (OSError, EOFError, ValueError, IndexError) as exc:
+    except (OSError, EOFError, zlib.error, ValueError, IndexError) as exc:
         # The nominal CVC verdict stands; this added measurement records its unreadable output.
         record_path.write_text(json.dumps({**record, "not_measured": f"CVC output at the declared maximum "
                                            f"is unreadable: {type(exc).__name__}: {exc}"}, indent=2) + "\n")
