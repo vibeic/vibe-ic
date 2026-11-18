@@ -1,5 +1,7 @@
 """IEEE 1149.1 boundary scan: declaration, BSDL round trip and SVF coverage."""
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -182,4 +184,66 @@ def test_replay_expects_tdo_released_outside_shift(tmp_path):
     assert {"TLR", "RTI", "E1D", "E1I", "PDR", "PIR", "E2D", "E2I", "UDR", "UIR", "CDR", "CIR"} <= seen
     bench = bsc.bench("chip", {cell["port"]: "INPUT" for cell in register} | {"tdo": "OUTPUT", "tck": "INPUT",
                       "tms": "INPUT", "tdi": "INPUT", "trst_n": "INPUT"}, {}, tap, steps, 100.0)
-    assert "tdo!==1'bz" in bench and "tdo===1'bz" in bench and "TDO changed on rising TCK" in bench and "TDO not released in reset" in bench
+    assert "tdo!==1'bz" in bench and "tdo===1'bz" in bench and "BSCAN_COUNTS" in bench and "TDO changed on rising TCK" in bench and "TDO not released in reset" in bench
+
+
+def _replay_chip(tmp_path, register, tap, edit=lambda bench: bench):
+    """Run the generated bench on a small chip: the emitted TAP behind a tri-state TDO."""
+    import re
+    import shutil
+    import subprocess
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("Native Icarus is required")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    pins = []
+    for index, cell in enumerate(register):
+        port = cell["port"]
+        if cell["kind"] == "observe":
+            pins.append(f".obs_pad_{index}({port})")
+        elif cell["kind"] == "input":
+            pins += [f".in_pad_{index}({port})", f".in_core_{index}()"]
+        else:
+            pins += [f".out_core_{index}(1'b0)", f".out_pad_{index}({port})"]
+    chip = (bsc.rtl(tap, register) + "module chip(input clk, input [3:0] a, output y, input tck, tms, tdi, trst_n, "
+            "output tdo);\nwire tdo_q, tdo_enable; reg fight = 0, stuck = 0;\nwire tdo_en_net = stuck | tdo_enable;\n"
+            "vibeic_bscan u(.tck(tck), .tms(tms), .tdi(tdi), .trst_n(trst_n), .tdo(tdo_q), .tdo_enable(tdo_enable), "
+            + ", ".join(pins) + ");\nassign tdo = tdo_en_net ? tdo_q : 1'bz;\n"
+            "assign tdo = fight ? ~tdo_q : 1'bz;  // a second, opposing driver\nendmodule\n")
+    ports = {"clk": "INPUT", **{f"a[{i}]": "INPUT" for i in range(4)}, "y": "OUTPUT",
+             "tck": "INPUT", "tms": "INPUT", "tdi": "INPUT", "trst_n": "INPUT", "tdo": "OUTPUT"}
+    info = bsc.read_bsdl(bsc.bsdl("chip", {name: "in" if d == "INPUT" else "out" for name, d in ports.items()},
+                                  register, tap, {}, PADS))
+    steps = bsc.vectors(bsc.svf(info, tap["tck_max_hz"]), ports)
+    (tmp_path / "chip.v").write_text(chip)
+    (tmp_path / "tb.v").write_text(edit(bsc.bench("chip", ports, {}, tap, steps, 100.0, enable=("tdo_en_net", 1))))
+    subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(tmp_path / "tb.vvp"), str(tmp_path / "chip.v"),
+                    str(tmp_path / "tb.v")], check=True, capture_output=True, text=True)
+    log = subprocess.run(["vvp", "-n", str(tmp_path / "tb.vvp")], capture_output=True, text=True).stdout
+    counts = dict((key, int(value)) for key, value in re.findall(r"(\w+)=(\d+)", re.search(r"BSCAN_COUNTS (.*)", log)[1]))
+    errors = int(re.search(r"BSCAN_REPLAY checked=\d+ errors=(\d+)", log)[1])
+    return counts, errors, log
+
+
+def test_replay_counts_each_kind_and_catches_a_stuck_enable(tmp_path):
+    tap, register, _, _ = described(tmp_path)
+    counts, errors, log = _replay_chip(tmp_path / "clean", register, tap)
+    assert errors == 0, log
+    assert counts["masked_non_z"] > 0 and counts["released"] > 0 and counts["enable"] > 0 and counts["compared"] > 0
+    counts, errors, log = _replay_chip(tmp_path / "stuck", register, tap,
+                                       lambda bench: bench.replace("initial begin\n", "initial begin\ndut.stuck=1;\n", 1))
+    assert errors > 0 and "TDO not released in reset" in log and "TDO pad enable expected 0" in log
+
+
+def test_contention_on_a_masked_sample_is_not_measured(tmp_path):
+    """The reviewer's control: a second driver fights TDO during the masked shift samples.
+
+    The replay reports those samples only as non-Z observations with the intended
+    pad enable asserted; contention is outside what it measures (errors stay 0).
+    """
+    tap, register, _, _ = described(tmp_path)
+
+    def fight(bench):
+        return "\n".join("dut.fight=1;" + line.replace("held=", "dut.fight=1; held=") + " dut.fight=0;"
+                         if "masked_non_z=masked_non_z+1" in line else line for line in bench.splitlines())
+    counts, errors, log = _replay_chip(tmp_path / "fight", register, tap, fight)
+    assert errors == 0 and counts["masked_non_z"] > 0, log

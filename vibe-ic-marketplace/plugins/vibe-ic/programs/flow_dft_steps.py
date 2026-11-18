@@ -271,6 +271,11 @@ def boundary_scan(step, state, tap):
         raise StepException("NOT_MEASURED: boundary cells for these pads are not built: " + ", ".join(unsupported))
     tdo_pad = next((name for name, pad in pads.items() if pad.get("port") == tap["pins"]["TDO"]), None)
     enable = (pads.get(tdo_pad) or {}).get("output_enable")
+    owned = (pads.get(tdo_pad) or {}).get("enable_connections")
+    if owned:
+        raise StepException("NOT_MEASURED: the TDO pad's output enable (" + ", ".join(sorted(owned)) + ") is already "
+                            "bound by an L9 output-enable declaration; IEEE 1149.1 needs the TAP to drive it. "
+                            "Which one owns the TDO enable?")
     if not enable:
         raise StepException("NOT_MEASURED: IEEE 1149.1 needs TDO released outside Shift-DR/Shift-IR, but the TDO "
                             "pad master declares no single three_state enable pin. Which tri-state pad drives TDO?")
@@ -353,13 +358,18 @@ def boundary_scan(step, state, tap):
     (folder / f"{top}.svf").write_text(program)
     steps = bsc.vectors(program, ports)
     period = 1e9 / tap["tck_max_hz"]
-    log = simulate(step, final, bsc.bench(top, ports, supplies, tap, steps, period), "bscan")
+    log = simulate(step, final, bsc.bench(top, ports, supplies, tap, steps, period,
+                                          enable=("vibeic_jtag_tdo_enable", enable["level"])), "bscan")
     match = re.search(r"BSCAN_REPLAY checked=(\d+) errors=(\d+)", log)
     if not match:
         raise StepException("NOT_MEASURED: Icarus produced no boundary-scan replay result")
     checked, errors = map(int, match.groups())
+    counts = re.search(r"BSCAN_COUNTS (.*)", log)
+    counts = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", counts[1])} if counts else {}
     report = {"cells": len(register), "mapped_instances": count, "idcode": f"0x{tap['idcode']:08X}",
-              "tdo_and_pad_checks": checked, "errors": errors,
+              "tdo_and_pad_checks": checked, "errors": errors, "checks_by_kind": counts,
+              "not_measured": "masked shift samples check only that TDO is not Z; their value, drive source "
+                              "and contention with another driver are not measured",
               "files": [f"boundary_scan/{top}.bsdl", f"boundary_scan/{top}.svf"],
               "register": register}
     (folder / "boundary_scan.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -739,7 +739,8 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         source = reset_script(source, reset_boundary(project))
     edges = set()
     clock_gates = eqy_clock_gates(used, liberty, edges)
-    # Qualified only on the TAP's TCK, which IEEE 1149.1 uses on both edges.
+    # Whole-proof switch, gated on a declared TAP (IEEE 1149.1 uses TCK on both edges);
+    # the edge polarities are read from the instantiated Liberty masters, not traced to TCK.
     both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
     if clock_gates or both_edges:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
@@ -799,6 +800,10 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                            + (", scan enable held at its functional level" if "scan_enable" in scan_mode["chain"] else "")
                            + "; TDO data and enable are test logic and not compared; TAP operation is "
                            "evidenced separately by step 35's SVF replay.")
+    if both_edges and not clock_gates:
+        wrapper_detail += (" The both-edge clock model (clk2fflogic) is applied to the whole equivalence proof because "
+                           "a TAP is declared and both flip-flop edge polarities are instantiated; edges are not "
+                           "traced to TCK.")
     result = commands.result(metrics, [script, *earlier_reports, *reports, *wrapper_reports],
                              (detail + " " + wrapper_detail).strip())
     if refinement:

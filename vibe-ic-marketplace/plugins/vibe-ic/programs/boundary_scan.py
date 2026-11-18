@@ -523,8 +523,19 @@ def vectors(text, ports):
     return steps
 
 
-def bench(top, ports, supplies, tap, steps, period_ns):
-    """Icarus bench that applies the SVF steps to the chip's package pins."""
+def bench(top, ports, supplies, tap, steps, period_ns, enable=None):
+    """Icarus bench that applies the SVF steps to the chip's package pins.
+
+    ``enable`` is ``(net, level)``: the TDO pad's output-enable net in the
+    exported netlist and its driving level. In every cycle with a known TAP state
+    the bench checks that net is at the driving level in Shift-DR/Shift-IR and
+    at the released level otherwise. What each kind of check covers is printed
+    as BSCAN_COUNTS: ``compared`` (TDO equals the SVF bit), ``masked_non_z``
+    (a masked shift bit: TDO is not Z; its value, the drive source and any
+    contention with another driver are not measured), ``released`` (TDO is Z
+    outside shift and under TRST), ``enable`` (the pad enable net level),
+    ``stable`` (TDO unchanged across the rising TCK edge) and ``pad`` (PIO).
+    """
     def _identifier(name):
         return name if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9$]*", name) else "\\" + name.lstrip("\\") + " "
 
@@ -544,42 +555,52 @@ def bench(top, ports, supplies, tap, steps, period_ns):
         base, index = _bit(name)
         return _identifier(base) + ("" if index is None else f"[{index}]")
 
+    def fail(counter, condition, message, *values):
+        args = "".join(f", {value}" for value in values)
+        return (f" {counter}={counter}+1; if ({condition}) begin errors=errors+1; "
+                f"$display(\"{message}\"{args}); end")
+
     pins = {role: ref(tap["pins"][role]) for role in ROLES}
+    tdo = pins["TDO"]
+    enable_ref = f"dut.{_identifier(enable[0])}" if enable else None
     body = []
     for step in steps:
         if step[0] == "trst":
             body.append(f"{pins['TRST']}={step[1]}; #{period_ns};" + ("" if step[1] else
-                        f" checked=checked+1; if ({pins['TDO']}!==1'bz) begin errors=errors+1; "
-                        f"$display(\"TDO not released in reset: %b\", {pins['TDO']}); end"))
+                        fail("released", f"{tdo}!==1'bz", "TDO not released in reset: %b", tdo)))
         elif step[0] == "drive":
             body.append(f"{ref(step[1])}={step[2]};")
         elif step[0] == "expect":
-            body.append(f"#{period_ns}; checked=checked+1; if ({ref(step[1])}!==1'b{step[2]}) begin "
-                        f"errors=errors+1; $display(\"PAD {step[1]} expected {step[2]} got %b\", {ref(step[1])}); end")
+            body.append(f"#{period_ns};" + fail("pad", f"{ref(step[1])}!==1'b{step[2]}",
+                                                f"PAD {step[1]} expected {step[2]} got %b", ref(step[1])))
         else:
             _, tms, tdi, expected = step
-            tdo = pins["TDO"]
-            if expected is None:
-                check = ""
-            elif expected == "driven":
-                # A masked SVF bit: its value is don't-care (may be X), but TDO must be driven.
-                check = (f" checked=checked+1; if ({tdo}===1'bz) begin errors=errors+1; "
-                         f"$display(\"TDO released during shift at %0t\", $time); end")
-            else:
-                bad = f"{tdo}!==1'b{expected}"
-                check = (f" checked=checked+1; if ({bad}) begin errors=errors+1; "
-                         f"$display(\"TDO expected {expected} got %b at %0t\", {tdo}, $time); end")
+            check = ""
+            if expected == "driven":
+                check = fail("masked_non_z", f"{tdo}===1'bz", "TDO released during shift at %0t", "$time")
+            elif expected == "z":
+                check = fail("released", f"{tdo}!==1'bz", "TDO expected z got %b at %0t", tdo, "$time")
+            elif expected is not None:
+                check = fail("compared", f"{tdo}!==1'b{expected}", f"TDO expected {expected} got %b at %0t",
+                             tdo, "$time")
+            if expected is not None and enable_ref:
+                level = enable[1] if expected != "z" else 1 - enable[1]
+                check += fail("enable", f"{enable_ref}!==1'b{level}",
+                              f"TDO pad enable expected {level} got %b at %0t", enable_ref, "$time")
             # TDO (data and enable) may change only on the falling TCK edge: it must
             # hold its value across the rising edge.
             hold = ("" if expected is None else
-                    f" checked=checked+1; if ({tdo}!==held) begin errors=errors+1; "
-                    f"$display(\"TDO changed on rising TCK at %0t\", $time); end")
+                    fail("stable", f"{tdo}!==held", "TDO changed on rising TCK at %0t", "$time"))
             body.append(f"{pins['TMS']}={tms}; {pins['TDI']}={tdi}; #{period_ns / 4};{check} held={tdo}; "
                         f"#{period_ns / 4}; {pins['TCK']}=1; #{period_ns / 4};{hold} #{period_ns / 4}; "
                         f"{pins['TCK']}=0;")
+    counters = ("compared", "masked_non_z", "released", "enable", "stable", "pad")
     return ("`timescale 1ns/1ps\nmodule tb;\n" + "\n".join(declarations) + "\n"
             + "\n".join(f"assign {ref(name)}=1'b{level};" for name, level in supplies.items())
             + f"\n{_identifier(top)} dut({','.join(connections)});\n"
-            + "integer errors=0, checked=0;\nreg held;\ninitial begin\n" + "\n".join(body)
-            + '\n$display("BSCAN_REPLAY checked=%0d errors=%0d", checked, errors);\n'
+            + f"integer errors=0, {', '.join(name + '=0' for name in counters)};\nreg held;\ninitial begin\n"
+            + "\n".join(body)
+            + '\n$display("BSCAN_COUNTS ' + " ".join(f"{name}=%0d" for name in counters) + '", '
+            + ", ".join(counters) + ");\n"
+            + '$display("BSCAN_REPLAY checked=%0d errors=%0d", ' + " + ".join(counters) + ", errors);\n"
             + 'if (errors) $fatal(1, "boundary-scan replay mismatch"); $finish;\nend\nendmodule\n')
