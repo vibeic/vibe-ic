@@ -106,9 +106,7 @@ def _power_map(project, state, config):
             inst = db_instances[name]
             if not inst.isPlaced():
                 continue
-            # Use the same native master classes as the flow's physical-only netlist exclusion.
-            kind = str(inst.getMaster().getType())
-            if kind not in {"PAD_SPACER", "CORE_SPACER", "CORE_WELLTAP"} and not kind.startswith("ENDCAP_"):
+            if any(pin.getSigType() not in ("POWER", "GROUND") for pin in inst.getMaster().getMTerms()):
                 missing_power.append(name)
         if missing_power:
             raise ValueError("Placed OpenDB instances missing native power records: " + ", ".join(sorted(missing_power)))
