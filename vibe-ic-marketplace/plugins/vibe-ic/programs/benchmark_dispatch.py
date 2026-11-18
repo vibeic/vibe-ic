@@ -269,6 +269,16 @@ def _native_gate_evidence(project: Path, started_ns: int) -> dict:
     }
 
 
+def _require_current_native_gate_evidence(project: Path, invocation: dict) -> dict:
+    expected = invocation.get("native_gate_evidence")
+    started_ns = invocation.get("started_ns")
+    if not isinstance(expected, dict) or type(started_ns) is not int:
+        raise ValueError("no gate evidence bound to the runner invocation")
+    if _native_gate_evidence(project, started_ns) != expected:
+        raise ValueError("native report or RTL differs from the runner invocation")
+    return expected
+
+
 def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     """Match the published ledger to the live window bound by the runner."""
     import flow_phase_attribution as fpa                      # noqa: PLC0415
@@ -276,7 +286,6 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     project = Path(str(task.get("project") or ""))
     verification = task.get("program_verification") or {}
     invocation = verification.get("runner_invocation") or {}
-    expected = invocation.get("native_gate_evidence")
     path = project / "reports/flow_engine.json"
     phases = result.get("phases")
     summary = phases.get("phase3_verifying") if isinstance(phases, dict) else None
@@ -288,11 +297,8 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     if not isinstance(summary, dict):
         return "PROGRAM gates NOT_MEASURED: the recorded ledger is absent or malformed"
     try:
-        started_ns = invocation.get("started_ns")
-        if not isinstance(expected, dict) or type(started_ns) is not int:
-            raise ValueError("no gate evidence bound to the reviewed invocation")
-        if (_native_gate_evidence(project, started_ns) != expected
-                or expected["rtl_sha256"] != task.get("rtl_sha256")):
+        expected = _require_current_native_gate_evidence(project, invocation)
+        if expected["rtl_sha256"] != task.get("rtl_sha256"):
             raise ValueError("native report or RTL differs from the reviewed invocation")
         window = _strict_json_loads(path.read_bytes())
         names, rows = window["selected_names"], window["steps"]
@@ -349,6 +355,16 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
         return {"id": pid, "ok": False, "reason": process.error,
                 "runner_diagnostics": diagnostic}
     got = bio.collect(fmt, pid, project, **kwargs)
+    invocation = process.invocation or {}
+    if got.get("ok") and ("native_gate_evidence" in invocation
+                          or (project / "reports/flow_engine.json").exists()):
+        try:
+            _require_current_native_gate_evidence(project, invocation)
+        except (OSError, ValueError) as exc:
+            reason = f"PROGRAM gates NOT_MEASURED: {exc}"
+            return {"id": pid, "ok": False, "reason": reason,
+                    "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
+                                           "reason": reason, "reason_class": "NOT_MEASURED"}}
     if diagnostic:
         got = {**got, "runner_diagnostics": diagnostic}
     return got
@@ -7185,7 +7201,6 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     BLOCKING on missing or changed evidence. This is metadata consumption;
     the existing collector/builders retain all gate and acceptance decisions.
     """
-    import benchmark_io_adapter as bio
     import flow_phase_attribution as fpa
     pid = str(result["id"])
     project = state["project"]
@@ -7211,8 +7226,11 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
             or invocation.get("argv") != expected
             or result.get("public_original_input") != state["task"]["public_original_input"]):
         raise ValueError("RETAINED_HANDOFF_INVOCATION_MISMATCH")
-    got = bio.collect(fmt, pid, project,
-                      required_top=_required_scorer_top(_entry(bench), fmt))
+    process = _ProcessOutcome(rc=invocation["rc"], invocation=invocation)
+    got = _collect_runner_result(process, expected, fmt, pid, project,
+                                 required_top=_required_scorer_top(_entry(bench), fmt))
+    if (got.get("runner_diagnostics") or {}).get("reason"):
+        raise ValueError(got["reason"])
     after = _stored_runner_diagnostics(invocation)
     if after != diagnostic:
         raise ValueError("RETAINED_HANDOFF_CHANGED_DURING_COLLECTION")
