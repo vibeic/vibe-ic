@@ -251,6 +251,65 @@ def _candidate_material_snapshot(project: Path) -> dict:
     return material
 
 
+def _native_gate_evidence(project: Path, started_ns: int) -> dict:
+    """Read the authoritative window and its candidate from an actual invocation."""
+    window = project / "reports/flow_engine.json"
+    with window.open("rb") as stream:
+        raw = stream.read()
+        modified = os.fstat(stream.fileno()).st_mtime_ns
+    paths = _rtl_files(project)
+    prompt = project / "input/phase1_prompt.md"
+    if modified < max(started_ns, *(p.stat().st_mtime_ns for p in [prompt, *paths])):
+        raise ValueError("native Router window predates its invocation or input")
+    owner = project / "reports/orchestrator/phase2_one_shot.json"
+    return {
+        "window_sha256": hashlib.sha256(raw).hexdigest(),
+        "owner_sha256": hashlib.sha256(owner.read_bytes()).hexdigest() if owner.exists() else None,
+        "rtl_sha256": _sha256_text(_candidate_text(paths)),
+    }
+
+
+def _current_native_gate_reason(task: dict, result: dict) -> str | None:
+    """Match the published ledger to the live window bound by the runner."""
+    import flow_phase_attribution as fpa                      # noqa: PLC0415
+
+    project = Path(str(task.get("project") or ""))
+    verification = task.get("program_verification") or {}
+    invocation = verification.get("runner_invocation") or {}
+    expected = invocation.get("native_gate_evidence")
+    path = project / "reports/flow_engine.json"
+    phases = result.get("phases") or {}
+    summary = phases.get("phase3_verifying") or {}
+    if ("native_gate_evidence" not in invocation and not path.exists()
+            and not summary.get("selected_steps")):
+        # Owner-only historical records do not claim a native Router window.
+        return None
+    try:
+        started_ns = invocation.get("started_ns")
+        if not isinstance(expected, dict) or type(started_ns) is not int:
+            raise ValueError("no gate evidence bound to the reviewed invocation")
+        if (_native_gate_evidence(project, started_ns) != expected
+                or expected["rtl_sha256"] != task.get("rtl_sha256")):
+            raise ValueError("native report or RTL differs from the reviewed invocation")
+        window = _strict_json_loads(path.read_bytes())
+        names, rows = window["selected_names"], window["steps"]
+        count, recorded = window["selected"], window["run"]
+        if (type(count) is not int or type(recorded) is not int
+                or not isinstance(names, list) or not isinstance(rows, list)
+                or not count or count != recorded or count != len(names) or count != len(rows)
+                or any(not isinstance(name, str) or not name for name in names)
+                or len(set(names)) != count or [row["name"] for row in rows] != names):
+            raise ValueError("incomplete native Router window")
+        report, why = fpa.step_report(project)
+        native_summary = fpa.phase3_verifying(report, why)
+        if any(key not in summary or summary[key] != value
+               for key, value in native_summary.items()):
+            raise ValueError("the recorded ledger differs from the live native Router window")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"PROGRAM gates NOT_MEASURED: {exc}"
+    return None
+
+
 def _runner_diagnostics(process: _ProcessOutcome, argv: list[str],
                         project: Path, *, require_phase2: bool = True) -> dict | None:
     from flow_engine_frontend import native_diagnostics
@@ -591,6 +650,11 @@ class _RunnerBudget:
                 "record_path": str(path),
                 "status": "WORKER_ERROR" if error else "COMPLETED",
             }
+            if (project / "reports/flow_engine.json").exists():
+                try:
+                    invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                except (OSError, ValueError):
+                    invocation["native_gate_evidence"] = None
             try:
                 for stream, value in (("stdout", stdout), ("stderr", stderr)):
                     if value is not None:
@@ -1105,7 +1169,11 @@ def _required_gate_ledger(solve_result: Any) -> dict:
             ledger["failed_required"].append(name)
         elif status in _GATE_UNMEASURED or status not in {"PASS", "PASS_WITH_WAIVERS"}:
             ledger["unmeasured_required"].append(name)
-    if verification.get("selected_steps", 0) > verification.get("steps_recorded", 0):
+    selected = verification.get("selected_steps")
+    recorded = verification.get("steps_recorded")
+    if type(selected) is not int or type(recorded) is not int or min(selected, recorded) < 0:
+        ledger["unmeasured_required"].append("native step counts")
+    elif selected > recorded:
         ledger["unmeasured_required"].append("remaining selected steps")
     if ledger["failed_required"]:
         ledger["eligibility"] = "INELIGIBLE"
@@ -4673,9 +4741,11 @@ def _require_program_first_ai_acceptance(run_p: Path) -> bool:
                          "not account for every solve_report result")
     failures = []
     for result in solve.get("results") or []:
+        pid = str(result.get("id"))
+        native_reason = _current_native_gate_reason(by_id[pid], result)
         ledger = _required_gate_ledger(result)
-        if ledger.get("eligibility") != "ELIGIBLE":
-            failures.append(f"{result.get('id')}: {_gate_status_note(ledger)}")
+        if native_reason or ledger.get("eligibility") != "ELIGIBLE":
+            failures.append(f"{pid}: {native_reason or _gate_status_note(ledger)}")
     for pid in expected:
         task = by_id[pid]
         verdict = _validate_ai_review(task)
@@ -4791,6 +4861,9 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
                                 _V.Verdict.NOT_APPLICABLE.value}:
         reasons.append("RTL-owning Program gate did not pass its allowed status")
     # Export and acceptance require the same measured, in-scope ledger.
+    native_reason = _current_native_gate_reason(task, solve_result)
+    if native_reason:
+        reasons.append(native_reason)
     ledger = _required_gate_ledger(solve_result)
     for name in ledger.get("failed_required") or []:
         reasons.append(
@@ -8891,6 +8964,14 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             review_outcomes.append({"id": pid, "status": "PENDING", "reasons": [
                 result.get("worker_error") or invocation_reason]})
             continue
+        native_reason = _current_native_gate_reason(task, result)
+        if native_reason:
+            result.update({"accepted": False, "candidate_ready": False,
+                           "awaiting_ai_review": False})
+            not_measured.append({"id": pid, "reasons": [native_reason]})
+            review_outcomes.append({"id": pid, "status": _NOT_MEASURED,
+                                    "reasons": [native_reason]})
+            continue
         verdict = _validate_ai_review(task)
         _attach_ai_review_attribution(result, verdict, task)
         review_outcomes.append({"id": pid, **verdict})
@@ -8954,6 +9035,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         if verdict["status"] != "ACCEPTED":
             needs_repair = verdict["status"] == "REPAIR_REQUIRED"
+            if verdict["status"] == "REJECTED":
+                result["candidate_ready"] = False
             result.update({"accepted": False, "awaiting_ai": True,
                            "awaiting_ai_review": not needs_repair,
                            "ai_repair_required": needs_repair})
@@ -9032,7 +9115,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 "status": "ACCEPTED_REVIEW_MATERIAL_MISMATCH",
                 "reasons": reasons,
             })
-            result.update({"accepted": False, "awaiting_ai": True,
+            result.update({"accepted": False, "candidate_ready": False, "awaiting_ai": True,
                            "awaiting_ai_review": True,
                            "ai_repair_required": True})
             continue

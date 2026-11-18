@@ -312,3 +312,89 @@ def test_program_owned_supplied_rtl_still_requires_unchanged_native_binding(tmp_
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     assert json.loads((run / bd._ACCEPTANCE_REPORT).read_text())["accepted_ids"] == []
     assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]["candidate_origin"] == "PROGRAM"
+
+
+def test_public_router_window_cannot_publish_changed_gate_evidence(tmp_path):
+    """Use actual Phase 2, lint and reviewed RTL, not synthetic gate rows."""
+    import os
+    import test_benchmark_program_first_ai_review as fixture
+
+    for tool in ('iverilog', 'vvp', 'verilator', 'yosys'):
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} is required for the native window")
+    run = tmp_path / "run"
+    project = run / "projects/p1"
+    prompt = project / "input/phase1_prompt.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("Design module TopModule with input a and output y; assign y = a.\n")
+    rtl = project / "phase2/stage1/rtl/TopModule.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module TopModule(input wire a, output wire y); assign y = a; endmodule\n")
+    bio._stage_public_original("p1", prompt.read_text(), {}, project)
+    (run / "responses").mkdir()
+    argv = bd._solver_argv(PROGRAMS / "vibe_ic_one_shot_runner.py", project,
+                          "2", "2", "ip", "original", "rtl")
+    process = bd._RunnerBudget(1, 1, 1).run(argv)
+    assert process.rc == 0 and process.error is None, process.stderr
+    report = project / "reports/flow_engine.json"
+    doc = json.loads(report.read_text())
+    assert doc["selected"] == doc["run"] == len(doc["steps"]) == 2
+    assert {row["name"]: row["status"] for row in doc["steps"]} == {
+        "rtl_authoring": "PASS", "rtl_validation_and_lint": "PASS"}
+    got = bd._collect_runner_result(process, argv, "verilogeval", "p1", project,
+                                    supplied_rtl=True, required_top="TopModule")
+    assert got["ok"], got.get("reason")
+    task = bd._make_ai_review_task("p1", project, got, fixture.ROUTING, process.rc, run,
+                                   "PROGRAM", runner_invocation=process.invocation)
+    bench = "verilogeval-human"
+    fixture._solve_report(run, task, exit_step="2", benchmark=bench)
+    route = bd._read_jsonl(run / bd._ROUTE_WORKLIST)[0]
+    receipt = fixture._issue_pending_route_fixture(
+        run, route, requested_evidence="lint_validated", benchmark=bench)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    solve["results"][0].update(route_receipt=receipt, entry=receipt["entry_step"],
+                               rc=process.rc, review_task=task["review_path"])
+    solve_path.write_text(json.dumps(solve))
+    fixture._write_review(task, _human_review(task))
+    assert bd.cmd_resume(bench, "/unused", str(run)) == 0
+    assert _export_human_sample(run, task).is_file()
+    shutil.rmtree(run / "samples")
+    clean = tmp_path / "published"
+    shutil.copytree(run, clean)
+    for mutation in ("missing_row", "changed_row", "stale", "missing_counts",
+                     "frozen_rtl", "review_hash"):
+        # Absolute paths are part of the existing binding; restore each copy
+        # at its original path without touching the positive control.
+        shutil.rmtree(run)
+        shutil.copytree(clean, run)
+        variant = json.loads(report.read_text())
+        if mutation == "missing_row":
+            variant["steps"] = [row for row in variant["steps"] if row["name"] != "rtl_authoring"]
+            report.write_text(json.dumps(variant))
+        elif mutation == "changed_row":
+            next(row for row in variant["steps"]
+                 if row["name"] == "rtl_validation_and_lint")["status"] = "FAIL"
+            report.write_text(json.dumps(variant))
+        elif mutation == "stale":
+            stale_ns = rtl.stat().st_mtime_ns - 1_000_000_000
+            os.utime(report, ns=(stale_ns, stale_ns))
+        elif mutation == "missing_counts":
+            solve = json.loads(solve_path.read_text())
+            phase = solve["results"][0]["phases"]["phase3_verifying"]
+            del phase["steps_recorded"], phase["selected_steps"]
+            solve_path.write_text(json.dumps(solve))
+        elif mutation == "frozen_rtl":
+            Path(task["rtl_paths"][0]).write_text("module TopModule; endmodule\n")
+        else:
+            review = json.loads(Path(task["review_path"]).read_text())
+            review["rtl_sha256"] = "0" * 64
+            fixture._write_review(task, review)
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._export_accepted_shape_c_samples(bench, run)
+        assert bd.cmd_resume(bench, "/unused", str(run)) == 2, mutation
+        result = json.loads(solve_path.read_text())["results"][0]
+        assert result["candidate_ready"] is result["accepted"] is False, mutation
+        with pytest.raises(SystemExit, match="BLOCKED"):
+            bd._require_program_first_ai_acceptance(run)
+        assert not (run / "samples/p1_sample01.sv").exists(), mutation
