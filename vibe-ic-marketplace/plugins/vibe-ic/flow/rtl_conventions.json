@@ -260,15 +260,16 @@
     "disclosure": "Each synchroniser row in cdc_crosscheck.json carries tau, T_W, the slack, both frequencies, the data-rate basis and the characterisation points and fit."
   },
   "receiver_noise_margin": {
-    "authority": "Leader direction 2026-11-17 (plan item P1.7): a glitch check that judges nothing is not a check. Input-stated or library-stated values win; this convention applies only where the receiving cell's Liberty states no usable margin.",
+    "authority": "Leader direction 2026-11-17 (plan item P1.7) and leader ruling 2026-11-18 (verdict order): a design-stated margin wins, then the library's own groups; this convention applies only where neither states a usable margin, and a core receiver with no margin leaves its case NOT_MEASURED.",
     "precedence": [
+      "design_documents_receiver_noise_margin_v",
       "liberty_input_output_voltage_groups",
       "pdk_cell_dc_transfer_curve",
-      "observed"
+      "not_measured"
     ],
     "convention": "The static noise margin of a receiving input is the unity-gain points of the receiving cell's own DC transfer curve, simulated with ngspice on the cell's PDK SPICE subcircuit and the PDK device models at the analysed corner: VIL is the lowest input where |dVout/dVin| reaches 1 and VIH the highest; a low-held victim is judged against VIL and a high-held victim against VDD - VIH of its weakest receiver.",
-    "measurement": "Every input of every receiving cell type is swept from 0 to VDD with every vector of the other inputs; the curve is read at each static CMOS node the input switches directly or through a series stack, and only full-swing curves count; the smallest margin over curves is the pin's margin. A cell without a PDK subcircuit keeps its nets observed.",
-    "holding_resistance": "A driver without a Liberty timing arc (tie cells) holds with the chord resistance of its PDK subcircuit's output forced half way from its rail; otherwise the capacitive-divider bound applies.",
+    "measurement": "Every input of every receiving cell type is swept from 0 to VDD and back with every vector of the other inputs; the curve is read at each static CMOS node the input switches directly or through a series stack, and only full-swing curves count; the extreme unity-gain points over curves give the pin's margin. Each core receiver is judged against its own margin.",
+    "holding_resistance": "A victim driver holds with the chord resistance of its PDK subcircuit's output forced HOLD_DEVIATION x VDD from its rail, the largest over the input sets that hold that rail; a tier-1 pass needs it and a driver-node bound within that deviation.",
     "source": [
       {
         "document": "N. Weste, D. Harris, CMOS VLSI Design, 4th ed., section 2.5 DC Transfer Characteristics (Noise Margin)",

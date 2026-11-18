@@ -3806,10 +3806,11 @@
           "limit": 0,
           "unit": "count",
           "when": "(ic or hard_ip) and digital_physical",
+          "missing": "Unresolved core glitch cases: see glitch__unresolved__count__reason:* and glitch_noise.json verdict.",
           "source": {
             "file": "flow/rtl_conventions.json",
             "pointer": "#/receiver_noise_margin",
-            "note": "Each quiet victim's summed coupled bump against its weakest receiver's static noise margin: the Liberty's own input/output voltage groups when they state one, else the unity-gain points of the receiving PDK cell's DC transfer curve (convention). Two tiers: a summed bound at or below the margin passes; a bound above it is decided by an ngspice deck of the PDK cells with the full SPEF RC and coupling, aggressors aligned (no timing windows), so a failure may be pessimistic. The row counts confirmed failures (a simulated bump above the margin) on core-logic victims, whose driver and receivers are standard cells. Tier-2 decks run side by side on the step's CPUs within 3600 s of wall time; a bound above the margin that no deck decided is reported NOT_MEASURED (observation glitch__not_measured) and is never a failure. Victims driven by or received by IO pad cells are observed only (glitch__io__cases)."
+            "note": "Scope first, per corner, from pad identity: a victim whose driver or receiver is an IO pad cell is observed (glitch__io__cases); every other net with a driving cell and a receiver is core and must be resolved. Each core receiver is judged against its own static noise margin: the design documents' receiver_noise_margin_v when stated, else the Liberty's input/output voltage groups, else the unity-gain points of the receiving PDK cell's DC transfer curve (convention). Tier 1 passes a case only when the RC bound (the extracted resistor network held through the PDK driver's holding resistance, each coupling injecting Cc times its aggressor's steepest slope; valid for any ground capacitance) is within every receiver's margin; otherwise an ngspice deck of the PDK cells with the full SPEF RC and coupling, aggressors aligned, decides each receiver (a failure may be pessimistic). Value: the count of confirmed core failures when there is one; else, when any core case is unresolved (no margin, no deck, deck stopped or incomplete, net unannotated, bound contradicted by its spot check), no value and the row reads NOT_MEASURED with glitch__unresolved__count__reason:*; else 0."
           }
         },
         {
@@ -3836,22 +3837,27 @@
             "glitch__victims",
             "glitch__judged",
             "glitch__observed",
-            "glitch__spice__decks",
-            "glitch__spice__bound_violations",
-            "glitch__spice__min_analytic_over_simulated",
-            "glitch__state_changing_violation__count",
+            "glitch__uncoupled",
             "glitch__safe_by_bound",
             "glitch__simulated",
             "glitch__not_measured",
+            "glitch__unresolved__*",
+            "glitch__io__cases",
+            "glitch__port__cases",
+            "glitch__spice__decks",
+            "glitch__spice__bound_violations",
+            "glitch__spice__min_bound_over_simulated",
+            "glitch__state_changing_violation__count",
+            "glitch__tier2__decks",
             "glitch__tier2__deck_seconds_mean",
-            "glitch__io__cases"
+            "glitch__wall_seconds"
           ],
           "limit": null,
           "when": "(ic or hard_ip) and digital_physical",
           "source": {
             "file": "programs/glitch_noise.py"
           },
-          "reason": "Static glitch noise on quiet victims from the step's SPEF, Liberty and OpenSTA, peaks by the OpenSTA fork's noise_glitch_peak: holding resistance from the driving PDK cell's output characteristic in its held state, aggressor edges from OpenSTA's fastest slew at each aggressor driver, tie-driven neighbours static. All other coupled nets are assumed to switch together in the worst direction (no timing windows), so a failure may be pessimistic. A victim is judged against its receiver's Liberty noise margin; where the library states none (GF180, SKY130 and IHP: input_voltage vil = 0, vih = VDD) against the unity-gain points of the receiving PDK cell's DC transfer curve (convention, flow/rtl_conventions.json#receiver_noise_margin); cells without a PDK subcircuit stay observed. This revision analyses the core logic on the standard cells' SPICE; victims touching an IO pad cell are counted (glitch__io__cases) and observed, the pad ring is a follow-up. ngspice decks of the PDK cells and the SPEF RC check that the formula bounds the simulated bump."
+          "reason": "Static glitch noise on quiet victims from the step's SPEF, Liberty and OpenSTA. Estimates per victim by the OpenSTA fork's noise_glitch_peak (reported, not used to pass); the pass decision uses the RC bound of the extracted network and, above a margin, an ngspice deck. Holding resistance from the driving PDK cell's output characteristic in its held state; aggressor edges from OpenSTA's fastest slew at each aggressor driver; an aggressor driver without a PDK subcircuit (an IO pad) switches in the deck as an ideal source with that edge; tie-driven neighbours are static. All coupled nets switch together in the worst direction (no timing windows). Victims touching an IO pad cell are observed (glitch__io__cases), nets driven from outside the design (ports) are observed (glitch__port__cases); the pad ring is a follow-up. A spot check simulates bound-passed victims: the bound must cover the simulated bump at every receiver."
         }
       ],
       "legacy_id": {

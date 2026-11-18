@@ -1,27 +1,22 @@
 """Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 
 For every net with coupling capacitance, the net is held quiet at a rail by its driver while
-every coupled net switches in the direction that pushes it off that rail. The peak bump of each
-aggressor is computed by the OpenSTA fork's own SI2 engine (``noise_glitch_peak``: single-pole
-victim, ramp aggressor); the aggressor bumps are added.
+every coupled net switches in the direction that pushes it off that rail.
 
-Inputs, all from the step's own views:
-  * SPEF: per aggressor coupling cap Cc, the victim's ground cap, its driver and receiver pins,
-    and its largest driver-to-node wire resistance.
-  * Liberty: receiver pin capacitance; driver holding resistance = the largest slope of the
-    output pin's cell_fall (held low) or cell_rise (held high) table versus load at the smallest
-    input transition, divided by ln 2 (the 50 % point of an RC step); aggressor ramp = the
-    fastest output transition of its driver at its own load and the smallest input transition,
-    converted from the library's slew thresholds and slew_derate_from_library to the time
-    constant of an exponential edge with that transition (a linear ramp of that length bounds
-    the exponential edge).
-  * Receiver noise margin: the library's own input_voltage / output_voltage groups
-    (VIL - VOL for a low victim, VOH - VIH for a high victim) when they give a positive margin.
-
-Assumptions (stated in every report): all aggressors switch together and in the worst
-direction (no timing windows), so a FAIL may be pessimistic; a driver with no timing arc or an
-external driver holds with infinite resistance (the capacitive-divider bound); an aggressor
-with no known driver switches as a step.  No number here is a limit of ours.
+Scope first: a net whose driver or receiver is an IO pad cell is observed, a net driven from
+outside the design (a port) is observed, every other net with a receiver is core and must be
+resolved. Per core case, in order:
+  * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
+    input_voltage / output_voltage groups, else the PDK cell's DC transfer curve (convention);
+  * tier 1, the RC bound: the victim's extracted resistor network held at the driver node by
+    the PDK cell's holding resistance, each coupling injecting Cc x its aggressor's steepest
+    slope; the resistive solution bounds the bump at every node whatever the ground
+    capacitance (rc_bound). Within every receiver's margin passes;
+  * tier 2, ngspice: the PDK cells and the full SPEF RC and coupling, aggressors aligned; each
+    receiver's simulated bump against its margin.
+The OpenSTA fork's SI2 engine (``noise_glitch_peak``: single-pole victim, ramp aggressor) gives
+each victim's reported estimate. Assumptions are stated in every report; no number here is a
+limit of ours.
 """
 from __future__ import annotations
 
@@ -37,12 +32,14 @@ from pathlib import Path
 ASSUMPTIONS = [
     "All coupled nets switch together in the direction that pushes the victim off its rail "
     "(no timing windows), so a FAIL may be pessimistic.",
-    "Holding resistance: the largest cell_rise/cell_fall slope versus load at the smallest "
-    "input transition, divided by ln 2, plus the largest driver-to-node wire resistance.",
-    "Aggressor edge: the fastest Liberty output transition at its own load, as the time "
-    "constant of an exponential edge with that transition between the slew thresholds.",
-    "A driver without a timing arc or outside the netlist holds with infinite resistance "
-    "(capacitive divider); an aggressor without a known driver switches as a step.",
+    "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
+    "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
+    "driver node within that deviation.",
+    "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
+    "load), as an exponential edge whose steepest slope is swing / time constant; an aggressor driver "
+    "without a PDK subcircuit is an ideal source with that edge in the deck.",
+    "The RC bound ignores all ground and receiver capacitance (it only lowers the bump), so it holds for "
+    "any distribution of that capacitance along the extracted resistors.",
 ]
 HOLD_STATES = ("low", "high")
 #: Tier-2 wall time per step run (seconds): an execution budget, not a limit. Victims it does not
@@ -82,7 +79,7 @@ def read_spef(path):
         lines = block.splitlines()
         net = name(lines[0].split()[0])
         entry = {"driver": None, "sinks": [], "ports": [], "ground_f": 0.0, "coupling": [],
-                 "res": [], "caps": []}
+                 "res": [], "caps": [], "complete": any(l.strip() == "*END" for l in lines[1:])}
         section = None
         for line in lines[1:]:
             parts = line.split()
@@ -123,14 +120,29 @@ def read_spef(path):
                 node_net.setdefault(pin["node"], net)
         for node in entry["ports"]:
             node_net.setdefault(node, net)
+    # A coupling capacitor is one element between two nodes, whichever block lists it (one or
+    # both): each net sees it once, from its own side.
+    pairs = {}
     for net, entry in nets.items():
-        coupling = {}
         for a, b, value in entry["coupling"]:
-            other = b if node_net.get(a, a.split(divider)[0]) == net else a
-            other_net = node_net.get(other) or other.split(divider)[0]
-            if other_net != net and value > 0:  # an extracted zero coupling is no aggressor
-                coupling[other_net] = coupling.get(other_net, 0.0) + value
-        entry["coupling_f"] = coupling
+            pairs.setdefault(tuple(sorted((a, b))), (a, b, value, net))
+    for entry in nets.values():
+        entry["pairs"], entry["coupling_f"], entry["zero_couplings"] = [], {}, 0
+    for a, b, value, listed in pairs.values():
+        a_net = node_net.get(a) or (listed if node_net.get(b) != listed else a.split(divider)[0])
+        b_net = node_net.get(b) or (listed if a_net != listed else b.split(divider)[0])
+        if a_net == b_net:
+            continue
+        for own, other, own_net, other_net in ((a, b, a_net, b_net), (b, a, b_net, a_net)):
+            entry = nets.get(own_net)
+            if entry is None:
+                continue
+            entry["pairs"].append((own, other, other_net, value))
+            if value > 0:  # an extracted zero coupling is no aggressor
+                entry["coupling_f"][other_net] = entry["coupling_f"].get(other_net, 0.0) + value
+            else:
+                entry["zero_couplings"] += 1
+    for entry in nets.values():
         entry["wire_ohm"] = _farthest_resistance(entry)
     return {"nets": nets, "node_net": node_net, "divider": divider}
 
@@ -341,17 +353,37 @@ def slew_tau_s(lib, seconds):
     return seconds * slew["derate"] / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-def victims(spef, libs, holding=None, slews=None):
-    """Per victim and hold state: the inputs of the SI2 engine for each aggressor.
-    `holding` {(cell, pin, state): ohm} from the PDK cell's DC output characteristic wins over
-    the Liberty delay slope; `slews` {instance/pin: (min rise s, min fall s)} from OpenSTA set
-    each aggressor's edge, else the library's fastest transition. A coupled net driven by a
-    constant (tie) cell cannot switch and is not an aggressor."""
+SCOPES = ("core", "pad", "port", "no_receiver")
+
+
+def net_scope(entry, pads):
+    """Decided before any judging, from the cells on the net: `pad` when the driver or a
+    receiver is an IO pad cell (observed; the pad ring is a follow-up), `port` when the net is
+    driven from outside the design (no driving cell in it), `no_receiver` when nothing receives
+    it, else `core` (judged: every core case must be resolved)."""
+    if not entry["sinks"]:
+        return "no_receiver"
+    driver = entry["driver"] or {}
+    if any(cell in pads for cell in [driver.get("cell"), *(s["cell"] for s in entry["sinks"])] if cell):
+        return "pad"
+    if not driver.get("cell"):
+        return "port"
+    return "core"
+
+
+def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
+    """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
+    the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
+    characteristic wins over the Liberty delay slope; `slews` {instance/pin: (min rise s, min
+    fall s)} from OpenSTA set each aggressor's edge, else the library's fastest transition. A
+    coupled net driven by a constant (tie) cell cannot switch and is not an aggressor. A core
+    net without a switching neighbour is a case too (its bump is zero when its SPEF block is
+    complete)."""
     nets = spef["nets"]
-    divider = spef.get("divider", ":")
     out = []
     for net, entry in nets.items():
-        if not entry["coupling_f"]:
+        scope = net_scope(entry, pads)
+        if scope == "no_receiver" or (scope != "core" and not entry["coupling_f"]):
             continue
         sinks = []
         pin_cap = 0.0
@@ -380,10 +412,11 @@ def victims(spef, libs, holding=None, slews=None):
                     static.append(other)
                     continue
                 edge = "rise" if state == "low" else "fall"
-                measured = (slews or {}).get(_plain(f"{odrv.get('inst')}/{odrv.get('pin')}"))
+                at = _plain(f"{odrv.get('inst')}/{odrv.get('pin')}" if odrv.get("inst") else odrv.get("node"))
+                measured = (slews or {}).get(at)
                 tau, basis_edge = None, "step (no driver arc)"
-                if apin is not None and measured and measured[0 if edge == "rise" else 1]:
-                    tau, basis_edge = slew_tau_s(alib, measured[0 if edge == "rise" else 1]), "sta"
+                if measured and measured[0 if edge == "rise" else 1]:
+                    tau, basis_edge = slew_tau_s(alib or libs[0], measured[0 if edge == "rise" else 1]), "sta"
                 elif apin is not None:
                     oentry = nets.get(other)
                     aload = (oentry["ground_f"] + sum(oentry["coupling_f"].values())) if oentry else 0.0
@@ -392,16 +425,113 @@ def victims(spef, libs, holding=None, slews=None):
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
                                    "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs)})
-            if not aggressors:
+            if not aggressors and scope != "core":
                 continue
-            out.append({"net": net, "state": state, "driver": driver.get("cell"),
-                        "driver_inst": driver.get("inst"), "driver_pin": driver.get("pin"),
-                        "holding_ohm": None if ohm is None else ohm + entry["wire_ohm"],
-                        "holding_basis": basis, "static_neighbours": static,
-                        "wire_ohm": entry["wire_ohm"], "ground_f": entry["ground_f"] + pin_cap
-                        + sum(entry["coupling_f"][n] for n in static),
-                        "total_f": total, "sinks": sinks, "aggressors": aggressors})
+            case = {"net": net, "state": state, "scope": scope, "driver": driver.get("cell"),
+                    "driver_inst": driver.get("inst"), "driver_pin": driver.get("pin"),
+                    "holding_ohm": None if ohm is None else ohm + entry["wire_ohm"],
+                    "holding_basis": basis, "static_neighbours": static,
+                    "wire_ohm": entry["wire_ohm"], "ground_f": entry["ground_f"] + pin_cap
+                    + sum(entry["coupling_f"][n] for n in static),
+                    "total_f": total, "sinks": sinks, "aggressors": aggressors,
+                    "spef_complete": entry["complete"],
+                    "annotated": not (_plain(f"{driver.get('inst')}/{driver.get('pin')}") in unannotated)}
+            case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
+                                        max(l["voltage"] for l in libs))
+            out.append(case)
     return out
+
+
+def rc_bound(case, entry, holding_ohm, swing):
+    """Upper bound of the coupled bump at every victim node of the extracted RC network.
+
+    The victim is its SPEF resistor network, held to its rail at the driver node through the
+    holding resistance; every aggressor coupling injects Cc x (its edge's steepest slope) at its
+    own node. For any RC network the response to a constant injected current rises
+    monotonically to the resistive solution G^-1 I (the network's derivative obeys a Metzler
+    system), and a finite edge injects that current for a limited time only, so G^-1 I bounds
+    the bump at every node whatever the ground capacitance and wherever it sits (Devgan's noise
+    metric, generalised to non-tree networks). The aggressor swing bounds it as well. Returns
+    {"nodes": {node: V}, "driver_v": V} or {"error": reason}."""
+    injections = {}
+    for own, _, other_net, cc in entry.get("pairs", []):
+        agg = next((a for a in case["aggressors"] if a["net"] == other_net), None)
+        if agg is None or cc <= 0:
+            continue
+        if agg["ramp_s"] <= 0:
+            return {"nodes": {}, "driver_v": swing, "step_aggressor": agg["net"], "capped": True}
+        injections[own] = injections.get(own, 0.0) + cc * agg["swing_v"] / agg["ramp_s"]
+    receivers = [s["node"] for s in case["sinks"]]
+    root = (entry["driver"] or {}).get("node")
+    if holding_ohm is None or not holding_ohm > 0 or root is None:
+        return {"nodes": {n: swing for n in receivers}, "driver_v": swing, "capped": True}
+    if not entry["res"]:  # one lumped node
+        v = min(holding_ohm * sum(injections.values()), swing)
+        return {"nodes": {n: v for n in receivers}, "driver_v": v, "capped": v >= swing}
+    graph = {}
+    for a, b, ohm in entry["res"]:
+        g_ = 1.0 / max(ohm, 1e-3)
+        graph.setdefault(a, {}).setdefault(b, 0.0)
+        graph.setdefault(b, {}).setdefault(a, 0.0)
+        graph[a][b] += g_
+        graph[b][a] += g_
+    if root not in graph:
+        return {"error": f"the driver node {root} is not in the net's resistor network"}
+    seen, order = {root}, [root]
+    for node in order:
+        for other in graph[node]:
+            if other not in seen:
+                seen.add(other)
+                order.append(other)
+    loose = [n for n in [*receivers, *injections] if n not in seen]
+    if loose:
+        return {"error": f"node {loose[0]} is not connected to the driver through the net's resistors"}
+    volts = _resistive_solution(graph, order, root, 1.0 / holding_ohm, injections)
+    nodes = {n: min(volts[n], swing) for n in receivers}
+    return {"nodes": nodes, "driver_v": min(volts[root], swing),
+            "capped": any(volts[n] >= swing for n in receivers)}
+
+
+def _resistive_solution(graph, order, root, ground_s, injections):
+    """Node voltages of G v = I: a tree by accumulating the downstream currents, otherwise
+    conjugate gradients on the (symmetric positive definite) conductance matrix."""
+    edges = sum(len(v) for v in graph.values()) // 2
+    if edges == len(order) - 1:
+        parent, children = {root: None}, {}
+        for node in order:
+            for other in graph[node]:
+                if other not in parent:
+                    parent[other] = node
+                    children.setdefault(node, []).append(other)
+        below = {}
+        for node in reversed(order):
+            below[node] = injections.get(node, 0.0) + sum(below[c] for c in children.get(node, []))
+        volts = {root: below[root] / ground_s}
+        for node in order[1:]:
+            volts[node] = volts[parent[node]] + below[node] / graph[node][parent[node]]
+        return volts
+    index = {n: i for i, n in enumerate(order)}
+    diag = [sum(graph[n].values()) + (ground_s if n == root else 0.0) for n in order]
+
+    def apply(x):
+        return [diag[i] * x[i] - sum(g_ * x[index[o]] for o, g_ in graph[n].items())
+                for i, n in enumerate(order)]
+    b = [injections.get(n, 0.0) for n in order]
+    x = [0.0] * len(order)
+    r, p = list(b), list(b)
+    rr = sum(v * v for v in r)
+    limit = (1e-24 * sum(v * v for v in b)) or 0.0
+    for _ in range(10 * len(order) + 10):
+        if rr <= limit:
+            break
+        ap = apply(p)
+        alpha = rr / sum(pi * a for pi, a in zip(p, ap))
+        x = [xi + alpha * pi for xi, pi in zip(x, p)]
+        r = [ri - alpha * a for ri, a in zip(r, ap)]
+        new = sum(v * v for v in r)
+        p = [ri + new / rr * pi for ri, pi in zip(r, p)]
+        rr = new
+    return {n: x[index[n]] for n in order}
 
 
 def engine_tcl(cases, out_path):
@@ -442,9 +572,18 @@ def state_changing(cell, pin_name):
                if isinstance(group, dict) for key in ("clocked_on", "enable", "clear", "preset"))
 
 
-def judge(cases, libs, margins=None):
-    """Attach the receiver margin: the library's own groups, else `margins` (a convention
-    source keyed by (cell, pin, state)), else none (observed)."""
+DESIGN_LABEL = "noise margin stated by the design documents"
+
+
+def judge(cases, libs, margins=None, design=None):
+    """Verdict per case, scope first. Out-of-scope cases are OBSERVED. A core case needs a
+    margin at EVERY receiver: the design's stated margin, else the library's own groups, else
+    `margins` (the PDK-curve convention keyed by (cell, pin, state)); a receiver without one
+    leaves the case NOT_MEASURED. A core case PASSes by bound only when the RC bound at every
+    receiver is within that receiver's margin (with the PDK holding resistance, whose chord
+    stays valid while the driver node moves less than HOLD_DEVIATION x VDD); otherwise it is
+    pending for simulation (resolve())."""
+    reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
     for case in cases:
         dlib, dcell = _cell(libs, case["driver"])
         dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
@@ -452,46 +591,182 @@ def judge(cases, libs, margins=None):
         for sink in case["sinks"]:
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
-            margin, basis = (library_margin(lib, pin, dpin, case["state"]), "liberty") if pin else (None, None)
+            margin, basis = None, None
+            if design and design.get(case["state"]) is not None:
+                margin, basis = design[case["state"]], DESIGN_LABEL
+            if margin is None and pin:
+                margin = library_margin(lib, pin, dpin, case["state"])
+                basis = "liberty" if margin is not None else None
             if margin is None and margins is not None:
                 found = margins.get((sink["cell"], sink["pin"], case["state"]))
                 if found is not None:
                     margin, basis = found, CONVENTION_LABEL
             sequential = bool(pin and (pin["clock"] or state_changing(cell, sink["pin"])))
-            receivers.append({"cell": sink["cell"], "inst": sink["inst"], "pin": sink["pin"], "margin_v": margin,
-                              "margin_basis": basis, "state_changing_input": sequential})
-        judged = [r for r in receivers if r["margin_v"] is not None]
+            bound = (case.get("rc_bound") or {}).get("nodes", {}).get(sink["node"])
+            receivers.append({"cell": sink["cell"], "inst": sink["inst"], "pin": sink["pin"], "node": sink["node"],
+                              "margin_v": margin, "margin_basis": basis, "bound_v": bound,
+                              "state_changing_input": sequential})
         case["receivers"] = receivers
-        if judged:
-            weakest = min(judged, key=lambda r: r["margin_v"])
-            case["margin_v"], case["margin_basis"] = weakest["margin_v"], weakest["margin_basis"]
-            # The formula is a bound: below the margin proves the victim safe; above it proves
-            # nothing until the victim is simulated (resolve()).
-            reach = (HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
-                     if case["holding_basis"] == HOLDING_LABEL else math.inf)
-            if case["peak_v"] <= weakest["margin_v"] and case["peak_v"] <= reach:
-                case["verdict"], case["verdict_basis"] = "PASS", "bound below margin"
-            else:
-                case["verdict"], case["verdict_basis"] = "NOT_MEASURED", "bound above margin; not simulated"
+        known = [r for r in receivers if r["margin_v"] is not None]
+        weakest = min(known, key=lambda r: r["margin_v"], default=None)
+        case["margin_v"] = weakest and weakest["margin_v"]
+        case["margin_basis"] = weakest and weakest["margin_basis"]
+        bounds = [r["bound_v"] for r in receivers if r["bound_v"] is not None]
+        case["bound_v"] = max(bounds) if bounds else None
+        if case["scope"] != "core":
+            _set(case, "OBSERVED", case["scope"], f"{case['scope']} victim: observed, outside the judged core scope")
+        elif not case["spef_complete"]:
+            _set(case, "NOT_MEASURED", "spef_incomplete", "the net's SPEF block is truncated (no *END)")
+        elif not case.get("annotated", True):
+            _set(case, "NOT_MEASURED", "unannotated", "OpenSTA reports the victim driver unannotated by the SPEF")
+        elif not case["aggressors"]:
+            _set(case, "PASS", "uncoupled", "no switching coupled neighbour in the complete SPEF block")
+        elif len(known) != len(receivers):
+            missing = [f"{r['cell']}/{r['pin']}" for r in receivers if r["margin_v"] is None]
+            _set(case, "NOT_MEASURED", "no_margin", "no noise margin at receiver " + ", ".join(sorted(set(missing))))
+        elif (case["rc_bound"].get("error") is None and case["holding_basis"] == HOLDING_LABEL
+              and case["rc_bound"]["driver_v"] <= reach
+              and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
+            _set(case, "PASS", "bound", "bound below margin")
         else:
-            case["margin_v"], case["margin_basis"], case["verdict"] = None, None, "OBSERVED"
+            _set(case, "NOT_MEASURED", "pending", "bound above margin; not simulated")
     return cases
+
+
+def _set(case, verdict, reason, basis):
+    case["verdict"], case["reason"], case["verdict_basis"] = verdict, reason, basis
+
+
+#: Discretisation allowance on a linear-deck peak (ngspice's adaptive transient samples the peak).
+LINEAR_ALLOWANCE = 1.02
+
+
+def linear_deck(cases, spef, *, start=1e-9):
+    """One ngspice deck bounding each case's bump on its exact extracted RC network: the
+    victim's SPEF resistors and ground capacitance, its driver held to the rail by the holding
+    (chord) resistance, and one copy per aggressor, where that aggressor is an ideal source
+    with its exponential edge at the coupling nodes themselves (no aggressor wire or driver
+    resistance) and every other coupling is a capacitor to ground. Receiver pin capacitance is
+    left out (it only lowers the bump). The network is linear and positive, so each copy's
+    peak at a node bounds that aggressor's contribution at any alignment, and their sum bounds
+    the bump; the chord conductance is at most the driver's own while the driver node moves
+    less than HOLD_DEVIATION x VDD. Returns (deck text, {case index: {node: [meas names]}},
+    stop time)."""
+    nets = spef["nets"]
+    lines, probes = ["* glitch linear RC bound"], {}
+    stop = 0.0
+    for c, case in enumerate(cases):
+        entry = nets[case["net"]]
+        root = entry["driver"]["node"]
+        watch = [root, *(s["node"] for s in case["sinks"])]
+        probes[c] = {}
+        total = entry["ground_f"] + sum(entry["coupling_f"].values())
+        for k, agg in enumerate(case["aggressors"]):
+            prefix = f"c{c}a{k}_"
+
+            def n(node, lumped=not entry["res"]):  # a net without resistors is one node
+                return prefix + _node(root if lumped else node)
+            for i, (a, b, ohm) in enumerate(entry["res"]):
+                lines.append(f"R{prefix}{i} {n(a)} {n(b)} {max(ohm, 1e-3):.9g}")
+            for i, (node, cap) in enumerate(entry["caps"]):
+                if cap > 0:
+                    lines.append(f"C{prefix}{i} {n(node)} 0 {cap:.9g}")
+            src = prefix + "src"
+            for i, (own, _, other_net, cap) in enumerate(entry["pairs"]):
+                if cap > 0:
+                    lines.append(f"CC{prefix}{i} {n(own)} {src if other_net == agg['net'] else 0} {cap:.9g}")
+            lines.append(f"RH{prefix} {n(root)} 0 {case['holding_ohm'] - case['wire_ohm']:.9g}")
+            tau = agg["ramp_s"] if agg["ramp_s"] > 0 else 1e-13
+            lines.append(f"V{prefix} {src} 0 EXP(0 {agg['swing_v']:.9g} {start:.9g} {tau:.9g} 1 {tau:.9g})")
+            for r, node in enumerate(dict.fromkeys(watch)):
+                name = f"m{c}_{k}_{r}"
+                lines.append(f".meas tran {name} MAX v({n(node)})")
+                probes[c].setdefault(node, []).append(name)
+            stop = max(stop, start + 20 * tau + 10 * (case["holding_ohm"]) * total)
+    return "\n".join(lines), probes, stop
+
+
+def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIMULATION_SECONDS):
+    """The linear RC bound (linear_deck) for core cases pending after the resistive bound, in
+    chunked decks side by side; a case within every receiver's margin passes ("linear bound"),
+    the rest stay pending for the full deck. Returns run statistics."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    run = bounded(run, time.monotonic() + seconds)
+    todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] == HOLDING_LABEL
+            and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
+    groups = [todo[i:i + chunk] for i in range(0, len(todo), chunk)]
+
+    def one(indexed):
+        index, group = indexed
+        text, probes, stop = linear_deck(group, spef)
+        place = folder / f"linear_{index:04d}"
+        place.mkdir(parents=True, exist_ok=True)
+        path = place / "linear.sp"
+        path.write_text(text + f"\n.option method=gear\n.tran {stop / 4000:.6g} {stop:.6g} 0 {stop / 4000:.6g}\n.end\n")
+        process = run(["ngspice", "-b", path], place)
+        if process is None or process.returncode:
+            return group, probes, None
+        values = {m.lower(): float(v) for m, v in
+                  re.findall(r"^\s*(m\d+_\d+_\d+)\s*=\s*([-+\d.eE]+)", process.stdout or "", re.M)}
+        return group, probes, values
+    started, decided = time.monotonic(), 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for group, probes, values in pool.map(one, enumerate(groups)):
+            if values is None:
+                continue
+            for c, case in enumerate(group):
+                peaks = {}
+                for node, names in probes[c].items():
+                    found = [values.get(name) for name in names]
+                    if None in found:
+                        peaks = None
+                        break
+                    peaks[node] = LINEAR_ALLOWANCE * sum(max(v, 0.0) for v in found)
+                if peaks is None:
+                    continue
+                root = spef["nets"][case["net"]]["driver"]["node"]
+                case["linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root)}
+                for r in case["receivers"]:
+                    r["bound_v"] = min(x for x in (r["bound_v"], peaks.get(r["node"])) if x is not None)
+                case["bound_v"] = max(r["bound_v"] for r in case["receivers"])
+                if peaks.get(root, math.inf) <= reach and all(r["bound_v"] <= r["margin_v"] for r in case["receivers"]):
+                    _set(case, "PASS", "linear_bound", "linear RC bound below margin")
+                    decided += 1
+    return {"pending": len(todo), "decks": len(groups), "passed": decided,
+            "seconds": time.monotonic() - started}
 
 
 def summary(cases, voltage):
     ranked = sorted(cases, key=lambda c: c["peak_v"], reverse=True)
-    failures = [c for c in ranked if c["verdict"] == "FAIL"]
-    sequential = [c for c in failures if any(r["state_changing_input"] for r in c["receivers"])]
-    simulated = [c for c in cases if c.get("simulation", {}).get("simulated_v") is not None]
-    worst = max(simulated, key=lambda c: c["simulation"]["receiver_max_v"] - c["margin_v"], default=None)
+    core = [c for c in cases if c["scope"] == "core"]
+    failures = [c for c in core if c["verdict"] == "FAIL"]
+    sequential = [c for c in failures if any(r["state_changing_input"] for r in c.get("failing_receivers", []))]
+    unresolved = [c for c in core if c["verdict"] == "NOT_MEASURED"]
+    simulated = [c for c in cases if (c.get("simulation") or {}).get("receiver_max_v") is not None]
+    worst = max((c for c in simulated if c["margin_v"] is not None),
+                key=lambda c: c["simulation"]["receiver_max_v"] - c["margin_v"], default=None)
+    reasons = {}
+    for case in unresolved:
+        reasons[case["reason"]] = reasons.get(case["reason"], 0) + 1
+    observed = {}
+    for case in cases:
+        if case["verdict"] == "OBSERVED":
+            observed[case["scope"]] = observed.get(case["scope"], 0) + 1
     return {"victims": len({c["net"] for c in cases}), "cases": len(cases),
-            "judged": sum(c["verdict"] != "OBSERVED" for c in cases),
-            "observed": sum(c["verdict"] == "OBSERVED" for c in cases),
-            "safe_by_bound": sum(c.get("verdict_basis") == "bound below margin" for c in cases),
+            "judged": len(core),
+            "observed": sum(observed.values()), "observed_by_scope": observed,
+            "uncoupled": sum(c["reason"] == "uncoupled" for c in core),
+            "safe_by_bound": sum(c["reason"] in ("bound", "linear_bound") for c in core),
+            "safe_by_linear_bound": sum(c["reason"] == "linear_bound" for c in core),
             "simulated": len(simulated),
-            "not_measured": sum(c["verdict"] == "NOT_MEASURED" for c in cases),
+            "passed_by_simulation": sum(c["verdict"] == "PASS" and c["reason"] == "simulated" for c in core),
+            "not_measured": len(unresolved), "unresolved_by_reason": reasons,
+            "unresolved_list": [_brief(c) for c in unresolved[:50]],
             "worst_simulated": None if worst is None else {
-                "net": worst["net"], "state": worst["state"], "bound_v": worst["peak_v"],
+                "net": worst["net"], "state": worst["state"], "bound_v": worst["bound_v"],
                 "simulated_receiver_v": worst["simulation"]["receiver_max_v"], "margin_v": worst["margin_v"],
                 "margin_basis": worst["margin_basis"], "verdict": worst["verdict"]},
             "violations": len(failures),
@@ -503,8 +778,9 @@ def summary(cases, voltage):
 
 
 def _brief(case):
-    return {k: case.get(k) for k in ("net", "state", "driver", "peak_v", "margin_v", "margin_basis",
-                                     "verdict", "verdict_basis", "holding_ohm", "holding_basis", "wire_ohm", "total_f")} | {
+    return {k: case.get(k) for k in ("net", "state", "scope", "driver", "peak_v", "bound_v", "margin_v",
+                                     "margin_basis", "verdict", "reason", "verdict_basis", "holding_ohm",
+                                     "holding_basis", "wire_ohm", "total_f")} | {
         "aggressors": len(case["aggressors"]),
         "coupling_f": sum(a["cc_f"] for a in case["aggressors"])}
 
@@ -638,8 +914,11 @@ def _node(name):
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
          slews=None):
-    """A transient deck: real cells for the victim driver, its receivers and every aggressor
-    driver; full SPEF RC and coupling of the victim and its aggressors."""
+    """A transient deck: real cells for the victim driver and its receivers; every aggressor
+    driver as its real cell when the cell has a PDK subcircuit and a drive plan, else as an
+    ideal source at its driver node switching with the aggressor's own edge (OpenSTA's
+    transition, as an exponential edge: no driver resistance, so at least as strong as the
+    real driver); full SPEF RC and coupling of the victim and its aggressors."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -711,19 +990,13 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             lines.append(f"C_{_node(net)}_{i} {_node(node)} 0 {cap:.9g}")
     seen = set()
     for net in involved:
-        for a, b, cap in (nets.get(net) or {}).get("coupling", []):
-            key = tuple(sorted((a, b)))
-            if key in seen:
+        for own, other, other_net, cap in (nets.get(net) or {}).get("pairs", []):
+            key = tuple(sorted((own, other)))
+            if key in seen or cap <= 0:
                 continue
             seen.add(key)
-            other = spef["node_net"].get(b if spef["node_net"].get(a) == net else a)
-            both = other in involved
-            na, nb = _node(a), _node(b)
-            if both:
-                lines.append(f"CC_{len(seen)} {na} {nb} {cap:.9g}")
-            else:
-                inside = na if spef["node_net"].get(a) in involved else nb
-                lines.append(f"CC_{len(seen)} {inside} 0 {cap:.9g}")
+            far = _node(other) if other_net in involved else "0"
+            lines.append(f"CC_{len(seen)} {_node(own)} {far} {cap:.9g}")
     # victim driver held at its rail
     victim = nets[case["net"]]
     drv = victim["driver"]
@@ -737,10 +1010,15 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
         adrv = entry["driver"]
-        alib, acell = _cell(libs, adrv["cell"])
-        aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
-        instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan,
-                 t_switch - shifts.get(agg["net"], 0.0), adrv.get("inst"))
+        at = t_switch - shifts.get(agg["net"], 0.0)
+        if _modelled(adrv, libs, ports, 1 if target_low else 0, toggle=True):
+            alib, acell = _cell(libs, adrv["cell"])
+            aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
+            instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan, at, adrv.get("inst"))
+        else:
+            v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
+            tau = agg["ramp_s"] if agg["ramp_s"] > 0 else edge / 10
+            lines.append(f"VA{k} {_node(adrv['node'])} 0 EXP({v0} {v1} {at:.9g} {tau:.9g} 1 {tau:.9g})")
         for j, sink in enumerate(entry["sinks"]):
             slib, scell = _cell(libs, sink["cell"])
             pin = scell["pins"].get(sink["pin"]) if scell else None
@@ -761,45 +1039,50 @@ def subckt_names(paths):
     return names
 
 
-def core_case(case, names):
-    """The victim's driver and every receiver are cells of `names` (the core-logic scope)."""
-    return all(cell and cell.lower() in names
-               for cell in [case["driver"], *(s["cell"] for s in case["sinks"])])
+def _modelled(driver, libs, ports, target, *, toggle):
+    """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit."""
+    if not driver or not driver.get("cell"):
+        return False
+    _, cell = _cell(libs, driver["cell"])
+    if cell is None or driver.get("pin") not in cell["pins"]:
+        return False
+    if ports is not None and driver["cell"].lower() not in ports:
+        return False
+    return drive_plan(cell, driver["pin"], target, toggle=toggle) is not None
+
+
+def deck_gap(case, spef, libs, ports=None):
+    """Why this victim has no deck, or None: the victim driver must be a modelled cell holding
+    its rail and every receiver a cell with a PDK subcircuit; an aggressor needs only a driver
+    node (an unmodelled one switches as an ideal source)."""
+    nets = spef["nets"]
+    victim = nets[case["net"]]
+    if not _modelled(victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False):
+        drv = victim["driver"] or {}
+        return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
+    for sink in victim["sinks"]:
+        if _cell(libs, sink["cell"])[1] is None or (ports is not None and sink["cell"].lower() not in ports):
+            return f"receiver {sink['cell']} has no library cell or PDK subcircuit"
+    for agg in case["aggressors"]:
+        if not (nets.get(agg["net"]) or {}).get("driver"):
+            return f"aggressor {agg['net']} has no driver node in the SPEF"
+    return None
 
 
 def simulatable(case, spef, libs, ports=None):
-    """Every cell of the deck has a drive plan and, when `ports` is given, a PDK subcircuit."""
-    nets = spef["nets"]
-    victim = nets[case["net"]]
-    if not victim["driver"] or not victim["driver"].get("cell"):
-        return False
-    groups = [(victim["driver"], 0 if case["state"] == "low" else 1, False)]
-    groups += [(nets[a["net"]]["driver"] if a["net"] in nets else None, 1 if case["state"] == "low" else 0, True)
-               for a in case["aggressors"]]
-    for driver, target, toggle in groups:
-        if not driver or not driver.get("cell"):
-            return False
-        _, cell = _cell(libs, driver["cell"])
-        if cell is None or drive_plan(cell, driver["pin"], target, toggle=toggle) is None:
-            return False
-        if ports is not None and driver["cell"].lower() not in ports:
-            return False
-    return all(_cell(libs, s["cell"])[1] is not None and (ports is None or s["cell"].lower() in ports)
-               for s in victim["sinks"])
+    return deck_gap(case, spef, libs, ports) is None
 
 
 def choose_samples(cases, spef, libs, count, ports=None):
-    """The `count` largest bumps, plus the weakest-driver and the longest-wire victims."""
-    usable = [c for c in cases if c["holding_basis"] in ("liberty", HOLDING_LABEL) and c["peak_v"] > 0
-              and all(a["ramp_basis"] in ("liberty", "sta") for a in c["aggressors"])
+    """Spot check of the bound where it decided: among core cases passed by bound, the `count`
+    closest to their margin, plus the weakest-driver and the longest-wire victims."""
+    usable = [c for c in cases if c.get("reason") in ("bound", "linear_bound") and c["aggressors"]
               and simulatable(c, spef, libs, ports)]
     picks, reasons = [], {}
-    for case in sorted(usable, key=lambda c: c["peak_v"], reverse=True)[:count]:
+    for case in sorted(usable, key=lambda c: c["bound_v"] / c["margin_v"], reverse=True)[:count]:
         picks.append(case)
-        reasons[id(case)] = "largest bump"
-    ties = [c for c in usable if c["holding_basis"] == HOLDING_LABEL]
+        reasons[id(case)] = "closest bound to margin"
     for pool, key, reason in ((usable, lambda c: c["holding_ohm"] - c["wire_ohm"], "weakest driver"),
-                              (ties, lambda c: c["peak_v"], "tie driver"),
                               (usable, lambda c: c["wire_ohm"], "longest wire")):
         if pool:
             best = max(pool, key=key)
@@ -810,13 +1093,14 @@ def choose_samples(cases, spef, libs, count, ports=None):
 
 
 def resolve(pending, seconds, simulate, workers=1):
-    """Tier 2: victims whose bound exceeds the margin are simulated, largest bound/margin first,
-    on `workers` parallel decks until `seconds` of wall time have passed; the simulated bump at
-    each receiver decides against that receiver's margin. A victim not reached, or without a
-    deck, stays NOT_MEASURED."""
+    """Tier 2: core victims whose bound exceeds a margin are simulated, largest bound/margin
+    first, on `workers` parallel decks. No deck starts after `seconds` of wall time, and the
+    simulate callable stops a running deck at that same deadline (settle()). Each receiver's
+    simulated bump decides against that receiver's margin; a victim not started, stopped, or
+    without a complete deck stays NOT_MEASURED with its reason."""
     import time
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-    ordered = sorted(pending, key=lambda item: item[0]["peak_v"] / item[0]["margin_v"], reverse=True)
+    ordered = sorted(pending, key=lambda item: (item[0]["bound_v"] or math.inf) / item[0]["margin_v"], reverse=True)
     deadline = time.monotonic() + seconds
     queue = list(ordered)
     timings = []
@@ -839,7 +1123,7 @@ def resolve(pending, seconds, simulate, workers=1):
                 timings.append(spent)
                 _decide(case, result)
     for case, _ in queue:
-        case["verdict_basis"] = "bound above margin; not reached within the run's simulation wall time"
+        _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
     return {"pending": len(ordered), "simulated_decks": len(timings), "not_reached": len(queue),
             "workers": max(1, workers), "wall_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
@@ -849,18 +1133,22 @@ def resolve(pending, seconds, simulate, workers=1):
 def _decide(case, result):
     case["simulation"] = result
     if result.get("receiver_max_v") is None:
-        case["verdict_basis"] = f"bound above margin; not simulated: {result.get('error', 'no receiver measured')}"
+        _set(case, "NOT_MEASURED", result.get("reason", "deck_incomplete"),
+             f"bound above margin; not simulated: {result.get('error', 'no receiver measured')}")
         return
-    failing = [r for r in case["receivers"] if r["margin_v"] is not None
-               and result["receivers_v"].get(f"{_sink_inst(case, r)}/{r['pin']}", 0.0) > r["margin_v"]]
-    case["verdict"] = "FAIL" if failing else "PASS"
-    case["verdict_basis"] = "simulated bump against the receiver margin"
-    case["failing_receivers"] = [{"cell": r["cell"], "pin": r["pin"], "margin_v": r["margin_v"],
+    measured = result["receivers_v"]
+    missing = [r for r in case["receivers"] if f"{r['inst']}/{r['pin']}" not in measured]
+    if missing:
+        _set(case, "NOT_MEASURED", "deck_incomplete",
+             f"the deck measured no bump at receiver {missing[0]['inst']}/{missing[0]['pin']}")
+        return
+    failing = [r for r in case["receivers"] if measured[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
+    case["bound_exceeded"] = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
+                              if r["bound_v"] is not None and measured[f"{r['inst']}/{r['pin']}"] > r["bound_v"] * (1 + 1e-6)]
+    _set(case, "FAIL" if failing else "PASS", "simulated", "simulated bump against every receiver's margin")
+    case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
+                                  "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
                                   "state_changing_input": r["state_changing_input"]} for r in failing]
-
-
-def _sink_inst(case, receiver):
-    return receiver.get("inst", "")
 
 
 def read_wrdata(path, columns):
@@ -874,6 +1162,18 @@ def read_wrdata(path, columns):
         if len(numbers) >= 2 * len(columns):
             rows.append((numbers[0], numbers[1::2][:len(columns)]))
     return rows
+
+
+def _stopped(process):
+    """`timeout` stopped the deck at the run's deadline (exit status 124, or killed)."""
+    return process is not None and process.returncode in (124, 137, -9)
+
+
+def _transient_complete(process, wave):
+    """ngspice's own completion: exit zero, no aborted transient, and a waveform written."""
+    return (process is not None and not process.returncode and wave.is_file()
+            and not re.search(r"^\s*tran simulation\(s\) aborted\s*$",
+                              (process.stdout or "") + "\n" + (process.stderr or ""), re.I | re.M))
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
@@ -896,17 +1196,21 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         deck_path = directory / f"{attempt}.sp"
         deck_path.write_text(body)
         process = run(["ngspice", "-b", deck_path], cwd)
-        if process is None or process.returncode or not wave.is_file():
+        if _stopped(process):
+            return {"error": f"ngspice {attempt} stopped at the run's wall time", "reason": "deck_timeout"}
+        if not _transient_complete(process, wave):
             # ngspice's own convergence aids, then one retry of the same circuit.
             wave.unlink(missing_ok=True)
             deck_path = directory / f"{attempt}_retry.sp"
             deck_path.write_text(body.replace(".option method=gear",
                                               ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
             process = run(["ngspice", "-b", deck_path], cwd)
-        if process is None or process.returncode or not wave.is_file():
+            if _stopped(process):
+                return {"error": f"ngspice {attempt} stopped at the run's wall time", "reason": "deck_timeout"}
+        if not _transient_complete(process, wave):
             tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
-            return {"error": f"ngspice {attempt} did not complete: {tail}"}
-        rows = []
+            return {"error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
+        rows, malformed = [], 0
         for line in wave.read_text().splitlines():
             try:
                 numbers = [float(x) for x in line.split()]
@@ -914,8 +1218,14 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                 continue
             if len(numbers) == len(columns) + 1:
                 rows.append((numbers[0], numbers[1:]))
-        if not rows:
-            return {"error": f"ngspice {attempt} wrote no waveform"}
+            elif numbers:
+                malformed += 1
+        if not rows or malformed:
+            return {"error": f"ngspice {attempt} waveform has {len(rows)} rows and {malformed} malformed",
+                    "reason": "deck_incomplete"}
+        if rows[-1][0] < stop * (1 - 1e-6):
+            return {"error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {stop:.4g} s",
+                    "reason": "deck_incomplete"}
         crossing = {}
         for k, agg in enumerate(case["aggressors"]):
             series = [(t, v[len(watch) + k]) for t, v in rows]
@@ -923,10 +1233,10 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                         if t > t_switch - 3e-9 and (a - vdd / 2) * (b - vdd / 2) <= 0 and a != b), None)
             if hit is not None:
                 crossing[agg["net"]] = hit
+        if len(crossing) != len(case["aggressors"]):
+            return {"error": f"an aggressor driver did not switch in the {attempt} pass", "reason": "deck_incomplete",
+                    "switched": len(crossing), "aggressors": len(case["aggressors"])}
         if attempt == "probe":
-            if len(crossing) != len(case["aggressors"]):
-                return {"error": "an aggressor driver did not switch in the probe pass",
-                        "switched": len(crossing), "aggressors": len(case["aggressors"])}
             target = max(crossing.values())
             shifts = {net: crossing[net] - target for net in crossing}
             continue
@@ -1024,14 +1334,15 @@ def stage_nodes(devices, pin, power, ground):
 
 
 def unity_gain_points(xs, ys, vdd):
-    """(VIL, VIH) of a full-swing transfer curve: the outermost inputs where |gain| = 1."""
+    """(VIL, VIH) of a full-swing transfer curve, swept either way: the outermost inputs where
+    |gain| = 1."""
     if len(xs) < 5 or abs(ys[0] - ys[-1]) < 0.8 * vdd:
         return None
     gains = [(ys[i + 1] - ys[i - 1]) / (xs[i + 1] - xs[i - 1]) for i in range(1, len(xs) - 1)]
-    steep = [i for i, gain in enumerate(gains, 1) if abs(gain) >= 1]
+    steep = [xs[i] for i, gain in enumerate(gains, 1) if abs(gain) >= 1]
     if not steep:
         return None
-    return xs[steep[0]], xs[steep[-1]]
+    return min(steep), max(steep)
 
 
 def characterize(libs, cells_path, models_path, devices, receivers, drivers, power, ground,
@@ -1082,29 +1393,36 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         holding, held = {}, {"error": repr(exc)}
     if not curves:
         return {}, holding, {"curves": 0, "holding": held}
-    wave = directory / "dc.txt"
+    # Swept up and down: a state-holding stage (a flop's asynchronous set or reset) flips only
+    # in the direction that leaves its held state.
+    waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
     vectors = [f"v({p})" for p in probes]
     deck = directory / "dc.sp"
     deck.write_text("\n".join(lines) + "\n.control\nset wr_singlescale\nset numdgt=7\n"
                     f"dc VIN 0 {vdd} {vdd / points:.9g}\n"
-                    f"wrdata {wave} " + " ".join(vectors) + "\n.endc\n.end\n")
+                    f"wrdata {waves['up']} " + " ".join(vectors) + "\n"
+                    f"dc VIN {vdd} 0 {-vdd / points:.9g}\n"
+                    f"wrdata {waves['down']} " + " ".join(vectors) + "\n.endc\n.end\n")
     process = run(["ngspice", "-b", deck], cwd)
-    if process is None or process.returncode or not wave.is_file():
+    if process is None or process.returncode or not waves["up"].is_file():
         raise RuntimeError("ngspice DC characterization did not complete")
-    rows = []
-    for line in wave.read_text().splitlines():
-        try:
-            numbers = [float(x) for x in line.split()]
-        except ValueError:
-            continue
-        if len(numbers) == len(vectors) + 1:
-            rows.append(numbers)
-    if not rows:
+    sweeps = {}
+    for direction, wave in waves.items():
+        rows = []
+        for line in (wave.read_text().splitlines() if wave.is_file() else []):
+            try:
+                numbers = [float(x) for x in line.split()]
+            except ValueError:
+                continue
+            if len(numbers) == len(vectors) + 1:
+                rows.append(numbers)
+        if rows:
+            sweeps[direction] = rows
+    if "up" not in sweeps:
         raise RuntimeError("ngspice DC characterization wrote no data")
-    xs = [r[0] for r in rows]
-    margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}}
-    for cell_name, pin, column, node, tie in curves:
-        points_ = unity_gain_points(xs, [r[column + 1] for r in rows], vdd)
+    margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps)}
+    for (cell_name, pin, column, node, tie), rows in ((c, r) for c in curves for r in sweeps.values()):
+        points_ = unity_gain_points([r[0] for r in rows], [r[column + 1] for r in rows], vdd)
         key = f"{cell_name}/{pin}"
         record = detail["pins"].setdefault(key, {"vil": None, "vih": None, "curves": 0, "nodes": set()})
         record["curves"] += 1
@@ -1229,10 +1547,12 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
 
 
 # ------------------------------------------------------------- orchestration
-def needs(spef, libs):
-    """Receiver pins whose library states no margin, and every victim driver's held state."""
+def needs(spef, libs, pads=frozenset()):
+    """Core receiver pins whose library states no margin, and every core victim driver's held state."""
     receivers, drivers = set(), set()
-    for case in victims(spef, libs):
+    for case in victims(spef, libs, pads=pads):
+        if case["scope"] != "core" or not case["aggressors"]:
+            continue
         dlib, dcell = _cell(libs, case["driver"])
         dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
         if dpin is not None:
@@ -1243,6 +1563,23 @@ def needs(spef, libs):
             if pin is not None and library_margin(lib, pin, dpin, case["state"]) is None:
                 receivers.add((sink["cell"], sink["pin"]))
     return receivers, drivers
+
+
+def unannotated_drivers(text):
+    """Driver pins OpenSTA's report_parasitic_annotation lists as (partially) unannotated, or
+    None when the report is absent."""
+    if not re.search(r"^Found \d+ unannotated drivers\.", text, re.M):
+        return None
+    found, section = set(), None
+    for line in text.splitlines():
+        if re.match(r"^Found \d+ (partially )?unannotated drivers\.", line):
+            section = True
+            continue
+        if section and line.startswith(" ") and not line.startswith("  "):
+            found.add(_plain(line.strip()))
+        elif section and not line.startswith(" "):
+            section = None
+    return found
 
 
 def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
@@ -1258,12 +1595,24 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
               "  if {[catch {get_property $pin slew_min_fall} fall]} {set fall NA}",
               "  puts \"SLEW [get_full_name $pin] $rise $fall\"",
-              "}", "exit"]
+              "  if {![catch {get_property $pin direction} dir] && $dir == \"output\"} {",
+              "    if {![catch {get_nets -of_objects $pin} net] && $net != \"\"} {",
+              "      set loads 0",
+              "      foreach other [get_pins -of_objects $net] {",
+              "        if {![catch {get_property $other direction} d] && $d == \"input\"} {incr loads}",
+              "      }",
+              "      if {[catch {get_property [get_cells -of_objects $pin] ref_name} ref]} {set ref NA}",
+              "      puts \"DRV [get_full_name $pin] $loads $ref\"",
+              "    }",
+              "  }",
+              "}", "report_parasitic_annotation -report_unannotated", "exit"]
     tcl.write_text("\n".join(lines) + "\n")
     process = run(["sta", "-no_init", "-no_splash", "-exit", tcl], directory)
     if process is None or process.returncode:
         return {}
-    slews = {}
+    slews = {"_unannotated": unannotated_drivers(process.stdout),
+             "_drivers": {_plain(pin): (int(loads), cell) for pin, loads, cell
+                          in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)}}
     for name, rise, fall in re.findall(r"^SLEW (\S+) (\S+) (\S+)$", process.stdout, re.M):
         try:
             values = (float(rise) * time_s, float(fall) * time_s)
@@ -1273,32 +1622,62 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     return slews
 
 
-def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None):
-    """SI2 engine over every victim of one corner; returns (spef, cases, summary).
-    `characterization(receivers, drivers)` supplies the PDK-cell DC margins and holding
-    resistances (the convention) for what the library does not state."""
+def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None, *,
+                   pads=frozenset(), design=None, workers=1, deck_run=None):
+    """SI2 engine over every victim of one corner; returns (spef, cases, summary). Scope is
+    decided first from the cells on each net (`pads`: IO pad cell names). `characterization
+    (receivers, drivers)` supplies the PDK-cell DC margins and holding resistances (the
+    convention) for what the design and the library do not state; `design` {state: V} is the
+    design's stated receiver noise margin."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     spef = read_spef(spef_path)
     margins = holding = None
     detail = None
     if characterization is not None:
-        margins, holding, detail = characterization(*needs(spef, libs))
-    cases = victims(spef, libs, holding, slews)
+        margins, holding, detail = characterization(*needs(spef, libs, pads))
+    unannotated = (slews or {}).get("_unannotated")
+    cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset())
     tcl = directory / "glitch_engine.tcl"
     engine_tcl(cases, tcl)
     process = run(["openroad", "-no_init", "-no_splash", "-exit", tcl], directory)
     if process is None or process.returncode:
         raise RuntimeError("OpenSTA noise_glitch_peak (openroad) did not complete")
     collect(cases, process.stdout)
-    judge(cases, libs, margins)
+    judge(cases, libs, margins, design)
     voltage = max(lib["voltage"] for lib in libs)
+    linear = tighten(cases, spef, directory / "linear", deck_run or run, reach=HOLD_DEVIATION * voltage,
+                     workers=workers)
     result = summary(cases, voltage)
+    result["linear"] = linear
+    result["annotation"] = annotation_gaps(spef, slews, pads)
     if detail is not None:
         result["characterization"] = detail
     result["aggressor_edges"] = {basis: sum(a["ramp_basis"] == basis for c in cases for a in c["aggressors"])
                                  for basis in ("sta", "liberty", "step (no driver arc)")}
+    result["zero_couplings"] = sum(e["zero_couplings"] for e in spef["nets"].values())
     return spef, cases, result
+
+
+def annotation_gaps(spef, slews, pads):
+    """Core drivers with loads whose net OpenSTA finds no parasitics for in the SPEF (they are
+    not victims of any case, so each is an unresolved core net). None when not checked."""
+    if slews is None:
+        return {"checked": False, "reason": "no netlist: OpenSTA annotation not checked"}
+    unannotated, drivers = slews.get("_unannotated"), slews.get("_drivers") or {}
+    if unannotated is None:
+        return {"checked": False, "reason": "OpenSTA printed no parasitic annotation report"}
+    in_spef = {_plain(f"{e['driver']['inst']}/{e['driver']['pin']}") for e in spef["nets"].values()
+               if e["driver"] and e["driver"].get("inst")}
+    missing = []
+    for pin in sorted(unannotated):
+        if "/" not in pin or pin in in_spef:
+            continue  # a port (outside the design) or a partly annotated net (its cases say so)
+        loads, cell = drivers.get(pin, (None, None))
+        if loads == 0 or cell in pads:
+            continue
+        missing.append({"driver": pin, "cell": cell, "loads": loads})
+    return {"checked": True, "unannotated_core_drivers": len(missing), "list": missing[:50]}
 
 
 def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
@@ -1320,11 +1699,26 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     return cells["path"], models["path"], {k.lower(): v for k, v in subckt_ports(text).items()}
 
 
+def bounded(run, deadline):
+    """`run` with every command stopped at `deadline` (time.monotonic()) by coreutils timeout."""
+    import time
+    from types import SimpleNamespace
+
+    def call(argv, cwd):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return SimpleNamespace(returncode=124, stdout="", stderr="the run's wall time had passed")
+        return run(["timeout", "-k", "10", f"{max(1, int(left))}", *argv], cwd)
+    return call
+
+
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
-    views, `workers` side by side, within `seconds` of wall time."""
+    views, `workers` side by side, every deck stopped at `seconds` of wall time."""
     import threading
+    import time
     folder = Path(folder)
+    run = bounded(run, time.monotonic() + seconds)
     views, lock, numbers = {}, threading.Lock(), itertools.count()
 
     def view(key, libs):
@@ -1343,8 +1737,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if found[0] is None:
             return {"error": found[1]}
         place, cells_path, models_path, ports = found
-        if not simulatable(case, spef, libs, ports):
-            return {"error": "a driver or receiver has no drive plan or PDK subcircuit"}
+        gap = deck_gap(case, spef, libs, ports)
+        if gap:
+            return {"error": gap, "reason": "no_deck"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              folder / f"deck_{next(numbers):04d}", run, place, slews)
 
@@ -1393,11 +1788,15 @@ def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, w
 
 
 def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, directory, run, *,
-              count=10, extra=(), slews=None, workers=1):
-    """ngspice decks of real PDK cells and the SPEF RC for the sampled victims, `workers` side
-    by side: the analytic bump must bound the simulated one on every deck."""
+              count=10, extra=(), slews=None, workers=1, seconds=SIMULATION_SECONDS):
+    """Spot check of the bound where it passed victims: ngspice decks of the PDK cells and the
+    SPEF RC, `workers` side by side, stopped at `seconds`; at every receiver the RC bound must
+    be at least the simulated bump. Any deck that contradicts it is reported, and the row then
+    cannot pass on bounds."""
+    import time
     from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
+    run = bounded(run, time.monotonic() + seconds)
     cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
     samples = choose_samples(cases, spef, libs, count, ports)
     chosen = {id(c) for c, _ in samples}
@@ -1406,6 +1805,7 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
             if case["net"] == net and id(case) not in chosen and simulatable(case, spef, libs, ports):
                 samples.append((case, "requested"))
                 chosen.add(id(case))
+
     def deck(indexed):
         index, (case, _) = indexed
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
@@ -1415,20 +1815,21 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     rows = []
     for (case, reason), result in zip(samples, results):
         row = {"net": case["net"], "state": case["state"], "reason": reason, "driver": case["driver"],
-               "aggressors": len(case["aggressors"]), "analytic_v": case["peak_v"],
+               "aggressors": len(case["aggressors"]), "estimate_v": case["peak_v"], "bound_v": case["bound_v"],
                "holding_ohm": case["holding_ohm"], "wire_ohm": case["wire_ohm"], **result}
-        if "simulated_v" in row:
-            row["analytic_over_simulated"] = (row["analytic_v"] / row["simulated_v"]
-                                              if row["simulated_v"] > 0 else None)
-            row["bounds"] = row["analytic_v"] >= row["simulated_v"]
+        if result.get("receivers_v") is not None:
+            pairs = [(r["bound_v"], result["receivers_v"].get(f"{r['inst']}/{r['pin']}")) for r in case["receivers"]]
+            row["bounds"] = all(b is not None and v is not None and b * (1 + 1e-6) >= v for b, v in pairs)
+            ratios = [b / v for b, v in pairs if b is not None and v]
+            row["bound_over_simulated"] = min(ratios) if ratios else None
         rows.append(row)
-    done = [r for r in rows if "simulated_v" in r]
+    done = [r for r in rows if "bounds" in r]
     return {"decks": len(rows), "simulated": len(done),
             "bound_violations": sum(not r["bounds"] for r in done),
-            "min_ratio": min((r["analytic_over_simulated"] for r in done
-                              if r["analytic_over_simulated"] is not None), default=None),
-            "max_ratio": max((r["analytic_over_simulated"] for r in done
-                              if r["analytic_over_simulated"] is not None), default=None),
+            "min_ratio": min((r["bound_over_simulated"] for r in done if r["bound_over_simulated"] is not None),
+                             default=None),
+            "max_ratio": max((r["bound_over_simulated"] for r in done if r["bound_over_simulated"] is not None),
+                             default=None),
             "rows": rows}
 
 
@@ -1437,11 +1838,41 @@ def subprocess_runner(argv, cwd):
     return subprocess.run([str(a) for a in argv], cwd=str(cwd), capture_output=True, text=True)
 
 
+def row_verdict(corners, correlation=None, extra_unresolved=None):
+    """The check's value, in this order: any confirmed core FAIL gives the failure count; else
+    any unresolved core case (or core net, or a spot check that contradicts the bound) leaves
+    the value absent (NOT_MEASURED) with counts by reason; else, with every core case
+    resolved, 0. Returns (count or None, {reason: count})."""
+    failing = sum(c["violations"] for c in corners)
+    reasons = dict(extra_unresolved or {})
+    for corner in corners:
+        for reason, number in corner.get("unresolved_by_reason", {}).items():
+            reasons[reason] = reasons.get(reason, 0) + number
+        annotation = corner.get("annotation") or {}
+        if annotation.get("checked") is False and annotation.get("reason", "").startswith("OpenSTA"):
+            reasons["annotation_unchecked"] = reasons.get("annotation_unchecked", 0) + 1
+        if annotation.get("unannotated_core_drivers"):
+            reasons["unannotated"] = reasons.get("unannotated", 0) + annotation["unannotated_core_drivers"]
+        contradicted = sum(1 for c in corner.get("bound_exceeded_list", []))
+        if contradicted:
+            reasons["bound_contradicted"] = reasons.get("bound_contradicted", 0) + contradicted
+    if correlation and correlation.get("bound_violations"):
+        reasons["bound_contradicted"] = reasons.get("bound_contradicted", 0) + correlation["bound_violations"]
+    if not any(c["judged"] for c in corners):
+        reasons["no_core_cases"] = 1
+    if failing:
+        return failing, reasons
+    return (None if reasons else 0), reasons
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--spef", required=True)
     parser.add_argument("--lib", action="append", required=True)
+    parser.add_argument("--pad-lib", action="append", default=[],
+                        help="an IO pad library: its cells are pad cells (their victims are observed)")
+    parser.add_argument("--design-margin", type=float, help="the design's stated receiver noise margin (V)")
     parser.add_argument("--cell-spice", action="append", default=[])
     parser.add_argument("--tech-dir")
     parser.add_argument("--power", default="VDD")
@@ -1459,33 +1890,42 @@ def main(argv=None):
     args = parser.parse_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    libs = [read_liberty(path) for path in args.lib]
-    slews = (sta_slews(args.lib, args.netlist, args.sdc, args.spef, args.top, libs[0]["time_s"],
+    paths = [*args.lib, *[p for p in args.pad_lib if p not in args.lib]]
+    libs = [read_liberty(path) for path in paths]
+    pads = frozenset(name for lib in libs if lib["path"] in set(map(str, args.pad_lib)) for name in lib["cells"])
+    design = {"low": args.design_margin, "high": args.design_margin} if args.design_margin is not None else None
+    slews = (sta_slews(paths, args.netlist, args.sdc, args.spef, args.top, libs[0]["time_s"],
                        subprocess_runner, out) if args.netlist and args.top else None)
     characterization = (characterizer(libs, args.cell_spice, args.tech_dir, args.power, args.ground,
                                       out / "pdk_dc", subprocess_runner, args.workers)
                         if args.pdk_margins and args.cell_spice and args.tech_dir else None)
-    spef, cases, result = analyze_corner(args.spef, libs, subprocess_runner, out, characterization, slews)
-    pending = [(c, ("corner", spef, libs, slews)) for c in cases if c["verdict"] == "NOT_MEASURED"]
+    spef, cases, result = analyze_corner(args.spef, libs, subprocess_runner, out, characterization, slews,
+                                         pads=pads, design=design, workers=args.workers)
+    pending = [(c, ("corner", spef, libs, slews)) for c in cases if c.get("reason") == "pending"]
     if pending and args.cell_spice and args.tech_dir:
         first = result
         tier2 = settle(pending, cell_sources=args.cell_spice, tech_dir=args.tech_dir, power=args.power,
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
                        seconds=args.seconds, workers=args.workers)
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
-        for key in ("characterization", "aggressor_edges"):
+        for key in ("characterization", "aggressor_edges", "annotation", "zero_couplings", "linear"):
             if key in first:
                 result[key] = first[key]
-    report = {"assumptions": ASSUMPTIONS, "spef": args.spef, "libraries": args.lib, **result}
+    result["bound_exceeded_list"] = [_brief(c) for c in cases if c.get("bound_exceeded")]
+    report = {"assumptions": ASSUMPTIONS, "spef": args.spef, "libraries": paths, **result}
     if args.cell_spice and args.tech_dir:
         report["spice_correlation"] = correlate(spef, cases, libs, args.cell_spice, args.tech_dir,
                                                 args.power, args.ground, out / "spice", subprocess_runner,
                                                 count=args.samples, extra=args.extra_net, slews=slews,
-                                                workers=args.workers)
+                                                workers=args.workers, seconds=args.seconds)
+    count, reasons = row_verdict([result], report.get("spice_correlation"))
+    report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
+                         "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}
     (out / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     (out / "glitch_cases.json").write_text(json.dumps(cases, indent=1, default=str) + "\n")
-    print(json.dumps({k: report.get(k) for k in ("victims", "judged", "observed", "safe_by_bound", "simulated",
-                                                 "not_measured", "violations", "peak_max_v")}))
+    print(json.dumps({**{k: report.get(k) for k in ("victims", "judged", "observed", "safe_by_bound", "simulated",
+                                                    "not_measured", "violations", "peak_max_v")},
+                      "verdict": report["verdict"]}))
     return 0
 
 

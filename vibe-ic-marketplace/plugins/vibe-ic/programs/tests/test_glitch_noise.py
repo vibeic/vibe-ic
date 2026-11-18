@@ -1,4 +1,5 @@
 import math
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,6 +99,13 @@ SPEF = """*SPEF "ieee 1481-1999"
 """
 
 
+def pdk_holding(ohm):
+    """A characterization that states the PDK holding resistance of every driver."""
+    def characterization(receivers, drivers):
+        return {}, {key: ohm for key in drivers}, {}
+    return characterization
+
+
 def library(tmp_path, vil=0, vih=5):
     path = tmp_path / "probe.lib"
     path.write_text(LIBERTY % {"vil": vil, "vih": vih})
@@ -166,13 +174,15 @@ def test_linear_ramp_of_the_time_constant_bounds_an_exponential_edge():
         assert ramp(tau) >= exponential(tau)
 
 
-def test_rail_to_rail_library_levels_give_no_margin_so_victims_are_observed(tmp_path):
+def test_rail_to_rail_library_levels_leave_core_victims_unresolved_not_observed(tmp_path):
     libs = [library(tmp_path)]
     _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run")
-    assert result["judged"] == 0 and result["violations"] == 0
-    assert {c["verdict"] for c in cases} == {"OBSERVED"}
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert victim and {c["verdict"] for c in victim} == {"NOT_MEASURED"}
+    assert {c["reason"] for c in victim} == {"no_margin"}
+    assert result["judged"] == len(victim) and result["violations"] == 0
+    assert glitch.row_verdict([result]) == (None, {"no_margin": len(victim)})
     assert result["peak_max_v"] > 0
-
 
 def test_library_margin_judges_and_seeded_aggressor_fails(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
@@ -332,17 +342,17 @@ def test_characterize_reads_simulated_curves_and_tie_holding(tmp_path):
 
 def test_bound_below_margin_passes_and_simulation_decides_the_rest(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
-    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run")
+    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
     assert result["safe_by_bound"] == result["judged"] and result["not_measured"] == 0
-    cases = [dict(c, peak_v=2.0, verdict="NOT_MEASURED", verdict_basis="x") for c in cases if c["net"] == "victim"]
+    assert glitch.row_verdict([result]) == (0, {})
+    cases = [dict(c, bound_v=2.0, verdict="NOT_MEASURED", reason="pending") for c in cases if c["net"] == "victim"]
     first, second = cases[0], cases[1]
     stats = glitch.resolve([(first, None)], 60, lambda case, _: {
         "simulated_v": 0.4, "receiver_max_v": 0.4, "receivers_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}}, 4)
-    assert first["verdict"] == "PASS" and stats["simulated_decks"] == 1 and stats["workers"] == 4
+    assert first["verdict"] == "PASS" and first["reason"] == "simulated" and stats["workers"] == 4
     stats = glitch.resolve([(second, None)], 0, lambda case, _: {})
-    assert second["verdict"] == "NOT_MEASURED" and "wall time" in second["verdict_basis"]
+    assert second["verdict"] == "NOT_MEASURED" and second["reason"] == "not_reached"
     assert stats["not_reached"] == 1
-
 
 def test_a_victim_without_a_deck_stays_not_measured(tmp_path):
     libs = [library(tmp_path, vil=0.01, vih=4.99)]
@@ -366,8 +376,9 @@ def test_tie_driven_neighbours_are_static_not_aggressors(tmp_path):
     path = tmp_path / "tie.spef"
     path.write_text(SPEF.replace("*I *5:Y O *D INV", "*I *5:Y O *D TIEL"))
     _, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "tie")
-    assert not [c for c in cases if c["net"] == "victim"]
-
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert victim and all(not c["aggressors"] and c["static_neighbours"] == ["aggr"] for c in victim)
+    assert {(c["verdict"], c["reason"]) for c in victim} == {("PASS", "uncoupled")}
 
 def test_pdk_holding_resistance_wins_and_caps_the_bound_it_can_pass(tmp_path):
     libs = [library(tmp_path, vil=4.9, vih=0.1)]
@@ -383,24 +394,210 @@ def test_pdk_holding_resistance_wins_and_caps_the_bound_it_can_pass(tmp_path):
 
 
 def test_sta_slews_set_the_aggressor_edge(tmp_path):
-    libs = [library(tmp_path)]
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
     slews = {"u_agg/Y": (0.3e-9, 0.25e-9)}
-    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", None, slews)
+    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0), slews)
     low = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
     assert low["aggressors"][0]["ramp_basis"] == "sta"
     assert low["aggressors"][0]["ramp_s"] == pytest.approx(glitch.slew_tau_s(libs[0], 0.3e-9))
     assert result["aggressor_edges"]["sta"] >= 1
-    # A victim whose aggressor edges come from OpenSTA is still a correlation sample.
+    # The spot check samples victims the bound passed.
     samples = glitch.choose_samples(cases, glitch.read_spef(spef(tmp_path)), libs, 10)
     assert any(case is low for case, _ in samples)
 
+def test_scope_is_decided_from_pad_identity_before_judging(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    scope = lambda drv, sinks: glitch.net_scope(  # noqa: E731
+        {"driver": drv and {"cell": drv}, "sinks": [{"cell": c} for c in sinks]}, {"PADIN"})
+    assert scope("INV", ["NAND2"]) == "core"
+    assert scope("PADIN", ["INV"]) == "pad" and scope("INV", ["PADIN"]) == "pad"
+    assert scope(None, ["INV"]) == "port" and scope("INV", []) == "no_receiver"
+    # A core victim whose cell has no model is unresolved, not out of scope.
+    path = tmp_path / "unknown.spef"
+    path.write_text(SPEF.replace("*I *4:A I *D INV", "*I *4:A I *D MYSTERY"))
+    _, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "u", pdk_holding(100.0))
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {c["scope"] for c in victim} == {"core"} and {c["reason"] for c in victim} == {"no_margin"}
+    # The same receiver as a pad cell is observed.
+    _, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "p", pdk_holding(100.0),
+                                             pads=frozenset({"MYSTERY"}))
+    assert {c["verdict"] for c in cases if c["net"] == "victim"} == {"OBSERVED"}
+    assert result["observed_by_scope"] == {"pad": 2} and result["judged"] == 0
+    assert glitch.row_verdict([result]) == (None, {"no_core_cases": 1})
 
-def test_core_scope_is_standard_cell_driver_and_receivers(tmp_path):
-    cells = tmp_path / "cells.spice"
-    cells.write_text(".SUBCKT inv A Y VDD VSS\n.ends\n.subckt nand2 A B Y VDD VSS\n.ends\n")
-    names = glitch.subckt_names([cells])
-    assert names == {"inv", "nand2"}
-    assert glitch.core_case({"driver": "INV", "sinks": [{"cell": "nand2"}]}, names)
-    assert not glitch.core_case({"driver": "INV", "sinks": [{"cell": "pad_in"}]}, names)
-    assert not glitch.core_case({"driver": "pad_in", "sinks": [{"cell": "inv"}]}, names)
-    assert not glitch.core_case({"driver": None, "sinks": [{"cell": "inv"}]}, names)
+def test_verdict_order_fail_then_unresolved_then_complete_pass():
+    corner = {"violations": 0, "judged": 4, "unresolved_by_reason": {}}
+    assert glitch.row_verdict([corner]) == (0, {})
+    assert glitch.row_verdict([dict(corner, unresolved_by_reason={"no_deck": 2})]) == (None, {"no_deck": 2})
+    # A confirmed failure wins over unresolved cases, which stay reported.
+    assert glitch.row_verdict([dict(corner, violations=1, unresolved_by_reason={"no_deck": 2})]) == (1, {"no_deck": 2})
+    assert glitch.row_verdict([corner], {"bound_violations": 1}) == (None, {"bound_contradicted": 1})
+    assert glitch.row_verdict([dict(corner, judged=0)]) == (None, {"no_core_cases": 1})
+    assert glitch.row_verdict([dict(corner, annotation={"checked": True, "unannotated_core_drivers": 3})]) == (
+        None, {"unannotated": 3})
+
+
+def test_every_receiver_needs_its_own_margin(tmp_path):
+    libs = [library(tmp_path)]
+
+    def characterization(receivers, drivers):  # only the inverter input has a curve
+        return ({("INV", "A", s): 2.0 for s in ("low", "high")}, {key: 100.0 for key in drivers}, {})
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", characterization)
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {c["reason"] for c in victim} == {"no_margin"}
+    assert all("DFF/CLK" in c["verdict_basis"] for c in victim)
+
+
+def test_design_stated_margin_takes_precedence(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0),
+                                        design={"low": 0.0001, "high": 0.0001})
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {r["margin_basis"] for c in victim for r in c["receivers"]} == {glitch.DESIGN_LABEL}
+    assert {c["reason"] for c in victim} == {"pending"}
+
+
+def test_remote_capacitance_behind_a_resistor_cannot_pass_by_bound(tmp_path):
+    """The reviewer's control: 20 fF coupling at the receiver, 2 fF local, 2 pF behind 100 kohm.
+    The lumped estimate is tiny; the RC bound ignores ground capacitance and stays high."""
+    libs = [library(tmp_path, vil=1.925, vih=2.7125)]
+    path = tmp_path / "remote.spef"
+    path.write_text(SPEF.replace("""*CAP
+1 *3:Y 0.001
+2 *1:1 0.002
+3 *4:A 0.001
+4 *1:1 *2:1 0.004
+*RES
+1 *3:Y *1:1 100
+2 *1:1 *4:A 50
+3 *1:1 *6:CLK 400""", """*CAP
+1 *4:A 0.002
+2 *1:2 2.0
+3 *4:A *2:1 0.020
+*RES
+1 *3:Y *4:A 10
+2 *4:A *1:2 100000
+3 *4:A *6:CLK 10""").replace("2 *2:1 *1:1 0.004", "2 *2:1 *4:A 0.020"))
+    _, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "r", pdk_holding(3000.0),
+                                        {"u_agg/Y": (0.1e-9, 0.1e-9), "_unannotated": set()})
+    low = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    assert low["peak_v"] < 0.2  # the lumped single-pole estimate
+    assert low["bound_v"] > 1.925 and low["reason"] == "pending"
+
+
+def test_coupling_listed_only_in_the_neighbour_block_is_counted(tmp_path):
+    path = tmp_path / "one_side.spef"
+    path.write_text(SPEF.replace("4 *1:1 *2:1 0.004\n", ""))
+    nets = glitch.read_spef(path)["nets"]
+    assert nets["victim"]["coupling_f"] == {"aggr": pytest.approx(4e-15)}
+    assert nets["aggr"]["coupling_f"] == {"victim": pytest.approx(4e-15)}
+    both = glitch.read_spef(spef(tmp_path))["nets"]  # listed in both blocks: one capacitor
+    assert both["victim"]["coupling_f"] == {"aggr": pytest.approx(4e-15)}
+
+
+def test_truncated_spef_block_is_unresolved(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    path = tmp_path / "cut.spef"
+    path.write_text(SPEF.replace("3 *1:1 *6:CLK 400\n*END", "3 *1:1 *6:CLK 400"))
+    _, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "c", pdk_holding(100.0))
+    assert {c["reason"] for c in cases if c["net"] == "victim"} == {"spef_incomplete"}
+    assert glitch.row_verdict([result])[0] is None
+
+
+def test_unannotated_core_driver_is_an_unresolved_net(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    report = "Found 3 unannotated drivers.\n u_x/Y\n u_q/Y\n in_port\nFound 0 partially unannotated drivers.\n"
+    slews = {"_unannotated": glitch.unannotated_drivers(report),
+             "_drivers": {"u_x/Y": (2, "INV"), "u_q/Y": (0, "DFF")}}
+    _, _, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "a", pdk_holding(100.0), slews)
+    assert result["annotation"]["unannotated_core_drivers"] == 1  # unloaded output and port skipped
+    assert glitch.row_verdict([result]) == (None, {"unannotated": 1})
+    assert glitch.unannotated_drivers("no report") is None
+
+
+def _fake_ngspice(stop_at=None, aborted=False, status=0):
+    """ngspice standing in: writes each wrdata vector with the aggressor driver switching."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        wave = re.search(r"wrdata (\S+) (.*)", deck)
+        columns = wave[2].split()
+        t_end = float(re.search(r"tran 2p (\S+)", deck)[1]) if stop_at is None else stop_at
+        rows = []
+        for i in range(201):
+            t = t_end * i / 200
+            values = []
+            for name in columns:
+                if "adrv" in name or "n_u_agg" in name:
+                    values.append(5.0 if t > 6e-9 else 0.0)
+                else:
+                    values.append(0.3 if 6e-9 < t < 7e-9 else 0.0)
+            rows.append(" ".join(f"{x:.6g}" for x in [t, *values]))
+        Path(wave[1]).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=status, stdout="tran simulation(s) aborted\n" if aborted else "", stderr="")
+    return run
+
+
+def test_partial_or_aborted_transient_is_not_read(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    args = (parsed, libs, "cells.sp", "models.sp", "VDD", "VSS", ports)
+    full = glitch.simulate_case(case, *args, tmp_path / "ok", _fake_ngspice(), tmp_path)
+    assert full["receiver_max_v"] == pytest.approx(0.3)
+    short = glitch.simulate_case(case, *args, tmp_path / "short", _fake_ngspice(stop_at=10e-9), tmp_path)
+    assert short["reason"] == "deck_incomplete" and "ended at" in short["error"]
+    aborted = glitch.simulate_case(case, *args, tmp_path / "abort", _fake_ngspice(aborted=True), tmp_path)
+    assert aborted["reason"] == "deck_incomplete"
+    stopped = glitch.simulate_case(case, *args, tmp_path / "stop", _fake_ngspice(status=124), tmp_path)
+    assert stopped["reason"] == "deck_timeout"
+    glitch._decide(case, stopped)
+    assert case["verdict"] == "NOT_MEASURED" and case["reason"] == "deck_timeout"
+
+
+def test_bounded_runner_stops_decks_at_the_deadline():
+    import time
+    seen = []
+    run = glitch.bounded(lambda argv, cwd: seen.append(argv) or SimpleNamespace(returncode=0), time.monotonic() + 50)
+    run(["ngspice", "-b", "x.sp"], ".")
+    assert seen[0][:3] == ["timeout", "-k", "10"] and seen[0][-3:] == ["ngspice", "-b", "x.sp"]
+    late = glitch.bounded(lambda argv, cwd: pytest.fail("started after the deadline"), time.monotonic() - 1)
+    assert late(["ngspice"], ".").returncode == 124
+
+
+def test_unmodelled_aggressor_driver_is_an_ideal_source_with_its_edge(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    assert glitch.deck_gap(case, parsed, libs, ports) is None
+    text, _, drivers = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", {"dff": ports["dff"], "inv": ports["inv"]},
+                                   t_switch=6e-9, shifts={})
+    assert "Xadrv0" in text
+    del ports["inv"]  # the aggressor's (and victim's) cell has no subcircuit
+    assert "victim driver INV/Y" in glitch.deck_gap(case, parsed, libs, ports)
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ports["dff"]}
+    agg_spef = glitch.read_spef(spef(tmp_path))
+    agg_spef["nets"]["aggr"]["driver"]["cell"] = "PADIN"
+    text, _, _ = glitch.deck(case, agg_spef, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert "VA0 n_u_agg_Y 0 EXP(0.0 5" in text and "Xadrv0" not in text
+
+
+def test_linear_rc_bound_tier(tmp_path):
+    libs = [library(tmp_path, vil=0.01, vih=4.99)]
+    parsed = glitch.read_spef(spef(tmp_path))
+
+    def ngspice(argv, cwd):
+        names = re.findall(r"^\.meas tran (\S+) MAX", Path(argv[-1]).read_text(), re.M)
+        return SimpleNamespace(returncode=0, stdout="\n".join(f"{n} = 1.0e-03 at= 6e-09" for n in names), stderr="")
+
+    def runner(argv, cwd):
+        return ngspice(argv, cwd) if argv[0] == "ngspice" or "ngspice" in argv else engine(argv, cwd)
+    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, runner, tmp_path / "run", pdk_holding(100.0))
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {c["reason"] for c in victim} == {"linear_bound"} and result["safe_by_linear_bound"] == len(victim)
+    text, probes, stop = glitch.linear_deck(victim[:1], parsed)
+    assert "RHc0a0_ c0a0_n_u_drv_Y 0 100" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
+    assert stop > 1e-9 and set(probes[0]) == {"u_drv:Y", "u_rcv:A", "u_ff:CLK"}

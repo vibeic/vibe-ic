@@ -309,9 +309,12 @@ class GlitchNoise(Step):
             raise StepException(f"NOT_MEASURED: glitch analysis did not complete: {exc!r}") from exc
 
     def measure(self, state_in):
-        from flow_native_adapters import Commands
+        import re
+        import time
+        from flow_native_adapters import Commands, container_cpus
         import glitch_noise as glitch
 
+        started = time.monotonic()
         root = Path(self.step_dir).resolve()
         spefs = state_in.get(DesignFormat.SPEF)
         if not isinstance(spefs, dict) or not spefs:
@@ -320,16 +323,28 @@ class GlitchNoise(Step):
         run = lambda argv, cwd: commands.run(argv, cwd=cwd)  # noqa: E731
         parsed, report, metrics = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}, {}
         default = self.config["DEFAULT_CORNER"]
-        # Core logic only: the standard cells' SPICE. A case whose driver or receiver is an IO
-        # pad cell has no PDK subcircuit here and stays observed; the pad ring is a follow-up.
+        # The standard cells' SPICE: the deck and characterisation views of the core logic.
         cells = list(dict.fromkeys(map(str, self.config.get("CELL_SPICE_MODELS") or [])))
         tech = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / "libs.tech/ngspice"
         netlist, sdc = state_in.get(DesignFormat.NETLIST), state_in.get(DesignFormat.SDC)
-        from flow_native_adapters import container_cpus
+        # Scope is decided first, from pad identity: the cells of the PDK's IO pad library and
+        # LEF macros. Victims touching them are observed; everything else is the judged core.
+        pad_libs = {str(p) for paths in (self.config.get("PAD_LIBS") or {}).values() for p in paths}
+        pads = set(self.config.get("PAD_CORNER") or []) | set(self.config.get("PAD_FILLERS") or [])
+        for lef in self.config.get("PAD_LEFS") or []:
+            try:
+                pads |= set(re.findall(r"^\s*MACRO\s+(\S+)", Path(str(lef)).read_text(errors="replace"), re.M))
+            except OSError:
+                pass
+        design, design_note = design_margin(self.config.get("DESIGN_DIR"))
+        report["design_margin"] = {"value": design, "note": design_note}
 
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
         characterized, analysed, spef_paths = {}, [], {}
+        extra = {}
+        if design_note.startswith("conflicting"):
+            extra["design_margin_conflict"] = 1
         for corner in self.config["STA_CORNERS"]:
             _, libs, _, _ = self.toolbox.get_timing_files_categorized(self.config, corner)
             views = self.toolbox.filter_views(self.config, spefs, corner)
@@ -337,6 +352,8 @@ class GlitchNoise(Step):
                 raise StepException(f"NOT_MEASURED: corner {corner} has no Liberty or SPEF view")
             spef_paths[corner] = views[0]
             libraries = [parsed.setdefault(str(p), glitch.read_liberty(p)) for p in libs]
+            corner_pads = frozenset(pads | {name for lib in libraries if lib["path"] in pad_libs
+                                            for name in lib["cells"]})
             characterization = None
             if cells and tech.is_dir():
                 key = tuple(map(str, libs))
@@ -360,67 +377,99 @@ class GlitchNoise(Step):
                                          run, root / corner)
             try:
                 spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
-                                                            characterization, slews)
+                                                            characterization, slews, pads=corner_pads,
+                                                            design=design, workers=container_cpus(),
+                                                            deck_run=deck_run)
             except RuntimeError as exc:
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
             analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
+        # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
+        # side on the container's CPUs, every deck stopped at the run's wall time.
+        pending = [(case, (key, spef, libraries, slews))
+                   for corner, spef, cases, libraries, key, _, slews in analysed
+                   for case in cases if case.get("reason") == "pending"]
+        if cells and tech.is_dir():
+            report["tier2"] = glitch.settle(
+                pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
+                ground=self.config["GND_PIN"], folder=root / "tier2",
+                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=container_cpus())
+        else:
+            extra["no_cell_spice"] = len(pending)
+        for corner, spef, cases, libraries, key, _, slews in analysed:
             if corner == default and cells and tech.is_dir():
                 try:
                     report["spice_correlation"] = glitch.correlate(
                         spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
                         self.config["GND_PIN"], root / "spice", deck_run, slews=slews,
-                        workers=container_cpus())
-                except Exception as exc:  # the correlation is evidence about the method, not the verdict
+                        workers=container_cpus(), seconds=600)
+                except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
-        # Tier 2: a bound above the margin is decided by simulating that victim, decks side by
-        # side on the container's CPUs within the run's wall time.
-        pending = [(case, (key, spef, libraries, slews))
-                   for corner, spef, cases, libraries, key, _, slews in analysed
-                   for case in cases if case["verdict"] == "NOT_MEASURED"]
-        if cells and tech.is_dir():
-            report["tier2"] = glitch.settle(
-                pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
-                ground=self.config["GND_PIN"], folder=root / "tier2",
-                run=deck_run,
-                seconds=glitch.SIMULATION_SECONDS, workers=container_cpus())
-        core = glitch.subckt_names(cells)
+                    extra["spot_check_missing"] = 1
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
-            result["io_cases"] = sum(not glitch.core_case(case, core) for case in cases)
-            for name in ("characterization", "aggressor_edges"):
+            for name in ("characterization", "aggressor_edges", "annotation", "zero_couplings", "linear"):
                 if name in first:
                     result[name] = first[name]
+            result["bound_exceeded_list"] = [glitch._brief(c) for c in cases if c.get("bound_exceeded")]
             report["corners"][corner] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
             metrics[f"glitch__peak__max_v__corner:{corner}"] = result["peak_max_v"]
-        corners = report["corners"].values()
-        failing = sum(c["violations"] for c in corners)
-        unmeasured = sum(c["not_measured"] for c in corners)
+        corners = list(report["corners"].values())
+        count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
+        report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
+                             "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}
         metrics.update({
             "glitch__victims": max(c["victims"] for c in corners),
             "glitch__peak__max_v": max(c["peak_max_v"] for c in corners),
             "glitch__judged": sum(c["judged"] for c in corners),
             "glitch__observed": sum(c["observed"] for c in corners),
+            "glitch__uncoupled": sum(c["uncoupled"] for c in corners),
             "glitch__safe_by_bound": sum(c["safe_by_bound"] for c in corners),
             "glitch__simulated": sum(c["simulated"] for c in corners),
-            "glitch__not_measured": unmeasured,
-            "glitch__io__cases": max(c["io_cases"] for c in corners)})
-        # The row counts confirmed failures: a simulated bump above the receiver margin. A bound
-        # above the margin that no deck decided is NOT_MEASURED, reported, and never a failure.
-        if metrics["glitch__judged"]:
-            metrics["glitch__margin_violation__count"] = failing
+            "glitch__not_measured": sum(c["not_measured"] for c in corners),
+            "glitch__io__cases": max(c["observed_by_scope"].get("pad", 0) for c in corners),
+            "glitch__port__cases": max(c["observed_by_scope"].get("port", 0) for c in corners),
+            "glitch__unresolved__count": sum(reasons.values()),
+            "glitch__wall_seconds": time.monotonic() - started})
+        for reason, number in reasons.items():
+            metrics[f"glitch__unresolved__count__reason:{reason}"] = number
+        # Verdict order: a confirmed core failure FAILs; else any unresolved core case leaves the
+        # count absent (the row reads NOT_MEASURED, reasons above); else every core case passed.
+        if count is not None:
+            metrics["glitch__margin_violation__count"] = count
             metrics["glitch__state_changing_violation__count"] = sum(
                 c["state_changing_violations"] for c in corners)
         tier2 = report.get("tier2") or {}
         if tier2.get("deck_seconds_mean") is not None:
             metrics["glitch__tier2__deck_seconds_mean"] = tier2["deck_seconds_mean"]
+            metrics["glitch__tier2__decks"] = tier2["simulated_decks"]
         correlation = report.get("spice_correlation")
         if correlation:
             metrics["glitch__spice__decks"] = correlation["simulated"]
             metrics["glitch__spice__bound_violations"] = correlation["bound_violations"]
             if correlation["min_ratio"] is not None:
-                metrics["glitch__spice__min_analytic_over_simulated"] = correlation["min_ratio"]
+                metrics["glitch__spice__min_bound_over_simulated"] = correlation["min_ratio"]
         (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return {}, metrics
+
+
+def design_margin(design_dir):
+    """The design documents' stated receiver noise margin (`receiver_noise_margin_v`: a number
+    for both rails or {"low": V, "high": V}); it takes precedence over the library and the PDK
+    convention. Returns ({state: V} or None, note)."""
+    if not design_dir:
+        return None, "no design directory"
+    from flow_engine import document_value
+    value = document_value(Path(str(design_dir)), {"metric": "receiver_noise_margin_v"})
+    if value is None:
+        return None, "not stated by the design documents"
+    if isinstance(value, dict) and "conflicting_bounds" in value:
+        return None, f"conflicting statements {value['conflicting_bounds']}"
+    if isinstance(value, (int, float)) and value > 0:
+        return {"low": float(value), "high": float(value)}, "stated"
+    if isinstance(value, dict) and all(isinstance(value.get(k), (int, float)) and value[k] > 0
+                                       for k in ("low", "high")):
+        return {"low": float(value["low"]), "high": float(value["high"])}, "stated"
+    return None, f"conflicting or unusable statement {value!r}"
 
 
 @Step.factory.register()
