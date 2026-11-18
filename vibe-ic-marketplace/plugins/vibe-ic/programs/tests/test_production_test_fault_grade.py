@@ -834,7 +834,7 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
     rtl, expanded = _pad_control(tmp_path, "a[0]", ["1H"], "1ns")
     if mutation == "dut-error":
         rtl.write_text("`timescale 1ns/1ps\nmodule core(input [1:0] a, output y); assign y = a[0];\n"
-                       'initial begin #0.5; if (a[0] === 1\'b0) $error("fault arm"); end\nendmodule\n')
+                       'always @(a[0]) if (a[0] === 1\'b0) $error("fault arm");\nendmodule\n')
     direction = "inout" if bridged else "input"
     run = subprocess.run
     hit = []
