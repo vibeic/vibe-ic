@@ -85,9 +85,10 @@ TB = "module tb_spm;\n  spm u ();\nendmodule\n"
 def test_the_waive_counts_what_consume_stages(tmp_path):
     p = _vendor(tmp_path, {"spm.v": SPM, "tb_spm.v": TB})
     res = R.step_rtl_gen(p, "digital_cmd_driven")
-    assert res.extras.get("fallback_skill") == "catalog-glue-author"
-    assert "1 file(s)" in res.detail and "tb_spm" not in res.detail, \
-        res.detail[:400]
+    manifest = D6._assert_staged_unchanged(
+        p, res, p / "input/vendor_rtl/spm.v", SPM.encode())
+    assert manifest["ip_list"] == ["spm"]
+
 
 
 # --------------------------------------------------------------------------- #
@@ -132,21 +133,14 @@ PARTIAL = [c for c in CLASSES if c[0] != "data_converter"]
 
 
 def test_a_supplied_generator_top_is_full_coverage_and_yields(tmp_path):
-    """FULL coverage: data_converter's own top is the one module it emits
-    (`cic_decimator`, not the L9 top `adc_top`); supplying it supplies the
-    design, so the generated tree is discarded and the supplied RTL handed
-    off."""
+    """The generator's own top is still the design's supplied top."""
     p = _dc_project(tmp_path / "p")
-    _vendor(p, {"cic_decimator.v": "// supplied\nmodule cic_decimator"
-                                   "(input clk, output q);\n"
-                                   "  assign q = clk;\nendmodule\n"})
+    supplied = ("// supplied\nmodule cic_decimator(input clk, output q);\n"
+                "  assign q = clk;\nendmodule\n")
+    _vendor(p, {"cic_decimator.v": supplied})
     res = R.step_rtl_gen(p, "data_converter")
-    assert res.status == "PASS_WITH_WAIVERS", res.detail[:300]
-    assert res.extras["declined_generator"] == "data_converter_rtl_gen.py"
-    assert res.extras["generated_tops"] == ["cic_decimator"]
-    assert _rtl_files(p) == []
-    out = C.consume_reused_ip_rtl(p)
-    assert out["staged"] == ["cic_decimator.v"]
+    D6._assert_staged_unchanged(
+        p, res, p / "input/vendor_rtl/cic_decimator.v", supplied.encode())
     assert _defs(p, "cic_decimator") == 1
 
 
@@ -155,18 +149,13 @@ def test_a_supplied_generator_top_is_full_coverage_and_yields(tmp_path):
 def test_a_supplied_top_declines_the_class_generator(tmp_path, cls, mk, top,
                                                      emitted):
     p = mk(tmp_path / "p")
-    _vendor(p, {f"{top}.v": f"module {top}(input clk, output q);\n"
-                            f"  assign q = clk;\nendmodule\n",
+    supplied = f"module {top}(input clk, output q);\n  assign q = clk;\nendmodule\n"
+    _vendor(p, {f"{top}.v": supplied,
                 f"tb_{top}.v": f"module tb_{top};\n  {top} u ();\nendmodule\n"})
     res = R.step_rtl_gen(p, cls)
-    assert res.status == "PASS_WITH_WAIVERS", res.detail[:300]
-    assert res.extras["fallback_skill"] == "catalog-glue-author"
-    assert res.extras["declined_generator"] == R._lookup_class(cls)["rtl_gen"]
-    assert res.extras["declared_top"] == top
-    assert res.extras["design_rtl_sample"] == [f"input/vendor_rtl/{top}.v"]
-    assert _rtl_files(p) == []
-    staged = C.consume_reused_ip_rtl(p)["staged"]
-    assert staged == [f"{top}.v"] and _defs(p, top) == 1
+    D6._assert_staged_unchanged(
+        p, res, p / f"input/vendor_rtl/{top}.v", supplied.encode())
+    assert _defs(p, top) == 1
 
 
 def test_a_generated_design_still_wraps_supplied_ip(tmp_path):
@@ -218,23 +207,15 @@ def test_a_supplied_vhdl_is_named_in_the_rtl_gen_result(tmp_path):
     assert "input/rtl/spm.vhd" in res.detail and "VHDL" in res.detail
 
 
-# (b) a deferral is recorded, and every input root gets the reused-IP hand-off
+# (b) the RTL owner records the reused-IP sources it stages from every input root
 @pytest.mark.parametrize("route", ["input/rtl", "input/design_src/impl/rtl",
                                    "input/vendor_rtl"])
 def test_b_a_deferral_is_recorded_and_hands_off_as_reused_ip(
         tmp_path, route):
     p = D6._spm_project(tmp_path)
-    D6._supply(p, route, "spm.v", D6.SUPPLIED_SPM)
+    source = D6._supply(p, route, "spm.v", D6.SUPPLIED_SPM)
     res = R.step_rtl_gen(p, ARITH)
-    assert res.status == "PASS_WITH_WAIVERS", res.detail[:300]
-    assert res.extras["fallback_skill"] == (
-        "catalog-glue-author" if route == "input/vendor_rtl"
-        else "spec-to-rtl"), res.extras
-    assert res.extras["supplied_build_rtl"] == [f"{route}/spm.v"]
-    assert "rtl_gen" in [
-        d["generator"] for d in res.extras["deferred_generators"]]
-    assert ("Do NOT author the design itself" in res.detail) is (
-        route == "input/vendor_rtl")
+    D6._assert_staged_unchanged(p, res, source, D6.SUPPLIED_SPM.encode())
 
 
 def test_b_force_regen_overridden_by_supplied_rtl_is_said(tmp_path):
@@ -365,14 +346,20 @@ def test_an_unregistered_class_uses_the_same_supplied_rtl_hand_off(
 
 # MINOR — a guard that stepped aside says it was NOT evaluated, not that the
 # generator "deferred" as if it applied.
-def test_a_skipped_generator_is_recorded_as_not_evaluated(tmp_path):
+def test_a_skipped_generator_is_recorded_as_not_evaluated(tmp_path, monkeypatch):
+    import canonical_primitive_synth
+    import deterministic_emit_chain
+
+    def unexpected_generator(*args, **kwargs):
+        pytest.fail("supplied RTL must short-circuit generator evaluation")
+
+    monkeypatch.setattr(canonical_primitive_synth, "declared_watchdog", unexpected_generator)
+    monkeypatch.setattr(deterministic_emit_chain, "try_emit_ex", unexpected_generator)
     p = D6._spm_project(tmp_path)
-    D6._supply(p, "input/vendor_rtl", "spm.v", D6.SUPPLIED_SPM)
+    source = D6._supply(p, "input/vendor_rtl", "spm.v", D6.SUPPLIED_SPM)
     res = R.step_rtl_gen(p, ARITH, force_regen=True)
-    recs = res.extras["deferred_generators"]
-    assert recs and all(r["applicability"] == "not_evaluated" for r in recs)
-    assert "not run" in res.detail and "deferred to the supplied RTL" \
-        not in res.detail
+    # The current record names the staged bytes, not an evaluated producer.
+    D6._assert_staged_unchanged(p, res, source, D6.SUPPLIED_SPM.encode())
 
 
 # =========================================================================== #

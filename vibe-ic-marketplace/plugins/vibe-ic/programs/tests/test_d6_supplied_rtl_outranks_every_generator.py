@@ -16,11 +16,9 @@ PASS `deterministic_generator=serial_parallel_mul_synth`, and consume returned
 NOT_APPLICABLE "phase2/stage1/rtl/ already holds 1 RTL file(s)". The spm.v left
 in rtl/ was the generator's, not the one in `input/vendor_rtl/`.
 
-The rule the code follows now: when the design's input supplies a design source
-(`reused_ip_rtl_consume.discover_provided_build_rtl`, restricted to .v/.sv),
-every one of those generators DEFERs. rtl_gen ends in the class-registry branch,
-and `step_reused_ip_consume` stages the supplied files byte for byte. Nothing
-changes when the design supplies nothing.
+The RTL owner now invokes the same consume path directly when the design
+supplies build RTL, before running any producer. It reports the staged files
+on PASS; the consume manifest records their input provenance.
 
 Each guard is driven for real. The paired halves show each fixture still fires
 when nothing is supplied, so a guard that never generates cannot pass here. The
@@ -105,8 +103,23 @@ def _rtl_sources(project: Path):
                   if f.is_file() and f.suffix in (".v", ".sv"))
 
 
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _assert_staged_unchanged(project, result, source, expected_bytes):
+    staged = project / "phase2/stage1/rtl" / source.name
+    assert result.status == "PASS", result
+    assert result.name == "rtl_gen"
+    assert "deterministic_generator" not in result.extras
+    assert result.output_files == [str(staged)]
+    assert _rtl_sources(project) == [source.name]
+    assert source.read_bytes() == staged.read_bytes() == expected_bytes
+    manifest = json.loads((staged.parent / "SOURCE_MANIFEST.json").read_text())
+    relative = str(source.relative_to(project))
+    assert manifest["reused_ip"] is True
+    assert manifest["build_rtl_provided"] is True
+    assert manifest["staged_from_input"] == [relative]
+    assert manifest["staged_from_input_sha256"] == {
+        relative: hashlib.sha256(expected_bytes).hexdigest(),
+    }
+    return manifest
 
 
 # ── the case the brief names: spm.v supplied beside its own testbench ─────────
@@ -120,22 +133,7 @@ def test_supplied_spm_is_staged_byte_identical_and_its_testbench_is_not(
     _supply(p, "input/vendor_rtl/tb", "tb_spm.v", TB_SPM)
 
     gen = R.step_rtl_gen(p, ARITH)
-    assert not (gen.extras or {}).get("deterministic_generator"), gen
-    assert _rtl_sources(p) == [], (
-        f"rtl_gen wrote RTL over a supplied design: {gen.status} {gen.detail}")
-    # rtl_gen=null + input/vendor_rtl → the REUSED-IP hand-off, as before.
-    assert gen.status == "PASS_WITH_WAIVERS", gen
-    assert gen.extras.get("fallback_skill") == "catalog-glue-author", gen
-
-    con = R.step_reused_ip_consume(p, "spm")
-    assert con.status == "PASS", con
-    assert con.extras["staged"] == ["spm.v"], con.extras
-    assert _rtl_sources(p) == ["spm.v"]
-    staged = p / "phase2" / "stage1" / "rtl" / "spm.v"
-    assert _sha(staged) == _sha(own), "the staged spm.v is not the supplied one"
-    mf = json.loads(
-        (p / "phase2" / "stage1" / "rtl" / "SOURCE_MANIFEST.json").read_text())
-    assert mf["staged_from_input"] == ["input/vendor_rtl/spm.v"], mf
+    _assert_staged_unchanged(p, gen, own, SUPPLIED_SPM.encode())
 
 
 # ── every program-first generator, through the full dispatch ────────────────
@@ -175,17 +173,11 @@ def test_no_generator_replaces_the_supplied_rtl(
         tmp_path, build, route, module, generator):
     """RED on main for every case: the first generator that fired owned rtl/."""
     p = build(tmp_path)
-    own = _supply(p, route, f"{module}.v", _supplied(module))
+    supplied = _supplied(module)
+    own = _supply(p, route, f"{module}.v", supplied)
 
     gen = R.step_rtl_gen(p, ARITH)
-    assert not (gen.extras or {}).get("deterministic_generator"), gen
-    assert _rtl_sources(p) == [], (
-        f"{gen.extras.get('deterministic_generator')} wrote "
-        f"{_rtl_sources(p)} over {own.relative_to(p)}")
-
-    con = R.step_reused_ip_consume(p, module)
-    assert con.extras["staged"] == [f"{module}.v"], con.extras
-    assert _sha(p / "phase2" / "stage1" / "rtl" / f"{module}.v") == _sha(own)
+    _assert_staged_unchanged(p, gen, own, supplied.encode())
 
 
 # ── each generator on its own: the direct call declines ─────────────────────
