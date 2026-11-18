@@ -184,6 +184,7 @@ def test_replay_expects_tdo_released_outside_shift(tmp_path):
     assert {"TLR", "RTI", "E1D", "E1I", "PDR", "PIR", "E2D", "E2I", "UDR", "UIR", "CDR", "CIR"} <= seen
     bench = bsc.bench("chip", {cell["port"]: "INPUT" for cell in register} | {"tdo": "OUTPUT", "tck": "INPUT",
                       "tms": "INPUT", "tdi": "INPUT", "trst_n": "INPUT"}, {}, tap, steps, 100.0)
+    assert "reg trst_n=1;" in bench
     assert "tdo!==1'bz" in bench and "tdo===1'bz" in bench and "BSCAN_COUNTS" in bench and "TDO changed on rising TCK" in bench and "TDO not released in reset" in bench
 
 

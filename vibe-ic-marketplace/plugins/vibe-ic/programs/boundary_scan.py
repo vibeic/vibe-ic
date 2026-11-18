@@ -548,7 +548,10 @@ def bench(top, ports, supplies, tap, steps, period_ns, enable=None):
     for base, group in groups.items():
         width = "" if group["bits"] == [None] else f"[{max(group['bits'])}:{min(group['bits'])}] "
         kind = "reg" if group["direction"] == "INPUT" and base not in supplies else "wire"
-        declarations.append(f"{kind} {width}{_identifier(base)}" + ("=0;" if kind == "reg" else ";"))
+        # TRST starts inactive so the SVF's TRST ON is a real falling edge: an
+        # edge-modelled asynchronous reset (RTL or a behavioural flop) sees it.
+        start = "1" if base == _bit(tap["pins"]["TRST"])[0] else "0"
+        declarations.append(f"{kind} {width}{_identifier(base)}" + (f"={start};" if kind == "reg" else ";"))
         connections.append(f".{_identifier(base)}({_identifier(base)})")
 
     def ref(name):
