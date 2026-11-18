@@ -5197,7 +5197,7 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
         solve_p = run_p / "solve_report.json"
         solve = _strict_json_loads(solve_p.read_text(errors="replace"))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"accepted sample export setup failed: {exc}") from exc
+        raise SystemExit(f"accepted Shape-B sample export BLOCKED: {exc}") from exc
 
     if not isinstance(solve, dict):
         raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report root is not an object")

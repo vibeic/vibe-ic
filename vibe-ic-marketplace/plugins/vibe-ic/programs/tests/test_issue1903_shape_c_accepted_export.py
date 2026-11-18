@@ -413,11 +413,15 @@ def test_shape_b_route_is_preserved(tmp_path, monkeypatch):
         dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
     assert not called
 
+    # This unit exercises routing and audit-note transport for owner-only
+    # records; the public current-window control exercises actual Shape B emit.
+    owner = project / "reports/orchestrator/phase2_one_shot.json"
+    owner.parent.mkdir(parents=True)
+    owner.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS"}]}))
+    report, why = fpa.step_report(project)
     (run / "solve_report.json").write_text(json.dumps({
         "results": [{"id": "neutral_core", "exit": "1",
-                     "phases": {"phase3_verifying": {
-                         "ran": {"rtl_gen": "PASS"},
-                         "selected_steps": 1, "steps_recorded": 1}}}],
+                     "phases": {"phase3_verifying": fpa.phase3_verifying(report, why)}}],
     }) + "\n")
     dispatch._export_accepted_shape_b_samples("rtllm", dataset, run)
     assert len(called) == 1
