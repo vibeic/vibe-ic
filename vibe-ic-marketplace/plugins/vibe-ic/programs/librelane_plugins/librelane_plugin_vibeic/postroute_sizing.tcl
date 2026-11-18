@@ -9,11 +9,21 @@ set_dont_touch_objects
 remove_fillers
 estimate_parasitics -detailed_routing
 
+# OpenSTA registers the command signature used by help. The newer API
+# calls LibreLane's timing corner a scene; do not retry on a SPEF read error.
+set spef_args $::sta::cmd_args(read_spef)
+if {[regexp {\[-scene[[:space:]]} $spef_args]} {
+    set spef_selector -scene
+} elseif {[regexp {\[-corner[[:space:]]} $spef_args]} {
+    set spef_selector -corner
+} else {
+    error "read_spef has no per-corner or per-scene selector"
+}
 foreach corner [lln::get_corner_names] {
     set matched 0
     foreach {pattern spef} $::env(VIBEIC_ROUTED_SPEFS) {
         if {[string match $pattern $corner]} {
-            read_spef -corner $corner $spef
+            read_spef $spef_selector $corner $spef
             set matched 1
             break
         }
