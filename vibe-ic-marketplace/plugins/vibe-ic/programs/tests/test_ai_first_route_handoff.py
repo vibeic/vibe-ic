@@ -696,3 +696,81 @@ def test_unsigned_rtl_arriving_at_runner_launch_is_not_admitted(tmp_path, monkey
     assert not result["candidate_ready"] and not result["accepted"]
     assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
     assert result["runner_diagnostics"]["reason"].startswith("PROGRAM gates NOT_MEASURED:")
+
+
+@pytest.mark.parametrize("shape,code", [
+    ("directory", "RETAINED_RTL_NOT_REGULAR"),
+    ("dangling", "RETAINED_RTL_NOT_REGULAR"),
+    ("unreadable", "PROJECT_SNAPSHOT_OPEN_REFUSED"),
+])
+def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, code):
+    """Public routed resume, with the real Router and its retained-RTL check."""
+    prompt = ("Design a combinational inverter named TopModule. Input a and output y "
+              "are one bit. Assign y = ~a.")
+    bench = "verilogeval-human"
+    dataset, run = _dataset(tmp_path), tmp_path / "run"
+    (dataset / "generic_pulse_prompt.txt").write_text(prompt + "\n")
+    assert bd.cmd_solve(bench, str(dataset), str(run)) == 2
+    task = _task(run)
+    answer = _answer(task, "spec_generation", "OVERRIDE")
+    answer.update(semantic_decision={"nature": "spec_generation", "delivery_target": "rtl",
+                                     "requested_evidence": "lint_validated"},
+                  prompt_evidence=[{"excerpt": prompt,
+                                    "supports": "The design request is spec_generation."}])
+    _write_answer(task, answer)
+    project = Path(task["project"])
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True, exist_ok=True)
+    source = b"module TopModule(input a, output y); assign y = ~a; endmodule\n"
+    (rtl / "TopModule.v").write_bytes(source)
+    bad = rtl / "bad.v"
+    if shape == "directory":
+        bad.mkdir()
+    elif shape == "dangling":
+        bad.symlink_to("absent.v")
+    else:
+        bad = rtl / "nested"
+        bad.mkdir()
+        (bad / "contents.v").write_bytes(source)
+        bad.chmod(0)
+    try:
+        if shape == "unreadable":
+            try:
+                list(bad.iterdir())
+            except PermissionError:
+                pass
+            else:
+                pytest.skip("runner user can enumerate a mode-000 directory")
+        assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        assert (rtl / "TopModule.v").read_bytes() == source
+        assert set(rtl.iterdir()) == {rtl / "TopModule.v", bad}
+        if shape == "directory":
+            assert bad.is_dir() and not list(bad.iterdir())
+        elif shape == "dangling":
+            assert bad.readlink() == Path("absent.v") and not bad.exists()
+        else:
+            assert bad.stat().st_mode & 0o777 == 0
+    finally:
+        if shape == "unreadable":
+            bad.chmod(0o700)
+    if shape == "unreadable":
+        assert (bad / "contents.v").read_bytes() == source
+
+    report = json.loads((project / "reports/flow_engine.json").read_text())
+    native, = [n for row in report["steps"] for n in row["native_steps"] if n.get("refusal")]
+    assert native["status"] == "NOT_MEASURED" and native["refusal"] == code
+    result, = json.loads((run / "solve_report.json").read_text())["results"]
+    checkpoint, = (run / "solve_checkpoints").glob("*.json")
+    worker = json.loads(json.loads(checkpoint.read_text())["outcome"]["result_json"])
+    for row in (worker, result):
+        diagnostic = row["runner_diagnostics"]
+        assert diagnostic["status"] == "NOT_MEASURED"
+        assert (diagnostic["refusal"], diagnostic["reason"]) == (code, native["detail"])
+        assert not row.get("worker_error")
+        assert not any(row[k] for k in ("ok", "candidate_ready", "accepted", "awaiting_ai"))
+    assert native["detail"] in capsys.readouterr().out
+    assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    with pytest.raises(SystemExit, match="acceptance is incomplete"):
+        bd.cmd_score(bench, str(run), str(dataset))
+    assert not (run / "samples").exists()

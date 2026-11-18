@@ -203,6 +203,7 @@ class _ProcessOutcome:
     stderr: str | None = None
     invocation_id: str | None = None
     invocation: dict | None = None
+    retained_rtl_diagnostic: dict | None = None
 
 
 def _candidate_material_snapshot(project: Path) -> dict:
@@ -343,8 +344,43 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     return None
 
 
+def _retained_rtl_diagnostic(window: Path, started_ns: int, argv: list[str],
+                             rc: int) -> dict | None:
+    """Project a native RTL-output refusal without opening the rejected RTL."""
+    from design_one_shot_runner import PROJECT_SNAPSHOT_OPEN_REFUSED, RETAINED_RTL_NOT_REGULAR
+
+    try:
+        with window.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_mtime_ns < started_ns:
+                return None
+            report = _strict_json_loads(stream.read())
+    except (OSError, ValueError):
+        return None
+    # The Router can intentionally finish early on a refused authoring row.
+    # Require its recorded rows, not completion of the requested gate window.
+    if (not isinstance(report, dict) or not isinstance(report.get("steps"), list)
+            or type(report.get("run")) is not int or report["run"] != len(report["steps"])):
+        return None
+    for row in report["steps"]:
+        if (not isinstance(row, dict) or row.get("status") != "NOT_MEASURED"
+                or not isinstance(row.get("native_steps"), list)):
+            continue
+        for native in row["native_steps"]:
+            if (isinstance(native, dict) and native.get("name") == "rtl_output"
+                    and native.get("status") == "NOT_MEASURED"
+                    and native.get("refusal") in (RETAINED_RTL_NOT_REGULAR,
+                                                  PROJECT_SNAPSHOT_OPEN_REFUSED)
+                    and isinstance(native.get("detail"), str) and native["detail"].strip()):
+                return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                        "refusal": native["refusal"], "reason": native["detail"],
+                        "fresh_reports": [window.name], "argv": argv, "rc": rc}
+    return None
+
+
 def _runner_diagnostics(process: _ProcessOutcome, argv: list[str],
                         project: Path, *, require_phase2: bool = True) -> dict | None:
+    if process.retained_rtl_diagnostic is not None:
+        return process.retained_rtl_diagnostic
     from flow_engine_frontend import native_diagnostics
     return native_diagnostics(process, argv, project, require_phase2)
 
@@ -703,6 +739,7 @@ class _RunnerBudget:
         if error is None:
             error = _runner_terminal_error(rc, stdout or "", stderr or "")
         invocation = None
+        retained_rtl_diagnostic = None
         if project is not None:
             directory = project / "reports/orchestrator/runner_invocations"
             path = directory / f"{invocation_id}.json"
@@ -721,7 +758,10 @@ class _RunnerBudget:
                     # Hold the old inode open so it cannot be recycled.
                     if not error and (prior_window is None or not os.path.samestat(
                             os.fstat(prior_window.fileno()), window.stat())):
-                        invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                        if rc in (1, 2):
+                            retained_rtl_diagnostic = _retained_rtl_diagnostic(window, started_ns, argv, rc)
+                        if retained_rtl_diagnostic is None:
+                            invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
                 except (OSError, ValueError):
                     pass
             if prior_window is not None:
@@ -736,7 +776,8 @@ class _RunnerBudget:
                 _atomic_write_json(directory / "latest.json", invocation)
             except OSError as exc:
                 invocation["log_error"] = str(exc)
-        return _ProcessOutcome(rc, error, stdout, stderr, invocation_id, invocation)
+        return _ProcessOutcome(rc, error, stdout, stderr, invocation_id, invocation,
+                               retained_rtl_diagnostic)
 
 
 @dataclass(frozen=True)
@@ -8526,6 +8567,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         if program_reentry is not None:
             break  # An explicit PROGRAM retry grants no AI backup permission.
+        if (got.get("runner_diagnostics") or {}).get("refusal"):
+            continue  # Do not ask backup to author into a refused working tree.
         waive = _rtl_gen_waive(proj)
         route_backup = _declared_route_ai_backup(
             result.get("routing_verdict") or {})
