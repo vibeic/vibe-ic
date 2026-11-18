@@ -459,6 +459,9 @@ def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatc
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    (tmp_path / "w").mkdir()
+    for table in ("events.hex", "events.waits"):
+        (tmp_path / "w" / table).write_text("0\n0\n")
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
     assert report["status"] == "NOT_MEASURED" and "exit -11 on faults 0-1" in report["detail"]
     assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2
@@ -490,6 +493,9 @@ def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypa
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    (tmp_path / "w").mkdir()
+    for table in ("events.hex", "events.waits"):
+        (tmp_path / "w" / table).write_text("0\n0\n")
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
     assert report["status"] == "PASS" and report["vvp_crashes"] == [{"faults": [0, 1], "attempt": 1, "exit": -11}]
     assert report["detected"] == 1 and report["undetected"] == 1
@@ -826,12 +832,15 @@ def test_native_fresh_pad_grade_does_not_create_a_reset_edge(tmp_path):
 
 
 @pytest.mark.parametrize("bridged", [False, True], ids=["batched", "independent"])
-@pytest.mark.parametrize("mutation", ["flag-2", "truncated", "missing-finish", "duplicate", "nonzero", "dut-error"])
+@pytest.mark.parametrize("mutation", ["flag-2", "truncated", "missing-finish", "duplicate", "nonzero", "dut-error",
+                                      "short-table", "inconsistent"])
 def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monkeypatch, bridged, mutation):
     import re
     import subprocess
 
-    rtl, expanded = _pad_control(tmp_path, "a[0]", ["1H"], "1ns")
+    late = mutation == "short-table" and bridged
+    rtl, expanded = _pad_control(tmp_path, "a[0]", ["0H"] if late else ["1H", "1H"] if mutation == "short-table" else ["1H"], "1ns",
+                                 pullup_bit=0 if late else None, late=late)
     if mutation == "dut-error":
         rtl.write_text("`timescale 1ns/1ps\nmodule core(input [1:0] a, output y); assign y = a[0];\n"
                        'always @(a[0]) if (a[0] === 1\'b0) $error("fault arm");\nendmodule\n')
@@ -840,12 +849,29 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
     hit = []
 
     def mutated(argv, **kw):
+        if mutation == "short-table" and str(argv[0]) == "vvp" and (
+                "+FIRST=2" if bridged else "+FIRST=0") in argv:
+            # Remove the last native drive row after the valid golden walk.
+            # Leave the simulator output untouched, including its warning.
+            table = tmp_path / "grade/events.hex"
+            saved = table.read_bytes()
+            try:
+                table.write_bytes(b"".join(saved.splitlines(keepends=True)[:-1]))
+                result = run(argv, **kw)
+                assert "$readmemh" in result.stdout + result.stderr
+                assert "Not enough words" in result.stdout + result.stderr
+                hit.append(result.returncode)
+                return result
+            finally:
+                table.write_bytes(saved)
         result = run(argv, **kw)
         if str(argv[0]) != "vvp" or "+FIRST=-1" in argv:
             return result
         if mutation == "dut-error":
             if "ERROR:" in result.stdout + result.stderr:
                 hit.append(result.returncode)
+            return result
+        if mutation == "short-table":
             return result
         # Change one real fault-only transcript, never the golden arm.
         match = re.search(r"^FAULT_GRADE 2 .*\n", result.stdout, re.M)
@@ -854,6 +880,8 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
         hit.append(result.returncode)
         if mutation == "flag-2":
             result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 2 2 0 0 1 0\n" + result.stdout[match.end():]
+        elif mutation == "inconsistent":
+            result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 1 1 0 2 1 0\n" + result.stdout[match.end():]
         elif mutation == "truncated":
             result.stdout = result.stdout[:match.end() - 1]
         elif mutation == "missing-finish":
@@ -868,6 +896,7 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
     report = grader.grade(tmp_path / f"{direction}.v", "chip", [rtl], expanded, tmp_path / "grade",
                           project=tmp_path if bridged else None)
     assert hit and 0 in hit
-    assert report["fault_free"] == {"exit": 0, "checks": 1, "mismatches": 0}
+    checks = 2 if mutation == "short-table" and not bridged else 1
+    assert report["fault_free"] == {"exit": 0, "checks": checks, "mismatches": 0}
     assert report["status"] == "NOT_MEASURED" and report["ungraded_faults"] > 0
     assert not ({"classes", "detected", "undetected", "fault_coverage_pct"} & report.keys())

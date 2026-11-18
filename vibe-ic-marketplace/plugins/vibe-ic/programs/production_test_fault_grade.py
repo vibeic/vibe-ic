@@ -301,7 +301,8 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
-_VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:\$?error|fatal|sdf error)\b", re.I | re.M)
+_VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf error)\b|warning\b[^\n]*\$readmem[hb]\b)",
+                           re.I | re.M)
 
 
 def _completed_vvp_records(process, span, finish):
@@ -446,6 +447,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["detail"] = "The grading bench did not compile; see compile.log."
         return report
 
+    for table in (directory / "events.hex", directory / "events.waits"):
+        try:
+            with table.open("rb") as stream:
+                short = sum(bool(line.strip()) for line in stream) < len(facts["times_ps"])
+        except OSError:
+            short = True
+        if short:
+            report.update(status="NOT_MEASURED", detail=f"Icarus replay table is missing or short: {table.name}.")
+            return report
+
     fresh = facts.get("fresh_replay", False)
     if fresh:
         report["fresh_replay"] = True
@@ -492,7 +503,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         for code, found in pool.map(run, spans):
             if any((checks == "0" or int(misses) > int(checks)
                     or (fresh and checks != golden[0][5])
-                    or (hard0 == hard1 == "1" and not 1 <= int(row) <= facts["rows"]))
+                    or (hard0 == hard1 == "1" and (misses == "0" or not 1 <= int(row) <= facts["rows"])))
                    for _, hard0, hard1, _, row, checks, misses in found):
                 found = []
             exits.append(code)
