@@ -58,7 +58,7 @@ def step35(project, assets, declarations, *, scan=False, tap=False):
     from librelane.common import Path as NativePath, Toolbox
     from librelane.state import DesignFormat, State
 
-    fields = {"bist_mbist": declarations}
+    fields = {} if declarations is None else {"bist_mbist": declarations}
     scan_ports, scan_cells = "", ""
     if scan:
         fields["scan_chains"] = [dict(clock="clk", scan_in="scan_in", scan_out="scan_out",
@@ -105,8 +105,11 @@ def fakeram_assets():
     return assets
 
 
-@pytest.mark.parametrize("inventory", [[], [{"name": "mbist0"}]], ids=["empty", "legacy"])
-def test_step35_off(native_design, fakeram_assets, inventory):
+@pytest.mark.parametrize("inventory,label", [
+    (None, "absent"), ([], "off"), ([{"name": "mbist0"}], "legacy"),
+    ([{"name": "memory_test"}], "name-not-tag"),
+], ids=["absent", "empty", "legacy", "name-not-tag"])
+def test_step35_off(native_design, fakeram_assets, inventory, label):
     from librelane.state import DesignFormat
 
     _, state = step35(native_design, fakeram_assets, inventory, scan=True)
@@ -114,7 +117,6 @@ def test_step35_off(native_design, fakeram_assets, inventory):
     assert state.metrics["dft__scan__checked_edges"] > 0
     assert "dft__mbist__attached" not in state.metrics
     evidence = os.environ.get("VIBEIC_MBIST_EVIDENCE")
-    label = "legacy" if inventory else "off"
     for fmt in (DesignFormat.NETLIST, DesignFormat.POWERED_NETLIST, DesignFormat.ODB):
         path = Path(state[fmt])
         assert path.is_file()
@@ -139,7 +141,7 @@ def test_mbist_malformed_request_does_not_fall_back_to_scan(native_design, faker
 
     with pytest.raises(StepError, match="MBIST invalid L20 bist_mbist"):
         step35(native_design, fakeram_assets, declaration, scan=True)
-    assert not (native_design / "step35/scan_simulate.log").exists()
+    assert not (native_design / "step35/scan.tcl").exists()
 
 
 def test_mbist_rejects_overlapping_macro_terminals(native_design, fakeram_assets):
@@ -157,6 +159,7 @@ def test_mbist_combined_replay_is_not_measured(native_design, fakeram_assets, co
 
     with pytest.raises(StepException, match="NOT_MEASURED: combined scan/TAP and MBIST replay is unsupported"):
         step35(native_design, fakeram_assets, [DECLARATION], **{combined: True})
+    assert not (native_design / "step35/scan.tcl").exists()
     assert not (native_design / "step35/mbist").exists()
 
 
