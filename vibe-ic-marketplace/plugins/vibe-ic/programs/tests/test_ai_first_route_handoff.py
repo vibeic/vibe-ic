@@ -744,6 +744,11 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
             else:
                 pytest.skip("runner user can enumerate a mode-000 directory")
         assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        result, = json.loads((run / "solve_report.json").read_text())["results"]
+        # Another resume while still obstructed must not offer backup either.
+        assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        still_blocked, = json.loads((run / "solve_report.json").read_text())["results"]
+        assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
         assert (rtl / "TopModule.v").read_bytes() == source
         assert set(rtl.iterdir()) == {rtl / "TopModule.v", bad}
         if shape == "directory":
@@ -761,10 +766,9 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
     report = json.loads((project / "reports/flow_engine.json").read_text())
     native, = [n for row in report["steps"] for n in row["native_steps"] if n.get("refusal")]
     assert native["status"] == "NOT_MEASURED" and native["refusal"] == code
-    result, = json.loads((run / "solve_report.json").read_text())["results"]
     checkpoint, = (run / "solve_checkpoints").glob("*.json")
     worker = json.loads(json.loads(checkpoint.read_text())["outcome"]["result_json"])
-    for row in (worker, result):
+    for row in (worker, result, still_blocked):
         diagnostic = row["runner_diagnostics"]
         assert diagnostic["status"] == "NOT_MEASURED"
         assert (diagnostic["refusal"], diagnostic["reason"]) == (code, native["detail"])
@@ -781,13 +785,13 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
         bad.rmdir()
     elif shape == "dangling":
         bad.unlink()
-    # For the unreadable tree only the user’s chmod above was needed.
+    # For the unreadable tree only the user chmod above was needed.
     assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
     resumed, = json.loads((run / "solve_report.json").read_text())["results"]
     backup = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
     assert len(backup) == 1, (resumed.get("retained_handoff_recovery"),
                               resumed.get("runner_diagnostics"))
-    assert resumed["runner_invocation"]["invocation_id"] != result["runner_invocation"]["invocation_id"]
+    assert resumed["runner_invocation"]["invocation_id"] != still_blocked["runner_invocation"]["invocation_id"]
     assert resumed["awaiting_ai_backup"] and not resumed["candidate_ready"]
     assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
     assert (rtl / "TopModule.v").read_bytes() == source
@@ -803,7 +807,8 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
         "output_manifest": bd._backup_output_manifest(project),
         "rtl_sha256": bd._sha256_text(bd._candidate_text(bd._rtl_files(project))),
         "author": {"kind": "AI", "model": "backup-control"}, "oracle_accessed": False,
-        "disposition": "CHANGED", "rationale": "Implement the inverter by XOR with one.",
+        "disposition": "CHANGED",
+        "rationale": "Implement the prompt's inverter by XOR with one after restoring the workspace.",
     }))
     assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
     review_task, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
