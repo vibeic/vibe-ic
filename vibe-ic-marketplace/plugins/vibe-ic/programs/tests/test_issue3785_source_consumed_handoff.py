@@ -311,13 +311,18 @@ def test_author_handoff_stages_existing_inputs_and_requires_signature(tmp_path):
 
 
 def test_escaping_project_link_precedes_prose_handoff(tmp_path):
+    # Refusal for an unused project link was withdrawn by Leader ruling 2026-11-18.
     project = tmp_path / "project"
     _write(project, "phase1/input_doc/design.md", PROSE)
     (project / "escape").symlink_to(tmp_path)
     result = runner.step_rtl_gen(project, "__neutral_logic__")
-    assert result.status == "NOT_MEASURED", result.detail
-    assert "PROJECT_SYMLINK_NOT_ISOLATABLE" in result.detail
-    assert not (project / "phase2/stage1/fallback_skill.md").exists()
+    assert result.status == "PASS_WITH_WAIVERS", result.detail
+    assert result.extras["fallback_skill"] == "spec-to-rtl"
+    assert not result.output_files
+    assert (project / "phase2/stage1/fallback_skill.md").is_file()
+    assert not (project / "phase2/stage1/rtl").exists()
+    assert (project / "escape").readlink() == tmp_path
+    assert set(tmp_path.iterdir()) == {project}
 
 
 def test_named_adc_generator_refusal_stages_author_with_prose(tmp_path):

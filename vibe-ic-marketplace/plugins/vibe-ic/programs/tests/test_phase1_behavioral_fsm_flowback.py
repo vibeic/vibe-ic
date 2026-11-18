@@ -36,7 +36,10 @@ import canonical_primitive_synth as canonical_primitive  # noqa: E402
 # counter while the code under test is correct. The full alphabetical
 # suite happens to import this file first, which is the only reason that
 # was invisible.
-from _prose_handoff_assertions import assert_program_candidate  # noqa: E402
+from _prose_handoff_assertions import (  # noqa: E402
+    assert_program_candidate,
+    assert_prose_handoff,
+)
 
 
 COMPLETE_DIRECTIONAL_FALL = (
@@ -182,7 +185,7 @@ def test_finalize_on_an_already_closed_transaction_is_a_silent_no_op(tmp_path):
 
 def test_step_preflight_blocks_symlink_before_earlier_canonical_writer(
         tmp_path):
-    """The canonical hook precedes behavioral flow-back in production order."""
+    # Link-based preflight refusal was withdrawn by Leader ruling 2026-11-18.
     project = _project(tmp_path / "project")
     external = tmp_path / "external_canonical_generated.txt"
     external.write_text(CANONICAL_PULSE)
@@ -193,13 +196,15 @@ def test_step_preflight_blocks_symlink_before_earlier_canonical_writer(
 
     result = runner.step_rtl_gen(project, "deliberately_unregistered_class")
 
-    assert result.status == "NOT_MEASURED"
-    assert result.extras["finding"] == (
-        "PHASE1_OPERATOR_PROSE_PROVENANCE_REFUSED")
-    assert result.extras["source_refusal"]["reason"] == "SOURCE_OUT_OF_ROOT"
-    assert result.extras["write_performed"] is False
+    control = _project(tmp_path / "unlinked", CANONICAL_PULSE)
+    for design, outcome in (
+            (project, result),
+            (control, runner.step_rtl_gen(control, "deliberately_unregistered_class"))):
+        assert_prose_handoff(outcome)
+        assert (design / "phase2/stage1/fallback_skill.md").is_file()
+        assert not (design / "phase2/stage1/rtl").exists()
+    assert source.is_symlink()
     assert external.read_bytes() == before
-    assert not (project / "phase2" / "stage1" / "rtl").exists()
 
 
 def test_valid_canonical_dispatch_reuses_one_immutable_operator_read(
@@ -263,8 +268,22 @@ def test_canonical_writer_refuses_root_replaced_after_emit_before_write(
     assert not (displaced / "phase2").exists()
 
 
+def _assert_same_behavioral_output(project, control):
+    outputs = []
+    for design in (project, control):
+        result = runner.step_rtl_gen(design, "deliberately_unregistered_class")
+        assert_program_candidate(result)
+        assert result.extras["deterministic_generator"] == "behavioral_fsm"
+        assert len(result.output_files) == 1
+        rtl = Path(result.output_files[0])
+        assert rtl.resolve().parent == (design / "phase2/stage1/rtl").absolute()
+        outputs.append((rtl.relative_to(design), rtl.read_bytes()))
+    assert outputs[0] == outputs[1]
+
+
 def test_symlinked_phase1_ancestor_cannot_relabel_external_l9_as_program_first(
         tmp_path):
+    # Linked-ancestor refusal was withdrawn by Leader ruling 2026-11-18.
     project = _project(tmp_path / "project")
     shutil.rmtree(project / "phase1")
     generated_root = tmp_path / "external_generated_root"
@@ -273,18 +292,18 @@ def test_symlinked_phase1_ancestor_cannot_relabel_external_l9_as_program_first(
     (input_doc / "L9_AI_GENERATED.md").write_text(COMPLETE_DIRECTIONAL_FALL)
     (project / "phase1").symlink_to(generated_root, target_is_directory=True)
 
-    _assert_gather_refusal(project, "SOURCE_ANCESTOR_SYMLINK")
-    result = runner.step_rtl_gen(project, "deliberately_unregistered_class")
-    assert result.status == "NOT_MEASURED"
-    assert result.extras["finding"] == (
-        "PHASE1_OPERATOR_PROSE_PROVENANCE_REFUSED")
-    assert result.extras["source_refusal"]["reason"] == (
-        "SOURCE_ANCESTOR_SYMLINK")
-    assert result.extras["write_performed"] is False
-    assert not (project / "phase2" / "stage1" / "rtl").exists()
+    control = _project(tmp_path / "unlinked")
+    (control / "phase1/input_doc/design.md").rename(
+        control / "phase1/input_doc/L9_AI_GENERATED.md")
+    gathered = runner._gather_phase1_plain_spec_text(project)
+    assert gathered.refusal is None
+    assert gathered.sources == ("phase1/input_doc/L9_AI_GENERATED.md",)
+    assert gathered.text == COMPLETE_DIRECTIONAL_FALL
+    _assert_same_behavioral_output(project, control)
 
 
 def test_symlinked_input_root_cannot_cross_the_source_boundary(tmp_path):
+    # Linked-docs-root refusal was withdrawn by Leader ruling 2026-11-18.
     project = _project(tmp_path / "project")
     shutil.rmtree(project / "phase1" / "input_doc")
     external = tmp_path / "external_input_doc"
@@ -293,10 +312,14 @@ def test_symlinked_input_root_cannot_cross_the_source_boundary(tmp_path):
     (project / "phase1" / "input_doc").symlink_to(
         external, target_is_directory=True)
 
-    _assert_gather_refusal(project, "SOURCE_ANCESTOR_SYMLINK")
+    control = _project(tmp_path / "unlinked")
+    assert runner._gather_phase1_plain_spec_text(project) == (
+        runner._gather_phase1_plain_spec_text(control))
+    _assert_same_behavioral_output(project, control)
 
 
 def test_symlinked_descendant_invalidates_the_whole_source_tree(tmp_path):
+    # Linked-descendant refusal was withdrawn by Leader ruling 2026-11-18.
     project = _project(tmp_path / "project")
     external = tmp_path / "external_descendant"
     external.mkdir()
@@ -304,7 +327,11 @@ def test_symlinked_descendant_invalidates_the_whole_source_tree(tmp_path):
     (project / "phase1" / "input_doc" / "nested").symlink_to(
         external, target_is_directory=True)
 
-    _assert_gather_refusal(project, "SOURCE_OUT_OF_ROOT")
+    gathered = runner._gather_phase1_plain_spec_text(project)
+    assert gathered.refusal is None
+    assert gathered.text == COMPLETE_DIRECTIONAL_FALL
+    assert gathered.sources == ("phase1/input_doc/design.md",)
+    _assert_same_behavioral_output(project, _project(tmp_path / "unlinked"))
 
 
 def test_invalid_utf8_operator_prose_is_named_parse_refusal(tmp_path):
