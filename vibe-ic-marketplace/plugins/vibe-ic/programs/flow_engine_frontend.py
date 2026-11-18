@@ -34,6 +34,7 @@ def phase_main(argv=None, *, scope="all"):
     parser.add_argument("--skip-analog", action="store_true")
     parser.add_argument("--skip-hardware", action="store_true")
     parser.add_argument("--no-dashboard", action="store_true")
+    parser.add_argument("--force-rtl-regen", action="store_true")
     parser.add_argument("--top-name", default="chip_top")
     parser.add_argument("--container")
     parser.add_argument("--from", dest="from_name")
@@ -97,6 +98,10 @@ def rtl_owner(project, route):
     first, last = str(route["entry_step"]), str(route["verify_through"])
     contract = route.get("input_contract", "structured")
     owner._pl.select_rtl_input(project, contract, first, "1" if last == "1" else "2")
+    args = SimpleNamespace(entry_step=first, exit_step=last)
+    force = route.get("force_rtl_regen") is True
+    if owner.retained_rtl_refusal(project, owner.retained_rtl_candidates(project)):
+        return finish_frontend(project, [owner.step_rtl_gen(project, "unknown")], args, "unknown", [])
     top = route.get("top_name", "chip_top")
     if contract == "original":
         top = owner._phase1_declared_module_name(owner._gather_phase1_plain_spec_text(project).text) or top
@@ -106,12 +111,12 @@ def rtl_owner(project, route):
     if staged is not None:
         plan.append(staged)
     if first in {"1", "D09", "rtl_authoring"}:
-        plan.append(owner.step_rtl_gen(project, ic_class))
+        plan.append(owner.step_rtl_gen(project, ic_class, force_regen=True) if force
+                    else owner.step_rtl_gen(project, ic_class))
         plan.append(owner.step_reused_ip_consume(project, top))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
         plan.append(native_lint(project, top, route.get("container")))
-    args = SimpleNamespace(entry_step=first, exit_step=last)
     return finish_frontend(project, [row for row in plan if row is not None], args, ic_class, evidence)
 
 
@@ -391,6 +396,15 @@ class OwnerSession:
                         "exit_code": 0, "status": "PASS", "reused": True,
                         "source": "task_nature_route.route_decision_receipt supplied output"}],
                     "detail": "C7 reuse of the unchanged Router selection for bounded requirements; no physical document extraction."}
+        if kind != "phase1":
+            from design_one_shot_runner import (RETAINED_RTL_NOT_REGULAR, retained_rtl_candidates,
+                                                retained_rtl_refusal)
+            refusal = retained_rtl_refusal(self.project, retained_rtl_candidates(self.project))
+            if refusal:
+                return {"ran": True, "metrics": {"rtl_gen": "NOT_MEASURED"}, "detail": refusal,
+                        "native_steps": [{"name": "rtl_output", "ran": False, "exit_code": None,
+                                          "status": "NOT_MEASURED", "detail": refusal,
+                                          "refusal": RETAINED_RTL_NOT_REGULAR, "output_files": []}]}
         if kind != "phase1" and not self.executed:
             from _rtl_include_hub import silicon_rtl_selection
             self.reused_rtl = list(silicon_rtl_selection(self.project / "phase2/stage1/rtl"))
@@ -501,6 +515,12 @@ class OwnerSession:
         metrics.update({row["name"]: row["status"] for row in own})
         if authoring:
             metrics["rtl_gen"] = output_status
+            if output_status == "PASS" and (
+                    (self.reused_rtl and self.route.get("force_rtl_regen") is True)
+                    or any(row.get("extras", {}).get("force_rtl_regen_overridden") is True for row in own)):
+                metrics["force_rtl_regen_overridden"] = True
+                native[0]["force_rtl_regen_overridden"] = True
+                native[0]["detail"] += " --force-rtl-regen overridden by existing RTL."
         sources = [path, *author_sources, *([lint_path] if measured else [])]
         if authoring and self.reused_rtl:
             sources.extend(self.reused_rtl)
@@ -615,6 +635,8 @@ def run_public(args):
             target = resolved["target"]
         route = router.route_decision_receipt(
             text, nature=proposal["entry_nature"], delivery_target=target)
+    if getattr(args, "force_rtl_regen", False):
+        route = {**route, "force_rtl_regen": True}
     if getattr(args, "pdk", "auto") != "auto":
         route = {**route, "pdk": args.pdk}
     for name, default in (("ic_name", "UNNAMED_CHIP"), ("top_name", "chip_top")):

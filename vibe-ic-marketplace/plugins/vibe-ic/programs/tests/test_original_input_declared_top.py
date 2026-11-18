@@ -1,5 +1,6 @@
 """Original public module metadata reaches the existing deterministic producer."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -121,11 +122,13 @@ def test_original_public_name_sources(tmp_path, declaration, extra, passes):
         assert not files and not result.output_files
 
 
-def _public_step1(project, delivery, target=None):
+def _public_step1(project, delivery, target=None, *, force=False, timeout=30):
     stage_owner_route(project, delivery)
     entrypoint = Path(runner.__file__).with_name("vibe_ic_one_shot_runner.py")
-    return subprocess.run(_solver_argv(entrypoint, project, "1", "1", delivery, "original", target),
-                          capture_output=True, text=True, timeout=30)
+    cmd = _solver_argv(entrypoint, project, "1", "1", delivery, "original", target)
+    if force:
+        cmd.append("--force-rtl-regen")
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 def _public_author_status(project):
@@ -166,3 +169,75 @@ def test_prompt_only_verilogeval_still_emits_named_top(tmp_path):
     assert _public_author_status(tmp_path) == "PASS"
     files = sorted(p.name for p in pl.rtl_dir(tmp_path).rglob("*") if p.is_file())
     assert files == ["TopModule.sv"]
+
+
+@pytest.mark.parametrize("route", ["direct", "ip", "ic"])
+@pytest.mark.parametrize("shape", ["dangling", "directory", "fifo", "loop", "external_link",
+                                   "empty", "multi_bad", "nested_dangling"])
+def test_unusable_retained_population_refuses_without_touching_it(tmp_path, shape, route):
+    project = tmp_path / "project"
+    source = project / "input/phase1_prompt.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("Module name: cedar_vote\n" + BODY)
+    rtl = pl.rtl_dir(project)
+    bad = rtl / ("nest/bad.sv" if shape == "nested_dangling" else "bad.sv")
+    bad.parent.mkdir(parents=True)
+    if shape in ("dangling", "multi_bad", "nested_dangling", "loop"):
+        bad.symlink_to(bad.name if shape == "loop" else "missing.sv")
+    elif shape == "directory":
+        bad.mkdir()
+    elif shape == "fifo":
+        os.mkfifo(bad)
+    elif shape == "external_link":
+        external = tmp_path / "external.sv"
+        external.write_text(HEADER + " endmodule\n")
+        bad.symlink_to(external)
+    else:
+        bad.touch()
+    if shape == "multi_bad":
+        (rtl / "cedar_vote.sv").write_text(HEADER + " endmodule\n")
+    def snapshot():
+        return [(p.relative_to(rtl), p.lstat()) for p in sorted(rtl.rglob("*"))]
+    before = snapshot()
+    if route == "direct":
+        with pl.rtl_input_view(project, "original"):
+            row = runner.step_rtl_gen(project, "unknown")
+        assert row.status == "NOT_MEASURED" and not row.output_files, row
+        assert row.extras["refusal"] == "RETAINED_RTL_NOT_REGULAR"
+    else:
+        proc = _public_step1(project, route, timeout=10)
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        report = json.loads((project / "reports/flow_engine.json").read_text())
+        row = next(step for step in report["steps"] if step["name"] == "rtl_authoring")
+        assert row["status"] == "NOT_MEASURED", row
+        assert any(item.get("refusal") == "RETAINED_RTL_NOT_REGULAR" and not item["output_files"]
+                   for item in row["native_steps"]), row
+    # Atime can change on a directory scan; no entry may be replaced or written.
+    assert [(p, s.st_ino, s.st_mode, s.st_mtime_ns) for p, s in snapshot()] == [
+        (p, s.st_ino, s.st_mode, s.st_mtime_ns) for p, s in before]
+
+
+@pytest.mark.parametrize("route", ["direct", "ip", "ic"])
+@pytest.mark.parametrize("origin", ["retained", "supplied"])
+def test_explicit_force_regen_override_is_reported(tmp_path, route, origin):
+    source = tmp_path / "input/phase1_prompt.md"
+    source.parent.mkdir()
+    source.write_text("Module name: cedar_vote\n" + BODY)
+    directory = pl.rtl_dir(tmp_path) if origin == "retained" else tmp_path / "input/rtl"
+    directory.mkdir(parents=True)
+    rtl = directory / "cedar_vote.sv"
+    rtl.write_text(HEADER + " assign f=x3; endmodule\n")
+    before = rtl.read_bytes(), rtl.stat().st_mtime_ns
+    if route == "direct":
+        with pl.rtl_input_view(tmp_path, "original"):
+            row = runner.step_rtl_gen(tmp_path, "unknown", force_regen=True)
+        assert row.status == "PASS", row
+        assert row.extras["force_rtl_regen_overridden"] is True
+    else:
+        proc = _public_step1(tmp_path, route, force=True)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        report = json.loads((tmp_path / "reports/flow_engine.json").read_text())
+        row = next(step for step in report["steps"] if step["name"] == "rtl_authoring")
+        assert row["status"] == "PASS", row
+        assert any(item.get("force_rtl_regen_overridden") is True for item in row["native_steps"]), row
+    assert (rtl.read_bytes(), rtl.stat().st_mtime_ns) == before
