@@ -7228,11 +7228,19 @@ def _current_program_produced_rtl(project: Path, invocation: dict | None,
         window = _read_json_regular(project / "reports/flow_engine.json")
         if not any(step.get("name") == "rtl_output" and step.get("status") == "PASS"
                    and step.get("reused") is not True
-                   and (not require_generator or
-                        step.get("source", {}).get("author", {}).get("kind") == "PROGRAM")
                    for row in window["steps"] if row["name"] == "rtl_authoring"
                    for step in row["native_steps"]):
             return False
+        if require_generator:
+            # OwnerSession's displayed source may come from the author's
+            # sidecar. Only the invocation-bound native owner's generator
+            # result can attest that an executable producer actually ran.
+            owner = _read_json_regular(project / "reports/orchestrator/phase2_one_shot.json")
+            if not any(row.get("name") == "rtl_gen" and row.get("status") == "PASS"
+                       and isinstance(row.get("extras", {}).get("deterministic_generator"), str)
+                       and row["extras"]["deterministic_generator"]
+                       for row in owner["steps"]):
+                return False
         task = {"project": str(project),
                 "rtl_sha256": invocation["native_gate_evidence"]["rtl_sha256"],
                 "program_verification": {"runner_invocation": invocation}}
