@@ -7210,6 +7210,29 @@ def _retained_program_rtl_reason(project: Path, route_task: dict) -> str | None:
             "a validated AI backup completion is required")
 
 
+def _current_program_produced_rtl(project: Path, invocation: dict | None) -> bool:
+    """Only the current bound authoring row can attest a Program emission."""
+    import flow_phase_attribution as fpa
+
+    if not invocation:
+        return False
+    try:
+        window = _read_json_regular(project / "reports/flow_engine.json")
+        if not any(step.get("name") == "rtl_output" and step.get("status") == "PASS"
+                   and step.get("reused") is not True
+                   and step.get("source", {}).get("author", {}).get("kind") == "PROGRAM"
+                   for row in window["steps"] if row["name"] == "rtl_authoring"
+                   for step in row["native_steps"]):
+            return False
+        task = {"project": str(project),
+                "rtl_sha256": invocation["native_gate_evidence"]["rtl_sha256"],
+                "program_verification": {"runner_invocation": invocation}}
+        phases = {"phase3_verifying": fpa.phase3_verifying(*fpa.step_report(project))}
+        return _current_native_gate_reason(task, {"phases": phases}) is None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
                                run_p: Path, result: dict, state: dict):
     """Recover an unaccepted handoff from its unique native report owner.
@@ -7259,6 +7282,9 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     review, backup = None, None
     public = state["task"]["public_original_input"]
     if got.get("ok"):
+        reason = _retained_program_rtl_reason(project, state["task"])
+        if reason and not _current_program_produced_rtl(project, invocation):
+            raise ValueError(reason)
         review = _make_ai_review_task(
             pid, project, got, routing, invocation["rc"], run_p, "PROGRAM",
             program_phases=phases, runner_invocation=invocation,
@@ -7607,7 +7633,8 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 got = _collect_runner_result(
                     process, argv, fmt, pid, proj,
                     required_top=_required_scorer_top(_entry(bench), fmt))
-                if got.get("ok") and retained_reason:
+                if (got.get("ok") and retained_reason
+                        and not _current_program_produced_rtl(proj, process.invocation)):
                     got = {"id": pid, "ok": False, "reason": retained_reason,
                            "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
                                "status": "NOT_MEASURED", "reason": retained_reason,
@@ -8337,6 +8364,15 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             continue
         rc = int(outcome.rc)
         got = _strict_json_loads(str(outcome.collected_json))
+        if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
+            route_task = route_task_by_id.get(pid)
+            if route_task is not None:
+                reason = _retained_program_rtl_reason(proj, route_task)
+                if reason and not _current_program_produced_rtl(proj, outcome.invocation):
+                    got = {"id": pid, "ok": False, "reason": reason,
+                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
+                               "status": "NOT_MEASURED", "reason": reason,
+                               "reason_class": "NOT_MEASURED"}}
         _refresh_result(result, proj, rc, got)
         result["runner_invocation"] = outcome.invocation
         if got.get("ok"):
