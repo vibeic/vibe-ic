@@ -295,3 +295,31 @@ def test_openrcx_reader_refuses_incomplete_net_by_name(tmp_path, tail, reason):
     assert terms["intact"][0] == pytest.approx([32.111])
     assert terms["intact"][1] == [60]
     assert refusals == {"affected": reason}
+
+
+
+@pytest.mark.parametrize("control,reason", [
+    ("intact", None),
+    ("dropped", "A18_SPEF_CAP_TOTAL_MISMATCH"),
+    ("malformed_marker", "A18_SPEF_SECTION_MALFORMED"),
+])
+def test_openrcx_printed_precision_and_section_markers(tmp_path, control, reason):
+    from analog_macro_top_rc import _spef_terms
+
+    terms = ["0.0234467", "4.14817e-05", "0.0234467", "0.00550893", "0.00550893",
+             "0.00362288", "0.00366347", "0.00064205", "0.000601463", "4e-07"]
+    if control == "dropped":
+        terms.pop()
+    marker = "*CAP trailing-garbage" if control == "malformed_marker" else "*CAP"
+    path = tmp_path / "route.spef"
+    rows = [f"{i} sense:{i} {term}" for i, term in enumerate(terms, 1)]
+    path.write_text("\n".join(["*C_UNIT 1 PF", "*R_UNIT 1 OHM", "*D_NET sense 0.066483",
+                              marker, *rows, "*RES", "1 sense:1 sense:2 20", "*END", ""]))
+    values, refusals = _spef_terms(path, {"sense"})
+    if reason:
+        assert values == {}
+        assert refusals == {"sense": reason}
+    else:
+        assert refusals == {}
+        assert sum(values["sense"][0]) == pytest.approx(66.4830047)
+        assert values["sense"][1] == [20]
