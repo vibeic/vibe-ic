@@ -40,7 +40,7 @@ REPORT = native_density_report()
 
 @pytest.fixture
 def driver(tmp_path):
-    helpers = tmp_path / "native/libs.tech/magic"
+    helpers = tmp_path / "sky130A/libs.tech/magic"
     helpers.mkdir(parents=True)
     (helpers / "generate_fill.py").write_text(
         "import gzip, pathlib, sys\n"
@@ -57,7 +57,7 @@ def driver(tmp_path):
 
     class Driver:
         config = {"MAGICRC": str(tmp_path / "pad-extraction.magicrc"), "DESIGN_NAME": "unit",
-                  "PDK": "native", "PDK_ROOT": str(tmp_path), "KLAYOUT_DENSITY_RUNSET": None}
+                  "PDK": "sky130A", "PDK_ROOT": str(tmp_path), "KLAYOUT_DENSITY_RUNSET": None}
         step_dir = str(work)
         calls = []
 
@@ -69,7 +69,7 @@ def driver(tmp_path):
 
         def run_subprocess(self, command, log_to, env, **kwargs):
             self.calls.append(command)
-            assert env["PDK"] == "native" and env["PDK_ROOT"] == str(tmp_path)
+            assert env["PDK"] == self.config["PDK"] and env["PDK_ROOT"] == str(tmp_path)
             if command[0] == "klayout":
                 assert Path(command[4]).name == "insert_cell.py"
                 paths = dict(item.split("=", 1) for item in command if "=" in item)
@@ -329,3 +329,24 @@ def test_stale_density_report_cannot_pass_without_a_fresh_write(driver, monkeypa
     monkeypatch.setattr(step, "run_subprocess", lambda *args, **kwargs: {"returncode": 0})
     with pytest.raises(StepException, match="incomplete or unmeasured"):
         density.MagicDensity.run(step, state)
+
+
+@pytest.mark.parametrize("pdk", ["ihp-sg13g2", "ihp-sg13cmos5l"])
+def test_native_ihp_helper_keeps_stepped_and_global_findings(pdk):
+    report = ["Stepped area density results (total tiles = 1):",
+              "Side adjustment = 0.500", "Top adjustment = 0.500"]
+    metals = ("MET1", "MET2", "MET3", "MET4", "MET5")
+    for layer in ("Active (Diffusion)", *metals):
+        report.extend((f"{layer} Density:", "Tile (0, 0):   0.200"))
+        if layer == "Active (Diffusion)":
+            report.append("***Error:  Active Density < 25% (AFil.g2)")
+    report.append("Whole-chip (global) density results:")
+    for layer in ("Active (Diffusion)", "POLY", *metals, "TOP1", "TOP2"):
+        report.append(f"{layer} Density: 0.100")
+        if layer == "POLY":
+            report.append("***Error:  Poly Density < 15% (GFil.g)")
+    report.append("Done!")
+    assert density._magic_density_count("\n".join(report), pdk) == 2
+    report.remove("TOP2 Density: 0.100")
+    with pytest.raises(ValueError, match="unexpected native density record"):
+        density._magic_density_count("\n".join(report), pdk)
