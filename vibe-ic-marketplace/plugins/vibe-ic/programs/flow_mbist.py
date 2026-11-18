@@ -29,17 +29,31 @@ def _is_request(entry):
         entry.get("kind") == "memory_test" or bool(ATTACHMENT_FIELDS.intersection(entry)))
 
 
+def _contains_request(value):
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if _is_request(item):
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 def declared_memories(l20):
     """Absent/empty or inventory only -> off; explicit intent -> validate or refuse.
 
-    A tag or any attachment key is sufficient to request work, even if its
-    value is missing or invalid. Only a list may carry attachment requests.
+    A tag or any attachment key is sufficient to request work, even if nested
+    in a malformed wrapper. Never unwrap a request to attach it.
     """
     entries = (l20 or {}).get("bist_mbist")
-    if not isinstance(entries, list):
-        if _is_request(entries):
-            _refuse("expected a list of typed entries")
+    if not _contains_request(entries):
         return []
+    if (not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries)
+            or any(_contains_request(value) for entry in entries for value in entry.values())):
+        _refuse("expected a list of typed entries, without nested attachment requests")
     memories = []
     for entry in entries:
         if not _is_request(entry):

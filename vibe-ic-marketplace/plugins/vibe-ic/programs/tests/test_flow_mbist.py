@@ -21,6 +21,18 @@ DECLARATION = {
 }
 
 
+WRAPPED_REQUESTS = [
+    pytest.param({"ram": DECLARATION}, id="keyed-wrapper"),
+    pytest.param([[DECLARATION]], id="double-list"),
+    pytest.param([{"name": "legacy"}, [DECLARATION]], id="mixed-inventory-and-nested"),
+    pytest.param([{"name": "legacy", "metadata": {"ram": DECLARATION}}], id="nested-in-dict-entry"),
+    pytest.param({"a": [{"b": [[{"kind": "memory_test"}]]}]}, id="deep-tag-only"),
+    pytest.param([{"a": {"b": [{"signals": None}]}}], id="deep-fields-only"),
+    pytest.param([DECLARATION, "legacy"], id="request-with-non-object-entry"),
+    pytest.param([dict(DECLARATION, extra={"ram": DECLARATION})], id="request-with-nested-request"),
+]
+
+
 # (L20 fields, expected outcome, expected refusal detail when applicable).
 REQUEST_CASES = [
     pytest.param({}, "off", None, id="absent"),
@@ -35,7 +47,9 @@ REQUEST_CASES = [
     pytest.param({"bist_mbist": [dict(DECLARATION, kind="memory_tests")]}, "refuse", "expected kind", id="mistag"),
     pytest.param({"bist_mbist": [dict(DECLARATION, depth=True)]}, "refuse", "positive integer depth", id="bad-depth"),
     pytest.param({"bist_mbist": [dict(DECLARATION, pins={})]}, "refuse", "named pins", id="bad-pin-table"),
+    pytest.param({"bist_mbist": {"ram": [[{"name": "memory_test"}]]}}, "off", None, id="wrapped-inventory"),
     pytest.param({"bist_mbist": [DECLARATION]}, "attach", None, id="valid"),
+    pytest.param({"bist_mbist": [{"name": "legacy"}, DECLARATION]}, "attach", None, id="flat-mixed"),
 ]
 
 
@@ -108,7 +122,8 @@ def fakeram_assets():
 @pytest.mark.parametrize("inventory,label", [
     (None, "absent"), ([], "off"), ([{"name": "mbist0"}], "legacy"),
     ([{"name": "memory_test"}], "name-not-tag"),
-], ids=["absent", "empty", "legacy", "name-not-tag"])
+    ({"ram": [[{"name": "memory_test"}]]}, "wrapped-inventory"),
+], ids=["absent", "empty", "legacy", "name-not-tag", "wrapped-inventory"])
 def test_step35_off(native_design, fakeram_assets, inventory, label):
     from librelane.state import DesignFormat
 
@@ -142,6 +157,16 @@ def test_mbist_malformed_request_does_not_fall_back_to_scan(native_design, faker
     with pytest.raises(StepError, match="MBIST invalid L20 bist_mbist"):
         step35(native_design, fakeram_assets, declaration, scan=True)
     assert not (native_design / "step35/scan.tcl").exists()
+
+
+@pytest.mark.parametrize("declaration", WRAPPED_REQUESTS)
+def test_mbist_wrapped_request_refused_before_scan(native_design, fakeram_assets, declaration):
+    from librelane.steps import StepError
+
+    with pytest.raises(StepError, match="MBIST invalid L20 bist_mbist: expected a list of typed entries"):
+        step35(native_design, fakeram_assets, declaration, scan=True)
+    assert not (native_design / "step35/scan.tcl").exists()
+    assert not (native_design / "step35/mbist").exists()
 
 
 def test_mbist_rejects_overlapping_macro_terminals(native_design, fakeram_assets):
