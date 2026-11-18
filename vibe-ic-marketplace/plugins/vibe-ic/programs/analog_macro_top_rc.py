@@ -1,4 +1,5 @@
 """Extract the grounded capacitance and split routed resistance for A18."""
+from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
 import math
 from pathlib import Path
@@ -28,6 +29,20 @@ def _spef_terms(path, nets):
             return None
         return value if 0 <= value < math.inf else None
 
+    def cap_number(token):
+        try:
+            value = Decimal(token)
+        except InvalidOperation:
+            return None
+        if not value.is_finite() or value < 0:
+            return None
+        native = float(value)
+        return value if math.isfinite(native * 1000) and (native or not value) else None
+
+    def print_radius(value):
+        # %g omits trailing zeroes but rounds to six significant digits.
+        return Decimal(5).scaleb(value.adjusted() - 6) if value else Decimal(0)
+
     for line in text.splitlines():
         fields = line.split()
         if not fields:
@@ -42,7 +57,7 @@ def _spef_terms(path, nets):
                 absent_reason = "A18_SPEF_NET_HEADER_MALFORMED"
             if net not in nets:
                 continue
-            total = number(fields[2]) if len(fields) == 3 else None
+            total = cap_number(fields[2]) if len(fields) == 3 else None
             if net in seen or total is None:
                 terms.pop(net, None)
                 refusals[net] = "A18_SPEF_NET_HEADER_MALFORMED"
@@ -53,33 +68,37 @@ def _spef_terms(path, nets):
                 if len(fields) != 1:
                     refusals[net] = "A18_SPEF_NET_MALFORMED"
                 else:
-                    # OpenRCX prints both the total and the nonnegative CAP terms with %g.
-                    # Allow the combined rounding of the two six-significant-digit values.
-                    try:
-                        matches = (math.isfinite(math.fsum(ground))
-                                   and math.isclose(math.fsum(capacitances), total, rel_tol=1e-5))
-                    except OverflowError:
-                        matches = False
+                    radius = print_radius(total) + sum(map(print_radius, capacitances))
+                    subtotal = sum(capacitances, Decimal(0))
+                    matches = abs(subtotal - total) <= radius and math.isfinite(float(subtotal) * 1000)
                     if matches:
                         terms[net] = (ground, resistors)
                     else:
                         refusals[net] = "A18_SPEF_CAP_TOTAL_MISMATCH"
             net, section = None, None
         elif key in {"*NAME_MAP", "*CAP", "*RES", "*CONN", "*PORTS"}:
-            section = key
+            if len(fields) == 1:
+                section = key
+            elif net is None:
+                return {}, dict.fromkeys(nets, "A18_SPEF_SECTION_MALFORMED")
+            else:
+                section = None
+                if net in nets:
+                    refusals[net] = "A18_SPEF_SECTION_MALFORMED"
         elif section == "*NAME_MAP" and len(fields) == 2 and re.fullmatch(r"\*\d+", key):
             names[key] = fields[1]
         elif net in nets and net not in refusals and section in {"*CAP", "*RES"}:
             widths = (3, 4) if section == "*CAP" else (4,)
-            value = number(fields[-1]) if len(fields) in widths and key.isascii() and key.isdecimal() else None
-            if value is None or (section == "*CAP" and not math.isfinite(value * 1000)):
+            parse = cap_number if section == "*CAP" else number
+            value = parse(fields[-1]) if len(fields) in widths and key.isascii() and key.isdecimal() else None
+            if value is None:
                 refusals[net] = "A18_SPEF_NET_MALFORMED"
             elif section == "*RES":
                 resistors.append(value)
             else:
                 capacitances.append(value)
                 if len(fields) == 3:
-                    ground.append(value * 1000)
+                    ground.append(float(value) * 1000)
     if net in nets:
         refusals.setdefault(net, "A18_SPEF_NET_INCOMPLETE")
     for name in nets - terms.keys():
