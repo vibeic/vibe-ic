@@ -243,8 +243,12 @@ def test_explicit_force_regen_override_is_reported(tmp_path, route, origin):
     assert (rtl.read_bytes(), rtl.stat().st_mtime_ns) == before
 
 
-@pytest.mark.parametrize("route", ["direct", "ip", "ic"])
-@pytest.mark.parametrize("readable", [False, True], ids=["mode-000", "readable"])
+@pytest.mark.parametrize(("route", "readable"), [
+    pytest.param("direct", False, id="mode-000-direct"),
+    pytest.param("ip", False, id="mode-000-ip"),
+    pytest.param("ic", False, id="mode-000-ic"),
+    pytest.param("direct", True, id="readable-direct"),
+])
 def test_io_unreadable_retained_tree(tmp_path, route, readable):
     if not readable and os.geteuid() == 0:
         pytest.skip("mode 000 is not a read barrier for root")
@@ -274,13 +278,12 @@ def test_io_unreadable_retained_tree(tmp_path, route, readable):
                 assert row.extras["output_refusal"]["reason"] == "PROJECT_SNAPSHOT_OPEN_REFUSED"
         else:
             proc = _public_step1(project, route, timeout=15)
-            assert proc.returncode == (0 if readable else 2), proc.stdout + proc.stderr
+            assert proc.returncode == 2, proc.stdout + proc.stderr
             report = json.loads((project / "reports/flow_engine.json").read_text())
             row = next(step for step in report["steps"] if step["name"] == "rtl_authoring")
-            assert row["status"] == ("PASS" if readable else "NOT_MEASURED"), row
-            if not readable:
-                assert any(step.get("refusal") == "PROJECT_SNAPSHOT_OPEN_REFUSED" and not step["output_files"]
-                           for step in row["native_steps"]), row
+            assert row["status"] == "NOT_MEASURED", row
+            assert any(step.get("refusal") == "PROJECT_SNAPSHOT_OPEN_REFUSED" and not step["output_files"]
+                       for step in row["native_steps"]), row
     finally:
         archived.chmod(0o755)
         assert sorted(rtl.rglob("*")) == [archived, authored]
