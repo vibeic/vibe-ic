@@ -332,7 +332,9 @@ def test_public_router_window_cannot_publish_changed_gate_evidence(tmp_path, mon
     prompt.parent.mkdir(parents=True)
     invert = scenario in {"shape_b_frozen", "shape_b_unlisted"}
     expression = "~a" if invert else "a"
-    prompt.write_text(f"Design module TopModule with input a and output y; assign y = {expression}.\n")
+    prompt.write_text(
+        "Design module TopModule with one bit input a and one bit output y. y is the bitwise inverse of a.\n"
+        if invert else "Design module TopModule with input a and output y; assign y = a.\n")
     rtl = project / "phase2/stage1/rtl/TopModule.v"
     rtl.parent.mkdir(parents=True)
     rtl.write_text(f"module TopModule(input wire a, output wire y); assign y = {expression}; endmodule\n")
@@ -383,9 +385,10 @@ def test_public_router_window_cannot_publish_changed_gate_evidence(tmp_path, mon
             "y !== 1'b1", "y !== 1'b0").replace("y !== 1'bX", "y !== 1'b1")
         path.write_text(source)
         test.update(sha256=bd._sha256_text(source),
-                    prompt_evidence=[{"excerpt": "assign y = ~a", "supports": "Both input values are checked for inversion."}],
-                    expected_behavior="Output y is the bitwise inverse of input a.",
-                    rationale="Both scalar input vectors are checked directly against the input specification.")
+                    prompt_evidence=[{"excerpt": "y is the bitwise inverse of a",
+                                      "supports": "Checks inversion for both values of a."}],
+                    expected_behavior="y is one when a is zero and zero when a is one.",
+                    rationale="This test enumerates both input values and checks their inversion from the given design input without any oracle.")
     fixture._write_review(task, review)
     if scenario == "pre_capture":
         assert bd.cmd_resume(bench, "/unused", str(run)) == 2
@@ -393,7 +396,7 @@ def test_public_router_window_cannot_publish_changed_gate_evidence(tmp_path, mon
         assert result["candidate_ready"] is result["accepted"] is False
         assert not Path(task["response_path"]).exists()
         return
-    assert bd.cmd_resume(bench, "/unused", str(run)) == 0
+    assert bd.cmd_resume(bench, "/unused", str(run)) == 0, bd._validate_ai_review(task).get("reasons")
     lint = next(row for row in doc["steps"] if row["name"] == "rtl_validation_and_lint")
     if scenario.startswith("shape_b"):
         dataset = tmp_path / "rtllm"
