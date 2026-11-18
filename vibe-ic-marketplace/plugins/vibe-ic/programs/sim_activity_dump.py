@@ -289,19 +289,8 @@ def comparison_record(path: Path) -> Dict[str, Any]:
     return result
 
 
-def waveform_sha256(waveform):
-    """Hash waveform contents without loading a potentially large dump into RAM."""
-    import gzip
-    path = Path(waveform)
-    digest = hashlib.sha256()
-    with (gzip.open(path, 'rb') if path.suffix == '.gz' else path.open('rb')) as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def completion_record(waveform, transcript, junit=None):
-    """Record the simulator's endpoint and hash the uncompressed waveform bytes."""
+def completion_record(transcript, junit=None):
+    """Record the simulator's own endpoint, independently of the dump's EOF."""
     from decimal import Decimal, InvalidOperation
     import xml.etree.ElementTree as ET
     ended = re.findall(r'^VIBEIC_ACTIVITY_END_S=(\S+)$', transcript, re.M)
@@ -320,8 +309,7 @@ def completion_record(waveform, transcript, junit=None):
         stop = Decimal(ended[0]) if len(ended) == 1 else None
     except InvalidOperation:
         stop = None
-    return {'vcd_sha256': waveform_sha256(waveform),
-            'simulation_end_s': str(stop) if stop is not None and stop.is_finite() and stop > 0 else None,
+    return {'simulation_end_s': str(stop) if stop is not None and stop.is_finite() and stop > 0 else None,
             'simulation_end_source': source,
             'dump_limit_exceeded': 'Dump file limit' in transcript}
 

@@ -5,7 +5,7 @@ import json
 import math
 import re
 
-from ate_pattern_gen import vcd_changes, vcd_header
+from ate_pattern_gen import vcd_changes, vcd_header, sha256_file
 from psm_activity_interval import rebase
 
 
@@ -18,8 +18,7 @@ def trace_details(waveform, scope, activity):
     tick = Decimal(match[1]) * Decimal({'s':'1','ms':'1e-3','us':'1e-6','ns':'1e-9','ps':'1e-12','fs':'1e-15'}[match[2]])
     if int(match[1]) not in (1,10,100):
         raise ValueError('VCD timebase coefficient is not a standard 1, 10 or 100')
-    from sim_activity_dump import waveform_sha256
-    if not activity or waveform_sha256(waveform) != activity.get('vcd_sha256'):
+    if not activity or sha256_file(waveform) != activity.get('vcd_sha256'):
         raise ValueError('Activity VCD hash is missing or differs from the simulator manifest')
     try:
         stop = Decimal(str(activity.get('simulation_end_s')))
@@ -53,8 +52,7 @@ def rank_inputs(waveform, scope, period_ns, directory, *, context_periods, activ
         from psm_activity_current import _finer_vcd
         match = re.fullmatch(r'(\d+)\s*(s|ms|us|ns|ps|fs)', scale)
         refined = _finer_vcd(waveform, int(match[1]), match[2], directory)
-        from sim_activity_dump import waveform_sha256
-        derived = dict(activity, vcd_sha256=waveform_sha256(refined))
+        derived = dict(activity, vcd_sha256=sha256_file(refined))
         return rank_inputs(refined, scope, period_ns, directory,
                            context_periods=context_periods, activity=derived)
     env = {'_VIBEIC_RANK_VCD': str(waveform), '_VIBEIC_RANK_SCOPE': scope,

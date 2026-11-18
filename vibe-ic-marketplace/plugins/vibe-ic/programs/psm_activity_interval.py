@@ -60,13 +60,13 @@ def after_initial_reset(project, activity, destination):
                 'declarations': declarations, 'bench': activity.get('tb')}
     derived = dict(activity, vcd=str(destination), analysis_interval=interval)
     if activity.get('simulation_end_s') is not None and activity.get('vcd_sha256'):
-        from sim_activity_dump import waveform_sha256
+        from ate_pattern_gen import sha256_file
         import re
         from decimal import Decimal
         match = re.fullmatch(r'(\d+)\s*(s|ms|us|ns|ps|fs)', interval['source_timescale'])
         tick = Decimal(match[1]) * Decimal({'s':'1','ms':'1e-3','us':'1e-6','ns':'1e-9','ps':'1e-12','fs':'1e-15'}[match[2]])
         derived['simulation_end_s'] = str(Decimal(str(activity['simulation_end_s'])) - begin*tick)
-        derived['vcd_sha256'] = waveform_sha256(destination)
+        derived['vcd_sha256'] = sha256_file(destination)
     return derived
 
 

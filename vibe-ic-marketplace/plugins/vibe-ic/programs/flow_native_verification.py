@@ -1598,6 +1598,8 @@ def gls(project, directory, tool, commands, *, state, config):
                     clock_unmeasured = not row["clock_observation"]["qualified"]
                 if clock_trace.is_file():
                     import gzip
+                    from ate_pattern_gen import sha256_file
+                    trace_sum = sha256_file(clock_trace) if dump_activity else None
                     compressed = clock_trace.with_suffix(".vcd.gz")
                     with clock_trace.open("rb") as source, gzip.open(compressed, "wb") as destination:
                         shutil.copyfileobj(source, destination)
@@ -1605,6 +1607,7 @@ def gls(project, directory, tool, commands, *, state, config):
                     reports.append(compressed)
                     if dump_activity:
                         row["activity"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
+                                           "vcd_sha256": trace_sum,
                                            "dut_module": top, "tb": str(bench), "corner": str(corner),
                                            "sdc": str(sdc) if sdc else None}
                     if "clock_observation" in row:
@@ -1888,6 +1891,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         unmeasured = not row["clock_observation"]["qualified"]
                     if clock_trace.is_file():
                         import gzip
+                        from ate_pattern_gen import sha256_file
+                        trace_sum = sha256_file(clock_trace) if dump_activity else None
                         compressed = clock_trace.with_suffix(".vcd.gz")
                         with clock_trace.open("rb") as source, gzip.open(compressed, "wb") as destination:
                             shutil.copyfileobj(source, destination)
@@ -1895,6 +1900,7 @@ def gls(project, directory, tool, commands, *, state, config):
                         reports.append(compressed)
                         if dump_activity:
                             row["activity"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
+                                               "vcd_sha256": trace_sum,
                                                "dut_module": top, "tb": str(bench), "corner": str(corner),
                                                "sdc": str(sdc) if sdc else None}
                         if observe_clock_trace:
@@ -1930,7 +1936,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 from sim_activity_dump import MANIFEST, write_json, vcd_scopes, completion_record
                 activity["status"] = status
                 activity["scope_verified"] = activity["scope"] in vcd_scopes(Path(activity["vcd"]))
-                activity.update(completion_record(activity['vcd'], transcript, work / 'results.xml'))
+                activity.update(completion_record(transcript, work / 'results.xml'))
                 if not activity["scope_verified"]:
                     activity.update(status="NOT_MEASURED", reason="The GLS dump has no declared DUT scope.")
                 manifest = work / MANIFEST
