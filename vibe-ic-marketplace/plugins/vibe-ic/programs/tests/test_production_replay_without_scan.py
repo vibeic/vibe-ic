@@ -198,3 +198,40 @@ def test_expert_question_without_a_current_quote_keeps_empty_citations(tmp_path)
     check, = flow_atpg.declared_production_test_checks(subject)
     assert check['missing'] == 'What is the production floor?'
     assert check['limit'] is None and check['source']['citations'] == []
+
+
+@pytest.mark.parametrize('citation', [None, '', '  ', 42, True])
+def test_owner_without_a_citation_string_cannot_close_l24_floor(tmp_path, citation):
+    subject = project(tmp_path, False)
+    _typed(subject, **{**_absent(), 'stuck_at': _stated(98)})
+    (subject / signoff_inputs.ANSWERS_REL).write_text(json.dumps({
+        'answers': {'signoff_inputs': {'fault_coverage_targets': {'stuck_at': 'none_stated'}}},
+        'answer_provenance': {'signoff_inputs.fault_coverage_targets': {
+            'answered_by': 'owner', 'citation': citation}}}))
+    assert 'final_test_pattern_replay' in selected(subject)[1]
+    result = _finish_with_synthetic_bounds(subject, {
+        'production_test_coverage_lower': 91, 'production_test_coverage_upper': 91})
+    assert result['status'] == 'FAIL'
+    check = next(m for m in result['metrics'] if m['metric'] == 'production_test_coverage_upper')
+    assert check['limit'] == {'min': 98}
+    assert check['source']['citations'][0]['document'] == CITED[0]['document']
+
+
+@pytest.mark.parametrize('with_floor', [False, True], ids=['closed', 'stated-floor'])
+def test_l24_root_coverage_is_not_a_structured_entry(tmp_path, with_floor):
+    subject = project(tmp_path, False)
+    entries = _absent()
+    if with_floor:
+        entries['stuck_at'] = _stated(98)
+    (subject / 'phase1/generated_docs/L24_SIGNOFF.json').write_text(json.dumps({
+        'fault_coverage_targets': entries}))
+    assert 'final_test_pattern_replay' in selected(subject)[1]
+    result = _finish_with_synthetic_bounds(subject, {
+        'production_test_coverage_lower': 91, 'production_test_coverage_upper': 91})
+    assert result['status'] == 'NOT_MEASURED'
+    checks = {m['metric']:m for m in result['metrics']}
+    assert not {'production_test_coverage_lower', 'production_test_coverage_upper'} & checks.keys()
+    for model in MODELS:
+        check = checks[f'signoff_input:fault_coverage_targets:{model}']
+        assert check['missing'] == f'production coverage declaration not recorded for {model}'
+        assert check['limit'] is None and check['source']['citations'] == []
