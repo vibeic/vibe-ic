@@ -35,25 +35,29 @@ The module should implement the function shown in the Karnaugh map below.
 """
 
 def _assert_handoff_stages_author_inputs_only(project, before, result, *, expert=None):
-    staged = {Path('phase2/stage1') / name for name in (
-        'fallback_skill.md', 'lessons.md', 'lessons_scoring_record.json',
-        'declaration_contract.json')}
+    from design_one_shot_runner import SKILLS_DIR
+
+    stage = Path('phase2/stage1')
+    skill = stage / 'fallback_skill.md'
+    guidance = {stage / 'lessons.md'}
     expect_expert = (any(path.parts[0] == 'phase1' for path in before)
                      if expert is None else expert)
     if expect_expert:
-        staged.add(Path('phase2/stage1/ic_expert_db.md'))
+        guidance.add(stage / 'ic_expert_db.md')
+    staged = guidance | {skill}
     after = {path.relative_to(project): path.read_bytes()
              for path in project.rglob('*') if path.is_file()}
     assert {path: after[path] for path in before} == before
     assert set(after) == set(before) | staged
     assert all(after[path] for path in staged)
+    assert result.output_files == []
     assert result.extras['fallback_skill_staged'] is True
-    assert after[Path('phase2/stage1/fallback_skill.md')] == Path(
-        result.extras['fallback_skill_source']).read_bytes()
-    assert 'READ THE SKILL AT THIS PATH' in result.detail
-    assert 'MANDATORY before authoring' in result.detail
-    if expect_expert:
-        assert result.extras['ic_expert_db_count'] > 0
+    assert Path(result.extras['fallback_skill_path']) == project / skill
+    source = SKILLS_DIR / 'spec-to-rtl' / 'SKILL.md'
+    assert Path(result.extras['fallback_skill_source']) == source
+    assert after[skill] == source.read_bytes()
+    assert sorted(map(Path, result.extras['knowledge_paths'])) == sorted(
+        project / path for path in guidance)
 
 
 _BASIS_PARAPHRASES = [

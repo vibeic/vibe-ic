@@ -186,34 +186,17 @@ def test_audit_sweep_no_dict_get_with_dict_default_in_3_programs():
 
 # ─── Case 5 — non-destructive rtl/ wipe (#16 Bug A second symptom) ────────
 def test_rtl_dir_not_wiped_on_crash(tmp_path: Path):
-    """The phase2 runner step_rtl_gen() now backs up prior rtl/
-    contents to rtl.pre_gen_backup/ before running the generator,
-    and restores from backup if generation fails. This guards
-    against the v1.6.82 symptom where a crash mid-rtl_gen left the
-    project with an empty rtl/ + zero recoverable state.
-
-    We exercise the contract directly: seed prior rtl/ content,
-    invoke step_rtl_gen with a non-existent class so it returns
-    WAIVED (no wipe needed), and confirm prior content survives.
-    Then inject a registered class with a missing generator → FAIL
-    + restore.
-    """
+    """An existing RTL tree short-circuits generation, even for an unknown class."""
     project = tmp_path / "rtl_preserve_proj"
     rtl_dir = _rtl_dir(project)
     rtl_dir.mkdir(parents=True, exist_ok=True)
     sentinel = rtl_dir / "PRIOR_RUN_SENTINEL.sv"
-    sentinel_body = "// emitted by a prior good run\n"
-    sentinel.write_text(sentinel_body)
+    sentinel_body = b"// emitted by a prior good run\n"
+    sentinel.write_bytes(sentinel_body)
 
-    # Import the runner. Use a class string the registry has no
-    # entry for → step_rtl_gen returns WAIVED early, never touching
-    # rtl/. Sentinel must survive.
-    if "design_one_shot_runner" in sys.modules:
-        importlib.reload(sys.modules["design_one_shot_runner"])
     p2b = importlib.import_module("design_one_shot_runner")
     result = p2b.step_rtl_gen(project, "totally_unregistered_class_xyz")
-    assert result.status == "PASS_WITH_WAIVERS"
-    assert sentinel.is_file(), (
-        "WAIVED early-return must not touch rtl/ — sentinel gone"
-    )
-    assert sentinel.read_text() == sentinel_body
+    assert result.status == "PASS", result
+    assert result.output_files == [str(sentinel)]
+    assert sorted(rtl_dir.iterdir()) == [sentinel]
+    assert sentinel.read_bytes() == sentinel_body

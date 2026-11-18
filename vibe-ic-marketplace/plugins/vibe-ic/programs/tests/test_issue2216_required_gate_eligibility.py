@@ -17,11 +17,9 @@ project, reviewed-hash identity, Phase-1 provenance, and the RTL-OWNING gate --
 then makes a claim about EVERY gate. `_required_gate_ledger` is the missing
 question.
 
-SCOPE IS READ, NOT INVENTED. `step_preflight.RUNNER_PLANS` is the runner's own
-(site, flow-step-span) table -- the same one `--exit-step` prunes against -- and
-the run declares its own `exit`. With exit 2: `rtl_gen`(1) and `rtl_validate`
-(2,3) are in scope; `sim`(4), `yosys_synth`(9) and `dft_lec_chain`(11-13) are
-not.
+SCOPE IS READ, NOT INVENTED. The Router selects the table rows; the engine
+reports the selected window. Retained result files outside that window are
+not extra obligations for the current deliverable.
 
 WHY THE BLOCKING PREDICATE IS DELIBERATELY NARROW. Measured on the published
 VerilogEval-Human corpus, 61 accepted rows carry 163 FAIL steps
@@ -70,6 +68,38 @@ def _solve(exit_step="2", ran=None, not_attempted=None, **extra):
     return row
 
 
+_NATIVE_LINT = "rtl_validation_and_lint"
+_NATIVE_SIM = "functional_simulation_and_coverage"
+
+
+def _write_json(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record))
+    return path
+
+
+def _native_solve(project, selected, recorded, *, exit_step=None, frontend=()):
+    """Round-trip a selected window through the same report reader as solve."""
+    import flow_engine
+
+    _write_json(project / "reports/flow_engine.json", {
+        "selected": len(selected), "selected_names": selected, "steps": [],
+    })
+    for name, status in recorded.items():
+        _write_json(project / "steps" / name / "result.json", {
+            "name": name, "status": status,
+        })
+    if frontend:
+        _write_json(project / "reports/orchestrator/phase2_one_shot.json", {
+            "steps": [asdict(row) for row in frontend],
+        })
+    flow_engine.refresh_report(project)
+    report, why = FPA.step_report(project)
+    return {"exit": exit_step, "phases": {
+        "phase3_verifying": FPA.phase3_verifying(report, why),
+    }}
+
+
 @pytest.mark.parametrize("exit_step,endpoint", [("2", "rtl_validate"), ("4", "sim"),
                                                ("rtl_validate", "rtl_validate")])
 def test_unexecuted_requested_endpoint_stays_unmeasured(exit_step, endpoint):
@@ -82,20 +112,48 @@ def test_unexecuted_requested_endpoint_stays_unmeasured(exit_step, endpoint):
     assert ledger["failed_required"] == []
 
 
-def test_upstream_and_outside_endpoint_inapplicability_remains_visible():
-    ledger = BD._required_gate_ledger(_solve(ran={"rtl_validate": "PASS"},
-        not_attempted={"rtl_gen": "NOT_APPLICABLE", "sim": "NOT_APPLICABLE"}))
-    assert ledger["eligibility"] == "ELIGIBLE", ledger
-    assert ledger["in_scope"]["rtl_gen"] == "NOT_APPLICABLE"
-    assert ledger["out_of_scope"]["sim"] == "NOT_APPLICABLE"
+def test_upstream_and_outside_endpoint_inapplicability_remains_visible(tmp_path):
+    from design_one_shot_runner import StepResult
+
+    row = _native_solve(tmp_path, [_NATIVE_LINT], {
+        _NATIVE_LINT: "PASS", _NATIVE_SIM: "NOT_APPLICABLE",
+    }, frontend=[StepResult("rtl_gen", "NOT_APPLICABLE",
+                            declared_by=f"Router entry_step={_NATIVE_LINT}")])
+    phases = row["phases"]["phase3_verifying"]
+    assert phases["not_attempted"]["rtl_gen"] == "NOT_APPLICABLE"
+    outside = tmp_path / "steps" / _NATIVE_SIM / "result.json"
+    assert json.loads(outside.read_text())["status"] == "NOT_APPLICABLE"
+    ledger = BD._required_gate_ledger(row)
+    assert ledger["in_scope"] == {_NATIVE_LINT: "PASS"}
+    assert ledger["eligibility"] == "ELIGIBLE"
 
 
-@pytest.mark.parametrize("exit_step", ["1", "rtl_gen"])
-def test_supplied_source_author_endpoint_need_not_regenerate(exit_step):
-    ledger = BD._required_gate_ledger(_solve(exit_step, ran={"reused_ip_consume": "PASS"},
-        not_attempted={"rtl_gen": "NOT_APPLICABLE"}))
-    assert ledger["eligibility"] == "ELIGIBLE", ledger
-    assert ledger["in_scope"]["rtl_gen"] == "NOT_APPLICABLE"
+@pytest.mark.parametrize("exit_step", ["1", "rtl_authoring"], ids=["1", "rtl_gen"])
+def test_supplied_source_author_endpoint_need_not_regenerate(tmp_path, exit_step):
+    import design_one_shot_runner as runner
+    from flow_engine import TABLE, select_steps
+
+    route = {"entry_step": "rtl_authoring", "verify_through": exit_step,
+             "delivery_target": "rtl"}
+    rows = select_steps(json.loads(TABLE.read_text()), route, {"has_digital": True}, None, None)
+    selected = [row["name"] for row in rows]
+    assert selected == ["rtl_authoring"]
+
+    source = tmp_path / "input/rtl/supplied.v"
+    source.parent.mkdir(parents=True)
+    rtl = b"module supplied(input a, output q); assign q = a; endmodule\n"
+    source.write_bytes(rtl)
+    owner = runner.step_rtl_gen(tmp_path, "digital_cmd_driven")
+    assert owner.status == "PASS", owner
+    assert "deterministic_generator" not in owner.extras
+    staged = tmp_path / "phase2/stage1/rtl/supplied.v"
+    assert owner.output_files == [str(staged)]
+    assert staged.read_bytes() == source.read_bytes() == rtl
+    row = _native_solve(tmp_path, selected, {"rtl_authoring": owner.status},
+                        exit_step=exit_step, frontend=[owner])
+    ledger = BD._required_gate_ledger(row)
+    assert ledger["in_scope"] == {"rtl_authoring": "PASS", "rtl_gen": "PASS"}
+    assert ledger["eligibility"] == "ELIGIBLE"
     assert ledger["unmeasured_required"] == []
 
 
@@ -125,22 +183,24 @@ def test_absent_ownership_does_not_invent_display_aliases():
     assert ledger["unmeasured_required"] == ["rtl_validate", "sim"]
 
 
-def test_recorded_failure_cannot_be_laundered_by_pass_in_ownership_copy():
-    row = _solve(ran={"rtl_gen": "PASS", "named_check": "FAIL"})
+def test_recorded_failure_cannot_be_laundered_by_pass_in_ownership_copy(tmp_path):
+    row = _native_solve(tmp_path, [_NATIVE_LINT], {_NATIVE_LINT: "FAIL"})
     row["phases"]["phase3_verifying"]["required_site_results"] = [{
-        "result_name": "named_check", "status": "PASS", "ownership": {
+        "result_name": _NATIVE_LINT, "status": "PASS", "ownership": {
             "runner": "design_one_shot_runner", "site": "rtl_validate", "flow_steps": ["2", "3"], "rtl_sha256": "a" * 64}}]
     row["phases"]["phase3_verifying"]["required_site_rtl_sha256"] = "a" * 64
     ledger = BD._required_gate_ledger(row)
     assert ledger["eligibility"] == "INELIGIBLE"
-    assert ledger["failed_required"] == ["rtl_validate"]
+    assert ledger["failed_required"] == [_NATIVE_LINT]
 
 
 @pytest.mark.parametrize("tamper", ["runner", "site", "flow_steps", "status", "name", "list",
                                    "site_list", "name_list", "status_list"])
-def test_malformed_ownership_never_hides_an_existing_in_scope_failure(tamper):
-    row = _solve(ran={"rtl_gen": "PASS", "rtl_validate": "FAIL", "named_check": "PASS"})
-    proof = {"result_name": "named_check", "status": "PASS", "ownership": {
+def test_malformed_ownership_never_hides_an_existing_in_scope_failure(tmp_path, tamper):
+    row = _native_solve(tmp_path, [_NATIVE_LINT, _NATIVE_SIM], {
+        _NATIVE_LINT: "FAIL", _NATIVE_SIM: "PASS",
+    })
+    proof = {"result_name": _NATIVE_SIM, "status": "PASS", "ownership": {
         "runner": "design_one_shot_runner", "site": "rtl_validate", "flow_steps": ["2", "3"], "rtl_sha256": "a" * 64}}
     row["phases"]["phase3_verifying"]["required_site_rtl_sha256"] = "a" * 64
     if tamper in {"runner", "site", "flow_steps"}:
@@ -153,8 +213,9 @@ def test_malformed_ownership_never_hides_an_existing_in_scope_failure(tamper):
     row["phases"]["phase3_verifying"]["required_site_results"] = {} if tamper == "list" else [proof]
     ledger = BD._required_gate_ledger(row)
     assert ledger["eligibility"] == "INELIGIBLE", ledger
-    assert ledger["failed_required"] == ["rtl_validate"]
-    assert "invalid required-site evidence" in ledger["unmeasured_required"]
+    assert ledger["failed_required"] == [_NATIVE_LINT]
+    assert ledger["in_scope"] == {_NATIVE_LINT: "FAIL", _NATIVE_SIM: "PASS"}
+    assert ledger["unmeasured_required"] == []
 
 
 def test_out_of_window_owned_failure_is_visible_and_retry_failure_is_not_erased(tmp_path):
@@ -276,27 +337,40 @@ def test_named_exit_and_numeric_exit_have_the_same_gate_scope(status):
 
 # ── 驗收: out-of-exit failures stay VISIBLE and block NOTHING (#2208) ──────
 
-@pytest.mark.parametrize("gate", ["yosys_synth", "sim", "dft_lec_chain"])
-def test_an_out_of_exit_failure_is_recorded_and_never_blocks(gate):
-    """These are #2208's incorrectly scheduled post-exit consumers. Blocking on
-    them would refuse 61 published candidates; hiding them would lose the
-    finding. They are recorded, and they do not hold the deliverable."""
-    ledger = BD._required_gate_ledger(_solve(
-        ran={"rtl_gen": "PASS", "rtl_validate": "PASS", gate: "FAIL"}))
-    assert ledger["out_of_scope"].get(gate) == "FAIL"
+@pytest.mark.parametrize("native_name", [
+    pytest.param("synthesis", id="yosys_synth"),
+    pytest.param(_NATIVE_SIM, id="sim"),
+    pytest.param("dft_architecture_and_insertion", id="dft_lec_chain"),
+])
+def test_an_out_of_exit_failure_is_recorded_and_never_blocks(tmp_path, native_name):
+    """A retained failure stays in its row record, not the shorter window."""
+    recorded = {_NATIVE_LINT: "PASS", native_name: "FAIL"}
+    short = BD._required_gate_ledger(_native_solve(tmp_path, [_NATIVE_LINT], recorded))
+    outside = tmp_path / "steps" / native_name / "result.json"
+    assert json.loads(outside.read_text())["status"] == "FAIL"
+    assert short["in_scope"] == {_NATIVE_LINT: "PASS"}
+    assert short["failed_required"] == []
+    assert short["eligibility"] == "ELIGIBLE"
+
+    full = BD._required_gate_ledger(_native_solve(tmp_path, [_NATIVE_LINT, native_name], {}))
+    assert full["failed_required"] == [native_name]
+    assert full["eligibility"] == "INELIGIBLE"
+
+
+def test_an_unplaceable_gate_is_recorded_and_never_blocks(tmp_path):
+    """An old row with no table address does not enter the native window."""
+    import flow_engine
+
+    table_names = {row["name"] for row in json.loads(flow_engine.TABLE.read_text())["steps"]}
+    unplaced = {"sdc_gen": "FAIL", "final_audit": "FAIL"}
+    assert table_names.isdisjoint(unplaced)
+    ledger = BD._required_gate_ledger(_native_solve(
+        tmp_path, [_NATIVE_LINT], {_NATIVE_LINT: "PASS", **unplaced}))
+    for name, status in unplaced.items():
+        assert json.loads((tmp_path / "steps" / name / "result.json").read_text())["status"] == status
+    assert ledger["in_scope"] == {_NATIVE_LINT: "PASS"}
     assert ledger["failed_required"] == []
     assert ledger["eligibility"] == "ELIGIBLE"
-
-
-def test_an_unplaceable_gate_is_recorded_and_never_blocks():
-    """`sdc_gen` / `final_audit` are not sites in the runner's plan, so this
-    ledger cannot place them. Guessing a step id for them would be inventing
-    the scope oracle; they are disclosed under `unscoped`."""
-    ledger = BD._required_gate_ledger(_solve(
-        ran={"rtl_gen": "PASS", "rtl_validate": "PASS",
-             "sdc_gen": "FAIL", "final_audit": "FAIL"}))
-    assert ledger["unscoped"] == {"final_audit": "FAIL", "sdc_gen": "FAIL"}
-    assert ledger["failed_required"] == []
 
 
 # ── 驗收: a gate that never reported is NOT_MEASURED, never a pass ─────────
@@ -345,18 +419,30 @@ def test_documented_nonblocking_statuses_accept(status):
 
 # ── the ledger REFUSES rather than guesses when it cannot scope ────────────
 
-def test_an_unorderable_exit_scopes_nothing_and_says_so():
-    ledger = BD._required_gate_ledger(_solve(
-        exit_step="not_a_canonical_step", ran={"rtl_gen": "PASS", "rtl_validate": "FAIL"}))
+def test_an_unorderable_exit_scopes_nothing_and_says_so(tmp_path):
+    from flow_engine import TABLE, select_steps
+
+    table = json.loads(TABLE.read_text())
+    route = {"entry_step": _NATIVE_LINT, "verify_through": _NATIVE_LINT,
+             "delivery_target": "rtl"}
+    features = {"has_digital": True}
+    with pytest.raises(ValueError, match="Router boundary has no unique table address"):
+        select_steps(table, route, features, None, "not_a_canonical_step")
+    report, why = FPA.step_report(tmp_path)
+    ledger = BD._required_gate_ledger({"phases": {
+        "phase3_verifying": FPA.phase3_verifying(report, why),
+    }})
     assert ledger["in_scope"] == {}
     assert ledger["failed_required"] == []
     assert ledger["eligibility"] == BD._NOT_MEASURED
-    assert "not an orderable flow step" in ledger["why"]
+    assert why == "The runner reported no native tool results."
 
-    # Fractional IC delivery is a valid boundary in the shared canonical order.
-    known = BD._required_gate_ledger(_solve(
-        exit_step="37.5ic", ran={"rtl_gen": "PASS", "rtl_validate": "FAIL"}))
-    assert known["in_scope"]["rtl_validate"] == "FAIL"
+    rows = select_steps(table, route, features, None, _NATIVE_LINT)
+    assert [row["name"] for row in rows] == [_NATIVE_LINT]
+    known = BD._required_gate_ledger(_native_solve(
+        tmp_path, [row["name"] for row in rows], {_NATIVE_LINT: "FAIL"}))
+    assert known["failed_required"] == [_NATIVE_LINT]
+    assert known["eligibility"] == "INELIGIBLE"
 
 
 def test_a_missing_gate_record_is_not_measured_not_eligible():
