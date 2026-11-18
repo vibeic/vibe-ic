@@ -217,7 +217,7 @@ def _a18_metrics(project, evidence):
     comparisons = []
     for net in sorted(nets):
         value, limits = by_net.get(net), bounds.get(net)
-        result = {"net": net, "value": value, "unit": units.get(net), "status": "NOT_MEASURED"}
+        result = {"net": net, "value": value, "unit": "um", "status": "NOT_MEASURED"}
         missing = []
         if (not isinstance(value, (int, float)) or isinstance(value, bool)
                 or not math.isfinite(value) or value < 0):

@@ -103,6 +103,10 @@ def test_incomplete_measurements_refuse(carrier, fault):
     result = run()
     assert result["measurements"]["status"] == "NOT_MEASURED", result
     assert result["status"] == "NOT_MEASURED", result
+    if fault == "wrong_unit":
+        row, = result["measurements"]["metrics"]["analog_sensitive_route_constraints"]["routes"]
+        assert row["value"] == 9 and row["unit"] == "um"
+        assert "declared length unit" in row["missing"]
 
 
 def test_producer_failure_survives_missing_limits(carrier):
@@ -207,7 +211,7 @@ def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, 
         assert {item["net"]: item["limit"] for item in screen["routes"]} == bounds
     if missing_bound:
         bias = next(item for item in screen["routes"] if item["net"] == "BIAS")
-        assert bias["status"] == "NOT_MEASURED"
+        assert bias["status"] == "NOT_MEASURED" and bias["unit"] == "um"
         assert "bound" in bias["missing"] and "unit" in bias["missing"]
     if electrical:
         rows = route["electrical_requirements"]
