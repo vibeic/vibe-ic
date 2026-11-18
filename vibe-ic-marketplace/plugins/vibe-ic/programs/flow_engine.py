@@ -1263,10 +1263,14 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             measured_rtl = context["rtl_inputs"]
             if tool.get("function") == "step_rtl_gen":
                 measured_rtl = current_rtl  # This row produces, not measures, RTL.
+            inherited = {}
             if tool["kind"] == "native_report" and context.get("previous"):
-                measured_rtl = context["previous"].get("gate_evidence", {}).get("rtl")
+                prior = context["previous"].get("gate_evidence", {})
+                measured_rtl = prior.get("rtl")
+                inherited = prior.get("reports", {})
             artifacts = bound_files(project, result["reports"])
             if (measured_rtl is not None and measured_rtl == current_rtl
+                    and all(artifacts.get(path) == digest for path, digest in inherited.items())
                     and (native.measured_inputs is None or all(
                         current_rtl.get(path) == digest
                         for path, digest in native.measured_inputs.items()))
@@ -1353,6 +1357,10 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     for row in [*selected, *replayed_aggregates]:
         ready_reports()
         beginning = time.perf_counter()
+        try:
+            measured_rtl = rtl_inputs(project)
+        except (OSError, ValueError):
+            measured_rtl = None
         preparation = ToolResult()
         unresolved_dft = dft_pending and dft_dependent(row["when"], table)
         if restore_directory is not None and not unresolved_dft:
@@ -1371,10 +1379,6 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         if directory.exists() and row["name"] in selected_names and row["name"] not in prepared and not refresh_author:
             shutil.rmtree(directory)
         directory.mkdir(exist_ok=True)
-        try:
-            measured_rtl = rtl_inputs(project)
-        except (OSError, ValueError):
-            measured_rtl = None
         context = {"row": row, "tool": tool, "preparation": preparation,
                    "rtl_inputs": measured_rtl,
                    "config": chain.config,

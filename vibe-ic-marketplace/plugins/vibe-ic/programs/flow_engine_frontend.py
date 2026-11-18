@@ -247,8 +247,10 @@ def native_lint(project, top_name=None, container=None):
               "detail": detail, "top": top, "files": list(map(str, files)),
               "measured_inputs": measured_inputs, "artifacts": artifacts}
     report_path.write_text(json.dumps(report, indent=2) + "\n")
+    from rtl_provenance import sha256_file
     return owner.StepResult("rtl_validate", status, time.monotonic() - started, detail,
         [*outputs, str(report_path)], extras={"exit_code": code, "native_lint": str(report_path),
+            "native_lint_sha256": sha256_file(report_path),
             "metrics": metrics, "tool_seconds": sum(item["tool_seconds"] for item in runs),
             "native_steps": runs, "input_contract": owner._pl.rtl_input(project)},
         reason_class="input_absent" if not files else "inconclusive" if status == "NOT_MEASURED" else "")
@@ -507,8 +509,12 @@ class OwnerSession:
             self.log = retained[log_source]
         binding = {}
         if measured:
+            expected_report = next((row.get("extras", {}).get("native_lint_sha256")
+                                    for row in own if row.get("name") == "rtl_validate"), None)
             inputs, artifacts = measured.get("measured_inputs"), measured.get("artifacts")
-            if isinstance(inputs, dict) and inputs and isinstance(artifacts, dict) and artifacts:
+            if (expected_report and isinstance(inputs, dict) and inputs
+                    and isinstance(artifacts, dict) and artifacts):
+                artifacts = {**artifacts, lint_path.relative_to(self.project).as_posix(): expected_report}
                 copied = {source.relative_to(self.project).as_posix(): target
                           for source, target in retained.items() if source.is_relative_to(self.project)}
                 if all(key in copied for key in artifacts):
