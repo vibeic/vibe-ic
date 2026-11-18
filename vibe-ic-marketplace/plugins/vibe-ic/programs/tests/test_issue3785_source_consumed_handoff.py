@@ -320,7 +320,7 @@ def test_escaping_project_link_precedes_prose_handoff(tmp_path):
     assert not (project / "phase2/stage1/fallback_skill.md").exists()
 
 
-def test_named_adc_generator_refusal_stays_fail_with_prose(tmp_path):
+def test_named_adc_generator_refusal_stages_author_with_prose(tmp_path):
     _write(tmp_path, "phase1/input_doc/design.md", PROSE)
     _json(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {
         "top_module": "converter", "top_ports": [
@@ -331,9 +331,13 @@ def test_named_adc_generator_refusal_stays_fail_with_prose(tmp_path):
     _json(tmp_path, "phase1/generated_docs/L5_ADI_SPEC.json", {
         "analog_blocks": [{"spec": {"specs": [{"name": "osr", "target": 64}]}}]})
     result = runner.step_rtl_gen(tmp_path, "data_converter")
-    assert result.status == "FAIL", result.detail
+    assert result.status == "PASS_WITH_WAIVERS", result.detail
+    assert result.extras["fallback_skill"] == "spec-to-rtl"
+    assert result.extras["rejected_emitters"] == ["data_converter_rtl_gen.py"]
     assert "does not state the number of decimator stages" in result.detail
-    assert not (tmp_path / "phase2/stage1/fallback_skill.md").exists()
+    assert not result.output_files
+    assert not (tmp_path / "phase2/stage1/rtl").exists()
+    assert (tmp_path / "phase2/stage1/fallback_skill.md").is_file()
 
 
 def test_typed_adc_generator_still_emits_with_unconsumed_prose(tmp_path):

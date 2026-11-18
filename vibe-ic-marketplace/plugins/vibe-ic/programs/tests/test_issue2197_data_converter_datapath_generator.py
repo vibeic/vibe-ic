@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -285,3 +286,97 @@ def test_item4_removing_the_generator_returns_the_routed_to_analog_behaviour(
     assert with_gen.status == without_gen.status == "PASS_WITH_WAIVERS"
     assert (with_gen.extras.get("deferred_to")
             == without_gen.extras.get("deferred_to") == "analog_track")
+
+
+def _digital_converter(root, rows):
+    project = _mk(root, rows)
+    (project / "phase1/generated_docs/L4_REGMAP.json").write_text(
+        json.dumps({"registers": [{"name": "CTRL", "offset": 0}]}))
+    return project
+
+
+@pytest.mark.parametrize("missing,invalid", [("osr", "decimator_stages"), ("decimator_stages", "osr")])
+@pytest.mark.parametrize("value", ["invalid", 0])
+def test_invalid_declared_parameter_prevents_handoff_with_another_missing(
+        tmp_path, missing, invalid, value):
+    rows = {key: x for key, x in FULL.items() if key != missing}
+    rows[invalid] = value
+    result = DOR.step_rtl_gen(_digital_converter(tmp_path, rows), "data_converter")
+    field = next(field for field, aliases, _ in G.DECLARED_FIELDS if invalid in aliases)
+    assert result.status == "FAIL", result.detail
+    assert f"declared-field `{field}`" in result.detail
+    assert not result.extras.get("fallback_skill")
+
+
+@pytest.mark.parametrize("first,second", [("osr", "oversampling_ratio"), ("osr", "osr")])
+@pytest.mark.parametrize("values", [("invalid", 64), (64, 0)])
+def test_invalid_alias_or_duplicate_prevents_missing_parameter_handoff(tmp_path, first, second, values):
+    project = _digital_converter(tmp_path, {"decimator_differential_delay": 1, "bitstream_width": 1})
+    path = project / "phase1/generated_docs/L5_ADI_SPEC.json"
+    doc = json.loads(path.read_text())
+    doc["analog_blocks"][0]["spec"]["specs"].extend([
+        {"name": first, "target": values[0]}, {"name": second, "target": values[1]},
+    ])
+    path.write_text(json.dumps(doc))
+    result = DOR.step_rtl_gen(project, "data_converter")
+    assert result.status == "FAIL", result.detail
+    assert "declared-field `decimation_factor`" in result.detail
+    assert not result.extras.get("fallback_skill")
+
+
+def test_converter_reports_every_absent_required_parameter(tmp_path, capsys):
+    project = _digital_converter(tmp_path, {"decimator_stages": 2})
+    assert G.main([str(project)]) == 2
+    result = capsys.readouterr()
+    assert json.loads(result.out) == {
+        "reason": "missing_parameter",
+        "fields": ["decimation_factor", "differential_delay", "input_width"],
+    }
+    assert "REFUSE:" in result.err
+    assert not (project / "phase2/stage1/rtl").exists()
+
+
+_MISSING_OSR = '{"reason":"missing_parameter","fields":["decimation_factor"]}'
+
+
+@pytest.mark.parametrize("ic_class,stdout,stderr,artifact", [
+    pytest.param("data_converter", "", "REFUSE: MISSING_PARAMETER: other error", None, id="stderr-only"),
+    pytest.param("data_converter", "", "REFUSE: MISSING_PARAMETER:", None, id="truncated-marker"),
+    pytest.param("data_converter", '{"reason":"missing_parameter"', "", None, id="malformed-json"),
+    pytest.param("data_converter", '{"reason":"missing_parameter"}', "", None, id="missing-field"),
+    pytest.param("data_converter", '{"reason":"missing_parameter","fields":["other"]}', "", None, id="unknown-field"),
+    pytest.param("data_converter", '{"reason":"usage_error","fields":["decimation_factor"]}', "", None, id="wrong-reason"),
+    pytest.param("data_converter", '{"reason":"missing_parameter","fields":["stages"],"fields":["input_width"]}',
+                 "", None, id="duplicate-field"),
+    pytest.param("data_converter", '{"reason":"missing_parameter","fields":[]}', "", None, id="empty-list"),
+    pytest.param("data_converter", '{"reason":"missing_parameter","fields":"stages"}', "", None, id="scalar-fields"),
+    pytest.param("data_converter", '{"reason":"missing_parameter","fields":["stages","stages"]}',
+                 "", None, id="duplicate-list-entry"),
+    pytest.param("aid_class_half_duplex_single_wire", _MISSING_OSR, "REFUSE: MISSING_PARAMETER: inapplicable", None, id="sibling"),
+    pytest.param("data_converter", _MISSING_OSR, "REFUSE: no OSR", "partial.sv", id="partial-rtl"),
+    pytest.param("data_converter", _MISSING_OSR, "REFUSE: MISSING_PARAMETER: no OSR", "partial.svh", id="partial-header"),
+    pytest.param("data_converter", _MISSING_OSR, "REFUSE: no OSR", "fifo.sv", id="fifo"),
+])
+def test_invalid_or_partial_registered_refusal_stays_failed(
+        tmp_path, monkeypatch, ic_class, stdout, stderr, artifact):
+    project = _digital_converter(tmp_path, {})
+    generator = DOR._lookup_class(ic_class)["rtl_gen"]
+    original_run = subprocess.run
+
+    def run(command, **kwargs):
+        if Path(command[1]).name != generator:
+            return original_run(command, **kwargs)
+        if artifact:
+            output = project / "phase2/stage1/rtl" / artifact
+            output.parent.mkdir(parents=True)
+            if artifact == "fifo.sv":
+                os.mkfifo(output)
+            else:
+                output.write_text("module incomplete(\n")
+        return subprocess.CompletedProcess(command, 2, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = DOR.step_rtl_gen(project, ic_class)
+    assert result.status == "FAIL", result.detail
+    assert not result.extras.get("fallback_skill")
+    assert not (project / "phase2/stage1/fallback_skill.md").exists()
