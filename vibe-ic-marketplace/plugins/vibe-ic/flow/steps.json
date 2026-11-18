@@ -5087,9 +5087,9 @@
           "when": "otherwise",
           "source": {
             "file": "programs/flow_ic_checks.py",
-            "note": "KLayout fork lvs-softcheck runs the PDK's own GF180 or IHP SG13G2 LVS extraction with native well and substrate soft connections; each native soft-connection-check Error is a set of taps of one net joined only through a well or the substrate. Acceptance is zero native Errors."
+            "note": "KLayout fork lvs-softcheck runs the PDK's own GF180, IHP SG13G2 or SKY130A LVS extraction with native well and substrate soft connections; each native soft-connection-check Error is a set of taps of one net joined only through a well or the substrate. Acceptance is zero native Errors."
           },
-          "missing": "The soft-connection engine supports GF180 and IHP SG13G2 LVS decks; other PDKs are NOT_MEASURED."
+          "missing": "The soft-connection engine supports GF180, IHP SG13G2 and SKY130A LVS decks; other PDKs are NOT_MEASURED."
         },
         {
           "metric": "klayout__extraction_error__count",
@@ -5101,7 +5101,7 @@
             "file": "programs/flow_ic_checks.py",
             "note": "All native Error-severity entries the same native soft-connection extraction logs, including the soft-connection Errors."
           },
-          "missing": "The soft-connection engine supports GF180 and IHP SG13G2 LVS decks; other PDKs are NOT_MEASURED."
+          "missing": "The soft-connection engine supports GF180, IHP SG13G2 and SKY130A LVS decks; other PDKs are NOT_MEASURED."
         }
       ],
       "legacy_id": {
