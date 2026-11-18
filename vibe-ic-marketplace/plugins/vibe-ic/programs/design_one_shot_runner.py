@@ -1389,21 +1389,31 @@ class _Phase1PlainSpecGather:
 def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
     """Read design input prose and preserve the original input boundary."""
     project = Path(project)
-    if _pl.rtl_input(project) == "original":
-        paths = _pl.original_input_sources(project)
-    else:
-        paths = [path for directory in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project))
-                 for path in sorted(directory.rglob("*"))
-                 if path.is_file() and path.suffix.lower() in {".md", ".txt"}]
-        prompt = project / "input/phase1_prompt.md"
-        if prompt.is_file():
-            paths.insert(0, prompt)
-    chunks, sources = [], []
-    for path in paths:
-        text = path.read_text(encoding="utf-8")
-        if text not in chunks:
-            chunks.append(text)
-            sources.append(str(path.relative_to(project)))
+    path = project
+    try:
+        if _pl.rtl_input(project) == "original":
+            paths = _pl.original_input_sources(project)
+        else:
+            paths = [path for directory in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project))
+                     for path in sorted(directory.rglob("*"))
+                     if path.is_file() and path.suffix.lower() in {".md", ".txt"}]
+            prompt = project / "input/phase1_prompt.md"
+            if prompt.is_file():
+                paths.insert(0, prompt)
+        chunks, sources = [], []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            if text not in chunks:
+                chunks.append(text)
+                sources.append(str(path.relative_to(project)))
+    except (OSError, UnicodeError) as exc:
+        parse_error = isinstance(exc, UnicodeError)
+        return _Phase1PlainSpecGather("", (), {
+            "finding": ("PHASE1_OPERATOR_PROSE_PARSE_REFUSED" if parse_error
+                        else "PHASE1_OPERATOR_PROSE_READ_REFUSED"),
+            "reason": "SOURCE_TEXT_PARSE_FAILED" if parse_error else "SOURCE_READ_FAILED",
+            "path": str(path), "error": str(exc),
+        })
     return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources))
 
 
@@ -2549,6 +2559,13 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
         if deferred is not None:
             return deferred
     gathered = _gather_phase1_plain_spec_text(project)
+    if gathered.refusal:
+        finding = gathered.refusal["finding"]
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          f"{finding}: {gathered.refusal['error']}",
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"finding": finding, "source_refusal": gathered.refusal,
+                                  "write_performed": False})
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
     if not supplied and (report.exists() or report.is_symlink()):
