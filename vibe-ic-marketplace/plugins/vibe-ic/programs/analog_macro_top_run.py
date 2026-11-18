@@ -123,9 +123,9 @@ def execute(project, state_dir=None):
 
             try:
                 electrical = extract(state[DesignFormat.ODB], Path(run_dir),
-                                     AnalogMacroPDN.get_openroad_path(), flow.config,
+                                     AnalogMacroPDN.get_openroad_path(), flow.config, selection,
                                      {row["net"] for row in routes} & derived.keys())
-            except (InvalidConfig, OSError, ValueError, subprocess.CalledProcessError) as exc:
+            except (InvalidConfig, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
                 electrical = {"reason": str(exc)}
     pnr = project / "phase3/stage3/pnr"
     pnr.mkdir(parents=True, exist_ok=True)

@@ -65,14 +65,14 @@ def _split_resistance(net, spef_resistors, odb):
     }
 
 
-def extract(odb_path, directory, openroad, config, nets):
+def extract(odb_path, directory, openroad, config, selection, nets):
     from librelane.config import Config
     from librelane.steps.openroad import RCX
 
     rules_var = next(var for var in RCX.config_vars if var.name == "RCX_RULESETS")
     pdk, _ = Config.load({"DESIGN_NAME": config["DESIGN_NAME"]}, [rules_var], design_dir=str(directory),
-                         pdk=config["PDK"], pdk_root=str(config["PDK_ROOT"]),
-                         scl=config["STD_CELL_LIBRARY"], pad=config.get("PAD"))
+                         pdk_root=str(config["PDK_ROOT"]),
+                         **{key: selection[key] for key in ("pdk", "scl", "pad")})
     corner = config["DEFAULT_CORNER"]
     matches = [Path(path) for pattern, path in pdk["RCX_RULESETS"].items()
                if fnmatchcase(corner, pattern)]
