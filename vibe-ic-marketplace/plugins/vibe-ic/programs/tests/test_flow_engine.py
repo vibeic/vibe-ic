@@ -982,10 +982,10 @@ def test_layout_remains_unselected_without_analog_macros(tmp_path):
     pytest.param("unscoped_different_corner", {"nom_tt": .004}, {"nom_tt": .004, "nom_ff": .008},
                  ("PASS", "FAIL"), id="unscoped_different_corner"),
     ("different_state", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
-    ("different_producer_state", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("different_producer_state", {"nom_tt": .004}, {"nom_tt": .008}, ("NOT_MEASURED", "FAIL")),
     pytest.param("eco_same_path", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "FAIL"), id="eco_same_path"),
-    ("producer_overwritten", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("producer_overwritten", {"nom_tt": .004}, {"nom_tt": .008}, ("NOT_MEASURED", "FAIL")),
     ("producer_digest_unavailable", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
     pytest.param("during_direct_78", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "FAIL"), id="during_direct_78"),
@@ -1027,7 +1027,10 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     if case == "symlink_aba":
         state_netlist = tmp_path / "alias.v"
         state_netlist.symlink_to(current.name)
-    producer_result = {"tool_ran": True, "status": "PASS", "native_metrics": vector_metrics}
+    producer_result = {"tool_ran": True, "status": "PASS", "tool_exit_code": 0,
+                       "native_steps": [{"name": "OpenROAD.STAPostPNR", "ran": True,
+                                         "status": "PASS", "exit_code": 0}],
+                       "native_metrics": vector_metrics}
     if case != "producer_digest_unavailable":
         producer_result["power_netlist_sha256"] = hashlib.sha256(measured_netlist.read_bytes()).hexdigest()
     engine.write_json(producer_dir / "result.json", producer_result)
@@ -1102,6 +1105,9 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     first = stale if start == candidate else rows[activity["name"]]
     second = rows[candidate["name"]]
     assert (first["status"], second["status"]) == expected
+    if case in {"different_producer_state", "producer_overwritten"}:
+        assert not first["tool_ran"] and first["native_metrics"] == {}
+        assert "refusing activity power" in first["detail"]
     if case == "eco_same_path":
         assert first["power_netlist_sha256"] == original_digest
         assert first["power_netlist_sha256"] != hashlib.sha256(current.read_bytes()).hexdigest()
