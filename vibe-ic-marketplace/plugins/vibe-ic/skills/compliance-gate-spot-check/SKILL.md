@@ -65,6 +65,8 @@ about spending, external or irreversible actions and host security.
 - **Crosstalk glitch.** Simulate the victim driver held quiet with every coupled
   aggressor switching. Use transistor-level drivers and receivers at the slow, hot,
   low-voltage corner with maximum RC. Compare the peak with the receiver's VIL/VIH.
+  An all-aligned failure is re-decided with each aggressor inside its native STA
+  arrival window (see the glitch rule in the sta-review skill).
   A failure is fixed in the design, for example by upsizing the victim driver with
   an incremental-route ECO; the threshold never moves. An ECO creates a new carrier:
   re-measure every post-route row on it. Rows whose inputs are unchanged and proven

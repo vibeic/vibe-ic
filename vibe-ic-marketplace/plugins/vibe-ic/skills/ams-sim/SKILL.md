@@ -131,3 +131,16 @@ existing NOT_MEASURED result for that obligation alongside the separate results;
 a native failure in any required study remains a failure. Preserve the declared
 population and limits rather than inventing sample correspondence or discarding
 a study to obtain a passing aggregate.
+
+## Captured rule — Put computed stimulus corners on a time grid, not under a looser solver
+
+ngspice cannot step between two source breakpoints a fraction of a femtosecond
+apart: a transient with two PWL corners 0.05 fs apart (one source's ramp end,
+another's start, both from alignment arithmetic) stopped with "timestep too
+small" under Gear, Trap, KLU and an explicit MINBREAK, and completed unchanged
+once the corners were coincident or 1 fs apart. When a deck's corner times are
+computed, round them to a 1 fs grid (`glitch_noise.on_stimulus_grid` does this
+for PWL corners and EXP delays). Do not loosen reltol, abstol or the minimum
+step, and do not report the abort as a result: it is NOT_MEASURED until the deck
+runs. Where a sub-femtosecond separation is itself the measured quantity, do
+not round it; keep the native abort visible instead.

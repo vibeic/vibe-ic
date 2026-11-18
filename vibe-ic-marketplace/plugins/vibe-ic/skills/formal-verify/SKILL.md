@@ -561,6 +561,23 @@ twice the depth. An induction step that fails leaves the task UNKNOWN, which is
 NOT_MEASURED, never PASS. Cover the check and its last bit so the proof is not
 vacuous.
 
+## Captured rule — take the program-emitted document reference when the request offers one
+
+When `formal_authoring_request.json` carries `program_reference` (status
+`EMITTED`, from `formal_serial_reference`), the declared serial function, its
+bit order, latency, re-arm and operand hold were all representable, and the
+program has already written layers 1 and 3 of the rule above as a document
+reference: the held operand `fref_x0`, the consumed partial-product sum
+`fref_ppx`, the property `a_declared_function_bit` and its three covers. Paste
+its `text` unchanged inside your task's `` `ifdef `` block and name
+`a_declared_function_bit` in the disposition. Write only what the program
+cannot know: the design-internal helpers that tie the design's state to
+`fref_*` (and any induction-only reference of your own). A helper that links
+the held operand to the design's live operand is guarded by `fref_xheld`. Do
+not edit the program text to make a proof close; a property that will not
+prove against it is a finding about the design or the declaration. Without
+`program_reference`, author all three layers as above.
+
 ## Captured rule — use a known witness step for bounded cover existence
 
 Read the input contract before changing cover search order. If it requires a

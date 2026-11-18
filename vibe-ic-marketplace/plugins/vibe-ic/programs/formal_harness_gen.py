@@ -870,7 +870,23 @@ def _authoring_request_snapshot(formal_dir: Path) -> Optional[dict]:
         return None
 
 
-def _write_property_contract(project: Optional[Path], contract: dict) -> None:
+def _program_reference(project: Optional[Path], iface: "ModuleIface") -> Optional[dict]:
+    """The program-emitted document reference offered to formal-verify, if any.
+
+    Only an admitted declaration (see `formal_serial_reference`) is offered;
+    every other design's request is byte-identical to before."""
+    if project is None:
+        return None
+    import formal_serial_reference as _fsr
+    try:
+        offer = _fsr.offer(project, module_ports=[(p.name, p.direction) for p in iface.ports])
+    except Exception:  # an optional offer never stops the harness
+        return None
+    return offer if offer.get("status") == "EMITTED" else None
+
+
+def _write_property_contract(project: Optional[Path], contract: dict,
+                             program_reference: Optional[dict] = None) -> None:
     if project is None or _pl is None:
         return
     formal_dir = _pl.formal_dir(project)
@@ -896,6 +912,7 @@ def _write_property_contract(project: Optional[Path], contract: dict) -> None:
             "declaration_root_error": contract.get("declaration_root_error"),
             "unreadable_declarations": contract.get(
                 "unreadable_declarations", []),
+            **({"program_reference": program_reference} if program_reference else {}),
             "reason": (
                 "applicable formal obligations remain without a sound property; "
                 "invoke formal-verify on these exact IDs and record each authored "
@@ -2726,7 +2743,8 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
             "layer_not_applicable": decl["layer_not_applicable"],
             "fallback_skill": "formal-verify", **_declaration_read_state(decl),
         }
-        _write_property_contract(project, contract)
+        _write_property_contract(project, contract,
+                                 program_reference=_program_reference(project, iface))
         return {"verdict": "INCOMPLETE", "rc": 2,
                 "reason": "No construction-safe reset property has a native signal binding.",
                 "fallback_skill": "formal-verify", "property_denominator": len(unresolved),
@@ -2866,7 +2884,8 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
         contract["observers"] = [
             {"wire": o.wire, "net": f"dut.{o.net}", "width": o.width}
             for o in l8_obs]
-    _write_property_contract(project, contract)
+    _write_property_contract(project, contract, program_reference=(
+        _program_reference(project, iface) if unresolved else None))
     return {
         "verdict": "EMITTED", "rc": 0,
         "top": dut_top,
