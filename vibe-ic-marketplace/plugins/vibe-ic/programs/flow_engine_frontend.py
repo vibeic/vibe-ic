@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter
 from dataclasses import asdict
 import json
@@ -246,11 +247,11 @@ def native_lint(project, top_name=None, container=None):
     report = {"status": status, "metrics": metrics, "tools": runs,
               "detail": detail, "top": top, "files": list(map(str, files)),
               "measured_inputs": measured_inputs, "artifacts": artifacts}
-    report_path.write_text(json.dumps(report, indent=2) + "\n")
-    from rtl_provenance import sha256_file
+    raw = (json.dumps(report, indent=2) + "\n").encode()
+    report_path.write_bytes(raw)
     return owner.StepResult("rtl_validate", status, time.monotonic() - started, detail,
         [*outputs, str(report_path)], extras={"exit_code": code, "native_lint": str(report_path),
-            "native_lint_sha256": sha256_file(report_path),
+            "native_lint_sha256": hashlib.sha256(raw).hexdigest(),
             "metrics": metrics, "tool_seconds": sum(item["tool_seconds"] for item in runs),
             "native_steps": runs, "input_contract": owner._pl.rtl_input(project)},
         reason_class="input_absent" if not files else "inconclusive" if status == "NOT_MEASURED" else "")
@@ -436,7 +437,16 @@ class OwnerSession:
         else:
             own = [row for row in rows if row["name"] == kind]
         lint_path = self.project / "reports/phase2/lint/native_lint.json"
-        measured = json.loads(lint_path.read_text()) if kind == "rtl_validate" and lint_path.is_file() else {}
+        expected_report = next((row.get("extras", {}).get("native_lint_sha256")
+                                for row in own if row.get("name") == "rtl_validate"), None)
+        measured = {}
+        if kind == "rtl_validate" and lint_path.is_file():
+            try:
+                raw = lint_path.read_bytes()
+                if not expected_report or hashlib.sha256(raw).hexdigest() == expected_report:
+                    measured = json.loads(raw)
+            except (OSError, ValueError):
+                pass
         metrics = {key: value for row in own for key, value in row.get("extras", {}).get("metrics", {}).items()}
         metrics.update(measured.get("metrics", {}))
         tools = measured.get("tools", [])
@@ -508,9 +518,7 @@ class OwnerSession:
         if log_source in retained:
             self.log = retained[log_source]
         binding = {}
-        if measured:
-            expected_report = next((row.get("extras", {}).get("native_lint_sha256")
-                                    for row in own if row.get("name") == "rtl_validate"), None)
+        if kind == "rtl_validate" and (expected_report or lint_path.is_file()):
             inputs, artifacts = measured.get("measured_inputs"), measured.get("artifacts")
             if (expected_report and isinstance(inputs, dict) and inputs
                     and isinstance(artifacts, dict) and artifacts):
