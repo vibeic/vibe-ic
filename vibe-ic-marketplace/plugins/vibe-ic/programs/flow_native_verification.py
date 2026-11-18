@@ -105,8 +105,11 @@ def eqy_scan_mode(project):
     _, document = load_l_doc(Path(project), "L20")
     fields = l_doc_fields(document) if isinstance(document, dict) else {}
     chains = fields.get("scan_chains")
+    tap = fields.get("jtag_tap") if isinstance(fields.get("jtag_tap"), dict) else {}
+    # IEEE 1149.1 TRST* is active low: functional mode holds the TAP in reset.
+    tap = {f"tap_{role.lower()}": name for role, name in (tap.get("pins") or {}).items()}
     if chains is None or chains == []:
-        return None, ""
+        return ({"chain": tap, "value": None, "constants": {"tap_trst": 0}} if tap else None), ""
     if (not isinstance(chains, list) or len(chains) != 1 or not isinstance(chains[0], dict)
             or any(not isinstance(chains[0].get(role), str) or not chains[0][role].strip()
                    for role in ("scan_enable", "scan_in", "scan_out"))):
@@ -118,6 +121,8 @@ def eqy_scan_mode(project):
     value = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
     if type(value) is not int or value not in (0, 1):
         return None, "EQY needs the documented functional scan-enable level."
+    if tap:
+        return {"chain": {**chain, **tap}, "value": value, "constants": {"scan_enable": value, "tap_trst": 0}}, ""
     return {"chain": chain, "value": value}, ""
 
 
@@ -263,7 +268,12 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                         signal_boundaries[side].setdefault(name, set()).add(instance)
         wrapped = any(signal_boundaries.values())
         scan_error = "EQY_SCAN_PREPARATION_INVALID: " if wrapped else ""
-        bindings = {role: scan["chain"][role] for role in ("scan_enable", "scan_in", "scan_out")}
+        tdo_enable = None
+        roles = [role for role in ("scan_enable", "scan_in", "scan_out", "tap_trst", "tap_tck", "tap_tms",
+                                   "tap_tdi", "tap_tdo") if role in scan["chain"]]
+        constants = scan.get("constants", {"scan_enable": scan["value"]})
+        outputs = [role for role in ("scan_out", "tap_tdo") if role in roles]
+        bindings = {role: scan["chain"][role] for role in roles}
         if wrapped:
             if (route or {}).get("delivery_target") == "ip_hardmacro":
                 return None, None, reports, scan_error + "The hard-macro subject has a signal-pad boundary."
@@ -290,29 +300,42 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                             instance in ports.get(signal, set()) for ports in signal_boundaries.values())):
                     return None, None, reports, scan_error + f"{signal} has no usable current scan-pad terminal."
                 bindings[role] = f"{instance}.{pin}"
+                enable = pad.get("output_enable") if role == "tap_tdo" else None
+                if enable:
+                    # IEEE 1149.1 releases TDO in Test-Logic-Reset; its enable is test logic.
+                    tdo_enable = (instance, enable["pin"])
             if len(set(bindings.values())) != len(bindings):
                 return None, None, reports, scan_error + "The current scan-pad terminals must be distinct."
         scan = {**scan, "bindings": bindings}
-        enable, serial, output = (scan["bindings"][role] for role in ("scan_enable", "scan_in", "scan_out"))
-        for name, direction in ((enable, "input"), (serial, "input"), (output, "output")):
+        fixed = {scan["bindings"][role]: value for role, value in constants.items() if role in bindings}
+        for role, name in scan["bindings"].items():
+            direction = "output" if role in outputs else "input"
             port = original_ports["gate"].get(name) or views["gate"]["ports"].get(name, {})
             if port.get("direction") != direction or len(port.get("bits", [])) != 1:
                 return None, None, reports, scan_error + f"EQY functional scan terminal {name} is missing or has the wrong direction."
-        functional_output = output in views["gold"]["ports"]
-        for instance, cell in views["gold"]["cells"].items():
-            for pin, bits in cell["connections"].items():
-                if f"{instance}.{pin}" != output:
-                    continue
-                other = {bit for name, item in views["gold"]["cells"].items() if name != instance
-                         for connected in item["connections"].values() for bit in connected}
-                other.update(bit for port in views["gold"]["ports"].values() for bit in port["bits"])
-                functional_output = bool(set(bits) & (other | {"0", "1"}))
+        functional = {}
+        for role in outputs:
+            output = scan["bindings"][role]
+            functional[role] = output in views["gold"]["ports"]
+            for instance, cell in views["gold"]["cells"].items():
+                for pin, bits in cell["connections"].items():
+                    if f"{instance}.{pin}" != output:
+                        continue
+                    other = {bit for name, item in views["gold"]["cells"].items() if name != instance
+                             for connected in item["connections"].values() for bit in connected}
+                    other.update(bit for port in views["gold"]["ports"].values() for bit in port["bits"])
+                    functional[role] = bool(set(bits) & (other | {"0", "1"}))
         for side in views:
-            if enable in original_ports[side]:
-                scan_commands[side] += [f"connect -set \\{enable} 1'b{scan['value']} {top}",
-                                        f"delete -input {top}/{enable}"]
-            if not functional_output:
-                scan_commands[side].append(f"delete -output {top}/{output}")
+            for enable, value in fixed.items():
+                if enable in original_ports[side]:
+                    scan_commands[side] += [f"connect -set \\{enable} 1'b{value} {top}",
+                                            f"delete -input {top}/{enable}"]
+            for role in outputs:
+                if not functional[role]:
+                    scan_commands[side].append(f"delete -output {top}/{scan['bindings'][role]}")
+            if tdo_enable and f"{tdo_enable[0]}.{tdo_enable[1]}" in original_ports[side]:
+                scan_commands[side].append(f"delete -output {top}/{tdo_enable[0]}.{tdo_enable[1]}")
+                scan_ignored[side].add(f"pad:{tdo_enable[0]}:{tdo_enable[1]}:0")
             for role, name in scan["bindings"].items():
                 signal = scan["chain"][role]
                 if signal not in views["gold"]["ports"]:
@@ -323,12 +346,12 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                     bits = gold_cell.get("connections", {}).get(pin, [])
                     connected = {bit for cell_name, cell in views["gold"]["cells"].items() if cell_name != instance
                                  for values in cell["connections"].values() for bit in values}
-                    if not set(bits) & (connected | {"0", "1"}) and (role != "scan_out" or not functional_output):
+                    if not set(bits) & (connected | {"0", "1"}) and (role not in outputs or not functional[role]):
                         scan_ignored[side].add(f"pad:{instance}:{pin}:0")
         final_gold_inputs = {name for name, port in original_ports["gold"].items() if port["direction"] == "input"
                              and f"{top}/{name}" not in disconnected_ports["gold"]}
         for name, port in original_ports["gate"].items():
-            if (name != enable and port["direction"] == "input" and name not in final_gold_inputs
+            if (name not in fixed and port["direction"] == "input" and name not in final_gold_inputs
                     and f"{top}/{name}" not in disconnected_ports["gate"]):
                 if name in original_ports["gold"]:
                     if original_ports["gold"][name]["direction"] != "input":
@@ -507,8 +530,11 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
     return reset_script(prepared, boundary), len(differences) if pads["types"] else None, reports, detail
 
 
-def eqy_clock_gates(used, libraries):
-    """Select the native edge-aware model only for instantiated Liberty ICGs."""
+def eqy_clock_gates(used, libraries, edges=None):
+    """Select the native edge-aware model only for instantiated Liberty ICGs.
+
+    When ``edges`` is a set, it also collects the active edge ("rise"/"fall")
+    of every instantiated Liberty flip-flop."""
     import gzip
     import shutil
     from contextlib import ExitStack
@@ -534,7 +560,12 @@ def eqy_clock_gates(used, libraries):
             pins, pending = [], list(reversed(master.children))
             while pending:
                 node = pending.pop()
-                if node.id == "pin":
+                if node.id in ("ff", "ff_bank") and edges is not None:
+                    for attr in node.children:
+                        if attr.id == "clocked_on":
+                            expression = str(attr.value).strip('"').replace("(", "").replace(")", "").strip()
+                            edges.add("fall" if expression.startswith("!") or expression.endswith("'") else "rise")
+                elif node.id == "pin":
                     pins.append(node)
                 elif node.id in ("bus", "bundle"):
                     pending.extend(reversed(node.children))
@@ -706,11 +737,17 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
             return commands.result(reports=wrapper_reports, detail=wrapper_detail)
     else:
         source = reset_script(source, reset_boundary(project))
-    clock_gates = eqy_clock_gates(used, liberty)
-    if clock_gates:
+    edges = set()
+    clock_gates = eqy_clock_gates(used, liberty, edges)
+    # Whole-proof switch, gated on a declared TAP (IEEE 1149.1 uses TCK on both edges);
+    # the edge polarities are read from the instantiated Liberty masters, not traced to TCK.
+    both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
+    if clock_gates or both_edges:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
         # generic clock-edge model preserves both latch and FF behavior.
+        # EQY's sat strategy (formalff -clk2ff) also rejects one clock used on
+        # both edges and asks for clk2fflogic instead.
         source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
     script.write_text(source)
     jobs = min(container_cpus(), max(1, int(os.environ.get("VIBEIC_EDA_THREADS", "8"))))
@@ -758,13 +795,22 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                                 tool.get("metric", "unproved_equivalence")}, count or wrapper_count or 0)
     if wrapper_count:
         wrapper_detail += f" Native wrapper views disagree in {wrapper_count} connection/instance field(s)."
+    if scan_mode and "tap_tck" in scan_mode["chain"]:
+        wrapper_detail += (" Functional-mode equivalence only: TRST held low (TAP in Test-Logic-Reset)"
+                           + (", scan enable held at its functional level" if "scan_enable" in scan_mode["chain"] else "")
+                           + "; TDO data and enable are test logic and not compared; TAP operation is "
+                           "evidenced separately by step 35's SVF replay.")
+    if both_edges and not clock_gates:
+        wrapper_detail += (" The both-edge clock model (clk2fflogic) is applied to the whole equivalence proof because "
+                           "a TAP is declared and both flip-flop edge polarities are instantiated; edges are not "
+                           "traced to TCK.")
     result = commands.result(metrics, [script, *earlier_reports, *reports, *wrapper_reports],
                              (detail + " " + wrapper_detail).strip())
     if refinement:
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
-        "clock_model": "clk2fflogic" if clock_gates else "async2sync",
+        "clock_model": "clk2fflogic" if clock_gates or both_edges else "async2sync",
         "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,

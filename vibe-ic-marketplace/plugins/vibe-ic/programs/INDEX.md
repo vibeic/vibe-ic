@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 724
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 724)
+- **Total programs (excluding helpers / shims):** 725
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 725)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 723 |
+| `any` | 724 |
 
 ## Alphabetical listing
 
@@ -149,6 +149,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `blind_author_tools` | any | — | Stage the plugin runtime for an author without private host/test assets. |
 | `blindness_audit` | any | — | deterministic prompt-only blindness audit. |
 | `bond_pad_map` | any | — | Bond-pad rules and the bonding diagram, measured on the final layout. |
+| `boundary_scan` | any | — | IEEE 1149.1 boundary scan for a chip whose documents ask for it. |
 | `calendar_counter_synth` | any | — | Emit a fully described cascade of modulo counters. |
 | `can_protocol_synth` | any | v0.1.81 | CAN-class protocol synth helper. |
 | `canfd_protocol_synth` | any | v0.1.84 | CAN-FD-class protocol synth helper. |
@@ -776,7 +777,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (723 programs)
+### `any` (724 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -901,6 +902,7 @@ _(no programs in this group)_
 - `blind_author_tools` — Stage the plugin runtime for an author without private host/test assets.
 - `blindness_audit` — deterministic prompt-only blindness audit.
 - `bond_pad_map` — Bond-pad rules and the bonding diagram, measured on the final layout.
+- `boundary_scan` — IEEE 1149.1 boundary scan for a chip whose documents ask for it.
 - `calendar_counter_synth` — Emit a fully described cascade of modulo counters.
 - `can_protocol_synth` — CAN-class protocol synth helper.  _[v0.1.81]_
 - `canfd_protocol_synth` — CAN-FD-class protocol synth helper.  _[v0.1.84]_

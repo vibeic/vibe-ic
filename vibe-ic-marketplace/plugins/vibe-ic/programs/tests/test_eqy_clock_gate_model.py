@@ -39,6 +39,23 @@ def test_clock_pin_alone_is_not_a_clock_gate(tmp_path):
     assert eqy_clock_gates({"actual_gate"}, [lib]) == []
 
 
+def test_flip_flop_edges_are_collected_from_liberty(tmp_path):
+    lib = tmp_path / "cells.lib"
+    lib.write_text('''library(test) {
+ cell(rise_ff) { ff(IQ,IQN) { clocked_on : "CLK"; next_state : "D"; }
+  pin(CLK) {direction:input;clock:true;} pin(D) {direction:input;}
+  pin(Q) {direction:output;function:"IQ";} }
+ cell(fall_ff) { ff(IQ,IQN) { clocked_on : "(!CLKN)"; next_state : "D"; }
+  pin(CLKN) {direction:input;clock:true;} pin(D) {direction:input;}
+  pin(Q) {direction:output;function:"IQ";} }
+}''')
+    edges = set()
+    assert eqy_clock_gates({"rise_ff"}, [lib], edges) == [] and edges == {"rise"}
+    edges = set()
+    assert eqy_clock_gates({"rise_ff", "fall_ff"}, [lib], edges) == [] and edges == {"rise", "fall"}
+    assert eqy_clock_gates({"rise_ff", "fall_ff"}, [lib]) == []
+
+
 @pytest.mark.parametrize("wrong", [False, True])
 def test_native_edge_model_proves_gating_and_rejects_a_data_defect(tmp_path, wrong):
     if not shutil.which("eqy"):

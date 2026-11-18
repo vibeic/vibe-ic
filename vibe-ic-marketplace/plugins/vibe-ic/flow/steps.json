@@ -1628,6 +1628,17 @@
           },
           "unit": "count",
           "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        },
+        {
+          "metric": "boundary_scan_errors",
+          "operator": "==",
+          "limit": 0,
+          "when": "requires_boundary_scan",
+          "unit": "count",
+          "source": {
+            "file": "programs/flow_dft_steps.py",
+            "note": "Icarus BSCAN_REPLAY errors: the SVF written from the step's BSDL (reset, IDCODE equal to the declared value, BYPASS one-bit delay, SAMPLE/PRELOAD and EXTEST on every boundary cell at 0 and 1, pause and exit states) replayed at the package pins of the step-35 exported netlist. Checked: unmasked TDO bits; TDO high-Z outside Shift-DR/IR and under TRST; the TDO pad enable net at its driving level in every shift sample and released otherwise; TDO unchanged across rising TCK; PIO pad values. Masked shift samples are non-Z observations only: their drive source and contention are not measured."
+          }
         }
       ],
       "legacy_id": {

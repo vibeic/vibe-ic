@@ -592,7 +592,20 @@ def _table_at(lines: List[str], index: int, source: str,
 
 
 def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
-    """Return one unambiguous typed declaration, otherwise ``None``."""
+    """Return one unambiguous typed declaration, otherwise ``None``.
+
+    A documented IEEE 1149.1 test access port is carried as ``jtag_tap``.
+    """
+    from boundary_scan import declared_tap
+
+    found = _scan_topology(Path(project))
+    tap = declared_tap(Path(project))
+    if tap is None:
+        return found
+    return {**(found or {"dft_present": True}), "jtag_tap": tap}
+
+
+def _scan_topology(project: Path) -> Optional[Dict[str, Any]]:
     project = Path(project)
     docs_dir = project / "input" / "docs"
     if not docs_dir.is_dir():
