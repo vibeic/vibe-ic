@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import zlib
 from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
@@ -186,8 +187,13 @@ class TransientIR(OpenROADStep):
                     waveform = Path(str(activity_file)).parent / waveform
                 if waveform.suffix == ".gz":
                     uncompressed = Path(self.step_dir) / "activity.vcd"
-                    with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
-                        shutil.copyfileobj(source, output)
+                    partial = uncompressed.with_suffix(".vcd.tmp")
+                    try:
+                        with gzip.open(waveform, "rb") as source, partial.open("wb") as output:
+                            shutil.copyfileobj(source, output)
+                        partial.replace(uncompressed)
+                    finally:
+                        partial.unlink(missing_ok=True)
                     waveform = uncompressed
                 if self.windowed:
                     from psm_window_select import trace_details
@@ -277,6 +283,7 @@ class TransientIR(OpenROADStep):
                         window_env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
                             TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
                         profile["per_supply"] = files
+                        profile["model"] = "OpenSTA Liberty window power with native per-supply SPICE charge for multi-supply cells"
                     (window_dir / "activity-current.tcl").write_text(profile_script)
                     (window_dir / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
                     setting = window_dir / "settings.tcl"
@@ -293,7 +300,8 @@ class TransientIR(OpenROADStep):
                     period_source = ("input-declared operating VCD interval" if activity.get('analysis_interval')
                                      else "full gate-level VCD duration")
 
-            except (OSError, ValueError, KeyError, TypeError, StepError, CalledProcessError) as exc:
+            # BadGzipFile is an OSError; a cut stream can also raise EOFError.
+            except (EOFError, OSError, zlib.error, ValueError, KeyError, TypeError, StepError, CalledProcessError) as exc:
                 if self._aborted(exc):
                     raise StepException(f'NOT_MEASURED: native process aborted: {exc}') from exc
                 if not self.windowed or (isinstance(exc, (StepError, CalledProcessError)) and

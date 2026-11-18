@@ -1,4 +1,5 @@
 """R3 review counterexamples at the native boundary; no electrical limits invented."""
+import gzip
 import json
 import subprocess
 from decimal import Decimal
@@ -146,6 +147,31 @@ def test_non_object_manifest_yields_no_selected_number(native_step, monkeypatch,
     assert not any('__drop__worst' in k and 'bound' not in k for k in metrics)
 
 
+def test_cut_gzip_vcd_yields_no_selected_number_or_partial_trace(native_step, monkeypatch, tmp_path):
+    step, state, manifest = native_step
+    activity = json.loads(manifest.read_text())
+    compressed = tmp_path/'trace.vcd.gz'
+    trace = Path(activity['vcd']).read_bytes() + b'$comment ' + b'x' * (128 * 1024) + b' $end\n'
+    compressed.write_bytes(gzip.compress(trace)[:-6])
+    manifest.write_text(json.dumps(dict(activity, vcd=str(compressed))))
+
+    def native(*a, env, **k):
+        assert env['_VIBEIC_BOUND_ONLY'] == '1'
+        assert '_VIBEIC_ACTIVITY_WINDOW_SETTINGS' not in env
+        (tmp_path/'transient_ir.rpt').write_text('')
+        return {}, {}
+
+    monkeypatch.setattr(ir_drop.OpenROADStep, 'run', native)
+    _, metrics = step.run(state)
+    doc = json.loads((tmp_path/'transient_ir.json').read_text())
+    assert doc['verdict'] == 'NOT_MEASURED'
+    assert doc['selected_observation']['per_net'] == {}
+    assert 'worst_dynamic_drop_v' not in doc['selected_observation']
+    assert not any('__drop__worst' in k and 'bound' not in k for k in metrics)
+    assert not list(tmp_path.glob('activity.vcd*'))
+    assert not (tmp_path/'activity-current.json').exists()
+
+
 @pytest.mark.parametrize('code', [137, 143, -9, -15])
 @pytest.mark.parametrize('wrapped', [False, True])
 def test_aborted_native_solve_is_not_an_electrical_fail(native_step, monkeypatch, code, wrapped):
@@ -204,7 +230,12 @@ def test_legacy_profile_keeps_main_operating_interval(native_step, monkeypatch, 
             raise pg.UnknownActivityInput('declared reset required')
     monkeypatch.setattr(pg, 'replay_inputs', replay)
     monkeypatch.setattr(interval, 'after_initial_reset', lambda p, a, d: dict(a, analysis_interval=declared))
-    monkeypatch.setattr(pg, 'characterize_currents', lambda *a, **k: {})
+    def profile(*a, **k):
+        return '', {'duration_s': '2.1e-8', 'windows': 2100,
+                    'model': 'OpenSTA Liberty power per VCD time window'}
+    monkeypatch.setattr(current, 'window_power_tcl', profile)
+    supplies = {'VDD': {'mean': 'native-mean.tcl'}}
+    monkeypatch.setattr(pg, 'characterize_currents', lambda *a, **k: supplies)
     monkeypatch.setattr(pg, 'merge_current_tcl', lambda *a: ('', {}))
     def native(*a, **k):
         text = prior.supplied(0).split('\n', 1)[1].split('=== VIBEIC_TRANSIENT_WINDOW_DONE')[0]
@@ -215,4 +246,7 @@ def test_legacy_profile_keeps_main_operating_interval(native_step, monkeypatch, 
     profile = json.loads((tmp_path/'activity-current.json').read_text())
     doc = json.loads((tmp_path/'transient_ir.json').read_text())
     assert profile['analysis_interval'] == declared
+    assert profile['per_supply'] == supplies
+    assert profile['model'] == ('OpenSTA Liberty window power with native per-supply '
+                                'SPICE charge for multi-supply cells')
     assert doc['period_source'] == 'input-declared operating VCD interval'
