@@ -986,7 +986,9 @@ def test_layout_remains_unselected_without_analog_macros(tmp_path):
     pytest.param("eco_same_path", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "FAIL"), id="eco_same_path"),
     ("producer_overwritten", {"nom_tt": .004}, {"nom_tt": .008}, ("NOT_MEASURED", "FAIL")),
-    ("producer_digest_unavailable", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("producer_digest_unavailable", {"nom_tt": .004}, {"nom_tt": .008}, ("NOT_MEASURED", "FAIL")),
+    pytest.param("missing_calls", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("NOT_MEASURED", "FAIL"), id="missing_calls"),
     pytest.param("during_direct_78", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "FAIL"), id="during_direct_78"),
     # Expected limitation: the engine assumes a step's inputs stay fixed throughout its run.
@@ -1028,14 +1030,18 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
         state_netlist = tmp_path / "alias.v"
         state_netlist.symlink_to(current.name)
     producer_result = {"tool_ran": True, "status": "PASS", "tool_exit_code": 0,
-                       "native_steps": [{"name": "OpenROAD.STAPostPNR", "ran": True,
-                                         "status": "PASS", "exit_code": 0}],
+                       "native_steps": [{"name": name, "ran": True, "status": "PASS", "exit_code": 0}
+                                        for name in producer["tool"]["steps"]],
                        "native_metrics": vector_metrics}
     if case != "producer_digest_unavailable":
         producer_result["power_netlist_sha256"] = hashlib.sha256(measured_netlist.read_bytes()).hexdigest()
+    if case == "missing_calls":
+        sizing = next(call for call in producer_result["native_steps"] if call["name"] == "Vibeic.PostRouteSizing")
+        sizing.update(status="FAIL", exit_code=1)
+        producer_result["native_steps"].remove(sizing)
     engine.write_json(producer_dir / "result.json", producer_result)
     engine.write_json(producer_dir / "state_out.json", {"nl": str(measured_netlist)})
-    if case == "producer_overwritten":
+    if case in {"producer_overwritten", "producer_digest_unavailable"}:
         current.write_bytes(old.read_bytes())
 
     class Chain:
@@ -1105,7 +1111,7 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     first = stale if start == candidate else rows[activity["name"]]
     second = rows[candidate["name"]]
     assert (first["status"], second["status"]) == expected
-    if case in {"different_producer_state", "producer_overwritten"}:
+    if case in {"different_producer_state", "producer_overwritten", "producer_digest_unavailable", "missing_calls"}:
         assert not first["tool_ran"] and first["native_metrics"] == {}
         assert "refusing activity power" in first["detail"]
     if case == "eco_same_path":
@@ -1161,4 +1167,36 @@ def test_routed_activity_requires_adopted_route_state(tmp_path, control):
         result["power_netlist_sha256"] = "0" * 64
     if control != "missing":
         (producer / "result.json").write_text("{" if control == "truncated" else json.dumps(result))
-    assert engine.routed_activity_input(tmp_path, digest) == (control in {"success", "limit_fail"})
+    tool = {"steps": ["Vibeic.PostRouteSizing", "OpenROAD.STAPostPNR"]}
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
+
+
+@pytest.mark.parametrize("override", [None, {"*_tt": ["custom-pad.lib"]}, {}])
+def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, override):
+    from types import ModuleType, SimpleNamespace
+    import flow_config
+
+    class Config(dict):
+        def copy(self, **changes):
+            return type(self)({**self, **changes})
+
+        def to_raw_dict(self):
+            return dict(self)
+
+    defaults = Config(DESIGN_NAME="core", DESIGN_DIR=str(tmp_path),
+                      PAD_LIBS={"*_tt": ["pdk-pad.lib"]}, STA_CORNERS=["nom_tt", "min_ss"],
+                      MACROS={"child": {"lib": {"*": ["child.lib"]}}})
+    if override is not None:
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", {"PAD_LIBS": override})
+    for name in ("librelane", "librelane.state", "librelane.common"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    sys.modules["librelane.state"].State = dict
+    sys.modules["librelane.common"].Toolbox = lambda _: None
+    monkeypatch.setattr(engine.vibeic_temp, "current_run", lambda: tmp_path)
+    monkeypatch.setattr(flow_config, "build_native_config", lambda *a, **kw: defaults)
+    monkeypatch.setattr(flow_config, "create_native_flow", lambda kind, config, **kw: SimpleNamespace(config=config))
+    chain = engine.NativeChain(tmp_path, {"delivery_target": "ip_hardmacro"}, pdk="sky130A")
+    chain.initialize()
+    assert chain.config["PAD_LIBS"] == ({} if override is None else override)
+    assert chain.config["STA_CORNERS"] == defaults["STA_CORNERS"]
+    assert chain.config["MACROS"] == defaults["MACROS"]

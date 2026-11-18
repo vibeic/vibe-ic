@@ -392,8 +392,8 @@ def power_netlist_sha256(project: Path, state) -> str | None:
         return None
 
 
-def routed_activity_input(project: Path, netlist_digest: str | None) -> bool:
-    """A repair row can write fallback State; the State alone is not adoption."""
+def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict) -> bool:
+    """A repair row can write fallback State; match the native plan and STA input."""
     if not netlist_digest:
         return False
     producer = project / "steps" / "post_route_timing_repair"
@@ -404,22 +404,48 @@ def routed_activity_input(project: Path, netlist_digest: str | None) -> bool:
         return False
     if not isinstance(result, dict) or not isinstance(state, dict):
         return False
-    calls = result.get("native_steps")
-    if not isinstance(calls, list) or any(not isinstance(call, dict) for call in calls):
+    if (type(result.get("tool_exit_code")) is not int or result["tool_exit_code"] != 0
+            or result.get("power_netlist_sha256") != netlist_digest
+            or power_netlist_sha256(project, state) != netlist_digest):
         return False
-    # Use native execution status, not timing/DRV acceptance limits. A real
-    # routed netlist can be measured even when it misses an original limit.
-    def completed(call):
-        return (call.get("ran") is True and call.get("exit_code") == 0
-                and call.get("status") == "PASS")
-
-    return (result.get("tool_exit_code") == 0
-            and any(call.get("name") == "OpenROAD.STAPostPNR" and completed(call) for call in calls)
-            and all(completed(call) or (call.get("ran") is False and call.get("exit_code") is None
-                    and (call.get("native_config_disabled") is True or call.get("native_no_change") is True))
-                    for call in calls)
-            and netlist_digest == power_netlist_sha256(project, state)
-            and netlist_digest == result.get("power_netlist_sha256", netlist_digest))
+    calls = result.get("native_steps")
+    plan = tool.get("steps", [])
+    if (not isinstance(calls, list) or any(not isinstance(call, dict) for call in calls)
+            or not plan or plan[-1] != "OpenROAD.STAPostPNR"):
+        return False
+    names = [call.get("name") for call in calls]
+    repeat = tool.get("repeat_while_changed", {})
+    if repeat:
+        block = repeat["steps"]
+        end = plan.index(block[-1]) + 1
+        extra = len(names) - len(plan)
+        if extra < 0 or extra % len(block):
+            return False
+        rounds = 1 + extra // len(block)
+        if repeat.get("rounds") is not None and rounds > repeat["rounds"]:
+            return False
+        plan = plan[:end] + block * (rounds - 1) + plan[end:]
+    if names != plan:
+        return False
+    skips = tool.get("skip_when_unchanged", [])
+    can_skip = {name for group in ([skips] if isinstance(skips, dict) else skips)
+                for name in group["steps"]}
+    for call in calls:
+        disabled = call.get("native_config_disabled", False)
+        unchanged = call.get("native_no_change", False)
+        if type(disabled) is not bool or type(unchanged) is not bool:
+            return False
+        if (call.get("ran") is True and type(call.get("exit_code")) is int
+                and call["exit_code"] == 0 and call.get("status") == "PASS"
+                and not (disabled or unchanged)):
+            continue
+        if (call["name"] != "OpenROAD.STAPostPNR" and call.get("ran") is False
+                and "exit_code" in call and call["exit_code"] is None and call.get("status") is None
+                and (disabled != unchanged) and (disabled or call["name"] in can_skip)):
+            continue
+        return False
+    # Do not require the row's design-limit verdict to pass.
+    return True
 
 
 def command_tool(project: Path, directory: Path, tool: dict) -> ToolResult:
@@ -478,7 +504,8 @@ class NativeChain:
         self.owner.config = native_defaults(self.owner.config)
         if self.route["delivery_target"] == "ip_hardmacro":
             from _tapeout_declaration import requests_pad_ring
-            if not requests_pad_ring(self.project):
+            overrides = read_json(self.project / "work/flow/native_overrides.json")
+            if "PAD_LIBS" not in overrides and not requests_pad_ring(self.project):
                 # Classic implements the core, not the chip wrapper or its pads.
                 self.owner.config = self.owner.config.copy(PAD_LIBS={})
         self.config = self.owner.config.to_raw_dict()
@@ -652,7 +679,7 @@ class NativeChain:
                                                                     if entered_run or item not in step.inputs},
                                               metrics=self.state.metrics)
             result.metrics.update(emitted)
-            if (netlist_digest and any(key.startswith("power__total__corner:") for key in emitted)
+            if (netlist_digest and ran and code == 0
                     and netlist_digest == power_netlist_sha256(self.project, power_input_state)):
                 result.power_netlist_sha256 = netlist_digest
             if name == "OpenROAD.IRDropReport" and "ir__drop__worst" in emitted:
@@ -1254,7 +1281,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         and (step_root / row["name"] / "result.json").is_file()]
     deferred, summary = [], {}
     activity_name = "functional_activity_and_external_loads"
-    routed_activity = any(row["name"] == "post_route_timing_repair" for row in complete_selection)
+    routed_activity = next((choose_tool(row["tool"], features) for row in complete_selection
+                            if row["name"] == "post_route_timing_repair"), None)
 
     def write_summary():
         nonlocal summary
@@ -1417,7 +1445,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             from flow_native_adapters import execute
             power_measurement = row["name"] in {activity_name, "candidate_power_analysis"}
             netlist_digest = power_netlist_sha256(project, chain.state) if power_measurement else None
-            if row["name"] == activity_name and routed_activity and not routed_activity_input(project, netlist_digest):
+            if (row["name"] == activity_name and routed_activity is not None
+                    and not routed_activity_input(project, netlist_digest, routed_activity)):
                 native = ToolResult(detail="No adopted netlist from a completed post_route_timing_repair; "
                                            "refusing activity power on fallback or unverified State.")
             else:
