@@ -53,10 +53,9 @@ Absent, non-numeric or out-of-domain ⇒ this program prints
 
     REFUSE: I cannot build this because the specification does not state <field>
 
-on stderr and exits 2, emitting nothing. `design_one_shot_runner.step_rtl_gen`
-turns a non-zero generator into ``rtl_gen FAIL`` and routes to the class's
-declared ``fallback_skill`` -- so the refusal is REACHABLE and NAMED, which is
-what #2197 asks for, and is never a silent pass.
+on stderr and exits 2 without emitting RTL. If required rows are missing but
+all declared parameters are valid, stdout carries a JSON reason and the complete list of absent required fields.
+The Phase 2 runner uses that record to give the refusal to the declared author.
 
 Exit codes:  0 emitted   2 refused by name (declared field absent)
 Chip-AGNOSTIC: no design name, PDK, vendor or class keyword is read.
@@ -102,8 +101,9 @@ DECLARED_FIELDS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
 class Refusal(Exception):
     """Cannot build, and the missing DECLARED field is named."""
 
-    def __init__(self, field: str, sentence: str, detail: str = ""):
+    def __init__(self, field: str, sentence: str, detail: str = "", *, missing_fields: tuple[str, ...] = ()):
         self.field = field
+        self.missing_fields = missing_fields
         super().__init__(
             f"I cannot build this because the specification does not state "
             f"{sentence} (declared-field `{field}`)" + (f" — {detail}" if detail else ""))
@@ -144,46 +144,60 @@ def has_declared_datapath(project: Path) -> bool:
                for row in _source_rows(project))
 
 
-def _rows(project: Path) -> Dict[str, float]:
-    """Declared finite numeric targets (or minima), without rounding or defaults."""
-    out: Dict[str, float] = {}
-    for row in _source_rows(project):
+def _rows(source_rows: list[dict]) -> Dict[str, int]:
+    """Validate each required parameter row before coalescing aliases."""
+    required = {name: (field, sentence) for field, names, sentence in DECLARED_FIELDS for name in names}
+    out: Dict[str, int] = {}
+    for row in source_rows:
         name = row["name"].strip().lower()
+        if name not in required:
+            continue
+        field, sentence = required[name]
         value: Any = row.get("target")
-        if not (isinstance(value, (int, float))
-                and not isinstance(value, bool) and math.isfinite(value)):
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)):
             value = row.get("min")
-        if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and math.isfinite(value)):
-            out.setdefault(name, float(value))
-    return out
-
-
-def declared_parameters(project: Path) -> Dict[str, int]:
-    """The four declared integers, or a `Refusal` naming the first one absent.
-
-    Every value is required to be a POSITIVE INTEGER: a CIC with a fractional
-    stage count or a zero decimation factor is not a structure, and silently
-    rounding one would be exactly the invention this generator exists to avoid.
-    """
-    rows = _rows(project)
-    got: Dict[str, int] = {}
-    for field, names, sentence in DECLARED_FIELDS:
-        value: Optional[float] = None
-        for n in names:
-            if n in rows:
-                value = rows[n]
-                break
-        if value is None:
-            raise Refusal(field, sentence,
-                          f"none of {list(names)} is a declared spec row")
-        if value != int(value) or int(value) < 1:
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)):
+            raise Refusal(field, sentence, "the declared spec row has no finite numeric value")
+        value = float(value)
+        if value != int(value) or value < 1:
             raise Refusal(
                 field, sentence,
                 f"declared as {value!r}, which is not a positive integer; "
                 f"this generator will not round a declared value")
-        got[field] = int(value)
+        out.setdefault(name, int(value))
+    return out
+
+
+def declared_parameters(project: Path) -> Dict[str, int]:
+    """Return positive integer parameters, or name the invalid or missing declaration."""
+    rows = _rows(_source_rows(project))
+    got: Dict[str, int] = {}
+    missing = []
+    for field, names, sentence in DECLARED_FIELDS:
+        value = next((rows[name] for name in names if name in rows), None)
+        if value is None:
+            missing.append((field, names, sentence))
+        else:
+            got[field] = value
+    if missing:
+        field, names, sentence = missing[0]
+        raise Refusal(field, sentence, f"none of {list(names)} is a declared spec row",
+                      missing_fields=tuple(item[0] for item in missing))
     return got
+
+
+def is_missing_parameter_record(output: str) -> bool:
+    try:
+        record = json.loads(output, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(record, tuple) or len(record) != 2 or ("reason", "missing_parameter") not in record:
+        return False
+    fields = dict(record).get("fields")
+    required = {field for field, _, _ in DECLARED_FIELDS}
+    return (isinstance(fields, list) and bool(fields)
+            and all(isinstance(field, str) and field in required for field in fields)
+            and len(set(fields)) == len(fields))
 
 
 def output_width(p: Dict[str, int]) -> int:
@@ -282,7 +296,8 @@ endmodule
 def emit(project: Path, top: str = "cic_decimator") -> Path:
     p = declared_parameters(project)
     wout = output_width(p)
-    src = {f: next(n for n in names if n in _rows(project))
+    rows = _rows(_source_rows(project))
+    src = {f: next(n for n in names if n in rows)
            for f, names, _ in DECLARED_FIELDS}
     text = _RTL.format(
         top=top, r=p["decimation_factor"], n=p["stages"],
@@ -304,6 +319,8 @@ def main(argv=None) -> int:
     try:
         out = emit(Path(a.project_dir), a.top)
     except Refusal as r:
+        if r.missing_fields:
+            print(json.dumps({"reason": "missing_parameter", "fields": r.missing_fields}))
         print(f"REFUSE: {r}", file=_sys.stderr)
         return 2
     print(f"wrote {out}")
