@@ -108,6 +108,13 @@ def _absent(status="EXPLICIT_NONE"):
 @pytest.mark.parametrize('text', [
     '',
     *(text for _, text, _ in REVIEW_DOCUMENTS),
+    'Production test coverage must be at least 98 percent on every shipped die.',
+    'Production coverage is required for every shipped die.',
+    'Stuck-at coverage of the test set applied to every delivered die must be at least 98 percent.',
+    'During manufacturing, stuck-at detection shall reach 98 percent on all delivered parts.',
+    'Production fault test coverage must be at least 98 percent on every shipped die.',
+    'Production stuck-at coverage must be at least 98 percent.',
+    'Production tests must detect at least 98 % of all modeled single stuck-at faults on every delivered chip.',
     'Factory screening coverage of modeled faults must reach at least 98 percent on every outgoing unit.',
     'Before shipment, the final test shall screen out at least 98 percent of all modeled single stuck-at defects.',
 ])
@@ -183,3 +190,11 @@ def test_cited_owner_overrides_only_its_model(tmp_path, answer, cited, expected)
     assert result['status'] == 'FAIL'
     check = next(m for m in result['metrics'] if m['metric'] == 'production_test_transition_coverage_upper')
     assert check['limit'] == {'min': 70} and check['status'] == 'FAIL'
+
+def test_expert_question_without_a_current_quote_keeps_empty_citations(tmp_path):
+    subject = project(tmp_path, False)
+    _typed(subject, **{**_absent(), 'stuck_at': {
+        'declaration': 'QUESTION', 'question': 'What is the production floor?', 'citations': []}})
+    check, = flow_atpg.declared_production_test_checks(subject)
+    assert check['missing'] == 'What is the production floor?'
+    assert check['limit'] is None and check['source']['citations'] == []
