@@ -1,4 +1,7 @@
 """Timing-window-constrained aggressor alignment of the glitch row (glitch_noise.window_*)."""
+import itertools
+import math
+import random
 import re
 import sys
 from pathlib import Path
@@ -10,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import glitch_noise as glitch
 
 NS = 1e-9
+DT = 0.1 * NS
+PERIOD = 4 * NS  # 40 grid steps
 
 
 def _spef(*aggressors):
@@ -20,108 +25,159 @@ def _spef(*aggressors):
     return {"nets": nets}
 
 
-def _case(peaks, state="low", margin=1.0):
-    return {"net": "v", "state": state,
-            "aggressors": [{"net": n} for n in peaks],
+def _case(nets, state="low", margin=1.0):
+    return {"net": "v", "state": state, "holding_ohm": 1000.0, "holding_basis": glitch.HOLDING_LABEL,
+            "aggressors": [{"net": n, "ramp_s": 1e-13} for n in nets],
             "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "u_r:A", "margin_v": margin,
-                           "bound_v": None, "state_changing_input": False}],
-            "linear_bound": {"aggressors": {n: {"u_r:A": v} for n, v in peaks.items()}}}
+                           "bound_v": None, "state_changing_input": False}]}
 
 
 def _slews(windows, clocks=None):
     return {"_windows": {pin: {"rise": w, "fall": w} for pin, w in windows.items()},
-            "_clocks": {"clk": 40 * NS} if clocks is None else clocks}
+            "_clocks": {"clk": PERIOD} if clocks is None else clocks}
 
 
-def test_worst_instant_is_the_largest_in_window_injection_and_others_keep_their_tails():
-    case = _case({"a": 0.5, "b": 0.4, "c": 0.3})
-    slews = _slews({"u_a/Z": (2 * NS, 3 * NS), "u_b/Z": (2.5 * NS, 4 * NS), "u_c/Z": (10 * NS, 11 * NS)})
-    plan, why = glitch.window_alignment(case, _spef("a", "b", "c"), slews)
+def _pulse(peak, at, width=3):
+    """A response on the grid: rises to `peak` `at` steps after the edge, gone `width` later."""
+    n = int(round(PERIOD / DT)) + 1
+    return [peak * max(0.0, 1 - abs(i - at) / width) for i in range(n)]
+
+
+def _waves(pulses):
+    return {"dt": DT, "h": {net: {"u_v:Q": [0.0] * len(p), "u_r:A": p} for net, p in pulses.items()}}
+
+
+def _lag():
+    return 1e-13 * math.log(2)
+
+
+def test_disjoint_windows_bound_below_the_aligned_sum():
+    case = _case(["a", "b"])
+    waves = _waves({"a": _pulse(0.6, 5), "b": _pulse(0.6, 5)})
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    plan, why = glitch.window_bound(case, _spef("a", "b"), slews, waves, reach=5.0)
     assert why is None
-    assert plan["instant_s"] == pytest.approx(2.5 * NS) and plan["in_window"] == ["a", "b"]
-    assert plan["score"] == pytest.approx(0.9)
-    offsets = plan["offsets_s"]
-    assert offsets["a"] == 0.0 and offsets["b"] == 0.0
-    # c last switched in the previous cycle at its latest arrival: 11 ns - 40 ns, before 2.5 ns
-    assert offsets["c"] == pytest.approx((11 - 40 - 2.5) * NS)
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 0.6, rel=1e-6)
+    overlapping = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (0.1 * NS, 0.3 * NS)})
+    plan, _ = glitch.window_bound(case, _spef("a", "b"), overlapping, waves, reach=5.0)
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 1.2, rel=1e-6)
+    assert plan["at_own_peak"] == 2
 
 
-def test_window_that_wraps_the_period_and_missing_windows_switch_at_the_instant():
-    case = _case({"a": 0.5, "b": 0.6, "port_agg": 0.1})
-    slews = _slews({"u_a/Z": (38 * NS, 41 * NS), "u_b/Z": (0.5 * NS, 1.5 * NS)})  # no window for rst_n
-    plan, _ = glitch.window_alignment(case, _spef("a", "b"), slews)
-    # a's window 38..41 ns recurs as -2..1 ns: it contains b's earliest arrival 0.5 ns
-    assert plan["instant_s"] == pytest.approx(0.5 * NS)
-    assert plan["in_window"] == ["a", "b"] and plan["unbounded"] == ["port_agg"]
-    assert plan["offsets_s"]["port_agg"] == 0.0
-    assert plan["score"] == pytest.approx(1.2)
+def test_staggered_tails_are_bounded_not_dropped():
+    # b's window ends 1 ns before a's starts: a's peak meets b's long tail (b peaks at age 2, tail 0.3 to age 15)
+    tail = [0.0, 0.5, 0.8, 0.5] + [0.3] * 12 + [0.0] * 25
+    case = _case(["a", "b"])
+    waves = _waves({"a": _pulse(0.6, 2, width=1), "b": tail})
+    slews = _slews({"u_a/Z": (2.0 * NS, 2.0 * NS), "u_b/Z": (1.0 * NS, 1.0 * NS)})
+    plan, _ = glitch.window_bound(case, _spef("a", "b"), slews, waves, reach=5.0)
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * (0.6 + 0.3), rel=1e-6)
+    # the native deck places b one ns earlier than a (its edge's 50 % point), keeping its tail
+    assert plan["offsets_s"]["a"] - plan["offsets_s"]["b"] == pytest.approx(1.0 * NS, abs=DT)
+
+
+def test_window_bound_covers_every_placement_by_brute_force():
+    random.seed(7)
+    for trial in range(20):
+        nets = ["a", "b", "c"]
+        pulses = {n: [random.random() * (1 if i < 15 else 0.1) for i in range(41)] for n in nets}
+        spans = {}
+        for n in nets:
+            lo = random.randint(0, 39)
+            spans[n] = (lo * DT, (lo + random.randint(0, 8)) * DT)
+        case = _case(nets)
+        plan, _ = glitch.window_bound(case, _spef(*nets), _slews({f"u_{n}/Z": s for n, s in spans.items()}),
+                                      _waves(pulses), reach=50.0)
+        older = sum(abs(p[-1]) for p in pulses.values())
+        n = 40
+        worst = 0.0
+        starts = {k: [round((s[0] - _lag()) / DT) + j for j in range(round((s[1] - s[0]) / DT) + 1)]
+                  for k, s in spans.items()}
+        for placement in itertools.product(*(starts[k] for k in nets)):
+            for t in range(n):
+                worst = max(worst, sum(pulses[k][(t - s) % n] for k, s in zip(nets, placement)))
+        assert plan["receivers_bound_v"]["u_r/A"] >= glitch.LINEAR_ALLOWANCE * worst + older - 1e-9, trial
 
 
 def test_input_port_aggressor_uses_the_port_window_and_the_falling_edge_for_a_high_victim():
-    case = _case({"a": 0.5, "port_agg": 0.7}, state="high")
-    slews = {"_windows": {"u_a/Z": {"rise": (8 * NS, 9 * NS), "fall": (1 * NS, 2 * NS)},
-                          "rst_n": {"rise": (1 * NS, 2 * NS), "fall": (8 * NS, 8 * NS)}},
-             "_clocks": {"clk": 40 * NS}}
-    plan, _ = glitch.window_alignment(case, _spef("a"), slews)
-    assert plan["instant_s"] == pytest.approx(8 * NS) and plan["in_window"] == ["port_agg"]
-    assert plan["offsets_s"]["a"] == pytest.approx(-6 * NS)
+    case = _case(["a", "port_agg"], state="high")
+    slews = {"_windows": {"u_a/Z": {"rise": (0.0, 0.0), "fall": (2.0 * NS, 2.0 * NS)},
+                          "rst_n": {"rise": (2.0 * NS, 2.0 * NS), "fall": (0.0, 0.0)}},
+             "_clocks": {"clk": PERIOD}}
+    found, _ = glitch._window_spans(case, _spef("a"), slews)
+    spans, period = found
+    assert spans == {"a": (2.0 * NS, 2.0 * NS), "port_agg": (0.0, 0.0)} and period == PERIOD
 
 
-@pytest.mark.parametrize("slews,peaks,reason", [
-    (None, {"a": 1.0}, "no OpenSTA arrival windows"),
-    (_slews({"u_a/Z": (1 * NS, 2 * NS)}, {"c1": 10 * NS, "c2": 15 * NS}), {"a": 1.0}, "2 clocks"),
-    (_slews({"u_a/Z": (1 * NS, 2 * NS)}, {}), {"a": 1.0}, "0 clocks"),
-    (_slews({"u_x/Z": (1 * NS, 2 * NS)}), {"a": 1.0}, "no aggressor has a bounded"),
-    (_slews({"u_a/Z": (0.0, 45 * NS)}), {"a": 1.0}, "no aggressor has a bounded"),
+@pytest.mark.parametrize("slews,reason", [
+    (None, "no OpenSTA arrival windows"),
+    (_slews({"u_a/Z": (1 * NS, 2 * NS)}, {"c1": 10 * NS, "c2": 10 * NS}), "2 clocks"),
+    (_slews({"u_a/Z": (1 * NS, 2 * NS)}, {}), "0 clocks"),
+    (_slews({"u_x/Z": (1 * NS, 2 * NS)}), "no aggressor has a bounded"),
+    (_slews({"u_a/Z": (0.0, 45 * NS)}), "no aggressor has a bounded"),
 ])
-def test_without_usable_windows_there_is_no_plan(slews, peaks, reason):
-    plan, why = glitch.window_alignment(_case(peaks), _spef("a"), slews)
-    assert plan is None and reason in why
-
-
-def test_without_a_linear_peak_for_every_aggressor_there_is_no_plan():
-    case = _case({"a": 1.0, "b": 1.0})
-    del case["linear_bound"]["aggressors"]["b"]
-    plan, why = glitch.window_alignment(case, _spef("a", "b"), _slews({"u_a/Z": (1 * NS, 2 * NS)}))
-    assert plan is None and "linear-deck peak" in why
+def test_without_usable_windows_there_is_no_plan(slews, reason):
+    found, why = glitch._window_spans(_case(["a"]), _spef("a"), slews)
+    assert found is None and reason in why
 
 
 def _aligned(volts):
     return {"receiver_max_v": volts, "receivers_v": {"u_r/A": volts}, "shifts": {"a": -1e-12}}
 
 
-def test_window_deck_decides_only_an_all_aligned_failure():
-    case = _case({"a": 0.5, "b": 0.4})
-    slews = _slews({"u_a/Z": (2 * NS, 3 * NS), "u_b/Z": (20 * NS, 21 * NS)})
+def test_window_deck_decides_only_an_all_aligned_failure_and_carries_the_bound():
+    case = _case(["a", "b"])
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    waves = _waves({"a": _pulse(0.6, 5), "b": _pulse(0.6, 5)})
     calls = []
 
     def simulate(offsets, shifts):
         calls.append((offsets, shifts))
-        return {"receiver_max_v": 0.7, "receivers_v": {"u_r/A": 0.7}}
+        return {"receiver_max_v": 0.55, "receivers_v": {"u_r/A": 0.55}}
     passing = _aligned(0.9)
-    assert glitch.window_resolve(case, passing, simulate, _spef("a", "b"), slews) is passing and not calls
-    result = glitch.window_resolve(case, _aligned(1.3), simulate, _spef("a", "b"), slews)
-    assert calls[0][1] == {"a": -1e-12} and calls[0][0]["a"] == 0.0 and calls[0][0]["b"] < 0
-    assert result["receivers_v"] == {"u_r/A": 0.7} and result["alignment"]["mode"] == "timing_window"
+    assert glitch.window_resolve(case, passing, simulate, _spef("a", "b"), slews,
+                                 waveforms=lambda p: waves) is passing and not calls
+    result = glitch.window_resolve(case, _aligned(1.3), simulate, _spef("a", "b"), slews,
+                                   waveforms=lambda p: waves, reach=5.0)
+    assert calls[0][1] == {"a": -1e-12} and set(calls[0][0]) == {"a", "b"}
+    assert result["alignment"]["mode"] == "timing_window"
     assert result["alignment"]["all_aligned"]["receiver_max_v"] == 1.3
+    assert result["window_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 0.6, rel=1e-6)
     glitch._decide(case, result)
-    assert case["verdict"] == "PASS"
+    assert case["verdict"] == "PASS" and case["bound_exceeded"] == []
+    # a window deck above the window bound while within the margin contradicts it
+    contradicted = {**result, "receivers_v": {"u_r/A": 0.8}, "receiver_max_v": 0.8}
+    glitch._decide(case, contradicted)
+    assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["u_r/A"]
 
 
-def test_all_aligned_failure_stands_without_windows_or_a_complete_window_deck():
-    case = _case({"a": 0.5, "b": 0.4})
+def test_all_aligned_failure_stands_without_windows_network_or_a_complete_window_deck():
+    case = _case(["a", "b"])
     failing = _aligned(1.3)
-    kept = glitch.window_resolve(case, failing, lambda o, s: pytest.fail("no plan"), _spef("a", "b"), None)
+    waves = _waves({"a": _pulse(0.6, 5), "b": _pulse(0.6, 5)})
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    kept = glitch.window_resolve(case, failing, lambda o, s: pytest.fail("no plan"), _spef("a", "b"), None,
+                                 waveforms=lambda p: waves)
     assert kept["receivers_v"] == failing["receivers_v"] and kept["alignment"]["mode"] == "all_aligned"
-    slews = _slews({"u_a/Z": (2 * NS, 3 * NS), "u_b/Z": (20 * NS, 21 * NS)})
-    kept = glitch.window_resolve(case, failing, lambda o, s: {"error": "aborted"}, _spef("a", "b"), slews)
+    no_network = {**case, "holding_basis": "liberty"}
+    kept = glitch.window_resolve(no_network, failing, lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
+                                 waveforms=lambda p: waves)
+    assert "no linear network" in kept["alignment"]["reason"]
+    kept = glitch.window_resolve(case, failing, lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
+                                 waveforms=lambda p: {"error": "the window linear deck did not complete"})
+    assert "did not complete" in kept["alignment"]["reason"]
+    kept = glitch.window_resolve(case, failing, lambda o, s: {"error": "aborted"}, _spef("a", "b"), slews,
+                                 waveforms=lambda p: waves)
     assert kept["receiver_max_v"] == 1.3 and "did not complete: aborted" in kept["alignment"]["reason"]
     glitch._decide(case, kept)
     assert case["verdict"] == "FAIL"
-    overlapping = _slews({"u_a/Z": (2 * NS, 3 * NS), "u_b/Z": (2.5 * NS, 21 * NS)})
-    kept = glitch.window_resolve(case, failing, lambda o, s: pytest.fail("same as all aligned"),
-                                 _spef("a", "b"), overlapping)
-    assert kept["receiver_max_v"] == 1.3 and "every aggressor" in kept["alignment"]["reason"]
+
+
+def test_circular_window_max():
+    values = [0, 5, 1, 0, 2, 0]
+    assert glitch._circular_window_max(values, 0, 0) == values
+    assert glitch._circular_window_max(values, 0, 1) == [0, 5, 5, 1, 2, 2]
+    assert glitch._circular_window_max(values, 0, 2)[0] == 2  # indices 4, 5, 0
 
 
 def test_arrival_window_reads_openSTA_values():
@@ -149,3 +205,27 @@ def test_sta_slews_reads_clocks_and_arrival_windows(tmp_path):
     tcl = seen[0]
     assert "foreach port [all_inputs] { set v {};" in tcl and "arrival_max_rise" in tcl
     assert re.search(r"^\s+set v \{\}; foreach k", tcl, re.M)  # inside the driver branch, not a braced word
+
+
+def test_linear_waveforms_resample_each_aggressor_response(tmp_path):
+    case = {"net": "v", "state": "low", "holding_ohm": 1100.0, "wire_ohm": 100.0,
+            "aggressors": [{"net": "a", "ramp_s": 1e-10, "swing_v": 5.0}],
+            "sinks": [{"node": "u_r:A"}]}
+    spef = {"nets": {"v": {"driver": {"node": "u_v:Q"}, "res": [("u_v:Q", "u_r:A", 100.0)],
+                           "caps": [("u_r:A", 1e-15)], "ground_f": 1e-15, "coupling_f": {"a": 1e-15},
+                           "pairs": [("u_r:A", "a:1", "a", 1e-15)]}}}
+
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        wave = re.search(r"wrdata (\S+) (.*)", deck)
+        stop = float(re.search(r"^tran \S+ (\S+)", deck, re.M)[1])
+        columns = wave[2].split()
+        assert columns == ["v(c0a0_n_u_v_Q)", "v(c0a0_n_u_r_A)"]
+        rows = [f"{t:.6g} {0.0} {1e9 * max(0.0, t - 1e-9):.6g}" for t in (stop * i / 100 for i in range(101))]
+        Path(wave[1]).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    waves = glitch.linear_waveforms(case, spef, tmp_path, run, 4 * NS)
+    dt = waves["dt"]
+    series = waves["h"]["a"]["u_r:A"]
+    assert len(series) == int(math.ceil(4 * NS / dt)) + 1
+    assert series[10] == pytest.approx(1e9 * 10 * dt, rel=1e-3)

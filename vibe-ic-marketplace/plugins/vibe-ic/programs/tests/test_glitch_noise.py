@@ -598,9 +598,6 @@ def test_linear_rc_bound_tier(tmp_path):
     _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, runner, tmp_path / "run", pdk_holding(100.0))
     victim = [c for c in cases if c["net"] == "victim"]
     assert {c["reason"] for c in victim} == {"linear_bound"} and result["safe_by_linear_bound"] == len(victim)
-    # each aggressor's own peak is kept for the timing-window alignment (window_alignment)
-    assert victim[0]["linear_bound"]["aggressors"] == {
-        "aggr": {node: pytest.approx(glitch.LINEAR_ALLOWANCE * 1e-3) for node in ("u_drv:Y", "u_rcv:A", "u_ff:CLK")}}
     text, probes, stop = glitch.linear_deck(victim[:1], parsed)
     assert "RHc0a0_ c0a0_n_u_drv_Y 0 100" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
     assert stop > 1e-9 and set(probes[0]) == {"u_drv:Y", "u_rcv:A", "u_ff:CLK"}

@@ -14,10 +14,10 @@ driver its constraints declare (set_driving_cell, set_drive); undeclared, it is 
     capacitance (rc_bound). Within every receiver's margin passes;
   * tier 2, ngspice: the PDK cells and the full SPEF RC and coupling, aggressors aligned; each
     receiver's simulated bump against its margin. Where that all-aligned deck fails a receiver,
-    the aggressors are constrained by their OpenSTA switching windows (window_alignment): the
-    worst instant is the one whose in-window aggressors inject the most noise (the linear
-    tier's per-aggressor peaks), and a second deck switches every aggressor at that instant
-    or, outside its window, at its latest window time before it; that deck decides.
+    the aggressors are constrained by their OpenSTA switching windows (window_bound): the
+    linear superposition of each aggressor's own response, each at its worst time within its
+    window, bounds every staggered placement; a second deck at the bound's worst instant, each
+    aggressor where it attains it, decides.
 The OpenSTA fork's SI2 engine (``noise_glitch_peak``: single-pole victim, ramp aggressor) gives
 each victim's reported estimate. Assumptions are stated in every report; no number here is a
 limit of ours.
@@ -35,13 +35,14 @@ from pathlib import Path
 
 ASSUMPTIONS = [
     "All coupled nets switch together in the direction that pushes the victim off its rail. Where "
-    "that all-aligned deck fails a receiver and OpenSTA gives arrival windows on one clock, only "
-    "aggressors whose window contains an instant switch together at it; the worst instant is the "
-    "one with the largest sum of the in-window aggressors' linear-deck peaks (the receiver's own "
-    "margin as the scale); every other aggressor still switches, at its latest window time before "
-    "that instant (its tail is kept), and an aggressor without a bounded window switches at the "
-    "instant. Without windows, on several clocks, or without per-aggressor peaks, the all-aligned "
-    "result stands.",
+    "that all-aligned deck fails a receiver and OpenSTA gives arrival windows on one clock, each "
+    "aggressor switches somewhere in its window (every period): on the linear network, the sum over "
+    "aggressors of each one's largest response the window allows at an instant bounds every staggered "
+    "or aligned placement, its maximum over the period is the window bound, and the PDK-cell deck "
+    "with every aggressor placed where it attains that maximum decides; an aggressor without a "
+    "bounded window may be at any time. A response older than one period counts at most its value "
+    "at the period's end. Without windows, on several clocks, or without the linear network, the "
+    "all-aligned result stands.",
     "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
     "driver node within that deviation.",
@@ -812,10 +813,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
                 if peaks is None:
                     continue
                 root = spef["nets"][case["net"]]["driver"]["node"]
-                each = {agg["net"]: {node: LINEAR_ALLOWANCE * max(values[names[k]], 0.0)
-                                     for node, names in probes[c].items()}
-                        for k, agg in enumerate(case["aggressors"])}
-                case["linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root), "aggressors": each}
+                case["linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root)}
                 for r in case["receivers"]:
                     r["bound_v"] = min(x for x in (r["bound_v"], peaks.get(r["node"])) if x is not None)
                 case["bound_v"] = max(r["bound_v"] for r in case["receivers"])
@@ -1009,7 +1007,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     straight to the coupling capacitors, its wire left out. Measured against real drivers, an
     ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
     the construction of the linear bound, it was never below the real driver. `offsets`
-    {aggressor net: s} moves an aggressor's aligned edge by that much (window_alignment)."""
+    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound)."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -1252,9 +1250,10 @@ def _decide(case, result):
     # point, output quiet); a receiver the deck drives past its margin switches, and its own
     # Miller feedback, which the bound leaves out, adds to the bump. A contradiction is a
     # simulated bump above the bound at a receiver still within its margin.
+    window = result.get("window_bound_v") or {}  # the window bound (window_resolve) is checked the same way
     case["bound_exceeded"] = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
-                              if r["bound_v"] is not None
-                              and r["bound_v"] * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"] <= r["margin_v"]]
+                              if any(b is not None and b * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"] <= r["margin_v"]
+                                     for b in (r["bound_v"], window.get(f"{r['inst']}/{r['pin']}")))]
     _set(case, "FAIL" if failing else "PASS", "simulated", "simulated bump against every receiver's margin")
     case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
                                   "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
@@ -1292,18 +1291,19 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
     capacitors) the edges are aligned by construction and one pass runs. The peak deviation of every victim node from its settled value is measured.
-    `offsets` {aggressor net: s <= 0} moves aggressor edges off the common instant
-    (window_alignment): the aligned pass is lengthened so the earliest edge stays at the
+    `offsets` {aggressor net: s} moves aggressor edges off the common instant
+    (window_bound): the aligned pass is lengthened so the earliest edge stays at the
     original switching time; `shifts` from an earlier probe of the same case skip the probe."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
     lead = -min(0.0, *(offsets or {}).values())
+    late = max(0.0, *(offsets or {}).values())  # an edge after the instant keeps its full settling time
     reuse = shifts is not None
     shifts = dict(shifts or {})
     measured = None
     for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
-        at, end = (t_switch + lead, stop + lead) if attempt == "aligned" else (t_switch, stop)
+        at, end = (t_switch + lead, stop + lead + late) if attempt == "aligned" else (t_switch, stop)
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                     t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
                                     offsets=offsets if attempt == "aligned" else None)
@@ -1770,87 +1770,208 @@ def arrival_window(early, late, time_s):
     return (min(lo, hi) * time_s, max(lo, hi) * time_s)
 
 
-def window_alignment(case, spef, slews):
-    """The worst realizable alignment of a case's aggressors under their OpenSTA switching windows.
-
-    An aggressor's window is OpenSTA's arrival_min..arrival_max, at its driver pin (an input port:
-    the port), for the edge that pushes the victim off its rail; it recurs every clock period
-    (the windows must share one clock). At an instant t the aggressors whose window contains t
-    may switch together. The injected noise at t is, per receiver, the sum of those aggressors'
-    linear-deck peaks (tighten(): each aggressor alone on the victim's exact RC network) over
-    that receiver's margin; the worst instant maximises it over every window's earliest arrival
-    (where the in-window set grows). At that instant the in-window aggressors switch together
-    (offset 0); every other aggressor switches at its latest window time before t (a negative
-    offset; its tail still reaches the victim); an aggressor without a bounded window (none,
-    unconstrained, or as wide as the period) switches at t. Returns (plan, None) or (None, why)."""
+def _window_spans(case, spef, slews):
+    """({aggressor net: (earliest s, latest s) or None}, period s) of each aggressor's OpenSTA
+    arrival window for the edge that pushes the victim off its rail, at its driver pin (an input
+    port: the port); None for one without a bounded window (absent, unconstrained or as wide as
+    the period). Returns (None, why) when the windows cannot be used."""
     windows, clocks = (slews or {}).get("_windows"), (slews or {}).get("_clocks") or {}
     if not windows:
         return None, "no OpenSTA arrival windows"
     if len(clocks) != 1:
         return None, f"{len(clocks)} clocks: arrival windows are not on one time base"
     period = next(iter(clocks.values()))
-    peaks = (case.get("linear_bound") or {}).get("aggressors") or {}
-    if not case["aggressors"] or any(a["net"] not in peaks for a in case["aggressors"]):
-        return None, "no linear-deck peak for every aggressor"
+    if not period or period <= 0:
+        return None, "the clock has no period"
     edge = "rise" if case["state"] == "low" else "fall"
-    nets = spef["nets"]
     spans = {}
     for agg in case["aggressors"]:
-        drv = (nets.get(agg["net"]) or {}).get("driver") or {}
+        drv = (spef["nets"].get(agg["net"]) or {}).get("driver") or {}
         pin = _plain(f"{drv['inst']}/{drv['pin']}" if drv.get("inst") else drv.get("node"))
         span = (windows.get(pin) or {}).get(edge)
         spans[agg["net"]] = span if span and span[1] - span[0] < period else None
-    bounded = {net: span for net, span in spans.items() if span}
-    if not bounded:
+    if not any(spans.values()):
         return None, "no aggressor has a bounded switching window"
+    return (spans, period), None
 
-    def offsets(t):
-        out = {}
-        for net, span in spans.items():
+
+def linear_waveforms(case, spef, folder, run, period, *, start=1e-9):
+    """Each aggressor's own response at the victim's driver node and every receiver, over one
+    clock period from its edge: linear_deck()'s network (the victim's exact SPEF RC, the driver
+    held by its holding resistance, the aggressor an ideal exponential edge at its coupling
+    capacitors), on a uniform grid of the linear tier's own step. Returns {"dt", "h": {net:
+    {node: [V at u = i*dt after the edge's start]}}} or {"error": reason}."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    text, probes, stop = linear_deck([case], spef, start=start)
+    dt = stop / LINEAR_STEPS
+    count = int(math.ceil(period / dt)) + 1
+    entry = spef["nets"][case["net"]]
+    root = entry["driver"]["node"]
+    nodes = list(dict.fromkeys([root, *(s["node"] for s in case["sinks"])]))
+    columns = [(agg["net"], node, f"c0a{k}_" + _node(root if not entry["res"] else node))
+               for k, agg in enumerate(case["aggressors"]) for node in nodes]
+    wave = folder / "window_linear.txt"
+    deck = folder / "window_linear.sp"
+    deck.write_text(text + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=7\n"
+                    f"tran {dt:.6g} {start + count * dt:.9g} 0 {dt:.6g}\n"
+                    f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+    process = run(["ngspice", "-b", deck], folder)
+    if not _transient_complete(process, wave):
+        return {"error": "the window linear deck did not complete"}
+    rows = []
+    for line in wave.read_text().splitlines():
+        try:
+            numbers = [float(x) for x in line.split()]
+        except ValueError:
+            continue
+        if len(numbers) == len(columns) + 1:
+            rows.append(numbers)
+    if not rows or rows[-1][0] < start + (count - 1) * dt:
+        return {"error": "the window linear deck ended early"}
+    h = {}
+    for c, (net, node, _) in enumerate(columns):
+        series, j = [], 0
+        for i in range(count):  # linear interpolation onto u = i*dt
+            t = start + i * dt
+            while j + 1 < len(rows) - 1 and rows[j + 1][0] <= t:
+                j += 1
+            (t0, v0), (t1, v1) = (rows[j][0], rows[j][c + 1]), (rows[j + 1][0], rows[j + 1][c + 1])
+            series.append(v0 if t1 <= t0 else v0 + (v1 - v0) * (min(max(t, t0), t1) - t0) / (t1 - t0))
+        h.setdefault(net, {})[node] = series
+    return {"dt": dt, "h": h}
+
+
+def _circular_window_max(values, low, high):
+    """out[i] = max(values[(i - high) .. (i - low)] circularly), 0 <= low <= high < len(values)."""
+    from collections import deque
+    n = len(values)
+    out, window = [0.0] * n, deque()
+    doubled = values + values
+    # index j in doubled covers circular j mod n; for i, the window is j in [i - high + n, i - low + n]
+    for j in range(2 * n):
+        while window and doubled[window[-1]] <= doubled[j]:
+            window.pop()
+        window.append(j)
+        i = j - n + low
+        if 0 <= i < n:
+            while window[0] < j - (high - low):
+                window.popleft()
+            out[i] = doubled[window[0]]
+    return out
+
+
+def window_bound(case, spef, slews, waves, reach):
+    """The bump bound over every alignment OpenSTA's arrival windows allow, and its worst instant.
+
+    By superposition on the linear network (the linear tier's model, exact for it), the bump at a
+    node at time tau is the sum of each aggressor's own response h_a(tau - s_a) to its edge at
+    s_a. With s_a anywhere in its window (recurring every period), each term is at most the
+    largest h_a over the response ages that window allows at tau; the sum of those maxima,
+    times the linear tier's discretisation allowance, bounds every staggered or aligned
+    placement at tau, and the bound is its maximum over tau. An aggressor without a bounded
+    window may be at any age (its peak). An earlier occurrence (one period older or more)
+    adds at most |h_a| at the end of the period. Returns the plan: per-receiver bounds, the
+    worst instant and receiver, and for the native deck each aggressor's arrival offset that
+    realises that maximum (its edge's 50 % point relative to the instant)."""
+    found, why = _window_spans(case, spef, slews)
+    if found is None:
+        return None, why
+    spans, period = found
+    if waves.get("error"):
+        return None, waves["error"]
+    dt, h = waves["dt"], waves["h"]
+    n = int(round(period / dt))
+    root = spef["nets"][case["net"]]["driver"]["node"]
+    lag = {}
+    for agg in case["aggressors"]:
+        tau = agg["ramp_s"] if agg["ramp_s"] > 0 else 1e-13
+        lag[agg["net"]] = tau * math.log(2)  # the deck's edge reaches 50 % this long after it starts
+    nodes = list(dict.fromkeys([root, *(r["node"] for r in case["receivers"])]))
+    totals = {}
+    for node in nodes:
+        total, older = [0.0] * n, 0.0
+        for agg in case["aggressors"]:
+            series = [max(v, 0.0) for v in h[agg["net"]][node][:n]]
+            series += [series[-1]] * (n - len(series))
+            older += abs(h[agg["net"]][node][-1])
+            span = spans[agg["net"]]
             if span is None:
-                out[net] = 0.0
+                peak = max(series)
+                total = [x + peak for x in total]
                 continue
-            k = math.floor((t - span[0]) / period)
-            out[net] = min(span[1] + k * period, t) - t
-        return out
-
-    def injected(offset):
-        live = [net for net, value in offset.items() if value == 0.0]
-        return max((sum(peaks[net].get(r["node"], 0.0) for net in live) / r["margin_v"]
-                    for r in case["receivers"] if r.get("margin_v")), default=0.0)
-    instants = sorted({span[0] for span in bounded.values()})
-    scored = [(injected(offsets(t)), -i, t) for i, t in enumerate(instants)]
-    score, _, instant = max(scored)
-    offset = offsets(instant)
-    return {"instant_s": instant, "period_s": period, "score": score, "instants": len(instants),
-            "in_window": sorted(net for net, value in offset.items() if value == 0.0 and spans[net]),
+            # edge start times allowed: [lo - lag, hi - lag] mod period; age u = tau - start
+            low = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
+            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+            best = _circular_window_max(series, 0, min(width, n - 1))
+            # best[i] = max(series[i - width .. i]); shift so tau index t uses ages t - start
+            total = [x + best[(i - low) % n] for i, x in enumerate(total)]
+        totals[node] = [LINEAR_ALLOWANCE * x + older for x in total]
+    receivers = [r for r in case["receivers"] if r.get("margin_v")]
+    if not receivers:
+        return None, "no receiver margin"
+    worst = max(receivers, key=lambda r: max(totals[r["node"]]) / r["margin_v"])
+    ratio = max(totals[worst["node"]]) / worst["margin_v"]
+    index = totals[worst["node"]].index(max(totals[worst["node"]]))
+    instant = index * dt
+    offsets, ages = {}, {}
+    for agg in case["aggressors"]:
+        series = [max(v, 0.0) for v in h[agg["net"]][worst["node"]][:n]]
+        span = spans[agg["net"]]
+        if span is None:
+            allowed = range(len(series))
+        else:
+            first = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
+            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+            allowed = [(index - first - k) % n for k in range(width + 1)]
+            allowed = [u for u in allowed if u < len(series)]
+        age = max(allowed, key=lambda u: series[u], default=0)
+        ages[agg["net"]] = age * dt
+        offsets[agg["net"]] = lag[agg["net"]] - age * dt  # 50 % point relative to the instant
+    bounds = {f"{r['inst']}/{r['pin']}": max(totals[r["node"]]) for r in case["receivers"]}
+    peak_ages = {agg["net"]: max(range(n), key=lambda u: max(h[agg["net"]][worst["node"]][u], 0.0)) * dt
+                 for agg in case["aggressors"]}
+    return {"period_s": period, "instant_s": instant, "worst_receiver": f"{worst['inst']}/{worst['pin']}",
+            "bound_ratio": ratio, "receivers_bound_v": bounds, "driver_bound_v": max(totals[root]),
+            "within_reach": max(totals[root]) <= reach,
             "unbounded": sorted(net for net, span in spans.items() if span is None),
-            "offsets_s": offset}, None
+            "at_own_peak": sum(abs(ages[a] - peak_ages[a]) <= dt for a in ages),
+            "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
 
-def window_resolve(case, aligned, simulate, spef, slews):
+def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf):
     """The all-aligned deck's result, or, where it fails a receiver's margin, the deck at the worst
-    realizable alignment (window_alignment), which then decides. Without a usable plan, or when
-    that deck does not complete, the all-aligned result stands (with the reason). `simulate`
-    (offsets, shifts) runs the window deck, reusing the all-aligned probe's shifts."""
+    instant of window_bound(), which then decides; the window bound is attached to every receiver
+    (a simulated bump above it within the margin contradicts it, as for the linear tier).
+    Without a usable plan, or when that deck does not complete, the all-aligned result stands
+    (with the reason). `waveforms` () runs linear_waveforms; `simulate` (offsets, shifts) runs the
+    window deck, reusing the all-aligned probe's shifts."""
     if aligned.get("receiver_max_v") is None:
         return aligned
     measured = aligned["receivers_v"]
     if not any(measured.get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
                for r in case["receivers"] if r.get("margin_v") is not None):
         return aligned
-    plan, why = window_alignment(case, spef, slews)
+    found, why = _window_spans(case, spef, slews)
+    plan = None
+    if found is not None and (waveforms is None or not case.get("holding_ohm")
+                              or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL)):
+        why = "no linear network (holding resistance from the PDK cell or the constraints)"
+    elif found is not None:
+        try:
+            waves = waveforms(found[1])
+        except Exception as exc:  # no waveforms: no plan, the all-aligned result stands
+            waves = {"error": f"window linear deck: {exc!r}"}
+        plan, why = window_bound(case, spef, slews, waves, reach)
     if plan is None:
         return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
-    if all(value == 0.0 for value in plan["offsets_s"].values()):
-        return {**aligned, "alignment": {"mode": "all_aligned", **plan,
-                                         "reason": "every aggressor may switch at the worst instant"}}
     result = simulate(plan["offsets_s"], aligned.get("shifts"))
     if result.get("receiver_max_v") is None:
         return {**aligned, "alignment": {"mode": "all_aligned", **plan,
                                          "reason": f"window deck did not complete: {result.get('error')}"}}
-    return {**result, "alignment": {"mode": "timing_window", **plan,
-                                    "all_aligned": {k: aligned.get(k) for k in ("receivers_v", "receiver_max_v")}}}
+    return {**result, "window_bound_v": plan["receivers_bound_v"],
+            "alignment": {"mode": "timing_window", **plan,
+                          "all_aligned": {k: aligned.get(k) for k in ("receivers_v", "receiver_max_v")}}}
 
 
 def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None, *,
@@ -1975,10 +2096,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         number = next(numbers)
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 folder / f"deck_{number:04d}", run, place, slews)
+        place_w = folder / f"deck_{number:04d}" / "window"
         return window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
             case, spef, libs, cells_path, models_path, power, ground, ports,
-            folder / f"deck_{number:04d}" / "window", run, place, slews, offsets=offsets, shifts=shifts),
-            spef, slews)
+            place_w, run, place, slews, offsets=offsets, shifts=shifts),
+            spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period),
+            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs))
 
     return resolve(pending, seconds, simulate, workers)
 
