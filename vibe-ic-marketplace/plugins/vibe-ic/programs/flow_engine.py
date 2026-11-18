@@ -275,6 +275,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             features[name] = True
             sources[name] = "L20 intent UNDETERMINED: conservatively selected for NOT_MEASURED pending expert reading; not a declared fault model."
         explicit.update(_DFT_FEATURES)  # Keep feature defaults from hiding pending rows.
+    from signoff_inputs import resolve
+    production = resolve(project, "ic" if features["ic"] else "ip",
+                         only=("fault_coverage_targets",))["inputs"]["fault_coverage_targets"]
+    features["production_coverage_declared"] = any(
+        target != "none_stated" for target in production.get("value", {}).values())
+    features["production_coverage_unresolved"] = bool(production.get("pending_models"))
     pending = dict(table.get("predicates", {}))
     for _ in range(len(pending) + 1):
         for key, expression in pending.items():

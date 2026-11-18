@@ -597,7 +597,7 @@ def test_native_seal_skip_is_missing_measurement_and_verifier_failure_still_fail
 @pytest.mark.parametrize("target,nature,entry,exit_step,count", [
     ("rtl", "debug", "4", "4", 3),
     ("ip_hardmacro", "spec_generation", "D1", "37.5ip", 44),
-    ("shippable_gds", "spec_generation", "D1", "38", 50),
+    ("shippable_gds", "spec_generation", "D1", "38", 51),
 ])
 def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
         tmp_path, target, nature, entry, exit_step, count, physical_step_table):
@@ -617,6 +617,11 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
     selected = engine.select_steps(table, route, features, None, None)
     assert len(selected) == count
     names = {row["name"] for row in selected}
+    if target == "shippable_gds":
+        assert features["production_coverage_unresolved"]
+        without_question = {**features, "production_coverage_unresolved": False}
+        prior = engine.select_steps(table, route, without_question, None, None)
+        assert names - {row["name"] for row in prior} == {"final_test_pattern_replay"}
     if target == "rtl":
         assert names == {"rtl_authoring", "rtl_validation_and_lint",
                          "functional_simulation_and_coverage"}

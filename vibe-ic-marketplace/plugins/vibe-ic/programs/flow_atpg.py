@@ -728,11 +728,22 @@ def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics)
             + (f" during {found['worst_mode']}" if found.get("worst_mode") else "") + ".")
 
 
+_FUNCTIONAL_PATTERNS_MISSING = "The functional production pattern set and its native fault grading are missing."
+
+
+def _functional_production(project):
+    from signoff_inputs import resolve
+    return resolve(project, "ic", only=("dft_intent",))["inputs"]["dft_intent"].get("value") == "no_dft"
+
+
 def _native_pattern_manifest(project, directory, *, state, config):
     import atpg_pattern_replay as producer
     from l_doc_consumer_contract import l_doc_fields
     from librelane.steps import StepException
 
+    if _functional_production(project):
+        return directory / "pattern_replay.json", [{"name": "FunctionalProductionPatterns", "ran": False,
+            "exit_code": None, "status": "NOT_MEASURED", "detail": _FUNCTIONAL_PATTERNS_MISSING}], _FUNCTIONAL_PATTERNS_MISSING
     l20 = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
     fields = l_doc_fields(json.loads(l20.read_text())) if l20.is_file() else {}
     required = set(fields.get("fault_models") or ["stuck_at"])
@@ -905,7 +916,7 @@ def _production_test_grading(project, directory, *, state, config):
     return metrics, [step], detail
 
 
-def _ungraded_reason(metrics):
+def _ungraded_reason(metrics, project=None):
     """Why the declared stuck-at target has no production test coverage to judge."""
     if metrics.get("production_test_grading_failed"):
         return ("The production test set was graded, but the grading did not complete; see the "
@@ -913,6 +924,8 @@ def _ungraded_reason(metrics):
     if metrics.get("production_test_contradictions"):
         return ("The production test set was graded, but detections contradict the netlist's undetectable "
                 "classes; no coverage is reported (see the grading step).")
+    if project is not None and _functional_production(project):
+        return _FUNCTIONAL_PATTERNS_MISSING
     import serial_scan_stil
     capable, reason = serial_scan_stil.scan_tools_capable()
     if not capable:
@@ -922,25 +935,32 @@ def _ungraded_reason(metrics):
 
 
 def declared_production_test_checks(project, *, config=None, metrics=None):
-    """The declared stuck-at target, judged on the production test coverage bounds."""
-    checks = []
+    """Judge each resolved fault model on its own production coverage bounds."""
+    from signoff_inputs import resolve
+
+    record = resolve(project, "ic", only=("fault_coverage_targets",))["inputs"]["fault_coverage_targets"]
     metrics = metrics or {}
-    for check in _standalone_coverage_checks(project, "final_test_pattern_coverage"):
-        if check.get("missing") or not isinstance(check.get("limit"), dict):
-            checks.append({**check, "metric": "production_test_coverage_lower"})
+    checks = [{"metric": f"signoff_input:fault_coverage_targets:{model}", "limit": None,
+               "operator": "within_declared_bounds", "source": {"citations": pending["citations"]},
+               "missing": pending["question"]}
+              for model, pending in record["pending_models"].items()]
+    for model, target in record["value"].items():
+        if target == "none_stated":
             continue
-        target = check["limit"]["min"]
-        lower, upper = metrics.get("production_test_coverage_lower"), metrics.get("production_test_coverage_upper")
+        prefix = "production_test_" + ("" if model == "stuck_at" else model + "_")
+        low_key, high_key = prefix + "coverage_lower", prefix + "coverage_upper"
+        lower, upper = metrics.get(low_key), metrics.get(high_key)
+        check = {"metric": low_key, "operator": "within_declared_bounds", "limit": {"min": target},
+                 "source": {"citations": [cite for cite in record["citations"] if cite["model"] == model],
+                            "fault_model": model}}
         if not (_coverage_number(lower) and _coverage_number(upper)):
-            checks.append({**check, "metric": "production_test_coverage_lower", "limit": None,
-                           "missing": _ungraded_reason(metrics)})
-        elif lower >= target:
-            checks.append({**check, "metric": "production_test_coverage_lower"})
+            check.update(limit=None, missing=_ungraded_reason(metrics, project) if model == "stuck_at"
+                         else f"Production {model} pattern fault grading is missing.")
         elif upper < target:
-            checks.append({**check, "metric": "production_test_coverage_upper"})
-        else:
-            checks.append({**check, "metric": "production_test_coverage_lower", "limit": None,
-                           "missing": "Test coverage bounds straddle the declared target; the unclassified faults decide it."})
+            check["metric"] = high_key
+        elif lower < target:
+            check.update(limit=None, missing="Test coverage bounds straddle the declared target; the unclassified faults decide it.")
+        checks.append(check)
     return checks
 
 
