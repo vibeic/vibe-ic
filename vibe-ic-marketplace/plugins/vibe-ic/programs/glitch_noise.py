@@ -38,8 +38,7 @@ ASSUMPTIONS = [
     "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
     "load), as an exponential edge whose steepest slope is swing / time constant. The tier-2 deck drives "
     "each aggressor by its real PDK driver cell and wire; an aggressor without a PDK subcircuit (an IO pad) "
-    "is that edge applied straight to its coupling capacitors (the construction of the bounds, which no real "
-    "driver exceeded in review).",
+    "is a full-swing step applied straight to its coupling capacitors (no monotone edge gives more).",
     "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
     "(its input past the margin).",
     "The RC bound ignores all ground and receiver capacitance (it only lowers the bump), so it holds for "
@@ -1102,7 +1101,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
-            tau = agg["ramp_s"] if agg["ramp_s"] > 0 else edge / 10
+            # An aggressor without a PDK cell (an IO pad) is a step: for a linear victim network
+            # any monotone edge of the same swing is an average of delayed steps, so no edge gives
+            # a larger peak (an exponential edge with OpenSTA's transition gave smaller bumps than
+            # the real drivers in review). `ideal` (review only) keeps the OpenSTA edge.
+            tau = (agg["ramp_s"] if agg["ramp_s"] > 0 else edge / 10) if ideal else edge / 10
             start = at - tau * math.log(2) if ideal else at  # ideal: 50 % points aligned at t_switch
             lines.append(f"VA{k} {sourced[agg['net']]} 0 EXP({v0} {v1} {start:.9g} {tau:.9g} 1 {tau:.9g})")
             continue
