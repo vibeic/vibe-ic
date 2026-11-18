@@ -2478,6 +2478,32 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
     return blocks
 
 
+RETAINED_RTL_NOT_REGULAR = "RETAINED_RTL_NOT_REGULAR"
+
+
+def retained_rtl_candidates(project: Path) -> List[Path]:
+    rtl_dir = _pl.rtl_dir(project)
+    return sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
+
+
+def retained_rtl_refusal(project: Path, candidates: List[Path]) -> str:
+    """Check the entire retained population before any consumer opens it."""
+    import stat
+    root = project.resolve()
+    for path in candidates:
+        try:
+            entry = path.lstat()
+            if stat.S_ISREG(entry.st_mode) or stat.S_ISLNK(entry.st_mode):
+                resolved = path.resolve(strict=True)
+                target = resolved.lstat()
+                if resolved.is_relative_to(root) and stat.S_ISREG(target.st_mode) and target.st_size:
+                    continue
+        except (OSError, RuntimeError):
+            pass
+        return f"{RETAINED_RTL_NOT_REGULAR}: {path.relative_to(project)} is not a nonempty regular file inside the project."
+    return ""
+
+
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
     """Try the existing deterministic producers before handing off to an author."""
     import canonical_primitive_synth as primitive
@@ -2485,19 +2511,38 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     started = time.monotonic()
     project = Path(project)
     rtl_dir = _pl.rtl_dir(project)
-    retained = sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
+    retained = retained_rtl_candidates(project)
+    refusal = retained_rtl_refusal(project, retained)
+    if refusal:
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, refusal,
+                          reason_class=_V.ReasonClass.INPUT_ABSENT,
+                          extras={"refusal": RETAINED_RTL_NOT_REGULAR})
     if retained:
+        detail, extras = "Using the existing RTL.", {"program_first": True}
+        if force_regen is True:
+            detail += " --force-rtl-regen overridden by retained RTL."
+            extras["force_rtl_regen_overridden"] = True
         return StepResult("rtl_gen", "PASS", time.monotonic() - started,
-                          "Using the existing RTL.", list(map(str, retained)),
-                          extras={"program_first": True})
+                          detail, list(map(str, retained)), extras=extras)
     supplied = _design_supplied_build_rtl(project)
     if supplied:
         consumed = step_reused_ip_consume(project)
         produced = sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
         if produced:
+            detail, extras = consumed.detail, {"program_first": True}
+            if force_regen is True:
+                from spec_artifact_registry import REGISTRY, detect
+                detail += " --force-rtl-regen overridden by supplied RTL."
+                available = {entry.key for entry in REGISTRY if entry.generate}
+                try:
+                    kinds = [row["type"] for row in detect(_gather_phase1_plain_spec_text(project).text)
+                             if row["type"] in available]
+                except (OSError, ValueError, KeyError, TypeError):
+                    kinds = []
+                extras.update(force_rtl_regen_overridden=True, deferred_generators=[
+                    {"generator": kind, "force_rtl_regen_overridden": True} for kind in kinds])
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
-                              consumed.detail, list(map(str, produced)),
-                              extras={"program_first": True})
+                              detail, list(map(str, produced)), extras=extras)
     config = _lookup_class(ic_class) or {}
     if not supplied:
         deferred = _analog_track_deferral(project, config, ic_class, time.time())
