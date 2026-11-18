@@ -137,3 +137,21 @@ def test_producer_and_consumer_use_the_native_odb_length(tmp_path, native_route,
     assert report['route_measurements'] == [{'net': 'sense', 'length_um': 100.0}]
     measured = _a18_metrics(tmp_path, report)['metrics']
     assert measured['analog_sensitive_route_constraints']['status'] == 'PASS'
+
+
+
+def test_declared_sensitive_net_survives_loss_of_both_length_fields(tmp_path, native_route):
+    _, odb, directory = native_route
+    declare(tmp_path, {})
+    path = tmp_path / 'requirements/analog_top_route/analog_sensitive_route_constraints.json'
+    declaration = json.loads(path.read_text())
+    declaration['per_net_derivation'] = {'sense': {'max_wire_um': 50}}
+    declaration['coupling_limits_fF'] = {'sense': 0.01}
+    path.write_text(json.dumps(declaration))
+    routes = producer._route_measurements(tmp_path, odb, directory)
+    assert routes == [{'net': 'sense', 'length_um': 100.0}]
+    measured = _a18_metrics(tmp_path, {'route_measurements': routes})
+    screen = measured['metrics']['analog_sensitive_route_constraints']
+    assert screen['length_status'] == 'NOT_MEASURED'
+    assert screen['routes'][0]['net'] == 'sense'
+    assert 'bound' in screen['routes'][0]['missing'] and 'unit' in screen['routes'][0]['missing']
