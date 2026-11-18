@@ -1484,6 +1484,19 @@ def _declared_here() -> set[str]:
             if isinstance(n, ast.FunctionDef) and n.name.startswith("test")}
 
 
+def test_a_non_repair_candidate_cannot_be_regated(tmp_path, monkeypatch, capsys):
+    """The merged operation admits native origins, not arbitrary provenance."""
+    run, old, signed, _, _ = _stuck(tmp_path, monkeypatch)
+    request, _ = _request(run, old, signed)
+    old["candidate_origin"] = "UNDECLARED_ORIGIN"
+    bd._write_jsonl(run / bd._REVIEW_WORKLIST, [old])
+    calls = _gate(monkeypatch, _SIGNED_RTL)
+    assert _resume(run, request) == 2
+    assert not calls
+    assert "only a PROGRAM, AI_BACKUP or AI_REPAIR candidate can be re-gated" in _refusal(capsys)
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == [old]
+
+
 def test_every_pre_merge_id_is_re_pointed_or_retired():
     """MEMBERSHIP, not counts: a dropped id is caught by name, not by memory.
 

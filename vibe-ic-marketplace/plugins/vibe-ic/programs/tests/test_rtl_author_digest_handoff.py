@@ -233,8 +233,12 @@ def test_registered_no_generator_handoff_unchanged(tmp_path):
 
     lessons, expert_db = _staged(proj)
     assert lessons and expert_db
-    assert (res.extras or {}).get("lessons_count", 0) > 0
-    assert "MANDATORY before authoring" in (res.detail or "")
+    stage = proj / "phase2/stage1"
+    assert set(map(Path, res.extras["knowledge_paths"])) == {
+        stage / "lessons.md", stage / "ic_expert_db.md",
+    }
+    assert Path(res.extras["fallback_skill_path"]).read_bytes() == (
+        R.SKILLS_DIR / "spec-to-rtl/SKILL.md").read_bytes()
 
 
 def test_helper_is_best_effort_and_never_raises(tmp_path):

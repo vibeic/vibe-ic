@@ -1782,7 +1782,11 @@ def test_unsigned_divider_cli_preserves_occupied_output(tmp_path, mode, occupied
                       "verdict": result["verdict"], "preserved": preserved}))
     assert run.returncode == 2, run.stdout + run.stderr
     assert result["verdict"] == "REFUSED"
-    assert result["reason"] == "occupied output preserved"
+    if mode == "project":
+        assert result["reason"].startswith("SOURCE_BOUND_PROJECT_REFUSED:")
+        assert str(output) in result["reason"]
+    else:
+        assert result["reason"] == "occupied output preserved"
     assert preserved
 
 

@@ -48,14 +48,15 @@ def test_frontdoor_names_the_actual_refusal_instead_of_missing_provenance(tmp_pa
     # Explicitly exercise a refused invocation independently of the separately
     # maintained default route policy (_solver_argv, PR #2846).
     argv = _argv(tmp_path)
-    argv[argv.index("--entry-step") + 1] = "D1"
-    argv[argv.index("--exit-step") + 1] = "D1"
-    monkeypatch.setattr(bd, "_solver_argv", lambda *a: list(argv))
-    result = bd._ensure_phase1_frontdoor(Path(_argv(tmp_path)[1]), tmp_path,
+    argv += ["--unrecognized-test-option"]
+    monkeypatch.setattr(bd, "_solver_argv", lambda *a, **kw: list(argv))
+    result = bd._ensure_phase1_frontdoor(Path(argv[1]), tmp_path,
                                         bd._RunnerBudget(1, None, 0))
     assert result["status"] == "BLOCKED"
     assert result["runner_rc"] == 2
-    assert result["reason"].startswith("REFUSED: DELIVERY_ROUTE_UNDECLARED")
+    assert result["reason"].startswith("RUNNER_INVOCATION_REFUSED:")
+    assert "unrecognized arguments: --unrecognized-test-option" in result["reason"]
+
 
 
 def _report(project, status="PASS", *, invocation_context=None):
@@ -147,7 +148,11 @@ def test_fresh_reports_preserve_collection_even_after_nonzero_handoffs(
 @pytest.mark.parametrize("rc", [0, 2])
 def test_stale_pass_report_cannot_lend_evidence_to_a_new_invocation(
         tmp_path, monkeypatch, rc):
-    _report(tmp_path)
+    report = tmp_path / "reports/flow_engine.json"
+    report.parent.mkdir()
+    report.write_text(json.dumps({"selected": 1, "steps": [
+        {"name": "rtl_validation_and_lint", "status": "PASS"},
+    ]}))
     argv = _argv(tmp_path)
     monkeypatch.setattr(bd.subprocess, "run", lambda *a, **k:
                         subprocess.CompletedProcess(a[0], rc, "", "REFUSED: NEUTRAL_INPUT: absent\n"))
@@ -155,7 +160,8 @@ def test_stale_pass_report_cannot_lend_evidence_to_a_new_invocation(
     monkeypatch.setattr(bio, "collect", lambda *a, **k: pytest.fail("stale evidence reached collection"))
     got = bd._collect_runner_result(process, argv, "neutral", "n", tmp_path)
     assert got["ok"] is False
-    assert got["reason"] == "REFUSED: NEUTRAL_INPUT: absent"
+    assert "REFUSED: NEUTRAL_INPUT: absent" in got["reason"]
+    assert process.rc == rc
 
 
 

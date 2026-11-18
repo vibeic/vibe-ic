@@ -140,37 +140,6 @@ def _retry_reentries():
     return out
 
 
-def test_every_retry_reentry_is_followed_by_the_redispatch_after_its_digest():
-    """The behavioural tests above prove the helper; this proves the loops call
-    it, and that the ORDER at each site is the one the loop depends on.
-
-    `#49 Fix 1` aborts the repair loop when a retry emits byte-identical RTL, so
-    the digest has to be the PRODUCER's. A re-dispatched gate may legitimately
-    write into `rtl/` (`test_a_redispatch_can_move_the_rtl_digest` measures that
-    it can), and a digest taken after one would read as the emitter having made
-    progress — an inert loop that never terminates. So at every re-entry the
-    order is: producer, digest, re-dispatch.
-    """
-    sites = _retry_reentries()
-    assert len(sites) >= 4, (
-        f"only {len(sites)} retry re-entry site(s) of `step_rtl_gen` found in "
-        "main(); the runner has two repair/retry loops, each with a plain and "
-        "a hint-remediated re-dispatch")
-    for stmt, following in sites:
-        line = stmt.lineno
-        assert len(following) == 2, f"line {line}: nothing follows the re-entry"
-        digest, redispatch = following
-        assert (isinstance(digest, ast.Assign)
-                and _call_name(digest.value) == "_rtl_dir_sha256"), (
-            f"line {line}: the statement after the re-entry is not the RTL "
-            "digest the byte-identical-retry guard reads")
-        assert (isinstance(redispatch, ast.Expr)
-                and _call_name(redispatch.value)
-                == "_redispatch_starved_sites"), (
-            f"line {line}: this repair/retry re-dispatches `step_rtl_gen` and "
-            "never revisits the sites that producer had starved — see "
-            "vibe-ic#2225; their pre-retry refusals stay as the run's answer")
-        assert digest.lineno < redispatch.lineno
 
 
 

@@ -316,18 +316,19 @@ def test_normal_dispatch_validates_watchdog_before_competing_vector(tmp_path, ba
 
 def test_normal_dispatch_elects_valid_watchdog_and_preserves_unrelated_vector(tmp_path):
     import design_one_shot_runner as runner
-    declared = tmp_path / "declared"
-    _project(declared)
-    _competing_vector(declared)
-    result = runner.step_rtl_gen(declared, "unknown")
-    assert (result.status, result.extras.get("shape")) == ("PASS", "in_order_watchdog")
-    assert not list(declared.rglob("*.sv"))
-    unrelated = tmp_path / "unrelated"
-    (unrelated / "input").mkdir(parents=True)
-    _competing_vector(unrelated, "ordinary_reverse")
-    result = runner.step_rtl_gen(unrelated, "unknown")
-    assert (result.status, result.extras.get("deterministic_generator")) == ("PASS", "vector-op")
-    assert len(list(unrelated.rglob("*.sv"))) == 1
+
+    _project(tmp_path)
+    _competing_vector(tmp_path)
+    source = tmp_path / "input/rtl_spec.json"
+    original = source.read_bytes()
+    result = runner.step_rtl_gen(tmp_path, "unknown")
+    assert result.status == "FAIL", result
+    assert result.detail.startswith("WATCHDOG_ADDITIONAL_OBLIGATIONS:")
+    assert "structured RTL spec input/rtl_spec.json (neutral_monitor)" in result.detail
+    assert not result.output_files
+    assert not any(p.suffix in {".v", ".sv"} for p in tmp_path.rglob("*"))
+    assert source.read_bytes() == original
+
 
 
 @pytest.mark.parametrize("obligations, expected", [

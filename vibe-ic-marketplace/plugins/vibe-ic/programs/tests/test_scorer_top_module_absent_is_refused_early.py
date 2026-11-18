@@ -183,25 +183,22 @@ def test_none_is_still_tolerated():
     assert BD._required_scorer_top(None) is None
 
 
+def _uses_registry_entry(source):
+    import ast
+    calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "_required_scorer_top"]
+    assert calls, "no scorer call sites"
+    return all(node.args and ast.dump(node.args[0]) ==
+               ast.dump(ast.parse("_entry(bench)", mode="eval").body) for node in calls)
+
+
 def test_every_call_site_passes_the_registry_entry_not_a_local():
-    """Structural pin: every call must go through the registry helper. A bare
-    `_required_scorer_top(entry)` is the exact miswiring that broke the run, and
-    it is invisible to a scope check because the NAME is bound in both cases."""
-    src = (Path(BD.__file__)).read_text(errors="replace")
-    call_lines = [ln.strip() for ln in src.splitlines()
-                  if "_required_scorer_top(" in ln
-                  and "def _required_scorer_top" not in ln]
-    assert call_lines, "no call sites found — re-anchor this test"
-    good = "_required_scorer_top(_entry(bench))"
-    for ln in call_lines:
-        assert good in ln, (
-            f"_required_scorer_top called as {ln!r}; it must be passed the "
-            "registry entry via _entry(bench), never a local named `entry` "
-            "(which is the runner's entry STEP inside the workers)")
+    assert _uses_registry_entry(Path(BD.__file__).read_text())
+
 
 
 def test_the_structural_pin_would_catch_the_original_miswiring():
     """Negative control: the pin must REJECT the bare-`entry` form. Without this
     the test above could be vacuous."""
     bad_line = "got = bio.collect(fmt, pid, proj, required_top=_required_scorer_top(entry))"
-    assert "_required_scorer_top(_entry(bench))" not in bad_line
+    assert not _uses_registry_entry(bad_line)

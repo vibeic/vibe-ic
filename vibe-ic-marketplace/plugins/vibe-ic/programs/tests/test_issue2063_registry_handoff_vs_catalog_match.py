@@ -43,7 +43,8 @@ def test_registry_handoff_survives_an_undeclared_catalog_match():
     res = _run("A minimal bit-serial rv32i core, authored for this tapeout.")
     assert res.status == "PASS_WITH_WAIVERS"
     assert res.extras.get("fallback_skill") == "spec-to-rtl"
-    assert res.extras.get("ip_catalog_declared_reuse") == []
+    assert not res.output_files
+    assert "ip_fetch" not in res.extras
     assert "`spec-to-rtl`" in str(res.detail)
 
 

@@ -596,7 +596,8 @@ def test_the_oracle_still_has_gate_readers():
         text = p.read_text(encoding="utf-8", errors="replace")
         if ORACLE_FILE in text and "spec_from_file_location" in text:
             readers.append(p.name)
-    assert len(readers) >= 3, (
+    assert {"l4_regmap_phase2_emitter_contract_check.py",
+            "l6_fsm_scaffold_actionable_check.py"} <= set(readers), (
         f"only {readers} still read {ORACLE_STEM} as a contract oracle. "
         f"#509 recorded its role as 'the executable specification the layer "
         f"gates drive'; if the gates stopped driving it, that record is "

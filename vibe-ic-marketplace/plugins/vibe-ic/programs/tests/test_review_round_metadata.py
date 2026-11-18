@@ -1,5 +1,4 @@
 """Same-candidate operations preserve the scorer's existing round metadata."""
-import copy
 import importlib.util
 import json
 from pathlib import Path
@@ -65,18 +64,34 @@ def _case(tmp_path, origin):
     return run, task, runner
 
 
-def _reenter(monkeypatch, runner):
-    fixtures._stub_dispatched_reentry(monkeypatch)
+def _reenter(monkeypatch, runner, task):
     argv_for = bd._resume_solver_argv
     monkeypatch.setattr(bd, "_resume_solver_argv", lambda _runner, *a, **kw:
-                        argv_for(runner, *a, **{**kw, "resolve_manifest": False}))
-    snapshot = bd._runner_source_snapshot
-    def changed_source(argv, **kwargs):
-        source = copy.deepcopy(snapshot(argv, **kwargs))
-        if len(argv) == 2:
-            source["consumer"]["sha256"] = "0" * 64
-        return source
-    monkeypatch.setattr(bd, "_runner_source_snapshot", changed_source)
+                        argv_for(runner, *a, **kw))
+    # Record an interrupted native invocation at the producer seam. The same
+    # frozen candidate is still the only input allowed to re-enter.
+    project = Path(task["project"])
+    run = project.parents[1]
+    route, = bd._read_jsonl(run / bd._ROUTE_WORKLIST)
+    receipt = fixtures._issue_pending_route_fixture(run, route)
+    exit_step = str(receipt["verify_through"])
+    assert exit_step == "2"
+    monkeypatch.setattr(bd, "_validated_route_reentry_state", lambda **kw: {
+        "status": "ACTIVE", "entry_step": str(receipt["entry_step"]), "effective_entry": "2",
+        "exit_step": exit_step, "delivery_route": "ip", "route_receipt": receipt,
+        "task": route, "activation": {},
+    })
+    argv = argv_for(runner, project, True, "2", exit_step)
+    import subprocess
+    with monkeypatch.context() as patch:
+        def interrupted(args, **kwargs):
+            return subprocess.CompletedProcess(args, 2, "", "REFUSED: fixture interruption\n")
+
+        patch.setattr(bd.subprocess, "run", interrupted)
+        process = bd._RunnerBudget(1, None, 0).run(argv)
+    assert process.error == "RUNNER_INVOCATION_REFUSED: REFUSED: fixture interruption"
+    task["program_verification"]["runner_invocation"] = process.invocation
+    bd._write_jsonl(run / bd._REVIEW_WORKLIST, [task])
     collect = fixtures.bio.collect
     monkeypatch.setattr(fixtures.bio, "collect", lambda fmt, pid, project, **kwargs:
         {"ok": True, "completion": bd._candidate_text(bd._rtl_files(project)),
@@ -102,7 +117,7 @@ def test_normal_same_candidate_operation_keeps_recorded_round(
         request_path, _ = correction._request(run, old)
         bd._apply_review_correction(run, request_path)
     else:
-        _reenter(monkeypatch, runner)
+        _reenter(monkeypatch, runner, old)
         assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
     after = _view(scorer, tmp_path / "metadata-after", new)
@@ -140,7 +155,7 @@ def test_opaque_first_candidate_and_unknown_repair_remain_honest(
         request_path, _ = correction._request(run, task)
         bd._apply_review_correction(run, request_path)
     else:
-        _reenter(monkeypatch, runner)
+        _reenter(monkeypatch, runner, task)
         assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
     assert new["review_path"] != task["review_path"]
@@ -164,7 +179,8 @@ def test_stale_working_material_still_uses_existing_refusal(
         with pytest.raises(ValueError, match="prompt/candidate/working RTL drift"):
             bd._apply_review_correction(run, request_path)
     else:
-        _reenter(monkeypatch, runner)
+        _reenter(monkeypatch, runner, task)
+        before = (run / bd._REVIEW_WORKLIST).read_bytes()
         assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
         assert any(row["status"] == "RUNNER_REGATE_BLOCKED"
                    for row in bd._read_jsonl(run / bd._REPAIR_WORKLIST))

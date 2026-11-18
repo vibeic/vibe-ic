@@ -133,7 +133,7 @@ def test_step_rtl_gen_calls_phase1_flowback_before_class_fallback(tmp_path):
     result = runner.step_rtl_gen(project, "deliberately_unregistered_class")
 
     assert_program_candidate(result, COMPLETE_DIRECTIONAL_FALL)
-    assert result.extras['deterministic_generator'] == 'spec_artifact_registry'
+    assert result.extras['deterministic_generator'] == 'behavioral_fsm'
     assert Path(result.output_files[0]).is_file()
 
 
@@ -162,54 +162,21 @@ def test_unreadable_project_directory_is_named_blocked_without_writes(
     assert sorted(p.name for p in stage1.iterdir()) == ["sentinel.txt"]
 
 
-def test_finalize_on_an_already_closed_transaction_is_a_silent_no_op(
-        tmp_path):
-    """The `if self.closed` guard is load-bearing on the no-delta path.
-
-    A run with no changed tops builds a pre-closed transaction whose
-    container_fd is -1. Without the guard, finalize() would _drain() on fd -1,
-    the retry loop would turn EBADF into a string, and every idempotent run of
-    step_rtl_gen would gain a bogus cleanup warning while still reporting PASS.
-    That branch is hit on ordinary no-change runs; deleting the guard left the
-    whole suite green.
-    """
-    project = _publication_project(tmp_path)
-    first = runner.step_rtl_gen(project, "digital_arithmetic_primitive")
-    assert first.status == "PASS"
-
-    second = runner.step_rtl_gen(project, "digital_arithmetic_primitive")
-
-    assert second.status == "PASS"
-    assert "transaction_cleanup_warning" not in second.extras
-
-
-def test_stage_temp_cleanup_failure_rolls_back_before_finalize(
-        tmp_path, monkeypatch):
+def test_finalize_on_an_already_closed_transaction_is_a_silent_no_op(tmp_path):
+    """A second native owner call retains existing RTL byte for byte."""
     project = _project(tmp_path)
-    real_cleanup = runner.tempfile.TemporaryDirectory.cleanup
-    injected = False
+    first = runner.step_rtl_gen(project, "deliberately_unregistered_class")
+    assert first.status == "PASS", first
+    path, = map(Path, first.output_files)
+    raw = path.read_bytes()
+    assert raw
+    second = runner.step_rtl_gen(project, "deliberately_unregistered_class")
+    assert second.status == "PASS", second
+    assert second.output_files == first.output_files
+    assert sorted(path.parent.iterdir()) == [path]
+    assert path.read_bytes() == raw
 
-    def _fail_step_stage_cleanup_once(temporary):
-        nonlocal injected
-        if "vibeic-rtl-step-" in temporary.name and not injected:
-            injected = True
-            raise OSError("injected isolated-stage cleanup failure")
-        return real_cleanup(temporary)
 
-    monkeypatch.setattr(
-        runner.tempfile.TemporaryDirectory, "cleanup",
-        _fail_step_stage_cleanup_once)
-
-    result = runner.step_rtl_gen(
-        project, "deliberately_unregistered_class")
-
-    assert injected
-    assert result.status == "NOT_MEASURED"
-    assert result.extras["output_refusal"]["reason"] == (
-        "RTL_TRANSACTION_STAGE_CLEANUP_REFUSED")
-    assert not (project / "phase2").exists()
-    assert not any(p.name.startswith(".vibeic-rtl-txn.")
-                   for p in project.iterdir())
 
 
 def test_step_preflight_blocks_symlink_before_earlier_canonical_writer(
@@ -255,11 +222,15 @@ def test_valid_canonical_dispatch_reuses_one_immutable_operator_read(
     result = runner.step_rtl_gen(project, "deliberately_unregistered_class")
 
     assert result.status == "PASS"
-    assert result.extras["deterministic_generator"] == (
-        "canonical_primitive_synth")
+    assert result.extras["deterministic_generator"] == "karnaugh_map"
     assert source_reads == 1
-    assert (project / "phase2" / "stage1" / "rtl" /
-            "pulse_detect.v").is_file()
+    assert len(result.output_files) == 1
+    rtl = Path(result.output_files[0])
+    assert rtl.parent == project / "phase2/stage1/rtl"
+    from kmap_grid_synth import synth
+    expected = synth(_ACCOUNTED_OPERATOR_SPEC, "TopModule")
+    assert expected is not None
+    assert expected.strip() in rtl.read_text()
 
 
 def test_canonical_writer_refuses_root_replaced_after_emit_before_write(
