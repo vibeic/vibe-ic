@@ -210,32 +210,17 @@ def test_explicit_program_regate_prepares_repair_round(
     assert reasons == []
     working.write_text(reentry._SIGNED_RTL)
     record = fixtures._write_ai_repair_record(run, parent, challenge)
-    fixtures._solve_report(run, parent, exit_step="2")
-    fixtures._stub_dispatched_reentry(monkeypatch)
+    fixtures._solve_report(run, parent, active_route=True, exit_step="2")
     old = reentry._historical_pending_repair(run, parent, challenge, reentry._UNWANTED)
     monkeypatch.setattr(bd, "_program_version", lambda: reentry._NEW_PROGRAM)
     request_path, _ = reentry._request(run, old, record["repaired_rtl_sha256"])
     reentry._gate(monkeypatch, reentry._BENIGN if transformed else reentry._SIGNED_RTL)
-    prepared = []
-    path_for = bd._regate_path
-    def observe_path(path, *args, **kwargs):
-        resolved = path_for(path, *args, **kwargs)
-        if resolved.parent.parent.name == "ai_reviews":
-            prepared.append(resolved)
-        return resolved
-    monkeypatch.setattr(bd, "_regate_path", observe_path)
-    try:
-        assert bd._apply_program_regate("rtllm", "/unused", run, request_path, 1) == 2
-    except ValueError as exc:
-        assert "author preimage contract failed" in str(exc)
-        assert "TOOL_UNAVAILABLE" in str(exc) or "COMPILER_IDENTITY_UNTRUSTED" in str(exc)
-        assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0] == old
-        new = {**old, "review_path": str(prepared[-1])}
-        (tmp_path / "explicit-preparation-limitation.txt").write_text(str(exc))
-    else:
-        new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
-        assert new["rtl_sha256"] != old["rtl_sha256"]
-        assert (new["rtl_sha256"] != record["repaired_rtl_sha256"]) is transformed
+    assert bd._apply_program_regate("rtllm", "/unused", run, request_path, 1) == 2
+    new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert new["program_regate"]["status"] == "FRESH_REVIEW_REQUIRED"
+    assert new["review_path"] != old["review_path"]
+    assert new["rtl_sha256"] != old["rtl_sha256"]
+    assert (new["rtl_sha256"] != record["repaired_rtl_sha256"]) is transformed
     result = _view(scorer, tmp_path / "metadata-after", new)
     assert result["view"] == "converged-composed", result
     assert result["candidate_rounds"]["p1"] == {"origin": "ai_repair", "round": 1}

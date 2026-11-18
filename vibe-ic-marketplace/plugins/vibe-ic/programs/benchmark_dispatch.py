@@ -8883,6 +8883,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     repair_outcomes = iter(_ordered_parallel_map(
         [(p["id"], p["project"], True, None, p["result"].get("exit"),
           ({"repair_contract": ((p.get("repair_provenance") or {}).get("repair_contract")),
+            "run_root": run_p,
             "require_repair_contract": _requires_repair_contract(
                 p["task"], (p.get("repair_provenance") or {}).get("repair_contract")),
             **({"expected_repaired_output_sha256": p["repaired_output_sha256"]}
@@ -9138,6 +9139,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                              if task.get("candidate_origin") == "AI_REPAIR" else None),
             require_repair_contract=(task.get("candidate_origin") == "AI_REPAIR"
                                      and _requires_repair_contract(task)),
+            run_root=run_p,
             required_top=_required_scorer_top(_entry(bench), fmt))
         if (not got.get("ok")
                 or _sha256_text(str(got.get("completion") or ""))
@@ -10182,6 +10184,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         preimage = bio.collect(
             fmt, pid, staged, supplied_rtl=True,
             repair_contract=provenance["repair_contract"], require_repair_contract=True,
+            run_root=run_p,
             required_top=_required_scorer_top(_entry(bench), fmt))
         if not preimage.get("ok") or (preimage.get("repair_contract") or {}).get("verdict") != "PASS":
             refuse("author preimage contract failed: " + str(preimage.get("reason")))
@@ -10228,7 +10231,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         got = _collect_runner_result(
             process, argv, fmt, pid, staged, supplied_rtl=True,
             repair_contract=output_contract,
-            require_repair_contract=True)
+            require_repair_contract=True, run_root=run_p)
         _write_immutable_json(archive / "runner_result.json", {
             "argv": argv, "rc": process.rc, "error": process.error,
             "runner_diagnostics": got.get("runner_diagnostics"),
