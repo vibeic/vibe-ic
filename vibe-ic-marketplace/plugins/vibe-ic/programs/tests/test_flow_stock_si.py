@@ -109,3 +109,5 @@ def test_unmeasured_glitch_noise_does_not_pass():
         {"vyges__timing__setup__ws": 1, "vyges__timing__hold__ws": 1}, {},
         {"always": True, "ic": True, "hard_ip": False, "digital_physical": True, "analog_physical": False})
     assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), observed) == "NOT_MEASURED"
+    glitch = next(item for item in observed if item["metric"] == "glitch__margin_violation__count")
+    assert "glitch__unresolved__count__reason" in glitch["missing"]
