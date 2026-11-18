@@ -48,22 +48,22 @@ def test_stated_values_are_cited_and_win_over_conventions(tmp_path):
         "The chip is delivered in a QFN-32 package.\n"))
     inputs = signoff_inputs.resolve(project, "ic")["inputs"]
     for name in ("operating_supply_voltage_range", "operating_temperature_range", "esd_targets",
-                 "latch_up_target", "fault_coverage_targets", "iddq_requirement",
+                 "latch_up_target", "iddq_requirement",
                  "test_time_budget", "lifetime_target", "package_type"):
         assert inputs[name]["status"] == "STATED", name
         assert inputs[name]["citations"][0]["document"] == "input/docs/spec.md"
     assert inputs["esd_targets"]["value"] == {"hbm_v": 2000.0, "cdm_v": 500.0}
-    assert inputs["fault_coverage_targets"]["value"] == {"stuck_at": 98.0}
+    assert "stuck_at" in inputs["fault_coverage_targets"]["pending_models"]
     assert inputs["operating_temperature_range"]["citations"][0]["line"] == 4
 
 
-def test_explicit_no_numeric_coverage_is_used_as_stated(tmp_path):
+def test_explicit_no_numeric_coverage_in_prose_still_asks(tmp_path):
     project = _project(tmp_path, (
         "# Test\n\nProduction test must generate patterns for stuck-at faults.\n"
         "Report the achieved fault coverage. No numeric coverage requirement\nis specified.\n"))
     item = signoff_inputs.resolve(project, "ic")["inputs"]["fault_coverage_targets"]
-    assert item["status"] == "STATED"
-    assert item["value"]["stuck_at"] == "none_stated"
+    assert item["status"] == "QUESTION"
+    assert "stuck_at" in item["pending_models"] and not item["value"]
 
 
 def test_owner_answer_wins_and_needs_a_quoted_reply(tmp_path):
@@ -102,6 +102,9 @@ def test_consumer_row_reports_not_measured_naming_the_declaration(tmp_path):
 def test_coverage_row_needs_its_own_fault_model(tmp_path):
     project = _project(tmp_path, ("# Chip\n\nThis revision requires production test by full scan of all "
                                   "functional flip-flops.\n\nStuck-at fault coverage must be at least 98 %.\n"))
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L24_SIGNOFF.json").write_text(json.dumps({"fields": {"fault_coverage_targets": {"stuck_at": {"declaration": "STATED", "value": 98}}}}))
     stuck, _ = signoff_inputs.missing_declaration_checks(
         project, "final_test_patterns_and_test_activity", "ic")
     transition, _ = signoff_inputs.missing_declaration_checks(project, "early_transition_atpg", "ic")

@@ -5799,7 +5799,7 @@
     {
       "name": "final_test_pattern_replay",
       "title": "Final test-pattern replay",
-      "when": "requires_dft",
+      "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
       "tool": {
         "kind": "adapter",
         "adapter": "final_patterns",
@@ -5812,7 +5812,7 @@
           "metric": "final_pattern_good_machine_errors",
           "operator": "==",
           "limit": 0,
-          "when": "requires_dft",
+          "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
           "source": {
             "file": "flow/flow109.json",
             "line": 17047
@@ -5831,7 +5831,7 @@
           "native_metrics": [
             "export_roundtrip_errors"
           ],
-          "when": "requires_dft",
+          "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
           "source": {
             "file": "flow/flow109.json",
             "line": 17086
@@ -5848,7 +5848,7 @@
           "native_metrics": [
             "production_test_*"
           ],
-          "when": "requires_dft",
+          "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
           "source": {
             "file": "programs/flow_atpg.py",
             "line": 696

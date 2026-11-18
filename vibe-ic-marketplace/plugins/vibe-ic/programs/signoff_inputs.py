@@ -44,12 +44,6 @@ _ROW_FAULT_MODEL = {
     "path_delay_atpg": "path_delay",
     "small_delay_defect_atpg": "small_delay",
 }
-_FAULT_MODEL = {
-    "stuck_at": r"stuck[-_\s]*at",
-    "transition": r"transition(?:[-_\s]+delay)?[-_\s]+faults?|\btdf\b",
-    "path_delay": r"path[-_\s]+delay",
-    "small_delay": r"small[-_\s]+delay|\bsdd\b",
-}
 # An explicit statement that no budget applies is a declaration, not silence.
 _NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\bnot\s+budgeted\b"
 # A stated range names its limits: minimum/maximum, a span or a tolerance.
@@ -184,23 +178,6 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
     if name == "latch_up_target":
         hits = _scan(project, rf"latch[- ]?up[^|]{{0,80}}?{_NUM}\s*mA\b|\bJESD\s*78")
         return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
-    if name == "fault_coverage_targets":
-        value, hits = {}, []
-        for hit in _scan(project, r"coverage", require=r"\bfaults?\b|\batpg\b|stuck[-_\s]*at|故障",
-                         paragraph=True):
-            text = hit["text"]
-            numeric = re.search(rf"({_NUM})\s*%", text)
-            explicit_none = (not numeric and re.search(
-                r"\bno\s+(?:numeric\s+)?(?:fault\s+)?coverage\s+(?:requirement|target)|"
-                r"coverage\s+(?:requirement|target)\s+is\s+not\s+(?:specified|stated|required)", text, re.I))
-            if not (numeric or explicit_none):
-                continue
-            models = [model for model, pattern in _FAULT_MODEL.items() if re.search(pattern, text, re.I)]
-            for model in (models or list(_FAULT_MODEL) if explicit_none else models):
-                value.setdefault(model, float(numeric[1]) if numeric else "none_stated")
-            if models or explicit_none:
-                hits.append(hit)
-        return (value, hits) if value else (None, [])
     if name == "iddq_requirement":
         hits = _scan(project, r"\bI_?DDQ\b")
         return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
@@ -265,15 +242,60 @@ def answered_dft_intent(project: Path):
     return value if value in table()["inputs"]["dft_intent"]["values"] else None
 
 
-def resolve(project: Path, route: str) -> dict:
+def _production_coverage(project, entry):
+    answer = _answer(project, "fault_coverage_targets")
+    owner = answer["value"] if answer and isinstance(answer["value"], dict) else {}
+    typed, source = _l_doc_field(project, "L24", "fault_coverage_targets")
+    typed = typed if isinstance(typed, dict) else {}
+    values, citations, pending = {}, [], {}
+    for model in _ROW_FAULT_MODEL.values():
+        declaration = typed.get(model)
+        if model in owner:
+            declaration = owner[model]
+            if not isinstance(declaration, dict):
+                declaration = ({"declaration": "EXPLICIT_NONE"} if declaration == "none_stated"
+                               else {"declaration": "STATED", "value": declaration})
+            evidence = [{"document": ANSWERS_REL, "text": answer["citation"]}]
+        else:
+            evidence = (declaration.get("citations", [{"document": source}])
+                        if isinstance(declaration, dict) else [])
+        item = declaration if isinstance(declaration, dict) else {}
+        status, value = item.get("declaration"), item.get("value")
+        if status in ("EXPLICIT_NONE", "NOT_THIS_DELIVERY"):
+            values[model] = "none_stated"
+        elif status == "STATED" and type(value) in (int, float) and 0 <= value <= 100:
+            values[model] = value
+        else:
+            pending[model] = {
+                "question": item.get("question") or f"production coverage declaration not recorded for {model}",
+                "citations": evidence,
+            }
+            continue
+        citations.extend({**cite, "model": model, "declaration": status} for cite in evidence)
+
+    status = "QUESTION" if pending else "ANSWERED" if owner else "STATED"
+    record = {"status": status, "value": values, "citations": citations, "pending_models": pending}
+    if answer:
+        record.update({key: value for key, value in answer.items() if key != "value"})
+    if pending:
+        record["question"] = entry["question"]
+    return record
+
+
+def resolve(project: Path, route: str, *, only=None) -> dict:
     """Resolve every signoff input for one physical route (``ic`` or ``ip``)."""
     project = Path(project)
     spec = table()
     records = {}
     for name, entry in spec["inputs"].items():
+        if only is not None and name not in only:
+            continue
         if route not in entry["routes"]:
             records[name] = {"status": "NOT_APPLICABLE",
                              "reason": f"Not an input of the {route} route; routes: {', '.join(entry['routes'])}."}
+            continue
+        if name == "fault_coverage_targets":
+            records[name] = {**_production_coverage(project, entry), "consumers": entry["consumers"]}
             continue
         answer = _answer(project, name)
         if answer:
@@ -316,10 +338,12 @@ def missing_declaration_checks(project: Path, row: str, route: str | None) -> tu
         if row not in entry["consumers"] or record[name]["status"] == "NOT_APPLICABLE":
             continue
         item = record[name]
-        if name == "fault_coverage_targets" and item["status"] == "STATED":
+        if name == "fault_coverage_targets":
             model = _ROW_FAULT_MODEL[row]
-            if model not in item["value"]:
-                item = {"status": "QUESTION", "question": f"{spec[name]['question']} ({model} is not stated)"}
+            if model in item["value"]:
+                item = {**item, "status": "ANSWERED" if item.get("answered_by") else "STATED"}
+            else:
+                item = {"status": "QUESTION", "question": item["pending_models"][model]["question"]}
         if item["status"] in DECLARED:
             observations.append({"metric": "signoff_input:" + name, "status": "OBSERVED",
                                  "declaration_status": item["status"], "value": item.get("value"),

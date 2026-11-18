@@ -16842,7 +16842,7 @@
       "name": "Final test-pattern replay",
       "phase": 4,
       "stage": 6,
-      "when": "requires_dft",
+      "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
       "extension": "core",
       "origin": "NEW_ROW_REUSE_COMPONENTS",
       "legacy70": [],
@@ -16931,7 +16931,7 @@
         {
           "id": "patterns_final.final_pattern_good_machine_errors",
           "metric": "final_pattern_good_machine_errors",
-          "when": "requires_dft",
+          "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
           "expectation": {
             "operator": "eq",
             "value": 0,
@@ -16970,7 +16970,7 @@
         {
           "id": "patterns_final.export_roundtrip_errors",
           "metric": "export_roundtrip_errors",
-          "when": "requires_dft",
+          "when": "requires_dft or production_coverage_declared or production_coverage_unresolved",
           "expectation": {
             "operator": "eq",
             "value": 0,

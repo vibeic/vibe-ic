@@ -36,6 +36,16 @@ LOGIC = {
 }
 
 
+def _production_target(project, value):
+    path = project / "phase1/generated_docs/L24_SIGNOFF.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    targets = {model: {"declaration": "EXPLICIT_NONE"} for model in
+               ("stuck_at", "transition", "path_delay", "small_delay")}
+    if value != "none_stated":
+        targets["stuck_at"] = {"declaration": "STATED", "value": value}
+    path.write_text(json.dumps({"fields": {"fault_coverage_targets": targets}}))
+
+
 def test_fault_universe_is_every_pin_connection_and_port_bit():
     ports, sites = grader.fault_sites(NETLIST, "chip")
     assert [port["name"] for port in ports] == ["clk", "a", "b", "y", "so"]
@@ -76,20 +86,22 @@ def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
     (94.0, 94.9, "production_test_coverage_upper", {"min": 98.0}),   # FAIL: even the upper bound is below
     (97.0, 99.0, "production_test_coverage_lower", None),           # straddles: NOT_MEASURED
 ])
-def test_declared_target_is_judged_on_the_bounds(monkeypatch, lower, upper, expected_metric, expected_limit):
+def test_declared_target_is_judged_on_the_bounds(tmp_path, monkeypatch, lower, upper, expected_metric, expected_limit):
+    _production_target(tmp_path, 98.0)
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
                         lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
                                           "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
     checks = flow_atpg.declared_production_test_checks(
-        Path("."), metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper})
+        tmp_path, metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper})
     assert len(checks) == 1
     assert checks[0]["metric"] == expected_metric and checks[0]["limit"] == expected_limit
     assert ("missing" in checks[0]) == (expected_limit is None)
 
 
-def test_no_declared_target_makes_no_check(monkeypatch):
+def test_no_declared_target_makes_no_check(tmp_path, monkeypatch):
+    _production_target(tmp_path, "none_stated")
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
-    assert flow_atpg.declared_production_test_checks(Path("."), metrics={}) == []
+    assert flow_atpg.declared_production_test_checks(tmp_path, metrics={}) == []
 
 
 def test_bench_adds_one_fault_loop_to_the_stil_replay_bench(tmp_path):
@@ -132,6 +144,9 @@ def test_no_serial_stuck_at_stil_gives_no_production_metrics(tmp_path):
 def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_path, monkeypatch, capable, reason):
     import flow_engine as engine
     import serial_scan_stil
+    _production_target(tmp_path, 98.0)
+    (tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
+        "fields": {"dft_intent_status": "REQUIRED", "scan_required": True}}))
     monkeypatch.setattr(serial_scan_stil, "scan_tools_capable", lambda: capable)
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
                         lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
@@ -139,7 +154,9 @@ def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_p
     row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "final_test_pattern_replay")
     native = engine.ToolResult(True, 0, {"final_pattern_good_machine_errors": 0}, native_steps=[{
         "name": "TestPatternReplay", "ran": True, "exit_code": 0, "status": "PASS"}])
-    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_dft": True}, elapsed=0)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds"},
+                                     engine.read_json(engine.TABLE))
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == "NOT_MEASURED"
     check = next(item for item in result["metrics"] if item["metric"] == "production_test_coverage_lower")
     assert check["status"] == "NOT_MEASURED" and reason in check["missing"]
