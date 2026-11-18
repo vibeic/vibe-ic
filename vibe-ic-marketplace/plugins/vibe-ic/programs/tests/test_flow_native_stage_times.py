@@ -129,6 +129,7 @@ set ::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_SETUP_SEQUENCE) default
 set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
+set ::env(VIBEIC_PRR_CHANGE_METRIC) vibeic__postroute__changed
 '''
     prefix += (f"namespace eval sta {{set cmd_args(read_spef) {{[-name spef_name] [{selector} name] filename}}}}\n"
                f"set ::edited 0\nset ::change {change}\n")
