@@ -2166,7 +2166,8 @@ def _attach_property_contract(results: dict, formal_dir: Path,
             _harness = cand
             break
     actual = _assertion_count(
-        _harness, [formal_dir / EXPERT_PROPERTIES_SVH])
+        _harness, [formal_dir / EXPERT_PROPERTIES_SVH]
+        if _includes_expert_fragment([_harness], formal_dir) else [])
     manifest_path = formal_dir / "property_contract.json"
     contract: dict = {}
     if manifest_path.is_file():
@@ -3305,17 +3306,46 @@ def _model_texts(sby_path: Optional[Path], formal_dir: Path,
     return "\n".join(texts)
 
 
+def _includes_expert_fragment(roots: List[Optional[Path]],
+                              formal_dir: Path) -> bool:
+    """True when a file in `roots` includes the expert fragment, directly or
+    through a file it includes. A fragment on disk that nothing the deck
+    reads includes is not part of that deck's proof."""
+    pending, seen = list(roots), set()
+    while pending:
+        f = pending.pop()
+        if f is None or not f.is_file() or f.resolve() in seen:
+            continue
+        seen.add(f.resolve())
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "",
+                      f.read_text(errors="replace"), flags=re.S)
+        for name in re.findall(r'`include\s+"([^"]+)"', body):
+            if Path(name).name == EXPERT_PROPERTIES_SVH:
+                return True
+            pending += [f.parent / name, formal_dir / Path(name).name]
+    return False
+
+
 def _harness_texts(sby_path: Optional[Path], formal_dir: Path,
                    harness: Optional[Path]) -> str:
     """The harness a proof reads, plus the expert fragment it includes."""
     texts = []
     cands = [harness] if harness is not None else []
+    roots = list(cands)
     if sby_path is not None and sby_path.is_file():
-        for line in sby_path.read_text(errors="replace").splitlines():
+        sby_text = sby_path.read_text(errors="replace")
+        for line in sby_text.splitlines():
             ls = line.strip()
             if ls.startswith("formal_") and ls.endswith((".sv", ".v")):
                 cands.append(formal_dir / ls)
-    cands.append(formal_dir / EXPERT_PROPERTIES_SVH)
+        for line in sby_text.partition("[files]")[2].splitlines():
+            if line.strip():
+                name = line.split()[-1]
+                roots.append(Path(name) if Path(name).is_absolute()
+                             else formal_dir / name)
+    roots += cands
+    if _includes_expert_fragment(roots, formal_dir):
+        cands.append(formal_dir / EXPERT_PROPERTIES_SVH)
     seen = set()
     for c in cands:
         if c is None or not c.is_file() or c.resolve() in seen:
