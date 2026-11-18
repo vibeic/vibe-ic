@@ -5859,8 +5859,28 @@ def _ensure_phase1_frontdoor(runner: Path, project: Path, runner_budget,
     argv = _solver_argv(runner, project, "D1", "D1", delivery_route,
                         delivery_target=_rtl_delivery_target(route_receipt))
     process = runner_budget.run(argv)
-    diagnostic = _runner_diagnostics(process, argv, project, require_phase2=False)
-    status = _phase1_native_status(project)
+    name = "phase1_one_shot.json"
+    status = "NOT_MEASURED"
+    diagnostic = {"status": "NOT_MEASURED", "argv": argv, "rc": process.rc,
+                  "reason": "PROGRAM gates NOT_MEASURED: no current Phase-1 native result"}
+    try:
+        started_ns = (process.invocation or {}).get("started_ns")
+        path = project / "reports/orchestrator" / name
+        with path.open("rb") as stream:
+            raw = stream.read()
+            modified = os.fstat(stream.fileno()).st_mtime_ns
+        if not process.error and type(started_ns) is int and modified >= started_ns:
+            report = _strict_json_loads(raw.decode("utf-8"))
+            rows = report["steps"]
+            if (isinstance(rows, list) and rows
+                    and all(isinstance(row["name"], str) and row["name"]
+                            and row["status"] in _V.Verdict._value2member_map_ for row in rows)
+                    and report["verdict"] in _V.Verdict._value2member_map_):
+                status = report["verdict"]
+                diagnostic = {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
+                              "argv": argv, "rc": process.rc, "native_verdict": status}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     result = {"status": "GENERATED" if status == "PASS" and not process.error else "BLOCKED",
               "runner_rc": process.rc, "native_verdict": status,
               "runner_diagnostics": diagnostic, "runner_invocation": process.invocation,
