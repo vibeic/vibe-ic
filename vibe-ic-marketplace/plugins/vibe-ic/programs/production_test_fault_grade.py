@@ -300,7 +300,31 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
                                    if event["event"] in ("H", "L"))}
 
 
-_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+_GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
+_VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:\$?error|fatal|sdf error)\b", re.I | re.M)
+
+
+def _completed_vvp_records(process, span, finish):
+    """Admit only a complete native transcript of this exact Icarus span."""
+    if process.returncode or any(_VVP_ERROR_RE.search(text) for text in (process.stdout, process.stderr)):
+        return []
+    records = []
+    finished = False
+    first, last = span
+    # split leaves a final empty element only when the last line has its LF.
+    lines = process.stdout.split("\n")
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("FAULT_GRADE"):
+            match = _GRADE_RE.fullmatch(line)
+            expected = first + len(records)
+            if not match or finished or expected > last or match[1] != str(expected):
+                return []
+            records.append(match.groups())
+        elif finish.fullmatch(line):
+            if finished or len(records) != last - first + 1 or index == len(lines) - 1:
+                return []
+            finished = True
+    return records if finished else []
 
 
 def second_simulator(primary, models, directory, *, jobs=1):
@@ -407,6 +431,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                           pad_inputs=pad_inputs, netlist_text=text)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
+    finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
+    finish = re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)")
     binary = directory / "grade.vvp"
     built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
@@ -435,7 +461,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                 break
             # The simulator died by a signal: run the same span once more, and keep the record.
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
-        return process.returncode, _GRADE_RE.findall(process.stdout)
+        return process.returncode, _completed_vvp_records(process, span, finish)
 
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
@@ -445,8 +471,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
-    if golden_exit or not golden or int(golden[0][6]) or not int(golden[0][5]) \
-            or (fresh and (len(golden) != 1 or golden[0][0] != "-1")):
+    if not golden:
+        report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
+        return report
+    if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
         return report
@@ -461,17 +489,22 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     results = {}
     exits = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for (first, _), (code, found) in zip(spans, pool.map(run, spans)):
-            if fresh and (code or len(found) != 1 or int(found[0][0]) != first
-                          or found[0][5] != golden[0][5]
-                          or (found[0][1] == "1" and not 1 <= int(found[0][4]) <= facts["rows"])):
+        for code, found in pool.map(run, spans):
+            if any((checks == "0" or int(misses) > int(checks)
+                    or (fresh and checks != golden[0][5])
+                    or (hard0 == hard1 == "1" and not 1 <= int(row) <= facts["rows"]))
+                   for _, hard0, hard1, _, row, checks, misses in found):
                 found = []
             exits.append(code)
             for fault, hard0, hard1, soft, row, _checks, _miss in found:
                 results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     missing = [fault for fault in range(total) if fault not in results]
-    if fresh and missing:
-        report.update(status="NOT_MEASURED", detail="Independent Icarus fault replays did not complete the fault universe.",
+    if missing:
+        failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
+        report.update(status="NOT_MEASURED",
+                      detail=f"Invalid or incomplete Icarus fault output; {len(missing)} faults ungraded."
+                             + (" " + "; ".join(failed) if failed else ""),
+                      vvp_command=[vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"],
                       vvp_exits=exits, vvp_crashes=crashes, ungraded_faults=len(missing))
         return report
     classes = {"detected": [], "possibly_detected": [], "undetected": []}
@@ -481,7 +514,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             continue
         hard0, hard1, soft, row = results[fault]
         name = f"{sites[fault // 2]} sa{fault % 2}"
-        if hard0 and hard1:
+        if hard0 == hard1 == 1:
             classes["detected"].append(name)
             first_time[name] = facts["times_ps"][row - 1]
         elif hard0 or hard1 or soft:
@@ -491,16 +524,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         else:
             classes["undetected"].append(name)
     detected = len(classes["detected"])
-    failed = [(span, code) for span, code in zip(spans, exits) if code]
-    crashed = [item for item in failed if item[1] < 0]
     report["vvp_command"] = [vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"]
     report.update({
-        # A span the simulator dies on twice graded nothing: not measured, never undetected faults.
-        "status": "PASS" if not missing and not failed else "FAIL" if len(crashed) < len(failed) else "NOT_MEASURED",
+        "status": "PASS",
         "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
-        **({"detail": "Icarus vvp did not finish: " + "; ".join(
-            f"exit {code} on faults {span[0]}-{span[1]}" for span, code in failed)
-            + f" (after one retry of any signal death); {len(missing)} faults ungraded."} if failed or missing else {}),
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
         "fault_coverage_pct": 100.0 * detected / total if total else None,

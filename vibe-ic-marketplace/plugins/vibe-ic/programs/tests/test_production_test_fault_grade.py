@@ -451,17 +451,19 @@ def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatc
         first = int(argv[3].split("=")[1])
         calls.append(first)
         if first == -1:
-            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n" + finish)
         return Done(-11, "")
+    finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0], "pin_names": [],
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0], "pin_names": [],
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
     assert report["status"] == "NOT_MEASURED" and "exit -11 on faults 0-1" in report["detail"]
     assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2
-    assert report["detected"] == 0 and report["undetected"] == 0      # nothing counted as undetected
+    assert "classes" not in report and "fault_coverage_pct" not in report
+    assert report["ungraded_faults"] == 2
     assert report["vvp_command"][0] == "vvp"
 
 
@@ -477,13 +479,14 @@ def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypa
             return Done(0, "")
         first = int(argv[3].split("=")[1])
         if first == -1:
-            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n" + finish)
         attempts.append(first)
         if len(attempts) == 1:
             return Done(-11, "")
-        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n")
+        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n" + finish)
+    finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
@@ -820,3 +823,51 @@ def test_native_fresh_pad_grade_does_not_create_a_reset_edge(tmp_path):
     assert {"pad[1] sa0", "pad[1] sa1"} <= set(report["classes"]["undetected"])
     # Each fault was run in a new simulator; no multi-fault span or restore.
     assert len(list((tmp_path / "grade").glob("vvp_*.log"))) == 15
+
+
+@pytest.mark.parametrize("bridged", [False, True], ids=["batched", "independent"])
+@pytest.mark.parametrize("mutation", ["flag-2", "truncated", "missing-finish", "duplicate", "nonzero", "dut-error"])
+def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monkeypatch, bridged, mutation):
+    import re
+    import subprocess
+
+    rtl, expanded = _pad_control(tmp_path, "a[0]", ["1H"], "1ns")
+    if mutation == "dut-error":
+        rtl.write_text("`timescale 1ns/1ps\nmodule core(input [1:0] a, output y); assign y = a[0];\n"
+                       'initial begin #0.5; if (a[0] === 1\'b0) $error("fault arm"); end\nendmodule\n')
+    direction = "inout" if bridged else "input"
+    run = subprocess.run
+    hit = []
+
+    def mutated(argv, **kw):
+        result = run(argv, **kw)
+        if str(argv[0]) != "vvp" or "+FIRST=-1" in argv:
+            return result
+        if mutation == "dut-error":
+            if "ERROR:" in result.stdout + result.stderr:
+                hit.append(result.returncode)
+            return result
+        # Change one real fault-only transcript, never the golden arm.
+        match = re.search(r"^FAULT_GRADE 2 .*\n", result.stdout, re.M)
+        if not match:
+            return result
+        hit.append(result.returncode)
+        if mutation == "flag-2":
+            result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 2 2 0 0 1 0\n" + result.stdout[match.end():]
+        elif mutation == "truncated":
+            result.stdout = result.stdout[:match.end() - 1]
+        elif mutation == "missing-finish":
+            result.stdout = result.stdout.split("\n" + str(tmp_path / "grade/production_fault_grade_tb.v"))[0] + "\n"
+        elif mutation == "duplicate":
+            result.stdout = result.stdout[:match.end()] + match[0] + result.stdout[match.end():]
+        else:
+            result.returncode = 1
+        return result
+
+    monkeypatch.setattr(grader.subprocess, "run", mutated)
+    report = grader.grade(tmp_path / f"{direction}.v", "chip", [rtl], expanded, tmp_path / "grade",
+                          project=tmp_path if bridged else None)
+    assert hit and 0 in hit
+    assert report["fault_free"] == {"exit": 0, "checks": 1, "mismatches": 0}
+    assert report["status"] == "NOT_MEASURED" and report["ungraded_faults"] > 0
+    assert not ({"classes", "detected", "undetected", "fault_coverage_pct"} & report.keys())
