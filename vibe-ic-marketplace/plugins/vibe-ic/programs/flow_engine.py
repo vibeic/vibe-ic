@@ -737,12 +737,14 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
         if (check["metric"] == "analog_sensitive_route_constraints"
                 and check.get("operator") == "within_declared_bounds"):
             report = metrics.get(check["metric"])
-            if isinstance(report, dict) and report.get("routes"):
-                routes, status = report["routes"], report["status"]
-                observed.append({**check, "status": status, "routes": routes,
-                    "value": {item["net"]: item["value"] for item in routes},
-                    "limit": {item["net"]: item["limit"] for item in routes if "limit" in item},
-                    **({"missing": "Native route length or original bound is invalid"}
+            if isinstance(report, dict) and "length_status" in report:
+                electrical = report["electrical_requirements"]
+                status = report["status"]
+                observed.append({**check, "status": status, "value": None, "limit": None,
+                    "length_screen": {"status": report["length_status"], "routes": report["routes"]},
+                    "electrical_requirements": electrical,
+                    **({"missing": "Declared electrical route evidence is incomplete" if electrical
+                        else "Native route length or original bound is missing or invalid"}
                        if status == "NOT_MEASURED" else {})})
                 continue
         limit = check.get("limit")

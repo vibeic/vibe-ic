@@ -428,11 +428,15 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                                  "status": "NOT_MEASURED", "reason": "declared L5 numeric analog specs are absent"}]
         else:
             population = blocks if step in ANALOG_STEPS else [None]
+            if step == "A18":
+                population = population[:1]
             for block in population:
                 before = len(commands.records)
                 result = (native._dispatch(step, project, block, options, run) if block is not None
                           else _branch(name, project, directory, options, run))
                 block_name = block.get("name") or block.get("block") if block is not None else "die"
+                if step == "A18":
+                    block_name = "die"
                 row = {"step": step, "block": block_name, **result}
                 rows.append(row)
                 ran = result.get("native_ran", len(commands.records) > before or result.get("reused_native") is True)
@@ -455,7 +459,7 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                     metrics.update({key: item["value"] for key, item in measurements.items()
                                     if item.get("status") in ("PASS", "FAIL") and "value" in item})
                     route_metric = "analog_sensitive_route_constraints"
-                    if measurements.get(route_metric, {}).get("routes"):
+                    if "length_status" in measurements.get(route_metric, {}):
                         metrics[route_metric] = measurements[route_metric]
                 values = result.get("metrics")
                 if isinstance(values, list):
