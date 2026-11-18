@@ -4170,7 +4170,8 @@
       "when": "physical",
       "tool": {
         "kind": "adapter",
-        "adapter": "functional_activity"
+        "adapter": "functional_activity",
+        "check_readers": ["flow_config.declared_power_checks"]
       },
       "checks": [],
       "legacy_id": {
