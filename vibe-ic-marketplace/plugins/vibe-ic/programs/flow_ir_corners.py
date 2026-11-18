@@ -300,7 +300,7 @@ class TransientIRCorners(TransientIR):
             if sampled and not complete:
                 coverage.update(state='NOT_MEASURED', reason='unselected windows not solved')
             worst = [row for row in findings.values() if "worst_instance_supply_v" in row]
-            if worst:
+            if worst and complete:
                 metrics["vibeic__droop_timing__instance_supply__min_v"] = min(
                     row["worst_instance_supply_v"] for row in worst)
                 metrics["vibeic__droop_timing__pad_floor_v"] = max(
@@ -398,8 +398,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
         result.detail += f" Vectorless dynamic IR bound {bound:.4g} % of the supply (no vectors)."
     if "vibeic__droop_timing__covered" in result.metrics:
-        covered = bool(result.metrics["vibeic__droop_timing__covered"])
-        result.metrics["droop_aware_timing_covered"] = int(covered)
+        incomplete = sampled and not result.metrics['vibeic__ir_selected__coverage_complete']
+        covered = bool(result.metrics["vibeic__droop_timing__covered"]) and not incomplete
+        if incomplete:
+            result.metrics.pop('droop_aware_timing_covered', None)
+            result.metrics.pop('vibeic__droop_timing__pad_floor_v', None)
+            result.metrics.pop('vibeic__droop_timing__instance_supply__min_v', None)
+        else:
+            result.metrics["droop_aware_timing_covered"] = int(covered)
         floor = result.metrics.get("vibeic__droop_timing__pad_floor_v")
         result.detail += (" Droop-aware timing: the slow-corner timing covers every instance at its own supply."
                           if covered else

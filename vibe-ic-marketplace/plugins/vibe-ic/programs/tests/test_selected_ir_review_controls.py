@@ -106,6 +106,8 @@ def test_selected_result_cannot_pass_full_trace_limit(tmp_path, monkeypatch, per
     native = engine.ToolResult(True, 0, {'ir__drop__worst__pct': 1.,
         'vibeic__ir_dynamic__drop__worst__pct': percent,
         'vibeic__ir_selected__drop__worst__pct': percent,
+        'vibeic__droop_timing__covered': 1, 'droop_aware_timing_covered': 1,
+        'vibeic__droop_timing__pad_floor_v': .98,
         'vibeic__ir_selected__coverage_complete': 0}, native_steps=[{
             'name': 'VibeIC.TransientIRCorners', 'status': 'PASS', 'ran': True, 'exit_code': 0}])
     monkeypatch.setattr(engine.NativeChain, 'execute', lambda *a, **k: native)
@@ -118,6 +120,10 @@ def test_selected_result_cannot_pass_full_trace_limit(tmp_path, monkeypatch, per
         checks += ir.selected_limit_checks(tmp_path, config={}, metrics=result['metrics'])
     assert engine.evaluate(engine.ToolResult(**result), engine.measure(checks, result['metrics'], {}, {'always': True})) == expected
     assert 'ir__drop__dynamic__worst__pct' not in result['metrics']
+    assert 'droop_aware_timing_covered' not in result['metrics']
+    assert 'vibeic__droop_timing__pad_floor_v' not in result['metrics']
+    assert 'would cover' not in result['detail']
+    assert 'Mean basis: native OpenSTA full-trace instance_power' in result['detail']
 
 
 def test_selected_windows_do_not_claim_timing_coverage():
