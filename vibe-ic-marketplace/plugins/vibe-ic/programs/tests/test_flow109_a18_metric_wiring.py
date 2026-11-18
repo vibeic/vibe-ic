@@ -261,3 +261,35 @@ def test_native_cr_publishes_only_the_extracted_model(carrier, ground, via, wire
     if ground is not None:
         assert record["extraction"]["corner"] == corner
         assert items["Other PVT corners were not extracted"]["status"] == "NOT_MEASURED"
+
+
+
+@pytest.mark.parametrize("tail,reason", [
+    ("*D_NET", "A18_SPEF_NET_HEADER_MALFORMED"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0234467", "A18_SPEF_NET_INCOMPLETE"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0665240864\n*RES\n1 *2:1 *2:2 20",
+     "A18_SPEF_NET_INCOMPLETE"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 0.0234467\n*END",
+     "A18_SPEF_CAP_TOTAL_MISMATCH"),
+    ("*D_NET *2 0.066524\n*CAP\n1 *2:1 broken\n*END", "A18_SPEF_NET_MALFORMED"),
+])
+def test_openrcx_reader_refuses_incomplete_net_by_name(tmp_path, tail, reason):
+    from analog_macro_top_rc import _spef_terms
+
+    path = tmp_path / "route.spef"
+    path.write_text("""*C_UNIT 1 PF
+*R_UNIT 1 OHM
+*NAME_MAP
+*1 intact
+*2 affected
+*D_NET *1 0.0521845
+*CAP
+1 *1:1 0.032111
+2 *1:1 *2:1 0.0200736
+*RES
+1 *1:1 *1:2 60
+*END
+""" + tail)
+    terms, refusals = _spef_terms(path, {"intact", "affected"})
+    assert terms == {"intact": ([32.111], [60])}
+    assert refusals == {"affected": reason}
