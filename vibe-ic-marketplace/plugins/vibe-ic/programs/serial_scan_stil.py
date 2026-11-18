@@ -500,7 +500,8 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
     return results
 
 
-def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_tb"):
+def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_tb", *,
+                pad_inputs=None, netlist_text=None):
     """A bench that applies the native STIL cycles at the chip pins, event by event.
 
     The native events are transcribed into a table, one row per distinct event
@@ -512,16 +513,40 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
 
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
     timeline, _, end = _timeline(native, roles)
+    input_pads = {}
+    physical_inouts = {port.name: port for port in ports if port.direction == "inout"} if pad_inputs is not None else {}
+    if physical_inouts:
+        for name, role in roles.items():
+            base = name if name in physical_inouts else re.sub(r"\[-?\d+\]$", "", name)
+            if role == "In" and base in physical_inouts and base not in supplies:
+                if base not in pad_inputs:
+                    raise ValueError(f"STIL drives inout {base!r} without a declared DUT input binding")
+                input_pads[base] = pad_inputs[base]
     declared = {}
     for port in ports:
         if port.name in supplies:
             continue
-        kind = "reg" if port.direction == "input" else "wire"
+        kind = "reg" if port.direction == "input" or port.name in input_pads else "wire"
         span = f"[{port.left}:{port.right}] " if port.ranged else ""
-        declared[port.name] = f"{kind} {span}{_identifier(port.name)};"
+        # A tester pin is disconnected until its first drive; omitted bus bits
+        # stay high impedance instead of fighting the DUT or board pulls.
+        initial = " = 'z" if port.name in input_pads else ""
+        declared[port.name] = f"{kind} {span}{_identifier(port.name)}{initial};"
 
-    def reference(name):
+    def reference(name, compare):
         match = re.fullmatch(r"(.+)\[(-?\d+)\]", name)
+        base = name if name in declared or not match else match[1]
+        if base in input_pads:
+            port = physical_inouts[base]
+            if name == base:
+                if port.ranged:
+                    raise ValueError(f"STIL must address a bit of bridged pad {base!r}")
+            elif not port.ranged or not min(port.left, port.right) <= int(match[2]) <= max(port.left, port.right):
+                raise ValueError(f"STIL signal {name} is not a bit of bridged pad {base!r}")
+            # Drive the tester reg, but sample the resolved pin on the DUT side.
+            if compare:
+                bit = "" if name == base else f"[{match[2]}]"
+                return f"dut.{_identifier(base)}{bit}"
         if name in declared:
             return _identifier(name)
         if match and match[1] in declared:
@@ -578,7 +603,7 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
               f"for (row=0; row<{len(times)}; row=row+1) begin", "#(waits[row] / 1000.0);"]
     for name in names:
         field = f"events[row][{4 * index[name] + 3}:{4 * index[name]}]"
-        pin = reference(name)
+        pin = reference(name, roles[name] != "In")
         if roles[name] == "In":
             lines.append(f"case ({field}) 4'd1: {pin}=1'b0; 4'd2: {pin}=1'b1; default: ; endcase")
         else:
@@ -588,7 +613,16 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
               '$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);',
               '$display("ORACLE_TB_DONE pass=%0d/%0d", checks-errors, checks);',
               "$finish;", "end", "endmodule", ""]
-    return "\n".join(lines), {"pins": index, "rows": len(times), "duration_ns": float(end)}
+    source = "\n".join(lines)
+    if input_pads:
+        from sdf_gate_sim import bridge_bench_inputs
+        source, bridges = bridge_bench_inputs(source, top, "dut", input_pads, netlist_text)
+        if bridges.keys() != input_pads.keys():
+            raise ValueError("The native DUT input pad bridge is incomplete")
+    facts = {"pins": index, "rows": len(times), "duration_ns": float(end)}
+    if input_pads:
+        facts["bridged_pads"] = sorted(input_pads)
+    return source, facts
 
 
 def timed_replay(project, directory, native_path, *, state, config, context, dump_activity=False):

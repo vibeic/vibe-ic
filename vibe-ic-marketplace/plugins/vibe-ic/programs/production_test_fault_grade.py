@@ -180,7 +180,7 @@ def scan_preload_cycles(native, value, compare=False):
     return built * max(chain["length"] for chain in chains)
 
 
-def bench(native, top, ports, sites, table_path, branches=None):
+def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=None, netlist_text=None):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
@@ -201,7 +201,15 @@ def bench(native, top, ports, sites, table_path, branches=None):
     pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
                             right=port["right"], ranged=port["left"] is not None) for port in ports]
     source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
-                                                 module="production_fault_grade_tb")
+                                                 module="production_fault_grade_tb",
+                                                 pad_inputs=pad_inputs, netlist_text=netlist_text)
+    fresh = bool(facts.get("bridged_pads"))
+    if fresh and (load0 or load1 or verify0 or verify1):
+        combined = native
+        load0 = verify0 = []
+        source, facts = serial_scan_stil.timed_bench(native, top, pins, {}, table_path,
+                                                     module="production_fault_grade_tb",
+                                                     pad_inputs=pad_inputs, netlist_text=netlist_text)
     roles = {json.loads(item["name"]): item["role"] for item in native["signals"]}
     times = sorted({time for time, *_ in serial_scan_stil._timeline(combined, roles)[0]})
     from native_stil_readback import _time
@@ -258,6 +266,23 @@ def bench(native, top, ports, sites, table_path, branches=None):
         "hard1 = hard0; end",
         '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hard0, hard1, soft_any, first, checks, errors);',
         "end"]
+    if fresh:
+        # Only one scored program per simulator process. Never warm up, restore
+        # tester pins, or re-use DUT state from an earlier replay.
+        replace("if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
+                ["if (actual === ~expected) begin if (!hit_hard) first = at + 1; hit_hard = 1; end",
+                 "else if (actual !== expected) hit_soft=1;"])
+        start = lines.index('if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;')
+        end = lines.index("$finish;", start)
+        lines[start:end] = [
+            'if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
+            'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
+            'if (fault_first != fault_last) $fatal(1, "Bridged replay requires one fault per simulator");',
+            'fault = fault_first; hit_hard = 0; hit_soft = 0; first = 0;',
+            'if (fault >= 0) inject(fault);',
+            f'walk(0, {r0}, 0);',
+            '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_hard, hit_soft, first, checks, errors);',
+        ]
     tasks = ["task inject(input integer f); case (f)"]
     for number, site in enumerate(sites):
         for polarity in (0, 1):
@@ -269,12 +294,38 @@ def bench(native, top, ports, sites, table_path, branches=None):
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
     return "\n".join(lines), {"rows": r0, "times_ps": [int(time * 1000) for time in times], "pin_names": pin_names,
+                               **({"fresh_replay": True} if fresh else {}),
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
                                    if event["event"] in ("H", "L"))}
 
 
-_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+_GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
+_VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf error)\b|warning\b[^\n]*\$readmem[hb]\b)",
+                           re.I | re.M)
+
+
+def _completed_vvp_records(process, span, finish):
+    """Admit only a complete native transcript of this exact Icarus span."""
+    if process.returncode or any(_VVP_ERROR_RE.search(text) for text in (process.stdout, process.stderr)):
+        return []
+    records = []
+    finished = False
+    first, last = span
+    # split leaves a final empty element only when the last line has its LF.
+    lines = process.stdout.split("\n")
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("FAULT_GRADE"):
+            match = _GRADE_RE.fullmatch(line)
+            expected = first + len(records)
+            if not match or finished or expected > last or match[1] != str(expected):
+                return []
+            records.append(match.groups())
+        elif finish.fullmatch(line):
+            if finished or len(records) != last - first + 1 or index == len(lines) - 1:
+                return []
+            finished = True
+    return records if finished else []
 
 
 def second_simulator(primary, models, directory, *, jobs=1):
@@ -285,6 +336,9 @@ def second_simulator(primary, models, directory, *, jobs=1):
     """
     directory = Path(directory)
     report = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True, "qualified": False}
+    if primary.get("fresh_replay"):
+        report["detail"] = "Second simulator is not qualified for independent bridged fault replays."
+        return report
     executable = shutil.which("xezim")
     tb = directory / "production_fault_grade_tb.v"
     if not executable or not tb.is_file():
@@ -356,20 +410,30 @@ def second_simulator(primary, models, directory, *, jobs=1):
     return report
 
 
-def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None):
+def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
     text = Path(netlist).read_text()
     ports, sites = fault_sites(text, top)
+    pad_inputs = None
+    if project is not None:
+        from sdf_gate_sim import declared_dut_binding
+        binding = declared_dut_binding(Path(project), None, text)
+        if binding["dut_module"] != top:
+            raise ValueError("The grading top does not match the declared DUT binding")
+        pad_inputs = binding["input_ports"]
     branches = {}
     if logic:
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
-    source, facts = bench(native, top, ports, sites, directory / "events.hex", branches)
+    source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
+                          pad_inputs=pad_inputs, netlist_text=text)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
+    finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
+    finish = re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)")
     binary = directory / "grade.vvp"
     built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
@@ -383,6 +447,19 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["detail"] = "The grading bench did not compile; see compile.log."
         return report
 
+    for table in (directory / "events.hex", directory / "events.waits"):
+        try:
+            with table.open("rb") as stream:
+                short = sum(bool(line.strip()) for line in stream) < len(facts["times_ps"])
+        except OSError:
+            short = True
+        if short:
+            report.update(status="NOT_MEASURED", detail=f"Icarus replay table is missing or short: {table.name}.")
+            return report
+
+    fresh = facts.get("fresh_replay", False)
+    if fresh:
+        report["fresh_replay"] = True
     crashes = []
 
     def run(span):
@@ -395,7 +472,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                 break
             # The simulator died by a signal: run the same span once more, and keep the record.
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
-        return process.returncode, _GRADE_RE.findall(process.stdout)
+        return process.returncode, _completed_vvp_records(process, span, finish)
 
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
@@ -405,21 +482,42 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
-    if golden_exit or not golden or int(golden[0][6]) or not int(golden[0][5]):
+    if not golden:
+        report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
+        return report
+    if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+        return report
+    if fresh and native.get("scan_chains"):
+        report.update(status="NOT_MEASURED", detail="Bridged scan grading needs independent scan initialization; only golden replay ran.")
         return report
     total = 2 * len(sites)
     step = max(1, -(-total // max(1, jobs)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
+    if fresh:
+        spans = [(fault, fault) for fault in range(total)]
     results = {}
     exits = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for code, found in pool.map(run, spans):
+            if any((checks == "0" or int(misses) > int(checks)
+                    or (fresh and checks != golden[0][5])
+                    or (hard0 == hard1 == "1" and (int(misses) == 0 or not 1 <= int(row) <= facts["rows"])))
+                   for _, hard0, hard1, _, row, checks, misses in found):
+                found = []
             exits.append(code)
             for fault, hard0, hard1, soft, row, _checks, _miss in found:
                 results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     missing = [fault for fault in range(total) if fault not in results]
+    if missing:
+        failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
+        report.update(status="NOT_MEASURED",
+                      detail=f"Invalid or incomplete Icarus fault output; {len(missing)} faults ungraded."
+                             + (" " + "; ".join(failed) if failed else ""),
+                      vvp_command=[vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"],
+                      vvp_exits=exits, vvp_crashes=crashes, ungraded_faults=len(missing))
+        return report
     classes = {"detected": [], "possibly_detected": [], "undetected": []}
     first_time, state_dependent = {}, []
     for fault in range(total):
@@ -427,7 +525,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             continue
         hard0, hard1, soft, row = results[fault]
         name = f"{sites[fault // 2]} sa{fault % 2}"
-        if hard0 and hard1:
+        if hard0 == hard1 == 1:
             classes["detected"].append(name)
             first_time[name] = facts["times_ps"][row - 1]
         elif hard0 or hard1 or soft:
@@ -437,16 +535,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         else:
             classes["undetected"].append(name)
     detected = len(classes["detected"])
-    failed = [(span, code) for span, code in zip(spans, exits) if code]
-    crashed = [item for item in failed if item[1] < 0]
     report["vvp_command"] = [vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"]
     report.update({
-        # A span the simulator dies on twice graded nothing: not measured, never undetected faults.
-        "status": "PASS" if not missing and not failed else "FAIL" if len(crashed) < len(failed) else "NOT_MEASURED",
+        "status": "PASS",
         "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
-        **({"detail": "Icarus vvp did not finish: " + "; ".join(
-            f"exit {code} on faults {span[0]}-{span[1]}" for span, code in failed)
-            + f" (after one retry of any signal death); {len(missing)} faults ungraded."} if failed or missing else {}),
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
         "fault_coverage_pct": 100.0 * detected / total if total else None,
@@ -454,7 +546,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         "test_coverage_pct": None,
         "test_coverage_reason": "No fault of this universe has a tool proof of untestability here.",
         "first_detection_time_ps": first_time,
-        "detected_definition": ("detected whatever the scan state: a hard compare mismatch after a fault-free "
+        "detected_definition": ("hard compare mismatch in an independent time-zero simulation" if fresh else
+                                "detected whatever the scan state: a hard compare mismatch after a fault-free "
                                 "run ending with the scan chains loaded all 0 and again all 1; detected in "
                                 "only one of the two, or seen only as X/Z, is possibly detected"),
         "state_dependent": state_dependent,
@@ -717,9 +810,11 @@ def main(argv=None):
     parser.add_argument("--patterns", required=True, help="openstil-read --expand JSON of the production STIL")
     parser.add_argument("--directory", required=True)
     parser.add_argument("--json", required=True)
+    parser.add_argument("--project", type=Path, help="Use the project's declared IC tester input binding for physical pads")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args(argv)
-    report = grade(args.netlist, args.top, args.model, args.patterns, args.directory, jobs=args.jobs)
+    report = grade(args.netlist, args.top, args.model, args.patterns, args.directory, jobs=args.jobs,
+                   project=args.project)
     Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
     print(f"production_test_fault_grade: {report.get('status')} detected={report.get('detected')} "
           f"possibly={report.get('possibly_detected')} undetected={report.get('undetected')} "

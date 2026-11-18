@@ -451,17 +451,22 @@ def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatc
         first = int(argv[3].split("=")[1])
         calls.append(first)
         if first == -1:
-            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n" + finish)
         return Done(-11, "")
+    finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0], "pin_names": [],
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0], "pin_names": [],
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    (tmp_path / "w").mkdir()
+    for table in ("events.hex", "events.waits"):
+        (tmp_path / "w" / table).write_text("0\n0\n")
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
     assert report["status"] == "NOT_MEASURED" and "exit -11 on faults 0-1" in report["detail"]
     assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2
-    assert report["detected"] == 0 and report["undetected"] == 0      # nothing counted as undetected
+    assert "classes" not in report and "fault_coverage_pct" not in report
+    assert report["ungraded_faults"] == 2
     assert report["vvp_command"][0] == "vvp"
 
 
@@ -477,16 +482,20 @@ def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypa
             return Done(0, "")
         first = int(argv[3].split("=")[1])
         if first == -1:
-            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n" + finish)
         attempts.append(first)
         if len(attempts) == 1:
             return Done(-11, "")
-        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n")
+        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n" + finish)
+    finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
                                                                        "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    (tmp_path / "w").mkdir()
+    for table in ("events.hex", "events.waits"):
+        (tmp_path / "w" / table).write_text("0\n0\n")
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
     assert report["status"] == "PASS" and report["vvp_crashes"] == [{"faults": [0, 1], "attempt": 1, "exit": -11}]
     assert report["detected"] == 1 and report["undetected"] == 1
@@ -660,3 +669,235 @@ def test_missing_second_golden_count_is_not_measured(tmp_path, monkeypatch):
     observed = grader.second_simulator(primary, [], tmp_path)
     assert observed["status"] == "NOT_MEASURED" and observed["qualified"] is False
     assert "counts" not in observed and len(commands) == 1
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_native_grade_reuses_declared_input_pad_bridge(tmp_path, wrong):
+    import shutil
+    import subprocess
+
+    if not all(shutil.which(tool) for tool in ("openstil-write", "openstil-read", "iverilog", "vvp")):
+        pytest.skip("requires native STIL and Icarus tools")
+    rtl = tmp_path / "core.v"
+    rtl.write_text("module core(input [1:0] a, output y); assign y = a[0] & ~a[1]; endmodule\n")
+    wrapper = "module chip (pad, y);\ninout [1:0] pad;\noutput y;\ncore u (.a(pad), .y(y));\nendmodule\n"
+    prep = tmp_path / "work/flow/chip"
+    prep.mkdir(parents=True)
+    (prep / "wrapper.v").write_text(wrapper)
+    (prep / "config.json").write_text(json.dumps({"DESIGN_NAME": "chip", "VERILOG_FILES": ["core.v"]}))
+    (prep / "preparation.json").write_text(json.dumps({
+        "port_map": {"a": "pad", "y": "y"},
+        "ports": [{"name": "a", "direction": "input", "width": 2},
+                  {"name": "y", "direction": "output", "width": 1}]}))
+    netlist = tmp_path / "routed.v"
+    netlist.write_text(wrapper)
+    data, stil, expanded = (tmp_path / f"input.{ext}" for ext in ("data", "stil", "json"))
+    data.write_text('2ns\n1ns\nI\t"pad[1]"\nI\t"pad[0]"\nO\t"y"\n\n00L\n01'
+                    + ('L' if wrong else 'H') + '\n11L\n')
+    for tool, source, target in (("openstil-write", data, stil), ("openstil-read", stil, expanded)):
+        subprocess.run([tool, "--input", str(source), "--output", str(target)], check=True, capture_output=True)
+
+    off = grader.grade(netlist, "chip", [rtl], expanded, tmp_path / "off")
+    assert off["compile_exit"] != 0 and "not a valid l-value" in (tmp_path / "off/compile.log").read_text()
+    on = grader.grade(netlist, "chip", [rtl], expanded, tmp_path / "on", project=tmp_path, jobs=2)
+    assert on["compile_exit"] == 0 and on["faults"] == off["faults"] == 10
+    assert on["fault_free"]["checks"] == 3 and on["fault_free"]["mismatches"] == int(wrong)
+    for filename in ("events.hex", "events.waits"):
+        assert (tmp_path / "on" / filename).read_bytes() == (tmp_path / "off" / filename).read_bytes()
+    if wrong:
+        assert on["status"] == "FAIL" and "classes" not in on
+    else:
+        assert on["status"] == "PASS" and on["ungraded_faults"] == 0
+        assert sum(map(len, on["classes"].values())) == on["faults"]
+        assert {"pad[0] sa0", "pad[0] sa1", "pad[1] sa1"} <= set(on["classes"]["detected"])
+
+    # Only the declared tester-input binding can authorize a force on an inout.
+    (prep / "preparation.json").write_text(json.dumps({
+        "port_map": {"a": "pad", "y": "y"},
+        "ports": [{"name": "a", "direction": "inout", "width": 2}]}))
+    with pytest.raises(ValueError, match="without a declared DUT input binding"):
+        grader.grade(netlist, "chip", [rtl], expanded, tmp_path / "unbound", project=tmp_path)
+
+
+def _pad_control(tmp_path, expression, rows, compare_offset, *, pullup_bit=None, late=False):
+    import shutil
+    import subprocess
+
+    if not all(shutil.which(tool) for tool in ("openstil-write", "openstil-read", "iverilog", "vvp")):
+        pytest.skip("requires native STIL and Icarus tools")
+    rtl = tmp_path / "core.v"
+    rtl.write_text(f"module core(input [1:0] a, output y); assign y = {expression}; endmodule\n")
+    wrapper = ("module chip (pad, y);\n{direction} [1:0] pad;\noutput y;\n"
+               + (f"pullup (pad[{pullup_bit}]);\n" if pullup_bit is not None else "") + "core u (.a(pad), .y(y));\nendmodule\n")
+    prep = tmp_path / "work/flow/chip"
+    prep.mkdir(parents=True)
+    (prep / "wrapper.v").write_text(wrapper.format(direction="inout"))
+    (prep / "config.json").write_text(json.dumps({"DESIGN_NAME": "chip", "VERILOG_FILES": ["core.v"]}))
+    (prep / "preparation.json").write_text(json.dumps({
+        "port_map": {"a": "pad", "y": "y"},
+        "ports": [{"name": "a", "direction": "input", "width": 2},
+                  {"name": "y", "direction": "output", "width": 1}]}))
+    for direction in ("inout", "input"):
+        (tmp_path / f"{direction}.v").write_text(wrapper.format(direction=direction))
+    data, stil, expanded = (tmp_path / f"input.{ext}" for ext in ("data", "stil", "json"))
+    sibling = 'O\t"pad[1]"\n' if pullup_bit == 1 else ''
+    data.write_text(f'2ns\n{compare_offset}\nI\t"pad[0]"\n{sibling}O\t"y"\n\n' + '\n'.join(rows) + '\n')
+    subprocess.run(["openstil-write", "--input", str(data), "--output", str(stil)], check=True, capture_output=True)
+    if late:
+        # Reproduce the reviewer's native waveform table: low drive at
+        # 1.5 ns, after the 1 ns golden sample from the pull-up.
+        source = stil.read_text()
+        assert source.count("'0ns' D;") == 1
+        stil.write_text(source.replace("'0ns' D;", "'1.5ns' D;"))
+    subprocess.run(["openstil-read", "--input", str(stil), "--output", str(expanded)], check=True, capture_output=True)
+    return rtl, expanded
+
+
+@pytest.mark.parametrize("sibling, expected", [("H", "PASS"), ("L", "FAIL")])
+def test_native_partial_pad_bus_resolves_undriven_sibling(tmp_path, sibling, expected):
+    rtl, expanded = _pad_control(tmp_path, "a[0] | a[1]", [f"0{sibling}H"], "1ns", pullup_bit=1)
+    report = grader.grade(tmp_path / "inout.v", "chip", [rtl], expanded, tmp_path / "grade", project=tmp_path)
+    assert report["status"] == expected
+    assert report["fault_free"] == {"exit": 0, "checks": 2, "mismatches": int(expected == "FAIL")}
+    if expected == "PASS":
+        assert report["ungraded_faults"] == 0
+    else:
+        mismatch, = report["fault_free_mismatches"]
+        assert (mismatch["pin"], mismatch["actual"], mismatch["expected"]) == ("pad[1]", "1", "0")
+        assert "classes" not in report
+
+
+def test_native_same_slot_compare_keeps_existing_edge_order(tmp_path):
+    # Compare at the exact tick of the 0->1 drive, after its statement in the
+    # walk. The combinational output has not yet settled in the active region.
+    # The next strobe sees the new value. The first output is masked at t=0.
+    rtl, expanded = _pad_control(tmp_path, "a[0]", ["0X", "1L", "1H"], "0ns")
+    reports = {}
+    for direction, project in (("input", None), ("inout", tmp_path)):
+        work = tmp_path / direction
+        reports[direction] = grader.grade(tmp_path / f"{direction}.v", "chip", [rtl], expanded, work, project=project)
+        assert reports[direction]["status"] == "PASS"
+        assert reports[direction]["fault_free"] == {"exit": 0, "checks": 2, "mismatches": 0}
+    for filename in ("events.hex", "events.waits"):
+        assert (tmp_path / "inout" / filename).read_bytes() == (tmp_path / "input" / filename).read_bytes()
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["late-drive", "time-zero-drive"])
+def test_native_grade_restarts_tester_before_each_scored_replay(tmp_path, late):
+    rtl, expanded = _pad_control(tmp_path, "a[0]", ["0H" if late else "0L"], "1ns", pullup_bit=0, late=late)
+    pins = json.loads(expanded.read_text())["cycles"][0]["pins"]
+    assert pins[0]["events"] == [{"event": "D", "time": "'1.5ns'" if late else "'0ns'"}]
+    assert pins[1]["events"] == [{"event": "H" if late else "L", "time": "'1ns'"}]
+    report = grader.grade(tmp_path / "inout.v", "chip", [rtl], expanded, tmp_path / "grade", project=tmp_path)
+    assert report["status"] == "PASS"
+    assert report["fault_free"] == {"exit": 0, "checks": 1, "mismatches": 0}
+    assert report["ungraded_faults"] == 0 and report["faults"] == 10
+    assert {"pad[1] sa0", "pad[1] sa1"} <= set(report["classes"]["undetected"])
+    assert (report["detected"], report["possibly_detected"], report["undetected"]) == (4, 0, 6)
+
+
+def test_native_fresh_pad_grade_does_not_create_a_reset_edge(tmp_path):
+    import shutil
+    import subprocess
+
+    if not all(shutil.which(tool) for tool in ("openstil-write", "openstil-read", "iverilog", "vvp")):
+        pytest.skip("requires native STIL and Icarus tools")
+    rtl = tmp_path / "core.v"
+    rtl.write_text("module core(input [1:0] a, input clk, output y); reg q=1'b1; "
+                   "always @(posedge clk) q <= 1'b0; assign y = q & a[0]; endmodule\n")
+    wrapper = ("module chip (pad, clk, y);\ninout [1:0] pad;\ninput clk;\noutput y;\n"
+               "core u (.a(pad), .clk(clk), .y(y));\nendmodule\n")
+    prep = tmp_path / "work/flow/chip"
+    prep.mkdir(parents=True)
+    (prep / "wrapper.v").write_text(wrapper)
+    (prep / "config.json").write_text(json.dumps({"DESIGN_NAME": "chip", "VERILOG_FILES": ["core.v"]}))
+    (prep / "preparation.json").write_text(json.dumps({
+        "port_map": {"a": "pad", "clk": "clk", "y": "y"},
+        "ports": [{"name": "a", "direction": "input", "width": 2},
+                  {"name": "clk", "direction": "input", "width": 1},
+                  {"name": "y", "direction": "output", "width": 1}]}))
+    netlist = tmp_path / "routed.v"
+    netlist.write_text(wrapper)
+    data, stil, expanded = (tmp_path / f"input.{ext}" for ext in ("data", "stil", "json"))
+    data.write_text('2ns\n1ns\nI\t"pad[0]"\nI\t"clk"\nO\t"y"\n\n10H\n')
+    for tool, source, target in (("openstil-write", data, stil), ("openstil-read", stil, expanded)):
+        subprocess.run([tool, "--input", str(source), "--output", str(target)], check=True, capture_output=True)
+    report = grader.grade(netlist, "chip", [rtl], expanded, tmp_path / "grade", project=tmp_path)
+    assert report["status"] == "PASS" and report["fresh_replay"]
+    assert report["fault_free"] == {"exit": 0, "checks": 1, "mismatches": 0}
+    assert report["ungraded_faults"] == 0 and report["faults"] == 14
+    assert {"pad[1] sa0", "pad[1] sa1"} <= set(report["classes"]["undetected"])
+    # Each fault was run in a new simulator; no multi-fault span or restore.
+    assert len(list((tmp_path / "grade").glob("vvp_*.log"))) == 15
+
+
+@pytest.mark.parametrize("bridged", [False, True], ids=["batched", "independent"])
+@pytest.mark.parametrize("mutation", ["flag-2", "truncated", "missing-finish", "duplicate", "nonzero", "dut-error",
+                                      "short-table", "inconsistent", "inconsistent-00"])
+def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monkeypatch, bridged, mutation):
+    import re
+    import subprocess
+
+    late = mutation == "short-table" and bridged
+    rtl, expanded = _pad_control(tmp_path, "a[0]", ["0H"] if late else ["1H", "1H"] if mutation == "short-table" else ["1H"], "1ns",
+                                 pullup_bit=0 if late else None, late=late)
+    if mutation == "dut-error":
+        rtl.write_text("`timescale 1ns/1ps\nmodule core(input [1:0] a, output y); assign y = a[0];\n"
+                       'always @(a[0]) if (a[0] === 1\'b0) $error("fault arm");\nendmodule\n')
+    direction = "inout" if bridged else "input"
+    run = subprocess.run
+    hit = []
+
+    def mutated(argv, **kw):
+        if mutation == "short-table" and str(argv[0]) == "vvp" and (
+                "+FIRST=2" if bridged else "+FIRST=0") in argv:
+            # Remove the last native drive row after the valid golden walk.
+            # Leave the simulator output untouched, including its warning.
+            table = tmp_path / "grade/events.hex"
+            saved = table.read_bytes()
+            try:
+                table.write_bytes(b"".join(saved.splitlines(keepends=True)[:-1]))
+                result = run(argv, **kw)
+                assert "$readmemh" in result.stdout + result.stderr
+                assert "Not enough words" in result.stdout + result.stderr
+                hit.append(result.returncode)
+                return result
+            finally:
+                table.write_bytes(saved)
+        result = run(argv, **kw)
+        if str(argv[0]) != "vvp" or "+FIRST=-1" in argv:
+            return result
+        if mutation == "dut-error":
+            if "ERROR:" in result.stdout + result.stderr:
+                hit.append(result.returncode)
+            return result
+        if mutation == "short-table":
+            return result
+        # Change one real fault-only transcript, never the golden arm.
+        match = re.search(r"^FAULT_GRADE 2 .*\n", result.stdout, re.M)
+        if not match:
+            return result
+        hit.append(result.returncode)
+        if mutation == "flag-2":
+            result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 2 2 0 0 1 0\n" + result.stdout[match.end():]
+        elif mutation in ("inconsistent", "inconsistent-00"):
+            misses = "00" if mutation == "inconsistent-00" else "0"
+            result.stdout = result.stdout[:match.start()] + f"FAULT_GRADE 2 1 1 0 2 1 {misses}\n" + result.stdout[match.end():]
+        elif mutation == "truncated":
+            result.stdout = result.stdout[:match.end() - 1]
+        elif mutation == "missing-finish":
+            result.stdout = result.stdout.split("\n" + str(tmp_path / "grade/production_fault_grade_tb.v"))[0] + "\n"
+        elif mutation == "duplicate":
+            result.stdout = result.stdout[:match.end()] + match[0] + result.stdout[match.end():]
+        else:
+            result.returncode = 1
+        return result
+
+    monkeypatch.setattr(grader.subprocess, "run", mutated)
+    report = grader.grade(tmp_path / f"{direction}.v", "chip", [rtl], expanded, tmp_path / "grade",
+                          project=tmp_path if bridged else None)
+    assert hit and 0 in hit
+    checks = 2 if mutation == "short-table" and not bridged else 1
+    assert report["fault_free"] == {"exit": 0, "checks": checks, "mismatches": 0}
+    assert report["status"] == "NOT_MEASURED" and report["ungraded_faults"] > 0
+    assert not ({"classes", "detected", "undetected", "fault_coverage_pct"} & report.keys())
