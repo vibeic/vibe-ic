@@ -149,6 +149,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `blind_author_tools` | any | — | Stage the plugin runtime for an author without private host/test assets. |
 | `blindness_audit` | any | — | deterministic prompt-only blindness audit. |
 | `bond_pad_map` | any | — | Bond-pad rules and the bonding diagram, measured on the final layout. |
+| `boundary_scan` | any | — | IEEE 1149.1 boundary scan for a chip whose documents ask for it. |
 | `calendar_counter_synth` | any | — | Emit a fully described cascade of modulo counters. |
 | `can_protocol_synth` | any | v0.1.81 | CAN-class protocol synth helper. |
 | `canfd_protocol_synth` | any | v0.1.84 | CAN-FD-class protocol synth helper. |
@@ -901,6 +902,7 @@ _(no programs in this group)_
 - `blind_author_tools` — Stage the plugin runtime for an author without private host/test assets.
 - `blindness_audit` — deterministic prompt-only blindness audit.
 - `bond_pad_map` — Bond-pad rules and the bonding diagram, measured on the final layout.
+- `boundary_scan` — IEEE 1149.1 boundary scan for a chip whose documents ask for it.
 - `calendar_counter_synth` — Emit a fully described cascade of modulo counters.
 - `can_protocol_synth` — CAN-class protocol synth helper.  _[v0.1.81]_
 - `canfd_protocol_synth` — CAN-FD-class protocol synth helper.  _[v0.1.84]_
