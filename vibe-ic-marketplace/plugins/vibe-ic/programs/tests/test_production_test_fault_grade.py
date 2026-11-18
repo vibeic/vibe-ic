@@ -547,7 +547,9 @@ def test_second_simulator_reports_every_fault_without_changing_primary(tmp_path,
     primary, commands = _second_simulator_inputs(tmp_path, monkeypatch)
     before = json.dumps(primary)
     observed = grader.second_simulator(primary, [tmp_path / "models.v"], tmp_path, jobs=2)
-    assert observed["status"] == "MEASURED"
+    assert observed["status"] == "NOT_MEASURED"
+    assert observed["qualified"] is False
+    assert "not qualified" in observed["detail"]
     assert observed["counts"] == {"both": 1, "first_only": 1, "second_only": 1, "neither": 1}
     assert len(observed["per_fault"]) == 4
     assert {row["fault"] for row in observed["disagreements"]} == {"a sa1", "y sa0"}
@@ -570,3 +572,54 @@ def test_incomplete_second_simulation_is_not_an_undetected_fault(tmp_path, monke
         assert len(commands) == 1
     else:
         assert observed["ungraded_faults"] == ["y sa1"]
+
+
+def test_matching_second_simulator_is_a_measured_comparison(tmp_path, monkeypatch):
+    primary, _ = _second_simulator_inputs(tmp_path, monkeypatch)
+    primary["classes"] = {"detected": ["a sa0", "a sa1"], "possibly_detected": [],
+                          "undetected": ["y sa0", "y sa1"]}
+    observed = grader.second_simulator(primary, [], tmp_path, jobs=2)
+    assert observed["status"] == "MEASURED" and observed["qualified"] is True
+    assert observed["disagreements"] == []
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_second_comparison_is_opt_in_and_keeps_first_verdict(tmp_path, monkeypatch, requested):
+    import flow_native_verification
+    import sdf_gate_sim
+    monkeypatch.delenv("VIBEIC_SECOND_FAULT_SIMULATOR", raising=False)
+    if requested:
+        monkeypatch.setenv("VIBEIC_SECOND_FAULT_SIMULATOR", "xezim")
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *args: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda *args: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda *args: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "classes": {"detected": ["g.Z sa1"], "possibly_detected": [], "undetected": ["g.Z sa0"]}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
+    calls = []
+    def compare(*args, **kwargs):
+        calls.append(True)
+        return {"status": "NOT_MEASURED", "qualified": False, "detail": "Second engine not qualified: disagreement."}
+    monkeypatch.setattr(grader, "second_simulator", compare)
+    clock = iter([0.0, 722.0, 3281.0])
+    monkeypatch.setattr(flow_atpg.time, "monotonic", lambda: next(clock))
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert calls == ([True] if requested else [])
+    assert steps[0]["status"] == "PASS" and metrics["production_test_detected"] == 1
+    report = json.loads(next((tmp_path / "replay").rglob("production_test_grade.json")).read_text())
+    assert report["second_simulator"]["status"] == "NOT_MEASURED"
+    if requested:
+        assert "not qualified" in detail and "NOT_MEASURED" in detail
+        assert "722.00 s -> 3281.00 s" in detail and "2559.00 s" in detail
+    else:
+        assert "not requested" in report["second_simulator"]["detail"]

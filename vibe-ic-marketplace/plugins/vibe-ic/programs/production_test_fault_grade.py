@@ -284,7 +284,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
     Both engines use the same pin forces and compares in zero-delay mode.
     """
     directory = Path(directory)
-    report = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True}
+    report = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True, "qualified": False}
     executable = shutil.which("xezim")
     tb = directory / "production_fault_grade_tb.v"
     if not executable or not tb.is_file():
@@ -342,7 +342,11 @@ def second_simulator(primary, models, directory, *, jobs=1):
         table.append(row)
         if first != second:
             disagreements.append(row)
-    report.update(status="MEASURED", faults=len(names), counts=counts, per_fault=table, disagreements=disagreements)
+    report.update(status="NOT_MEASURED" if disagreements else "MEASURED", qualified=not disagreements,
+                  faults=len(names), counts=counts, per_fault=table, disagreements=disagreements,
+                  detail=(f"Second engine not qualified: {len(disagreements)} per-fault class disagreements. "
+                          "These are simulator disagreements, not additional undetected faults."
+                          if disagreements else "Both engines agree on every fault in this comparison."))
     return report
 
 
