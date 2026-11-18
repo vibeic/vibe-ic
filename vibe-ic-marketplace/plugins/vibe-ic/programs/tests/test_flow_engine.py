@@ -1,3 +1,4 @@
+import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -964,3 +965,169 @@ def test_layout_remains_unselected_without_analog_macros(tmp_path):
     result = execute(tmp_path, [row])
     assert result["selected"] == 0 and result["steps"] == []
     assert result["not_selected"][0]["name"] == "analog_layout"
+
+
+@pytest.mark.parametrize("case,workload,vectorless,expected", [
+    ("workload_over_limit", {"nom_tt": .0064}, {"nom_tt": .0048}, ("FAIL", "PASS")),
+    ("vectorless_over_limit", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "PASS")),
+    ("no_workload", {}, {"nom_tt": .008}, ("NOT_MEASURED", "FAIL")),
+    ("wrong_corner", {"nom_ff": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("changed_limit", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    pytest.param("stale_other_netlist", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("PASS", "FAIL"), id="stale_other_netlist"),
+    pytest.param("unfinished_row", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("NOT_MEASURED", "FAIL"), id="unfinished_row"),
+    pytest.param("same_family_different_corner", {"nom_tt": .004}, {"nom_tt": .004, "max_tt": .008},
+                 ("PASS", "FAIL"), id="same_family_different_corner"),
+    pytest.param("unscoped_different_corner", {"nom_tt": .004}, {"nom_tt": .004, "nom_ff": .008},
+                 ("PASS", "FAIL"), id="unscoped_different_corner"),
+    ("different_state", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("different_producer_state", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    pytest.param("eco_same_path", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("PASS", "FAIL"), id="eco_same_path"),
+    ("producer_overwritten", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    ("producer_digest_unavailable", {"nom_tt": .004}, {"nom_tt": .008}, ("PASS", "FAIL")),
+    pytest.param("during_direct_78", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("PASS", "FAIL"), id="during_direct_78"),
+    # Expected limitation: the engine assumes a step's inputs stay fixed throughout its run.
+    pytest.param("symlink_aba", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("PASS", "PASS"), id="symlink_aba"),
+])
+def test_declared_power_uses_qualified_workload_before_vectorless(
+        tmp_path, monkeypatch, physical_step_table, case, workload, vectorless, expected):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    limit = docs / "power.md"
+    scope = "" if case == "unscoped_different_corner" else " (TT)"
+    limit.write_text(f"| total power{scope} | < 5 mW | sign-off |\n")
+    config = {"STA_CORNERS": ["nom_tt", "max_tt", "nom_ff"]}
+    producer, activity, candidate, gate, compliance = (physical_step_table["steps"][i - 1]
+                                                      for i in (63, 77, 78, 105, 106))
+    route = {"entry_step": producer["name"], "verify_through": compliance["name"],
+             "delivery_target": "ip_hardmacro", "input_contract": "structured"}
+    if case == "during_direct_78":
+        direct = next(profile["tool"] for profile in candidate["tool"]["profiles"]
+                      if profile["tool"].get("adapter") == "physical_state")
+        physical_step_table["steps"][77] = candidate = {**candidate, "tool": direct}
+    features = engine.design_features(tmp_path, route, physical_step_table)
+    selected = {row["name"] for row in (producer, activity, candidate, gate, compliance)}
+    select_steps = engine.select_steps
+    monkeypatch.setattr(engine, "select_steps", lambda *args, **kwargs: [
+        row for row in select_steps(*args, **kwargs) if row["name"] in selected])
+
+    current, old = (tmp_path / f"{name}.v" for name in ("current", "old"))
+    current.write_text("module dut(input a, output y); assign y = ~a; endmodule\n")
+    old.write_text("module dut(input a, output y); assign y = a; endmodule\n")
+    metric = "power__total__corner:"
+    vector_metrics = {metric + corner: value for corner, value in vectorless.items()}
+    producer_dir = tmp_path / "steps" / producer["name"]
+    measured_netlist = old if case == "different_producer_state" else current
+    original_digest = hashlib.sha256(current.read_bytes()).hexdigest()
+    state_netlist = current
+    if case == "symlink_aba":
+        state_netlist = tmp_path / "alias.v"
+        state_netlist.symlink_to(current.name)
+    producer_result = {"tool_ran": True, "status": "PASS", "native_metrics": vector_metrics}
+    if case != "producer_digest_unavailable":
+        producer_result["power_netlist_sha256"] = hashlib.sha256(measured_netlist.read_bytes()).hexdigest()
+    engine.write_json(producer_dir / "result.json", producer_result)
+    engine.write_json(producer_dir / "state_out.json", {"nl": str(measured_netlist)})
+    if case == "producer_overwritten":
+        current.write_bytes(old.read_bytes())
+
+    class Chain:
+        def __init__(self, *args, **kwargs):
+            self.config = config
+            self.state = {"nl": str(state_netlist)}
+
+        def prepare(self, **kwargs):
+            return None
+
+        def restore(self, directory):
+            # Model the latest State, whose netlist may differ from the reused report producer.
+            return None
+
+        def preparation_result(self):
+            return engine.ToolResult()
+
+    monkeypatch.setattr(engine, "NativeChain", Chain)
+
+    bytes_read = {}
+
+    def native_activity(*args, state, **kwargs):
+        if args and args[2].get("adapter") == "physical_state":
+            current.write_bytes(old.read_bytes())
+            bytes_read["candidate"] = Path(state["nl"]).read_bytes()
+            return {"ran": True, "exit_code": 0, "metrics": vector_metrics}
+        if case == "symlink_aba":
+            state_netlist.unlink()
+            state_netlist.symlink_to(old.name)
+            bytes_read["workload"] = Path(state["nl"]).read_bytes()
+            state_netlist.unlink()
+            state_netlist.symlink_to(current.name)
+        native = {"ran": bool(workload), "exit_code": 0 if workload else None,
+                  "metrics": {metric + corner: value for corner, value in workload.items()},
+                  "reports": [state["nl"]]}
+        if case == "different_state":
+            state["nl"] = str(old)
+        return native
+
+    monkeypatch.setattr("flow_native_adapters.execute", native_activity)
+    finish_step = engine.finish_step
+
+    def finish(*args, **kwargs):
+        result = finish_step(*args, **kwargs)
+        if result["name"] == activity["name"]:
+            if case == "unfinished_row":
+                result["status"] = "NOT_MEASURED"
+            if case == "eco_same_path":
+                current.write_bytes(old.read_bytes())
+            if case == "changed_limit":
+                limit.write_text("| total power (TT) | < 5.5 mW | sign-off |\n")
+        return result
+
+    monkeypatch.setattr(engine, "finish_step", finish)
+    start = activity
+    if case == "stale_other_netlist":
+        stale = finish_step(tmp_path, activity, activity["tool"],
+                            engine.ToolResult(**native_activity(state={"nl": str(old)})),
+                            config, features, elapsed=0)
+        assert stale["status"] == "PASS"
+        engine.write_json(tmp_path / "steps" / activity["name"] / "result.json", stale)
+        start = candidate
+
+    report = engine.run(tmp_path, table=physical_step_table, route=route,
+                        from_name=start["name"], to_name=compliance["name"])
+    rows = {row["name"]: row for row in report["steps"]}
+    first = stale if start == candidate else rows[activity["name"]]
+    second = rows[candidate["name"]]
+    assert (first["status"], second["status"]) == expected
+    if case == "eco_same_path":
+        assert first["power_netlist_sha256"] == original_digest
+        assert first["power_netlist_sha256"] != hashlib.sha256(current.read_bytes()).hexdigest()
+    if case == "during_direct_78":
+        assert bytes_read["candidate"] == old.read_bytes() == current.read_bytes()
+        assert "power_netlist_sha256" not in second
+        assert first["power_netlist_sha256"] == original_digest
+    if case == "symlink_aba":
+        assert bytes_read["workload"] == old.read_bytes() != state_netlist.read_bytes()
+        assert first["power_netlist_sha256"] == original_digest
+    assert second["native_metrics"] == vector_metrics
+    assert "vectorless" in second["detail"]
+    overall = "PASS" if expected == ("PASS", "PASS") else "FAIL"
+    assert (rows[gate["name"]]["status"], rows[compliance["name"]]["status"]) == (overall, overall)
+    observations = {item["metric"]: item for item in second["observations"]
+                    if item.get("power_basis") == "vectorless"}
+    checks = {item["metric"]: item for item in second["metrics"] if item.get("power_basis") == "vectorless"}
+    paired = case in {"workload_over_limit", "vectorless_over_limit",
+                      "same_family_different_corner", "unscoped_different_corner", "symlink_aba"}
+    nominal = metric + "nom_tt"
+    assert set(observations) == ({nominal} if paired else set())
+    assert set(checks) == set(vector_metrics) - set(observations)
+    if paired:
+        assert first["metrics"][0]["limit"] == {"max": 0.005, "max_exclusive": True}
+        assert observations[nominal]["status"] == "OBSERVED"
+        assert observations[nominal]["value"] == vectorless["nom_tt"]
+    if case == "vectorless_over_limit":
+        assert "outside the declared limit" in second["detail"]
+        assert "Step 77 judged" in second["detail"]

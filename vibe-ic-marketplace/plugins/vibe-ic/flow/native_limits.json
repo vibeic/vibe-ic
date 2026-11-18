@@ -1187,7 +1187,8 @@
       "adapter": "macro_views"
     },
     "functional_activity_and_external_loads": {
-      "adapter": "functional_activity"
+      "adapter": "functional_activity",
+      "check_readers": ["flow_config.declared_power_checks"]
     },
     "package_and_test_readiness": {
       "adapter": "package_readiness"

@@ -362,6 +362,18 @@ class ToolResult:
     tool_seconds: float = 0.0
     detail: str = ""
     native_steps: list = field(default_factory=list)
+    power_netlist_sha256: str | None = None
+
+
+def power_netlist_sha256(project: Path, state) -> str | None:
+    path = state.get("nl") if state is not None else None
+    if not path or not isinstance(path, (str, os.PathLike)):
+        return None
+    from rtl_provenance import sha256_file
+    try:
+        return sha256_file(project / path)
+    except OSError:
+        return None
 
 
 def command_tool(project: Path, directory: Path, tool: dict) -> ToolResult:
@@ -565,6 +577,9 @@ class NativeChain:
             started = time.perf_counter()
             code, ran, detail = 0, True, ""
             status = "PASS"
+            power_producer = directory.name == "post_route_timing_repair" and name == "OpenROAD.STAPostPNR"
+            power_input_state = self.state
+            netlist_digest = power_netlist_sha256(self.project, power_input_state) if power_producer else None
             try:
                 destination.mkdir(parents=True, exist_ok=True)
                 working_directory = Path.cwd()
@@ -586,6 +601,9 @@ class NativeChain:
                                                                     if entered_run or item not in step.inputs},
                                               metrics=self.state.metrics)
             result.metrics.update(emitted)
+            if (netlist_digest and any(key.startswith("power__total__corner:") for key in emitted)
+                    and netlist_digest == power_netlist_sha256(self.project, power_input_state)):
+                result.power_netlist_sha256 = netlist_digest
             if name == "OpenROAD.IRDropReport" and "ir__drop__worst" in emitted:
                 libraries = self.toolbox.filter_views(self.owner.config, self.owner.config["LIB"])
                 voltage = self.toolbox.get_lib_voltage(str(libraries[0])) if libraries else None
@@ -887,7 +905,7 @@ def evaluate(tool: ToolResult, measurements: list) -> str:
 
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
-                previous=None):
+                previous=None, workload_result=None):
     finishing = time.perf_counter()
     directory = project / "steps" / row["name"]
     kind = tool["kind"]
@@ -914,13 +932,27 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         native.native_steps.extend(report.get("native_steps", []))
     checks = [check for check in row["checks"] if check.get("when") != "otherwise"
               or tool.get("selected_profile", "otherwise") == "otherwise"]
-    for reader in tool.get("check_readers", []):
+    workload_power = row["name"] == "functional_activity_and_external_loads"
+    candidate_power = row["name"] == "candidate_power_analysis"
+    if workload_power and evaluate(native, []) != "PASS":
+        power_readers = []
+    else:
+        power_readers = tool.get("check_readers", [])
+    for reader in power_readers:
         module, function = reader.rsplit(".", 1)
         for check in getattr(importlib.import_module(module), function)(project, config=config, metrics=native.metrics):
+            if workload_power and not any(fnmatch.fnmatchcase(key, check["metric"]) for key in native.metrics):
+                continue
             if check.get("applicable") is False:
                 reader_observations.append({**check, "status": "NOT_APPLICABLE"})
-            else:
-                checks.append(check)
+                continue
+            if workload_power:
+                check = {**check, "power_basis": "workload"}
+            if candidate_power and reader in {"flow_config.declared_power_checks", "flow_power.declared_checks"}:
+                check = {**check, "power_basis": "vectorless"}
+            checks.append(check)
+    if candidate_power and any(check.get("power_basis") == "vectorless" for check in checks):
+        native.detail = (native.detail + " Power basis: vectorless.").strip()
     from signoff_inputs import missing_declaration_checks
     declaration_checks, declarations = missing_declaration_checks(
         project, row["name"], "ic" if features.get("ic") else "ip" if features.get("hard_ip") else None)
@@ -938,6 +970,23 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         from flow_native_adapters import declared_electrical_checks
         checks = [*checks, *declared_electrical_checks(project)]
     observed = measure(checks, native.metrics, config, features, project)
+    if candidate_power and workload_result and workload_result["status"] in {"PASS", "FAIL"}:
+        workload_checks = [item for item in workload_result["metrics"]
+                           if item.get("power_basis") == "workload" and item["status"] in {"PASS", "FAIL"}]
+        for check in observed:
+            if check.get("power_basis") != "vectorless" or check["status"] not in {"PASS", "FAIL"}:
+                continue
+            if not any(all(item.get(key) == check.get(key)
+                           for key in ("metric", "limit", "operator", "unit"))
+                       and all(item["source"].get(key) == check["source"].get(key)
+                               for key in ("file", "line", "field"))
+                       for item in workload_checks):
+                continue
+            reason = "Step 77 judged the same declared limit for this corner using workload power."
+            if check["status"] == "FAIL":
+                native.detail += (f" Vectorless observation {check['metric']} = {check['value']} "
+                                  f"{check['unit']} is outside the declared limit {check['limit']}. {reason}")
+            check.update(status="OBSERVED", reason=reason)
     # Declared analog nominal values without a tolerance are measurements,
     # not missing measurements and not acceptance limits.
     observations.extend(item for item in observed if item["status"] == "OBSERVED")
@@ -993,6 +1042,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
               "review_skills": review_skills(row["name"]),
               "wall_seconds": elapsed,
               "tool_kind": kind,
+              **({"power_netlist_sha256": native.power_netlist_sha256,
+                  "power_netlist_provenance": "The engine assumes a native step's inputs are not modified "
+                                              "by anything else while the step runs."}
+                 if native.power_netlist_sha256 else {}),
               **({"reused_from": tool.get("from", "selected prior results")}
                  if kind in {"native_report", "aggregate"} else {})}
     if not native.ran:
@@ -1149,6 +1202,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         and choose_tool(row["tool"], features)["kind"] == "aggregate"
         and (step_root / row["name"] / "result.json").is_file()]
     deferred, summary = [], {}
+    activity_name = "functional_activity_and_external_loads"
 
     def write_summary():
         nonlocal summary
@@ -1177,9 +1231,15 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
 
     def publish(context, native):
         row, tool = context["row"], context["tool"]
+        workload_result = None
+        if row["name"] == "candidate_power_analysis":
+            activity = results.get(activity_name, {})
+            current_digest = power_netlist_sha256(project, chain.state) if activity else None
+            if current_digest and current_digest == activity.get("power_netlist_sha256") == native.power_netlist_sha256:
+                workload_result = activity
         result = finish_step(project, row, tool, native, context["config"], features,
-            elapsed=context["elapsed"],
-            preparation=context["preparation"], previous=context.get("previous"))
+            elapsed=context["elapsed"], preparation=context["preparation"],
+            previous=context.get("previous"), workload_result=workload_result)
         write_json(step_root / row["name"] / "result.json", result)
         if row["name"] in selected_names:
             results[row["name"]] = result
@@ -1192,7 +1252,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
 
     def reused_report(tool, previous):
         return ToolResult(bool(previous.get("tool_ran")), None, previous.get("native_metrics", {}),
-                          previous.get("reports", []), detail=f"Native reports from {tool['from']}")
+                          previous.get("reports", []), detail=f"Native reports from {tool['from']}",
+                          power_netlist_sha256=previous.get("power_netlist_sha256"))
 
     def ready_reports():
         while True:
@@ -1302,7 +1363,12 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             native = reused_report(tool, context["previous"])
         elif kind == "adapter" and tool.get("adapter"):
             from flow_native_adapters import execute
+            power_measurement = row["name"] in {activity_name, "candidate_power_analysis"}
+            netlist_digest = power_netlist_sha256(project, chain.state) if power_measurement else None
             native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
+            if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
+                    and netlist_digest == power_netlist_sha256(project, chain.state)):
+                native.power_netlist_sha256 = netlist_digest
         elif kind == "adapter" and tool.get("function") == "doc_extract":
             native = ToolResult(**owner_session.result(directory, "phase1"))
         else:
