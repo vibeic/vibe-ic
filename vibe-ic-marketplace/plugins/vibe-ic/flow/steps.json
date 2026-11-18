@@ -5387,7 +5387,8 @@
               ],
               "check_readers": [
                 "flow_config.declared_fanout_checks",
-                "timing_corner_coverage.characterized_corner_checks"
+                "timing_corner_coverage.characterized_corner_checks",
+                "flow_thermal.temperature_checks"
               ],
               "report_readers": [
                 {
@@ -5396,6 +5397,10 @@
                 },
                 {
                   "reader": "flow_native_timing.test_mode_scenes",
+                  "native_step": "OpenROAD.STAPostPNR"
+                },
+                {
+                  "reader": "flow_thermal.report",
                   "native_step": "OpenROAD.STAPostPNR"
                 }
               ]

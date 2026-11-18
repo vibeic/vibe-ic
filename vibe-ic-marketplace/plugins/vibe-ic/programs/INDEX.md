@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 719
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 719)
+- **Total programs (excluding helpers / shims):** 721
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 721)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 718 |
+| `any` | 720 |
 
 ## Alphabetical listing
 
@@ -310,6 +310,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_security` | any | — | Run supplied security property decks through the existing native formal adapter. |
 | `flow_spare_cells` | any | — | flow_spare_cells |
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
+| `flow_thermal` | any | — | Step-77 native leaf power on placed regions, then a declared native Elmer solve. |
 | `flow_timing_fmax` | any | — | Per-corner performance figures from LibreLane's own post-route STA reports. |
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
 | `fmeda_fault_injection_coverage` | any | — | Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is... |
@@ -704,6 +705,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tb_vcs_only_construct_detect` | any | — | identify simulator feature gaps. |
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
+| `thermal_elmer` | any | — | Native Elmer steady-state heat solve for an explicitly declared die/package boundary. |
 | `thermal_original_limits` | any | — | Read quantity-specific thermal bounds from L-docs and the selected PDK. |
 | `thermal_screen_check` | any | — | power-density / junction-temperature screen. |
 | `threshold_ladder_synth` | any | — | Threshold ladders with source-bound direction, reset state and clock events. |
@@ -771,7 +773,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (718 programs)
+### `any` (720 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1057,6 +1059,7 @@ _(no programs in this group)_
 - `flow_security` — Run supplied security property decks through the existing native formal adapter.
 - `flow_spare_cells` — flow_spare_cells
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
+- `flow_thermal` — Step-77 native leaf power on placed regions, then a declared native Elmer solve.
 - `flow_timing_fmax` — Per-corner performance figures from LibreLane's own post-route STA reports.
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
 - `fmeda_fault_injection_coverage` — Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is...
@@ -1451,6 +1454,7 @@ _(no programs in this group)_
 - `tb_vcs_only_construct_detect` — identify simulator feature gaps.
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
+- `thermal_elmer` — Native Elmer steady-state heat solve for an explicitly declared die/package boundary.
 - `thermal_original_limits` — Read quantity-specific thermal bounds from L-docs and the selected PDK.
 - `thermal_screen_check` — power-density / junction-temperature screen.
 - `threshold_ladder_synth` — Threshold ladders with source-bound direction, reset state and clock events.
