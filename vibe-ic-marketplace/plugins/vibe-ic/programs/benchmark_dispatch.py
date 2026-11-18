@@ -670,7 +670,9 @@ class _RunnerBudget:
                    and Path(argv[1]).name == "vibe_ic_one_shot_runner.py"
                    and not argv[2].startswith("-") else None)
         rc, error, stdout, stderr = None, None, None, None
-        window = project / "reports/flow_engine.json" if project is not None else None
+        # D1 has its own owner result, even if the Router aggregate cannot be written.
+        d1_only = ("--exit-step", "D1") in zip(argv, argv[1:])
+        window = project / "reports/flow_engine.json" if project is not None and not d1_only else None
         prior_window = None
         started_ns = time.time_ns()
         try:
@@ -711,7 +713,7 @@ class _RunnerBudget:
                 "record_path": str(path),
                 "status": "WORKER_ERROR" if error else "COMPLETED",
             }
-            if window.exists():
+            if window is not None and window.exists():
                 invocation["native_gate_evidence"] = None
                 try:
                     # Router publishes its summary by atomic replacement. A
