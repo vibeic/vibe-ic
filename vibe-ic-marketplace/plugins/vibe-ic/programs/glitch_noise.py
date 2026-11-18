@@ -36,9 +36,10 @@ ASSUMPTIONS = [
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
     "driver node within that deviation.",
     "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
-    "load), as an exponential edge whose steepest slope is swing / time constant; every aggressor "
-    "in the tier-2 deck is an ideal source with that edge at its driver node (no driver resistance: at least "
-    "as strong as the real driver), its wire RC kept.",
+    "load), as an exponential edge whose steepest slope is swing / time constant. The tier-2 deck drives "
+    "each aggressor by its real PDK driver cell and wire; an aggressor without a PDK subcircuit (an IO pad) "
+    "is that edge applied straight to its coupling capacitors (the construction of the bounds, which no real "
+    "driver exceeded in review).",
     "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
     "(its input past the margin).",
     "The RC bound ignores all ground and receiver capacitance (it only lowers the bump), so it holds for "
@@ -989,11 +990,13 @@ def _node(name):
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
          slews=None, ideal=False):
-    """A transient deck: real cells for the victim driver and its receivers; every aggressor
-    driver as its real cell when the cell has a PDK subcircuit and a drive plan, else as an
-    ideal source at its driver node switching with the aggressor's own edge (OpenSTA's
-    transition, as an exponential edge: no driver resistance, so at least as strong as the
-    real driver); full SPEF RC and coupling of the victim and its aggressors."""
+    """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
+    of the victim and its coupling; every aggressor as its real driver cell with its wire RC
+    when the cell has a PDK subcircuit and a drive plan (and not `ideal`), else as an ideal
+    source with the aggressor's own edge (OpenSTA's transition as an exponential edge) applied
+    straight to the coupling capacitors, its wire left out. Measured against real drivers, an
+    ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
+    the construction of the linear bound, it was never below the real driver."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -1001,6 +1004,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     lines += [f"VSUP vdd 0 {vdd}", ".option method=gear"]
     involved = [case["net"]] + [a["net"] for a in case["aggressors"]]
     target_low = case["state"] == "low"
+    sourced = {a["net"]: f"asrc_{k}" for k, a in enumerate(case["aggressors"])
+               if ideal or not _modelled(nets[a["net"]]["driver"], libs, ports, 1 if target_low else 0, toggle=True)}
+    wired = [net for net in involved if net not in sourced]
     edge = stimulus_edge_s(libs)
     sources = 0
 
@@ -1055,7 +1061,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                                         None if plan.get("sequential") else ramp))
         lines.append(f"X{name} {' '.join(nodes)} {cell_name}")
 
-    for net in involved:
+    for net in wired:
         entry = nets.get(net)
         if entry is None:
             continue
@@ -1064,13 +1070,13 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         for i, (node, cap) in enumerate(entry["caps"]):
             lines.append(f"C_{_node(net)}_{i} {_node(node)} 0 {cap:.9g}")
     seen = set()
-    for net in involved:
+    for net in wired:
         for own, other, other_net, cap in (nets.get(net) or {}).get("pairs", []):
             key = tuple(sorted((own, other)))
             if key in seen or cap <= 0:
                 continue
             seen.add(key)
-            far = _node(other) if other_net in involved else "0"
+            far = sourced.get(other_net) or (_node(other) if other_net in wired else "0")
             lines.append(f"CC_{len(seen)} {_node(own)} {far} {cap:.9g}")
     # victim driver held at its rail
     victim = nets[case["net"]]
@@ -1090,7 +1096,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         entry = nets[agg["net"]]
         adrv = entry["driver"]
         at = t_switch - shifts.get(agg["net"], 0.0)
-        if not ideal and _modelled(adrv, libs, ports, 1 if target_low else 0, toggle=True):
+        if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
             instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan, at, adrv.get("inst"))
@@ -1098,7 +1104,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
             tau = agg["ramp_s"] if agg["ramp_s"] > 0 else edge / 10
             start = at - tau * math.log(2) if ideal else at  # ideal: 50 % points aligned at t_switch
-            lines.append(f"VA{k} {_node(adrv['node'])} 0 EXP({v0} {v1} {start:.9g} {tau:.9g} 1 {tau:.9g})")
+            lines.append(f"VA{k} {sourced[agg['net']]} 0 EXP({v0} {v1} {start:.9g} {tau:.9g} 1 {tau:.9g})")
+            continue
         for j, sink in enumerate(entry["sinks"]):
             slib, scell = _cell(libs, sink["cell"])
             pin = scell["pins"].get(sink["pin"]) if scell else None
@@ -1106,7 +1113,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 lines.append(f"CP_a{k}_{j} {_node(sink['node'])} 0 {pin['capacitance_f']:.9g}")
     watch = sorted({_node(n) for n in [drv["node"], *(s["node"] for s in victim["sinks"]),
                                        *(n for n, _ in victim["caps"])]})
-    drivers = [_node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
+    drivers = [sourced.get(a["net"]) or _node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
     return "\n".join(lines), watch, drivers
 
 
@@ -1266,9 +1273,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                   slews=None, ideal=False):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
-    assumption). With `ideal` aggressors (tier 2: an ideal source with OpenSTA's edge at each
-    aggressor driver node, its wire RC kept) the edges are aligned by construction and one pass
-    runs. The peak deviation of every victim node from its settled value is measured."""
+    assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
+    capacitors) the edges are aligned by construction and one pass runs. The peak deviation of every victim node from its settled value is measured."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
@@ -1833,7 +1839,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if gap:
             return {"error": gap, "reason": "no_deck"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             folder / f"deck_{next(numbers):04d}", run, place, slews, ideal=True)
+                             folder / f"deck_{next(numbers):04d}", run, place, slews)
 
     return resolve(pending, seconds, simulate, workers)
 

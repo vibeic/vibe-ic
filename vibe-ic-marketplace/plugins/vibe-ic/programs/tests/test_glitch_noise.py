@@ -527,7 +527,7 @@ def _fake_ngspice(stop_at=None, aborted=False, status=0):
             t = t_end * i / 200
             values = []
             for name in columns:
-                if "adrv" in name or "n_u_agg" in name:
+                if "adrv" in name or "n_u_agg" in name or "asrc" in name:
                     values.append(5.0 if t > 6e-9 else 0.0)
                 else:
                     values.append(0.3 if 6e-9 < t < 7e-9 else 0.0)
@@ -582,7 +582,7 @@ def test_unmodelled_aggressor_driver_is_an_ideal_source_with_its_edge(tmp_path):
     agg_spef = glitch.read_spef(spef(tmp_path))
     agg_spef["nets"]["aggr"]["driver"]["cell"] = "PADIN"
     text, _, _ = glitch.deck(case, agg_spef, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
-    assert "VA0 n_u_agg_Y 0 EXP(0.0 5" in text and "Xadrv0" not in text
+    assert "VA0 asrc_0 0 EXP(0.0 5" in text and "Xadrv0" not in text and "R_aggr" not in text
 
 
 def test_linear_rc_bound_tier(tmp_path):
