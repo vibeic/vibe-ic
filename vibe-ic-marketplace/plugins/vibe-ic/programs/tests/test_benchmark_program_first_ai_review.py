@@ -1406,6 +1406,15 @@ def _solve_report(run: Path, task: dict,
         "runner_invocation")
     if invocation is not None:
         result["runner_invocation"] = invocation
+    routes = _write_issued_run_envelope(
+        run, task, extra_routes=extra_routes, benchmark=benchmark)
+    if active_route:
+        receipt = _issue_active_route_fixture(
+            run, routes[0], requested_evidence=requested_evidence,
+            benchmark=benchmark)
+        assert str(receipt["verify_through"]) == exit_step
+        result["route_receipt"] = receipt
+        result["entry"] = str(receipt["entry_step"])
     # Both solve and the resume worker-refresh path record attribution from
     # the actual Program report before creating the review handoff. Omitting
     # it models a missing snapshot, not the canonical accepted candidate.
@@ -1423,17 +1432,6 @@ def _solve_report(run: Path, task: dict,
         },
         "results": [result],
     }))
-    routes = _write_issued_run_envelope(
-        run, task, extra_routes=extra_routes, benchmark=benchmark)
-    if active_route:
-        receipt = _issue_active_route_fixture(
-            run, routes[0], requested_evidence=requested_evidence,
-            benchmark=benchmark)
-        assert receipt["verify_through"] == exit_step
-        solve_path = run / "solve_report.json"
-        solve = json.loads(solve_path.read_text())
-        solve["results"][0]["route_receipt"] = receipt
-        solve_path.write_text(json.dumps(solve))
     bd._write_jsonl(run / bd._REVIEW_WORKLIST, [task])
     bd._write_jsonl(run / bd._BACKUP_WORKLIST, [])
 

@@ -976,8 +976,8 @@ _DRIFT_GUARD = {
     # check, which is the guard that owns those bytes.
     "input": "candidate snapshot RTL bytes do not match completion",
     "parent": "candidate snapshot RTL bytes do not match completion",
-    # Current D1 admission owns prompt freshness before the local regate guard.
-    "prompt": "ROUTE_REENTRY_D1_INVALID: D1_CURRENT_PROMPT_PROVENANCE_MISMATCH",
+    # Current route admission checks the original prompt before regating.
+    "prompt": "ROUTE_ADMISSION_ORIGINAL_PROMPT_CHANGED",
     "challenge": "inherited challenge drift",
     "accepted": "task must be unaccepted",
     "accepted_ledger": "candidate already accepted",
@@ -1012,7 +1012,8 @@ def test_evidence_and_state_refusals_preserve_sources(
         acceptance["accepted_ids"] = [old["id"]]
         (run / bd._ACCEPTANCE_REPORT).write_text(json.dumps(acceptance))
     elif drift in {"occupied", "occupied_review"}:
-        key = "program-regate-" + bd._sha256_text(path.read_text())
+        key = bd._same_candidate_review_key(
+            old, "program-regate-" + bd._sha256_text(path.read_text()))
         occupied = (run / "ai_verification_challenges/p1" / key / "challenge_tb.sv"
                     if drift == "occupied" else run / "ai_reviews/p1" / (key + ".json"))
         occupied.parent.mkdir(parents=True, exist_ok=True)
@@ -1029,6 +1030,8 @@ def test_evidence_and_state_refusals_preserve_sources(
     before = _protected(run, old)
     assert _resume(run, path) == 2
     assert _DRIFT_GUARD[drift] in _refusal(capsys)
+    if drift in {"occupied", "occupied_review"}:
+        assert occupied.read_text() == "already authored"
     assert _protected(run, old) == before
     assert state["calls"] == []
 
@@ -1651,6 +1654,23 @@ def test_an_unsupported_solve_acceptance_policy_is_refused(
     solve_path.write_text(json.dumps(solve))
     assert _resume(run, path) == 2
     assert "unsupported solve acceptance policy" in _refusal(capsys)
+
+
+def test_mutating_the_issued_solve_entry_is_refused(tmp_path, monkeypatch, capsys):
+    run, stuck, _, path, _ = _stuck_request(tmp_path, monkeypatch)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    result = solve["results"][0]
+    assert result["entry"] == str(result["route_receipt"]["entry_step"])
+    assert result["entry"] != "D1"
+    result["entry"] = "D1"
+    solve_path.write_text(json.dumps(solve))
+    before = _protected(run, stuck)
+    calls = _gate(monkeypatch, _BENIGN)
+    assert _resume(run, path) == 2
+    assert "ROUTE_REENTRY_ENTRY_MUTATION" in _refusal(capsys)
+    assert not calls
+    assert _protected(run, stuck) == before
 
 
 def test_a_missing_or_unsupported_declared_exit_is_refused(
