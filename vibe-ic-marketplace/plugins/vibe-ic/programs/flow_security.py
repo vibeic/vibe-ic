@@ -174,7 +174,7 @@ def requirements(project, directory, tool):
         paths = sorted((project / shipped).glob("*.sby")) + sorted((project / root).glob("*.sby"))
     if not paths:
         return commands.result(detail=f"No security property .sby decks in {shipped} or {root}; a generic reset proof does not measure security.")
-    result = formal(project, directory, {**tool, "properties": paths}, commands)
+    result = formal(project, directory, {**tool, "properties": paths, "x_after_reset": False}, commands)
     failures = result.get("metrics", {}).get("unproved_required_properties")
     if failures is not None:
         metric = "scan_debug_access_violations" if implemented else "security_counterexample_failures"

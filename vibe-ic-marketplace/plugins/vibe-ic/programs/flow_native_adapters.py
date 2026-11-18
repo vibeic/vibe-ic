@@ -1138,8 +1138,12 @@ def formal(project, directory, tool, commands):
                 observed.append(key)
             reports.extend(native)
     from formal_x_after_reset import KEY, prove as prove_x_after_reset
-    known = prove_x_after_reset(project, directory, commands, lambda: inputs(project, tool))
-    scope.append(known["detail"])
+    # The security rows count only their own property decks; the generic RTL
+    # reset proof is the formal verification row's measurement.
+    known = (prove_x_after_reset(project, directory, commands, lambda: inputs(project, tool))
+             if tool.get("x_after_reset", True) else {"row": None, "reports": [], "detail": ""})
+    if known["detail"]:
+        scope.append(known["detail"])
     reports.extend(known["reports"])
     if known["row"] is not None:
         native_steps.append(known["row"])
