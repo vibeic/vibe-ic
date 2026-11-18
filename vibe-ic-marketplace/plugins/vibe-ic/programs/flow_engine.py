@@ -417,14 +417,46 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     repeat = tool.get("repeat_while_changed", {})
     if repeat:
         block = repeat["steps"]
-        end = plan.index(block[-1]) + 1
-        extra = len(names) - len(plan)
-        if extra < 0 or extra % len(block):
-            return False
-        rounds = 1 + extra // len(block)
-        if repeat.get("rounds") is not None and rounds > repeat["rounds"]:
-            return False
-        plan = plan[:end] + block * (rounds - 1) + plan[end:]
+        start = plan.index(block[0])
+        end = start + len(block)
+        metric = repeat["metric"]
+        limit = repeat.get("rounds")
+        skips = tool.get("skip_when_unchanged", [])
+        zero_skips = {name for group in ([skips] if isinstance(skips, dict) else skips)
+                      if group["metric"] == metric for name in group["steps"]}
+        offset = start
+        round_number = 1
+        while True:
+            if names[offset:offset + len(block)] != block:
+                return False
+            controller = calls[offset]
+            reports = controller.get("reports")
+            expected = block[0].lower().replace(".", "_")
+            if round_number > 1:
+                expected += f"_round{round_number}"
+            if not isinstance(reports, str) or Path(reports).name != expected:
+                return False
+            metrics = controller.get("metrics", {})
+            if not isinstance(metrics, dict):
+                return False
+            changed = metrics.get(metric)
+            if "metrics" not in controller and round_number == 1:
+                # Historical single-pass results can prove zero from the
+                # native metric and a skip driven by that same pass's zero.
+                native = result.get("native_metrics")
+                if (isinstance(native, dict) and any(
+                        call["name"] in zero_skips and call.get("native_no_change") is True
+                        for call in calls[offset + 1:offset + len(block)])):
+                    changed = native.get(metric)
+                    if changed != 0:
+                        return False
+            if type(changed) is not int or changed not in (0, 1):
+                return False
+            if changed == 0 or (limit is not None and round_number >= limit):
+                break
+            round_number += 1
+            offset += len(block)
+        plan = plan[:end] + block * (round_number - 1) + plan[end:]
     if names != plan:
         return False
     skips = tool.get("skip_when_unchanged", [])
@@ -694,10 +726,12 @@ class NativeChain:
                 result.exit_code = code
             elif result.exit_code is None and ran:
                 result.exit_code = 0
-            result.native_steps.append({"name": name, "ran": ran, "exit_code": code,
-                                        "status": status,
-                                        "tool_seconds": elapsed, "detail": detail,
-                                        "reports": str(destination)})
+            call = {"name": name, "ran": ran, "exit_code": code, "status": status,
+                    "tool_seconds": elapsed, "detail": detail, "reports": str(destination)}
+            if repeat and name == repeat["steps"][0]:
+                metric = repeat["metric"]
+                call["metrics"] = {metric: emitted[metric]} if metric in emitted else {}
+            result.native_steps.append(call)
             result.detail += detail
         if tool.get("restore_input_on_failure") and any(
                 (not call["ran"] or call.get("exit_code"))

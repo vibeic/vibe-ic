@@ -1033,6 +1033,10 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
                        "native_steps": [{"name": name, "ran": True, "status": "PASS", "exit_code": 0}
                                         for name in producer["tool"]["steps"]],
                        "native_metrics": vector_metrics}
+    repeat = producer["tool"]["repeat_while_changed"]
+    controller = next(call for call in producer_result["native_steps"] if call["name"] == repeat["steps"][0])
+    controller.update(reports=str(producer_dir / controller["name"].lower().replace(".", "_")),
+                      metrics={repeat["metric"]: 0})
     if case != "producer_digest_unavailable":
         producer_result["power_netlist_sha256"] = hashlib.sha256(measured_netlist.read_bytes()).hexdigest()
     if case == "missing_calls":
@@ -1200,3 +1204,37 @@ def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, over
     assert chain.config["PAD_LIBS"] == ({} if override is None else override)
     assert chain.config["STA_CORNERS"] == defaults["STA_CORNERS"]
     assert chain.config["MACROS"] == defaults["MACROS"]
+
+
+@pytest.mark.parametrize("remove", [None, 2, 4, "metric"])
+def test_routed_activity_requires_every_native_repeat(tmp_path, remove):
+    producer = tmp_path / "steps/post_route_timing_repair"
+    netlist = tmp_path / "routed.v"
+    netlist.write_text("module mark; endmodule\n")
+    state = {"nl": str(netlist)}
+    digest = engine.power_netlist_sha256(tmp_path, state)
+    tool = next(row["tool"] for row in engine.read_json(engine.TABLE)["steps"]
+                if row["name"] == "post_route_timing_repair")
+    repeat = tool["repeat_while_changed"]
+    block = repeat["steps"]
+    start = tool["steps"].index(block[0])
+    end = start + len(block)
+
+    def call(name):
+        return {"name": name, "ran": True, "exit_code": 0, "status": "PASS"}
+
+    calls = [call(name) for name in tool["steps"][:start]]
+    for n in range(1, 5):
+        round_calls = [call(name) for name in block]
+        suffix = f"_round{n}" if n > 1 else ""
+        report = producer / (block[0].lower().replace(".", "_") + suffix)
+        round_calls[0].update(reports=str(report), metrics={repeat["metric"]: int(n < 4)})
+        if remove == "metric" and n == 2:
+            del round_calls[0]["metrics"]
+        if remove != n:
+            calls.extend(round_calls)
+    calls.extend(call(name) for name in tool["steps"][end:])
+    engine.write_json(producer / "state_out.json", state)
+    engine.write_json(producer / "result.json", {"tool_exit_code": 0, "status": "FAIL",
+        "power_netlist_sha256": digest, "native_steps": calls})
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (remove is None)
