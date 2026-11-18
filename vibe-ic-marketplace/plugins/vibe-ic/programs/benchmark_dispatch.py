@@ -278,8 +278,10 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     invocation = verification.get("runner_invocation") or {}
     expected = invocation.get("native_gate_evidence")
     path = project / "reports/flow_engine.json"
-    phases = result.get("phases") or {}
-    summary = phases.get("phase3_verifying") or {}
+    phases = result.get("phases")
+    summary = phases.get("phase3_verifying") if isinstance(phases, dict) else None
+    if not isinstance(summary, dict):
+        return "PROGRAM gates NOT_MEASURED: the recorded ledger is absent or malformed"
     if ("native_gate_evidence" not in invocation and not path.exists()
             and not summary.get("selected_steps")):
         # Owner-only historical records do not claim a native Router window.
