@@ -18,7 +18,24 @@ import flow_density_topup as density
 import flow_engine as engine
 
 
-REPORT = "Stepped area density results (total tiles = 1):\nFOM Density: 0.400\n"
+def native_density_report(errors=0):
+    layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
+    tiles = max(1, errors)
+    rows = [f"Stepped area density results (total tiles = {tiles}):",
+            "Side adjustment = 1.000", "Top adjustment = 1.000"]
+    for layer in layers:
+        rows.append(f"{layer} Density:")
+        for x in range(tiles):
+            failed = layer == "FOM" and x < errors
+            rows.append(f"Tile ({x}, 0):   " + ("0.300" if failed else "0.500"))
+            if failed:
+                rows.append("***Error:  FOM Density < 33%")
+    rows.append("Whole-chip (global) density results:")
+    rows.extend(f"{layer} Density: 0.500" for layer in layers)
+    return "\n".join(rows) + "\n"
+
+
+REPORT = native_density_report()
 
 
 @pytest.fixture
@@ -84,7 +101,7 @@ def driver(tmp_path):
 
 def test_magic_helpers_merge_current_layout_and_count_every_native_error(driver):
     step, state, report = driver
-    report(REPORT + "***Error: native conductor rule\n***Error: native nonmetal rule\nDone!\n")
+    report(native_density_report(2) + "Done!\n")
     views, metrics = density.DensityTopUp.run_magic(step, state)
     assert metrics == {"magic__density_error__count": 2}
     assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
@@ -184,7 +201,7 @@ def test_native_positive_without_deck_or_helpers_remains_unmeasured(driver):
 def test_positive_magic_result_keeps_filled_candidate_and_native_failure(driver):
     step, state, report = driver
     state = State(state, metrics={density.MAGIC_METRIC: 695})
-    report(REPORT + "***Error: native conductor rule\n" * 98 + "Done!\n")
+    report(native_density_report(98) + "Done!\n")
     views, metrics = density.DensityTopUp.run(step, state)
     filled = State(state, overrides=views, metrics={**state.metrics, **metrics})
     assert Path(str(filled[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
@@ -240,7 +257,7 @@ def test_native_density_check_applies_to_ic_without_a_configured_deck():
 
 def test_magic_measurement_checks_current_gds_despite_carried_klayout_zero(driver):
     step, state, report = driver
-    report(REPORT + "***Error: native conductor rule\nDone!\n")
+    report(native_density_report(1) + "Done!\n")
     views, metrics = density.MagicDensity.run(step, state)
     assert views == {} and metrics == {density.MAGIC_METRIC: 1}
     assert state.metrics[density.METRIC] == 0
@@ -289,3 +306,26 @@ def test_configured_klayout_producer_missing_count_cannot_use_magic_count(driver
     step.config = {**step.config, "KLAYOUT_DENSITY_RUNSET": "native.drc"}
     with pytest.raises(StepException, match="has not produced its native count"):
         density.DensityTopUp.run(step, state)
+
+
+@pytest.mark.parametrize("body", [
+    "Stepped area density results (total tiles = 1):\nFOM Density: 0.400\n",
+    REPORT.replace("LI Density: 0.500\n", ""),
+    REPORT.replace("LI Density: 0.500\n", "LI Density: nan\n"),
+    REPORT.replace("MET1 Density:\nTile (0, 0):   0.500\n", "MET1 Density:\n"),
+    REPORT.replace("MET2 Density:\nTile (0, 0)", "MET2 Density:\nTile (48, 12)"),
+    REPORT.replace("MET3 Density: 0.500\n", "MET3 Density: 0.300\n***Erro: MET3 Density < 35%\n"),
+])
+def test_completed_but_incomplete_or_malformed_report_cannot_pass(driver, body):
+    step, state, write_report = driver
+    write_report(body + "Done!\n")
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.MagicDensity.run(step, state)
+
+
+def test_stale_density_report_cannot_pass_without_a_fresh_write(driver, monkeypatch):
+    step, state, _ = driver
+    (Path(step.step_dir) / "density.log").write_text(REPORT + "Done!\n")
+    monkeypatch.setattr(step, "run_subprocess", lambda *args, **kwargs: {"returncode": 0})
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.MagicDensity.run(step, state)

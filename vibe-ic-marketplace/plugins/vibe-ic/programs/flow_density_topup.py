@@ -28,17 +28,73 @@ def magic_helpers(config, *names):
     return helpers
 
 
+# Section and row names from the SKY130 native check_density.py report. The
+# helper decides which rows violate its unrounded limits; never re-grade here.
+_MAGIC_DENSITY_LAYERS = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
+_MAGIC_DENSITY_NUMBER = r"[-+]?\d+(?:\.\d+)?"
+
+
+def _magic_density_count(text):
+    headers = list(re.finditer(r"^Stepped area density results \(total tiles = ([1-9]\d*)\):$", text, re.M))
+    if len(headers) != 1:
+        raise ValueError("missing or repeated stepped density header")
+    header = headers[0]
+    rows = iter([line for line in text[header.end():].splitlines() if line.strip()])
+    line = next(rows, "")
+
+    def read(pattern):
+        nonlocal line
+        match = re.fullmatch(pattern, line)
+        if not match:
+            raise ValueError("unexpected native density record")
+        line = next(rows, "")
+        return match
+
+    def finding(layer):
+        if not line.startswith("***Error:"):
+            return 0
+        read(rf"\*\*\*Error: +{layer} Density [<>] \d+%")
+        return 1
+
+    read(rf"Side adjustment = {_MAGIC_DENSITY_NUMBER}")
+    read(rf"Top adjustment = {_MAGIC_DENSITY_NUMBER}")
+    count = 0
+    tiles = None
+    for layer in _MAGIC_DENSITY_LAYERS:
+        read(rf"{layer} Density:")
+        observed = []
+        for _ in range(int(header[1])):
+            observed.append(read(rf"Tile \((\d+), (\d+)\): +{_MAGIC_DENSITY_NUMBER}").groups())
+            count += finding(layer)
+        if tiles is None:
+            if len(set(observed)) != len(observed):
+                raise ValueError("duplicate native density tiles")
+            tiles = observed
+        elif observed != tiles:
+            raise ValueError("inconsistent native density tiles")
+    read(r"Whole-chip \(global\) density results:")
+    for layer in _MAGIC_DENSITY_LAYERS:
+        read(rf"{layer} Density: {_MAGIC_DENSITY_NUMBER}")
+        count += finding(layer)
+    read(r"Done!")
+    if line:
+        raise ValueError("records after native density completion")
+    return count
+
+
 def check_magic_density(step, source, report, environment, **kwargs):
     helper = magic_helpers(step.config, "check_density.py") / "check_density.py"
+    report.unlink(missing_ok=True)
     result = step.run_subprocess(
         ["python3", str(helper.resolve()), source.name],
         log_to=report, env=environment, **{**kwargs, "cwd": str(source.parent), "check": False})
-    text = report.read_text()
-    if (result["returncode"] or not text.rstrip().endswith("Done!")
-            or not re.search(r"^Stepped area density results \(total tiles = [1-9]\d*\):$", text, re.M)
-            or not re.search(r"^\S+ Density: [-+]?\d+(?:\.\d+)?$", text, re.M)):
-        raise StepException("NOT_MEASURED: native Magic density report is incomplete or unmeasured")
-    return {MAGIC_METRIC: len(re.findall(r"^\*\*\*Error:", text, re.M))}
+    try:
+        if result["returncode"]:
+            raise ValueError("PDK density helper failed")
+        count = _magic_density_count(report.read_text())
+    except (OSError, ValueError) as exc:
+        raise StepException("NOT_MEASURED: native Magic density report is incomplete or unmeasured") from exc
+    return {MAGIC_METRIC: count}
 
 
 @Step.factory.register()
