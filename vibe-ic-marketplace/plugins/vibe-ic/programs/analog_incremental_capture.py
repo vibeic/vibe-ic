@@ -639,9 +639,95 @@ def native_execution_failure(record: dict) -> bool:
     return False
 
 
+def _conversion_bias(sources, node, start_s, end_s):
+    """Read a single ground-referenced DC drive or PWL plateau over the window."""
+    drives = [source for source in sources if source["pos"].casefold() == node.casefold()]
+    if len(drives) != 1 or drives[0]["neg"] != "0":
+        raise ValueError(f"{node} needs one ground-referenced voltage drive")
+    drive = drives[0]
+    if drive["dc_v"] is not None:
+        return drive["dc_v"]
+    pwl = re.fullmatch(r"(?i)pwl\s*\(([^()]*)\)\s*", drive["body"].strip())
+    tokens = re.split(r"[\s,]+", pwl[1].strip()) if pwl else []
+    values = [stimulus.si(token) for token in tokens]
+    if len(values) < 4 or len(values) % 2 or any(v is None or not math.isfinite(v) for v in values):
+        raise ValueError(f"{node} has no explicit DC or PWL drive")
+    times, levels = values[::2], values[1::2]
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError(f"{node} PWL times are ambiguous")
+    # Include both endpoints of any segment that overlaps the decoded window.
+    window_levels = {levels[i] for i in range(len(times))
+                     if (i == 0 or times[i - 1] < end_s)
+                     and (i == len(times) - 1 or times[i + 1] > start_s)}
+    if len(window_levels) != 1:
+        raise ValueError(f"{node} is not constant throughout the decoded window")
+    return window_levels.pop()
+
+
+def _nominal_condition(point, conversion, declared):
+    """Compare the delivered drives, selected model sections and native run."""
+    from analog_mc_yield_run import _statistical_closure
+
+    deck = Path(point["native_inputs"]["deck"]["path"])
+    text = deck.read_text()
+    project = Path(point["project"]).resolve()
+    _, files = _statistical_closure(project, deck.resolve(), None)
+    sections = sorted((row["path"], row["section"].casefold())
+                      for row in files if row["section"] is not None)
+    expected_sections = sorted((str((project / path).resolve()), section.casefold())
+                               for path, section in declared["model_sections"].items())
+    if len(dict(expected_sections)) != len(expected_sections):
+        raise ValueError("nominal model declaration repeats a resolved library path")
+    if not expected_sections or sections != expected_sections:
+        raise ValueError(f"model sections {sections!r} differ from {expected_sections!r}")
+    clock = enob_check.sample_clock_card(text)
+    if clock is None or not all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-15)
+                                for a, b in zip(clock, point["clock"], strict=True)):
+        raise ValueError("executed clock and decoder clock disagree")
+    temperatures = set()
+    if not point["executions"]:
+        raise ValueError("native execution is absent")
+    for execution in point["executions"]:
+        log = Path(execution["log"]).read_text()
+        values = re.findall(r"(?im)^\s*Doing analysis at TEMP\s*=\s*([-+0-9.eE]+)", log)
+        if not values:
+            raise ValueError("native analysis temperature is missing")
+        temperatures.update(map(float, values))
+    if len(temperatures) != 1:
+        raise ValueError("native analysis temperatures disagree")
+    window = conversion["reset_period_clocks"]
+    if window != point["incremental_decode"]["window_clocks"]:
+        raise ValueError("native reset interval and decoder window disagree")
+    observed = {"temperature_c": temperatures.pop(), "clock_hz": 1 / clock[1], "window_clocks": window}
+    expected = {key: declared[key] for key in observed}
+    sources = stimulus.deck_facts(text)["sources"]
+    for key in ("supply_v", "reference_high_v", "reference_low_v"):
+        binding = declared["voltages"][key]
+        observed[key] = _conversion_bias(sources, binding["node"], conversion["release_s"],
+                                         conversion["next_release_s"])
+        expected[key] = binding["value"]
+    for key, target in expected.items():
+        if (type(target) not in (int, float) or not math.isfinite(target)
+                or not math.isclose(observed[key], target, rel_tol=1e-9, abs_tol=1e-12)):
+            raise ValueError(f"{key} recorded {observed[key]!r}, declared {target!r}")
+    span = observed["reference_high_v"] - observed["reference_low_v"]
+    if span <= 0:
+        raise ValueError("reference span must be positive")
+    settings = point["settings"]
+    amplitude = settings["amplitude_v"]
+    rate = observed["clock_hz"] / window
+    return {**observed, "model_sections": dict(sections), "reference_span_v": span,
+            "dc_offset_v": settings["dc_offset_v"], "amplitude_peak_v": amplitude,
+            "amplitude_dbfs": 20 * math.log10(amplitude / (span / 2)),
+            "series_length": settings["series_length"], "tone_bin": settings["tone_bin"],
+            "conversion_rate_hz": rate,
+            "equivalent_tone_hz": rate * settings["tone_bin"] / settings["series_length"]}
+
+
 def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: float) -> dict:
     """Fit only a complete set of independently validated native conversions."""
     indexed, replays = {}, []
+    operating_condition = None
     identities = set()
     for point in points:
         index = point.get("settings", {}).get("phase_index")
@@ -680,6 +766,15 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
                 raise ValueError("target differs from the source ENOB minimum")
         except (KeyError, TypeError, ValueError, OSError) as exc:
             return {"status": "NOT_MEASURED", "detail": str(exc), "phase_index": index}
+        if "nominal_condition" in settings:
+            try:
+                condition = _nominal_condition(point, conversions[0], settings["nominal_condition"])
+                if operating_condition is not None and condition != operating_condition:
+                    raise ValueError("recorded conditions differ across phases")
+                operating_condition = condition
+            except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+                return {"status": "NOT_MEASURED", "nominal_condition_mismatch": True,
+                        "detail": "nominal ENOB condition: " + str(exc), "phase_index": index}
         signature = tuple(sorted((role, view["path"]) for role, view in point["native_inputs"].items()
             if role.startswith("include:") or role in ("netlist", "spec", "topology", "testbench")))
         common_settings = json.dumps({key: value for key, value in settings.items()
@@ -693,6 +788,10 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
                 "present": len(indexed), "required": length}
     values = [indexed[index] for index in range(length)]
     result = fit_coherent_sndr(values, tone_bin, target_bits)
+    if operating_condition is not None:
+        result["operating_condition"] = operating_condition
+        result["scope"] = ("Nominal held-input ENOB at the recorded amplitude. "
+                           "Transient device noise not added.")
     result["decoder"] = {'revision': DECODER_REVISION}
     result["decoder_replays"] = replays
     return result
@@ -1072,6 +1171,14 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             row["outputs"].append(replay["receipt"]["path"])
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row
+        if "nominal_condition" in common:
+            try:
+                conversion = decoded_point(control)["conversions"][0]
+                _nominal_condition(control, conversion, common["nominal_condition"])
+            except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+                row["detail"] = "nominal ENOB condition: " + str(exc)
+                return row
+
         def actual_score():
             if not score_path.is_file():
                 return {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"}
@@ -1085,11 +1192,15 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                     return {"status": "NOT_MEASURED", "detail": reason}
             return scored
         scored = actual_score()
-        if scored["status"] == "NOT_MEASURED":
+        if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)
             scored = actual_score()
         row.update(status=scored["status"], detail=scored.get("detail") or scored.get("scope") or "native coherent SNDR/ENOB replayed",
                    measurements=scored.get("measurements") or {})
+        if "operating_condition" in scored:
+            condition = scored["operating_condition"]
+            row["operating_condition"] = condition
+            row["detail"] += " Operating condition: " + json.dumps(condition, sort_keys=True)
         row["outputs"] += scored.get("outputs") or []
         return row
     except (KeyError, OSError, ValueError, TypeError) as exc:
