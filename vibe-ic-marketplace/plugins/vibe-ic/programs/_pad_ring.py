@@ -928,13 +928,17 @@ def pad_cell_faces(pins: Dict[str, Dict[str, Optional[str]]],
                 f"the terminal's function {pins[terminal].get('function')!r} "
                 f"does not name exactly one non-inverted core-side driver"))
         core_pin = lits[0][1]
-        if not tri:
+        if core_pin == terminal or pins.get(core_pin, {}).get("direction") != "input":
+            return PadFaces(refused=(
+                f"the terminal's function references {core_pin!r}, "
+                "which is not a distinct core-side input pin"))
+        if not tri and pins[terminal].get("direction") != "output":
             return PadFaces(refused=(
                 f"the terminal declares no three_state, so nothing says which "
                 f"pin enables the driver for an output port"))
         # Driving means three_state is FALSE, so every literal is FALSIFIED:
         # `!OE` false means OE=1.
-        for neg, lit in tri:
+        for neg, lit in tri or []:
             ties[lit] = 1 if neg else 0
             reasons[lit] = (f"enables the driver — three_state is "
                             f"{pins[terminal]['three_state']!r} and this is "

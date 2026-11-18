@@ -1098,3 +1098,77 @@ def test_native_cli_reads_configured_pad_model_outside_the_project(tmp_path):
         '--native-config', str(config)))
     assert result.returncode == 0, result.stdout + result.stderr
     assert _record(project)['verdict'] == 'WROTE'
+
+
+@pytest.mark.parametrize("role", [
+    "push-pull", "tri-state", "open-drain", "inout", "inverted-release",
+    "enable-high", "no-sense", "data-alias",
+])
+def test_structural_output_pad_binding(tmp_path, role):
+    # The two released outputs have a separate RTL output bound to the
+    # actual library enable pin. Open-drain drives its data port low.
+    spec = json.loads(json.dumps(SPEC))
+    q = next(p for p in spec["top_ports"] if p["name"] == "q")
+    if role == "inout":
+        q["direction"] = "inout"
+    switched = role not in {"push-pull", "inout"}
+    doc = DOC
+    gpio = "sky130_ef_io__gpiov2_pad"
+    driver = "sky130_ef_io__output"
+    if switched:
+        spec["top_ports"].append({"name": "release", "direction": "output", "width": 1})
+        spec["pad_instances"] = [{"name": "q_pad", "master": gpio, "terminal": "PAD",
+                                  "connections": {"PAD": "q", "OUT": "q", "OE_N":
+                                                  "q" if role == "data-alias" else "release"}}]
+        if role != "no-sense":
+            spec["pad_instances"][0]["output_enable_sense"] = (
+                "enable-high" if role == "enable-high" else "release-high")
+        doc = doc.replace("| `q` |", "| `q`, `release` |")
+    project = _project(tmp_path, doc=doc, spec=spec)
+    from _path_layout import synth_dir
+    synth = synth_dir(project)
+    synth.mkdir(parents=True)
+    extra = ", output release" if switched else ""
+    drive = "1'b0" if role == "open-drain" else "d[0]"
+    q_direction = "inout" if role == "inout" else "output"
+    (synth / "core_synth.v").write_text(
+        f"module core(input clk, input rst, input [1:0] d, {q_direction} q{extra});\n"
+        f"assign q = {drive};\n"
+        + ("assign release = rst;\n" if switched else "") + "endmodule\n")
+    pdk = _digital_gpio_pdk(tmp_path / "pdk")
+    io = pdk / "testpdk/libs.ref/sky130_ef_io"
+    if role == "inverted-release":
+        lib = io / "lib/gpio.lib"
+        lib.write_text(lib.read_text().replace('three_state: "OE_N"', 'three_state: "!OE_N"'))
+    lef = io / "lef/testlib_io.lef"
+    lef.write_text(lef.read_text() + _macro(driver, "PAD OUTPUT", pins=[("PAD", "SIGNAL")]))
+    cfg = pdk / "testpdk/libs.tech/someflow/testlib_io/config.tcl"
+    cfg.write_text(cfg.read_text().replace(f"{gpio}/PAD", f"{gpio}/PAD {driver}/PAD"))
+    (io / "lib/output.lib").write_text(f"""
+cell ({driver}) {{
+  pin (PAD) {{
+    direction : output;
+    is_pad : true;
+    function : "CORE";
+  }}
+  pin (CORE) {{
+    direction : input;
+  }}
+}}
+""")
+    result = _run(GEN, project, pdk, (
+        "--tie-high-cell", "TIEHI", "--tie-high-pin", "Y",
+        "--tie-low-cell", "TIELO", "--tie-low-pin", "Y"))
+    record = _record(project)
+    if role in {"inout", "no-sense", "data-alias"}:
+        assert result.returncode == 1, record
+        assert record["rule"] == "EXPOSED_OUTPUT_SPLIT_INVALID"
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    pad = next(p for p in record["pad_instances"].values() if p["port"] == "q")
+    assert pad["master"] == (gpio if switched else driver)
+    if switched:
+        assert "OE_N" not in pad["ties"]
+        wrapper = (project / record["chip_top_verilog"]).read_text()
+        polarity = "~" if role in {"inverted-release", "enable-high"} else ""
+        assert f".OE_N({polarity}release__core)" in wrapper
