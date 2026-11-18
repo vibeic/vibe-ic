@@ -324,6 +324,8 @@ def test_a_reused_sby_binds_observers_added_by_the_expert_fragment(tmp_path):
     // @observe observed_state = dut.state
     (* keep *) wire observed_state;
     """)
+    (d / "formal_fixture_core.sv").write_text(
+        f'module formal_fixture_core;\n`include "{G.EXPERT_PROPERTIES_SVH}"\nendmodule\n')
     sby = d / "formal_fixture_core.sby"
     sby.write_text("[script]\n"
                    "read_verilog -formal -sv formal_fixture_core.sv\n"
