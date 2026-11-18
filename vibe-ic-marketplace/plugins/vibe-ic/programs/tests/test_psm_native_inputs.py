@@ -172,6 +172,11 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
     assert metrics['design_powergrid__drop__worst_dynamic__net:VDD__window:0'] == .0145
     assert ('design_powergrid__drop__worst_dynamic__net:VDD' in metrics) is not windowed
     result = json.loads((tmp_path / 'transient_ir.json').read_text(), parse_float=Decimal)
+    if windowed:
+        assert result['verdict'] == 'OBSERVED'
+        assert 'worst_dynamic_drop_v' not in result
+        assert not any(k.startswith('vibeic__ir_dynamic__drop__') for k in metrics)
+        result = result['selected_observation']
     expected=(['native capacitance', 'activity coverage', 'native rank', 'native supply currents', 'native PSM'] if pg_case else ['native capacitance', 'native rank', 'native PSM'])
     if not windowed:expected.remove('native rank')
     assert calls==expected
