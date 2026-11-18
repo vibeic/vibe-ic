@@ -8,7 +8,10 @@ corner; it does not replace final post-route power analysis or its limits.
 from __future__ import annotations
 
 import fnmatch
+from decimal import Decimal, InvalidOperation
 import json
+import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import re
 import shutil
@@ -77,9 +80,12 @@ def _cocotb_activity(files, bench, top, directory, commands):
     files = list(map(Path, files))
     simulator = "icarus" if shutil.which("iverilog") and shutil.which("vvp") else "verilator"
     run = directory / simulator
+    comparison_report = sim_activity_dump.new_comparison_report(directory)
     completed = cocotb_run(run, bench, files, top, commands, simulator,
-                           sorted({Path(f).parent for f in files}), waves=True)
-    summary = parse_junit(run / "results.xml")
+                           sorted({Path(f).parent for f in files}), waves=True,
+                           comparison_report=comparison_report)
+    junit = run / "results.xml"
+    summary = parse_junit(junit)
     activity = {"status": "NOT_MEASURED", "tb": str(bench), "dut_module": top}
     if completed is None:
         activity["reason"] = "The native cocotb executable is unavailable."
@@ -88,6 +94,24 @@ def _cocotb_activity(files, bench, top, directory, commands):
     elif not summary or not summary["tests"] or summary["skipped"]:
         activity["reason"] = "The native cocotb HDL scenario has no complete passing test population."
     else:
+        tests = list(ET.parse(junit).iter("testcase"))
+        stops = []
+        for test in tests:
+            props = {prop.get("name"): prop.get("value") for prop in test.findall("properties/property")}
+            try:
+                # Current JUnit records absolute stops, including gaps between tests.
+                if props.get("sim_time_unit") != "ns":
+                    break
+                stop = Decimal(props["sim_time_stop"]) * Decimal("1e-9")
+                if not stop.is_finite():
+                    break
+                stops.append(stop)
+            except (KeyError, InvalidOperation):
+                break
+        ended = max(stops) if stops and len(stops) == len(tests) else None
+        activity.update(sim_activity_dump.comparison_record(comparison_report),
+                        simulation_end_s=str(ended) if ended is not None else None,
+                        simulation_end_source="cocotb_junit_sim_time_stop")
         for trace in [*sorted(run.rglob("*.vcd")), *sorted(run.rglob("*.fst"))]:
             scopes = sim_activity_dump.vcd_scopes(trace)
             matching = [s for s in scopes if s.split("/")[-1] == top]
@@ -103,6 +127,108 @@ def _cocotb_activity(files, bench, top, directory, commands):
             activity["reason"] = "The native cocotb simulator wrote no readable DUT-scoped VCD."
     sim_activity_dump.write_json(directory / sim_activity_dump.MANIFEST, activity)
     return activity
+
+
+def observe_clocks(trace, scope, clocks, simulation_end_s):
+    from ate_pattern_gen import vcd_changes
+
+    stack, names, timescale, in_scale = [], {}, [], False
+    with Path(trace).open() as stream:
+        for line in stream:
+            words = line.split()
+            if not words:
+                continue
+            if in_scale or words[0] == "$timescale":
+                timescale += [v for v in words if v not in ("$timescale", "$end")]
+                in_scale = "$end" not in words
+            elif words[0] == "$scope":
+                stack.append(words[2])
+            elif words[0] == "$upscope":
+                stack.pop()
+            elif words[0] == "$var" and stack[:len(scope.split('/'))] == scope.split('/'):
+                name = '/'.join([*stack[len(scope.split('/')):], words[4].lstrip('\\')])
+                names[name] = (words[3], int(words[2]))
+            elif words[0] == "$enddefinitions":
+                break
+    unit = re.fullmatch(r"(\d+)\s*(s|ms|us|ns|ps|fs)", ''.join(timescale))
+    if not unit:
+        raise ValueError("Native activity VCD has no readable time unit.")
+    tick = Decimal(unit[1]) * Decimal({'s':'1', 'ms':'1e-3', 'us':'1e-6',
+                                     'ns':'1e-9', 'ps':'1e-12', 'fs':'1e-15'}[unit[2]])
+    observations = []
+    for clock in clocks:
+        row = {**clock, 'observed_periods_s': [], 'rising_edges': 0, 'falling_edges': 0,
+               'qualified': False}
+        if not clock['pin']:
+            row['reason'] = 'Virtual clock has no physical source pin to observe.'
+        elif clock['pin'] not in names or names[clock['pin']][1] != 1:
+            row['reason'] = 'Clock source pin has no scalar VCD observation.'
+        else:
+            row['_id'] = names[clock['pin']][0]
+            row['_value'], row['_last'], row['_periods'], row['_first_edge'] = None, {}, set(), None
+        observations.append(row)
+    ids = {row['_id'] for row in observations if '_id' in row}
+    start = end = None
+    for timestamp, updates in vcd_changes(trace, ids):
+        if start is None:
+            start = timestamp
+        end = timestamp
+        for row in observations:
+            value = updates.get(row.get('_id'))
+            if '_id' not in row:
+                continue
+            previous = row['_value']
+            if timestamp == start and value not in ('0', '1'):
+                row['reason'] = 'Clock is unknown at the start of the measurement window.'
+            if value is None:
+                continue
+            row['_value'] = value
+            if value not in ('0', '1'):
+                if previous in ('0', '1'):
+                    row['reason'] = 'Clock becomes unknown after known activity.'
+                continue
+            if previous not in ('0', '1') or value == previous:
+                continue
+            edge = 'rising' if value == '1' else 'falling'
+            row[edge + '_edges'] += 1
+            if row['_first_edge'] is None:
+                row['_first_edge'] = timestamp
+            if edge in row['_last']:
+                row['_periods'].add((timestamp - row['_last'][edge]) * tick)
+            row['_last'][edge] = timestamp
+    measured_end = Decimal(simulation_end_s) if simulation_end_s is not None else None
+    window = {"vcd_start_s": float(start * tick) if start is not None else None,
+              "vcd_end_s": float(end * tick) if end is not None else None,
+              "simulation_end_s": simulation_end_s}
+    if start != 0 or end is None or end <= start:
+        window["reason"] = "The VCD does not cover a nonempty window from simulation start."
+    elif measured_end is None or not measured_end.is_finite() or measured_end <= 0:
+        window["reason"] = "Simulation end time is unavailable."
+    elif end * tick + min(tick / 4, Decimal("1e-15") * measured_end) < measured_end:
+        window["reason"] = "The VCD ends before the measured simulation window ends."
+    for row in observations:
+        if '_id' not in row:
+            continue
+        periods = row.pop('_periods')
+        first_edge = row.pop('_first_edge')
+        last_edge = max(row.pop('_last').values(), default=None)
+        declared = Decimal(str(row['period_s']))
+        # STA stores time in binary32. Allow its conversion noise, independent of
+        # VCD tick size, so a coarse trace never rounds a declaration to the grid.
+        tolerance = Decimal(2) ** (math.frexp(float(declared))[1] - 23)
+        row.update(observed_periods_s=[float(v) for v in sorted(periods)], vcd_tick_s=float(tick),
+                   first_edge_s=float(first_edge * tick) if first_edge is not None else None,
+                   last_edge_s=float(last_edge * tick) if last_edge is not None else None)
+        if not row.get('reason'):
+            if not periods or any(abs(v - declared) > tolerance for v in periods):
+                row['reason'] = 'The VCD resolution does not establish the declared period.'
+            elif ((first_edge - start) * tick > declared + tolerance
+                  or (end - last_edge) * tick > declared + tolerance):
+                row['reason'] = 'Clock edges do not cover the whole measurement window.'
+        row['qualified'] = not row.get('reason') and not window.get('reason')
+        row.pop('_id')
+        row.pop('_value')
+    return observations, window
 
 
 def execute(project, directory, tool, route, *, state=None, config=None):
@@ -246,15 +372,108 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 files.extend(str(path) for path in emitted if path != lowered)
                 activity_benches = [str(lowered)]
                 model_reports.extend(emitted)
+        clock_bindings, clocks, before_activity = [], [], None
+        original_benches = list(activity_benches)
+        clock_sdc, clock_rows = directory / "activity.sdc", directory / "clocks.tsv"
+        script = directory / "activity_clock.tcl"
+        script.write_text("\n".join([
+            *("read_liberty " + _word(path) for path in libraries),
+            "read_verilog " + _word(simulation_netlist[0]), "link_design " + _word(simulation_top),
+            *_read_sdc(simulation_sdc[0], core_environment), "report_clock_properties", "write_sdc " + _word(clock_sdc),
+            "set unit_s [format %.15f [sta::time_ui_sta 1.0]]",
+            "set clock_sdc [open " + _word(clock_sdc) + " a]",
+            'puts $clock_sdc "set_units -time [format %.15f $unit_s]s"', "close $clock_sdc",
+            "set clock_rows [open " + _word(clock_rows) + " w]",
+            "foreach clock [all_clocks] {",
+            "  set name [binary encode hex [get_full_name $clock]]",
+            "  set period [get_property $clock period]",
+            "  set virtual [get_property $clock is_virtual]",
+            "  set sources [get_property $clock sources]",
+            '  if {![llength $sources]} {puts $clock_rows "$name\t$period\t$unit_s\t\t$virtual"}',
+            "  foreach pin $sources {",
+            '    puts $clock_rows "$name\t$period\t$unit_s\t[binary encode hex [get_full_name $pin]]\t$virtual"',
+            "  }", "}", "close $clock_rows"]) + "\n")
+        completed = commands.run(["sta", "-no_init", "-exit", script])
+        model_reports.extend([script, clock_sdc, clock_rows])
+        if completed.returncode or re.search(r"^Error(?:\s+\d+)?:", completed.stdout + completed.stderr, re.M):
+            return result("NOT_MEASURED", "Native OpenSTA could not resolve the activity SDC clocks.")
+        for line in clock_rows.read_text().splitlines():
+            name, period, unit, pin, virtual = line.split("\t")
+            clocks.append({"name": bytes.fromhex(name).decode(), "pin": bytes.fromhex(pin).decode(),
+                           "period_s": float(Decimal(period) * Decimal(unit)),
+                           "is_virtual": virtual.lower() in ("1", "true")})
+        if not python_scenario:
+            from sdf_gate_sim import declared_sdc_clocks, bind_bench_clock
+            for index, bench in enumerate(activity_benches):
+                text = Path(bench).read_text()
+                instance = sim_activity_dump.dut_instance(text, simulation_top)
+                if instance is None:
+                    raise ValueError(f"No DUT instance for {simulation_top} in {bench}.")
+                binding = {"source_sdc": str(simulation_sdc[0]), "sdc": str(clock_sdc), "source_bench": bench}
+                try:
+                    rebound, info = bind_bench_clock(text, instance[1], declared_sdc_clocks(clock_sdc, []))
+                    binding.update(info, rewritten=rebound != text)
+                except ValueError as exc:
+                    rebound = text
+                    binding.update(rewritten=False, rewrite_reason=str(exc))
+                staged = directory / f"activity_clock_{index}.v"
+                staged.write_text(rebound)
+                binding["bench"] = str(staged)
+                clock_bindings.append(binding)
+                activity_benches[index] = str(staged)
+            if clock_bindings[0]["rewritten"]:
+                before_activity = sim_activity_dump.dump(files, original_benches, simulation_top,
+                    directory / "activity_before", simulate,
+                    testbench_parameters=testbench_parameters, observe_checks=True)
         activity = (_cocotb_activity(files, benches[0], simulation_top, directory / "activity", commands)
                     if python_scenario else sim_activity_dump.dump(files,
                         activity_benches, simulation_top, directory / "activity", simulate,
-                        testbench_parameters=testbench_parameters))
+                        testbench_parameters=testbench_parameters, observe_checks=True))
         activity_reports = [directory / "activity" / sim_activity_dump.MANIFEST]
+        for observation in (activity, before_activity or {}):
+            if observation.get("comparison_report"):
+                activity_reports.append(Path(observation["comparison_report"]))
         if any(row["exit_code"] for row in commands.records) or python_scenario and activity.get("status") == "FAIL":
             return result("FAIL", activity.get("reason", "Native functional simulation failed."), reports=activity_reports)
         if activity.get("status") != "PASS":
             return result("NOT_MEASURED", activity.get("reason", "No DUT-scoped activity waveform."), reports=activity_reports)
+        after_clocks, window = observe_clocks(activity["vcd"], activity["scope"], clocks,
+                                              activity.get("simulation_end_s"))
+        before_activity = before_activity or activity
+        before_clocks, before_window = after_clocks, window
+        if before_activity is not activity and before_activity.get("vcd"):
+            before_clocks, before_window = observe_clocks(before_activity["vcd"], before_activity["scope"],
+                                                          clocks, before_activity.get("simulation_end_s"))
+        activity.update(measurement_window=window, clock_bindings=clock_bindings, clocks=after_clocks,
+            workload={"before": {"completed_checks": before_activity.get("completed_checks"),
+                                 "check_count_source": before_activity.get("check_count_source"),
+                                 "comparison_report": before_activity.get("comparison_report"),
+                                 "vcd": before_activity.get("vcd"),
+                                 "clocks": before_clocks, "window": before_window},
+                      "after": {"completed_checks": activity.get("completed_checks"),
+                                "check_count_source": activity.get("check_count_source"),
+                                "comparison_report": activity.get("comparison_report"),
+                                "vcd": activity.get("vcd"),
+                                "clocks": after_clocks, "window": window}})
+        missing = [f"Clock {row['name']} at {row['pin']}: declared {row['period_s']:g} s, "
+                   f"observed {row['observed_periods_s']} s. {row.get('reason', '')}"
+                   for row in after_clocks if not row['qualified'] and not row['is_virtual']]
+        if window.get("reason"):
+            missing.append(window["reason"])
+        if activity.get("dump_limit_exceeded"):
+            missing.append("The simulator exceeded the VCD dump limit.")
+        if python_scenario and not activity.get("completed_checks"):
+            missing.append("workload reports no completed checks")
+        elif before_activity.get("completed_checks") is None or activity.get("completed_checks") is None:
+            missing.append("Completed-check observation is unavailable.")
+        elif activity.get("completed_checks") == 0:
+            missing.append(f"Completed checks: before={before_activity.get('completed_checks')}, after=0; "
+                           "the bench checked nothing.")
+        if missing:
+            activity.update(status="NOT_MEASURED", reason=" ".join(missing))
+        sim_activity_dump.write_json(directory / "activity" / sim_activity_dump.MANIFEST, activity)
+        if missing:
+            return result("NOT_MEASURED", activity["reason"], reports=activity_reports)
         spef = _paths(state.get("spef"), project, corner)
         if len(spef) > 1 or any(not path.is_file() for path in spef):
             return result("NOT_MEASURED", "The State has no unique readable SPEF for the default corner.")
@@ -307,7 +526,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         text = completed.stdout + completed.stderr
         report = directory / "power.rpt"
         report.write_text(text)
-        reports = [script, report, directory / "activity" / sim_activity_dump.MANIFEST]
+        reports = [script, report, *activity_reports]
         if instance_report.is_file():
             reports.append(instance_report)
         if leaf_report.is_file():
