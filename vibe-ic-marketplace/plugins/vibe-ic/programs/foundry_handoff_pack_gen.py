@@ -87,7 +87,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     destination = project / tool['destination']
     started = time.perf_counter()
     code = main([str(project), '--gds', str(destination / (config['DESIGN_NAME'] + tool['formats']['gds'])), '--top', config['DESIGN_NAME'],
-                 '--out-dir', str(destination)], native_config=config, native_metrics=dict(state.metrics))
+                 '--out-dir', str(destination)], native_config=config, native_metrics=dict(state.metrics),
+                native_timing=_signoff_timing(state, config))
     calls = [('foundry_handoff_pack_gen', code)]
     if code == 0:
         code = tapeout_checklist_gen.main([str(project), '--out', str(destination / 'tapeout_checklist.json')])
@@ -894,7 +895,24 @@ def _portable_ate_patterns(project, handoff_dir, ate):
     return ate
 
 
-def main(argv=None, *, native_config=None, native_metrics=None) -> int:
+def _signoff_timing(state, config):
+    """The State's signoff SDC and the default corner's SDF header (its TIMESCALE
+    is the SDC's time unit when the SDC states none): the declared tester timing
+    the Step-5 traces are converted with."""
+    sdc = state.get('sdc') if state is not None else None
+    if not sdc:
+        return None
+    sdf = state.get('sdf')
+    if isinstance(sdf, dict):
+        sdf = sdf.get((config or {}).get('DEFAULT_CORNER')) or next(iter(sdf.values()), None)
+    head = []
+    if sdf and Path(str(sdf)).is_file():
+        with Path(str(sdf)).open(errors='replace') as stream:
+            head.append(stream.read(1 << 16))
+    return {'sdc': Path(str(sdc)), 'sdf_texts': head}
+
+
+def main(argv=None, *, native_config=None, native_metrics=None, native_timing=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     p.add_argument("project", type=Path)
     p.add_argument(
@@ -1105,7 +1123,8 @@ def main(argv=None, *, native_config=None, native_metrics=None) -> int:
     # as a functional case has a pattern; otherwise it stays OPEN, naming the
     # seeds and why, and the Step-38 gate refuses the kit.
     ate = _portable_ate_patterns(project, handoff_dir,
-                                _ate.emit(project, handoff_dir / _ate.PATTERN_SUBDIR, l10_ids))
+                                _ate.emit(project, handoff_dir / _ate.PATTERN_SUBDIR, l10_ids,
+                                          **(native_timing or {})))
     patterns_closed = bool(l10_ids) and bool(ate["patterns"]) \
         and not ate["not_converted"]
     corner_kit = {

@@ -30,6 +30,18 @@ Per case: `<case>.vec.gz` (the rows, gzip with mtime 0 so equal traces give
 equal bytes) and `<case>.json` (columns, timescale, row count, and the sha256
 of the vector file and of the source trace).
 
+Tester input timing: given the design's declared SDC, every input drive
+change after the trace's first timestamp is placed at its SDC
+`set_input_delay` after the change the bench made (the same arrival
+`sdf_gate_sim.bench_input_delays` gives the GLS bench bridge). A Step-5 bench
+drives the DUT pins directly, so a register launched by the clock edge changes
+in the same instant as that edge; a gate-level zero-delay replay of that
+instant is a hold race the chip never sees. The arrival comes only from the
+SDC: an input that changes without one single declared arrival, a pulse
+narrower than its arrival (the pin would never see it), or an arrival that is
+not a whole number of trace time units refuses the pattern. Clocks are not
+moved. The pattern header names the SDC, its sha256 and each port's arrival.
+
 Refusals are never silent: a port the trace does not carry, a scope the VCD
 does not declare, or a trace whose bytes no longer match the Step-5 record
 yields NO pattern for that case and a named reason.
@@ -50,6 +62,8 @@ if _os.path.dirname(_os.path.abspath(__file__)) not in _sys.path:
 import argparse
 import gzip
 import hashlib
+import heapq
+from decimal import Decimal
 import json
 import sys
 from pathlib import Path
@@ -173,29 +187,94 @@ def columns_for(names: Dict[str, Tuple[str, int]], scope: str,
     return cols, ""
 
 
-def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]]
-                ) -> Iterator[str]:
+def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
+                delays: Optional[Dict[str, int]] = None,
+                undeclared: Optional[Dict[str, str]] = None) -> Iterator[str]:
     """One text row per timestamp at which a PORT changed:
     `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
-    joined by `_` (MSB first, `-` for an empty column)."""
+    joined by `_` (MSB first, `-` for an empty column).
+
+    `delays` {id: units} places every change of that id after the trace's
+    first timestamp that much later; the first timestamp's level is the
+    initial level. A change of an `undeclared` id after the first timestamp,
+    or of a delayed id while its previous change is still in flight, raises
+    ValueError."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
+    delays, undeclared = delays or {}, undeclared or {}
     state: Dict[str, str] = {}
+    pending: List[Tuple[int, int, str, str]] = []
+    in_flight: Dict[str, int] = {}
+    order = 0
     first = True
-    for t, changes in vcd_changes(vcd, ids):
-        if not changes and not first:
-            continue
-        first = False
-        state.update(changes)
+
+    def row(t: int) -> str:
         parts = [str(t)]
         for kind in ("drive", "expect", "bidir"):
             parts.append("_".join(_extend(state.get(vid, "x"), w)
                                   for _n, vid, w in cols[kind]) or "-")
-        yield " ".join(parts) + "\n"
+        return " ".join(parts) + "\n"
+
+    def apply(vid: str, val: str, into: Dict[str, str]) -> None:
+        into[vid] = val
+        in_flight[vid] -= 1
+
+    def due(before: Optional[int]) -> Iterator[str]:
+        while pending and (before is None or pending[0][0] < before):
+            at = pending[0][0]
+            while pending and pending[0][0] == at:
+                _t, _n, vid, val = heapq.heappop(pending)
+                apply(vid, val, state)
+            yield row(at)
+
+    for t, changes in vcd_changes(vcd, ids):
+        yield from due(t)
+        now: Dict[str, str] = {}
+        for vid, val in changes.items():
+            if not first and vid in undeclared:
+                raise ValueError(f"input {undeclared[vid]!r} changes at {t} without one declared SDC input arrival")
+            if delays.get(vid) and not first:
+                if in_flight.get(vid):
+                    raise ValueError(f"a pulse at {t} is narrower than the declared arrival of its input")
+                order += 1
+                in_flight[vid] = 1
+                heapq.heappush(pending, (t + delays[vid], order, vid, val))
+            else:
+                now[vid] = val
+        while pending and pending[0][0] == t:
+            _t, _n, vid, val = heapq.heappop(pending)
+            apply(vid, val, now)
+        if not now and not first:
+            continue
+        first = False
+        state.update(now)
+        yield row(t)
+    yield from due(None)
+
+
+_TIMESCALE_S = {"s": Decimal(1), "ms": Decimal("1e-3"), "us": Decimal("1e-6"),
+                "ns": Decimal("1e-9"), "ps": Decimal("1e-12"), "fs": Decimal("1e-15")}
+
+
+def declared_input_arrivals(sdc: Path, sdf_texts: List[str] = ()) -> Dict[str, Any]:
+    """The design's declared tester input timing, read from its SDC by the
+    derivation the GLS bench bridge uses: {sdc, sdc_sha256, unit_source,
+    clocks, arrival_ns {port: ns}}. ValueError when the SDC cannot be read."""
+    import sdf_gate_sim as _gls
+    clocks = _gls.declared_sdc_clocks(Path(sdc), list(sdf_texts))
+    arrivals = _gls.bench_input_delays("`timescale 1ns/1ps", clocks, Path(sdc).read_text()) \
+        if clocks.get("unit_s") else {}
+    return {"sdc": str(sdc), "sdc_sha256": sha256_file(Path(sdc)),
+            "unit_source": clocks.get("unit_source"), "clocks": sorted(clocks["clocks_s"]),
+            "arrival_ns": dict(sorted(arrivals.items()))}
 
 
 def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
-                  vec_path: Path) -> Dict[str, Any]:
+                  vec_path: Path, *, sdc: Optional[Path] = None,
+                  sdf_texts: List[str] = ()) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
+
+    With `sdc`, the drive columns carry the declared input arrivals (see the
+    module docstring); without it the rows are the trace's own timestamps.
 
     gzip with mtime 0 so the same trace always gives the same bytes (and the
     same sha256)."""
@@ -203,13 +282,48 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
     cols, why = columns_for(names, scope, ports)
     if cols is None:
         return {"status": "REFUSED", "reason": why}
+    delays: Dict[str, int] = {}
+    undeclared: Dict[str, str] = {}
+    arrival = None
+    if sdc is not None:
+        try:
+            declared = declared_input_arrivals(Path(sdc), sdf_texts)
+        except (OSError, ValueError) as exc:
+            return {"status": "REFUSED", "reason": f"the declared SDC cannot be read: {exc}"}
+        words = timescale.replace(" ", "")
+        unit = next((u for u in sorted(_TIMESCALE_S, key=len, reverse=True) if words.endswith(u)), None)
+        try:
+            tick = Decimal(words[:-len(unit)]) * _TIMESCALE_S[unit]
+        except (TypeError, ArithmeticError, KeyError):
+            return {"status": "REFUSED", "reason": f"the trace timescale {timescale!r} is not a time"}
+        arrival = {k: declared[k] for k in ("sdc", "sdc_sha256", "unit_source", "clocks")}
+        arrival["ports"] = {}
+        for name, vid, _w in cols["drive"]:
+            if name in declared["clocks"]:
+                continue
+            if name not in declared["arrival_ns"]:
+                undeclared[vid] = name
+                continue
+            units = Decimal(declared["arrival_ns"][name]) * _TIMESCALE_S["ns"] / tick
+            if units != units.to_integral_value():
+                return {"status": "REFUSED", "reason": (
+                    f"the declared arrival of {name!r} is not a whole number of trace time units")}
+            delays[vid] = int(units)
+            arrival["ports"][name] = {"ns": declared["arrival_ns"][name], "trace_units": int(units)}
+        read = [vid for v in cols.values() for _n, vid, _w in v]
+        if any(read.count(vid) > 1 for vid in [*delays, *undeclared]):
+            return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
     n = 0
-    with _aa.writing(vec_path, "wb") as raw:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
-                           mtime=0) as gz:
-            for row in vector_rows(vcd, cols):
-                gz.write(row.encode())
-                n += 1
+    try:
+        with _aa.writing(vec_path, "wb") as raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
+                               mtime=0) as gz:
+                for row in vector_rows(vcd, cols, delays, undeclared):
+                    gz.write(row.encode())
+                    n += 1
+    except ValueError as exc:
+        vec_path.unlink(missing_ok=True)
+        return {"status": "REFUSED", "reason": str(exc)}
     if n == 0:
         vec_path.unlink(missing_ok=True)
         return {"status": "REFUSED", "reason": "the VCD records no timestamp"}
@@ -217,6 +331,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         "status": "WROTE",
         "schema": SCHEMA, "program": PROGRAM, "format": FORMAT,
         "timescale": timescale, "dut_scope": scope,
+        **({"input_arrival": arrival} if arrival is not None else {}),
         "columns": {k: [{"name": nm, "width": w} for nm, _v, w in v]
                     for k, v in cols.items()},
         "row_layout": "<time> <drive> <expect> <bidir>",
@@ -241,7 +356,8 @@ def load_step5(project: Path) -> Optional[dict]:
         return None
 
 
-def emit(project: Path, out_dir: Path, seeds: List[str]) -> Dict[str, Any]:
+def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] = None,
+         sdf_texts: List[str] = ()) -> Dict[str, Any]:
     """Convert every seed's Step-5 trace into a pattern file under `out_dir`.
 
     Returns {"patterns": [...], "not_converted": [...], "excluded": [...],
@@ -297,7 +413,7 @@ def emit(project: Path, out_dir: Path, seeds: List[str]) -> Dict[str, Any]:
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
         vec = out_dir / f"{seed}.vec.gz"
-        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec)
+        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts)
         if doc.get("status") != "WROTE":
             res["not_converted"].append({"case": seed,
                                          "reason": doc.get("reason")})
