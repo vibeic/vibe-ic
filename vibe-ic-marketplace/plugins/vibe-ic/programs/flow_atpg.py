@@ -828,11 +828,16 @@ def _native_pattern_manifest(project, directory, *, state, config):
 
 def _production_test_grading(project, directory, *, state, config):
     """Fault-grade the serial stuck-at STIL (chain test and capture patterns
-    together) at the chip pins, and classify what it leaves undetected."""
+    together) at the chip pins, and classify what it leaves undetected.
+
+    Set VIBEIC_SECOND_FAULT_SIMULATOR=xezim to request the additional, costly
+    comparison. It is an observation and never changes the first verdict.
+    """
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     from flow_native_verification import hierarchy_netlist
 
+    started = time.monotonic()
     expanded = [path for path in sorted(directory.rglob("native_stil_expanded.json"))
                 if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model") == "stuck_at"
                 and json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
@@ -892,6 +897,22 @@ def _production_test_grading(project, directory, *, state, config):
     report["structural_classes"] = classes
     report["pad_parametric"] = {"covered": covered, "ignored_already_detected_by_scan": ignored}
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+    first_seconds = time.monotonic() - started
+    if os.environ.get("VIBEIC_SECOND_FAULT_SIMULATOR") == "xezim":
+        try:
+            report["second_simulator"] = grader.second_simulator(report, [*closure["files"], stub_file], work,
+                                                               jobs=os.cpu_count() or 1)
+        except Exception as exc:
+            report["second_simulator"] = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True,
+                                          "qualified": False, "detail": f"Second engine failed: {type(exc).__name__}: {exc}"}
+        total_seconds = time.monotonic() - started
+        report["runtime_seconds"] = {"first_grading": first_seconds, "with_second_comparison": total_seconds,
+                                     "added_comparison": total_seconds - first_seconds}
+    else:
+        report["second_simulator"] = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True,
+                                      "qualified": False, "detail": "Second comparison not requested; opt in with "
+                                      "VIBEIC_SECOND_FAULT_SIMULATOR=xezim."}
+    (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
@@ -913,6 +934,13 @@ def _production_test_grading(project, directory, *, state, config):
               + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
                  + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
                              for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
+    second = report["second_simulator"]
+    detail += f" Second simulator comparison: {second['status']}. {second['detail']}"
+    if "runtime_seconds" in report:
+        runtime = report["runtime_seconds"]
+        detail += (f" First grading -> grading with comparison: {runtime['first_grading']:.2f} s -> "
+                   f"{runtime['with_second_comparison']:.2f} s "
+                   f"(added {runtime['added_comparison']:.2f} s).")
     return metrics, [step], detail
 
 

@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -274,6 +275,85 @@ def bench(native, top, ports, sites, table_path, branches=None):
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+
+
+def second_simulator(primary, models, directory, *, jobs=1):
+    """Observe Xezim against Icarus on the already generated fault bench.
+
+    This does not reclassify faults or change the primary coverage verdict.
+    Both engines use the same pin forces and compares in zero-delay mode.
+    """
+    directory = Path(directory)
+    report = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True, "qualified": False}
+    executable = shutil.which("xezim")
+    tb = directory / "production_fault_grade_tb.v"
+    if not executable or not tb.is_file():
+        report["detail"] = "Xezim is unavailable." if not executable else "No prepared production fault bench."
+        return report
+    work = directory / "second_simulator"
+    work.mkdir(exist_ok=True)
+    _, sites = fault_sites(Path(primary["netlist"]).read_text(), primary["top"])
+    names = [f"{site} sa{polarity}" for site in sites for polarity in (0, 1)]
+    # Four walks bound both preconditioned fault passes. Derive simulated time
+    # from the tester events so Xezim's default 100 ms cannot truncate a span.
+    duration = 4 * sum(int(line, 16) for line in (directory / "events.waits").read_text().split())
+    command = [executable, "+nospecify", "-s", "production_fault_grade_tb", str(tb),
+               primary["netlist"], *map(str, models)]
+    report["command"] = command
+
+    def run(span):
+        first, last = span
+        completed = subprocess.run([*command, "--max-time", f"{duration * (last - first + 2)}ps",
+                                    f"+FIRST={first}", f"+LAST={last}"], capture_output=True, text=True)
+        (work / f"faults_{first}_{last}.log").write_text(completed.stdout + completed.stderr)
+        return completed.returncode, {int(row[0]): tuple(map(int, row[1:]))
+                                      for row in _GRADE_RE.findall(completed.stdout)}
+
+    code, golden = run((-1, -1))
+    report["fault_free"] = {"exit": code, **({"checks": golden[-1][4], "mismatches": golden[-1][5]}
+                                           if -1 in golden else {})}
+    if code or -1 not in golden or golden[-1][5]:
+        report["detail"] = ("Xezim fault-free replay failed, lacks a golden compare count, "
+                            "or has compare mismatches; no cross-grading.")
+        return report
+    first_checks = (primary.get("fault_free") or {}).get("checks")
+    if not first_checks or not golden[-1][4] or golden[-1][4] != first_checks:
+        report["detail"] = (f"Golden compare count missing or different: first engine {first_checks}, "
+                            f"second engine {golden[-1][4]}; no cross-grading.")
+        return report
+    size = max(1, -(-len(names) // max(1, jobs)))
+    spans = [(first, min(len(names), first + size) - 1) for first in range(0, len(names), size)]
+    found, failed = {}, []
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for span, (code, rows) in zip(spans, pool.map(run, spans)):
+            found.update(rows)
+            if code:
+                failed.append({"span": span, "exit": code})
+    missing = [name for number, name in enumerate(names) if number not in found]
+    if missing or failed:
+        report.update(detail="Xezim did not complete the fault universe; see native span logs.",
+                      ungraded_faults=missing, failed_spans=failed)
+        return report
+    first_classes = {name: category for category, faults in primary["classes"].items() for name in faults}
+    counts = dict.fromkeys(("both", "first_only", "second_only", "neither"), 0)
+    table, disagreements = [], []
+    for number, name in enumerate(names):
+        hard0, hard1, soft, *_ = found[number]
+        second = "detected" if hard0 and hard1 else "possibly_detected" if hard0 or hard1 or soft else "undetected"
+        first = first_classes[name]
+        group = ("both" if first == second == "detected" else "first_only" if first == "detected"
+                 else "second_only" if second == "detected" else "neither")
+        counts[group] += 1
+        row = {"fault": name, "first": first, "second": second, "agreement": group}
+        table.append(row)
+        if first != second:
+            disagreements.append(row)
+    report.update(status="NOT_MEASURED" if disagreements else "MEASURED", qualified=not disagreements,
+                  faults=len(names), counts=counts, per_fault=table, disagreements=disagreements,
+                  detail=(f"Second engine not qualified: {len(disagreements)} per-fault class disagreements. "
+                          "These are simulator disagreements, not additional undetected faults."
+                          if disagreements else "Both engines agree on every fault in this comparison."))
+    return report
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None):
