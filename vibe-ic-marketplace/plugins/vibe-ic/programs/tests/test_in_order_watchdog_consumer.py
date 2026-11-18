@@ -417,6 +417,56 @@ def test_single_watchdog_with_consistent_interface_runs(tmp_path, with_l9):
     assert [row[0] for row in trace] == [0, 1]
 
 
+@pytest.mark.parametrize("case, parameters", [
+    ("l9-param", [{"name": "RESET_VALUE", "default": 0}]),
+    ("empty-parameters", []),
+    ("invalid-parameter-row", [{}]),
+])
+def test_watchdog_l9_parameters(tmp_path, case, parameters):
+    import design_one_shot_runner as runner
+
+    contract = _project(tmp_path)
+    _write_watchdog_interface(tmp_path, contract)
+    interface = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9 = json.loads(interface.read_text())
+    l9["parameters"] = parameters
+    interface.write_text(json.dumps(l9))
+    result = runner.step_rtl_gen(tmp_path, "unknown")
+    if not parameters:
+        assert (result.status, result.extras.get("shape")) == ("PASS", "in_order_watchdog")
+        assert (tmp_path / "phase2/stage1/rtl/neutral_monitor.v").is_file()
+    else:
+        block = "L9 parameters[0]" + (" (RESET_VALUE)" if case == "l9-param" else "")
+        assert result.status == "FAIL", result
+        assert "WATCHDOG_ADDITIONAL_OBLIGATIONS" in result.detail
+        assert result.extras["unhandled_blocks"] == [block]
+        assert not result.output_files
+        assert not list(tmp_path.rglob("*.v")) and not list(tmp_path.rglob("*.sv"))
+
+
+@pytest.mark.parametrize("case, filename, content", [
+    ("empty-vector", "rtl_spec.json", "{}"),
+    ("null-yaml", "rtl_spec.yaml", "# Placeholder only\n"),
+    ("empty-list", "rtl_spec.json", "[]"),
+    ("invalid-rtl-row", "rtl_spec.json", "[{}]"),
+])
+def test_watchdog_counts_decoded_rtl_spec(tmp_path, case, filename, content):
+    import design_one_shot_runner as runner
+
+    _project(tmp_path)
+    (tmp_path / "input" / filename).write_text(content)
+    result = runner.step_rtl_gen(tmp_path, "unknown")
+    if case == "invalid-rtl-row":
+        assert result.status == "FAIL", result
+        assert "WATCHDOG_ADDITIONAL_OBLIGATIONS" in result.detail
+        assert result.extras["unhandled_blocks"] == [f"structured RTL spec input/{filename}"]
+        assert not result.output_files
+        assert not list(tmp_path.rglob("*.v")) and not list(tmp_path.rglob("*.sv"))
+    else:
+        assert (result.status, result.extras.get("shape")) == ("PASS", "in_order_watchdog"), result
+        assert (tmp_path / "phase2/stage1/rtl/neutral_monitor.v").is_file()
+
+
 @pytest.mark.parametrize("keyword", ["event", "endcase", "integer", "int", "unique0", "soft"])
 @pytest.mark.parametrize("role", ["module", *ROLES])
 def test_language_keyword_refuses_both_consumers_before_write(tmp_path, keyword, role):

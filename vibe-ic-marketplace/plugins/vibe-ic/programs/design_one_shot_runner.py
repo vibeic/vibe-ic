@@ -2430,8 +2430,7 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
             if not (path.exists() or path.is_symlink()):
                 continue
             rel = path.relative_to(project)
-            # Presence alone blocks partial generation. Read only the typed
-            # module field for the diagnostic, never elect a second producer.
+            # An unreadable declaration cannot establish that no block exists.
             if path.is_symlink() or not path.is_file():
                 blocks.append(f"structured RTL spec {rel}")
                 continue
@@ -2443,6 +2442,10 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
                     data = yaml.safe_load(path.read_bytes())
                 except yaml.YAMLError as exc:
                     raise ValueError(f"unreadable structured RTL spec {rel}") from exc
+            # Only decoded empty placeholders are absent; malformed rows
+            # such as [{}] still prevent a partial PASS.
+            if data == {} or data == [] or (path.suffix != ".json" and data is None):
+                continue
             name = data.get("module") if isinstance(data, dict) else None
             blocks.append(f"structured RTL spec {rel}" + (f" ({name})" if isinstance(name, str) else ""))
     l6_path = _pl.generated_docs_dir(project) / "L6_CONTROL_LOGIC.json"
@@ -2462,7 +2465,7 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
     top = l9.get("top_module")
     if top and top != module:
         blocks.append(f"L9 top module {top}")
-    for key in ("submodules", "logic_obligations"):
+    for key in ("submodules", "logic_obligations", "parameters"):
         entries = l9.get(key, [])
         if not isinstance(entries, list):
             raise ValueError(f"invalid L9 {key}")
