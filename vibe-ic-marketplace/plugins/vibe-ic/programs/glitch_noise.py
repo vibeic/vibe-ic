@@ -13,7 +13,11 @@ driver its constraints declare (set_driving_cell, set_drive); undeclared, it is 
     slope; the resistive solution bounds the bump at every node whatever the ground
     capacitance (rc_bound). Within every receiver's margin passes;
   * tier 2, ngspice: the PDK cells and the full SPEF RC and coupling, aggressors aligned; each
-    receiver's simulated bump against its margin.
+    receiver's simulated bump against its margin. Where that all-aligned deck fails a receiver,
+    the aggressors are constrained by their OpenSTA switching windows (window_alignment): the
+    worst instant is the one whose in-window aggressors inject the most noise (the linear
+    tier's per-aggressor peaks), and a second deck switches every aggressor at that instant
+    or, outside its window, at its latest window time before it; that deck decides.
 The OpenSTA fork's SI2 engine (``noise_glitch_peak``: single-pole victim, ramp aggressor) gives
 each victim's reported estimate. Assumptions are stated in every report; no number here is a
 limit of ours.
@@ -30,8 +34,14 @@ import re
 from pathlib import Path
 
 ASSUMPTIONS = [
-    "All coupled nets switch together in the direction that pushes the victim off its rail "
-    "(no timing windows), so a FAIL may be pessimistic.",
+    "All coupled nets switch together in the direction that pushes the victim off its rail. Where "
+    "that all-aligned deck fails a receiver and OpenSTA gives arrival windows on one clock, only "
+    "aggressors whose window contains an instant switch together at it; the worst instant is the "
+    "one with the largest sum of the in-window aggressors' linear-deck peaks (the receiver's own "
+    "margin as the scale); every other aggressor still switches, at its latest window time before "
+    "that instant (its tail is kept), and an aggressor without a bounded window switches at the "
+    "instant. Without windows, on several clocks, or without per-aggressor peaks, the all-aligned "
+    "result stands.",
     "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
     "driver node within that deviation.",
@@ -802,7 +812,10 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
                 if peaks is None:
                     continue
                 root = spef["nets"][case["net"]]["driver"]["node"]
-                case["linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root)}
+                each = {agg["net"]: {node: LINEAR_ALLOWANCE * max(values[names[k]], 0.0)
+                                     for node, names in probes[c].items()}
+                        for k, agg in enumerate(case["aggressors"])}
+                case["linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root), "aggressors": each}
                 for r in case["receivers"]:
                     r["bound_v"] = min(x for x in (r["bound_v"], peaks.get(r["node"])) if x is not None)
                 case["bound_v"] = max(r["bound_v"] for r in case["receivers"])
@@ -988,14 +1001,15 @@ def _node(name):
 
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
-         slews=None, ideal=False):
+         slews=None, ideal=False, offsets=None):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
     of the victim and its coupling; every aggressor as its real driver cell with its wire RC
     when the cell has a PDK subcircuit and a drive plan (and not `ideal`), else as an ideal
     source with the aggressor's own edge (OpenSTA's transition as an exponential edge) applied
     straight to the coupling capacitors, its wire left out. Measured against real drivers, an
     ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
-    the construction of the linear bound, it was never below the real driver."""
+    the construction of the linear bound, it was never below the real driver. `offsets`
+    {aggressor net: s} moves an aggressor's aligned edge by that much (window_alignment)."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -1094,7 +1108,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
         adrv = entry["driver"]
-        at = t_switch - shifts.get(agg["net"], 0.0)
+        at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
         if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
@@ -1273,23 +1287,30 @@ def _transient_complete(process, wave):
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False):
+                  slews=None, ideal=False, offsets=None, shifts=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
-    capacitors) the edges are aligned by construction and one pass runs. The peak deviation of every victim node from its settled value is measured."""
+    capacitors) the edges are aligned by construction and one pass runs. The peak deviation of every victim node from its settled value is measured.
+    `offsets` {aggressor net: s <= 0} moves aggressor edges off the common instant
+    (window_alignment): the aligned pass is lengthened so the earliest edge stays at the
+    original switching time; `shifts` from an earlier probe of the same case skip the probe."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
-    shifts = {}
+    lead = -min(0.0, *(offsets or {}).values())
+    reuse = shifts is not None
+    shifts = dict(shifts or {})
     measured = None
-    for attempt in (("aligned",) if ideal else ("probe", "aligned")):
+    for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
+        at, end = (t_switch + lead, stop + lead) if attempt == "aligned" else (t_switch, stop)
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                    t_switch=t_switch, shifts=shifts, slews=slews, ideal=ideal)
+                                    t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
+                                    offsets=offsets if attempt == "aligned" else None)
         columns = watch + drivers
         wave = directory / f"{attempt}.txt"
         body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
-            f"tran 2p {stop:.9g}\nwrdata {wave} " + " ".join(f"v({c})" for c in columns) + "\n.endc\n.end\n"
+            f"tran 2p {end:.9g}\nwrdata {wave} " + " ".join(f"v({c})" for c in columns) + "\n.endc\n.end\n"
         deck_path = directory / f"{attempt}.sp"
         deck_path.write_text(body)
         process = run(["ngspice", "-b", deck_path], cwd)
@@ -1320,8 +1341,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         if not rows or malformed:
             return {"error": f"ngspice {attempt} waveform has {len(rows)} rows and {malformed} malformed",
                     "reason": "deck_incomplete"}
-        if rows[-1][0] < stop * (1 - 1e-6):
-            return {"error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {stop:.4g} s",
+        if rows[-1][0] < end * (1 - 1e-6):
+            return {"error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {end:.4g} s",
                     "reason": "deck_incomplete"}
         crossing = {}
         for k, agg in enumerate(case["aggressors"]):
@@ -1353,7 +1374,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         measured = {"simulated_v": max(peaks), "receivers_v": receivers,
                     "receiver_max_v": max(receivers.values(), default=None),
                     "held_v": max(base) if case["state"] == "high" else min(base),
-                    "aggressor_edge_spread_s": spread}
+                    "aggressor_edge_spread_s": spread, "shifts": shifts, "aggressor_crossings_s": crossing}
     return measured
 
 
@@ -1680,7 +1701,9 @@ def unannotated_drivers(text):
 
 
 def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
-    """{instance/pin: (fastest rise s, fastest fall s)} as OpenSTA reports them for this corner."""
+    """{instance/pin: (fastest rise s, fastest fall s)} as OpenSTA reports them for this corner,
+    with "_windows" {driver pin or input port: {"rise"|"fall": (earliest s, latest s) or None}}
+    (OpenSTA's arrival_min/arrival_max) and "_clocks" {clock: period s}."""
     directory = Path(directory)
     tcl = directory / "glitch_slews.tcl"
     lines = [f"read_liberty {{{path}}}" for path in lib_paths]
@@ -1688,7 +1711,13 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     if sdc:
         lines.append(f"read_sdc {{{sdc}}}")
     resolved = directory / "glitch_resolved.sdc"
+    window = ("set v {}; foreach k {arrival_min_rise arrival_max_rise arrival_min_fall arrival_max_fall} "
+              "{ if {[catch {get_property $%s $k} x]} {set x NA}; lappend v $x }; "
+              "puts \"ARR [get_full_name $%s] $v\"")
     lines += [f"read_spef {{{spef_path}}}",
+              "catch {report_checks -path_delay max}",
+              "foreach clk [all_clocks] { puts \"CLK [get_name $clk] [get_property $clk period]\" }",
+              "foreach port [all_inputs] { " + window % ("port", "port") + " }",
               "foreach pin [get_pins -hierarchical *] {",
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
               "  if {[catch {get_property $pin slew_min_fall} fall]} {set fall NA}",
@@ -1701,6 +1730,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "      }",
               "      if {[catch {get_property [get_cells -of_objects $pin] ref_name} ref]} {set ref NA}",
               "      puts \"DRV [get_full_name $pin] $loads $ref\"",
+              "      " + window % ("pin", "pin"),
               "    }",
               "  }",
               "}", "report_parasitic_annotation -report_unannotated",
@@ -1713,6 +1743,12 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
              "_drivers": {_plain(pin): (int(loads), cell) for pin, loads, cell
                           in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)},
              "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {}}
+    slews["_clocks"] = {name: float(period) * time_s
+                        for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
+    slews["_windows"] = {_plain(name): {edge: arrival_window(values[i], values[i + 1], time_s)
+                                        for edge, i in (("rise", 0), ("fall", 2))}
+                         for name, *values in re.findall(r"^ARR (\S+) (\S+) (\S+) (\S+) (\S+)$",
+                                                         process.stdout, re.M)}
     for name, rise, fall in re.findall(r"^SLEW (\S+) (\S+) (\S+)$", process.stdout, re.M):
         try:
             values = (float(rise) * time_s, float(fall) * time_s)
@@ -1720,6 +1756,101 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
             continue
         slews[_plain(name)] = tuple(v if v > 0 else None for v in values)
     return slews
+
+
+def arrival_window(early, late, time_s):
+    """(earliest s, latest s) from OpenSTA's arrival_min / arrival_max, or None when either is
+    absent or unconstrained (OpenSTA's +/-INF arrival)."""
+    try:
+        lo, hi = float(early), float(late)
+    except ValueError:
+        return None
+    if not (math.isfinite(lo) and math.isfinite(hi)) or max(abs(lo), abs(hi)) > 1e20:
+        return None
+    return (min(lo, hi) * time_s, max(lo, hi) * time_s)
+
+
+def window_alignment(case, spef, slews):
+    """The worst realizable alignment of a case's aggressors under their OpenSTA switching windows.
+
+    An aggressor's window is OpenSTA's arrival_min..arrival_max, at its driver pin (an input port:
+    the port), for the edge that pushes the victim off its rail; it recurs every clock period
+    (the windows must share one clock). At an instant t the aggressors whose window contains t
+    may switch together. The injected noise at t is, per receiver, the sum of those aggressors'
+    linear-deck peaks (tighten(): each aggressor alone on the victim's exact RC network) over
+    that receiver's margin; the worst instant maximises it over every window's earliest arrival
+    (where the in-window set grows). At that instant the in-window aggressors switch together
+    (offset 0); every other aggressor switches at its latest window time before t (a negative
+    offset; its tail still reaches the victim); an aggressor without a bounded window (none,
+    unconstrained, or as wide as the period) switches at t. Returns (plan, None) or (None, why)."""
+    windows, clocks = (slews or {}).get("_windows"), (slews or {}).get("_clocks") or {}
+    if not windows:
+        return None, "no OpenSTA arrival windows"
+    if len(clocks) != 1:
+        return None, f"{len(clocks)} clocks: arrival windows are not on one time base"
+    period = next(iter(clocks.values()))
+    peaks = (case.get("linear_bound") or {}).get("aggressors") or {}
+    if not case["aggressors"] or any(a["net"] not in peaks for a in case["aggressors"]):
+        return None, "no linear-deck peak for every aggressor"
+    edge = "rise" if case["state"] == "low" else "fall"
+    nets = spef["nets"]
+    spans = {}
+    for agg in case["aggressors"]:
+        drv = (nets.get(agg["net"]) or {}).get("driver") or {}
+        pin = _plain(f"{drv['inst']}/{drv['pin']}" if drv.get("inst") else drv.get("node"))
+        span = (windows.get(pin) or {}).get(edge)
+        spans[agg["net"]] = span if span and span[1] - span[0] < period else None
+    bounded = {net: span for net, span in spans.items() if span}
+    if not bounded:
+        return None, "no aggressor has a bounded switching window"
+
+    def offsets(t):
+        out = {}
+        for net, span in spans.items():
+            if span is None:
+                out[net] = 0.0
+                continue
+            k = math.floor((t - span[0]) / period)
+            out[net] = min(span[1] + k * period, t) - t
+        return out
+
+    def injected(offset):
+        live = [net for net, value in offset.items() if value == 0.0]
+        return max((sum(peaks[net].get(r["node"], 0.0) for net in live) / r["margin_v"]
+                    for r in case["receivers"] if r.get("margin_v")), default=0.0)
+    instants = sorted({span[0] for span in bounded.values()})
+    scored = [(injected(offsets(t)), -i, t) for i, t in enumerate(instants)]
+    score, _, instant = max(scored)
+    offset = offsets(instant)
+    return {"instant_s": instant, "period_s": period, "score": score, "instants": len(instants),
+            "in_window": sorted(net for net, value in offset.items() if value == 0.0 and spans[net]),
+            "unbounded": sorted(net for net, span in spans.items() if span is None),
+            "offsets_s": offset}, None
+
+
+def window_resolve(case, aligned, simulate, spef, slews):
+    """The all-aligned deck's result, or, where it fails a receiver's margin, the deck at the worst
+    realizable alignment (window_alignment), which then decides. Without a usable plan, or when
+    that deck does not complete, the all-aligned result stands (with the reason). `simulate`
+    (offsets, shifts) runs the window deck, reusing the all-aligned probe's shifts."""
+    if aligned.get("receiver_max_v") is None:
+        return aligned
+    measured = aligned["receivers_v"]
+    if not any(measured.get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
+               for r in case["receivers"] if r.get("margin_v") is not None):
+        return aligned
+    plan, why = window_alignment(case, spef, slews)
+    if plan is None:
+        return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
+    if all(value == 0.0 for value in plan["offsets_s"].values()):
+        return {**aligned, "alignment": {"mode": "all_aligned", **plan,
+                                         "reason": "every aggressor may switch at the worst instant"}}
+    result = simulate(plan["offsets_s"], aligned.get("shifts"))
+    if result.get("receiver_max_v") is None:
+        return {**aligned, "alignment": {"mode": "all_aligned", **plan,
+                                         "reason": f"window deck did not complete: {result.get('error')}"}}
+    return {**result, "alignment": {"mode": "timing_window", **plan,
+                                    "all_aligned": {k: aligned.get(k) for k in ("receivers_v", "receiver_max_v")}}}
 
 
 def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None, *,
@@ -1841,8 +1972,13 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         gap = deck_gap(case, spef, libs, ports)
         if gap:
             return {"error": gap, "reason": "no_deck"}
-        return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             folder / f"deck_{next(numbers):04d}", run, place, slews)
+        number = next(numbers)
+        aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                folder / f"deck_{number:04d}", run, place, slews)
+        return window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
+            case, spef, libs, cells_path, models_path, power, ground, ports,
+            folder / f"deck_{number:04d}" / "window", run, place, slews, offsets=offsets, shifts=shifts),
+            spef, slews)
 
     return resolve(pending, seconds, simulate, workers)
 

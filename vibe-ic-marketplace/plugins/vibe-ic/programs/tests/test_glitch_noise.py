@@ -598,6 +598,9 @@ def test_linear_rc_bound_tier(tmp_path):
     _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, runner, tmp_path / "run", pdk_holding(100.0))
     victim = [c for c in cases if c["net"] == "victim"]
     assert {c["reason"] for c in victim} == {"linear_bound"} and result["safe_by_linear_bound"] == len(victim)
+    # each aggressor's own peak is kept for the timing-window alignment (window_alignment)
+    assert victim[0]["linear_bound"]["aggressors"] == {
+        "aggr": {node: pytest.approx(glitch.LINEAR_ALLOWANCE * 1e-3) for node in ("u_drv:Y", "u_rcv:A", "u_ff:CLK")}}
     text, probes, stop = glitch.linear_deck(victim[:1], parsed)
     assert "RHc0a0_ c0a0_n_u_drv_Y 0 100" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
     assert stop > 1e-9 and set(probes[0]) == {"u_drv:Y", "u_rcv:A", "u_ff:CLK"}
@@ -673,3 +676,25 @@ def test_a_contradiction_counts_only_where_the_receiver_stays_within_its_margin(
     assert case["verdict"] == "FAIL" and case["bound_exceeded"] == []  # switched: Miller is outside the bound
     glitch._decide(case, {"receiver_max_v": 0.8, "receivers_v": {"a/A": 0.8}})
     assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["a/A"]
+
+
+def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    decks = []
+
+    def run(argv, cwd):
+        decks.append((Path(argv[-1]).name, Path(argv[-1]).read_text()))
+        return _fake_ngspice()(argv, cwd)
+    aligned = glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "a", run, tmp_path)
+    assert [name for name, _ in decks] == ["probe.sp", "aligned.sp"] and aligned["shifts"] == {"aggr": 0.0}
+    decks.clear()
+    # moved 2 ns earlier: the deck is 2 ns longer and the earliest edge stays at 6 ns
+    moved = glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "w", run, tmp_path,
+                                 offsets={"aggr": -2e-9}, shifts=aligned["shifts"])
+    assert [name for name, _ in decks] == ["aligned.sp"]
+    assert "tran 2p 2.2e-08" in decks[0][1] and re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 6e-09 ", decks[0][1])
+    assert moved["receiver_max_v"] == pytest.approx(0.3)
