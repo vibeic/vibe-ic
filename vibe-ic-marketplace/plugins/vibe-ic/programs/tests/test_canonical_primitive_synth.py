@@ -4602,3 +4602,24 @@ def test_unsigned_divider_r12_exact_review(case, clause, module, width, expected
                                    "-o", str(tmp_path / "sim.out"), str(rtl)],
                                   capture_output=True, text=True)
         assert compiler.returncode == 0, compiler.stdout + compiler.stderr
+
+
+@pytest.mark.parametrize("mode", ["project", "from-desc"])
+@pytest.mark.parametrize("malformed", [False, True], ids=["readable", "invalid-utf8"])
+def test_pub_malformed_utf8(tmp_path, capsys, mode, malformed):
+    desc = _INLINE_POS["unsigned_iterative_restoring_divider"]
+    project = _mk_project(tmp_path / "project", desc)
+    source = project / "input/design_description.txt"
+    source.parent.mkdir()
+    source.write_bytes(desc.encode("utf-8") + (b"\n\xff\n" if malformed else b""))
+    output = project / "phase2/stage1/rtl/unsigned_ratio_unit.v"
+    argv = ([str(project), "--emit"] if mode == "project"
+            else ["--from-desc", str(source), "--out", str(output)])
+    rc = rcs.main(argv)
+    result = json.loads(capsys.readouterr().out)
+    if malformed:
+        assert (rc, result["verdict"], result.get("reason")) == (2, "REFUSED", "DESCRIPTION_INVALID_UTF8")
+        assert not (project / "phase2").exists()
+    else:
+        assert (rc, result["verdict"], result["written"]) == (0, "EMIT", str(output))
+        assert output.is_file()

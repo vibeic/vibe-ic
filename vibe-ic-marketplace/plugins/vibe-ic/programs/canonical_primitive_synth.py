@@ -2526,25 +2526,26 @@ def _read_project_desc(project_dir: Path) -> Tuple[str, str]:
     # 1) input/design_description.txt
     cand = p / "input" / "design_description.txt"
     if cand.exists():
-        return cand.read_text(errors="replace"), str(cand)
+        return cand.read_text(encoding="utf-8"), str(cand)
     # 2) input/*.txt
     idir = p / "input"
     if idir.is_dir():
         for f in sorted(idir.glob("*.txt")):
-            return f.read_text(errors="replace"), str(f)
+            return f.read_text(encoding="utf-8"), str(f)
     # also a top-level design_description.txt (common layout)
     cand = p / "design_description.txt"
     if cand.exists():
-        return cand.read_text(errors="replace"), str(cand)
+        return cand.read_text(encoding="utf-8"), str(cand)
     # 3) phase1/generated_docs/L*.json prose
     gd = p / "phase1" / "generated_docs"
     if gd.is_dir():
         blob = ""
         for f in sorted(gd.glob("L*.json")):
+            text = f.read_text(encoding="utf-8")
             try:
-                blob += json.dumps(json.loads(f.read_text()), ensure_ascii=False) + "\n"
-            except Exception:
-                blob += f.read_text(errors="replace") + "\n"
+                blob += json.dumps(json.loads(text), ensure_ascii=False) + "\n"
+            except json.JSONDecodeError:
+                blob += text + "\n"
         if blob.strip():
             return blob, str(gd)
     # 4) input_prompt/*
@@ -2552,7 +2553,7 @@ def _read_project_desc(project_dir: Path) -> Tuple[str, str]:
     if ip.is_dir():
         for f in sorted(ip.glob("*")):
             if f.is_file():
-                return f.read_text(errors="replace"), str(f)
+                return f.read_text(encoding="utf-8"), str(f)
     return "", ""
 
 
@@ -2681,7 +2682,12 @@ def main(argv=None) -> int:
 
     # ---- direct mode -------------------------------------------------------
     if a.from_desc:
-        desc = Path(a.from_desc).read_text(errors="replace")
+        try:
+            desc = Path(a.from_desc).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print(json.dumps({"verdict": "REFUSED", "reason": "DESCRIPTION_INVALID_UTF8",
+                              "source": a.from_desc}))
+            return 2
         shape = detect_shape(desc)
         if shape is None:
             print(json.dumps({"verdict": "DEFER", "shape": None,
@@ -2723,7 +2729,11 @@ def main(argv=None) -> int:
         print(json.dumps({"verdict": "REFUSED", "shape": "in_order_watchdog",
                           "reason": "WATCHDOG_CONTRACT_REFUSED: " + str(exc)}))
         return 2
-    desc, _src = _read_project_desc(proj)
+    try:
+        desc, _src = _read_project_desc(proj)
+    except UnicodeDecodeError:
+        print(json.dumps({"verdict": "REFUSED", "reason": "DESCRIPTION_INVALID_UTF8"}))
+        return 2
     shape = detect_shape(desc)
     if shape is None:
         print(json.dumps({"verdict": "DEFER", "shape": None,
