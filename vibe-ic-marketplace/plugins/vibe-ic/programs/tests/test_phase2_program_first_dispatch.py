@@ -1,11 +1,20 @@
-"""Phase 2 author hand-off for specs without a deterministic producer."""
+"""Tests for the v0.1.10 program-first wiring of the deterministic RTL dispatcher
+into design_one_shot_runner.step_rtl_gen.
+
+Contract: if the project ships a structured RTL spec at a conventional location,
+step_rtl_gen emits RTL DETERMINISTICALLY (no LLM) and returns PASS before any
+class-registry / AI-fallback path. No spec — or a non-mechanically-derivable spec
+— falls through to the existing behaviour.
+"""
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 PROGRAMS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGRAMS))
 import design_one_shot_runner as p2  # noqa: E402
+import _path_layout as _pl  # noqa: E402
 
 FSM_SPEC = {
     "module": "chip_top", "kind": "moore_comb",
@@ -31,26 +40,25 @@ def _proj(tmp, spec=None, rel="phase2/stage1/rtl_spec.json"):
     return proj
 
 
-def _assert_typed_author_handoff(project):
-    result = p2.step_rtl_gen(project, ic_class="digital-combinational-primitive")
-    assert result.status == "PASS_WITH_WAIVERS", result.detail
-    assert result.extras["fallback_skill"] == "spec-to-rtl"
-    assert "deterministic_generator" not in result.extras
-    assert (project / "phase2/stage1/fallback_skill.md").is_file()
-    assert not result.output_files
-    assert not (project / "phase2/stage1/rtl").exists()
-    assert not list(project.rglob("*.sv"))
-    assert not list(project.rglob("*.v"))
-
-
 def test_fsm_spec_generates_deterministically(tmp_path):
-    # Deterministic typed FSM dispatch was withdrawn by Leader ruling 2026-11-18.
-    _assert_typed_author_handoff(_proj(tmp_path, FSM_SPEC))
+    proj = _proj(tmp_path, FSM_SPEC)
+    res = p2.step_rtl_gen(proj, ic_class="digital-combinational-primitive")
+    assert res.status == "PASS", res.detail
+    assert res.extras.get("program_first") is True
+    assert res.extras.get("deterministic_generator") in ("fsm_table", "FSM-table")
+    rtl = _pl.rtl_dir(proj) / "chip_top.sv"
+    assert rtl.is_file()
+    body = rtl.read_text()
+    assert "case (state)" in body and "next_state" in body
 
 
 def test_vector_spec_generates_deterministically(tmp_path):
-    # Deterministic typed vector dispatch was withdrawn by Leader ruling 2026-11-18.
-    _assert_typed_author_handoff(_proj(tmp_path, VEC_SPEC))
+    proj = _proj(tmp_path, VEC_SPEC)
+    res = p2.step_rtl_gen(proj, ic_class="digital-combinational-primitive")
+    assert res.status == "PASS", res.detail
+    assert res.extras.get("program_first") is True
+    rtl = _pl.rtl_dir(proj) / "chip_top.sv"
+    assert "assign out = {in[7:0], in[15:8], in[23:16], in[31:24]};" in rtl.read_text()
 
 
 def test_no_spec_falls_through(tmp_path):
@@ -76,5 +84,7 @@ def test_non_derivable_spec_falls_through(tmp_path):
 
 
 def test_input_dir_spec_location_also_works(tmp_path):
-    # Deterministic typed FSM dispatch was withdrawn by Leader ruling 2026-11-18.
-    _assert_typed_author_handoff(_proj(tmp_path, FSM_SPEC, rel="input/rtl_spec.json"))
+    proj = _proj(tmp_path, FSM_SPEC, rel="input/rtl_spec.json")
+    res = p2.step_rtl_gen(proj, ic_class="digital-combinational-primitive")
+    assert res.status == "PASS", res.detail
+    assert res.extras.get("program_first") is True
