@@ -57,45 +57,58 @@
     {
      "name": "lb",
      "match": "0x00000003",
-     "mask": "0x0000707f"
+     "mask": "0x0000707f",
+     "access_bytes": 1,
+     "class": "load"
     },
     {
      "name": "lh",
      "match": "0x00001003",
-     "mask": "0x0000707f"
+     "mask": "0x0000707f",
+     "access_bytes": 2,
+     "class": "load"
     },
     {
      "name": "lw",
      "match": "0x00002003",
-     "mask": "0x0000707f"
+     "mask": "0x0000707f",
+     "access_bytes": 4,
+     "class": "load"
     },
     {
      "name": "lbu",
      "match": "0x00004003",
-     "mask": "0x0000707f"
+     "mask": "0x0000707f",
+     "access_bytes": 1,
+     "class": "load"
     },
     {
      "name": "lhu",
      "match": "0x00005003",
-     "mask": "0x0000707f"
+     "mask": "0x0000707f",
+     "access_bytes": 2,
+     "class": "load"
     },
     {
      "name": "sb",
      "match": "0x00000023",
      "mask": "0x0000707f",
-     "class": "store"
+     "class": "store",
+     "access_bytes": 1
     },
     {
      "name": "sh",
      "match": "0x00001023",
      "mask": "0x0000707f",
-     "class": "store"
+     "class": "store",
+     "access_bytes": 2
     },
     {
      "name": "sw",
      "match": "0x00002023",
      "mask": "0x0000707f",
-     "class": "store"
+     "class": "store",
+     "access_bytes": 4
     },
     {
      "name": "addi",
@@ -216,5 +229,9 @@
     }
    ]
   }
+ },
+ "instruction_alignment_bytes": {
+  "without_C": 4,
+  "with_C": 2
  }
 }

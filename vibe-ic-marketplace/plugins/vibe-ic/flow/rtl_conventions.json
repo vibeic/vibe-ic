@@ -314,6 +314,13 @@
     ],
     "assumption": "In every cycle where valid is known and 1 and data is known, data is a valid encoding of the declared ISA (flow/isa_encodings.json, selected by base and declared extensions). Memory and bus data that is not the bound fetch stays fully arbitrary. An unknown fetched word is not constrained.",
     "vacuity": "A cover must reach a declared write strobe active after a fetched store encoding of the declared ISA; otherwise the row is NOT_MEASURED.",
-    "disclosure": "The proof record names the convention, the fetch binding, the ISA and the cited document lines; a PASS reads as PASS under this disclosed convention."
+    "disclosure": "The proof record names the convention, the fetch binding, the ISA and the cited document lines; a PASS reads as PASS under this disclosed convention.",
+    "eei_dependent_exclusions": {
+      "rule": "EEI-dependent behaviours the documents do not define are excluded: (a) a load/store whose effective address is not naturally aligned for its width; (b) a control transfer whose target (the next fetch address) is not aligned to the instruction alignment (4 bytes without C, 2 with C).",
+      "spec": "The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA, RV32I chapter: Load and Store Instructions (misaligned accesses: EEI-defined, may be supported or raise an address-misaligned exception) and Control Transfer Instructions (instruction-address-misaligned exception on a misaligned target).",
+      "applies_when": "No input document declares misaligned-access support or a misaligned trap, and the design declares no trap mechanism (declaration isa_extensions without Zicsr and declaration WITH_CSR absent or 0). The proof record cites the document and declaration lines; otherwise the clause is off and its reason is recorded.",
+      "binding": "Expressed only at declared signals: declaration.json instruction_fetch.address (fetch address, checked when instruction_fetch.valid) and data_access.address/valid (data-bus address while a load/store fetched at the declared fetch point is in flight; width from flow/isa_encodings.json access_bytes). A clause whose signals are not declared stays unexpressed.",
+      "vacuity": "Covers: each aligned store encoding of the declared ISA (sw, sh, sb) is fetched and the declared write strobe is then active."
+    }
   }
 }

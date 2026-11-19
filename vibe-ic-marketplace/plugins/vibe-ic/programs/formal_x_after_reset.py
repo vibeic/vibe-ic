@@ -106,9 +106,14 @@ def instruction_fetch_assumption(project):
     if not isinstance(extensions, list) or not extensions:
         return {"not_applied": "the declaration names no ISA (isa_extensions)"}
     docs = sorted((Path(project) / "input").rglob("*.md")) if (Path(project) / "input").is_dir() else []
-    base, citations, promises = None, [], []
+    base, citations, promises, misaligned, trap_lines = None, [], [], [], []
     for path in docs:
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if re.search(r"misalign|unaligned|非對齊|未對齊", line, re.I) and re.search(
+                    r"support|trap|exception|支援|例外|陷入", line, re.I):
+                misaligned.append(f"{path.name}:{number}")
+            if re.search(r"WITH_CSR|Zicsr", line):
+                trap_lines.append(f"{path.name}:{number}")
             found = re.search(r"\bRV(32|64)I", line)
             if found and base in (None, "rv" + found.group(1)):
                 base = "rv" + found.group(1)
@@ -127,9 +132,32 @@ def instruction_fetch_assumption(project):
     if missing:
         return {"not_applied": f"no {base} encodings for declared extension(s) {', '.join(missing)}"}
     encodings = [row for name in extensions for row in table[name]]
+    signals = {"data": fetch["data"], "valid": fetch["valid"]}
+    with_csr = declaration.get("WITH_CSR")
+    if misaligned:
+        alignment = {"applied": False, "reason": "the documents declare misaligned behaviour at " + ", ".join(misaligned)}
+    elif "Zicsr" in extensions or with_csr not in (None, 0, False, "0"):
+        alignment = {"applied": False, "reason": "the design declares a trap mechanism (Zicsr / WITH_CSR)"}
+    else:
+        alignment = {"applied": True, "document_lines": trap_lines[:4] + ["plugin_output/declaration.json: "
+                     f"isa_extensions={extensions}, WITH_CSR={with_csr}"],
+                     "fetch_alignment_bytes": json.loads((plugin / "flow/isa_encodings.json").read_text())
+                     ["instruction_alignment_bytes"]["with_C" if "C" in extensions else "without_C"],
+                     "expressed": []}
+        if isinstance(fetch.get("address"), str):
+            signals["address"] = fetch["address"]
+            alignment["expressed"].append("control-transfer target (fetch address) aligned")
+        access = declaration.get("data_access")
+        if isinstance(access, dict) and isinstance(access.get("address"), str) and isinstance(access.get("valid"), str):
+            signals["daddr"], signals["dvalid"] = access["address"], access["valid"]
+            alignment["expressed"].append("load/store effective address naturally aligned")
     return {"convention": FETCH_CONVENTION, "base": base, "extensions": list(extensions),
             "data": fetch["data"], "valid": fetch["valid"], "document_lines": citations[:4],
-            "encodings": encodings}
+            "encodings": encodings, "signals": signals, "alignment": alignment}
+
+
+def _label(name):
+    return re.sub(r"\W", "_", name)
 
 
 def _ports(document):
@@ -177,8 +205,9 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             connections.append(f".{_id(name)}({_id(name)})")
     labels, index_of = {}, {name: index for index, (name, _) in enumerate(unknown)}
     strobes = {strobe for strobe, _ in qualified.values()}
+    tags = {name: tag for tag, name in (fetch or {}).get("signals", {}).items()}
     for name, width_ in exposed:
-        tag = "data" if name == fetch["data"] else "valid"
+        tag = tags[name]
         lines += [f"  wire [{width_ - 1}:0] vibeic_xr_fetch_{tag}_d, vibeic_xr_fetch_{tag}_x;"]
         connections += [f".{_id(name + '_d')}(vibeic_xr_fetch_{tag}_d)", f".{_id(name + '_x')}(vibeic_xr_fetch_{tag}_x)"]
     for index, (name, width_) in enumerate(unknown):
@@ -192,17 +221,38 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
     if fetch and exposed:
         legal = " || ".join(f"((vibeic_xr_fetch_data_d & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
                             for row in fetch["encodings"])
-        store = " || ".join(f"((vibeic_xr_fetch_data_d & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
-                            for row in fetch["encodings"] if row.get("class") == "store") or "1'b0"
         fetched = "vibeic_xr_fetch_valid_d && vibeic_xr_fetch_valid_x == 0 && vibeic_xr_fetch_data_x == 0"
+        def matches(word, row):
+            return f"(({word} & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
         lines += [f"  wire vibeic_xr_fetched = vibeic_xr_released && {fetched};",
                   f"  always @* if (vibeic_xr_fetched) declared_isa: assume ({legal});",
-                  "  reg vibeic_xr_store_seen = 0;",
-                  f"  always @($global_clock) if (vibeic_xr_fetched && ({store})) vibeic_xr_store_seen <= 1;"]
-        for number, (strobe, level) in enumerate(fetch.get("strobes") or []):
-            s = index_of[strobe]
-            lines.append(f"  always @* if (vibeic_xr_released) store_reaches_strobe_{number}: "
-                         f"cover (vibeic_xr_store_seen && vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {level});")
+                  "  reg [31:0] vibeic_xr_insn = 0;",
+                  "  reg vibeic_xr_insn_known = 0;",
+                  "  always @($global_clock) if (vibeic_xr_fetched) begin vibeic_xr_insn <= vibeic_xr_fetch_data_d; "
+                  "vibeic_xr_insn_known <= 1; end"]
+        bound = set(tags.values())
+        if "address" in bound:
+            low = fetch["alignment"]["fetch_alignment_bytes"].bit_length() - 2
+            lines.append("  always @* if (vibeic_xr_released && vibeic_xr_fetch_valid_d && vibeic_xr_fetch_valid_x == 0 && "
+                         f"vibeic_xr_fetch_address_x[{low}:0] == 0) fetch_aligned: assume (vibeic_xr_fetch_address_d[{low}:0] == 0);")
+        if {"daddr", "dvalid"} <= bound:
+            for row in fetch["encodings"]:
+                if row.get("access_bytes", 1) > 1:
+                    low = row["access_bytes"].bit_length() - 2
+                    lines.append(f"  always @* if (vibeic_xr_released && vibeic_xr_insn_known && {matches('vibeic_xr_insn', row)} && "
+                                 "vibeic_xr_fetch_dvalid_d && vibeic_xr_fetch_dvalid_x == 0 && "
+                                 f"vibeic_xr_fetch_daddr_x[{low}:0] == 0) aligned_{_label(row['name'])}: "
+                                 f"assume (vibeic_xr_fetch_daddr_d[{low}:0] == 0);")
+        for row in fetch["encodings"]:
+            if row.get("class") != "store":
+                continue
+            seen = f"vibeic_xr_seen_{_label(row['name'])}"
+            lines += [f"  reg {seen} = 0;",
+                      f"  always @($global_clock) if (vibeic_xr_fetched && {matches('vibeic_xr_fetch_data_d', row)}) {seen} <= 1;"]
+            for strobe, level in fetch.get("strobes") or []:
+                s = index_of[strobe]
+                lines.append(f"  always @* if (vibeic_xr_released) {_label(row['name'])}_reaches_{_label(strobe)}: "
+                             f"cover ({seen} && vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {level});")
     lines.append("  always @* if (vibeic_xr_released) begin")
     for index, (name, _) in enumerate(unknown):
         if name in qualified:
@@ -276,7 +326,7 @@ def prove(project, directory, commands, rtl_inputs):
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
-            + (f"expose w:{fetch['data']} w:{fetch['valid']}\n" if "data" in fetch else "")
+            + ("expose " + " ".join(f"w:{name}" for name in fetch["signals"].values()) + "\n" if "data" in fetch else "")
             + "memory_map\nasync2sync\n"
             "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
@@ -296,9 +346,10 @@ def prove(project, directory, commands, rtl_inputs):
         row.update(exit_code=elaborated.returncode, detail="Yosys xprop could not encode the RTL.")
         return {"row": row, "reports": reports, "detail": "X-after-reset: " + row["detail"]}
     module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
-    exposed = [(name, width_) for name, width_ in unknown if "data" in fetch and name in (fetch["data"], fetch["valid"])]
-    if "data" in fetch and len(exposed) != 2:
-        fetch = {"not_applied": f"the declared fetch binding {fetch['data']}/{fetch['valid']} is not a signal of {top}"}
+    exposed = [(name, width_) for name, width_ in unknown if "data" in fetch and name in fetch["signals"].values()]
+    if "data" in fetch and len(exposed) != len(fetch["signals"]):
+        fetch = {"not_applied": "the declared bindings " + ", ".join(sorted(fetch["signals"].values()))
+                                + f" are not all signals of {top}"}
     unknown = [item for item in unknown if item not in exposed]
     if "data" not in fetch:
         exposed = []
@@ -364,7 +415,7 @@ def prove(project, directory, commands, rtl_inputs):
                            fetch if "data" in fetch else None, exposed)
     row["payload_qualified_by_strobe"] = {name: value[0] for name, value in sorted(qualified.items())}
     row["instruction_stream_convention"] = (
-        {key: fetch[key] for key in ("convention", "base", "extensions", "data", "valid", "document_lines")}
+        {key: fetch[key] for key in ("convention", "base", "extensions", "data", "valid", "document_lines", "alignment")}
         if "data" in fetch else {"applied": False, "reason": fetch["not_applied"]})
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
@@ -392,7 +443,9 @@ def prove(project, directory, commands, rtl_inputs):
         cover_status = cover_words[0] if cover_words else "NOT_MEASURED"
         if not fetch["strobes"]:
             cover_status = "NOT_MEASURED"
-        row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"))
+        row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"),
+            assumptions=["fetched word (known, when fetch valid) is a valid encoding of the declared ISA",
+                         *fetch["alignment"].get("expressed", [])])
         reports += [cover_deck, *sorted(cover.glob("*.txt")), *sorted(cover.rglob("trace*.vcd"))]
         if status == "PASS" and cover_status != "PASS":
             status = "NOT_MEASURED"
@@ -411,8 +464,13 @@ def prove(project, directory, commands, rtl_inputs):
                  if qualified else "")
               + (f"; under disclosed convention {FETCH_CONVENTION}: every fetched word at {fetch['data']} "
                  f"(when {fetch['valid']}) is a valid {fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding "
-                 f"(documents {', '.join(fetch['document_lines'])}); vacuity cover (store fetched, write strobe active "
-                 f"within {COVER_DEPTH} steps): {cover_status}"
+                 f"(documents {', '.join(fetch['document_lines'])})"
+                 + ("; EEI-dependent behaviours the documents do not define are excluded: "
+                    + (", ".join(fetch["alignment"]["expressed"]) or "none expressible from declared bindings")
+                    + f" (documents/declaration {', '.join(fetch['alignment']['document_lines'])})"
+                    if fetch["alignment"].get("applied") else f"; EEI exclusions off: {fetch['alignment']['reason']}")
+                 + f"; vacuity covers (each store encoding fetched, then the write strobe active, within {COVER_DEPTH} steps): "
+                 f"{cover_status}"
                  if "data" in fetch else "") + ".")
     if outside:
         detail += " OUT OF THIS PROOF SCOPE: " + "; ".join(

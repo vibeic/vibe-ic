@@ -235,6 +235,64 @@ def test_native_declared_isa_fetch_convention(tmp_path, case, bad, bind, status,
         assert convention["applied"] is False
 
 
+_LSU = """module dut(input clk, rst_n, go, input [31:0] instr, output reg we, output reg [7:0] wd);
+  reg [7:0] junk;
+  reg [31:0] ir;
+  reg v, dv;
+  reg [1:0] da;
+  always @(posedge clk) if (!go && instr[0]) junk <= instr[15:8];
+  always @(posedge clk) if (go) ir <= instr;
+  always @(posedge clk)
+    if (!rst_n) begin v <= 0; dv <= 0; we <= 0; wd <= 0; end
+    else begin
+      v <= go;
+      dv <= v && ir[6:0] == 7'h23;
+      da <= ir[8:7];
+      we <= dv;
+      wd <= (dv && ir[14:12] == 3'b010 && da != 0) ? junk : 8'h00;
+    end
+endmodule
+"""
+
+
+@pytest.mark.parametrize("declared_access, status", [(True, "PASS"), (False, "FAIL")])
+def test_native_misaligned_store_is_excluded_only_at_declared_data_access(tmp_path, declared_access, status):
+    """X only on a misaligned sw: excluded by the EEI clause when the data-bus address is declared."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _cpu_project(tmp_path, "1'b0")
+    rtl.write_text(_LSU)
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    if declared_access:
+        declaration["data_access"] = {"address": "da", "valid": "dv"}
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == status, row
+    convention = row["instruction_stream_convention"]
+    assert convention["alignment"]["applied"] is True
+    assert ("load/store effective address naturally aligned" in convention["alignment"]["expressed"]) is declared_access
+    if declared_access:
+        assert convention["vacuity_cover"] == "PASS"
+
+
+def test_eei_exclusions_switch_off_on_declared_misaligned_behaviour_or_trap(tmp_path):
+    from formal_x_after_reset import instruction_fetch_assumption
+
+    _cpu_project(tmp_path, "1'b0")
+    assert instruction_fetch_assumption(tmp_path)["alignment"]["applied"] is True
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\nMisaligned loads are supported in hardware.\n")
+    assert "misaligned" in instruction_fetch_assumption(tmp_path)["alignment"]["reason"]
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\n")
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    declaration["WITH_CSR"] = 1
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    assert "trap" in instruction_fetch_assumption(tmp_path)["alignment"]["reason"]
+
+
 def test_fetch_convention_needs_declared_isa_binding_and_no_trap_promise(tmp_path):
     from formal_x_after_reset import instruction_fetch_assumption
 
