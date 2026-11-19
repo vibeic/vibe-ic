@@ -1,0 +1,935 @@
+{
+ "rule": "vibe-ic#2051: no numeric wall-clock limit on tool work; see test_no_new_wall_clock_on_tool_work.py",
+ "allowed": [
+  {
+   "file": "_container_exec.py",
+   "line": "_docker`` invokes ngspice, with ``timeout=5``:",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_container_exec.py",
+   "line": "capture_output=True, text=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_container_exec.py",
+   "line": "container, \"timeout\", \"-k\", str(int(kill_grace_s)),",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "_container_exec.py",
+   "line": "docker exec <container> timeout -k <kill_grace> <deadline> bash -lc <cmd>",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "_container_exec.py",
+   "line": "side `timeout -k 5 <deadline>`, which is a raw clock kill of a job that may",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "_designs_root.py",
+   "line": "timeout=20)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_docker_memory.py",
+   "line": "capture_output=True, text=True, timeout=15)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_docker_memory.py",
+   "line": "ps = run([\"docker\", \"ps\", \"-q\"], capture_output=True, text=True, timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_eda_image.py",
+   "line": "timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_eda_pin.py",
+   "line": "timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "capture_output=True, text=True, timeout=15,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "capture_output=True, text=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "capture_output=True, text=True, timeout=300)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "capture_output=True, timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "def _raw_exec(container, probe, timeout=30):",
+   "count": 1,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "def run(self, script, env, *, path_keys=(), timeout=1800):",
+   "count": 2,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "_klayout_launch.py",
+   "line": "def run_argv(self, argv, env, *, timeout=1800):",
+   "count": 2,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "_pdk_layer_authority.py",
+   "line": "capture_output=True, text=True, timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_pdk_layer_authority.py",
+   "line": "capture_output=True, text=True, timeout=180)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_release_docs_build.py",
+   "line": "capture_output=True, text=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "_seal_ring_margin.py",
+   "line": "rc, out, _err = run_argv([\"sh\", \"-c\", cmd], {}, timeout=180)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "_watchdog.py",
+   "line": "proc.wait(timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "\"-log route.log route.tcl\", timeout=14400)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "\"python3 -c \" + shlex.quote(script), timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"cd {shlex.quote(stage.path or '.')} && ls -1 *.mag\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"ls -1 {legacy_arg} 2>/dev/null | sort\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"ls -1d {glob_arg} 2>/dev/null | sort\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"test -f {shlex.quote(candidate)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"test -f {shlex.quote(full)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "f\"{shlex.quote(cells[key]['cell'] + '.mag')}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc, out, _ = stage.sh(f\"cat {shlex.quote(lp)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc, out, _ = stage.sh(f\"ls {shlex.quote(directory)}/*.tcl\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc, text, _ = stage.sh(f\"cat {shlex.quote(cp)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc, text, err = stage.sh(f\"cat {shlex.quote(path)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc2, txt, _ = stage.sh(f\"cat {shlex.quote(path)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc_root, root, _ = stage.sh('printf \"%s\" \"${PDK_ROOT:-}\"', timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "rc_tool, _, _ = stage.sh(\"command -v magic\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_layout_emit.py",
+   "line": "timeout=120)[0] == 0):",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a5_pdk_device_limits.py",
+   "line": "capture_output=True, text=True, timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a6_drc_attribute.py",
+   "line": "f\"-rd run_mode=deep -rd threads=4\", timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "analog_a6_drc_attribute.py",
+   "line": "f\"{tag}.tcl\", timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "analog_a6_drc_attribute.py",
+   "line": "rc_tool, _, _ = stage.sh(\"command -v magic\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_a6_native_pv.py",
+   "line": "-- a bare `subprocess.run(timeout=600)` with no supervision, no",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_corner_admission.py",
+   "line": "capture_output=True, text=True, check=False, timeout=15)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_corner_admission.py",
+   "line": "timeout=15)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_geometry_admission.py",
+   "line": "capture_output=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "[\"docker\", \"cp\", f\"{self.container}:{src}\", str(dst)], timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "[\"docker\", \"cp\", str(src), f\"{self.container}:{dst}\"], timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "_ce.docker_exec_argv(self.container, \"mktemp\", \"-d\"), timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "f\"{shlex.quote(root)} 2>/dev/null | head -32\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "if stage.sh(\"command -v magic >/dev/null 2>&1\", timeout=60)[0] != 0:",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "rc, declared = stage.sh('printf %s \"${PDK_ROOT:-}\"', timeout=60)[:2]",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "return self.sh(f\"test -e {shlex.quote(path)}\", timeout=60)[0] == 0",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_hardmacro_gds_emit.py",
+   "line": "timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_loop_liveness_samples_emit.py",
+   "line": "timeout=0)  # no clock: progress-supervised (vibe-ic#2051)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_pdk_availability.py",
+   "line": "capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_pdk_deck_context.py",
+   "line": "capture_output=True, text=True, timeout=30,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "analog_real_corner_sweep.py",
+   "line": "def _docker(container, cmd, timeout=120):",
+   "count": 1,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "benchmark_setup.py",
+   "line": "capture_output=True, text=True, timeout=5).stdout",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "caravel_wrapper_harden_driver.py",
+   "line": "capture_output=True, text=True, timeout=15)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "caravel_wrapper_harden_driver.py",
+   "line": "timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "container_image_provenance.py",
+   "line": "capture_output=True, text=True, timeout=30,",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "\"--json-args\", \"{}\"], timeout=60)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "\"--json-args\", args], timeout=300, env=env)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "\"--json-args\", json.dumps({\"cmd_byte\": \"0xFF\"})], timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "*[str(f) for f in files]], cwd=tdp, timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "_rc, out, _err = _docker_exec(container, script, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "_rc, out, _err = _run([\"bash\", \"-lc\", script], timeout=30)",
+   "count": 1,
+   "class": "C: _run is progress-supervised (number = stall grace)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "capture_output=True, text=True, timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "capture_output=True, text=True, timeout=10,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "capture_output=True, text=True, timeout=5,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "container, f\"command -v {tool} >/dev/null 2>&1\", timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "rc, out, err = _run([\"python3\", str(gate), str(project)], timeout=60)",
+   "count": 1,
+   "class": "C: _run is progress-supervised (number = stall grace)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "rc, out, err = _run(cmd, timeout=1800)",
+   "count": 1,
+   "class": "C: _run is progress-supervised (number = stall grace)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "rc, out, err = _run(cmd, timeout=60)",
+   "count": 1,
+   "class": "C: _run is progress-supervised (number = stall grace)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "timeout=10,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "design_one_shot_runner.py",
+   "line": "timeout=30)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "[\"sh\", \"-c\", f\"ls {techdir}/*.lyt 2>/dev/null\"], {}, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "rc, out, err = runner.run_argv(argv, env, timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "rc, sout, serr = runner.run_argv(argv, env, timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "timeout=1800)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "die_finishing_gen.py",
+   "line": "timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "_rc, out, _err = self.sh(f\"ls -1d {pattern} 2>/dev/null\", timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "answer to that was a container-side `timeout -k 5 <deadline>`, which",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "f\"{self.container}:{dst}\"], timeout=300)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "rc, out, _err = site.sh(f\"cat {shlex.quote(path)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "rc, out, err = _sh([\"magic\", \"--version\"], timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "rc, out, err = self.sh(\"magic --version\", timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "return self.sh(\"command -v magic >/dev/null 2>&1\", timeout=60)[0] == 0",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "str(dst)], timeout=300)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "digital_hardmacro_gen.py",
+   "line": "timeout=60)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "fault_atpg_run.py",
+   "line": "\"-c\", (f\"timeout -k {_CE.DEFAULT_KILL_GRACE_S} {deadline} bash -c \"",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "fault_atpg_run.py",
+   "line": "(f\"timeout -k {_CE.DEFAULT_KILL_GRACE_S} {deadline} bash -c \"",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "fault_atpg_run.py",
+   "line": "production-sized budget to a launcher — `timeout=1800` in a test is a",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "fault_atpg_run.py",
+   "line": "project, [\"fault\", \"atpg\", \"--help\"], timeout=120, pdk_dir=pdk_dir)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "fault_atpg_run.py",
+   "line": "timeout=60, pdk_dir=pdk_dir)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "flow_ppa_record.py",
+   "line": "text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "formal_property_run.py",
+   "line": "cmd = _ce.docker_exec_argv(container, \"timeout\", \"-k\", str(_CE.DEFAULT_KILL_GRACE_S), str(int(timeout)), \"bash\", \"-lc\", inner)",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "formal_property_run.py",
+   "line": "p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "gen_program_inventory.py",
+   "line": "capture_output=True, text=True, timeout=600)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "gen_program_inventory.py",
+   "line": "capture_output=True, timeout=180)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "glitch_noise.py",
+   "line": "return run([\"timeout\", \"-k\", \"10\", f\"{max(1, int(left))}\", *argv], cwd)",
+   "count": 1,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "klayout_pdk_lvs.py",
+   "line": "cp.wait(timeout=5)",
+   "count": 2,
+   "class": "C: declared-budget path only"
+  },
+  {
+   "file": "klayout_pdk_lvs.py",
+   "line": "text=True, timeout=30)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "container, \"printf '%s\\\\n' \\\"${PDK_ROOT:-}\\\"\", timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "container, f\"sha256sum -- {shlex.quote(path)} 2>/dev/null\", timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "r = _docker(container, cmd, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "r = _docker(container, f\"test -f {shlex.quote(path)}\", timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "rc, out, _ = _docker_exec_raw(container, \"yosys -V 2>/dev/null\", timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "return _docker(container, \"true\", timeout=30).returncode == 0",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "lec_run.py",
+   "line": "timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "librelane_contract.py",
+   "line": "capture_output=True, text=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "metal_fill_emit.py",
+   "line": "timeout=3600)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "metal_fill_emit.py",
+   "line": "timeout=900)",
+   "count": 1,
+   "class": "C: recorded budget of a supervised launcher (_klayout_launch / Stage)"
+  },
+  {
+   "file": "milstd1553_protocol_synth.py",
+   "line": "\"BC no-response timeout = 14 µs.\",",
+   "count": 1,
+   "class": "not a tool clock (protocol/instrument text)"
+  },
+  {
+   "file": "milstd1553_protocol_synth.py",
+   "line": "\"No-response timeout = 14 µs of bus quiet after the last command word → BC declares 'no response' and may retry on Bus B.\",",
+   "count": 1,
+   "class": "not a tool clock (protocol/instrument text)"
+  },
+  {
+   "file": "mixed_signal_top_lvs_run.py",
+   "line": "container, f\"test -d {shlex.quote(str(project))}\", timeout=15)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "mixed_signal_top_lvs_run.py",
+   "line": "def _docker_exec(container, cmd, timeout=600, *, marker=None, log_path=None):",
+   "count": 1,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "mixed_signal_top_lvs_run.py",
+   "line": "def _docker_exec_raw(container, cmd, timeout=600):",
+   "count": 1,
+   "class": "C: wrapper default (stall grace / recorded budget)"
+  },
+  {
+   "file": "mixed_signal_top_lvs_run.py",
+   "line": "if _docker_exec(container, f\"test -f {shlex.quote(p)}\", timeout=10)[0] != 0]",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "mixed_signal_top_lvs_run.py",
+   "line": "timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "modbus_protocol_synth.py",
+   "line": "\"T_1p5_chars_RTU\":  \"Inter-character timeout = 1.5 character times.\",",
+   "count": 1,
+   "class": "not a tool clock (protocol/instrument text)"
+  },
+  {
+   "file": "pad_parametric.py",
+   "line": "capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "pdk_analog_characterize.py",
+   "line": "_ars._docker(a.container, f\"rm -rf {_sh_quote(stage)}\", timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "pdk_analog_characterize.py",
+   "line": "f\"| base64 -d > {_sh_quote(path)}\", timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "pdk_analog_characterize.py",
+   "line": "timeout=60)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "phase3_one_shot_runner.py",
+   "line": "argv, capture_output=True, text=True, timeout=30,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "phase3_one_shot_runner.py",
+   "line": "capture_output=True, text=True, timeout=10,",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "phase3_one_shot_runner.py",
+   "line": "capture_output=True, text=True, timeout=120)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "phase3_one_shot_runner.py",
+   "line": "container, f\"{shlex.quote(tool)} {flag} 2>&1\", timeout=25)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "ppa_area_threshold_check.py",
+   "line": "\"{{range .Mounts}}{{.Source}}|{{.Destination}}\\n{{end}}\"], timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "ppa_area_threshold_check.py",
+   "line": "_docker_exec(container, f\"rm -rf {stage}\", timeout=20)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "ppa_area_threshold_check.py",
+   "line": "f\"{container}:{stage}/{base}\"], timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "ppa_area_threshold_check.py",
+   "line": "timeout=10)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "ppa_area_threshold_check.py",
+   "line": "timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "provenance_logger.py",
+   "line": "version_cmd, shell=True, capture_output=True, text=True, timeout=30,  # nosec B602 — trusted version probe",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "rtl_final_bundle_integrity.py",
+   "line": "timeout=30, check=False)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "scope_periodic_pulse_check.py",
+   "line": "inst.timeout = 10  # seconds",
+   "count": 1,
+   "class": "not a tool clock (protocol/instrument text)"
+  },
+  {
+   "file": "serial_scan_stil.py",
+   "line": "capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "serial_scan_stil.py",
+   "line": "usage = subprocess.run([reader, \"--help\"], capture_output=True, text=True, timeout=60)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "si_mcf_sta.py",
+   "line": "capture_output=True, text=True, timeout=30)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "spice_correlation_check.py",
+   "line": "raw = _container_stdout(container, scan, timeout=180) or \"\"",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "spice_correlation_check.py",
+   "line": "return _container_stdout(container, f\"cat {shlex.quote(path)}\", timeout=180)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "spice_correlation_check.py",
+   "line": "timeout=60)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "\"--format\", \"{{index .RepoDigests 0}}\"], timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "image, *prefix, *command], timeout=600)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "prc, _, perr = _run([\"docker\", \"pull\", image], timeout=3600)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "rc, out, err = _run([\"docker\", \"image\", \"inspect\", image], timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "return _run(command, timeout=600)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "submission_template_fetch.py",
+   "line": "timeout=120)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "tapeout_readiness_check.py",
+   "line": "capture_output=True, text=True, timeout=3600)",
+   "count": 1,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  },
+  {
+   "file": "tapeout_readiness_check.py",
+   "line": "capture_output=True, text=True, timeout=60)",
+   "count": 2,
+   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
+  }
+ ]
+}
