@@ -136,6 +136,14 @@ def test_pragma_tokens_outside_a_pragma_comment_are_not_pragmas():
     assert fpr.unreadable_observers(text) == ["// @observe wires stay outside the ifdef"]
     assert [t["name"] for t in fpr.parse_harness_pragmas(text)["tasks"]] == ["spec_prove"]
 
+def test_a_second_comment_inside_a_pragma_comment_is_not_a_pragma():
+    text = ("// @observe a = dut.b // @task fake prove\n"
+            "// @task spec prove depth=4 -- -DX // the define list ends here\n")
+    assert fpr.parse_observers(text) == [("a", "dut.b")]
+    assert fpr.unreadable_observers(text) == []
+    tasks = fpr.parse_harness_pragmas(text)["tasks"]
+    assert [(t["name"], t["defines"]) for t in tasks] == [("spec", "-DX")]
+
 def test_high_layer_c_the_observer_wire_is_injective():
     assert fhg._obs_wire("a__b") == "vibeic_obs_a__b"
     for bad in ("a$b", r"\esc", "u.q", "pipe[0]"):

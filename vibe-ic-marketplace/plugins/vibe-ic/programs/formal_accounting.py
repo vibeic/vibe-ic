@@ -248,8 +248,12 @@ def _enable_cover_parents(cover_dir: Path) -> dict[str, str]:
             if len(group.get("assert", [])) == len(group.get("cover", [])) == 1}
 
 
-def account(project: Path, tasks: list[dict]) -> dict:
-    """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
+def account(project: Path, tasks: list[dict], controls: dict | None = None) -> dict:
+    """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}].
+
+    controls: {(deck, task, name): formal_nonvacuity result}. When given, a
+    bound assertion is PROVEN for a requirement only if its control found a
+    design mutant that falsifies it."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
     enables, sources, counterexamples, enable_checks = {}, {}, {}, {}
     # Task variants can report the same assertion. A short HDL label is not
@@ -384,13 +388,22 @@ def account(project: Path, tasks: list[dict]) -> dict:
         # A label is only a display name. A trace without an exact assertion
         # binding has no authority to pick a deck or task, even if it is unique,
         # and a binding to an assertion other than the traced property is no proof of it.
-        states = []
+        states, bound, checked = [], [], {}
         for trace in matches:
             binding = trace["native_assertion"]
             if binding and _short(binding["name"]) != _short(trace["property"]):
                 binding = None
-            values = exact.get(tuple(binding[key] for key in ("deck", "task", "name")), ()) if binding else ()
-            states.append(values[0] if len(values) == 1 else "UNKNOWN")
+            key = tuple(binding[k] for k in ("deck", "task", "name")) if binding else None
+            values = exact.get(key, ()) if binding else ()
+            state = values[0] if len(values) == 1 else "UNKNOWN"
+            if state == "PROVEN":
+                bound.append(binding)
+                if controls is not None:
+                    checked[binding["name"]] = controls.get(key) or {"falsified": False}
+                    if not checked[binding["name"]].get("falsified"):
+                        # No design mutant falsifies it: the proof says nothing about the design.
+                        state = "UNKNOWN"
+            states.append(state)
         if not linked:
             status = "NO_PROPERTY"
         elif "REFUTED" in states:
@@ -401,7 +414,9 @@ def account(project: Path, tasks: list[dict]) -> dict:
             status = "PROVEN"
         else:
             status = "BOUNDED_OR_UNKNOWN"
-        requirements.append({**row, "properties": linked, "status": status,
+        requirements.append({**row, "properties": linked, "status": status, "native_assertions": bound,
+                             **({"mutation_control": {name: {k: v for k, v in result.items() if k != "records"}
+                                                      for name, result in checked.items()}} if checked else {}),
                              "non_vacuity": {name: non_vacuity[name] for name in linked if name in non_vacuity},
                              "verdict": (status if status in {"PROVEN", "REFUTED"} else
                                          "NOT_MEASURED" if row["must_prove"] else "OBSERVED")})
