@@ -323,7 +323,18 @@ def test_a_sequential_pin_counts_only_where_liberty_lets_it_act():
     assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 0, "SX": 0})  # D deselected: next_state = IQ
     assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 1, "SX": 1})
     assert glitch.sensitised(cell, "D", {"DE": 1, "CLK": 0, "SX": 0})
-    assert glitch.sensitised(cell, "DE", {"D": 0, "CLK": 1, "SX": 0})  # acts when the stored state is 1
+    # clocked on CLK: with CLK at its active level the master holds, so no data-type pin acts
+    assert not glitch.sensitised(cell, "D", {"DE": 1, "CLK": 1, "SX": 0})
+    assert not glitch.sensitised(cell, "DE", {"D": 0, "CLK": 1, "SX": 0})
+    assert glitch.sensitised(cell, "DE", {"D": 0, "CLK": 0, "SX": 0})  # transparent phase, stored state 1
+    falling = _enable_flop()
+    falling["state"]["IQ"] = falling["state"]["IQN"] = dict(falling["state"]["IQ"], clocked_on="!CLK")
+    assert glitch.sensitised(falling, "D", {"DE": 1, "CLK": 1, "SX": 0})
+    assert not glitch.sensitised(falling, "D", {"DE": 1, "CLK": 0, "SX": 0})
+    latch = {"pins": {"D": {"direction": "input"}, "G": {"direction": "input"}, "Q": {"direction": "output", "function": "IQ"}},
+             "state": {"IQ": {"kind": "latch", "data_in": "D", "enable": "G"}, "_names": [["IQ", "IQN"]]}}
+    assert glitch.sensitised(latch, "D", {"G": 1}) and not glitch.sensitised(latch, "D", {"G": 0})
+    assert glitch.sensitised(latch, "G", {"D": 1})  # the enable keeps the stored-state rule
     assert glitch.sensitised(cell, "CLK", {"D": 0, "DE": 0, "SX": 0})  # clocked_on names it
     assert not glitch.sensitised(cell, "SX", {"D": 1, "DE": 1, "CLK": 0})  # no expression uses it
     assert glitch.sensitised({"pins": {"A": {"direction": "input"}}, "state": {}}, "A", {})  # combinational
@@ -367,10 +378,70 @@ def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets
         return SimpleNamespace(returncode=0, stdout="", stderr="")
     margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
                                              "VDD", "VSS", tmp_path, run, tmp_path)
-    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 4  # DE=0 vectors left out
+    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 6  # DE=0, and CLK=1 (master holding), left out
     assert margins[("eflop", "D", "low")] == pytest.approx(0.1875, abs=0.02)
-    assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 4  # only the DE=1 combinations were simulated
+    assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 2  # only DE=1 with CLK=0 (SX 0/1) was simulated
     case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": margins[("eflop", "D", "low")],
                            "bound_v": None, "state_changing_input": False}]}
     glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}})
     assert case["verdict"] == "FAIL"
+
+
+def _dc_run(threshold):
+    """ngspice standing in for the DC deck: every probed curve switches at `threshold` V."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            down = "dc_down" in wave
+            rows = []
+            for i in range(401):
+                x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([5.0 if x < threshold else 0.0] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    return run
+
+
+def _plain_flop():
+    cell = _enable_flop()
+    del cell["pins"]["SX"]
+    return cell
+
+
+def test_negative_control_the_only_valid_phase_curve_with_a_low_margin_still_fails(tmp_path):
+    devices = {"eflop": (["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2])}
+    libs = [{"voltage": 5.0, "cells": {"eflop": _plain_flop()}, "time_s": 1e-9}]
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, _dc_run(0.3), tmp_path)
+    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 3  # only DE=1, CLK=0 is the valid phase
+    low = margins[("eflop", "D", "low")]
+    assert low == pytest.approx(0.2875, abs=0.02)
+    case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": low, "bound_v": None,
+                           "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 0.4, "receivers_v": {"u/D": 0.4}})
+    assert case["verdict"] == "FAIL"
+
+
+def test_curves_that_only_jump_at_the_first_sweep_step_give_no_margin(tmp_path):
+    devices = {"eflop": (["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2])}
+    libs = [{"voltage": 5.0, "cells": {"eflop": _plain_flop()}, "time_s": 1e-9}]
+    # every curve flips between the first two sweep points of both sweeps: a storage state, not a threshold
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            down = "dc_down" in wave
+            rows = []
+            for i in range(401):
+                x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
+                y = (5.0 if i == 0 else 0.0) if not down else (0.0 if i == 0 else 5.0)
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    record = detail["pins"]["eflop/D"]
+    assert ("eflop", "D", "low") not in margins and record["vil"] is None
+    assert record["first_step_jumps"] == 2 and "first sweep step" in record["reason"]
+    assert glitch.first_step_jump([0, 0.0125, 0.025], [5, 0, 0]) and not glitch.first_step_jump([0, 0.0125, 0.025], [5, 5, 5])
