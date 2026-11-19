@@ -87,19 +87,20 @@ as an `L22.<name>` obligation. For each one:
 - Put `source` and `line` of the requirement in the disposition row; step 22
   traces the property to the requirement by them. The step credits the
   requirement only through the row's `native_assertion` (step 4).
-- Declare the execution budget the property needs in the fragment
-  (`// @task prove prove timeout=<s>`, `// @task bmc bmc depth=<n>`). A
-  prove that does not finish leaves the requirement NOT_MEASURED; a refuted
-  property is a finding and is never rewritten to pass. A `//` comment that
-  starts with `@task` or `@observe` is a pragma, and a malformed one is
-  refused; the token anywhere else (later in a comment, in a block comment,
-  behind a second `//`) is not read.
-- Size the budget from measured cost. SPM (32-bit serial multiplier) with
-  `smtbmc bitwuzla`, depth 40: run alone, the base case took 15-60 s per step
-  and the whole k-induction proof about 580 s. With several proofs sharing the
-  host's CPUs the same task reached `timeout=900` and read TIMEOUT
-  (NOT_MEASURED), so leave that margin. The `formal_verification` row itself
-  stops a run at 1500 s.
+- Declare the tasks the property needs in the fragment
+  (`// @task prove prove depth=<n>`, `// @task bmc bmc depth=<n>`). Do NOT
+  declare a `timeout=`: a clock sized on one host reads TIMEOUT on a slower or
+  busier one (SPM spec_prove proved in ~454 s on one run and was cut at
+  `timeout=900` on a host at 100 % CPU). The pragma's `timeout=` is read and
+  not written into the deck; sby runs under progress supervision (`_watchdog`,
+  vibe-ic#2051) and is stopped only when it stops making progress. A run
+  budget exists only when the user's project declares one by writing sby's
+  own `timeout N` into its deck; when that fires the row is NOT_MEASURED,
+  never PASS or FAIL. A prove that does not finish leaves the requirement
+  NOT_MEASURED; a refuted property is a finding and is never rewritten to
+  pass. A `//` comment that starts with `@task` or `@observe` is a pragma, and
+  a malformed one is refused; the token anywhere else (later in a comment, in
+  a block comment, behind a second `//`) is not read.
 
 The PROGRAM `formal_property_run.py` emits the `.sby`, runs `sby` in the
 container, parses the transcript, and writes `formal/results.json` plus the

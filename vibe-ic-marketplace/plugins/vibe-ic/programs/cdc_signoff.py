@@ -216,17 +216,21 @@ def _deck(view, ports, models, cells, power, ground, voltage, transition, load, 
 def _simulate(deck_text, directory, name, timeout):
     path = Path(directory) / f"{name}.sp"
     path.write_text(deck_text)
+    # No clock (vibe-ic#2051): ngspice runs until it answers; only a stall
+    # (no CPU, I/O or output across the supervisor's looks) stops it.
+    # `timeout` is a declared budget and is recorded, never a kill.
+    import _progress_run as _pr
     try:
-        process = subprocess.run(["ngspice", "-b", str(path)], cwd=directory, capture_output=True,
-                                 text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+        process = _pr.run(["ngspice", "-b", str(path)], cwd=directory, capture_output=True,
+                          text=True, **({"hard_ceiling_s": float(timeout)} if timeout else {}))
+    except (OSError, _pr.Stalled):
         return None
     match = re.search(r"^\s*tq\s*=\s*([-+0-9.eE]+)", process.stdout, re.M)
     return float(match[1]) if match else None
 
 
 def characterize(view, ports, models, cells, power, ground, voltage, transition, load, directory,
-                 *, timeout=120) -> dict:
+                 *, timeout=None) -> dict:
     """tau and T_W of one flop at one corner by the standard bisection.
 
     For each data direction: bisect the data-to-clock offset to the balance
@@ -761,13 +765,18 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     # Its own runs: the formal step's command record (and verdict) stays the
     # harness's; a design whose crossings cannot be decoded gets no deck here
     # and step 20 reports that design's CDC result.
+    import _progress_run as _pr
     for ys, out in ((script, raw), (normalize, graph_path)):
+        # No clock (vibe-ic#2051): elaboration of a large design legitimately
+        # takes longer on a slower host; only a stall stops it.
         try:
-            with open(directory / (ys.stem + ".log"), "w") as log:
-                code = subprocess.run(["yosys", "-s", str(ys)], cwd=directory, stdout=log,
-                                      stderr=subprocess.STDOUT, timeout=1800).returncode
-        except (OSError, subprocess.TimeoutExpired):
+            done = _pr.run(["yosys", "-s", str(ys)], cwd=directory, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, errors="replace")
+        except (OSError, _pr.Stalled) as exc:
+            (directory / (ys.stem + ".log")).write_text(str(exc) + "\n")
             return None
+        (directory / (ys.stem + ".log")).write_text(done.stdout or "")
+        code = done.returncode
         if code or not out.is_file():
             return None
     try:
@@ -822,7 +831,7 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     script += ["opt -fast", "prep -top cdc_protocol"]
     # Every property is decided on its own (--keep-going) and a refuted one
     # leaves its counterexample trace (the default aigsmt replay).
-    deck.write_text("[tasks]\ncdc_prove\n\n[options]\nmode prove\ndepth 40\ntimeout 900\nmulticlock on\n\n"
+    deck.write_text("[tasks]\ncdc_prove\n\n[options]\nmode prove\ndepth 40\nmulticlock on\n\n"
                     "[engines]\nabc --keep-going pdr\n\n[script]\n" + "\n".join(script)
                     + f"\n\n[files]\n{harness}\n")
     return deck

@@ -12,7 +12,8 @@ bound assertion must FAIL on at least one mutant of the design logic:
    selector input (`mutate -ctrl`; selector 0 is the unmutated design), keeps
    only the bound assertion (`chformal -remove` on every other assertion and
    on the covers) and searches to the proof task's own depth, with the proof
-   task's own `timeout` (the formal program's default when it has none).
+   task's own `timeout` when the proof task declares one (none otherwise:
+   no clock is chosen here, vibe-ic#2051).
 
 The control is a measurement, not a verdict: a native FAIL of the bound
 assertion means it constrains the design; PASS, TIMEOUT, UNKNOWN, an error, no
@@ -28,7 +29,6 @@ from formal_accounting import native_properties, sby_options
 
 MUTATIONS = 64          # mutations listed per control (one selector value each)
 SEED = 1                # `mutate -list` seed: the same design gives the same mutants
-DEFAULT_TIMEOUT = 900   # formal_property_run's default run budget
 SELECTOR = "vibeic_mutsel"
 
 
@@ -52,7 +52,7 @@ def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -
                    if line.strip().startswith("smtbmc")), "smtbmc yices")
     width = max(1, len(mutations).bit_length())
     lines = ["[options]", "mode bmc", f"depth {depth}",
-             f"timeout {timeout[1] if timeout else DEFAULT_TIMEOUT}"]
+             *([f"timeout {timeout[1]}"] if timeout else [])]
     if re.search(r"(?m)^multiclock[ \t]+on", config):
         lines.append("multiclock on")
     lines += ["", "[engines]", engine, "", "[script]", f"read_rtlil {design_il.name}"]

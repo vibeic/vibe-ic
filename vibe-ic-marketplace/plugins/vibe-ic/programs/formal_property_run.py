@@ -1327,10 +1327,12 @@ def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,
             depth = t.get("depth") or bmc_depth
             opts += [f"{nm}: mode bmc", f"{nm}: depth {depth}"]
             engines.append(f"{nm}: {t.get('engine') or bmc_engine}")
-        if t.get("timeout"):
-            # bound a hard prove of a wide datapath so it reports an HONEST
-            # TIMEOUT (inconclusive) instead of hanging — never a fake proof.
-            opts.append(f"{nm}: timeout {t['timeout']}")
+        # A `timeout=` pragma is read and NOT written into the deck. It was
+        # sized from one host's measured cost, so the same proof read TIMEOUT
+        # on a busier host (SPM spec_prove: 454 s PASS, then NOT_MEASURED at
+        # 900 s). sby is supervised by forward progress (`_watchdog`); a
+        # budget exists only when the project writes sby's own `timeout N`
+        # into its deck, and that still reads NOT_MEASURED when it fires.
         defs = (t.get("defines") or "").strip()
         read_lines.append(
             f"{nm}: read_verilog -formal -sv {defs + ' ' if defs else ''}"
@@ -1674,7 +1676,7 @@ def _solver_supervision() -> Dict[str, object]:
     return kw
 
 
-def _run_sby_ambient(name: str, formal_dir: Path, timeout: int,
+def _run_sby_ambient(name: str, formal_dir: Path, timeout: Optional[int],
                      mem_limit_kb: Optional[int]) -> str:
     """Run sby from the AMBIENT PATH under the SAME two bounds as the container.
 
@@ -1693,7 +1695,8 @@ def _run_sby_ambient(name: str, formal_dir: Path, timeout: int,
     """
     cmd = local_bounded_argv(f"sby -f {name}", mem_limit_kb)
     try:
-        rc, out = _run_group_bounded(cmd, formal_dir, int(timeout))
+        rc, out = _run_group_bounded(
+            cmd, formal_dir, int(timeout) if timeout else int(_pr.HARD_CEILING_S))
     except FileNotFoundError:
         return "[formal_property_run] ERROR: sby/docker not found on PATH\n"
     if rc == _pr.RC_STALLED:
@@ -1715,7 +1718,7 @@ def _run_sby_ambient(name: str, formal_dir: Path, timeout: int,
 
 
 def _run_sby(sby_path: Path, formal_dir: Path, container: Optional[str],
-             timeout: int, mem_limit_kb: Optional[int] = None) -> str:
+             timeout: Optional[int], mem_limit_kb: Optional[int] = None) -> str:
     """Run `sby -f <sby>` in `formal_dir` and return the transcript. When
     `container` is set the run is `docker exec <container>` with the vibeic-eda
     tool PATH; otherwise sby is invoked from the ambient PATH. BOTH paths carry
@@ -1751,6 +1754,23 @@ def _run_sby(sby_path: Path, formal_dir: Path, container: Optional[str],
     _ul = f"ulimit -v {_lim}; " if _lim else ""
     inner = (f"{_ul}{path_export}; cd {formal_dir} && rm -rf {sby_path.stem} "
              f"&& sby -f {name}")
+    if timeout is None:
+        # NO CLOCK (vibe-ic#2051). No budget was declared, so the solver runs
+        # until it answers and is stopped only when every progress signal in
+        # the container (its CPU, its I/O, its output) sits still.
+        try:
+            p = _ce.run_in_container_supervised(container, inner)
+        except FileNotFoundError:
+            return (f"[formal_property_run] ERROR: No such container: "
+                    f"{container!r} — the `docker` CLI is not on PATH here, so no "
+                    f"container is reachable from this host\n")
+        out = (p.stdout or "") + (p.stderr or "")
+        if p.returncode == _ce.STALLED_RC:
+            out += (f"\n[formal_property_run] SOLVER STALLED: sby was stopped "
+                    f"after {_pr.DEFAULT_STALL_LOOKS} consecutive looks in which "
+                    f"its CPU, I/O and output ALL sat still. The proof is "
+                    f"INCONCLUSIVE — not disproved.\n")
+        return out
     cmd = _ce.docker_exec_argv(container, "timeout", "-k", str(_CE.DEFAULT_KILL_GRACE_S), str(int(timeout)), "bash", "-lc", inner)
     timeout = int(timeout) + _CE.CLIENT_GRACE_S
     try:
@@ -2796,7 +2816,7 @@ def run(project: Path, harness: Optional[Path] = None,
         rtl: Optional[List[Path]] = None, top: Optional[str] = None,
         sby: Optional[Path] = None, container: Optional[str] = _pin.default_container_name(),
         bmc_depth: int = 12, safety_depth: int = 20,
-        timeout: int = 900,
+        timeout: Optional[int] = None,
         invariant_harness: Optional[Path] = None,
         engine_backend: str = "auto",
         mem_limit_kb: Optional[int] = None,
@@ -2811,8 +2831,9 @@ def run(project: Path, harness: Optional[Path] = None,
     (`phase3/librelane_switch.json` `{"steps":{"5":"dual"}}`, read by
     `librelane_contract.selected_mode`), `direct` when absent.
 
-    `timeout` and `mem_limit_kb` are the RESOURCE CEILING the caller grants this
-    proof. `mem_limit_kb=None` derives an address-space ceiling from the host;
+    `timeout` is a run budget only when the caller DECLARES one (None, the
+    default, means no clock: sby is stopped only when every progress signal
+    sits still, vibe-ic#2051); `mem_limit_kb` is the memory ceiling. `mem_limit_kb=None` derives an address-space ceiling from the host;
     `0` is an explicit, sayable "do not bound". A run either ceiling stops comes
     back INCONCLUSIVE, carrying `resource_stop` (which resource, what limit,
     what the tool said) and `attempted` (the tasks that were dispatched) — never
@@ -3715,7 +3736,7 @@ def _cover_target_identity(project: Path, work: Path, task: dict) -> dict:
     return {'path': str(model.relative_to(project)), 'sha256': _sha256_file(model),
             'cell': name, 'type': cell['type'], 'source': source}
 
-def run_reachability(project: Path, *, container=None, timeout=60, mem_limit_kb=1048576,
+def run_reachability(project: Path, *, container=None, timeout=None, mem_limit_kb=1048576,
                      emit_only=False) -> dict:
     """Run only the missing normal cover tasks; retain original proof arms."""
     formal, results, sby, harness, plan, inputs = _reachability_inputs(project)
@@ -3841,7 +3862,9 @@ def main(argv=None) -> int:
                     help="docker container running SymbiYosys ('' = local)")
     ap.add_argument("--bmc-depth", type=int, default=12)
     ap.add_argument("--safety-depth", type=int, default=20)
-    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--timeout", type=int, default=None,
+                    help="a declared run budget (s); omitted = no clock, the "
+                         "solver is stopped only when it stops progressing")
     ap.add_argument("--mem-limit-kb", type=int, default=None,
                     dest="mem_limit_kb",
                     help="address-space ceiling (KiB) for the solver and every "
