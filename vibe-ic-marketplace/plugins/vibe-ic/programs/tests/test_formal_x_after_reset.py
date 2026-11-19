@@ -101,6 +101,28 @@ endmodule
     assert row["unknown_after_reset"] == (["q"] if observable else []), result
 
 
+def test_native_unreset_control_flop_still_fails_at_its_output(tmp_path):
+    """A mode flop left out of the reset holds its power-up value and steers an output: FAIL."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text("""module dut(input clk, rst_n, d, set, output busy);
+  reg q, mode;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) q <= 0; else q <= d;
+  always @(posedge clk) if (set) mode <= d;
+  assign busy = mode & q;
+endmodule
+""")
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["busy"], result
+
+
 def test_no_documented_reset_forms_no_proof(tmp_path):
     from formal_x_after_reset import prove
 
