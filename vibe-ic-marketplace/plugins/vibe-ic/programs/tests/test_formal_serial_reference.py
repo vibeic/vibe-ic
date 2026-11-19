@@ -103,11 +103,42 @@ def test_unrepresentable_declarations_hand_off(tmp_path, override, reason):
     assert "text" not in offer
 
 
+PORTS = [("clk", "input", ""), ("rst", "input", ""), ("a", "input", "[W-1:0]"),
+         ("b", "input", ""), ("y", "output", "")]
+
+
 def test_ports_missing_on_the_proven_module_hand_off(tmp_path):
-    offer = fsr.offer(_project(tmp_path), CLASS,
-                      module_ports=[("clk", "input"), ("rst", "input"), ("a", "input"),
-                                    ("b", "input"), ("p", "output")])
+    ports = PORTS[:-1] + [("p", "output", "")]
+    offer = fsr.offer(_project(tmp_path), CLASS, module_ports=ports, module_params={"W": "4"})
     assert offer["status"] == "HANDED_OFF" and "y" in offer["reason"], offer
+
+
+def test_matching_port_widths_on_the_proven_module_emit(tmp_path):
+    offer = fsr.offer(_project(tmp_path), CLASS, module_ports=PORTS, module_params={"W": "4"})
+    assert offer["status"] == "EMITTED", offer
+
+
+@pytest.mark.parametrize("ports,params", [
+    # declared N=4, the proven module's parallel operand elaborates wider: the
+    # hold guard would only see inputs whose upper operand bits are zero
+    pytest.param(PORTS[:2] + [("a", "input", "[7:0]")] + PORTS[3:], {}, id="wider-operand"),
+    pytest.param(PORTS, {"W": "8"}, id="parameter-default-differs"),
+    pytest.param(PORTS, {"W": "2*H"}, id="unresolvable-width"),
+    pytest.param(PORTS[:3] + [("b", "input", "[1:0]")] + PORTS[4:], {"W": "4"}, id="wide-serial-input"),
+])
+def test_port_widths_that_differ_from_the_declaration_hand_off(tmp_path, ports, params):
+    offer = fsr.offer(_project(tmp_path), CLASS, module_ports=ports, module_params=params)
+    assert offer["status"] == "HANDED_OFF" and "text" not in offer, offer
+
+
+def test_interface_declaring_a_wider_operand_hands_off(tmp_path):
+    project = _project(tmp_path)
+    path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    doc = json.loads(path.read_text())
+    doc["top_ports"][2] = {"name": "a", "direction": "input", "width": 8}
+    path.write_text(json.dumps(doc))
+    offer = fsr.offer(project, CLASS)
+    assert offer["status"] == "HANDED_OFF" and "a" in offer["reason"], offer
 
 
 def test_async_reset_hands_off(tmp_path):
@@ -119,20 +150,47 @@ def test_async_reset_hands_off(tmp_path):
     assert fsr.offer(project, CLASS)["status"] == "HANDED_OFF"
 
 
+CONTRACT = {"unresolved_obligations": [{"id": "L22.x", "layer": "L22", "source": "s",
+                                        "description": "d"}], "property_denominator": 1}
+
+
+def _request(project, offer):
+    fhg._write_property_contract(project, dict(CONTRACT), program_reference=offer)
+    return json.loads((project / "formal" / fhg.AUTHORING_REQUEST).read_text())
+
+
 def test_authoring_request_carries_the_offer_only_when_emitted(tmp_path, monkeypatch):
     project = _project(tmp_path)
     monkeypatch.setattr(fhg._pl, "formal_dir", lambda p: p / "formal")
-    contract = {"unresolved_obligations": [{"id": "L22.x", "layer": "L22",
-                                            "source": "s", "description": "d"}],
-                "property_denominator": 1}
-    offer = fsr.offer(project, CLASS)
-    fhg._write_property_contract(project, dict(contract), program_reference=offer)
-    request = json.loads((project / "formal" / fhg.AUTHORING_REQUEST).read_text())
-    assert request["program_reference"]["property"] == fsr.PROPERTY
+    assert _request(project, fsr.offer(project, CLASS))["program_reference"]["property"] == fsr.PROPERTY
     shutil.rmtree(project / "formal")
-    fhg._write_property_contract(project, dict(contract))
-    request = json.loads((project / "formal" / fhg.AUTHORING_REQUEST).read_text())
-    assert "program_reference" not in request
+    assert "program_reference" not in _request(project, None)
+
+
+def test_kept_request_follows_the_programs_current_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(fhg._pl, "formal_dir", lambda p: p / "formal")
+    project = _project(tmp_path)
+    first = fsr.offer(project, CLASS)
+    assert _request(project, first)["program_reference"] == first
+    # the same offer keeps the request text, and with it the answered identity
+    before = (project / "formal" / fhg.AUTHORING_REQUEST).read_text()
+    _request(project, first)
+    assert (project / "formal" / fhg.AUTHORING_REQUEST).read_text() == before
+    # a changed declaration replaces the offer
+    changed = fsr.offer(_project(tmp_path / "later", latency_cycles=3), CLASS)
+    assert changed["fields"]["latency"] == 2
+    assert _request(project, changed)["program_reference"] == changed
+    # a hand-off withdraws it
+    assert "program_reference" not in _request(project, None)
+
+
+def test_request_written_without_an_offer_keeps_its_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(fhg._pl, "formal_dir", lambda p: p / "formal")
+    project = _project(tmp_path)
+    _request(project, None)
+    before = (project / "formal" / fhg.AUTHORING_REQUEST).read_text()
+    _request(project, fsr.offer(project, CLASS))
+    assert (project / "formal" / fhg.AUTHORING_REQUEST).read_text() == before
 
 
 def _prove(tmp: Path, dut: str, text: str, refute: bool = False) -> str:

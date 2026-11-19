@@ -879,7 +879,9 @@ def _program_reference(project: Optional[Path], iface: "ModuleIface") -> Optiona
         return None
     import formal_serial_reference as _fsr
     try:
-        offer = _fsr.offer(project, module_ports=[(p.name, p.direction) for p in iface.ports])
+        offer = _fsr.offer(project,
+                           module_ports=[(p.name, p.direction, p.width) for p in iface.ports],
+                           module_params=dict(iface.params))
     except Exception:  # an optional offer never stops the harness
         return None
     return offer if offer.get("status") == "EMITTED" else None
@@ -927,6 +929,11 @@ def _write_property_contract(project: Optional[Path], contract: dict,
                     and all(original.get(k) == request.get(k) for k in
                             ("missing_declarations", "declaration_root", "declaration_root_present",
                              "declaration_root_error", "unreadable_declarations"))
+                    # A kept request never offers a program reference other than
+                    # the program's current output (a request written without
+                    # one keeps none).
+                    and original.get("program_reference") in (
+                        None, request.get("program_reference"))
                     and all(str(r.get("id")) in original_rows and all(
                         original_rows[str(r.get("id"))].get(k) == r.get(k)
                         for k in ("id", "layer", "source", "description")) for r in unresolved)):

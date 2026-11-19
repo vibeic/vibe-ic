@@ -775,18 +775,23 @@ margin, else the Liberty noise groups, else the PDK cell's DC transfer curve):
 2. otherwise a PDK-cell ngspice deck with every aggressor aligned decides;
 3. only where that all-aligned deck fails a receiver, each aggressor is
    placed inside its own OpenSTA arrival window (same corner, every clock
-   period, propagated clock). The linear superposition of each aggressor's
-   largest in-window response bounds every staggered placement and picks the
-   worst instant; the PDK-cell deck with every aggressor placed there decides.
+   period); an aggressor driven from an input port takes its window from the
+   constraints' `set_input_delay`. The linear superposition of each
+   aggressor's largest in-window response bounds every staggered placement
+   and picks the worst instant; the PDK-cell deck with every aggressor placed
+   there decides.
 
 All-aligned is a bound, not a verdict: an aggressor that cannot switch at that
-instant cannot add its bump there. A victim is not passed because the window
-bound alone exceeds margin, nor failed because the all-aligned deck did. The
-all-aligned result stands when there are no windows, several clocks or no
-linear network. A bump above the window bound while within margin contradicts
-the bound and is not PASS. An aborted or truncated deck keeps FAIL or gives
-NOT_MEASURED, never PASS. A real failure is fixed in the design (for example a
-stronger victim driver through an ECO), never by moving the margin.
+instant cannot add its bump there. The window bound alone neither passes nor
+fails a victim, and the all-aligned deck does not fail it; the deck at the
+worst in-window instant decides. The all-aligned result stands when there are
+no windows, several clocks, a clock the constraints do not propagate (no
+`set_propagated_clock`, so the arrivals omit its tree) or no linear network;
+a window plan that fails leaves only that case on its all-aligned result. A
+bump above the window bound while within margin contradicts the bound and is
+not PASS. An aborted or truncated deck keeps FAIL or gives NOT_MEASURED, never
+PASS. A real failure is fixed in the design (for example a stronger victim
+driver through an ECO), never by moving the margin.
 
 Deck stimulus: when source corners come from arithmetic (one aggressor's ramp
 end, another's start), write them on a 1 fs grid. Two PWL corners 0.05 fs apart

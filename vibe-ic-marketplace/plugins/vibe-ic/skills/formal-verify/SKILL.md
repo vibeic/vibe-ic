@@ -570,7 +570,9 @@ program has already written layers 1 and 3 of the rule above as a document
 reference: the held operand `fref_x0`, the consumed partial-product sum
 `fref_ppx`, the property `a_declared_function_bit` and its three covers. Paste
 its `text` unchanged inside your task's `` `ifdef `` block and name
-`a_declared_function_bit` in the disposition. Write only what the program
+`a_declared_function_bit` in the disposition of the declared-function
+obligation only (the row stating the product); it closes no reset, hold or
+other obligation. Write only what the program
 cannot know: the design-internal helpers that tie the design's state to
 `fref_*` (and any induction-only reference of your own). A helper that links
 the held operand to the design's live operand is guarded by `fref_xheld`. Do

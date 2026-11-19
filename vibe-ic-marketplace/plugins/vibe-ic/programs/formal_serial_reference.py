@@ -25,13 +25,17 @@ writes them next to this text.
 Closed world: the text is offered only when every field it depends on is
 present and representable here (multiplication, LSB first, clocked reset
 re-arm, synchronous reset, hold through the final product bit, settled
-latency of at least one cycle, and the declared port names present on the
-proven module). Anything else hands off, with the reason, to formal-verify.
+latency of at least one cycle, and the declared ports present on the proven
+module with the declared direction and elaborated width: the parallel operand
+N bits, clock, reset and serial ports one bit). Anything else hands off, with
+the reason, to formal-verify.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
@@ -54,12 +58,59 @@ def _sync_reset_declared(project: Path, reset: str) -> bool:
                and str(r.get("sync", "")).lower() in ("sync", "synchronous") for r in resets)
 
 
+def _value(text: str, params: dict, depth: int = 0) -> Optional[int]:
+    """An integer constant expression over parameter defaults, or None."""
+    if depth > 8:
+        return None
+    try:
+        node = ast.parse(text.strip().replace("/", "//"), mode="eval").body
+    except SyntaxError:
+        return None
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and type(n.value) is int:
+            return n.value
+        if isinstance(n, ast.Name) and n.id in params:
+            return _value(str(params[n.id]), params, depth + 1)
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+            v = ev(n.operand)
+            return None if v is None else -v
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            a, b = ev(n.left), ev(n.right)
+            if a is None or b is None or (type(n.op) is ast.FloorDiv and b == 0):
+                return None
+            return _OPS[type(n.op)](a, b)
+        return None
+    return ev(node)
+
+
+_OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b, ast.FloorDiv: lambda a, b: a // b}
+
+
+def port_width(width: str, params: dict) -> Optional[int]:
+    """The elaborated width of a port declared `width` (e.g. "" or "[size-1:0]")
+    under the module's parameter defaults; None when it cannot be resolved."""
+    width = (width or "").strip()
+    if not width:
+        return 1
+    match = re.fullmatch(r"\[\s*([^:\]]+?)\s*:\s*([^:\]]+?)\s*\]", width)
+    if not match:
+        return None
+    hi, lo = _value(match[1], params), _value(match[2], params)
+    return None if hi is None or lo is None else abs(hi - lo) + 1
+
+
 def admit(project: Path, ic_class: str,
-          module_ports: Optional[Iterable[Tuple[str, str]]] = None) -> Tuple[Optional[dict], str]:
+          module_ports: Optional[Iterable[Tuple[str, str, str]]] = None,
+          module_params: Optional[dict] = None) -> Tuple[Optional[dict], str]:
     """The declared fields this reference needs, or (None, hand-off reason).
 
-    ``module_ports`` are (name, direction) of the module the harness proves;
-    every declared role must name one of them with the same direction.
+    ``module_ports`` are (name, direction, width) of the module the harness
+    proves, ``module_params`` its parameter defaults: every declared role must
+    name one of those ports with the same direction, the parallel operand must
+    elaborate to the declared word width and the clock, reset and serial ports
+    to one bit. Any width that cannot be resolved hands off.
     """
     import arith_oracle_tb_gen as aotg
     spec, why = aotg.extract_serial_arith_spec(project, ic_class)
@@ -80,25 +131,36 @@ def admit(project: Path, ic_class: str,
     if latency < 1:
         return None, ("a zero settled latency makes the observed bit depend on "
                       "the live serial input; not represented")
-    if latency > 2 * spec["width"]:
-        return None, "settled latency beyond twice the word width"
     if conv.get("transaction_rearm") != "clocked_reset":
         return None, "transaction_rearm must be declared clocked_reset"
     cycles = conv.get("rearm_reset_cycles")
-    if type(cycles) is not int or not 1 <= cycles <= 16:
-        return None, "rearm_reset_cycles must be a declared integer 1..16"
+    if type(cycles) is not int or cycles < 1:
+        return None, "rearm_reset_cycles must be a declared positive integer"
     if conv.get("parallel_hold") != "through_final_product_bit":
         return None, "parallel_hold must be declared through_final_product_bit"
     if not _sync_reset_declared(project, spec["rst"]):
         return None, "a synchronous reset declaration is required"
-    roles = {spec["clk"]: "input", spec["rst"]: "input", spec["parallel"]: "input",
-             spec["serial_in"]: "input", spec["serial_out"]: "output"}
+    n = spec["width"]
+    roles = {spec["clk"]: ("input", 1), spec["rst"]: ("input", 1),
+             spec["parallel"]: ("input", n), spec["serial_in"]: ("input", 1),
+             spec["serial_out"]: ("output", 1)}
+    for port in spec["ports"]:
+        declared = port.get("numeric_width")
+        if port["name"] in roles and type(declared) is int and declared != roles[port["name"]][1]:
+            return None, (f"port {port['name']} is declared {declared} bits, "
+                          f"the reference needs {roles[port['name']][1]}")
     if module_ports is not None:
-        present = {str(name): str(direction) for name, direction in module_ports}
-        missing = sorted(n for n, d in roles.items() if present.get(n) != d)
+        params = dict(module_params or {})
+        present = {str(name): (str(direction), port_width(width, params))
+                   for name, direction, width in module_ports}
+        missing = sorted(p for p, (d, _) in roles.items() if present.get(p, ("",))[0] != d)
         if missing:
             return None, ("the proven module does not carry the declared ports "
                           + ", ".join(missing))
+        wrong = sorted(f"{p} ({present[p][1]} bits, needs {w})"
+                       for p, (_, w) in roles.items() if present[p][1] != w)
+        if wrong:
+            return None, "port widths differ from the declared widths: " + ", ".join(wrong)
     return {"width": spec["width"], "latency": latency, "reset_cycles": cycles,
             "clk": spec["clk"], "rst": spec["rst"],
             "reset_active_low": bool(spec["reset_active_low"]),
@@ -158,13 +220,14 @@ def emit(fields: dict) -> str:
 
 
 def offer(project: Path, ic_class: Optional[str] = None,
-          module_ports: Optional[Iterable[Tuple[str, str]]] = None) -> dict:
+          module_ports: Optional[Iterable[Tuple[str, str, str]]] = None,
+          module_params: Optional[dict] = None) -> dict:
     """EMITTED with the text, or HANDED_OFF with the reason."""
     try:
         if ic_class is None:
             from professional_tb_gen import _detect_ic_class
             ic_class = _detect_ic_class(project)
-        fields, why = admit(project, ic_class, module_ports)
+        fields, why = admit(project, ic_class, module_ports, module_params)
     except (KeyError, TypeError, ValueError, ImportError) as exc:
         fields, why = None, f"declared fields could not be read: {exc}"
     if fields is None:

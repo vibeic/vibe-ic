@@ -3573,11 +3573,13 @@ must apply each input's declared SDC `set_input_delay` between the tester-side
 source and the pin. Without it, an input that the trace changes on the capturing
 clock edge changes in the same time step as that edge: the replay has a hold
 race the silicon does not have, and flops take the new value one cycle early.
-Measured on a CPU pattern: 1,054 of 5,300 golden checks mismatched with
-edge-instant drives and 0 with the declared 2.8 ns arrival; the RTL reference
-matched the routed SDF trace at every strobe. Strobe outputs at the period
-minus the declared output delay. Never move a clock edge, an expected value or
-a limit to absorb the race. The gate-level replay rule in the
+Measured on a CPU pattern: 1,054 golden mismatches with edge-instant drives;
+13,790 compares with 0 mismatches at the declared 2.8 ns arrival; the routed
+SDF waveform matched the RTL reference at 5,300 of 5,300 strobes.
+`ate_pattern_gen` applies the declared arrival itself and refuses when it
+cannot: read its result, its header and its refusals rather than re-deriving
+the schedule. Strobe outputs at the period minus the declared output delay.
+Never move a clock edge, an expected value or a limit to absorb the race. The gate-level replay rule in the
 [phase-3 backend skill](../skills/phase3-backend-verify/SKILL.md) is the same
 boundary for GLS.
 
