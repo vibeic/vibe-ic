@@ -783,11 +783,11 @@ def formal(project, directory, tool, commands):
         paths = sorted((project / "phase2/stage1/formal").glob("*.sby"))
         # The expert fragment answers this step's authoring request. Only a
         # harness and deck generated while it exists include it and run its own
-        # tasks, so a rerun regenerates them when no deck stages it yet.
+        # tasks, so a rerun regenerates them when no deck runs it yet (stages
+        # it AND includes it).
+        from formal_property_run import deck_runs_expert_fragment
         fragment = project / "phase2/stage1/formal/formal_expert_properties.svh"
-        if fragment.is_file() and not any(
-                fragment.name in path.read_text(errors="replace").partition("[files]")[2].split()
-                for path in paths):
+        if fragment.is_file() and not any(deck_runs_expert_fragment(path, fragment.parent) for path in paths):
             kept, paths = paths, []
     if not paths:
         from formal_harness_gen import generate

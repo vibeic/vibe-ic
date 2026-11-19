@@ -49,17 +49,24 @@ writes `formal_authoring_request.json`, invocation of this skill is mandatory:
    (`reports/audit/ai_judgements/5.json`) binds the fragment AND the harness,
    so rerun the producers before signing, and re-sign after any change.
 4. Write `formal_expert_review.json` with `invocation_status: INVOKED`,
-   `fallback_skill: formal-verify`, and a `dispositions` list with one
+   `fallback_skill: formal-verify`, `request_sha256` (the SHA-256 of the
+   `formal_authoring_request.json` bytes this run wrote; a receipt without it,
+   or for another request, closes nothing), and a `dispositions` list with one
    `AUTHORED`, `DECLARATION_MISSING`, or `UNANSWERABLE` row for every request
-   ID. Every `AUTHORED` row names the exact `property` and its
+   ID, never omitted. Every `AUTHORED` row names the exact `property` and its
    `native_assertion` binding: `{"deck": "<project-relative .sby>", "task":
    "<SBY task>", "name": "<SBY HDL name>"}`. The deck is the one the
    `formal_verification` row runs. That is the harness's own
    `phase2/stage1/formal/formal_<top>.sby`, or an authored deck in that folder.
    The task is the `prove` task that elaborates the assertion, such as the
    fragment's own `// @task` name or the default `prove`. Use `""` when the deck
-   has no `[tasks]`. The name is the deck top module plus the assertion label,
-   for example `formal_spm.a_spec_product_bit`. Requirement accounting credits
+   has no `[tasks]`. Copy the name exactly as SBY reports it for that task
+   (the `hdlname` of the assertion in the task's `status.sqlite`, the same name
+   `formal_accounting.json` lists under that task's properties), for example
+   `formal_spm.a_spec_product_bit`. Do not build it from the deck top and the
+   label: an assertion inside a named or generate block or a submodule carries
+   that hierarchy in its name. Its last component is the row's `property`; a
+   binding to any other assertion is not credited. Requirement accounting credits
    only that exact native result. A row without the binding stays
    NOT_MEASURED, even when its label is unique. `UNANSWERABLE` keeps the row
    INCOMPLETE and names what declaration/property is missing.
@@ -71,7 +78,8 @@ statement in which the documents require a proof into L22
 as an `L22.<name>` obligation. For each one:
 - Derive the property from the documents only (function, interface, stated
   timing). A choice the documents leave to the design (latency, bit order) is
-  stated in the fragment as the design's choice; never read it off a
+  stated in the fragment as the design's choice, read from the design's own
+  declaration `plugin_output/declaration.json` and the RTL; never read it off a
   testbench, golden model or harness. Guard on the stated preconditions
   (e.g. "x must not change") instead of assuming them.
 - Pair every assertion with a `cover` of its guard, and of the last point it
@@ -82,7 +90,16 @@ as an `L22.<name>` obligation. For each one:
 - Declare the execution budget the property needs in the fragment
   (`// @task prove prove timeout=<s>`, `// @task bmc bmc depth=<n>`). A
   prove that does not finish leaves the requirement NOT_MEASURED; a refuted
-  property is a finding and is never rewritten to pass.
+  property is a finding and is never rewritten to pass. A `//` comment that
+  starts with `@task` or `@observe` is a pragma, and a malformed one is
+  refused; the token anywhere else (later in a comment, in a block comment,
+  behind a second `//`) is not read.
+- Size the budget from measured cost. SPM (32-bit serial multiplier) with
+  `smtbmc bitwuzla`, depth 40: run alone, the base case took 15-60 s per step
+  and the whole k-induction proof about 580 s. With several proofs sharing the
+  host's CPUs the same task reached `timeout=900` and read TIMEOUT
+  (NOT_MEASURED), so leave that margin. The `formal_verification` row itself
+  stops a run at 1500 s.
 
 The PROGRAM `formal_property_run.py` emits the `.sby`, runs `sby` in the
 container, parses the transcript, and writes `formal/results.json` plus the
@@ -119,11 +136,14 @@ compliance output — it is never silently dropped, and the step stays unwaived.
 A waiver is open work: it never counts as a pass, and it defers only the steps
 that genuinely declare a `blocks_on` dependency on formal results.
 
-**Engine recipe (no external SMT solver needed).** The container ships NO
-z3/yices/boolector — do NOT dead-end on that: SBY's built-in **ABC engines**
-need none (`aigsmt none`): `abc pdr` proves safety properties UNBOUNDED;
-`abc bmc3` runs functional BMC to a DISCLOSED depth. Split the harness into a
-`[safety]` prove task and a `[bmc]` task so each engine does what it is good at.
+**Engines on the image (the one place this is stated).** vibeic-eda 0.5.3
+ships yices, bitwuzla and z3 (probed on the image); boolector is not shipped, so
+do not name it. On 0.5.2 and 0.5.3, `smtbmc bitwuzla` proved SPM L7:33 by
+k-induction and `smtbmc yices` ran the enable covers. SBY's built-in **ABC engines** need no solver
+(`aigsmt none`): `abc pdr` proves safety properties UNBOUNDED; `abc bmc3` runs
+functional BMC to a DISCLOSED depth. Split the harness into a `[safety]` prove
+task and a `[bmc]` task so each engine does what it is good at. Word-level
+arithmetic proved by k-induction uses `smtbmc bitwuzla`.
 
 **Harness-authoring craft (blind, §4.05-clean) — distilled from the spm proof:**
 - Golden reference = the OPERATOR SEMANTICS (`assert (p_acc == x * y_low)`),
@@ -507,19 +527,27 @@ divider cone. Prove it in three layers, all as `assert` in one task:
    preconditions (never `assume` them).
 Keep every operand and the reset free after the first reset (`anyseq`, no
 `assume`): the reference restarts on every reset, so the helpers hold for every
-input stream, including back-to-back computations and a reset in mid-computation,
-and only layer 3 carries the guard. A result the documents define modulo 2^N
+input stream, including back-to-back computations and a reset in mid-computation.
+Helpers that only restate the design stay unguarded. When layer 3 names the
+operand held since the start (as the documents state it), one helper links the
+reference to that held operand under the same precondition (e.g.
+`x_held -> sum(x0) == sum(x)`); otherwise the guard is inert and the checked
+value is not the documents' product. A result the documents define modulo 2^N
 has the same bit pattern for two's-complement and unsigned operands, so one
 reference covers both; say so in the fragment. Sign-extend in the reference
 only when the documents require result bits at or above 2^N.
 Before you sign, run a negative control: the same deck and task on a scratch
 copy of the RTL with the result output inverted. The base case must refute it
 with a counterexample. If the control still passes, the property does not
-check the output, so it is no evidence. Keep the control out of
+check the output, so it is no evidence. The control passes when the task FAILs,
+but SBY stops at the first refuted assertion: when a helper that reads the
+output fails first, the requirement row reads NOT_MEASURED, not REFUTED. To show
+the document property itself catches the mutant, also run a scoped control with
+only the layer-3 assertion and the helpers that do not read the output. Keep the control out of
 `phase2/stage1/rtl` and record its native result in the disposition rationale.
 Give these properties their own task, e.g.
 `// @task spec_prove prove depth=<one full computation> engine=smtbmc:bitwuzla -- -DSPEC_TASK`
-(or `smtbmc:yices`), and put them inside `` `ifdef SPEC_TASK `` (observer wires
+(engines: see the engine paragraph above), and put them inside `` `ifdef SPEC_TASK `` (observer wires
 stay outside it): the base case to that depth refutes a wrong design with a
 counterexample, and the induction step proves all assertions without a bound.
 A task with its own name runs beside the harness's `prove` / `bmc` tasks, so

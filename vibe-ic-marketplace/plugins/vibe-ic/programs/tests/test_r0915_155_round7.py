@@ -124,6 +124,18 @@ def test_high_layer_b_an_observer_pragma_is_read_whole_or_refused():
     assert fpr.unreadable_observers(text) == ["// @observe vibeic_obs_a__b = dut.a$b"]
 
 
+def test_pragma_tokens_outside_a_pragma_comment_are_not_pragmas():
+    text = ("wire q; // @observe tail = dut.t\n"
+            "// // @observe old = dut.x\n"
+            "/* // @observe gone = dut.g\n// @task old prove depth=3 */\n"
+            "// prose naming // @task fake prove\n"
+            "initial $display(\"// @observe s = dut.z\");\n"
+            "// @task spec_prove prove depth=40 -- -DSPEC_TASK\n"
+            "// @observe wires stay outside the ifdef\n")
+    assert fpr.parse_observers(text) == [("tail", "dut.t")]
+    assert fpr.unreadable_observers(text) == ["// @observe wires stay outside the ifdef"]
+    assert [t["name"] for t in fpr.parse_harness_pragmas(text)["tasks"]] == ["spec_prove"]
+
 def test_high_layer_c_the_observer_wire_is_injective():
     assert fhg._obs_wire("a__b") == "vibeic_obs_a__b"
     for bad in ("a$b", r"\esc", "u.q", "pipe[0]"):

@@ -1090,6 +1090,19 @@ _PRAGMA_TASK_RE = re.compile(
     re.MULTILINE)
 
 
+_BLOCK_COMMENT_OR_STRING_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.DOTALL)
+
+
+def _pragma_text(text: str) -> str:
+    """Only the `//` comments that ARE pragmas, everything else blanked (pure).
+    A `@task` / `@observe` pragma is a `//` comment that starts with the token;
+    the token inside a block comment, a string, prose, or behind a second `//`
+    (a commented-out pragma) is not one."""
+    return _BLOCK_COMMENT_OR_STRING_RE.sub(
+        lambda m: m.group(0) if re.match(r"//[ \t]*@", m.group(0)) else
+        re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
 def parse_harness_pragmas(text: str) -> dict:
     """Extract the strengthened-harness directives (pure). A harness is treated
     as invariant-strengthened if it carries the `@invariant-harness` marker OR
@@ -1103,7 +1116,7 @@ def parse_harness_pragmas(text: str) -> dict:
     chparams = [(m.group("name"), m.group("val"))
                 for m in _PRAGMA_CHPARAM_RE.finditer(text)]
     tasks = []
-    for m in _PRAGMA_TASK_RE.finditer(text):
+    for m in _PRAGMA_TASK_RE.finditer(_pragma_text(text)):
         tasks.append({
             "name": m.group("name"),
             "mode": m.group("mode"),
@@ -1860,7 +1873,7 @@ def parse_observers(text: str) -> List[Tuple[str, str]]:
     """`// @observe <wire> = <inst>.<net>` pragmas of a harness (pure) — only
     the ones read WHOLE. See `unreadable_observers` for the rest."""
     out = []
-    for m in _OBSERVE_LINE_RE.finditer(text):
+    for m in _OBSERVE_LINE_RE.finditer(_pragma_text(text)):
         b = _OBSERVE_BODY_RE.match(m.group("rest"))
         if b:
             out.append((b.group("lhs"), b.group("rhs")))
@@ -1869,7 +1882,7 @@ def parse_observers(text: str) -> List[Tuple[str, str]]:
 
 def unreadable_observers(text: str) -> List[str]:
     """Every `@observe` pragma this program cannot read whole (pure)."""
-    return [m.group(0).strip() for m in _OBSERVE_LINE_RE.finditer(text)
+    return [m.group(0).strip() for m in _OBSERVE_LINE_RE.finditer(_pragma_text(text))
             if not _OBSERVE_BODY_RE.match(m.group("rest"))]
 
 
@@ -2455,6 +2468,9 @@ def _ensure_expert_fragment_staged(sby_path: Path, formal_dir: Path) -> bool:
     head, _, files_block = text.partition("[files]")
     if any(line.strip() == EXPERT_PROPERTIES_SVH
            for line in files_block.splitlines()):
+        return False
+    # A deck that includes no fragment gains nothing from staging it.
+    if not _includes_expert_fragment([sby_path] + _deck_files(text, formal_dir), formal_dir):
         return False
     try:
         sby_path.write_text(
@@ -3306,6 +3322,21 @@ def _model_texts(sby_path: Optional[Path], formal_dir: Path,
     return "\n".join(texts)
 
 
+def _deck_files(sby_text: str, formal_dir: Path) -> List[Path]:
+    """The `[files]` entries of a deck, as paths (pure)."""
+    return [Path(name) if Path(name).is_absolute() else formal_dir / name
+            for name in (line.split()[-1] for line in
+                         sby_text.partition("[files]")[2].splitlines() if line.strip())]
+
+
+def deck_runs_expert_fragment(sby_path: Path, formal_dir: Path) -> bool:
+    """True when the deck both stages the expert fragment in `[files]` and
+    reads a file that includes it: only then do the fragment's properties run."""
+    text = sby_path.read_text(errors="replace")
+    return (EXPERT_PROPERTIES_SVH in text.partition("[files]")[2].split()
+            and _includes_expert_fragment([sby_path] + _deck_files(text, formal_dir), formal_dir))
+
+
 def _includes_expert_fragment(roots: List[Optional[Path]],
                               formal_dir: Path) -> bool:
     """True when a file in `roots` includes the expert fragment, directly or
@@ -3319,6 +3350,10 @@ def _includes_expert_fragment(roots: List[Optional[Path]],
         seen.add(f.resolve())
         body = re.sub(r"/\*.*?\*/|//[^\n]*", "",
                       f.read_text(errors="replace"), flags=re.S)
+        # A macro include cannot be resolved here; reading the fragment then
+        # only reads more (its assumes stay visible), never less.
+        if re.search(r"`include\s+`", body):
+            return True
         for name in re.findall(r'`include\s+"([^"]+)"', body):
             if Path(name).name == EXPERT_PROPERTIES_SVH:
                 return True
@@ -3338,11 +3373,8 @@ def _harness_texts(sby_path: Optional[Path], formal_dir: Path,
             ls = line.strip()
             if ls.startswith("formal_") and ls.endswith((".sv", ".v")):
                 cands.append(formal_dir / ls)
-        for line in sby_text.partition("[files]")[2].splitlines():
-            if line.strip():
-                name = line.split()[-1]
-                roots.append(Path(name) if Path(name).is_absolute()
-                             else formal_dir / name)
+        # The deck itself: an inline `[file ...]` section may include it.
+        roots += [sby_path] + _deck_files(sby_text, formal_dir)
     roots += cands
     if _includes_expert_fragment(roots, formal_dir):
         cands.append(formal_dir / EXPERT_PROPERTIES_SVH)

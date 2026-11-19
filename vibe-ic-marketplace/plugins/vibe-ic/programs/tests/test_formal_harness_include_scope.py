@@ -66,3 +66,35 @@ def test_a_deck_that_includes_the_fragment_through_a_header_reads_it(tmp_path):
     assert "p_expert_only" in R._harness_texts(None, d, d / "formal_other.sv")
     assert R.parse_observers(R._harness_texts(sby, d, None)) == [
         ("observed_state", "dut.state")]
+
+
+def test_a_staged_fragment_runs_only_in_a_deck_that_includes_it(tmp_path):
+    d = tmp_path / "formal"
+    stale = _deck(d, "    a_own: assert property (@(posedge clk) 1'b1);\n")
+    assert R.deck_runs_expert_fragment(stale, d) is False
+    including = _deck(tmp_path / "inc", f'`include "{FRAG}"\n')
+    assert R.deck_runs_expert_fragment(including, tmp_path / "inc") is True
+    unstaged = tmp_path / "inc" / "unstaged.sby"
+    unstaged.write_text("[script]\nread_verilog -formal -sv formal_other.sv\n\n[files]\nformal_other.sv\n")
+    assert R.deck_runs_expert_fragment(unstaged, tmp_path / "inc") is False
+
+
+def test_the_fragment_is_staged_only_into_a_deck_that_includes_it(tmp_path):
+    d = tmp_path / "formal"
+    sby = _deck(d, "    a_own: assert property (@(posedge clk) 1'b1);\n")
+    sby.write_text(sby.read_text().replace(f"{FRAG}\n", ""))
+    before = sby.read_text()
+    assert R._ensure_expert_fragment_staged(sby, d) is False
+    assert sby.read_text() == before
+
+
+def test_a_macro_or_inline_include_keeps_the_fragment_assume_visible(tmp_path):
+    d = tmp_path / "formal"
+    sby = _deck(d, f'`define FR "{FRAG}"\n`include `FR\n')
+    (d / FRAG).write_text(FRAGMENT + "always @* assume (observed_state == 1'b0);\n")
+    assert R.foreign_assumptions(R._model_texts(sby, d, None))
+    inline = tmp_path / "inline"
+    sby = _deck(inline, "")
+    (inline / FRAG).write_text(FRAGMENT + "always @* assume (observed_state == 1'b0);\n")
+    sby.write_text(sby.read_text() + f'\n[file formal_inline.sv]\nmodule m;\n`include "{FRAG}"\nendmodule\n')
+    assert R.foreign_assumptions(R._model_texts(sby, inline, None))
