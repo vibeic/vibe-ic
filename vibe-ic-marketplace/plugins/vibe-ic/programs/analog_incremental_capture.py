@@ -1260,12 +1260,12 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if scored.get("enob_role"):
             row.update(enob_limit=None, enob_role=scored["enob_role"])
             row["detail"] += " ENOB is an observation: the source declares no ENOB minimum."
-        bound = scored.get("ideal_quantization_bound")
-        if bound:
-            row["ideal_quantization_bound"] = bound
-            if "enob" in bound:
+        reference = scored.get("ideal_quantization_bound")
+        if reference:
+            row["ideal_quantization_bound"] = reference
+            if "enob" in reference:
                 row["detail"] += (f" Ideal quantization reference of the declared loop at "
-                                  f"{bound['active_updates']} active updates: {bound['enob']:.3f} bit.")
+                                  f"{reference['active_updates']} active updates: {reference['enob']:.3f} bit.")
         row["outputs"] += scored.get("outputs") or []
         return row
     except (KeyError, OSError, ValueError, TypeError) as exc:

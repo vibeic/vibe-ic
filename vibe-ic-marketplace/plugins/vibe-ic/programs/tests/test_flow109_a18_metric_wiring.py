@@ -335,7 +335,10 @@ def test_uncharacterized_pad_supply_is_never_pass(carrier, monkeypatch, supply, 
     result = run()
     assert result["status"] == expected, result
     assert result["io_supply_characterization"] == supply
-    assert (supply["reason"] in result["detail"]) == (expected == "NOT_MEASURED")
+    if expected == "NOT_MEASURED":
+        assert supply["reason"] in result["detail"]
+    else:
+        assert "characterization" not in result["detail"]
 
 
 def test_uncharacterized_pad_supply_still_lets_a_layout_failure_fail(carrier, monkeypatch):
