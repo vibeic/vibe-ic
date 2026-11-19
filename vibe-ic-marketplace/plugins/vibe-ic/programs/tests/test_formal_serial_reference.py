@@ -131,6 +131,20 @@ def test_port_widths_that_differ_from_the_declaration_hand_off(tmp_path, ports, 
     assert offer["status"] == "HANDED_OFF" and "text" not in offer, offer
 
 
+def test_a_runtime_parameter_binding_on_the_proven_module_hands_off(tmp_path):
+    # The formal run binds SYNTH_PARAMETERS at the harness top (chparam): with
+    # the default W=4 matching the declaration but W bound to 8, the operand
+    # elaborates wider than the reference and a broken design proved PASS.
+    project = _project(tmp_path)
+    (project / "reports").mkdir()
+    (project / "reports/ic_class.json").write_text(json.dumps({"ic_class": CLASS}))
+    iface = fhg.parse_module(DUT, "serpar_mul")
+    assert fhg._program_reference(project, iface)["status"] == "EMITTED"
+    (project / "work/flow").mkdir(parents=True)
+    (project / "work/flow/native_overrides.json").write_text(json.dumps({"SYNTH_PARAMETERS": ["W=8"]}))
+    assert fhg._program_reference(project, iface) is None
+
+
 def test_interface_declaring_a_wider_operand_hands_off(tmp_path):
     project = _project(tmp_path)
     path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"

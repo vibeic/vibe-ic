@@ -878,7 +878,12 @@ def _program_reference(project: Optional[Path], iface: "ModuleIface") -> Optiona
     if project is None:
         return None
     import formal_serial_reference as _fsr
+    from flow_config import design_parameters
     try:
+        # The formal run binds these at the harness top; widths checked against
+        # the module's defaults would not be the widths it elaborates.
+        if design_parameters(project, top=f"formal_{iface.name}"):
+            return None
         offer = _fsr.offer(project,
                            module_ports=[(p.name, p.direction, p.width) for p in iface.ports],
                            module_params=dict(iface.params))
