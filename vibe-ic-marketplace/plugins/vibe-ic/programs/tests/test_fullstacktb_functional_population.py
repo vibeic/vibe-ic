@@ -1208,6 +1208,48 @@ def test_producer_before_the_chip_top_exists_runs_nothing(tmp_path,
     assert sim.calls == []
 
 
+@pytest.mark.parametrize("prepared", [True, False])
+def test_producer_drives_the_native_chip_preparation_wrapper(tmp_path,
+                                                            arith_class,
+                                                            prepared):
+    """The native flow writes its pad wrapper and preparation report, never
+    the legacy chip-top record: the wrapper it wrote is the full-stack top,
+    and a wrapper without its finished preparation is not."""
+    proj = _mk_project(tmp_path, die=True, chip_top=False)
+    fs = _fsf()
+    _write(proj / fs.NATIVE_CHIP_WRAPPER_REL, CHIP_TOP_V)
+    if prepared:
+        _write(proj / fs.NATIVE_CHIP_PREPARATION_REL, "{}\n")
+    wrapper = proj / fs.NATIVE_CHIP_WRAPPER_REL
+    binding = {str(wrapper.resolve()): fs.sha256_file(wrapper)}
+    binding.update({str(Path(path).resolve()): hashlib.sha256(text.encode()).hexdigest()
+                    for path, text in _resolver(proj, set(), None)[0].items()})
+    declaration_path = proj / "plugin_output/declaration.json"
+    declaration = json.loads(declaration_path.read_text())
+    declaration.setdefault("verification_stimuli", {}).setdefault(
+        "arithmetic_observation", {})["chip_top"] = {
+            "clock": "clk", "output": "p", "settle_ns": 0,
+            "sample_offset_ns": 1, "binding": binding}
+    _write(declaration_path, json.dumps(declaration))
+    sim = _FakeSim()
+    rec = fs.generate(proj, "ctr", route="DIE", dispatch=sim,
+                      model_resolver=_resolver)
+    if not prepared:
+        assert rec["verdict"] == "NOT_MEASURED"
+        assert rec["reason_class"] == "BLOCKED_BY_UPSTREAM"
+        assert sim.calls == []
+        return
+    assert rec["verdict"] == "PASS", rec["reason"]
+    top = rec["full_stack_top"]
+    assert (top["module"], top["core_module"], top["source"]) == (
+        "chip_top", CORE, fs.NATIVE_CHIP_WRAPPER_REL)
+    passed = [c for c in rec["cases"] if c["state"] == "passed"]
+    assert len(passed) == 3
+    assert all(c["instantiates"] == "chip_top" for c in passed)
+    build = next(a for a in sim.calls if a[0] == "iverilog")
+    assert fs.NATIVE_CHIP_WRAPPER_REL in " ".join(build)
+
+
 def test_off_the_pad_ring_route_the_core_is_the_full_stack_top(tmp_path,
                                                               arith_class):
     proj = _mk_project(tmp_path, die=False)

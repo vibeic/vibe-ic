@@ -86,6 +86,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         result.reports[:0] = exported.reports
     destination = project / tool['destination']
     started = time.perf_counter()
+    functional = _functional_record(project, route)
+    if functional is not None:
+        result.native_steps.append(functional)
     code = main([str(project), '--gds', str(destination / (config['DESIGN_NAME'] + tool['formats']['gds'])), '--top', config['DESIGN_NAME'],
                  '--out-dir', str(destination)], native_config=config, native_metrics=dict(state.metrics),
                 native_timing=_signoff_timing(state, config))
@@ -812,6 +815,25 @@ def _resolve_pdk_and_node(project: Path, pdk_from_files, node_from_files):
     mismatch = (spec if (signoff and spec
                          and _pdk_statements_diverge(signoff, spec)) else None)
     return pdk, node, mismatch
+
+
+def _functional_record(project, route):
+    """Produce the functional-case record the ATE patterns convert, when none exists.
+
+    The native flow runs no full-stack functional producer, and on a pad-ring
+    route the chip top exists only after chip preparation, so the release runs
+    the producer itself: its own simulations, oracles and dispositions. Returns
+    its native step, or None when a record exists or no L10 seed is declared."""
+    import full_stack_functional_tb as _fsf
+    if _fsf.record_path(project).is_file() or not _l10_test_pattern_ids(project):
+        return None
+    target = route.get('delivery_target') if isinstance(route, dict) else None
+    rec = _fsf.generate(project, route='DIE' if target in {'gds', 'shippable_gds', 'foundry_handoff'}
+                        else 'HARDMACRO')
+    verdict = rec.get('verdict')
+    return {'name': _fsf.PROGRAM, 'ran': True, 'exit_code': 1 if verdict == _fsf.FAIL else 0,
+            'status': verdict if verdict in (_fsf.PASS, _fsf.FAIL) else 'NOT_MEASURED',
+            'detail': rec.get('reason')}
 
 
 def _l10_unreadable(project: Path):

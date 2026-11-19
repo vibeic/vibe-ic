@@ -162,3 +162,37 @@ def test_an_unreadable_l10_is_not_measured_rather_than_no_seeds(tmp_path, monkey
     assert engine.evaluate(result, measurements) == 'NOT_MEASURED', result
     patterns = [item for item in result.native_steps if item['name'] == 'ate_pattern_gen']
     assert patterns and patterns[0]['detail'].startswith('The declared ATE pattern seeds are not known')
+
+
+@pytest.mark.parametrize('verdict,expected', [(None, 'NOT_MEASURED'), ('FAIL', 'FAIL')])
+def test_declared_seeds_without_a_functional_record_run_the_producer(tmp_path, monkeypatch, verdict, expected):
+    """The native flow runs no full-stack functional producer before release; the
+    release runs it once, on the route's own top, and reports its verdict."""
+    import full_stack_functional_tb as fsf
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    docs = project / 'phase1/generated_docs'
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / 'L10_TEST_CASES.json').write_text(json.dumps({'test_cases': [{'id': 'case_3'}]}))
+    routes = []
+    real = fsf.generate
+    def generate(project, *args, route=None, **kwargs):
+        routes.append(route)
+        rec = real(project, route=route)
+        if verdict:
+            rec.update(verdict=verdict, reason='a case disagreed with its oracle')
+        return rec
+    monkeypatch.setattr(fsf, 'generate', generate)
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
+    config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
+    result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
+        {'delivery_target': 'foundry_handoff'}, state=state, config=config))
+    measurements = engine.measure(row['checks'], result.metrics, config, {'always': True}, project)
+    assert engine.evaluate(result, measurements) == expected, result
+    assert routes == ['DIE']
+    produced = next(item for item in result.native_steps if item['name'] == fsf.PROGRAM)
+    assert produced['status'] == (verdict or 'NOT_MEASURED')
+    if verdict is None:
+        assert 'native chip preparation' in produced['detail']
+    assert fsf.record_path(project).is_file()
+    patterns = next(item for item in result.native_steps if item['name'] == 'ate_pattern_gen')
+    assert patterns['detail'].startswith('ATE patterns for 0 of 1 declared L10 seeds')
