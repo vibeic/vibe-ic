@@ -57,3 +57,29 @@ def test_the_analysed_capture_is_the_one_with_the_most_switching():
     quiet_then_busy = [1e-9, 9.2e-9, 9.4e-9, 9.6e-9, 10.5e-9]
     assert smp.capture_span(intervals, 1e-9, quiet_then_busy, cycles=1) == (pytest.approx(8e-9), pytest.approx(11e-9))
     assert smp.capture_span(intervals, 1e-9, None, cycles=1) == (pytest.approx(3e-9), pytest.approx(6e-9))
+
+
+def test_a_native_transient_ir_error_leaves_test_mode_ir_unmeasured(tmp_path, monkeypatch):
+    """PSM-0183 from Vibeic.TransientIR is a StepError, not a StepException: report it, do not abort the run."""
+    pytest.importorskip('librelane')
+    from librelane.steps import StepError
+    from librelane.state import State
+    from librelane_plugins.librelane_plugin_vibeic import ir_drop
+
+    def native_failure(self, *args, **kwargs):
+        raise StepError("Vibeic.TransientIR failed with the following errors:\n[PSM-0183] Instance power "
+                        "must be finite, non-negative, and within the float range: -5.22136099662686e-12.")
+
+    import librelane.config
+    # Only the native step's failure is under test: the step object itself is not configured.
+    monkeypatch.setattr(librelane.config, 'Config', lambda settings: settings)
+    monkeypatch.setattr(ir_drop.TransientIR, '__init__', lambda self, *args, **kwargs: None)
+    monkeypatch.setattr(ir_drop.TransientIR, 'start', native_failure)
+    vcd = tmp_path / 'replay.vcd'
+    vcd.write_text(VCD)
+    activity = {'vcd': str(vcd), 'scope': 'tb/dut', 'corner': 'nom_tt_025C_5v00',
+                'scan_enable': {'pin': 'se', 'shift_level': 1}}
+    found = smp.scan_mode_ir(tmp_path, tmp_path / 'scan', state=State({}), config={'CLOCK_PERIOD': 2},
+                             activity=activity)
+    assert found['status'] == 'NOT_MEASURED', found
+    assert 'PSM-0183' in found['detail']
