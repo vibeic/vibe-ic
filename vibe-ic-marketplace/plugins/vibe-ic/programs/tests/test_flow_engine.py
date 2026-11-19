@@ -995,6 +995,8 @@ def test_layout_remains_unselected_without_analog_macros(tmp_path):
     # Expected limitation: the engine assumes a step's inputs stay fixed throughout its run.
     pytest.param("symlink_aba", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "PASS"), id="symlink_aba"),
+    pytest.param("prepared_refusal", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("NOT_MEASURED", "FAIL"), id="prepared_refusal"),
 ])
 def test_declared_power_uses_qualified_workload_before_vectorless(
         tmp_path, monkeypatch, physical_step_table, case, workload, vectorless, expected):
@@ -1024,7 +1026,7 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     metric = "power__total__corner:"
     vector_metrics = {metric + corner: value for corner, value in vectorless.items()}
     producer_dir = tmp_path / "steps" / producer["name"]
-    measured_netlist = old if case == "different_producer_state" else current
+    measured_netlist = old if case in {"different_producer_state", "prepared_refusal"} else current
     original_digest = hashlib.sha256(current.read_bytes()).hexdigest()
     state_netlist = current
     if case == "symlink_aba":
@@ -1062,6 +1064,11 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
             return None
 
         def preparation_result(self):
+            # A resumed window's first row carries the State preparation's native calls.
+            if case == "prepared_refusal" and not getattr(self, "prepared", False):
+                self.prepared = True
+                return engine.ToolResult(True, 0, native_steps=[
+                    {"name": "Yosys.JsonHeader", "ran": True, "status": "PASS", "exit_code": 0}])
             return engine.ToolResult()
 
     monkeypatch.setattr(engine, "NativeChain", Chain)
@@ -1119,6 +1126,8 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     if case in {"different_producer_state", "producer_overwritten", "producer_digest_unavailable", "missing_calls"}:
         assert not first["tool_ran"] and first["native_metrics"] == {}
         assert "refusing activity power" in first["detail"]
+    if case == "prepared_refusal":
+        assert first["native_metrics"] == {} and "refusing activity power" in first["detail"]
     if case == "eco_same_path":
         assert first["power_netlist_sha256"] == original_digest
         assert first["power_netlist_sha256"] != hashlib.sha256(current.read_bytes()).hexdigest()

@@ -1511,8 +1511,13 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             netlist_digest = power_netlist_sha256(project, chain.state) if power_measurement else None
             if (row["name"] == activity_name and routed_activity is not None
                     and not routed_activity_input(project, netlist_digest, routed_activity)):
-                native = ToolResult(detail="No adopted netlist from a completed post_route_timing_repair; "
-                                           "refusing activity power on fallback or unverified State.")
+                refusal = ("No adopted netlist from a completed post_route_timing_repair; "
+                           "refusing activity power on fallback or unverified State.")
+                # The refusal is this row's own unrun measurement; a resumed window's State
+                # preparation steps merged into the row must not turn it into PASS.
+                native = ToolResult(detail=refusal, native_steps=[{
+                    "name": "Activity power input", "ran": False, "exit_code": None,
+                    "status": "NOT_MEASURED", "detail": refusal}])
             else:
                 native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
                 if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
