@@ -286,7 +286,20 @@ def _a18_metrics(project, evidence):
                          "length_status": length_status, "routes": comparisons,
                          "electrical_requirements": electrical,
                          "extraction": {key: value for key, value in extraction.items() if key != "nets"}}
-    return {"status": _aggregate(list(rows.values())), "metrics": rows}
+        if declaration.get("bound_role") == "local_design_target":
+            # The design declares these route numbers as its own goals, not
+            # limits: each is reported against its target and decides nothing.
+            row = rows[keys[1]]
+            for item in [*row["routes"], *row["electrical_requirements"]]:
+                if item["status"] in ("PASS", "FAIL"):
+                    item["within_design_target"] = item["status"] == "PASS"
+                if "limit" in item:
+                    item["design_target"] = item.pop("limit")
+                item["status"] = "OBSERVED"
+            row.update(status="OBSERVED", length_status="OBSERVED",
+                       role="local design target declared by the design, not an acceptance limit")
+    return {"status": _aggregate([row for row in rows.values() if row["status"] != "OBSERVED"]),
+            "metrics": rows}
 
 
 def _a18_io_supply(project):

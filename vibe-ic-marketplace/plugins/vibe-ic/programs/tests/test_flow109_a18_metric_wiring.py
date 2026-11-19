@@ -347,3 +347,18 @@ def test_uncharacterized_pad_supply_still_lets_a_layout_failure_fail(carrier, mo
     monkeypatch.setattr(native, "_a18_io_supply", lambda project: {
         "status": "NOT_MEASURED", "reason": "PDK ships no 1.8 V IOVDD characterization"})
     assert run()["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("length,within", [(11, False), (9, True)])
+def test_route_numbers_the_design_declares_as_local_targets_are_observed(carrier, length, within):
+    root, evidence, run = carrier
+    put(root, LIMITS, {"bound_role": "local_design_target",
+                       "limits": {"VREF": {"max": 10}}, "units": {"VREF": "um"}})
+    evidence["route_measurements"][0]["length_um"] = length
+    result = run()
+    route = result["measurements"]["metrics"]["analog_sensitive_route_constraints"]
+    assert route["status"] == "OBSERVED"
+    row, = route["routes"]
+    assert row["status"] == "OBSERVED" and row["within_design_target"] is within
+    assert row["design_target"] == {"max": 10} and "limit" not in row
+    assert result["status"] == "PASS", result

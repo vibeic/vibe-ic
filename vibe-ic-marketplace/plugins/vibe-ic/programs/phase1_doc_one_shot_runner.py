@@ -36704,11 +36704,28 @@ _RE_BLOCK_SPEC_HEADING = re.compile(
 _RE_NUM = re.compile(r"[-+]?\d+(?:\.\d+)?")
 
 
+# A leading comparator in any common spelling is a bound, never a bare target.
+# Longest spellings first so ">=" is not read as ">".
+_V455_COMPARATORS = (("&gt;=", "\u2265"), ("&ge;", "\u2265"), ("&gt;", "\u2265"),
+                     ("\u2a7e", "\u2265"), (">=", "\u2265"), ("\\>", "\u2265"), (">", "\u2265"),
+                     ("&lt;=", "\u2264"), ("&le;", "\u2264"), ("&lt;", "\u2264"),
+                     ("\u2a7d", "\u2264"), ("<=", "\u2264"), ("\\<", "\u2264"), ("<", "\u2264"))
+
+
+def _v455_comparator(cell: str) -> str:
+    """Rewrite a leading >, >=, ⩾, &gt; ... or <, <=, ⩽, &lt; ... as ≥ / ≤."""
+    lowered = cell.lower()
+    for spelling, canonical in _V455_COMPARATORS:
+        if lowered.startswith(spelling):
+            return canonical + cell[len(spelling):]
+    return cell
+
+
 def _v455_coerce_spec_value(target: str, rng: str) -> dict:
     """{target,min,max} floats (when derivable) from Target+Range cells."""
     out: dict = {}
-    t = (target or "").strip()
-    r = (rng or "").strip()
+    t = _v455_comparator((target or "").strip())
+    r = _v455_comparator((rng or "").strip())
     tm = _RE_NUM.search(t)
     if t.startswith(("\u2265", ">=")) and tm:        # ≥
         out["min"] = float(tm.group(0))

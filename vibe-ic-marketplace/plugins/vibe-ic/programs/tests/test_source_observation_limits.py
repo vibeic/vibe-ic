@@ -231,7 +231,38 @@ def test_pad_supply_without_declared_voltage_is_not_applicable(pad_pdk):
 
 def test_declared_pvt_corner_reports_an_unbounded_row_as_measured():
     limits = {"vout": {"min": 1.1, "max": 1.3}}
-    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2, "psrr": 45.0}) == ([], [], [])
-    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.4, "psrr": 45.0}) == ([], [], ["vout"])
-    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2}) == (["psrr"], [], [])
-    assert declared_pvt.measurement_state(["vout"], {"vout": {}}, {"vout": 1.2}) == ([], ["vout"], [])
+    observed = ["psrr"]  # the source row states no min/max
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2, "psrr": 45.0}, observed) == ([], [], [])
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.4, "psrr": 45.0}, observed) == ([], [], ["vout"])
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2}, observed) == (["psrr"], [], [])
+    assert declared_pvt.measurement_state(["vout"], {"vout": {}}, {"vout": 1.2}, ["vout"]) == ([], ["vout"], [])
+    # Without the source saying so, a key absent from the effective limits stays malformed.
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2, "psrr": 45.0}) == ([], ["psrr"], [])
+
+
+def test_limits_override_that_omits_a_source_bound_is_not_an_observation(tmp_path, monkeypatch):
+    """A config `limits` override is not the source: an omitted source-bounded row stays unmeasured."""
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"specs": [{"name": "vout", "min": 1.1, "max": 1.3, "unit": "V"},
+                                          {"name": "iq", "max": 50, "unit": "uA"}]}))
+    required = ["iq", "vout"]
+    config = {"limits": {"iq": {"max": 50}}}
+    limits = sim._bounds(spec, config, required)
+    observed = sorted(set(required) - set(sim._bounds(spec, {}, required)))
+    assert observed == []
+    missing, malformed, breach = declared_pvt.measurement_state(required, limits, {"vout": 0.5, "iq": 30.0}, observed)
+    assert malformed == ["vout"] and breach == []  # the corner is NOT_MEASURED, never PASS
+
+
+@pytest.mark.parametrize("cell,expected", [
+    ("> 40", {"min": 40.0}), (">= 40", {"min": 40.0}), ("\u2265 40", {"min": 40.0}),
+    ("\u2a7e 40", {"min": 40.0}), ("&gt; 40", {"min": 40.0}), ("&gt;= 40", {"min": 40.0}),
+    ("&ge; 40", {"min": 40.0}), ("\\> 40", {"min": 40.0}),
+    ("< 50", {"max": 50.0}), ("<= 50", {"max": 50.0}), ("\u2264 50", {"max": 50.0}),
+    ("\u2a7d 50", {"max": 50.0}), ("&lt; 50", {"max": 50.0}), ("&lt;= 50", {"max": 50.0}),
+    ("&le; 50", {"max": 50.0}), ("40", {"target": 40.0})])
+def test_phase1_table_reads_every_comparator_spelling_as_a_bound(cell, expected):
+    import phase1_doc_one_shot_runner as phase1
+    assert phase1._v455_coerce_spec_value(cell, "\u2014") == expected
+    if "target" not in expected:
+        assert phase1._v455_coerce_spec_value("1", cell) == {"target": 1.0, **expected}
