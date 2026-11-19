@@ -194,3 +194,72 @@ def test_a_recreated_runtime_gets_no_ceiling_the_old_one_did_not_have(tmp_path):
     only_memory = recreated_run_call({'Memory': 2147483648, 'MemorySwap': -1}, tmp_path)
     assert flag(only_memory, '--memory') == '2147483648' and flag(only_memory, '--memory-swap') == '-1'
     assert '--cpus' not in only_memory and '--cpuset-cpus' not in only_memory
+
+
+def test_a_new_runtime_keeps_nothing_from_the_execution_that_creates_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path))
+    script = r'''
+const { ensureContainerRuntime } = await import(process.argv[1]);
+const digest = 'sha256:' + '8'.repeat(64), calls = [];
+function run(_cmd, args) {
+  calls.push(args);
+  const ok = stdout => ({status: 0, stdout: stdout || ''});
+  if (args[0] === 'pull') return ok();
+  if (args[0] === 'image') return ok(JSON.stringify([{
+    Id: digest, RepoDigests: ['neutral.invalid/eda@' + digest], Config: {WorkingDir: '/work'}
+  }]));
+  if (args[0] === 'inspect') return {status: 1, stderr: 'error: no such object: vibeic-eda'};
+  if (['run', 'exec'].includes(args[0])) return ok();
+  throw Error('unexpected call ' + JSON.stringify(args));
+}
+const env = {VIBEIC_EDA_AUTO_BOOTSTRAP: '1'};
+ensureContainerRuntime({env, run});
+console.log(JSON.stringify({calls, env}));
+'''
+    result = subprocess.run(['node', '--input-type=module', '-e', script, MODULE.as_uri()],
+                            text=True, capture_output=True, check=True)
+    record = json.loads(result.stdout)
+    created = next(call for call in record["calls"] if call[0] == "run")
+    own = [record["env"]["VIBEIC_EXEC_TMP"], record["env"]["VIBEIC_RUN_DIR"]]
+    # The creating execution's directories are removed when it exits; a
+    # container that kept one as its working directory or environment fails
+    # every later `docker exec` with "chdir to cwd ... no such file".
+    assert not any(directory in item for item in created for directory in own)
+    assert not Path(own[0]).exists() and not Path(own[1]).exists()
+    assert f"{tmp_path.resolve()}:{tmp_path}" in created
+    assert flag(created, "--user")
+
+
+def test_a_runtime_left_on_a_removed_working_directory_is_recreated(tmp_path):
+    script = r"""
+const { ensureContainerRuntime } = await import(process.argv[1]);
+const digest = 'sha256:' + '8'.repeat(64), calls = [];
+function run(_cmd, args) {
+  calls.push(args);
+  const ok = stdout => ({status: 0, stdout: stdout || ''});
+  if (args[0] === 'pull') return ok();
+  if (args[0] === 'image') return ok(JSON.stringify([{
+    Id: digest, RepoDigests: ['neutral.invalid/eda@' + digest], Config: {WorkingDir: '/work'}
+  }]));
+  const root = process.argv[2];
+  if (args[0] === 'inspect') return ok(JSON.stringify([{
+    Image: digest, Config: {WorkingDir: root + '/tmp/removed-run',
+                            Labels: {'org.vibeic.mcp-managed': 'true'}},
+    State: {Running: true}, HostConfig: {Memory: 34359738368, MemorySwap: 34359738368},
+    Mounts: [{Type: 'bind', Source: root, Destination: root}]
+  }]));
+  if (['rm', 'run', 'exec'].includes(args[0])) return ok();
+  throw Error('unexpected call ' + JSON.stringify(args));
+}
+ensureContainerRuntime({env: {VIBEIC_EDA_AUTO_BOOTSTRAP: '1', VIBEIC_TMP: process.argv[2]}, run});
+console.log(JSON.stringify(calls));
+"""
+    root = str(tmp_path.resolve())
+    result = subprocess.run(['node', '--input-type=module', '-e', script, MODULE.as_uri(), root],
+                            text=True, capture_output=True, check=True)
+    calls = json.loads(result.stdout)
+    assert [call[0] for call in calls] == ['pull', 'image', 'inspect', 'rm', 'run', 'exec']
+    created = next(call for call in calls if call[0] == 'run')
+    assert flag(created, '--memory') == '34359738368'
+    assert flag(created, '--memory-swap') == '34359738368'
+    assert '--workdir' not in created

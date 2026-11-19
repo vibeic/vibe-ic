@@ -79,6 +79,12 @@ export function ensureContainerRuntime({ env = process.env, run = spawnSync } = 
 
   const temporary = dockerTempMount(env);
   const bindings = temporary.flatMap((flag, index) => flag === "-v" ? [temporary[index + 1]] : []);
+  // The container outlives this execution, whose own directories are removed
+  // when it exits: keep no working directory or variable that points into them.
+  const own = [env.VIBEIC_EXEC_TMP, env.VIBEIC_RUN_DIR].filter(Boolean);
+  const standing = temporary.flatMap((flag, index) => index % 2 === 0
+    && !own.some(directory => temporary[index + 1].includes(directory))
+    ? [flag, temporary[index + 1]] : []);
   const managed = current?.Config?.Labels?.["org.vibeic.mcp-managed"] === "true";
   const needsTemporaryMount = managed && !bindings.every(binding => {
     const [source, destination] = binding.split(":");
@@ -86,8 +92,10 @@ export function ensureContainerRuntime({ env = process.env, run = spawnSync } = 
       mount => mount.Type === "bind" && mount.Source === source && mount.Destination === destination
     );
   });
+  const strandedWorkdir = managed
+    && (current.Config?.WorkingDir || "") !== (target.Config?.WorkingDir || "");
   let ceilings = [];
-  if (current && (current.Image !== target.Id || needsTemporaryMount)) {
+  if (current && (current.Image !== target.Id || needsTemporaryMount || strandedWorkdir)) {
     if (current.Config?.Labels?.["org.vibeic.mcp-managed"] !== "true") {
       throw new Error(
         `container ${container} uses ${current.Image}, not newest ${target.Id}; ` +
@@ -102,7 +110,7 @@ export function ensureContainerRuntime({ env = process.env, run = spawnSync } = 
 
   if (!current) {
     runDocker([
-      "run", ...temporary, ...ceilings, "-d", "--name", container, "--restart", "unless-stopped",
+      "run", ...standing, ...ceilings, "-d", "--name", container, "--restart", "unless-stopped",
       "--label", MANAGED_LABEL, "-v", `${homedir()}:${homedir()}`,
       immutable, "sleep", "infinity",
     ], run);
