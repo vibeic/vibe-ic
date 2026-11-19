@@ -233,6 +233,13 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
         strategy = {"SYNTH_STRATEGY": "AREA 2"}
         if level == 1:
             proposals.insert(2, ("synthesis_area_2", strategy))
+    if ("Yosys.Synthesis" in active and "SYNTH_STRATEGY" not in pinned
+            and activity.get("setup_violated") is True
+            and not str(resolved.get("SYNTH_STRATEGY") or "").startswith("DELAY")):
+        # An area mapping may rebuild a wide authored prefix adder as a
+        # word-long majority-gate ripple. Trial the delay mapping once; the
+        # original setup limit and native adoption still decide.
+        proposals.insert(1, ("synthesis_delay", {"SYNTH_STRATEGY": "DELAY 1"}))
     if level == 2:
         # Port the old proposer without Candidate identities, digests or receipts.
         # The axes are bounded native settings, so the complete grid is small.
