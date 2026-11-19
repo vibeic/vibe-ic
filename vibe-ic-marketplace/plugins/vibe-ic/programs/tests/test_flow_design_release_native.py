@@ -132,7 +132,8 @@ def test_a_declared_seed_whose_pattern_is_refused_is_not_measured(tmp_path, monk
     step5.plant(project)
     sdc = tmp_path / 'signoff.sdc'
     sdc.write_text(sdc_text)
-    state = State(state, overrides={DesignFormat.SDC: str(sdc)})
+    from librelane.common import Path as StatePath
+    state = State(state, overrides={DesignFormat.SDC: StatePath(str(sdc))})
     row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
     config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
     result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
