@@ -78,10 +78,10 @@ def test_no_scan_replay_covers_every_native_sdf_corner(tmp_path, slow_delay, err
     slow = project / "unit_slow.sdf"
     slow.write_text(open(nominal).read().replace("(1:1:1) (1:1:1)",
                                                  f"({slow_delay}:{slow_delay}:{slow_delay}) " * 2))
-    state["sdf"] = {"nom": nominal, "slow": str(slow)}
+    state["sdf"] = {"nom": nominal, "max_slow": str(slow)}
     result = flow_atpg.final_patterns(project, tmp_path / "work", state=state, config=config)
     rows = result["native_steps"]
-    assert sorted(row["corner"] for row in rows) == ["nom", "slow"], rows
+    assert sorted(row["corner"] for row in rows) == ["max_slow", "nom"], rows
     assert "other native SDF corners unmeasured: []" in result["detail"]
     assert result["metrics"].get("final_pattern_good_machine_errors") == errors, result
-    assert {row["corner"]: row["status"] for row in rows}["slow"] == ("PASS" if errors == 0 else "FAIL")
+    assert {row["corner"]: row["status"] for row in rows}["max_slow"] == ("PASS" if errors == 0 else "FAIL")
