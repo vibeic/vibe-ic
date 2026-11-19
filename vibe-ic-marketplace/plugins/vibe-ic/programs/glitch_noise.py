@@ -961,11 +961,14 @@ def drive_plan(cell, pin_name, target, *, toggle):
     levels = {}
     for state in (0, 1):
         variables = {state_names[0]: state, **({state_names[1]: 1 - state} if len(state_names) > 1 else {})}
+        # Load `state` from the opposite one: an enable flop's next_state reads its own state
+        # (sky130 edfxtp: "(D&DE) | (IQ&!DE)").
+        held = {state_names[0]: 1 - state, **({state_names[1]: state} if len(state_names) > 1 else {})}
         for vector in itertools.product((0, 1), repeat=len(others)):
             values = dict(zip(others, vector))
-            if any(flop.get(k) and evaluate(flop[k], {**values, clock: 0}) for k in ("clear", "preset")):
+            if any(flop.get(k) and evaluate(flop[k], {**held, **values, clock: 0}) for k in ("clear", "preset")):
                 continue
-            if evaluate(flop["next_state"], {**values, clock: 0}) == state:
+            if evaluate(flop["next_state"], {**held, **values, clock: 0}) == state:
                 levels.setdefault(state, values)
                 break
     edge = [(v, w) for v in (0, 1) for w in (0, 1)

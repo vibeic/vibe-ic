@@ -244,6 +244,19 @@ def test_drive_plans_for_combinational_and_flop_cells(tmp_path):
     assert not glitch.state_changing(cells["DFF"], "D")
 
 
+def test_enable_flop_plan_loads_from_the_held_state():
+    """sky130 edfxtp: next_state reads the flop's own state; the plan loads through DE."""
+    pin = lambda **kw: {"direction": "input", "function": None, "clock": False, **kw}
+    cell = {"pins": {"D": pin(), "DE": pin(), "CLK": pin(clock=True),
+                     "Q": {"direction": "output", "function": "IQ", "clock": False}},
+            "state": {"IQ": {"kind": "ff", "clocked_on": "CLK", "next_state": "(D&DE) | (IQ&!DE)"},
+                      "IQ_N": {"kind": "ff", "clocked_on": "CLK", "next_state": "(D&DE) | (IQ&!DE)"},
+                      "_names": [["IQ", "IQ_N"]]}}
+    plan = glitch.drive_plan(cell, "Q", 1, toggle=True)
+    assert plan["clock"] == ("CLK", 0, 1) and plan["sequential"]
+    assert plan["before"] == {"D": 0, "DE": 1} and plan["after"] == {"D": 1, "DE": 1}
+
+
 def test_liberty_boolean_functions():
     assert glitch.evaluate("!(A&B)|C", {"A": 1, "B": 1, "C": 0}) == 0
     assert glitch.evaluate("(A B)'", {"A": 1, "B": 1}) == 0
