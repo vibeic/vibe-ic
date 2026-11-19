@@ -46,6 +46,9 @@ A corner where OpenSTA black-boxed cells because no Liberty defines them there
 (its own link warning, e.g. pad cells of an IO library not characterized at that
 corner) is not a timed corner: it is NOT_MEASURED, naming the cells and the
 libraries that map no Liberty for it.
+IO-ring filler cells the configuration names in PAD_FILLERS are the exception:
+they are spacers with no logic, so black-boxing them removes no timing arc; they
+are reported per corner under timing__black_box_pad_fillers__corner:.
 
     python3 timing_corner_coverage.py <project> --config <resolved config.json>
 """
@@ -218,6 +221,7 @@ def characterized(config: dict) -> dict[str, list[Path]]:
 
 
 BLACK_BOX = "timing__black_box_cells__corner:"
+FILLER_BLACK_BOX = "timing__black_box_pad_fillers__corner:"
 _BLACK_BOX = re.compile(r"^Warning(?: \d+)?: .*\bmodule (\S+) not found\. Creating black box", re.M)
 
 
@@ -252,11 +256,15 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         cells = {Path(path) for path in _paths(config.get("CELL_LIBS" if config.get("CELL_LIBS") else "LIB"))}
         metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
                                        if cells & set(files) or used & _cell_names(str(files[0])))
+    fillers = set(config.get("PAD_FILLERS") or [])
     for log in sorted(Path(directory).glob("*/sta.log")):
-        modules = sorted(set(_BLACK_BOX.findall(log.read_text(errors="replace"))))
-        if modules:
-            metrics[BLACK_BOX + log.parent.name] = modules
+        modules = set(_BLACK_BOX.findall(log.read_text(errors="replace")))
+        if modules - fillers:
+            metrics[BLACK_BOX + log.parent.name] = sorted(modules - fillers)
             reports.append(str(log))
+        if modules & fillers:
+            # IO-ring spacers (place_io_fill) carry no logic; kept visible, they do not untime a corner.
+            metrics[FILLER_BLACK_BOX + log.parent.name] = sorted(modules & fillers)
     detail = "; ".join(f"{key.split(':', 1)[1]}: OpenSTA black-boxed {len(value)} cell types"
                        for key, value in metrics.items() if key.startswith(BLACK_BOX))
     return {"metrics": metrics, "reports": reports, "detail": detail}

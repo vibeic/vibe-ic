@@ -187,6 +187,26 @@ def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
     assert {item["status"] for item in flow_engine.measure(guards, metrics, config, {"ic": True})} == {"NOT_MEASURED"}
 
 
+def test_black_boxed_io_ring_fillers_do_not_untime_a_corner(tmp_path):
+    config = {**_pdk(tmp_path), "PAD_FILLERS": ["io_fill5", "io_fill1"]}
+    sta = tmp_path / "openroad_stapostpnr"
+    for corner in config["STA_CORNERS"]:
+        (sta / corner).mkdir(parents=True)
+        (sta / corner / "sta.log").write_text(
+            "Warning 198: /work/x.nl.v line 1935, module io_fill5 not found. Creating black box for IO_FILL_0.\n"
+            "Warning 198: /work/x.nl.v line 1941, module io_fill1 not found. Creating black box for IO_FILL_1.\n")
+    (sta / config["STA_CORNERS"][0] / "sta.log").write_text(
+        "Warning 198: /work/x.nl.v line 12, module io_in_c not found. Creating black box for u_pad_0.\n"
+        "Warning 198: /work/x.nl.v line 13, module io_fill5 not found. Creating black box for IO_FILL_0.\n")
+    metrics = coverage.corner_report(sta, config)["metrics"]
+    first, *rest = config["STA_CORNERS"]
+    assert metrics[coverage.BLACK_BOX + first] == ["io_in_c"]
+    assert not any(coverage.BLACK_BOX + corner in metrics for corner in rest)
+    assert metrics[coverage.FILLER_BLACK_BOX + rest[0]] == ["io_fill1", "io_fill5"]
+    reported = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
+    assert coverage.timed_corners(config, {**reported, **metrics}) == rest
+
+
 def test_the_plan_step_reads_the_corners_its_native_step_was_given(tmp_path):
     config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
     chip = tmp_path / "chip.v"
