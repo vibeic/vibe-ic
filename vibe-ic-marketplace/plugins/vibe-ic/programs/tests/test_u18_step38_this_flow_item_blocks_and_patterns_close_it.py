@@ -389,3 +389,101 @@ def test_step38_converts_the_step5_trace_with_the_state_signoff_sdc(tmp_path):
     assert [c for c in clock(shifted) if c[1] == "1"][:1] == [c for c in clock(original) if c[1] == "1"][:1]
     moved = {r.split()[0] for r in shifted} - {r.split()[0] for r in original}
     assert moved and all((int(t) - 2000) in {int(r.split()[0]) for r in original} for t in moved)
+
+
+# ── the pattern runs at the declared SDC clock, not the bench's own number ──
+
+_CLOCKED = '''$timescale 1ps $end
+$scope module tb $end
+$scope module dut $end
+$var wire 1 c clk $end
+$var wire 1 d a $end
+$var wire 1 o y $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+0c
+0d
+xo
+#5000
+1c
+#6000
+1d
+#7000
+1o
+#10000
+0c
+#15000
+1c
+#20000
+0c
+#25000
+1c
+'''
+_CLOCK_SDC = ("set_units -time ns\ncreate_clock -name core -period {period} [get_ports {{{port}}}]\n"
+              "set_input_delay 2 -clock [get_clocks {{core}}] [get_ports {{a}}]\n")
+
+
+def test_the_pattern_runs_at_the_declared_clock_period(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_CLOCKED)
+    sdc.write_text(_CLOCK_SDC.format(period="14", port="clk"))
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+    assert doc["status"] == "WROTE", doc
+    # Every bench time scales by 14/10; the input then arrives 2 ns after that.
+    assert _rows(vec) == ["0 0_0 x -", "7000 1_0 x -", "9800 1_0 1 -", "10400 1_1 1 -",
+                          "14000 0_1 1 -", "21000 1_1 1 -", "28000 0_1 1 -", "35000 1_1 1 -"]
+    assert doc["tester_clock"] == {"sdc": str(sdc), "unit_source": f"{sdc}: set_units -time", "port": "clk",
+                                   "declared_period_trace_units": 14000, "bench_period_trace_units": 10000,
+                                   "scale": "14000/10000"}
+    assert doc["input_arrival"]["ports"] == {"a": {"ns": "2", "trace_units": 2000}}
+    plain = ATE.write_pattern(wave, "tb/dut", _PORTS, vec)
+    assert "tester_clock" not in plain and _rows(vec)[1] == "5000 1_0 x -"
+
+
+def test_no_single_declared_periodic_clock_is_refused(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_CLOCKED)
+    cases = [(_CLOCK_SDC.format(period="14", port="clk") + "create_clock -name b -period 7 [get_ports {a}]\n",
+              "port clocks"),
+             (_CLOCK_SDC.format(period="14", port="a"), "not strictly periodic"),
+             (_CLOCK_SDC.format(period="14", port="nope"), "not a one-bit drive column"),
+             (_CLOCK_SDC.format(period="14.0000005", port="clk"), "whole number")]
+    for text, why in cases:
+        sdc.write_text(text)
+        doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+        assert doc["status"] == "REFUSED" and why in doc["reason"], (text, doc)
+        assert not vec.exists()
+    sdc.write_text(_CLOCK_SDC.format(period="14", port="clk"))
+    wave.write_text(_CLOCKED.replace("#25000\n1c\n", "#26000\n1c\n"))        # 10 then 11 ns
+    assert "not strictly periodic" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    sdc.write_text(_CLOCK_SDC.format(period="13", port="clk"))                # 6001 * 13/10
+    wave.write_text(_CLOCKED.replace("#6000\n", "#6001\n"))
+    assert "whole number" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+
+
+def test_step38_runs_the_step5_trace_at_the_state_signoff_clock(tmp_path):
+    proj = _project(tmp_path)
+    S5.plant(proj)
+    plain = tmp_path / "plain"
+    ATE.emit(proj, plain, [S5.CASE])
+    sdc = tmp_path / "signoff.sdc"
+    sdc.write_text("set_units -time ns\ncreate_clock -name core -period 14 [get_ports {clk}]\n"
+                   + "".join(f"set_input_delay 2 -clock [get_clocks {{core}}] [get_ports {{{p}}}]\n"
+                             for p in ("rst", *(f"x[{i}]" for i in range(32)), "y")))
+
+    class State(dict):
+        metrics = {}
+    FH.main([str(proj)], native_timing=FH._signoff_timing(State(sdc=str(sdc), sdf=None), {}))
+    kdir = proj / "phase3/stage4/foundry_handoff"
+    head = json.loads((kdir / "ate_patterns" / f"{S5.CASE}.json").read_text())
+    assert (head["tester_clock"]["bench_period_trace_units"], head["tester_clock"]["declared_period_trace_units"]) \
+        == (10000, 14000)
+    rises = lambda rows: [int(r.split()[0]) for p, r in zip(rows, rows[1:])
+                          if p.split()[1][0] == "0" and r.split()[1][0] == "1"]
+    scaled = _rows(kdir / "ate_patterns" / f"{S5.CASE}.vec.gz")
+    original = _rows(plain / f"{S5.CASE}.vec.gz")
+    assert rises(scaled) == [t * 14 // 10 for t in rises(original)]
+    bench = {int(r.split()[0]) * 14 // 10 for r in original}
+    assert all(int(r.split()[0]) in bench or int(r.split()[0]) - 2000 in bench for r in scaled)
