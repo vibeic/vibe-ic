@@ -126,7 +126,7 @@ def scan_mode_ir(project, directory, *, state, config, activity):
     """Solve test-mode dynamic IR on the replay trace and split its power by mode."""
     from librelane.config import Config
     from librelane.state import State
-    from librelane.steps import StepException
+    from librelane.steps import StepError
     from librelane_plugins.librelane_plugin_vibeic.ir_drop import TransientIR
     from flow_ir_corners import chip_pad_locations
 
@@ -176,7 +176,7 @@ def scan_mode_ir(project, directory, *, state, config, activity):
     try:
         native = state if isinstance(state, State) else State.load(dict(state), validate_path=False)
         output = Pads(Config(settings), native).start(step_dir=str(solved))
-    except (StepException, KeyError, ValueError, OSError) as exc:
+    except (StepError, KeyError, ValueError, OSError) as exc:  # StepError: a native tool error (StepException is one)
         return {"status": "NOT_MEASURED", "detail": f"Test-mode dynamic IR not measured: {exc}"}
     doc = json.loads((solved / "transient_ir.json").read_text())
     voltage = float(output.metrics["vibeic__ir_dynamic__pad_supply_v"])
