@@ -2185,7 +2185,7 @@ def io_supply_characterization(pdk_root: str, pdk: str,
         reason = "; ".join(f"PDK ships no {volts:g} V {rail} characterization" for volts, rail in missing)
     elif unmatched_instances:
         reason = "PDK ships no pad view characterizing the declared supply combination " + ", ".join(
-            f"{row['master']} {row['declared']}" for row in unmatched_instances)
+            sorted({f"{row['master']} {row['declared']}" for row in unmatched_instances}))
     else:
         reason = ""
     return {"status": "NOT_MEASURED" if reason else "PASS" if rails else "NOT_APPLICABLE",

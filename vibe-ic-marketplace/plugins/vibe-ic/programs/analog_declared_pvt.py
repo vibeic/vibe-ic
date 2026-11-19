@@ -59,6 +59,8 @@ def measurement_state(required, limits, measured):
         if not valid_value:
             missing.append(key)
         limits_for_key = limits.get(key)
+        if limits_for_key is None:
+            continue  # The source row states no bound: the value is an observation.
         if not isinstance(limits_for_key, dict):
             malformed.append(key)
             continue
@@ -162,7 +164,8 @@ def run(project, name, config, declaration, attempt, native):
                 for key, value in sweep._KV_RE.findall(match.group(1)):
                     measured.setdefault(key.casefold(), float(value))
             missing, malformed, breach = measurement_state(required, limits, measured)
-            corner.update(measurements=measured, missing=missing, malformed_limits=malformed)
+            corner.update(measurements=measured, missing=missing, malformed_limits=malformed,
+                          observed_without_source_limit=sorted(set(required) - set(limits)))
             failed = execution.get('returncode') != 0 or any(sweep._scan_analysis_failures(text))
             interrupted = execution.get('returncode') in (-9, -15, 130, 137, 143)
             if failed and not interrupted:

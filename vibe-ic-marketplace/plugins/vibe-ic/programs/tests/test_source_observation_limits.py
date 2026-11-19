@@ -17,6 +17,7 @@ import pytest
 
 PROGRAMS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROGRAMS))
+import analog_declared_pvt as declared_pvt  # noqa: E402
 import analog_incremental_capture as capture  # noqa: E402
 import analog_incremental_resolution as resolution  # noqa: E402
 import analog_native_sim as sim  # noqa: E402
@@ -226,3 +227,11 @@ def test_pad_supply_combination_without_one_view_is_not_measured(pad_pdk):
 def test_pad_supply_without_declared_voltage_is_not_applicable(pad_pdk):
     result = top.io_supply_characterization(str(pad_pdk), "testpdk", PADS, {})
     assert result["status"] == "NOT_APPLICABLE"
+
+
+def test_declared_pvt_corner_reports_an_unbounded_row_as_measured():
+    limits = {"vout": {"min": 1.1, "max": 1.3}}
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2, "psrr": 45.0}) == ([], [], [])
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.4, "psrr": 45.0}) == ([], [], ["vout"])
+    assert declared_pvt.measurement_state(["vout", "psrr"], limits, {"vout": 1.2}) == (["psrr"], [], [])
+    assert declared_pvt.measurement_state(["vout"], {"vout": {}}, {"vout": 1.2}) == ([], ["vout"], [])
