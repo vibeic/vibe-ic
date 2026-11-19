@@ -146,6 +146,464 @@ import { fileURLToPath } from "url";
 // URL. No identifier named `require` exists anywhere else in this file.
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
+
+// Shared server setup the tools below call. Commit 857885f81 removed these with
+// the old acceptance layer while the tools that use them stayed, so the module
+// threw `server is not defined` on load and the MCP server never started.
+import { spawnSync as _spawnSyncEarly } from "child_process";
+
+const _spawnSync = _spawnSyncEarly;
+
+function _run(file, args, opts = {}) {
+  const r = _spawnSync(file, args, { encoding: "utf-8", ...opts });
+  if (r.error) {
+    const e = r.error;
+    e.stderr = r.stderr || ""; e.stdout = r.stdout || ""; e.status = r.status;
+    throw e;
+  }
+  if (r.status !== 0) {
+    const e = new Error(`${file} exited with status ${r.status}${r.signal ? ` (${r.signal})` : ""}`);
+    e.stderr = r.stderr || ""; e.stdout = r.stdout || ""; e.status = r.status;
+    throw e;
+  }
+  return r.stdout || "";
+}
+
+const __dirname_eda = dirname(fileURLToPath(import.meta.url));
+
+const _programsCandidates = [
+  // plugin's own programs/ (plugin root = ../.. from mcp-eda/src)
+  resolve(__dirname_eda, "..", "..", "programs"),
+  // legacy sibling layout: marketplace/plugins/vibe-ic-d/programs
+  resolve(__dirname_eda, "..", "..", "..", "vibe-ic-d", "programs"),
+  resolve(__dirname_eda, "..", "..", "vibe-ic-marketplace", "plugins", "vibe-ic-d", "programs"),
+];
+
+const VIBE_IC_PROGRAMS_DIR = process.env.VIBE_IC_PROGRAMS_DIR
+  || _programsCandidates.find(existsSync)
+  || _programsCandidates[0];
+
+function sha256File(path) {
+  try {
+    if (!existsSync(path)) return "missing";
+    const buf = readFileSync(path);
+    return "sha256:" + createHash("sha256").update(buf).digest("hex");
+  } catch (e) {
+    return `error:${e.message}`;
+  }
+}
+
+import { randomUUID } from "crypto";
+
+const MCP_SESSION_ID = process.env.VIBE_IC_MCP_SESSION_ID || randomUUID();
+
+let _LAST_FPGA_COMPILE = null;
+
+let _LAST_FPGA_PROGRAM = null;
+
+let _dockerProbeAt = 0;
+
+let _dockerReachable = null;
+
+const _PROBE_TTL_MS = 30_000;
+
+const _INNER_TIMEOUT_GRACE_MS = 20_000;
+
+let _containerTimeoutOk = null;
+
+function _containerHasTimeout() {
+  if (_containerTimeoutOk !== null) return _containerTimeoutOk;
+  const r = _spawnSync(
+    "docker", ["exec", CONTAINER, "sh", "-c", "command -v timeout"],
+    { timeout: 10_000, encoding: "utf-8" });
+  _containerTimeoutOk = r.status === 0 && !!(r.stdout || "").trim();
+  return _containerTimeoutOk;
+}
+
+const _UNREACHABLE_HINTS = [
+  "permission denied",
+  "Cannot connect",
+  "No such container",
+  "is not running",
+  "command not found",   // docker not installed
+];
+
+function _classifyDockerErr(stderr) {
+  if (stderr.includes("permission denied")) {
+    return "User lacks docker socket access. Fix: `sudo usermod -aG docker $USER` and re-login, OR run mcp-eda with sudo.";
+  } else if (stderr.includes("Cannot connect")) {
+    return "Docker daemon not running. Fix: `sudo systemctl start docker`.";
+  } else if (stderr.includes("No such container") || stderr.includes("is not running")) {
+    return `Container '${CONTAINER}' not running. Fix: see INSTALL_GUIDE.md to start the vibeic-eda EDA container.`;
+  } else if (stderr.includes("command not found")) {
+    return "`docker` not installed or not in PATH. Fix: install Docker Desktop / Docker Engine.";
+  } else {
+    return "Docker probe failed. Run `docker ps` manually to diagnose.";
+  }
+}
+
+function _probeDocker(force = false) {
+  const now = Date.now();
+  if (!force && _dockerReachable && (now - _dockerProbeAt) < _PROBE_TTL_MS) {
+    return _dockerReachable;
+  }
+  _dockerProbeAt = now;
+  try {
+    // v2.5.3: also confirm the target container exists. `docker ps --filter`
+    // exits 0 even when nothing matches, so check stdout is non-empty.
+    const out = _run(
+      "docker", ["ps", "--filter", `name=${CONTAINER}`, "--format", "{{.Names}}"],
+      { timeout: 5000, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    if (!out.trim()) {
+      // Auto-start: try `docker start` if the container exists but is stopped
+      try {
+        const stopped = _run(
+          "docker", ["ps", "-a", "--filter", `name=${CONTAINER}`, "--format", "{{.Names}}"],
+          { timeout: 5000, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        if (stopped.trim()) {
+          _run("docker", ["start", CONTAINER], {
+            timeout: 30000, stdio: ["ignore", "pipe", "pipe"],
+          });
+          _dockerReachable = { ok: true };
+        } else {
+          _dockerReachable = {
+            ok: false,
+            stderr: `no container named ${CONTAINER}`,
+            hint: `Container '${CONTAINER}' does not exist. Fix: see INSTALL_GUIDE.md to create the vibeic-eda EDA container.`,
+          };
+        }
+      } catch (startErr) {
+        _dockerReachable = {
+          ok: false,
+          stderr: (startErr.stderr || startErr.message || "").toString(),
+          hint: `Container '${CONTAINER}' exists but failed to start. Run \`docker start ${CONTAINER}\` manually to diagnose.`,
+        };
+      }
+    } else {
+      _dockerReachable = { ok: true };
+    }
+  } catch (err) {
+    const stderr = (err.stderr || err.message || "").toString();
+    _dockerReachable = { ok: false, stderr, hint: _classifyDockerErr(stderr) };
+  }
+  return _dockerReachable;
+}
+
+function _invalidateDockerProbe() {
+  _dockerProbeAt = 0;
+  _dockerReachable = null;
+  // The container may be recreated on a different image; re-ask.
+  _containerTimeoutOk = null;
+}
+
+function dockerExec(cmd, timeoutMs = 300000) {
+  const probe = _probeDocker();
+  if (!probe.ok) {
+    const diag = `[docker unreachable] ${probe.hint}\nstderr: ${probe.stderr}`;
+    // v2.4.1: surface the diagnostic in `output` so downstream tools that
+    // forward it via `result.output.slice(-N)` no longer return empty strings
+    // on docker failure.
+    return { success: false, output: diag, error: diag, exitCode: 127 };
+  }
+  // security hardening: pass `cmd` verbatim as the single `bash -c` argument
+  // via an argv array. The previous form ran `docker exec C bash -c "..."`
+  // through /bin/sh first (and only escaped `"`), so shell metacharacters in
+  // tool arguments could break out of the command context.
+  //
+  // The timeout is enforced INSIDE the container, not by killing the client.
+  // This is the same defect, and the same fix, that
+  // `programs/_container_exec.py` already carries for the PYTHON runners
+  // (ORGANIC #570, measured 2026-07-22: a yosys still running eighteen minutes
+  // after its step was recorded as timed out). Every Python `_docker_exec_raw`
+  // was routed through that helper; this server is a separate implementation in
+  // a different language and was never given the same treatment, so it kept
+  // orphaning tools for another month.
+  // MEASURED 2026-08-19: `timeout 4 docker exec C bash -c 'sleep 90 & wait'`
+  // returns 124 to the caller and leaves TWO processes running in the
+  // container -- a killed `docker exec` client does not stop the process it
+  // started. So every `timeoutMs` we have ever reported was a client-side
+  // give-up: the tool kept running unattended, and nothing in the stack would
+  // ever stop it. That is how a yosys reached 113 GB on a 125 GB host after
+  // the caller had already been told the command timed out, and the machine's
+  // desktop session was OOM-killed. Same command with the timeout moved inside
+  // -- `docker exec C timeout -k 10 4 bash -c ...` -- also returns 124 and
+  // leaves ZERO processes behind.
+  const innerSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const useInner = _containerHasTimeout();
+  const argv = useInner
+    ? ["exec", CONTAINER, "timeout", "-k", "10", String(innerSec), "bash", "-c", cmd]
+    : ["exec", CONTAINER, "bash", "-c", cmd];
+  // The host-side timeout stays, demoted to a backstop, and is deliberately
+  // LONGER than the inner one so the inner kill lands first and we return the
+  // tool's own partial output instead of an orphan plus an empty string.
+  const startedAt = Date.now();
+  const r = _spawnSync("docker", argv, {
+    timeout: useInner ? timeoutMs + _INNER_TIMEOUT_GRACE_MS : timeoutMs,
+    maxBuffer: 10 * 1024 * 1024,
+    encoding: "utf-8",
+  });
+  // `timeout` reports 124 on expiry and 137 when it had to escalate to KILL.
+  // A tool is free to exit 124 for its own reasons, so the elapsed clock is
+  // what distinguishes the two -- an exit code alone would mislabel it.
+  if (useInner && (r.status === 124 || r.status === 137)
+      && (Date.now() - startedAt) >= innerSec * 1000) {
+    const stdoutSoFar = r.stdout || "";
+    const msg = `command timed out after ${timeoutMs}ms `
+      + `(killed inside container '${CONTAINER}'`
+      + `${r.status === 137 ? " with SIGKILL after the 10s grace" : ""})`;
+    return {
+      success: false,
+      output: stdoutSoFar + (stdoutSoFar ? "\n" : "") + msg,
+      error: msg,
+      exitCode: r.status,
+    };
+  }
+  const stdout = r.stdout || "";
+  const stderr = (r.stderr || "") || (r.error ? (r.error.message || String(r.error)) : "");
+  if (r.error || r.status === null) {
+    const timedOut = (r.error && r.error.code === "ETIMEDOUT") || !!r.signal;
+    const msg = timedOut
+      ? `command timed out after ${timeoutMs}ms${r.signal ? ` (killed by ${r.signal})` : ""}`
+      : stderr || "spawn failed";
+    const combined = stdout + (stdout && msg ? "\n" : "") + msg;
+    if (_UNREACHABLE_HINTS.some(h => msg.includes(h))) _invalidateDockerProbe();
+    return { success: false, output: combined, error: msg, exitCode: r.status ?? 1 };
+  }
+  if (r.status === 0) {
+    return { success: true, output: stdout };
+  }
+  // Non-zero exit: preserves the earlier v2.4.1 behaviour (combine stdout +
+  // stderr in `output` so downstream tools see the failure reason).
+  const combined = stdout + (stderr && stdout ? "\n" : "") + stderr;
+  // since v2.5.3: if the failure smells like docker became unreachable mid-run,
+  // invalidate the probe cache so the next call re-probes.
+  if (_UNREACHABLE_HINTS.some(h => stderr.includes(h))) {
+    _invalidateDockerProbe();
+  }
+  return { success: false, output: combined, error: stderr, exitCode: r.status };
+}
+
+function pdkConfig(pdk, customOpts) {
+  const configs = {
+    gf180: {
+      pdk_path: `${PDK_ROOT}/gf180mcuD`,
+      scl: "gf180mcu_fd_sc_mcu7t5v0",
+      lib_suffix: "__tt_025C_3v30.lib",
+      techlef_suffix: "__nom.tlef",
+      site: "GF018hv5v_mcu_sc7",
+      metal_prefix: "Metal",
+      vdd_pin: "VDD",
+      vss_pin: "VSS",
+      // The PDN NET name eda_pnr creates, which is NOT the std-cell PIN name in
+      // vdd_pin: eda_pnr writes `add_global_connection -net <vdd_net>
+      // -pin_pattern "<vdd_pin>"`, so on sky130 the DEF's SPECIALNETS are
+      // VDD/VSS while the cell pins matched are VPWR/VGND. Any consumer that
+      // needs a NET (OpenROAD PSM's `analyze_power_grid -net`) must read this
+      // one; reading vdd_pin asks PSM for a net that does not exist.
+      vdd_net: "VDD",
+      vss_net: "VSS",
+      // v1.3.53 R9 — antenna diode master from the PDK's own std-cell library
+      // (data, NOT logic): consumed by antennaRepairTcl for the incremental
+      // repair->reroute loop. Chip-AGNOSTIC — the Tcl-gen never hardcodes it.
+      antenna_diode_cell: "gf180mcu_fd_sc_mcu7t5v0__antenna",
+    },
+    sky130: {
+      pdk_path: `${PDK_ROOT}/sky130A`,
+      scl: "sky130_fd_sc_hd",
+      lib_suffix: "__tt_025C_1v80.lib",
+      techlef_suffix: "__nom.tlef",
+      site: "unithd",
+      metal_prefix: "met",
+      vdd_pin: "VPWR",
+      vss_pin: "VGND",
+      // The PDN NET name eda_pnr creates, which is NOT the std-cell PIN name in
+      // vdd_pin: eda_pnr writes `add_global_connection -net <vdd_net>
+      // -pin_pattern "<vdd_pin>"`, so on sky130 the DEF's SPECIALNETS are
+      // VDD/VSS while the cell pins matched are VPWR/VGND. Any consumer that
+      // needs a NET (OpenROAD PSM's `analyze_power_grid -net`) must read this
+      // one; reading vdd_pin asks PSM for a net that does not exist.
+      vdd_net: "VDD",
+      vss_net: "VSS",
+      // v1.3.53 R9 — same sky130 diode master the phase3 runner uses
+      // (phase3_one_shot_runner.py PdkConfig.antenna_diode_cell), so both PnR
+      // paths repair antennas identically.
+      antenna_diode_cell: "sky130_fd_sc_hd__diode_2",
+    },
+    nangate45: {
+      // NanGate / FreePDK45 Open Cell Library (Si2, Apache-2.0) — a GENERIC,
+      // non-foundry 45nm std-cell lib. synth/PnR/CTS/STA/area run; the KLayout
+      // FreePDK45 decks are EDUCATIONAL, not a manufacturable sign-off (see
+      // programs/pdk_registry.json nangate45: tapeout_capable=false). Assets are
+      // the OpenROAD-flow-scripts nangate45 platform re-staged into the
+      // open_pdks libs.ref/<scl>/ layout by the vibeic-eda Dockerfile.
+      pdk_path: `${PDK_ROOT}/nangate45`,
+      scl: "NangateOpenCellLibrary",
+      lib_suffix: "_typical.lib",
+      techlef_suffix: ".tech.lef",
+      site: "FreePDK45_38x28_10R_NP_162NW_34O",
+      metal_prefix: "metal",
+      vdd_pin: "VDD",
+      vss_pin: "VSS",
+      // The PDN NET name eda_pnr creates, which is NOT the std-cell PIN name in
+      // vdd_pin: eda_pnr writes `add_global_connection -net <vdd_net>
+      // -pin_pattern "<vdd_pin>"`, so on sky130 the DEF's SPECIALNETS are
+      // VDD/VSS while the cell pins matched are VPWR/VGND. Any consumer that
+      // needs a NET (OpenROAD PSM's `analyze_power_grid -net`) must read this
+      // one; reading vdd_pin asks PSM for a net that does not exist.
+      vdd_net: "VDD",
+      vss_net: "VSS",
+      antenna_diode_cell: "ANTENNA_X1",
+    },
+  };
+  if (pdk === "custom" && customOpts) {
+    // v0.63: metal_prefix used to be hardcoded to "met" here, which silently
+    // broke any custom PDK whose layers don't follow SKY130's naming
+    // (e.g. a commercial 180nm PDK uses uppercase MET1-6). eda_pnr would
+    // produce empty `define_metal_layers` and OpenROAD would later fail
+    // with no useful error. Now read it from customOpts.
+    return {
+      pdk_path: null,
+      scl: null,
+      lib_suffix: null,
+      techlef_suffix: null,
+      site: customOpts.custom_site || "core",
+      metal_prefix: customOpts.custom_metal_prefix || "met",
+      vdd_pin: customOpts.custom_vdd || "VDD",
+      vss_pin: customOpts.custom_vss || "VSS",
+      vdd_net: customOpts.custom_vdd_net || "VDD",
+      vss_net: customOpts.custom_vss_net || "VSS",
+      // v1.3.53 R9 — a custom PDK has no known diode master; the caller may
+      // supply one (custom_antenna_diode). Absent -> null -> antennaRepairTcl
+      // SKIPS the repair loop (manual diode ECO) rather than inventing a cell.
+      antenna_diode_cell: customOpts.custom_antenna_diode || null,
+      // Direct paths for custom PDK
+      custom_lib: customOpts.custom_lib,
+      custom_techlef: customOpts.custom_techlef,
+      custom_celllef: customOpts.custom_celllef,
+      custom_cellgds: customOpts.custom_cellgds,
+    };
+  }
+  return configs[pdk] || configs.gf180;
+}
+
+function magicPdkEnv(pdk) {
+  if (pdk === "sky130") {
+    return {
+      pdkKey: "sky130A",
+      magicrc: `${PDK_ROOT}/sky130A/libs.tech/magic/sky130A.magicrc`,
+    };
+  }
+  if (pdk === "gf180") {
+    return {
+      pdkKey: "gf180mcuD",
+      magicrc: `${PDK_ROOT}/gf180mcuD/libs.tech/magic/gf180mcuD.magicrc`,
+    };
+  }
+  return null;
+}
+
+const SERVER_VERSION = "1.0.0";
+
+function wrapResult({ success, t0, toolVersion, error, output, headLines = 40, tailLines = 80, ...rest }) {
+  const dur = t0 ? (Date.now() - t0) : 0;
+  const text = (output || "").toString();
+  const lines = text.split("\n");
+  const headT = lines.slice(0, headLines).join("\n");
+  const tailT = lines.length > headLines + tailLines
+    ? lines.slice(-tailLines).join("\n")
+    : "";
+  return {
+    content: [{ type: "text", text: JSON.stringify({
+      success: !!success,
+      duration_ms: dur,
+      tool_version: toolVersion || `mcp-eda@${SERVER_VERSION}`,
+      error: error || (success ? "" : "tool failed (no error message)"),
+      output_head: headT,
+      output_tail: tailT,
+      ...rest,
+    }) }]
+  };
+}
+
+const _versionCache = new Map();
+
+const _ERR_PATTERNS = [
+  /command not found/,
+  /No such file or directory/,
+  /no display name/,
+  /\$DISPLAY/,
+  /^(?:Error|ERROR):/m,
+  /^(?:bash|sh): /m,
+  /Permission denied/,
+];
+
+let _versionCacheImageId = null;
+
+let _versionCacheCheckedAt = 0;
+
+function _ensureVersionCacheFresh() {
+  const now = Date.now();
+  if (_versionCacheImageId !== null && now - _versionCacheCheckedAt < 2000) return;
+  _versionCacheCheckedAt = now;
+  const r = _spawnSync("docker", ["inspect", CONTAINER, "--format", "{{.Image}}"],
+    { encoding: "utf-8", timeout: 3000 });
+  const img = (r && r.status === 0 && r.stdout) ? r.stdout.trim() : null;
+  if (img && img !== _versionCacheImageId) {
+    _versionCache.clear();          // container was recreated on a new image → re-probe all
+    _versionCacheImageId = img;
+  }
+}
+
+function getToolVersion(name) {
+  _ensureVersionCacheFresh();
+  if (_versionCache.has(name)) return _versionCache.get(name);
+  const probes = {
+    yosys: `${containerToolCommand("yosys", `${TOOLS}/yosys/bin/yosys`)} -V 2>&1 | head -1`,
+    openroad: `${containerToolCommand("openroad", `${TOOLS}/openroad/bin/openroad`)} -version 2>&1 | head -1`,
+    klayout: `${containerToolCommand("klayout", `${TOOLS}/klayout/klayout`)} -v 2>&1 | head -1`,
+    iverilog: `${containerToolCommand("iverilog", `${TOOLS}/iverilog/bin/iverilog`)} -V 2>&1 | head -1`,
+    verilator: `${containerToolCommand("verilator", `${TOOLS}/bin/verilator`)} --version 2>&1 | head -1`,
+    // magic: `--version` prints the bare `<maj>.<min>.<rev>` string (e.g. 8.3.671)
+    // to stdout and exits 0 on the vibeic/magic build. The older `-dnull -noconsole
+    // <<< 'puts $::magic_version'` tcl probe returned EMPTY (the global isn't set at
+    // that point), false-FAILing an otherwise healthy magic — see 2026-07-11 fix.
+    magic: `${TOOLS}/bin/magic --version 2>&1 | grep -E '^[0-9]+\\.' | head -1`,
+    netgen: `${containerToolCommand("netgen", `${TOOLS}/bin/netgen`)} -batch source /dev/null 2>&1 | head -2 | tail -1`,
+    ngspice: `${containerToolCommand("ngspice", `${TOOLS}/bin/ngspice`)} --version 2>&1 | head -1`,
+    // Fault may print environment warnings before its bare version line.
+    // Resolve the same built-in default used by the DFT consumer below.
+    fault: `${TOOLS}/bin/fault --version 2>&1 | grep -E '^[0-9]+\\.' | head -1`,
+  };
+  const probe = probes[name];
+  if (!probe) { _versionCache.set(name, "unknown"); return "unknown"; }
+  // Don't use pipefail — would break legitimate `cmd | head -1` patterns where
+  // head closes early and upstream gets SIGPIPE (non-zero, but cmd succeeded).
+  // Instead: trust exit code only if non-zero is genuine, and ALWAYS scan
+  // output for known error fingerprints to catch the head-masks-failure case.
+  const r = dockerExec(probe, 8000);
+  let v;
+  const out = (r.output || "").trim();
+  if (_ERR_PATTERNS.some(p => p.test(out))) {
+    v = `unavailable: ${out.slice(0, 120)}`;
+  } else if (out.length === 0) {
+    v = `unavailable: empty output (probe ran but printed nothing — likely missing binary)`;
+  } else if (!r.success && !out.match(/[0-9]+\.[0-9]/)) {
+    // Non-zero exit AND no version-shaped string → genuine failure
+    v = `unavailable: ${(r.error || out || "").slice(0, 120)}`;
+  } else {
+    v = out;
+  }
+  _versionCache.set(name, v);
+  return v;
+}
+
+const server = new McpServer({
+  name: "mcp-eda",
+  version: "1.0.0",
+});
+
 server.tool(
   "eda_fpga_program",
   "Program a SOF or BIT file using the native FPGA programmer and optionally verify the JTAG device.",
