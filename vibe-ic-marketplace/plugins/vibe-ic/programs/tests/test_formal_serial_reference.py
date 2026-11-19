@@ -135,7 +135,7 @@ def test_authoring_request_carries_the_offer_only_when_emitted(tmp_path, monkeyp
     assert "program_reference" not in request
 
 
-def _prove(tmp: Path, dut: str, text: str) -> str:
+def _prove(tmp: Path, dut: str, text: str, refute: bool = False) -> str:
     (tmp / "serpar_mul.v").write_text(dut)
     (tmp / "reference.svh").write_text(text)
     (tmp / "unit.sv").write_text(
@@ -144,8 +144,12 @@ def _prove(tmp: Path, dut: str, text: str) -> str:
         "serpar_mul #(.W(4)) dut(.clk(clk), .rst(rst), .a(a), .b(b), .y(y));\n"
         '`include "reference.svh"\nendmodule\n')
     (tmp / "unit.sby").write_text(
-        "[options]\nmode prove\ndepth 24\n\n[engines]\nabc pdr\n\n"
-        "[script]\nread_verilog -formal -sv serpar_mul.v unit.sv\nprep -top unit\n\n"
+        # PDR proves without helpers at this width. A refutation is shown by the
+        # BMC base case: on this image, `abc pdr` finds the counterexample but its
+        # witness replay through yosys-smtbmc ends in ERROR.
+        ("[options]\nmode bmc\ndepth 16\n\n[engines]\nsmtbmc bitwuzla\n\n" if refute
+         else "[options]\nmode prove\n\n[engines]\nabc pdr\n\n")
+        + "[script]\nread_verilog -formal -sv serpar_mul.v unit.sv\nprep -top unit\n\n"
         "[files]\nserpar_mul.v\nunit.sv\nreference.svh\n")
     run = subprocess.run(["sby", "-f", "unit.sby"], cwd=tmp, capture_output=True,
                          text=True, timeout=600)
@@ -167,4 +171,4 @@ def test_emitted_property_on_native_formal(tmp_path, dut, overrides, expected):
     assert offer["status"] == "EMITTED", offer
     work = tmp_path / "native"
     work.mkdir()
-    assert _prove(work, dut, offer["text"]) == expected
+    assert _prove(work, dut, offer["text"], refute=expected == "FAIL") == expected
