@@ -1577,6 +1577,110 @@ def _relocated_pdk_model_bindings(binding: dict, actual: dict) -> dict:
     return resolved
 
 
+_NATIVE_WRAPPER_REL = "work/flow/chip/wrapper.v"
+_NATIVE_PREPARATION_REL = "work/flow/chip/preparation.json"
+_INSTANCE_RE = re.compile(r"\b([A-Za-z_][\w$]*)\s+([A-Za-z_][\w$]*)\s*\((.*?)\)\s*;", re.S)
+_PIN_RE = re.compile(r"\.([A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
+_CONSTANT_RE = re.compile(r"^\d*'[bBhHdD][0-9a-fA-FxXzZ_]+$|^[01]$")
+
+
+def derived_pad_wrapper_observation(project: Path, spec: dict, selected: str
+                                    ) -> Tuple[Optional[dict], str]:
+    """The core's observation contract renamed through the native pad wrapper.
+
+    Read from what chip preparation wrote: the wrapper netlist and, per pad
+    instance, its declared pad terminal, core pin, direction and constant
+    ties (preparation.json). Every port of the core's arithmetic interface
+    must reach exactly one chip port bit through exactly one pad: the core
+    net and the chip net touch nothing else, every other signal pin of the pad
+    is a declared tie driven by a constant, and the pad's direction is the
+    port's. Otherwise nothing is derived and the port is named. Returns
+    ({wrapper, port_map, source}, '') or (None, why)."""
+    wrapper = project / _NATIVE_WRAPPER_REL
+    try:
+        text = wrapper.read_text(errors="replace")
+        pads = (json.loads((project / _NATIVE_PREPARATION_REL).read_text()) or {}).get("pads") or {}
+    except (OSError, ValueError, AttributeError):
+        return None, f"no native chip preparation ({_NATIVE_WRAPPER_REL}, {_NATIVE_PREPARATION_REL})"
+    from _hdl_code_text import strip_hdl_comments_and_strings
+    blank = strip_hdl_comments_and_strings(text)
+    head = re.search(r"\bmodule\s+([A-Za-z_][\w$]*)\s*\((.*?)\)\s*;(.*?)\bendmodule\b", blank, re.S)
+    if not head or head.group(1) != selected:
+        return None, f"{_NATIVE_WRAPPER_REL} does not define the selected top {selected}"
+    chip_ports = {}
+    for m in re.finditer(r"\b(input|output|inout)\b\s*(?:wire|reg)?\s*(?:\[\s*(\d+)\s*:\s*(\d+)\s*\])?\s*([A-Za-z_][\w$]*)",
+                         head.group(2)):
+        chip_ports[m.group(4)] = (m.group(1), int(m.group(2)) + 1 if m.group(2) else 1)
+    body = re.sub(r"\(\*.*?\*\)", " ", head.group(3), flags=re.S)
+    instances = {}
+    for m in _INSTANCE_RE.finditer(body):
+        if m.group(1) in ("wire", "reg", "assign", "input", "output", "inout"):
+            continue
+        instances[m.group(2)] = (m.group(1), {pin: net for pin, net in _PIN_RE.findall(m.group(3)) if net})
+    cores = [name for name, (master, _c) in instances.items() if master == spec["top"]]
+    if len(cores) != 1:
+        return None, f"the wrapper instantiates the core {spec['top']} {len(cores)} times"
+    core_conn = instances[cores[0]][1]
+
+    def bits(net, width):
+        return [net] if width == 1 else [f"{net}[{i}]" for i in range(width)]
+
+    users = {}
+    for name, (master, conn) in instances.items():
+        for pin, net in conn.items():
+            width = next((int(p.get("numeric_width") or 1) for p in spec["ports"]
+                          if name == cores[0] and p["name"] == pin), 1)
+            for bit in bits(net, width) if re.fullmatch(r"[A-Za-z_][\w$]*", net) and width > 1 else [net]:
+                users.setdefault(bit, []).append((name, pin))
+    port_map = {}
+    for port in spec["ports"]:
+        name, width = port["name"], int(port.get("numeric_width") or 1)
+        if name not in core_conn:
+            return None, f"core port {name} is not connected in the wrapper"
+        chips = set()
+        for i, core_bit in enumerate(bits(core_conn[name], width)):
+            label = name if width == 1 else f"{name}[{i}]"
+            via = [(inst, pin) for inst, pin in users.get(core_bit, []) if inst != cores[0]]
+            pad_hits = [(inst, pin) for inst, pin in via
+                        if inst in pads and pads[inst].get("core_pin") == pin]
+            if len(via) != 1 or len(pad_hits) != 1:
+                return None, (f"core port {label} does not reach exactly one pad core pin directly "
+                              f"(it meets {sorted(via)[:4]}): a shared, inverted or registered path")
+            inst = pad_hits[0][0]
+            pad = pads[inst]
+            if pad.get("direction") != port.get("dir"):
+                return None, f"core port {label} meets pad {inst} declared {pad.get('direction')}"
+            conn = instances[inst][1]
+            chip_bit = conn.get(pad.get("terminal"))
+            if chip_bit is None or [u for u in users.get(chip_bit, []) if u[0] != inst]:
+                return None, f"core port {label}: the chip net of pad {inst} is absent or shared"
+            m = re.fullmatch(r"([A-Za-z_][\w$]*)(?:\[(\d+)\])?", chip_bit)
+            if not m or m.group(1) not in chip_ports or chip_ports[m.group(1)][0] != port.get("dir") \
+                    or chip_ports[m.group(1)][1] != width or (m.group(2) is not None) != (width > 1) \
+                    or (width > 1 and int(m.group(2)) != i):
+                return None, f"core port {label} reaches {chip_bit!r}, not the same bit of one {port.get('dir')} chip port"
+            chips.add(m.group(1))
+            ties = pad.get("ties") or {}
+            for pin, net in conn.items():
+                if pin in (pad.get("terminal"), pad.get("core_pin")) or pin in (pad.get("power_connections") or {}):
+                    continue
+                if pin not in ties:
+                    return None, f"core port {label}: pad {inst} pin {pin} is connected but is not a declared tie"
+                drivers = [u for u in users.get(net, []) if u[0] != inst]
+                constant = _CONSTANT_RE.match(net) or (
+                    len(drivers) == 1 and len(instances[drivers[0][0]][1]) == 1)
+                if not constant:
+                    return None, f"core port {label}: pad {inst} control {pin} is not driven by a constant"
+        if len(chips) != 1:
+            return None, f"core port {name} spreads over chip ports {sorted(chips)}"
+        port_map[name] = chips.pop()
+    renamed = sorted(k for k, v in port_map.items() if k != v)
+    if renamed:
+        return None, f"core ports {renamed[:4]} reach chip ports of other names; the scenario drives the chip top by port name"
+    return {"source": "core contract + wrapper mapping", "wrapper": _NATIVE_WRAPPER_REL,
+            "preparation": _NATIVE_PREPARATION_REL, "port_map": port_map}, ""
+
+
 def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = None,
                            sources: Optional[dict] = None,
                            sdc: Optional[Path] = None) -> Tuple[Optional[dict], str]:
@@ -1610,12 +1714,13 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
     if period <= 4 or not ns(period / 2) or clocks[0].get('duty_cycle', 0.5) != 0.5:
         return refuse('unsupported clock half-cycle or duty cycle for between-edge reset pulses',
                       f'{l9_path}#/clocks or #/clock_domains (name={spec["clk"]})')
-    def schedule(binding):
+    def schedule(binding, ports=None, derived=None):
         import sdc_constraints
         paths = sdc_constraints.collect_sdc_files(project, [project / 'phase2/stage2/constraints'])
         text = Path(sdc).read_text() if sdc is not None else paths[0].read_text() if paths else ''
-        record = _read_json(project / 'reports/phase3/io_pad_chip_top.json') or {}
-        ports = record.get('port_map') or {} if selected != spec['top'] else {}
+        if ports is None:
+            record = _read_json(project / 'reports/phase3/io_pad_chip_top.json') or {}
+            ports = record.get('port_map') or {} if selected != spec['top'] else {}
         try:
             timing = sdc_constraints.bench_output_deadline(
                 text, ports.get(spec['serial_out'], spec['serial_out']),
@@ -1628,7 +1733,8 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         arrivals = bench_input_delays('`timescale 1ns/1ps',
             {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
         return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
-                'input_delays_ns': {name: float(value) for name, value in arrivals.items()}}, ''
+                'input_delays_ns': {name: float(value) for name, value in arrivals.items()},
+                **({'derived': derived} if derived else {})}, ''
 
     declaration = _read_json(declaration_path) or {}
     stimuli = declaration.get('verification_stimuli', {})
@@ -1638,6 +1744,21 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
     choice = choices.get(selected)
     if choice is None and selected == spec['top'] and selected not in choices:
         return schedule({})
+    if choice is None and selected != spec['top'] and selected not in choices:
+        core = choices.get(spec['top'])
+        if core is not None and (not isinstance(core, dict) or core.get('clock') != spec['clk']
+                                 or core.get('output') != spec['serial_out']):
+            return refuse('selected top has no declared arithmetic observation contract, and the '
+                          "core's own contract does not match its arithmetic interface")
+        derived, why = derived_pad_wrapper_observation(project, spec, selected)
+        if derived is None:
+            return refuse('selected top has no declared arithmetic observation contract, and none '
+                          'derives from the core contract through the pad wrapper: ' + why)
+        wrapper = str((project / derived['wrapper']).resolve())
+        actual = {str((project / p).resolve()): digest for p, digest in (sources or {}).items()}
+        if actual.get(wrapper) != hashlib.sha256((project / derived['wrapper']).read_bytes()).hexdigest():
+            return refuse('the derived observation needs the selected wrapper bytes among the observation sources')
+        return schedule(actual, derived['port_map'], derived)
     if not isinstance(choice, dict):
         return refuse('selected top has no declared arithmetic observation contract')
     if choice.get('clock') != spec['clk'] or choice.get('output') != spec['serial_out']:
