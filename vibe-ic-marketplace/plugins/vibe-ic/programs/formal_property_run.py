@@ -2469,6 +2469,9 @@ def _ensure_expert_fragment_staged(sby_path: Path, formal_dir: Path) -> bool:
     if any(line.strip() == EXPERT_PROPERTIES_SVH
            for line in files_block.splitlines()):
         return False
+    # A deck that includes no fragment gains nothing from staging it.
+    if not _includes_expert_fragment([sby_path] + _deck_files(text, formal_dir), formal_dir):
+        return False
     try:
         sby_path.write_text(
             head + "[files]" + files_block.rstrip("\n")
@@ -3319,6 +3322,21 @@ def _model_texts(sby_path: Optional[Path], formal_dir: Path,
     return "\n".join(texts)
 
 
+def _deck_files(sby_text: str, formal_dir: Path) -> List[Path]:
+    """The `[files]` entries of a deck, as paths (pure)."""
+    return [Path(name) if Path(name).is_absolute() else formal_dir / name
+            for name in (line.split()[-1] for line in
+                         sby_text.partition("[files]")[2].splitlines() if line.strip())]
+
+
+def deck_runs_expert_fragment(sby_path: Path, formal_dir: Path) -> bool:
+    """True when the deck both stages the expert fragment in `[files]` and
+    reads a file that includes it: only then do the fragment's properties run."""
+    text = sby_path.read_text(errors="replace")
+    return (EXPERT_PROPERTIES_SVH in text.partition("[files]")[2].split()
+            and _includes_expert_fragment([sby_path] + _deck_files(text, formal_dir), formal_dir))
+
+
 def _includes_expert_fragment(roots: List[Optional[Path]],
                               formal_dir: Path) -> bool:
     """True when a file in `roots` includes the expert fragment, directly or
@@ -3332,6 +3350,10 @@ def _includes_expert_fragment(roots: List[Optional[Path]],
         seen.add(f.resolve())
         body = re.sub(r"/\*.*?\*/|//[^\n]*", "",
                       f.read_text(errors="replace"), flags=re.S)
+        # A macro include cannot be resolved here; reading the fragment then
+        # only reads more (its assumes stay visible), never less.
+        if re.search(r"`include\s+`", body):
+            return True
         for name in re.findall(r'`include\s+"([^"]+)"', body):
             if Path(name).name == EXPERT_PROPERTIES_SVH:
                 return True
@@ -3351,11 +3373,8 @@ def _harness_texts(sby_path: Optional[Path], formal_dir: Path,
             ls = line.strip()
             if ls.startswith("formal_") and ls.endswith((".sv", ".v")):
                 cands.append(formal_dir / ls)
-        for line in sby_text.partition("[files]")[2].splitlines():
-            if line.strip():
-                name = line.split()[-1]
-                roots.append(Path(name) if Path(name).is_absolute()
-                             else formal_dir / name)
+        # The deck itself: an inline `[file ...]` section may include it.
+        roots += [sby_path] + _deck_files(sby_text, formal_dir)
     roots += cands
     if _includes_expert_fragment(roots, formal_dir):
         cands.append(formal_dir / EXPERT_PROPERTIES_SVH)

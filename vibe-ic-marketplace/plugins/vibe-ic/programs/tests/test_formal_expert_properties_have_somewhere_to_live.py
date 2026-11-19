@@ -321,6 +321,9 @@ def test_a_reused_sby_gains_the_fragment_in_its_files_block(tmp_path):
     "Can't open include file". A task file that names a source must stage it.
     """
     d = _formal_dir(tmp_path)
+    # The generator includes the fragment in the harness the moment it exists.
+    (d / "formal_fixture_core.sv").write_text(
+        f'module formal_fixture_core;\n`include "{G.EXPERT_PROPERTIES_SVH}"\nendmodule\n')
     sby = d / "formal_fixture_core.sby"
     sby.write_text("[tasks]\nsafety prove\n\n[files]\nfixture_core.v\n"
                    "formal_fixture_core.sv\n")
