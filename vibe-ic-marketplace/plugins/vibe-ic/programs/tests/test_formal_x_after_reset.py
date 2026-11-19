@@ -184,6 +184,7 @@ _CPU = """module dut(input clk, rst_n, go, input [31:0] instr, output reg we, ou
   reg [7:0] junk;
   reg [31:0] ir;
   reg v;
+  always @(posedge clk) if (!go && instr[0]) junk <= instr[15:8];
   always @(posedge clk)
     if (!rst_n) begin v <= 0; we <= 0; wd <= 0; end
     else begin
