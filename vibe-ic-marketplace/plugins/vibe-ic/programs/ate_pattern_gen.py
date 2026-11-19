@@ -54,7 +54,18 @@ than one declared port clock, a declared clock that is not a one-bit drive
 column, a bench clock with fewer than two rising edges or unequal intervals,
 and a declared period or scaled timestamp that is not a whole number of trace
 time units. Stimulus that is not synchronous to that clock is scaled with it.
-The header names the SDC, the clock port and both periods.
+The header names the SDC, the clock port and both periods. When the SDC
+gives the clock a `-waveform`, each bench cycle is mapped piecewise so the
+falling edge sits at the declared high time (the rise offset only shifts the
+whole pattern and is not applied); the bench's high time must then be
+constant. An input whose declared arrival reaches the next rising edge is
+refused: the pin would change in the following cycle.
+
+Output strobe: given the same SDC, each output is compared at its declared
+deadline after every rising edge of the tester clock, the capturing edge
+minus its `set_output_delay` (`sdc_constraints.bench_output_deadline`, the
+deadline the GLS bench samples at; an output without one is compared one
+tick before the edge). The header names each output's offset and basis.
 
 Refusals are never silent: a port the trace does not carry, a scope the VCD
 does not declare, or a trace whose bytes no longer match the Step-5 record
@@ -76,13 +87,14 @@ if _os.path.dirname(_os.path.abspath(__file__)) not in _sys.path:
 import argparse
 import gzip
 import hashlib
+import bisect
 import heapq
 from decimal import Decimal
 from fractions import Fraction
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import _atomic_artefact as _aa
 
@@ -205,7 +217,8 @@ def columns_for(names: Dict[str, Tuple[str, int]], scope: str,
 def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 delays: Optional[Dict[str, int]] = None,
                 undeclared: Optional[Dict[str, str]] = None,
-                scale: Fraction = Fraction(1)) -> Iterator[str]:
+                timemap: Optional[Callable[[int], Fraction]] = None,
+                edges: Optional[List[int]] = None) -> Iterator[str]:
     """One text row per timestamp at which a PORT changed:
     `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
     joined by `_` (MSB first, `-` for an empty column).
@@ -214,10 +227,13 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     first timestamp that much later; the first timestamp's level is the
     initial level. A change of an `undeclared` id after the first timestamp,
     or of a delayed id while its previous change is still in flight, raises
-    ValueError. Each trace timestamp is first multiplied by `scale` (the
-    delays are added after); ValueError when that is not a whole number."""
+    ValueError. Each trace timestamp is first mapped by `timemap` (the delays
+    are added after); ValueError when that is not a whole number, or when a
+    delayed change would reach the next of the mapped rising clock `edges`."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
+    timemap = timemap or Fraction
+    edges = edges or []
     state: Dict[str, str] = {}
     pending: List[Tuple[int, int, str, str]] = []
     in_flight: Dict[str, int] = {}
@@ -246,7 +262,7 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     for t, changes in vcd_changes(vcd, ids):
         if not changes and not first:
             continue
-        scaled = t * scale
+        scaled = Fraction(timemap(t))
         if scaled.denominator != 1:
             raise ValueError(f"timestamp {t} scaled to the declared clock is not a whole number of trace units")
         t = scaled.numerator
@@ -258,6 +274,10 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
             if delays.get(vid) and not first:
                 if in_flight.get(vid):
                     raise ValueError(f"a pulse at {t} is narrower than the declared arrival of its input")
+                following = bisect.bisect_right(edges, t)
+                if following < len(edges) and t + delays[vid] >= edges[following]:
+                    raise ValueError(f"the declared arrival of an input change at {t} reaches the next "
+                                     f"clock edge at {edges[following]}")
                 order += 1
                 in_flight[vid] = 1
                 heapq.heappush(pending, (t + delays[vid], order, vid, val))
@@ -307,20 +327,71 @@ def tester_clock(vcd: Path, tick: Decimal, cols: Dict[str, List[Tuple[str, str, 
     declared = Decimal(str(period_s)) / tick
     if declared != declared.to_integral_value():
         raise ValueError(f"the declared period of {port!r} is not a whole number of trace units")
-    rises, level = [], None
+    rises, falls, level = [], [], None
     for t, changes in vcd_changes(vcd, {vid}):
         if vid in changes:
             if level == "0" and changes[vid] == "1":
                 rises.append(t)
+            if level == "1" and changes[vid] == "0" and rises:
+                falls.append(t - rises[-1])
             level = changes[vid]
     intervals = {b - a for a, b in zip(rises, rises[1:])}
     if len(intervals) != 1:
         raise ValueError(f"the bench clock {port!r} is not strictly periodic "
                          f"({len(rises)} rising edges, {len(intervals)} distinct intervals)")
     bench = intervals.pop()
-    return {"sdc": str(sdc), "unit_source": clocks.get("unit_source"), "port": port,
-            "declared_period_trace_units": int(declared), "bench_period_trace_units": bench,
-            "scale": f"{int(declared)}/{bench}"}
+    import sdc_constraints as _sdcc
+    period_ns, rise_ns, fall_ns, waveform = _sdcc.clock_waveform(Path(sdc).read_text(), port)
+    if period_ns * _TIMESCALE_S["ns"] / tick != declared:
+        raise ValueError(f"the SDC waveform of {port!r} is not in the declared clock's time unit")
+    out = {"sdc": str(sdc), "unit_source": clocks.get("unit_source"), "port": port,
+           "declared_period_trace_units": int(declared), "bench_period_trace_units": bench,
+           "scale": f"{int(declared)}/{bench}"}
+    if not waveform:
+        return out, (lambda t: Fraction(t * int(declared), bench)), rises
+    high = (fall_ns - rise_ns) * _TIMESCALE_S["ns"] / tick
+    if high != high.to_integral_value():
+        raise ValueError(f"the declared high time of {port!r} is not a whole number of trace units")
+    if len(set(falls)) != 1:
+        raise ValueError(f"the bench clock {port!r} has no constant high time to map onto the declared waveform")
+    high, bench_high, period = int(high), falls[0], int(declared)
+    out.update(waveform_ns=[str(rise_ns), str(fall_ns)], high_trace_units=high, bench_high_trace_units=bench_high)
+
+    def timemap(t: int) -> Fraction:
+        k = bisect.bisect_right(rises, t) - 1
+        if k < 0:
+            return Fraction(t * period, bench)
+        start, offset = Fraction(rises[k] * period, bench), t - rises[k]
+        if offset < bench_high:
+            return start + Fraction(offset * high, bench_high)
+        return start + high + Fraction((offset - bench_high) * (period - high), bench - bench_high)
+    return out, timemap, rises
+
+
+def output_strobes(sdc: Path, cols: Dict[str, List[Tuple[str, str, int]]], clock: Dict[str, Any],
+                   tick: Decimal) -> Dict[str, Any]:
+    """Each expect column's compare offset after the tester clock's rising edge,
+    from the SDC (`sdc_constraints.bench_output_deadline`), in ns and trace units."""
+    import sdc_constraints as _sdcc
+    text = Path(sdc).read_text()
+    period_ns = clock["declared_period_trace_units"] * tick / _TIMESCALE_S["ns"]
+
+    def units(ns) -> int:
+        value = Decimal(str(ns)) * _TIMESCALE_S["ns"] / tick
+        if value != value.to_integral_value():
+            raise ValueError(f"an output deadline of {ns} ns is not a whole number of trace units")
+        return int(value)
+    ports: Dict[str, Any] = {}
+    for name, _vid, _w in cols["expect"]:
+        schedule = _sdcc.bench_output_deadline(text, name, clock["port"], float(period_ns))
+        if Decimal(str(schedule["clock_period_ns"])) != period_ns:
+            raise ValueError(f"the output deadline of {name!r} is not in the declared clock's time unit")
+        ports[name] = {"ns": schedule["sample_offset_ns"], "trace_units": units(schedule["sample_offset_ns"]),
+                       "basis": schedule["basis"]}
+        if schedule.get("bit_sample_offsets_ns"):
+            ports[name]["bits"] = {bit: {"ns": ns, "trace_units": units(ns)}
+                                   for bit, ns in schedule["bit_sample_offsets_ns"].items()}
+    return {"clock": clock["port"], "edge": "rise", "ports": ports}
 
 
 def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
@@ -340,8 +411,8 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         return {"status": "REFUSED", "reason": why}
     delays: Dict[str, int] = {}
     undeclared: Dict[str, str] = {}
-    arrival = clock = None
-    scale = Fraction(1)
+    arrival = clock = strobe = None
+    timemap, edges = None, []
     if sdc is not None:
         try:
             declared = declared_input_arrivals(Path(sdc), sdf_texts)
@@ -354,10 +425,17 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         except (TypeError, ArithmeticError, KeyError):
             return {"status": "REFUSED", "reason": f"the trace timescale {timescale!r} is not a time"}
         try:
-            clock = tester_clock(vcd, tick, cols, Path(sdc), sdf_texts)
+            clock, timemap, rises = tester_clock(vcd, tick, cols, Path(sdc), sdf_texts)
         except (OSError, ValueError) as exc:
             return {"status": "REFUSED", "reason": f"no declared tester clock: {exc}"}
-        scale = Fraction(clock["declared_period_trace_units"], clock["bench_period_trace_units"])
+        edges = [Fraction(timemap(t)) for t in rises]
+        if any(e.denominator != 1 for e in edges):
+            return {"status": "REFUSED", "reason": "a clock edge mapped to the declared clock is not a whole number of trace units"}
+        edges = [int(e) for e in edges]
+        try:
+            strobe = output_strobes(Path(sdc), cols, clock, tick)
+        except (OSError, ValueError) as exc:
+            return {"status": "REFUSED", "reason": f"no declared output strobe: {exc}"}
         arrival = {k: declared[k] for k in ("sdc", "unit_source", "clocks")}
         arrival["ports"] = {}
         for name, vid, _w in cols["drive"]:
@@ -380,7 +458,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                for row in vector_rows(vcd, cols, delays, undeclared, scale):
+                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges):
                     gz.write(row.encode())
                     n += 1
     except ValueError as exc:
@@ -395,12 +473,16 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         "timescale": timescale, "dut_scope": scope,
         **({"tester_clock": clock} if clock is not None else {}),
         **({"input_arrival": arrival} if arrival is not None else {}),
+        **({"output_strobe": strobe} if strobe is not None else {}),
         "columns": {k: [{"name": nm, "width": w} for nm, _v, w in v]
                     for k, v in cols.items()},
         "row_layout": "<time> <drive> <expect> <bidir>",
-        "strobe": ("expect columns are the settled pin state at the row's "
-                   "timestamp in the zero-delay simulation; 'x' masks the "
-                   "compare"),
+        "strobe": (("each expect column is compared at its output_strobe offset after every "
+                    "rising edge of the tester clock, on the value the rows hold then; 'x' masks "
+                    "the compare") if strobe is not None else
+                   ("expect columns are the settled pin state at the row's "
+                    "timestamp in the zero-delay simulation; 'x' masks the "
+                    "compare")),
         "vector_count": n,
     }
 
