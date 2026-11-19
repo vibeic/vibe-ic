@@ -15,8 +15,8 @@ sby -f design.sby
 ## Available Solvers
 
 Which engines run on the current image is stated in one place: SKILL.md,
-"Engines on the image" (bitwuzla and yices run on vibeic-eda 0.5.2/0.5.3; z3 and
-boolector are not shipped).
+"Engines on the image" (vibeic-eda 0.5.3 ships yices, bitwuzla and z3; boolector
+is not shipped).
 
 ---
 

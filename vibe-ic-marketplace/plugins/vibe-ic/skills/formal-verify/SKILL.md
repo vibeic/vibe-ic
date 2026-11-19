@@ -95,9 +95,11 @@ as an `L22.<name>` obligation. For each one:
   refused; the token anywhere else (later in a comment, in a block comment,
   behind a second `//`) is not read.
 - Size the budget from measured cost. SPM (32-bit serial multiplier) with
-  `smtbmc bitwuzla`, depth 40: the base case took 15-60 s per step and the whole
-  k-induction proof about 580 s, so `timeout=900` left margin. The
-  `formal_verification` row itself stops a run at 1500 s.
+  `smtbmc bitwuzla`, depth 40: run alone, the base case took 15-60 s per step
+  and the whole k-induction proof about 580 s. With several proofs sharing the
+  host's CPUs the same task reached `timeout=900` and read TIMEOUT
+  (NOT_MEASURED), so leave that margin. The `formal_verification` row itself
+  stops a run at 1500 s.
 
 The PROGRAM `formal_property_run.py` emits the `.sby`, runs `sby` in the
 container, parses the transcript, and writes `formal/results.json` plus the
@@ -134,10 +136,10 @@ compliance output — it is never silently dropped, and the step stays unwaived.
 A waiver is open work: it never counts as a pass, and it defers only the steps
 that genuinely declare a `blocks_on` dependency on formal results.
 
-**Engines on the image (the one place this is stated).** vibeic-eda 0.5.2 and
-0.5.3 run `smtbmc bitwuzla` and `smtbmc yices` (measured: SPM L7:33 proved by
-k-induction with bitwuzla; enable covers with yices). z3 and boolector are not
-shipped; do not name them. SBY's built-in **ABC engines** need no solver
+**Engines on the image (the one place this is stated).** vibeic-eda 0.5.3
+ships yices, bitwuzla and z3 (probed on the image); boolector is not shipped, so
+do not name it. On 0.5.2 and 0.5.3, `smtbmc bitwuzla` proved SPM L7:33 by
+k-induction and `smtbmc yices` ran the enable covers. SBY's built-in **ABC engines** need no solver
 (`aigsmt none`): `abc pdr` proves safety properties UNBOUNDED; `abc bmc3` runs
 functional BMC to a DISCLOSED depth. Split the harness into a `[safety]` prove
 task and a `[bmc]` task so each engine does what it is good at. Word-level
