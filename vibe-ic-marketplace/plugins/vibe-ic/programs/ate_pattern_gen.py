@@ -42,6 +42,20 @@ narrower than its arrival (the pin would never see it), or an arrival that is
 not a whole number of trace time units refuses the pattern. Clocks are not
 moved. The pattern header names the SDC and each port's arrival.
 
+Tester clock: given the same SDC, the pattern runs at the SDC's clock period,
+not at the Step-5 bench's own clock number. The bench clock is measured from
+the trace (it must be strictly periodic) and every trace timestamp is scaled
+by declared period / bench period before the input arrivals are added, so one
+bench cycle is one declared cycle, the cycle-by-cycle sequence of the
+zero-delay trace is unchanged and each arrival stays its declared time after
+its clock edge. A pattern faster than the declared period can fail a good
+chip; compares off the declared cycle can hide a bad one. Refused: no or more
+than one declared port clock, a declared clock that is not a one-bit drive
+column, a bench clock with fewer than two rising edges or unequal intervals,
+and a declared period or scaled timestamp that is not a whole number of trace
+time units. Stimulus that is not synchronous to that clock is scaled with it.
+The header names the SDC, the clock port and both periods.
+
 Refusals are never silent: a port the trace does not carry, a scope the VCD
 does not declare, or a trace whose bytes no longer match the Step-5 record
 yields NO pattern for that case and a named reason.
@@ -64,6 +78,7 @@ import gzip
 import hashlib
 import heapq
 from decimal import Decimal
+from fractions import Fraction
 import json
 import sys
 from pathlib import Path
@@ -189,7 +204,8 @@ def columns_for(names: Dict[str, Tuple[str, int]], scope: str,
 
 def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 delays: Optional[Dict[str, int]] = None,
-                undeclared: Optional[Dict[str, str]] = None) -> Iterator[str]:
+                undeclared: Optional[Dict[str, str]] = None,
+                scale: Fraction = Fraction(1)) -> Iterator[str]:
     """One text row per timestamp at which a PORT changed:
     `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
     joined by `_` (MSB first, `-` for an empty column).
@@ -198,7 +214,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     first timestamp that much later; the first timestamp's level is the
     initial level. A change of an `undeclared` id after the first timestamp,
     or of a delayed id while its previous change is still in flight, raises
-    ValueError."""
+    ValueError. Each trace timestamp is first multiplied by `scale` (the
+    delays are added after); ValueError when that is not a whole number."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
     state: Dict[str, str] = {}
@@ -227,6 +244,12 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
             yield row(at)
 
     for t, changes in vcd_changes(vcd, ids):
+        if not changes and not first:
+            continue
+        scaled = t * scale
+        if scaled.denominator != 1:
+            raise ValueError(f"timestamp {t} scaled to the declared clock is not a whole number of trace units")
+        t = scaled.numerator
         yield from due(t)
         now: Dict[str, str] = {}
         for vid, val in changes.items():
@@ -268,13 +291,46 @@ def declared_input_arrivals(sdc: Path, sdf_texts: List[str] = ()) -> Dict[str, A
             "arrival_ns": dict(sorted(arrivals.items()))}
 
 
+def tester_clock(vcd: Path, tick: Decimal, cols: Dict[str, List[Tuple[str, str, int]]],
+                 sdc: Path, sdf_texts: List[str] = ()) -> Dict[str, Any]:
+    """The declared tester clock of this trace: {sdc, unit_source, port,
+    declared/bench periods in trace units, scale}. ValueError names why there
+    is none."""
+    import sdf_gate_sim as _gls
+    clocks = _gls.declared_sdc_clocks(Path(sdc), list(sdf_texts))
+    if not clocks.get("unit_s") or len(clocks["clocks_s"]) != 1:
+        raise ValueError(f"the SDC declares {len(clocks['clocks_s'])} port clocks; a tester period needs exactly one")
+    (port, period_s), = clocks["clocks_s"].items()
+    vid = next((v for n, v, w in cols["drive"] if n == port and w == 1), None)
+    if vid is None:
+        raise ValueError(f"the declared clock {port!r} is not a one-bit drive column of the trace")
+    declared = Decimal(str(period_s)) / tick
+    if declared != declared.to_integral_value():
+        raise ValueError(f"the declared period of {port!r} is not a whole number of trace units")
+    rises, level = [], None
+    for t, changes in vcd_changes(vcd, {vid}):
+        if vid in changes:
+            if level == "0" and changes[vid] == "1":
+                rises.append(t)
+            level = changes[vid]
+    intervals = {b - a for a, b in zip(rises, rises[1:])}
+    if len(intervals) != 1:
+        raise ValueError(f"the bench clock {port!r} is not strictly periodic "
+                         f"({len(rises)} rising edges, {len(intervals)} distinct intervals)")
+    bench = intervals.pop()
+    return {"sdc": str(sdc), "unit_source": clocks.get("unit_source"), "port": port,
+            "declared_period_trace_units": int(declared), "bench_period_trace_units": bench,
+            "scale": f"{int(declared)}/{bench}"}
+
+
 def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   vec_path: Path, *, sdc: Optional[Path] = None,
                   sdf_texts: List[str] = ()) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
 
-    With `sdc`, the drive columns carry the declared input arrivals (see the
-    module docstring); without it the rows are the trace's own timestamps.
+    With `sdc`, the rows run at the declared tester clock and the drive columns
+    carry the declared input arrivals (see the module docstring); without it
+    the rows are the trace's own timestamps.
 
     gzip with mtime 0 so the same trace always gives the same bytes (and the
     same sha256)."""
@@ -284,7 +340,8 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         return {"status": "REFUSED", "reason": why}
     delays: Dict[str, int] = {}
     undeclared: Dict[str, str] = {}
-    arrival = None
+    arrival = clock = None
+    scale = Fraction(1)
     if sdc is not None:
         try:
             declared = declared_input_arrivals(Path(sdc), sdf_texts)
@@ -296,6 +353,11 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
             tick = Decimal(words[:-len(unit)]) * _TIMESCALE_S[unit]
         except (TypeError, ArithmeticError, KeyError):
             return {"status": "REFUSED", "reason": f"the trace timescale {timescale!r} is not a time"}
+        try:
+            clock = tester_clock(vcd, tick, cols, Path(sdc), sdf_texts)
+        except (OSError, ValueError) as exc:
+            return {"status": "REFUSED", "reason": f"no declared tester clock: {exc}"}
+        scale = Fraction(clock["declared_period_trace_units"], clock["bench_period_trace_units"])
         arrival = {k: declared[k] for k in ("sdc", "unit_source", "clocks")}
         arrival["ports"] = {}
         for name, vid, _w in cols["drive"]:
@@ -318,7 +380,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                for row in vector_rows(vcd, cols, delays, undeclared):
+                for row in vector_rows(vcd, cols, delays, undeclared, scale):
                     gz.write(row.encode())
                     n += 1
     except ValueError as exc:
@@ -331,6 +393,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         "status": "WROTE",
         "schema": SCHEMA, "program": PROGRAM, "format": FORMAT,
         "timescale": timescale, "dut_scope": scope,
+        **({"tester_clock": clock} if clock is not None else {}),
         **({"input_arrival": arrival} if arrival is not None else {}),
         "columns": {k: [{"name": nm, "width": w} for nm, _v, w in v]
                     for k, v in cols.items()},
