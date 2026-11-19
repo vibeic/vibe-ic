@@ -22,6 +22,7 @@ def _project(tmp_path, *, inverted, marker=True):
     netlist.write_text(f"module unit(a, y); input a; output y;\n{cell} gate(.A(a), .Y(y));\nendmodule\n")
     sdf = project / "unit.sdf"
     sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns)\n'
+                   '(CELL (CELLTYPE "unit") (INSTANCE) (DELAY (ABSOLUTE (INTERCONNECT a gate/A (1:1:1)))))\n'
                    f'(CELL (CELLTYPE "{cell}") (INSTANCE gate) '
                    '(DELAY (ABSOLUTE (IOPATH A Y (1:1:1) (1:1:1))))))\n')
     bench = project / "phase2/stage1/sim/tb_unit.v"
