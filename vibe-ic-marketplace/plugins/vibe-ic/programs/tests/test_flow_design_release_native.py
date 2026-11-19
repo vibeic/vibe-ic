@@ -146,3 +146,19 @@ def test_a_declared_seed_whose_pattern_is_refused_is_not_measured(tmp_path, monk
     else:
         assert patterns[0]['status'] == 'NOT_MEASURED' and reason in patterns[0]['detail']
         assert patterns[0]['detail'].startswith('ATE patterns for 0 of 1 declared L10 seeds')
+
+
+@pytest.mark.parametrize('text', ['{"test_cases": [', '{"test_cases": "case_3"}'])
+def test_an_unreadable_l10_is_not_measured_rather_than_no_seeds(tmp_path, monkeypatch, text):
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    docs = project / 'phase1/generated_docs'
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / 'L10_TEST_CASES.json').write_text(text)
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
+    config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
+    result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
+        {'delivery_target': 'foundry_handoff'}, state=state, config=config))
+    measurements = engine.measure(row['checks'], result.metrics, config, {'always': True}, project)
+    assert engine.evaluate(result, measurements) == 'NOT_MEASURED', result
+    patterns = [item for item in result.native_steps if item['name'] == 'ate_pattern_gen']
+    assert patterns and patterns[0]['detail'].startswith('The declared ATE pattern seeds are not known')
