@@ -60307,7 +60307,10 @@ def _v1_6_345_is_reference_doc_path(rel_path: str) -> bool:
     """
     if not isinstance(rel_path, str) or not rel_path:
         return False
-    lp = rel_path.lower().replace("\\", "/")
+    # Phase 1 flattens sub-folders into converted file names
+    # (`references/x.pdf` -> `references__x.txt`) and cites that name, so
+    # read `__` as the folder separator it encodes.
+    lp = rel_path.lower().replace("\\", "/").replace("__", "/")
     for seg in _V1_6_345_REFERENCE_PATH_SEGMENTS:
         if seg in lp:
             return True
@@ -60326,6 +60329,52 @@ def _v1_6_345_is_reference_doc_path(rel_path: str) -> bool:
         except Exception:
             continue
     return False
+
+
+_PROVENANCE_KEYS = ("evidence", "source_doc", "file_ref", "file", "source")
+
+
+def _cited_reference(value) -> bool:
+    """True when a provenance string or path-like key names a reference document."""
+    return (isinstance(value, str) and ("/" in value or "." in value)
+            and _v1_6_345_is_reference_doc_path(value.split(":")[0]))
+
+
+def _without_reference_entries(value):
+    """`value` without the entries a reference document contributed."""
+    if isinstance(value, dict):
+        return {key: _without_reference_entries(item) for key, item in value.items()
+                if not ("/" in key and _cited_reference(key))}
+    if isinstance(value, list):
+        return [_without_reference_entries(item) for item in value
+                if not (isinstance(item, dict) and any(
+                    _cited_reference(item.get(key)) for key in _PROVENANCE_KEYS))]
+    return value
+
+
+def _identity_corpus_text(generated_docs: Path) -> str:
+    """L1 + L2 text the protocol detectors read to decide the design's identity.
+
+    A reference document describes another device. What it contributed to L1
+    and L2 stays there as context, but like the primary clock, the design's
+    identity is never taken from it. Without such entries the files are read
+    unchanged.
+    """
+    text = ""
+    for name in ("L1_DATASHEET.json", "L2_FRS.json"):
+        path = Path(generated_docs) / name
+        if not path.is_file():
+            continue
+        raw = path.read_text()
+        try:
+            document = json.loads(raw)
+        except ValueError:
+            document = None
+        kept = _without_reference_entries(document)
+        if kept != document:
+            raw = json.dumps(kept, indent=2, ensure_ascii=False)
+        text += raw
+    return text
 
 
 # v1.6.358 — for #253 P3 ORGANIC. Tool-log deny-list. The
@@ -70019,11 +70068,7 @@ def main() -> int:
                 file=sys.stderr)
         if _disp_dec_r55["reachable"]:
             _gd_r55 = _pl.generated_docs_dir(project)
-            _spi_blob = ""
-            for _n in ("L1_DATASHEET.json", "L2_FRS.json"):
-                _q = _gd_r55 / _n
-                if _q.is_file():
-                    _spi_blob += _q.read_text()
+            _spi_blob = _identity_corpus_text(_gd_r55)
             # Anchor every downstream protocol-term membership test to a
             # LEFT word boundary, so an incidental mention buried inside
             # an unrelated word (ADDRESS -> "DDR", CYCLE -> "CLE") can no
