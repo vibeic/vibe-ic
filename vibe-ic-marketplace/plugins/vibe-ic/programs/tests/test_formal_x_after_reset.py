@@ -146,7 +146,8 @@ _RESET_STROBE = "always @(posedge clk or negedge rst_n) if (!rst_n) we <= 0; els
 @pytest.mark.parametrize("case, strobe, payload, declared, status, unknown", [
     ("payload X only while strobe inactive", _RESET_STROBE, "go ? {d, d} : a", True, "PASS", []),
     ("payload X while strobe active", _RESET_STROBE, "a", True, "FAIL", ["addr"]),
-    ("strobe itself X", "always @(posedge clk) if (go) we <= d;", "go ? {d, d} : a", True, "FAIL", ["we"]),
+    # An unknown strobe never proves its payload inactive, so both fail.
+    ("strobe itself X", "always @(posedge clk) if (go) we <= d;", "go ? {d, d} : a", True, "FAIL", ["addr", "we"]),
     ("no declared strobe relation", _RESET_STROBE, "go ? {d, d} : a", False, "FAIL", ["addr"]),
 ])
 def test_native_payload_is_qualified_only_by_its_declared_strobe(tmp_path, case, strobe, payload, declared,
