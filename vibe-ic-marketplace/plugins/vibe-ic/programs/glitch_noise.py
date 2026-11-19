@@ -1496,6 +1496,75 @@ def unity_gain_points(xs, ys, vdd):
     return min(steep), max(steep)
 
 
+def _names_pin(expr, pin_name):
+    return bool(expr) and re.search(rf"(?<![\w\[\].]){re.escape(pin_name)}(?![\w\[\].])", expr) is not None
+
+
+def sensitised(cell, pin_name, tie):
+    """Whether the input combination `tie` {other input: 0/1} lets `pin_name` act on a sequential
+    cell: under some stored state, flipping the pin changes the Liberty next_state (or
+    data_in), clocked_on/enable, clear, preset, or an output function. A data-type pin (named in
+    an ff's next_state or a latch's data_in, and in none of the cell's clocked_on, enable, clear
+    or preset) acts on storage only in the clock phase where the storage it feeds takes data:
+    the clocked_on of every ff whose next_state names it is false (the master is transparent;
+    the receiver's capture aperture is not modelled here, it is judged by the same input stage
+    probed in that phase) and the enable of every latch whose data_in names it is true. The
+    phase rule is applied only where it is modelled: it is skipped (every combination is kept)
+    when an output function names the pin (a combinational path to the output acts in every
+    phase), or when a group the pin feeds is not a plain single-clock ff/latch (clocked_on_also,
+    an attribute not listed below, another storage kind, or a statetable in the cell). A
+    combinational cell is always sensitised (its curves are unchanged); an expression that
+    cannot be evaluated counts as sensitised (the curve is kept)."""
+    groups = [g for k, g in cell["state"].items() if k != "_names" and isinstance(g, dict)]
+    if not groups:
+        return True
+    control = any(_names_pin(g.get(key), pin_name) for g in groups for key in ("clocked_on", "enable", "clear", "preset"))
+    feeds = [g for g in groups if _names_pin(g.get("next_state"), pin_name) or _names_pin(g.get("data_in"), pin_name)]
+    outputs = [p.get("function") for p in cell["pins"].values()
+               if p.get("direction") in ("output", "inout") and p.get("function")]
+    pairs = cell["state"].get("_names", [])
+    modelled = {"ff": {"kind", "next_state", "clocked_on", "clear", "preset", "clear_preset_var1", "clear_preset_var2"},
+                "latch": {"kind", "data_in", "enable", "clear", "preset", "clear_preset_var1", "clear_preset_var2"}}
+    phase = (feeds and not control and not cell["state"].get("_unsupported")
+             and not any(_names_pin(f, pin_name) for f in outputs)
+             and all(set(g) <= modelled.get(g.get("kind"), set()) for g in feeds))
+    if phase:
+        try:
+            for g in feeds:
+                if g["kind"] == "ff" and g.get("clocked_on") and evaluate(g["clocked_on"], dict(tie)):
+                    return False  # its clock at the active level: the master holds, the pin reaches no state node
+                if g["kind"] == "latch" and g.get("enable") and not evaluate(g["enable"], dict(tie)):
+                    return False  # latch closed
+        except (KeyError, IndexError, TypeError):
+            return True
+    expressions = [g.get(key) for g in groups
+                   for key in ("next_state", "data_in", "clocked_on", "enable", "clear", "preset") if g.get(key)]
+    expressions += outputs
+    for stored in itertools.product((0, 1), repeat=len(pairs)):
+        state = {}
+        for value, pair in zip(stored, pairs):
+            state[pair[0]] = value
+            if len(pair) > 1:
+                state[pair[1]] = 1 - value
+        for expr in expressions:
+            try:
+                low = evaluate(expr, {**tie, **state, pin_name: 0})
+                high = evaluate(expr, {**tie, **state, pin_name: 1})
+            except (KeyError, IndexError, TypeError):
+                return True
+            if low != high:
+                return True
+    return False if pairs else True
+
+
+def first_step_jump(xs, ys):
+    """The curve's transition happens at the first sweep step: the operating point selected a
+    state of a storage loop, so the curve is not a transfer curve of the swept pin."""
+    if len(xs) < 3 or xs[2] == xs[0]:
+        return False
+    return abs((ys[2] - ys[0]) / (xs[2] - xs[0])) >= 1
+
+
 def characterize(libs, cells_path, models_path, devices, receivers, drivers, power, ground,
                  directory, run, cwd, *, points=400, vector_limit=256):
     """One ngspice deck: DC transfer curves of every receiver pin (all other-input vectors) and
@@ -1506,6 +1575,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
     probes, curves, holds = [], [], []
+    insensitive, considered = {}, set()
     for cell_name, pin in sorted(receivers):
         entry = devices.get(cell_name.lower())
         _, cell = _cell(libs, cell_name)
@@ -1517,9 +1587,17 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                   and (cell["pins"].get(p) or {}).get("direction") == "input"]
         if not nodes or 2 ** len(others) > vector_limit:
             continue
+        considered.add(f"{cell_name}/{pin}")
         for vector in itertools.product((0, 1), repeat=len(others)):
             name = f"xr{len(curves)}"
             tie = dict(zip(others, vector))
+            # A sequential cell's input margin comes only from combinations where the pin acts
+            # (Liberty): with the pin deselected, the probed node can be a held, bistable loop
+            # whose DC "curve" is the solver's flip, not an input threshold.
+            if not sensitised(cell, pin, tie):
+                insensitive.setdefault(f"{cell_name}/{pin}", 0)
+                insensitive[f"{cell_name}/{pin}"] += 1
+                continue
             mapped = []
             for port in ports:
                 if port == power:
@@ -1542,8 +1620,12 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                                         directory, run, cwd)
     except RuntimeError as exc:
         holding, held = {}, {"error": repr(exc)}
+    unsensitised = {key: {"vil": None, "vih": None, "curves": 0, "nodes": [], "insensitive_vectors": insensitive[key],
+                          "reason": "no input combination sensitises the pin (Liberty next_state/function, clock phase)"}
+                    for key in sorted(considered) if key in insensitive
+                    and not any(f"{c[0]}/{c[1]}" == key for c in curves)}
     if not curves:
-        return {}, holding, {"curves": 0, "holding": held}
+        return {}, holding, {"curves": 0, "holding": held, "pins": unsensitised}
     # Swept up and down: a state-holding stage (a flop's asynchronous set or reset) flips only
     # in the direction that leaves its held state.
     waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
@@ -1573,11 +1655,15 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         raise RuntimeError("ngspice DC characterization wrote no data")
     margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps)}
     for (cell_name, pin, column, node, tie), rows in ((c, r) for c in curves for r in sweeps.values()):
-        points_ = unity_gain_points([r[0] for r in rows], [r[column + 1] for r in rows], vdd)
+        xs, ys = [r[0] for r in rows], [r[column + 1] for r in rows]
+        points_ = unity_gain_points(xs, ys, vdd)
         key = f"{cell_name}/{pin}"
         record = detail["pins"].setdefault(key, {"vil": None, "vih": None, "curves": 0, "nodes": set()})
         record["curves"] += 1
         if points_ is None:
+            continue
+        if first_step_jump(xs, ys):  # not a measurement: no margin from this combination
+            record["first_step_jumps"] = record.get("first_step_jumps", 0) + 1
             continue
         detail["valid"] += 1
         record["nodes"].add(node)
@@ -1586,10 +1672,16 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         record["vih"] = vih if record["vih"] is None else max(record["vih"], vih)
     for key, record in detail["pins"].items():
         record["nodes"] = sorted(record["nodes"])
+        if key in insensitive:
+            record["insensitive_vectors"] = insensitive[key]
         cell_name, pin = key.rsplit("/", 1)
         if record["vil"] is not None:
             margins[(cell_name, pin, "low")] = record["vil"]
             margins[(cell_name, pin, "high")] = vdd - record["vih"]
+        elif record.get("first_step_jumps"):
+            record["reason"] = ("every sensitised curve jumps at the first sweep step (a storage state picked "
+                                "by the operating point, not a transfer curve): no margin")
+    detail["pins"].update(unsensitised)
     detail["holding"] = held
     return margins, holding, detail
 

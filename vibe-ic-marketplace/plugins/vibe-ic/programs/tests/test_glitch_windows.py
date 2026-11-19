@@ -306,3 +306,273 @@ def test_an_exception_in_the_window_plan_keeps_this_case_on_its_all_aligned_resu
     kept = glitch.window_resolve(case, _aligned(1.3), lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
                                  waveforms=lambda p: broken)
     assert kept["receiver_max_v"] == 1.3 and kept["alignment"]["reason"].startswith("window plan: KeyError")
+
+
+def _enable_flop():
+    """An enable flop as Liberty states it: next_state = (D&DE) | (IQ&!DE), clocked on CLK; plus a
+    scan-like pin SX no expression uses."""
+    ff = {"kind": "ff", "next_state": "(D&DE) | (IQ&!DE)", "clocked_on": "CLK"}
+    pins = {p: {"direction": "input", "capacitance_f": 1e-15, "clock": p == "CLK", "arcs": []}
+            for p in ("D", "DE", "CLK", "SX")}
+    pins["Q"] = {"direction": "output", "function": "IQ", "arcs": []}
+    return {"pins": pins, "state": {"IQ": ff, "IQN": ff, "_names": [["IQ", "IQN"]]}}
+
+
+def test_a_sequential_pin_counts_only_where_liberty_lets_it_act():
+    cell = _enable_flop()
+    assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 0, "SX": 0})  # D deselected: next_state = IQ
+    assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 1, "SX": 1})
+    assert glitch.sensitised(cell, "D", {"DE": 1, "CLK": 0, "SX": 0})
+    # clocked on CLK: with CLK at its active level the master holds, so no data-type pin acts
+    assert not glitch.sensitised(cell, "D", {"DE": 1, "CLK": 1, "SX": 0})
+    assert not glitch.sensitised(cell, "DE", {"D": 0, "CLK": 1, "SX": 0})
+    assert glitch.sensitised(cell, "DE", {"D": 0, "CLK": 0, "SX": 0})  # transparent phase, stored state 1
+    falling = _enable_flop()
+    falling["state"]["IQ"] = falling["state"]["IQN"] = dict(falling["state"]["IQ"], clocked_on="!CLK")
+    assert glitch.sensitised(falling, "D", {"DE": 1, "CLK": 1, "SX": 0})
+    assert not glitch.sensitised(falling, "D", {"DE": 1, "CLK": 0, "SX": 0})
+    latch = {"pins": {"D": {"direction": "input"}, "G": {"direction": "input"}, "Q": {"direction": "output", "function": "IQ"}},
+             "state": {"IQ": {"kind": "latch", "data_in": "D", "enable": "G"}, "_names": [["IQ", "IQN"]]}}
+    assert glitch.sensitised(latch, "D", {"G": 1}) and not glitch.sensitised(latch, "D", {"G": 0})
+    assert glitch.sensitised(latch, "G", {"D": 1})  # the enable keeps the stored-state rule
+    assert glitch.sensitised(cell, "CLK", {"D": 0, "DE": 0, "SX": 0})  # clocked_on names it
+    assert not glitch.sensitised(cell, "SX", {"D": 1, "DE": 1, "CLK": 0})  # no expression uses it
+    assert glitch.sensitised({"pins": {"A": {"direction": "input"}}, "state": {}}, "A", {})  # combinational
+    odd = _enable_flop()
+    odd["state"]["IQ"] = dict(odd["state"]["IQ"], next_state="(D&UNKNOWN)")
+    assert glitch.sensitised(odd, "D", {"DE": 0, "CLK": 0, "SX": 0})  # cannot evaluate: the curve is kept
+
+
+def _flop_devices():
+    # D drives a static inverter (node d_n); SX drives another (node s_n): both are probed stages.
+    devs = [("d_n", "D", "VDD", "p"), ("d_n", "D", "VSS", "n"), ("s_n", "SX", "VDD", "p"), ("s_n", "SX", "VSS", "n")]
+    return {"eflop": (["D", "DE", "CLK", "SX", "Q", "VDD", "VSS"], devs)}
+
+
+def test_a_pin_no_combination_sensitises_has_no_margin_and_says_why(tmp_path):
+    libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
+    run = lambda argv, cwd: pytest.fail("no curve: no deck")  # noqa: E731
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "SX")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    assert margins == {}
+    record = detail["pins"]["eflop/SX"]
+    assert record["vil"] is None and record["insensitive_vectors"] == 8 and "sensitises" in record["reason"]
+
+
+def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets_the_margin(tmp_path):
+    # D with DE=1 is sensitised; its stage switches at 0.2 V: that low margin must stand (and fail a bump).
+    libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
+    decks = []
+
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        decks.append(deck)
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            rows = []
+            for i in range(401):
+                x = 5.0 * i / 400
+                y = 5.0 if x < 0.2 else 0.0  # every probed curve: a sharp switch at 0.2 V
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 6  # DE=0, and CLK=1 (master holding), left out
+    assert margins[("eflop", "D", "low")] == pytest.approx(0.1875, abs=0.02)
+    assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 2  # only DE=1 with CLK=0 (SX 0/1) was simulated
+    case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": margins[("eflop", "D", "low")],
+                           "bound_v": None, "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}})
+    assert case["verdict"] == "FAIL"
+
+
+def _dc_run(threshold):
+    """ngspice standing in for the DC deck: every probed curve switches at `threshold` V."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            down = "dc_down" in wave
+            rows = []
+            for i in range(401):
+                x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([5.0 if x < threshold else 0.0] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    return run
+
+
+def _plain_flop():
+    cell = _enable_flop()
+    del cell["pins"]["SX"]
+    return cell
+
+
+def test_negative_control_the_only_valid_phase_curve_with_a_low_margin_still_fails(tmp_path):
+    devices = {"eflop": (["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2])}
+    libs = [{"voltage": 5.0, "cells": {"eflop": _plain_flop()}, "time_s": 1e-9}]
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, _dc_run(0.3), tmp_path)
+    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 3  # only DE=1, CLK=0 is the valid phase
+    low = margins[("eflop", "D", "low")]
+    assert low == pytest.approx(0.2875, abs=0.02)
+    case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": low, "bound_v": None,
+                           "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 0.4, "receivers_v": {"u/D": 0.4}})
+    assert case["verdict"] == "FAIL"
+
+
+def test_curves_that_only_jump_at_the_first_sweep_step_give_no_margin(tmp_path):
+    devices = {"eflop": (["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2])}
+    libs = [{"voltage": 5.0, "cells": {"eflop": _plain_flop()}, "time_s": 1e-9}]
+    # every curve flips between the first two sweep points of both sweeps: a storage state, not a threshold
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            down = "dc_down" in wave
+            rows = []
+            for i in range(401):
+                x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
+                y = (5.0 if i == 0 else 0.0) if not down else (0.0 if i == 0 else 5.0)
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    record = detail["pins"]["eflop/D"]
+    assert ("eflop", "D", "low") not in margins and record["vil"] is None
+    assert record["first_step_jumps"] == 2 and "first sweep step" in record["reason"]
+    assert glitch.first_step_jump([0, 0.0125, 0.025], [5, 0, 0]) and not glitch.first_step_jump([0, 0.0125, 0.025], [5, 5, 5])
+
+
+# Closed-world guards of sensitised() (independent review probes).
+RV_VDD = 5.0
+
+
+def _rv_run(curve):
+    """Stand-in ngspice: curve(ports_of_instance, xs, down) -> ys for each probed column."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        inst = {line.split()[0]: line.split()[1:-1] for line in deck.splitlines() if line.startswith("xr")}
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            cols, down = columns.split(), "dc_down" in wave
+            xs = [RV_VDD * (400 - i) / 400 if down else RV_VDD * i / 400 for i in range(401)]
+            ys = [curve(inst[re.match(r"v\((xr\d+)", c).group(1)], xs, down) for c in cols]
+            Path(wave).write_text("\n".join(" ".join(f"{v:.6g}" for v in [x, *[y[i] for y in ys]])
+                                            for i, x in enumerate(xs)) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    return run
+
+
+def _rv_step(th):
+    return lambda xs: [RV_VDD if x < th else 0.0 for x in xs]
+
+
+def _rv_flop(outputs=None, ff=None, extra=()):
+    ff = ff or {"kind": "ff", "next_state": "(D&DE) | (IQ&!DE)", "clocked_on": "CLK"}
+    names = ("D", "DE", "CLK") + tuple(extra)
+    pins = {p: {"direction": "input", "capacitance_f": 1e-15, "clock": p == "CLK", "arcs": []} for p in names}
+    pins["Q"] = {"direction": "output", "function": "IQ", "arcs": []}
+    for o, f in (outputs or {}).items():
+        pins[o] = {"direction": "output", "function": f, "arcs": []}
+    return {"pins": pins, "state": {"IQ": ff, "IQN": ff, "_names": [["IQ", "IQN"]]}}, list(names) + ["Q", *(outputs or {})]
+
+
+def _rv_char(cell, ports, curve, pin="D"):
+    devices = {"c": (ports + ["VDD", "VSS"], [("d_n", pin, "VDD", "p"), ("d_n", pin, "VSS", "n")])}
+    libs = [{"voltage": RV_VDD, "cells": {"c": cell}, "time_s": 1e-9}]
+    return glitch.characterize(libs, "c.sp", "m.sp", devices, {("c", pin)}, set(), "VDD", "VSS",
+                               Path(curve[1]), _rv_run(curve[0]), Path(curve[1]))
+
+
+def _rv_fails(margin, bump):
+    case = {"receivers": [{"cell": "c", "inst": "u", "pin": "D", "margin_v": margin, "bound_v": None,
+                           "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": bump, "receivers_v": {"u/D": bump}})
+    return case["verdict"] == "FAIL"
+
+
+def test_genuine_threshold_near_zero_is_kept_by_the_down_sweep(tmp_path):
+    """A real (non-hysteretic) stage switching at 0.01 RV_VDD in every sensitised combination:
+    the up sweep is a 'first-step jump', the down sweep must still give the low margin."""
+    cell, ports = _rv_flop()
+    margins, _, _ = _rv_char(cell, ports, (lambda p, xs, down: _rv_step(0.01)(xs), tmp_path))
+    low = margins.get(("c", "D", "low"))
+    assert low is not None and low <= 0.03 and _rv_fails(low, 0.1)
+
+
+def test_genuine_low_threshold_in_one_combination_still_sets_the_minimum(tmp_path):
+    """SX (in no expression) splits D's sensitised combos: SX=0 real 0.01 RV_VDD, SX=1 real 0.7 RV_VDD."""
+    cell, ports = _rv_flop(extra=("SX",))
+    curve = lambda p, xs, down: _rv_step(0.01 if p[ports.index("SX")] == "0" else 0.7)(xs)  # noqa: E731
+    margins, _, _ = _rv_char(cell, ports, (curve, tmp_path))
+    low = margins.get(("c", "D", "low"))
+    assert low is not None and low <= 0.03
+
+
+def test_hysteretic_first_step_pick_is_dropped_and_the_other_combination_sets_the_margin(tmp_path):
+    """Rule 3: SX=0 curve = OP picks VDD at x=0, 0 from the
+    first step on, and the down sweep never moves (no input control); SX=1 real 0.7 RV_VDD."""
+    cell, ports = _rv_flop(extra=("SX",))
+
+    def curve(p, xs, down):
+        if p[ports.index("SX")] == "vdd":
+            return _rv_step(0.7)(xs)
+        return [0.0] * len(xs) if down else [RV_VDD] + [0.0] * (len(xs) - 1)
+    margins, _, _ = _rv_char(cell, ports, (curve, tmp_path))
+    low = margins.get(("c", "D", "low"))
+    assert low is not None and low > 0.6
+
+
+def test_data_pin_also_in_an_output_function_keeps_the_opaque_phase(tmp_path):
+    """Liberty states output Y = D & DE combinationally. With CLK=1 (opaque master) a glitch on D
+    still reaches Y, so rule 1 ('or an output') sensitises it; the probed stage switches at 0.1 RV_VDD
+    in that phase, 0.7 RV_VDD in the transparent one. Correct margin <= 0.1 (a 0.3 RV_VDD bump FAILs)."""
+    cell, ports = _rv_flop(outputs={"Y": "D & DE"})
+    curve = lambda p, xs, down: _rv_step(0.1 if p[ports.index("CLK")] == "vdd" else 0.7)(xs)  # noqa: E731
+    margins, _, _ = _rv_char(cell, ports, (curve, tmp_path))
+    low = margins.get(("c", "D", "low"))
+    assert low is not None and low <= 0.11 and _rv_fails(low, 0.3)
+
+
+def test_clocked_on_also_is_not_silently_given_the_single_clock_phase():
+    """Master-slave ff (clocked_on C, clocked_on_also B): the code has no phase model for it, so
+    closed-world it must keep the curves (sensitised in both C phases)."""
+    ff = {"kind": "ff", "next_state": "D", "clocked_on": "C", "clocked_on_also": "B"}
+    cell = {"pins": {p: {"direction": "input"} for p in ("D", "C", "B")} | {"Q": {"direction": "output", "function": "IQ"}},
+            "state": {"IQ": ff, "IQN": ff, "_names": [["IQ", "IQN"]]}}
+    got = {(c, b): glitch.sensitised(cell, "D", {"C": c, "B": b}) for c in (0, 1) for b in (0, 1)}
+    assert all(got.values())
+
+
+def test_another_flops_clock_does_not_close_this_pins_master():
+    """Two ff groups: D feeds IQ1 (clocked_on CK1); IQ2 is clocked by CK2. With CK1=0 D's master is
+    transparent whatever CK2 is."""
+    ff1 = {"kind": "ff", "next_state": "D", "clocked_on": "CK1"}
+    ff2 = {"kind": "ff", "next_state": "E", "clocked_on": "CK2"}
+    cell = {"pins": {p: {"direction": "input"} for p in ("D", "E", "CK1", "CK2")}
+            | {"Q1": {"direction": "output", "function": "IQ1"}, "Q2": {"direction": "output", "function": "IQ2"}},
+            "state": {"IQ1": ff1, "IQN1": ff1, "IQ2": ff2, "IQN2": ff2, "_names": [["IQ1", "IQN1"], ["IQ2", "IQN2"]]}}
+    got = glitch.sensitised(cell, "D", {"E": 0, "CK1": 0, "CK2": 1})
+    assert got
+
+
+def test_scan_negative_edge_and_clear_forms_keep_their_phases():
+    scan = {"kind": "ff", "next_state": "(D&!SCE) | (SCD&SCE)", "clocked_on": "CLK"}
+    cell = {"pins": {p: {"direction": "input"} for p in ("D", "SCD", "SCE", "CLK")} | {"Q": {"direction": "output", "function": "IQ"}},
+            "state": {"IQ": scan, "IQN": scan, "_names": [["IQ", "IQN"]]}}
+    assert glitch.sensitised(cell, "D", {"SCD": 0, "SCE": 0, "CLK": 0})
+    assert not glitch.sensitised(cell, "D", {"SCD": 0, "SCE": 1, "CLK": 0})
+    assert not glitch.sensitised(cell, "SCE", {"D": 0, "SCD": 0, "CLK": 0})  # D == SCD: SCE cannot change next_state
+    assert glitch.sensitised(cell, "SCE", {"D": 0, "SCD": 1, "CLK": 0})
+    postfix = dict(scan, clocked_on="CLK'")
+    cell2 = dict(cell, state={"IQ": postfix, "IQN": postfix, "_names": [["IQ", "IQN"]]})
+    assert glitch.sensitised(cell2, "D", {"SCD": 0, "SCE": 0, "CLK": 1})
+    assert not glitch.sensitised(cell2, "D", {"SCD": 0, "SCE": 0, "CLK": 0})
+    rst = {"kind": "ff", "next_state": "D", "clocked_on": "CLK", "clear": "!RESET_B"}
+    cell3 = {"pins": {p: {"direction": "input"} for p in ("D", "CLK", "RESET_B")} | {"Q": {"direction": "output", "function": "IQ"}},
+             "state": {"IQ": rst, "IQN": rst, "_names": [["IQ", "IQN"]]}}
+    assert glitch.sensitised(cell3, "RESET_B", {"D": 0, "CLK": 1})  # clear keeps rule 1 in every phase
+    assert glitch.sensitised(cell3, "CLK", {"D": 0, "RESET_B": 1})
