@@ -1483,8 +1483,11 @@ def _run_ngspice(container, sp_in_container, cwd=None, deck_text=None,
     if supports_json:
         json_path = f"{sp_in_container}.measure.json"
         json_flag = f"--json-measure={shlex.quote(json_path)} "
+    # No declared budget ⇒ 0: no clock, the identity-bound progress
+    # supervisor of `_docker` (vibe-ic#2051). `sim_deadline_s` is no longer a
+    # kill; a caller that DECLARES a budget passes `deadline_s`.
     deadline = (int(-(-deadline_s // 1)) if deadline_s is not None  # ceil
-                else 0 if run_to_completion else sim_deadline_s(deck_text or ""))
+                else 0)
     command = (f"{prefix}{shlex.quote(ngspice_bin)} -b {json_flag}"
                f"{shlex.quote(sp_in_container)} 2>&1")
     native_execution = None

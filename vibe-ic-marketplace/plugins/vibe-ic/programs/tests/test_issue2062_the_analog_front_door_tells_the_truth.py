@@ -153,12 +153,15 @@ def test_R12_a_corner_run_is_given_no_deadline(monkeypatch):
 def test_R12_the_deadline_machinery_is_UNCHANGED_for_a_caller_that_asks(
         monkeypatch):
     """The control that keeps this from being a blanket removal: a caller that
-    does NOT opt out still gets the deck-scaled deadline, and the 120 s floor
-    is still the floor."""
+    DECLARES a budget (deadline_s) still gets exactly that deadline. A caller
+    that declares none gets no clock (0 = progress-supervised): the deck-scaled
+    default was a clock the plugin chose (vibe-ic#2051, owner 2026-11-20)."""
     seen = {}
     _stub(monkeypatch, seen)
+    ARS._run_ngspice("c", "/tmp/d.sp", deck_text="tran 0.5n 51200n\n", deadline_s=300)
+    assert seen["timeout"] == 300
     ARS._run_ngspice("c", "/tmp/d.sp", deck_text="tran 0.5n 51200n\n")
-    assert seen["timeout"] == ARS.sim_deadline_s("tran 0.5n 51200n\n") > 120
+    assert seen["timeout"] == 0
 
 
 def test_R12_the_corner_call_site_hands_the_deck_over():

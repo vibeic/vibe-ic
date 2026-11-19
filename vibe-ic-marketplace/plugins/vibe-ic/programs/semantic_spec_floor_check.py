@@ -180,7 +180,7 @@ endmodule
             if c.returncode != 0:
                 return None
             r = _pr.run(["vvp", str(binp)], capture_output=True, text=True,
-hard_ceiling_s=float(timeout), cwd=td)
+                               hard_ceiling_s=float(timeout), cwd=td)
         except Exception:
             return None
     res = {}
