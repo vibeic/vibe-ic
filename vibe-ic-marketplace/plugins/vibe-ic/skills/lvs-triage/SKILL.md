@@ -209,6 +209,21 @@ identical, illegal overlap measured 27, Netgen LVS 0 errors (2464 = 2464
 devices, circuits match uniquely). A read error on any non-PDK cell is still a
 real defect: KLayout DRC/XOR read every layer and stay the check for it.
 
+## Captured rule — Pad libraries that rewind are read in definition order
+
+When a chip's `Magic.StreamOut` (or any Magic step that reads `PAD_GDS`) fails
+with "Encountered one or more fatal errors while running Magic." and every
+counted line is `Error while reading cell "<pad>" ...: Rewinding input. Cells may
+have been instanced before they were defined. Consider using "gds ordering on"`,
+the pad library instances cells defined in another library file and the PDK's
+`gds_import_io.tcl` (gds flatten + flatglob) makes Magic fall back to rewinding;
+LibreLane's output processor counts each rewind as fatal. Set Magic's own
+`gds ordering true` in the chip rc (`flow_chip_inputs.py`), after the PDK rc and
+IO recipe. Do not lower `MAGIC_CAPTURE_ERRORS`, filter the log or substitute the
+KLayout stream. Measured (cpu_queue `sub-ic-pad-gds-magic-ordering-ab2-v14620-i053-cl`,
+image 0.5.3, sky130 PAD_GDS): ordering off 21 fatal lines, on 0; all 57 ef_io
+cells XOR 0 between the two reads.
+
 ## Handoff
 
 - Re-run DRC after LVS fix → `/drc-fix`

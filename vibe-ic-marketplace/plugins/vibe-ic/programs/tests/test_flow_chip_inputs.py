@@ -2405,6 +2405,14 @@ def test_chip_magic_rc_sources_installed_io_recipe_after_pdk_rc(inputs, tmp_path
         native_source, native_source + "source " + chip._tcl_word(str(recipe)) + "\n", 1)
 
 
+def test_chip_magic_rc_reads_pad_gds_in_definition_order(inputs, tmp_path):
+    project, config, native, _, _ = inputs
+    native["MAGICRC"] = str(_write(tmp_path / "pdk/sky130A.magicrc", "# native startup\n"))
+    text = Path(chip.prepare(project, config)["MAGICRC"]).read_text()
+    # Applies to every Magic step (stream-out reads PAD_GDS), not only extraction.
+    assert "gds ordering true" in text.split("if {[info exists ::env(STEP_ID)]")[0]
+
+
 @pytest.mark.parametrize("enable_pin", ["OE", "DISABLE"])
 def test_native_ring_keeps_functional_enable_binding(receiver_ring, monkeypatch, enable_pin):
     project, native, _, library = receiver_ring
