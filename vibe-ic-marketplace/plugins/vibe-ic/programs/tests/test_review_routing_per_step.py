@@ -82,6 +82,24 @@ def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
     assert any(rule["heading"].startswith(heading) for rule in craft["captured_rules"])
 
 
+@pytest.mark.parametrize("name, skill, heading", [
+    ("candidate_signal_integrity", "skills/sta-review/SKILL.md",
+     "Captured rule — Glitch noise is decided inside native timing windows"),
+    ("analog_measurement_testbench", "skills/ams-sim/SKILL.md",
+     "Captured rule — Put computed stimulus corners on a time grid"),
+    ("formal_verification", "skills/formal-verify/SKILL.md",
+     "Captured rule — take the program-emitted document reference"),
+    ("final_test_pattern_replay", "agents/ic-expert-agent.md",
+     "Skill: a zero-delay test-pattern replay applies the declared input arrival"),
+    ("dft_architecture_and_insertion", "agents/ic-expert-agent.md",
+     "Skill: an attached MBIST is not measured memory-fault coverage"),
+])
+def test_captured_step_lessons_reach_the_step_review(tmp_path, name, skill, heading):
+    result = finished(tmp_path, name)
+    craft = next(entry for entry in result["review_skills"] if entry["skill"] == skill)
+    assert any(rule["heading"].startswith(heading) for rule in craft["captured_rules"])
+
+
 @pytest.mark.parametrize("name", ["early_fpga_verification", "final_fpga_verification"])
 def test_fpga_review_receives_existing_led_observation_craft(tmp_path, name):
     result = finished(tmp_path, name)

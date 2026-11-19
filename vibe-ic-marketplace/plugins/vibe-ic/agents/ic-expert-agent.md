@@ -3576,6 +3576,34 @@ Phase-1 gap to raise with the user.
 
 Read the existing craft in [the routed review skill](../skills/compliance-gate-spot-check/SKILL.md).
 
+### Skill: a zero-delay test-pattern replay applies the declared input arrival
+
+A production test pattern captured from a trace and replayed without delays
+must apply each input's declared SDC `set_input_delay` between the tester-side
+source and the pin. Without it, an input that the trace changes on the capturing
+clock edge changes in the same time step as that edge: the replay has a hold
+race the silicon does not have, and flops take the new value one cycle early.
+Measured on a CPU pattern: 1,054 golden mismatches with edge-instant drives;
+13,790 compares with 0 mismatches at the declared 2.8 ns arrival; the routed
+SDF waveform matched the RTL reference at 5,300 of 5,300 strobes.
+`ate_pattern_gen` applies the declared arrival itself and refuses when it
+cannot: read its result, its header and its refusals rather than re-deriving
+the schedule. Strobe outputs at the period minus the declared output delay.
+Never move a clock edge, an expected value or a limit to absorb the race. The gate-level replay rule in the
+[phase-3 backend skill](../skills/phase3-backend-verify/SKILL.md) is the same
+boundary for GLS.
+
+### Skill: an attached MBIST is not measured memory-fault coverage
+
+An L20 memory-test request attaches the March controller and test muxes to the
+declared SRAM macro through the native flow (`flow_mbist`). Attachment PASS is
+not fault coverage: the flow does not run March on the real macro, so the
+coverage row stays NOT_MEASURED and the step is never a bare PASS. A partial,
+keyed or nested request is refused, not unwrapped; a name-only BIST inventory
+requests nothing; scan or TAP combined with MBIST is NOT_MEASURED. Coverage is
+claimed only from a March run on the real macro model; a simulation fixture
+with injected faults shows the mechanism, not the chip.
+
 ## Captured rule
 
 Before RTL authoring, an unspecified top name need not stop UPF preparation:
