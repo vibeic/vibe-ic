@@ -576,3 +576,43 @@ def test_scan_negative_edge_and_clear_forms_keep_their_phases():
              "state": {"IQ": rst, "IQN": rst, "_names": [["IQ", "IQN"]]}}
     assert glitch.sensitised(cell3, "RESET_B", {"D": 0, "CLK": 1})  # clear keeps rule 1 in every phase
     assert glitch.sensitised(cell3, "CLK", {"D": 0, "RESET_B": 1})
+
+
+def _victim(name):
+    return {"net": name, "state": "low", "bound_v": 2.0, "margin_v": 1.0, "verdict": "NOT_MEASURED", "reason": "pending",
+            "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "u_r:A", "margin_v": 1.0, "bound_v": None,
+                           "state_changing_input": False}]}
+
+
+def test_every_pending_victim_is_judged_whatever_the_run_length():
+    # many more victims than workers and a budget already spent: none is dropped as not_reached
+    victims = [_victim(f"v{i}") for i in range(9)]
+    stats = glitch.resolve([(v, None) for v in victims], 0, lambda case, _: {
+        "receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}}, 2)
+    assert stats["not_reached"] == 0 and stats["simulated_decks"] == 9
+    assert {v["verdict"] for v in victims} == {"PASS"}
+
+
+def test_each_victim_has_its_own_budget_not_a_shared_deadline(monkeypatch, tmp_path):
+    import time
+    now = [0.0]  # each victim takes 1000 s: a deadline shared by the run (60 s) would stop the later ones
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(glitch, "spice_views", lambda *a, **k: ("c.sp", "m.sp", {}))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *a, **k: None)
+    budgets = []
+
+    def run(argv, cwd):
+        budgets.append(int(argv[3]))  # timeout -k 10 <seconds> ngspice ...
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def simulate_case(case, *args, **kwargs):
+        process = args[8](["ngspice", "-b", "deck.sp"], tmp_path)  # run
+        assert process.returncode == 0, "the victim's decks were stopped before they started"
+        now[0] += 1000
+        return {"receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}}
+    monkeypatch.setattr(glitch, "simulate_case", simulate_case)
+    victims = [_victim("v1"), _victim("v2"), _victim("v3")]
+    stats = glitch.settle([(v, ("corner", {"nets": {}}, [{"voltage": 5.0}], {})) for v in victims], cell_sources=[], tech_dir="t",
+                          power="VDD", ground="VSS", folder=tmp_path, run=run, seconds=60, workers=1)
+    assert stats["not_reached"] == 0 and len(budgets) == 3 and all(b > 0 for b in budgets)
+    assert {v["verdict"] for v in victims} == {"PASS"}
