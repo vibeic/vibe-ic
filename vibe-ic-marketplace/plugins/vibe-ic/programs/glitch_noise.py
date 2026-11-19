@@ -41,8 +41,10 @@ ASSUMPTIONS = [
     "or aligned placement, its maximum over the period is the window bound, and the PDK-cell deck "
     "with every aggressor placed where it attains that maximum decides; an aggressor without a "
     "bounded window may be at any time. A response older than one period counts at most its value "
-    "at the period's end. Without windows, on several clocks, or without the linear network, the "
-    "all-aligned result stands.",
+    "at the period's end. An input port's window is the constraints' set_input_delay, and every net "
+    "timed from that port (e.g. a reset buffer tree) carries that delay plus its path; aggressors "
+    "driven directly by a port are listed (port_windows_from_set_input_delay). Without windows, on several clocks, with a clock the constraints "
+    "do not propagate, or without the linear network, the all-aligned result stands.",
     "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
     "driver node within that deviation.",
@@ -1773,6 +1775,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
              "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {}}
     slews["_clocks"] = {name: float(period) * time_s
                         for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
+    slews["_propagated"] = propagated_clocks(resolved.read_text(), slews["_clocks"]) if resolved.is_file() else None
     slews["_windows"] = {_plain(name): {edge: arrival_window(values[i], values[i + 1], time_s)
                                         for edge, i in (("rise", 0), ("fall", 2))}
                          for name, *values in re.findall(r"^ARR (\S+) (\S+) (\S+) (\S+) (\S+)$",
@@ -1784,6 +1787,17 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
             continue
         slews[_plain(name)] = tuple(v if v > 0 else None for v in values)
     return slews
+
+
+def propagated_clocks(sdc, clocks):
+    """Clock names the constraints propagate through their tree (set_propagated_clock), so that
+    OpenSTA's arrivals include the clock tree; [all_clocks] names every clock."""
+    found = set()
+    for target in re.findall(r"^\s*set_propagated_clock\s+(.*)$", sdc, re.M):
+        if "all_clocks" in target:
+            found |= set(clocks)
+        found |= set(re.findall(r"[\w\[\].$/-]+", " ".join(re.findall(r"get_clocks\s+\{?([^}\]]*)", target))))
+    return found
 
 
 def arrival_window(early, late, time_s):
@@ -1811,6 +1825,8 @@ def _window_spans(case, spef, slews):
     period = next(iter(clocks.values()))
     if not period or period <= 0:
         return None, "the clock has no period"
+    if next(iter(clocks)) not in ((slews or {}).get("_propagated") or set()):
+        return None, "the clock is not propagated (no set_propagated_clock): arrivals would omit its tree"
     edge = "rise" if case["state"] == "low" else "fall"
     spans = {}
     for agg in case["aggressors"]:
@@ -1821,6 +1837,12 @@ def _window_spans(case, spef, slews):
     if not any(spans.values()):
         return None, "no aggressor has a bounded switching window"
     return (spans, period), None
+
+
+def _port_aggressors(case, spef):
+    """Aggressors driven from an input port: their window is the constraints' set_input_delay."""
+    return sorted(a["net"] for a in case["aggressors"]
+                  if not ((spef["nets"].get(a["net"]) or {}).get("driver") or {}).get("inst"))
 
 
 def linear_waveforms(case, spef, folder, run, period, *, start=1e-9):
@@ -1955,6 +1977,8 @@ def window_bound(case, spef, slews, waves, reach):
             allowed = [u for u in allowed if u < len(series)]
         age = max(allowed, key=lambda u: series[u], default=0)
         ages[agg["net"]] = age * dt
+        # The placement is the argmax over the grid-padded window, so it is never short of the
+        # exact-window worst (it may sit up to ~2 grid steps outside the window, conservatively).
         offsets[agg["net"]] = lag[agg["net"]] - age * dt  # 50 % point relative to the instant
     bounds = {f"{r['inst']}/{r['pin']}": max(totals[r["node"]]) for r in case["receivers"]}
     peak_ages = {agg["net"]: max(range(n), key=lambda u: max(h[agg["net"]][worst["node"]][u], 0.0)) * dt
@@ -1963,6 +1987,7 @@ def window_bound(case, spef, slews, waves, reach):
             "bound_ratio": ratio, "receivers_bound_v": bounds, "driver_bound_v": max(totals[root]),
             "within_reach": max(totals[root]) <= reach,
             "unbounded": sorted(net for net, span in spans.items() if span is None),
+            "port_windows_from_set_input_delay": _port_aggressors(case, spef),
             "at_own_peak": sum(abs(ages[a] - peak_ages[a]) <= dt for a in ages),
             "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
@@ -1986,11 +2011,10 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
                               or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL)):
         why = "no linear network (holding resistance from the PDK cell or the constraints)"
     elif found is not None:
-        try:
-            waves = waveforms(found[1])
-        except Exception as exc:  # no waveforms: no plan, the all-aligned result stands
-            waves = {"error": f"window linear deck: {exc!r}"}
-        plan, why = window_bound(case, spef, slews, waves, reach)
+        try:  # any failure of the window plan leaves this case on its all-aligned result
+            plan, why = window_bound(case, spef, slews, waveforms(found[1]), reach)
+        except Exception as exc:
+            plan, why = None, f"window plan: {exc!r}"
     if plan is None:
         return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
     result = simulate(plan["offsets_s"], aligned.get("shifts"))

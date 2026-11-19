@@ -33,8 +33,9 @@ def _case(nets, state="low", margin=1.0):
 
 
 def _slews(windows, clocks=None):
+    clocks = {"clk": PERIOD} if clocks is None else clocks
     return {"_windows": {pin: {"rise": w, "fall": w} for pin, w in windows.items()},
-            "_clocks": {"clk": PERIOD} if clocks is None else clocks}
+            "_clocks": clocks, "_propagated": set(clocks)}
 
 
 def _pulse(peak, at, width=3):
@@ -103,7 +104,7 @@ def test_input_port_aggressor_uses_the_port_window_and_the_falling_edge_for_a_hi
     case = _case(["a", "port_agg"], state="high")
     slews = {"_windows": {"u_a/Z": {"rise": (0.0, 0.0), "fall": (2.0 * NS, 2.0 * NS)},
                           "rst_n": {"rise": (2.0 * NS, 2.0 * NS), "fall": (0.0, 0.0)}},
-             "_clocks": {"clk": PERIOD}}
+             "_clocks": {"clk": PERIOD}, "_propagated": {"clk"}}
     found, _ = glitch._window_spans(case, _spef("a"), slews)
     spans, period = found
     assert spans == {"a": (2.0 * NS, 2.0 * NS), "port_agg": (0.0, 0.0)} and period == PERIOD
@@ -241,3 +242,67 @@ def test_stimulus_corners_on_a_femtosecond_grid():
     assert "PWL(0 0.0 0.5n 0.0 5.2e-10 4.5)" in out and "EXP(0.0 5.0 6e-09 1e-11 1 1e-11)" in out
     corners = [float(v) for v in re.findall(r"PWL\(([^)]*)\)", out)[0].split()[0::2]]
     assert all(abs(c / glitch.STIMULUS_GRID_S - round(c / glitch.STIMULUS_GRID_S)) < 1e-6 for c in corners)
+
+
+def test_a_clock_the_constraints_do_not_propagate_keeps_the_all_aligned_result():
+    slews = _slews({"u_a/Z": (1 * NS, 2 * NS)})
+    slews["_propagated"] = set()
+    found, why = glitch._window_spans(_case(["a"]), _spef("a"), slews)
+    assert found is None and "not propagated" in why
+    slews["_propagated"] = None  # no resolved SDC: nothing proves it
+    assert glitch._window_spans(_case(["a"]), _spef("a"), slews)[0] is None
+    sdc = "create_clock -name core_clock_0 -period 40 [get_ports {clk}]\nset_propagated_clock [get_clocks {core_clock_0}]\n"
+    assert glitch.propagated_clocks(sdc, {"core_clock_0": 4e-8}) == {"core_clock_0"}
+    assert glitch.propagated_clocks("set_propagated_clock [all_clocks]\n", {"a": 1, "b": 2}) == {"a", "b"}
+    assert glitch.propagated_clocks("create_clock -period 40 [get_ports clk]\n", {"clk": 4e-8}) == set()
+
+
+def _interp(series, u):
+    u %= PERIOD
+    x = u / DT
+    i = int(math.floor(x))
+    if i >= len(series) - 1:
+        return series[-1]
+    return series[i] + (series[i + 1] - series[i]) * (x - i)
+
+
+def test_native_placement_is_never_short_of_the_worst_exact_window_placement():
+    # Sharp responses (rise within about one grid step) and windows off the grid: the placement the
+    # native deck simulates must reach at least the worst placement the exact windows allow (a
+    # placement clamped into the window after choosing on the padded grid fell up to 4 % short).
+    random.seed(11)
+    taus = [k * DT / 10 for k in range(int(round(PERIOD / DT)) * 10)]
+    for trial in range(12):
+        nets = ["a", "b", "c"]
+        pulses = {}
+        for n in nets:
+            amp, rise, fall = random.uniform(0.2, 0.6), random.uniform(0.02, 0.1) * NS, random.uniform(0.15, 0.6) * NS
+            pulses[n] = [amp * (math.exp(-i * DT / fall) - math.exp(-i * DT / rise)) for i in range(41)]
+        spans = {}
+        for n in nets:
+            lo = random.uniform(0, 0.6 * NS)
+            spans[n] = (lo, lo + random.uniform(0, 0.3 * NS))
+        plan, _ = glitch.window_bound(_case(nets), _spef(*nets), _slews({f"u_{n}/Z": s for n, s in spans.items()}),
+                                      _waves(pulses), reach=50.0)
+        starts = {n: plan["instant_s"] + plan["offsets_s"][n] - _lag() for n in nets}
+        placed = max(sum(_interp(pulses[n], t - starts[n]) for n in nets) for t in taus)
+        exact = max(sum(max(_interp(pulses[n], t - (lo + (hi - lo) * j / 20 - _lag())) for j in range(21))
+                        for n, (lo, hi) in spans.items()) for t in taus)
+        assert placed >= exact * (1 - 1e-9), (trial, placed, exact)
+
+
+def test_input_port_aggressors_are_reported():
+    case = _case(["a", "port_agg"])
+    slews = _slews({"u_a/Z": (0.2 * NS, 0.4 * NS), "rst_n": (0.8 * NS, 0.8 * NS)})
+    plan, _ = glitch.window_bound(case, _spef("a"), slews, _waves({"a": _pulse(0.5, 4), "port_agg": _pulse(0.2, 3)}),
+                                  reach=50.0)
+    assert plan["port_windows_from_set_input_delay"] == ["port_agg"]
+
+
+def test_an_exception_in_the_window_plan_keeps_this_case_on_its_all_aligned_result():
+    case = _case(["a", "b"])
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    broken = {"dt": DT, "h": {"a": {}}}  # no response for b: window_bound raises
+    kept = glitch.window_resolve(case, _aligned(1.3), lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
+                                 waveforms=lambda p: broken)
+    assert kept["receiver_max_v"] == 1.3 and kept["alignment"]["reason"].startswith("window plan: KeyError")
