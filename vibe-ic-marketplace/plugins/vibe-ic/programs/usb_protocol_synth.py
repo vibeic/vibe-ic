@@ -1184,11 +1184,11 @@ def is_usb(blob: str) -> bool:
             or ufs_primary or usb4_primary or usb_pd_primary):
         return False
 
-    # --- STRUCTURAL USB 2.0 signature (unchanged from the runner's inline
-    #     detector). ---
+    # --- STRUCTURAL USB 2.0 signature, as the runner's inline detector.
+    #     The D+/D-/VBUS wire names alone describe a connector, which charger
+    #     detectors and cable ID parts also sit on; a USB device states its
+    #     protocol (NRZI, endpoints, host controller). ---
     return bool(
-        ("D+" in blob and "D-" in blob
-            and "VBUS" in blob)
-        or ("USB" in blob and "NRZI" in blob)
+        ("USB" in blob and "NRZI" in blob)
         or ("USB" in blob and "endpoint" in blob.lower()
             and "host controller" in blob.lower()))

@@ -70101,13 +70101,12 @@ def main() -> int:
                 except Exception as _can_err:
                     print(f"      CAN synth FAILED (fail-open): {_can_err}",
                           file=sys.stderr)
-            # v0.1.82 — USB structural sub-detector (D+/D- pair + VBUS,
-            # OR USB 2.0 / 1.1 / 1.0 mention + NRZI, OR tiered-star +
-            # hub + endpoint + token / data / handshake terminology).
+            # v0.1.82 — USB structural sub-detector (USB 2.0 / 1.1 / 1.0
+            # mention + NRZI, OR tiered-star + hub + endpoint + token / data /
+            # handshake terminology). The D+/D-/VBUS wire names alone describe
+            # a connector, not a USB device.
             _is_usb = (
-                ("D+" in _spi_blob and "D-" in _spi_blob
-                    and "VBUS" in _spi_blob)
-                or ("USB" in _spi_blob and "NRZI" in _spi_blob)
+                ("USB" in _spi_blob and "NRZI" in _spi_blob)
                 or ("USB" in _spi_blob and "endpoint" in _spi_blob.lower()
                     and "host controller" in _spi_blob.lower()))
             if _is_usb:
