@@ -27,7 +27,7 @@ def _project(tmp_path, *, inverted, marker=True):
     bench = project / "phase2/stage1/sim/tb_unit.v"
     bench.parent.mkdir(parents=True)
     report = ('$display("ORACLE_TB_DONE pass=%0d/2", passed);' if marker else "")
-    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit; reg a; wire y; integer passed; unit dut(.a(a), .y(y));\n"
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit; reg a; wire y; integer passed;\nunit dut(.a(a), .y(y));\n"
                      "initial begin passed = 0; a = 0; #5; if (y === 1'b0) passed = passed + 1;\n"
                      "a = 1; #5; if (y === 1'b1) passed = passed + 1;\n"
                      f"{report} $finish; end\nendmodule\n")
