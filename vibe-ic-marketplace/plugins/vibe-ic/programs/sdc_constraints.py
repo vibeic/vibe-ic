@@ -392,6 +392,31 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
                      else 'one precision tick before capturing edge'}
 
 
+def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
+    """(period, rise, fall, declared) of the one ``create_clock`` on ``clock_port``,
+    in ns as Decimals; without ``-waveform`` the SDC default (0, half period) with
+    declared False. ValueError when there is no single literal clock or the
+    waveform is not one literal pulse inside its period."""
+    from decimal import Decimal
+    text = _substitute_vars(text, _collect_tcl_vars(text))
+    units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
+    scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
+    factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1
+    selected = [c for c in create_clocks_in_text(text) if c['port_name'] == clock_port]
+    if len(selected) != 1 or selected[0]['period_ns'] is None:
+        raise ValueError(f'the {what} has no single literal create_clock')
+    period = Decimal(str(selected[0]['period_ns'] * factor))
+    declaration = text.splitlines()[selected[0]['line'] - 1]
+    waveform = re.search(r'-waveform\s+\{\s*([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s*\}', declaration)
+    if ('-waveform' in declaration and not waveform) or declaration.rstrip().endswith('\\'):
+        raise ValueError(f'{what} waveform needs supported literal rise/fall edges')
+    rise, fall = ((Decimal(waveform[1]) * Decimal(str(factor)), Decimal(waveform[2]) * Decimal(str(factor)))
+                  if waveform else (Decimal(0), period / 2))
+    if not 0 <= rise < fall < period:
+        raise ValueError(f'{what} waveform is not one pulse inside its period')
+    return period, rise, fall, bool(waveform)
+
+
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float) -> dict:
     """External driver's latest arrival and the clock's own waveform, from the SDC.
 
@@ -405,17 +430,7 @@ def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns:
     scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
     factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1
     selected = [c for c in create_clocks_in_text(text) if c['port_name'] == clock_port]
-    if len(selected) != 1 or selected[0]['period_ns'] is None:
-        raise ValueError('the scan clock has no single literal create_clock')
-    period = Decimal(str(selected[0]['period_ns'] * factor))
-    declaration = text.splitlines()[selected[0]['line'] - 1]
-    waveform = re.search(r'-waveform\s+\{\s*([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s*\}', declaration)
-    if ('-waveform' in declaration and not waveform) or declaration.rstrip().endswith('\\'):
-        raise ValueError('scan clock waveform needs supported literal rise/fall edges')
-    rise, fall = ((Decimal(waveform[1]) * Decimal(str(factor)), Decimal(waveform[2]) * Decimal(str(factor)))
-                  if waveform else (Decimal(0), period / 2))
-    if not 0 <= rise < fall < period:
-        raise ValueError('scan clock waveform is not one pulse inside its period')
+    period, rise, fall, _ = clock_waveform(text, clock_port, 'scan clock')
     clock_names = {clock_port, selected[0]['name'] or clock_port}
     delays = {}
     for line in text.splitlines():

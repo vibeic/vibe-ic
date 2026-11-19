@@ -358,8 +358,12 @@ def test_an_arrival_the_sdc_does_not_declare_once_is_refused(tmp_path):
         assert not vec.exists()
     sdc.write_text(_SDC.format(delay="0.0005"))       # half a trace unit
     assert "whole number" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
-    sdc.write_text(_SDC.format(delay="12"))           # longer than the 10 ns pulse of a
+    sdc.write_text(_SDC.format(delay="12"))           # past the next 10 ns clock edge
+    assert "reaches the next clock edge" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    sdc.write_text(_SDC.format(delay="2"))            # a 1 ns pulse of a, shorter than its arrival
+    wave.write_text(_WAVE.replace("#7000\n1o\n", "#6000\n0d\n#7000\n1o\n"))
     assert "narrower" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    wave.write_text(_WAVE)
     sdc.write_text("create_clock -name core -period 10 [get_ports {clk}]\n")   # no time unit
     assert "cannot be read" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
 
@@ -487,3 +491,38 @@ def test_step38_runs_the_step5_trace_at_the_state_signoff_clock(tmp_path):
     assert rises(scaled) == [t * 14 // 10 for t in rises(original)]
     bench = {int(r.split()[0]) * 14 // 10 for r in original}
     assert all(int(r.split()[0]) in bench or int(r.split()[0]) - 2000 in bench for r in scaled)
+
+
+# ── outputs are compared at their declared deadline; the declared duty cycle holds ──
+
+def test_each_output_is_compared_at_its_declared_deadline(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_WAVE)
+    sdc.write_text(_SDC.format(delay="2") + "set_output_delay 3 -clock [get_clocks {core}] [get_ports {y}]\n")
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+    assert doc["output_strobe"] == {"clock": "clk", "edge": "rise", "ports": {"y": {
+        "ns": 7.0, "trace_units": 7000, "basis": "SDC capturing edge - set_output_delay -max"}}}
+    assert doc["strobe"].startswith("each expect column is compared at its output_strobe offset")
+    sdc.write_text(_SDC.format(delay="2"))            # no output delay: one tick before the edge
+    assert ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["output_strobe"]["ports"]["y"] == {
+        "ns": 9.999, "trace_units": 9999, "basis": "one precision tick before capturing edge"}
+    assert "output_strobe" not in ATE.write_pattern(wave, "tb/dut", _PORTS, vec)
+
+
+def test_a_declared_clock_waveform_sets_the_high_time(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_CLOCKED)
+    sdc.write_text("set_units -time ns\ncreate_clock -name core -period 14 -waveform {0 4} [get_ports {clk}]\n"
+                   "set_input_delay 2 -clock [get_clocks {core}] [get_ports {a}]\n")
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+    assert doc["status"] == "WROTE", doc
+    # 5 ns bench high time -> 4 ns declared, 5 ns low -> 10 ns; a arrives 2 ns after its mapped time.
+    assert _rows(vec) == ["0 0_0 x -", "7000 1_0 x -", "8600 1_0 1 -", "9800 1_1 1 -",
+                          "11000 0_1 1 -", "21000 1_1 1 -", "25000 0_1 1 -", "35000 1_1 1 -"]
+    assert (doc["tester_clock"]["waveform_ns"], doc["tester_clock"]["high_trace_units"],
+            doc["tester_clock"]["bench_high_trace_units"]) == (["0.0", "4.0"], 4000, 5000)
+    wave.write_text(_CLOCKED.replace("#20000\n0c\n", "#21000\n0c\n"))      # 5 then 6 ns high
+    assert "no constant high time" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    wave.write_text(_CLOCKED)
+    sdc.write_text(sdc.read_text().replace("{0 4}", "{0 15}"))
+    assert "not one pulse" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
