@@ -96,6 +96,14 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None):
     return "\n".join(lines), labels
 
 
+def unknown_after_reset(log, labels, status):
+    """Outputs named by SBY's counterexample; an induction-step failure is not one."""
+    if status != "FAIL":
+        return []
+    return sorted({labels[label] for label in re.findall(
+        r"^(?!.*\.induction:).*Assert failed in \S+: (known_\d+)", log, re.M) if label in labels})
+
+
 def _similar_port_name(declared, port):
     """Flag a possible binding error without using the guess to drive RTL."""
     declared, port = declared.casefold(), port.casefold()
@@ -230,9 +238,8 @@ def prove(project, directory, commands, rtl_inputs):
     completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
     words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
     status = words[0] if words else ""
-    failed = sorted({labels[label] for label in re.findall(
-        r"Assert failed in \S+: (known_\d+)", (proof / "logfile.txt").read_text(errors="replace"))
-        if label in labels}) if (proof / "logfile.txt").is_file() else []
+    failed = unknown_after_reset((proof / "logfile.txt").read_text(errors="replace"), labels, status) \
+        if (proof / "logfile.txt").is_file() else []
     row.update(exit_code=completed.returncode if completed is not None else None,
                status=status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
                native_status=status, deck_path=str(deck), status_file=str(proof / "status"),

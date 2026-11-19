@@ -123,6 +123,16 @@ endmodule
     assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["busy"], result
 
 
+def test_induction_step_failure_is_not_an_unknown_output():
+    from formal_x_after_reset import unknown_after_reset
+
+    log = ("SBY engine_0.induction: ##   0:00:02  Assert failed in vibeic_x_after_reset: known_1\n"
+           "SBY engine_0.basecase: ##   0:00:00  Assert failed in vibeic_x_after_reset: known_0\n")
+    labels = {"known_0": "o_wen", "known_1": "pwm_out"}
+    assert unknown_after_reset(log, labels, "PASS") == []
+    assert unknown_after_reset(log, labels, "FAIL") == ["o_wen"]
+
+
 def test_no_documented_reset_forms_no_proof(tmp_path):
     from formal_x_after_reset import prove
 
