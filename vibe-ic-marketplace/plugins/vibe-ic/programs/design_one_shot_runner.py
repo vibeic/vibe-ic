@@ -2496,6 +2496,100 @@ def _structured_rtl_spec_refusal(project: Path, started: float) -> Optional[Step
     return None
 
 
+def _typed_rtl_dispatch(project: Path, started: float, operator_text: str):
+    """Program-first RTL from a typed spec via deterministic_rtl_dispatcher.
+
+    Family selection runs first and only reads what main's spec refusal has
+    already read; when no project producer family applies it returns
+    (None, []) and main's path continues untouched. When one applies, the
+    dispatcher publishes only if every declared obligation is preserved;
+    otherwise it hands off with no output and the reason joins the report."""
+    import stat
+    import deterministic_rtl_dispatcher as dispatcher
+
+    specs = []
+    for path in _structured_rtl_spec_paths(project):
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            raw = path.read_bytes()
+            if not raw:
+                continue
+            if path.suffix == ".json":
+                data = json.loads(raw)
+            else:
+                import yaml
+                data = yaml.safe_load(raw)
+        except Exception:
+            continue  # main's refusal owns unreadable or malformed sources
+        specs.append((path, raw, data))
+    selected = [row for row in specs if dispatcher.project_family(row[2])]
+    if not selected:
+        return None, []
+    path, raw, data = selected[0]
+    family = dispatcher.project_family(data)
+    rel = path.relative_to(project)
+    try:
+        if sum(row[2] not in (None, {}, []) for row in specs) != 1:
+            raise dispatcher.Handoff("more than one nonempty structured RTL spec")
+        spec = dispatcher.strict_decode(raw, path.suffix)
+        rtl = dispatcher.project_candidate(spec, family, operator_text, _typed_layers(project, dispatcher))
+        rtl_dir = _pl.rtl_dir(project)
+        inner = rtl_dir.relative_to(project)
+        if any((project / part).is_symlink() for part in (inner, *inner.parents) if part != Path(".")):
+            raise dispatcher.Handoff("linked RTL destination inside the project")
+        rtl, _, extras = _emit_states_declared_timescale(project, rtl)
+        output = rtl_dir / (spec["module"] + ".sv")
+        rtl_dir.mkdir(parents=True, exist_ok=True)
+        with output.open("x", encoding="utf-8") as handle:
+            handle.write(rtl)
+    except dispatcher.Handoff as exc:
+        return None, [(family, [f"{rel}: {exc}"])]
+    return StepResult("rtl_gen", "PASS", time.monotonic() - started,
+                      f"Deterministic RTL via {family} from {rel}.", [str(output)],
+                      extras={"deterministic_generator": family, "program_first": True,
+                              "rtl_spec": str(rel), **extras}), []
+
+
+def _typed_layers(project: Path, dispatcher) -> list:
+    """Every staged Phase-1 document as (name, decoded value); a link or an
+    unreadable entry cannot be accounted for."""
+    docs = _pl.generated_docs_dir(project)
+    inner = docs.relative_to(project)
+    if any((project / part).is_symlink() for part in (inner, *inner.parents) if part != Path(".")):
+        raise dispatcher.Handoff(f"linked {inner}")
+    if not docs.is_dir():
+        if docs.exists():
+            raise dispatcher.Handoff(f"{inner} is not a directory")
+        return []
+
+    def unreadable(exc: OSError) -> None:
+        raise dispatcher.Handoff(f"unreadable {inner}: {exc}")
+
+    layers = []
+    for directory, dirnames, names in os.walk(docs, onerror=unreadable):
+        for name in dirnames + names:
+            entry = Path(directory) / name
+            rel = entry.relative_to(project)
+            if entry.is_symlink():
+                raise dispatcher.Handoff(f"linked {rel}")
+            if name in dirnames:
+                continue
+            try:
+                raw = entry.read_bytes()
+            except OSError as exc:
+                raise dispatcher.Handoff(f"unreadable {rel}: {exc}") from exc
+            if entry.suffix.lower() in (".json", ".yaml", ".yml"):
+                value = dispatcher.strict_decode(raw, entry.suffix) if raw.strip() else None
+            else:
+                try:
+                    value = raw.decode("utf-8").strip()
+                except UnicodeError as exc:
+                    raise dispatcher.Handoff(f"undecodable {rel}") from exc
+            layers.append((str(entry.relative_to(docs)), value))
+    return layers
+
+
 def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
     """Inventory structured obligations the single-module watchdog cannot deliver."""
     from in_order_watchdog_synth import read_interface
@@ -2691,6 +2785,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                           "Source ambiguity requires an AI author to choose a reading." + hint,
                           extras={"fallback_skill": skill, "program_first": True,
                                   "spec_clarification": declaration, **extras})
+    declined: list = []
     if not supplied and _pl.rtl_input(project) == "structured":
         # A watchdog can own generation only when it covers the whole design.
         try:
@@ -2719,6 +2814,9 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
                               f"WATCHDOG_CONTRACT_REFUSED: {exc}")
+        typed, declined = _typed_rtl_dispatch(project, started, gathered.text)
+        if typed is not None:
+            return typed
         command = [sys.executable, str(PROGRAMS_DIR / "serial_parallel_mul_synth.py"),
                    str(project), "--ic-class", ic_class, "--emit"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -2811,6 +2909,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     # hand-over after one of those is a different event from a prompt no
     # producer recognised. The step says which, in the fields
     # `flow_phase_attribution.phase2_solving` reads.
+    rejected = [*declined, *rejected]
     reported = "".join(f" The producer chain reported {name}: "
                        + "; ".join(map(str, reasons)).rstrip(". ") + "."
                        for name, reasons in rejected)
