@@ -4,8 +4,10 @@
 wafer.space keeps its packaged gf180mcu-precheck path in tapeout_precheck.
 IHP: the IHP Open PDK's run_drc.py --minimum_drc, the rule set IHP rejects
 on; its exit code is the verdict. ChipFoundry: cf-precheck on the final
-stream, staged under its own top-cell name; its exit code is the verdict
-(it refuses a stream that is not one of its Caravel harness wrappers).
+stream; its exit code is the verdict. cf-precheck takes the submission type
+from the wrapper file name under gds/, so a stream whose top cell is one of
+those wrappers is staged under that name; any other stream is staged under
+DESIGN_NAME and cf-precheck's own intake refuses it.
 The handoff lint then compares the stream with the provider's published
 handoff values (handoff_lint.py).
 """
@@ -66,6 +68,23 @@ def _chipfoundry(gds, top, config, out, commands):
 
 RUNNERS = {"ihp": _ihp, "chipfoundry": _chipfoundry}
 
+# cf-precheck src/cf_precheck/config.py:87-114 at the pinned commit
+# (provider_handoff_rules.json): the five submission types it accepts.
+CHIPFOUNDRY_WRAPPERS = ("user_project_wrapper", "user_analog_project_wrapper",
+                        "openframe_project_wrapper", "user_project_wrapper_mini4",
+                        "double_wide_openframe_project_wrapper")
+
+
+def _chipfoundry_top(gds, design):
+    try:
+        import klayout.db as kdb
+        layout = kdb.Layout()
+        layout.read(str(gds))
+    except (ImportError, OSError, RuntimeError):
+        return design
+    wrappers = [cell.name for cell in layout.top_cells() if cell.name in CHIPFOUNDRY_WRAPPERS]
+    return wrappers[0] if len(wrappers) == 1 else design
+
 
 def applies(provider) -> bool:
     return handoff_lint.provider_key(provider) in RUNNERS
@@ -78,6 +97,8 @@ def run(provider, gds, config, directory) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     commands = Commands(out)
     top = config.get("DESIGN_NAME")
+    if key == "chipfoundry":
+        top = _chipfoundry_top(gds, top)
     precheck = RUNNERS[key](Path(gds), top, config, out / "precheck", commands)
     lint_argv = [sys.executable, str(Path(handoff_lint.__file__).resolve()), "--gds", str(gds),
                  "--provider", key, "--pdk-root", str(config.get("PDK_ROOT") or ""),

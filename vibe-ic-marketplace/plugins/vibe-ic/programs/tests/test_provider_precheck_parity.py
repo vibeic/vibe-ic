@@ -102,21 +102,41 @@ def test_ihp_precheck_needs_an_ihp_pdk(ihp_project, tmp_path, monkeypatch):
     assert not record.exists()
 
 
-def test_chipfoundry_stages_the_stream_under_its_own_top(tmp_path, monkeypatch):
+@pytest.fixture
+def cf_tool(tmp_path, monkeypatch):
     bin_dir, caravel, pdk = tmp_path / "bin", tmp_path / "caravel", tmp_path / "pdks/sky130A"
     for path in (bin_dir, caravel, pdk):
         path.mkdir(parents=True)
     tool = bin_dir / "cf-precheck"
-    record = tmp_path / "cf.json"
+    record, lint_record = tmp_path / "cf.json", tmp_path / "lint.json"
     tool.write_text(f"#!{sys.executable}\nimport json, sys, os\nfrom pathlib import Path\n"
                     "args = sys.argv[1:]\nproject = Path(args[args.index('-i') + 1])\n"
                     f"Path({str(record)!r}).write_text(json.dumps({{'argv': args, 'gds': sorted(p.name for p in (project / 'gds').iterdir())}}))\n"
-                    "raise SystemExit(254)\n")
+                    "raise SystemExit(int(os.environ.get('CF_RC', '254')))\n")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     monkeypatch.setenv("GOLDEN_CARAVEL", str(caravel))
     monkeypatch.setattr(native.handoff_lint, "__file__", str(tmp_path / "fake_lint.py"))
-    (tmp_path / "fake_lint.py").write_text("raise SystemExit(0)\n")
+    (tmp_path / "fake_lint.py").write_text(
+        f"import json, sys\nfrom pathlib import Path\n"
+        f"Path({str(lint_record)!r}).write_text(json.dumps(sys.argv[1:]))\nraise SystemExit(0)\n")
+    return record, lint_record, pdk
+
+
+def _layout(path, top, child=None):
+    import klayout.db as kdb
+    layout = kdb.Layout()
+    cell = layout.create_cell(top)
+    cell.shapes(layout.layer(68, 20)).insert(kdb.Box(0, 0, 100, 100))
+    if child:
+        inner = layout.create_cell(child)
+        inner.shapes(layout.layer(68, 20)).insert(kdb.Box(0, 0, 50, 50))
+        cell.insert(kdb.CellInstArray(inner.cell_index(), kdb.Trans()))
+    layout.write(str(path))
+
+
+def test_chipfoundry_stages_the_stream_under_its_own_top(cf_tool, tmp_path):
+    record, _, pdk = cf_tool
     gds = tmp_path / "final.gds"
     gds.write_bytes(_stream(["chip_top"]))
     out = native.run("ChipFoundry", gds, {"DESIGN_NAME": "chip_top", "PDK": "sky130A",
@@ -125,3 +145,48 @@ def test_chipfoundry_stages_the_stream_under_its_own_top(tmp_path, monkeypatch):
     assert seen["gds"] == ["chip_top.gds"]
     assert seen["argv"][seen["argv"].index("-p") + 1] == str(pdk)
     assert out["precheck"]["status"] == "FAIL" and out["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("wrapper", native.CHIPFOUNDRY_WRAPPERS)
+def test_chipfoundry_runs_every_wrapper_type_under_its_wrapper_name(cf_tool, tmp_path, monkeypatch, wrapper):
+    record, lint_record, _ = cf_tool
+    monkeypatch.setenv("CF_RC", "2")
+    gds = tmp_path / "final.gds"
+    _layout(gds, wrapper)
+    out = native.run("ChipFoundry", gds, {"DESIGN_NAME": "chip_top", "PDK": "sky130A",
+                                          "PDK_ROOT": str(tmp_path / "pdks")}, tmp_path / "row")
+    assert json.loads(record.read_text())["gds"] == [f"{wrapper}.gds"]
+    lint = json.loads(lint_record.read_text())
+    assert lint[lint.index("--top") + 1] == wrapper
+    assert out["precheck"]["exit_code"] == 2 and out["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("shape", ["standalone", "nested", "truncated", "malformed"])
+def test_declared_chipfoundry_never_passes_a_stream_it_refuses(cf_tool, tmp_path, monkeypatch, shape):
+    record, lint_record, _ = cf_tool
+    project = tmp_path / "project"
+    profile = project / "input/submission_template/provider_target.json"
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({"provider": "ChipFoundry", "technical_target": {}}))
+    gds = tmp_path / "final.gds"
+    if shape == "nested":
+        _layout(gds, "caravel", "user_project_wrapper")
+    else:
+        _layout(gds, "chip_top")
+    if shape == "truncated":
+        data = gds.read_bytes()
+        gds.write_bytes(data[:data.rindex(b"\x00\x04\x04\x00")])
+    elif shape == "malformed":
+        gds.write_text("not a layout")
+    design = "user_project_wrapper" if shape == "nested" else "chip_top"
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "tapeout_precheck")
+    monkeypatch.setattr(declaration, "measure_final", lambda *args, **kwargs: {
+        "verdict": "PASS", "exit_code": 0, "measurement": None, "gds": str(gds)})
+    raw = adapters.execute(project, tmp_path / "row", row["tool"], {},
+                           state={"gds": str(gds)}, config={"DESIGN_NAME": design, "PDK": "sky130A",
+                                                            "PDK_ROOT": str(tmp_path / "pdks")})
+    provider = raw["native_steps"][-1]
+    assert json.loads(record.read_text())["gds"] == [f"{design}.gds"]
+    assert lint_record.exists() and provider["handoff_lint"]["status"] == "PASS"
+    assert provider["ran"] and provider["status"] == "FAIL"
+    assert engine.evaluate(engine.ToolResult(**raw), []) == "FAIL"
