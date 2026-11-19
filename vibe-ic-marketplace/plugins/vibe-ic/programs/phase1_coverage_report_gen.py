@@ -59,6 +59,7 @@ import json
 import pathlib
 import re
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,11 +113,11 @@ def _ensure_extracted_docs(project: Path) -> dict:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        proc = subprocess.run(
+        proc = _pr.run(
             [sys.executable, str(helper),
              "--in-dir", str(in_dir),
              "--out-dir", str(out_dir)],
-            check=False, capture_output=True, text=True, timeout=600,
+            check=False, capture_output=True, text=True,
         )
     except Exception as e:
         status["action"] = "warn"

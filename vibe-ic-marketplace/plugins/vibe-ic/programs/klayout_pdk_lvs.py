@@ -729,6 +729,47 @@ def _native_database_result(path, top, pya):
     return {"compare_performed": bool(circuits), "circuits": circuits, "top": top}
 
 
+def _run_native_klayout(argv, work, log, timeout):
+    """Run the native KLayout LVS; return its rc (124 only for a DECLARED budget).
+
+    No clock by default (vibe-ic#2051): with `timeout=None` KLayout runs under
+    `_progress_run` and is stopped (whole process group) only when its CPU,
+    I/O and output all sit still -> `_progress_run.RC_STALLED`. A declared
+    `--timeout` keeps the old deadline, and either stop reads NOT_MEASURED.
+    """
+    if timeout is None:
+        import _progress_run as _pr
+        try:
+            done = _pr.run(argv, cwd=str(work), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, errors="replace",
+                           start_new_session=True)
+        except _pr.Stalled as exc:
+            log.write_text((exc.stdout or "") + "\n" + str(exc) + "\n")
+            return _pr.RC_STALLED
+        log.write_text(done.stdout or "")
+        return done.returncode
+    with log.open("w") as stream:
+        cp = subprocess.Popen(argv, stdout=stream, stderr=subprocess.STDOUT,
+                              cwd=work, start_new_session=True)
+        try:
+            rc = cp.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(cp.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                cp.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(cp.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                cp.wait(timeout=5)
+            rc = 124
+    return rc
+
+
 def _native_status(result, rc):
     circuits = result.get("circuits", [])
     if result.get("compare_performed") and any(
@@ -953,8 +994,13 @@ def cmd_native(args, pya):
         translation_log = work / "library-translation.log"
         translation_argv = [sys.executable, str(translator), str(raw_cells), "-o", str(cells)]
         with translation_log.open("w") as stream:
-            translated = subprocess.run(translation_argv, stdout=stream,
-                                        stderr=subprocess.STDOUT, timeout=120, cwd=work)
+            # No clock (vibe-ic#2051): the translator's run time depends on
+            # the library size and the host.
+            import _progress_run as _pr
+            translated = _pr.run(translation_argv, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, cwd=str(work),
+                                 text=True, errors="replace")
+            stream.write(translated.stdout or "")
         if translated.returncode or not cells.is_file() or not cells.stat().st_size:
             raise ValueError("NATIVE_LVS_LIBRARY_TRANSLATION_FAILED")
         translation = {"tool": _file_record(translator), "input": _file_record(raw_cells),
@@ -991,25 +1037,7 @@ def cmd_native(args, pya):
     for name, value in parameters.items():
         argv.extend(["-rd", f"{name}={value}"])
     started = time.monotonic()
-    with log.open("w") as stream:
-        cp = subprocess.Popen(argv, stdout=stream, stderr=subprocess.STDOUT,
-                              cwd=work, start_new_session=True)
-        try:
-            rc = cp.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(cp.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                cp.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(cp.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                cp.wait(timeout=5)
-            rc = 124
+    rc = _run_native_klayout(argv, work, log, args.timeout)
     try:
         result = (_native_database_result(db, args.top, pya) if db.is_file()
                   else {"compare_performed": False, "circuits": [], "top": args.top})
@@ -1130,25 +1158,7 @@ def cmd_native_recompare(args, pya):
         + f"_recompare_database({basis['native_result']['path']!r}, {str(db)!r}, {policy!r}, pya)\n")
     argv = ["klayout", "-b", "-r", str(driver)]
     started = time.monotonic()
-    with log.open("w") as stream:
-        cp = subprocess.Popen(argv, stdout=stream, stderr=subprocess.STDOUT,
-                              cwd=work, start_new_session=True)
-        try:
-            rc = cp.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(cp.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                cp.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(cp.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                cp.wait(timeout=5)
-            rc = 124
+    rc = _run_native_klayout(argv, work, log, args.timeout)
     try:
         result = (_native_database_result(db, top, pya) if db.is_file()
                   else {"compare_performed": False, "circuits": [], "top": top})
@@ -1204,7 +1214,9 @@ def main(argv=None):
     ap.add_argument("--library-translator", help="native: PDK's reference library syntax converter")
     ap.add_argument("--parameter", action="append", default=[], help="native: PDK NAME=VALUE option")
     ap.add_argument("--work-dir", help="native: a new directory preserving this invocation")
-    ap.add_argument("--timeout", type=int, default=1800, help="native: bounded tool runtime in seconds")
+    ap.add_argument("--timeout", type=int, default=None,
+                    help="native: a DECLARED runtime budget in seconds; omitted = no clock "
+                         "(KLayout is stopped only when it stops progressing)")
     args = ap.parse_args(argv)
     pya = _require_pya()
     return {"extract": cmd_extract, "lib": cmd_lib, "cell": cmd_cell,

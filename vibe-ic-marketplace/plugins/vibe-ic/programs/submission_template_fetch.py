@@ -117,13 +117,16 @@ NOT_DETERMINED = "NOT_DETERMINED"
 # The container is the fetch. Provenance is the digest, not the tag.
 # --------------------------------------------------------------------------- #
 def _run(argv: List[str], timeout: float = 900.0) -> Tuple[int, str, str]:
+    # No clock (vibe-ic#2051): `timeout` is a recorded budget; the command is
+    # stopped only when its output, CPU and I/O all sit still.
+    import _progress_run as _pr
     try:
-        cp = subprocess.run(argv, capture_output=True, text=True,
-                            timeout=timeout)
+        cp = _pr.run(argv, capture_output=True, text=True,
+                     hard_ceiling_s=float(timeout))
     except FileNotFoundError as exc:
         return 127, "", f"{exc}"
-    except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {timeout}s"
+    except _pr.Stalled as exc:
+        return _pr.RC_STALLED, "", f"stalled (no progress): {exc}"
     return cp.returncode, cp.stdout or "", cp.stderr or ""
 
 

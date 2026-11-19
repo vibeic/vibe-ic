@@ -280,28 +280,23 @@ class HostRunner(KLayoutRunner):
         full = dict(os.environ)
         full.setdefault("QT_QPA_PLATFORM", "offscreen")
         full.update({k: str(v) for k, v in env.items()})
-        try:
-            cp = subprocess.run([self._bin, *self._flags, str(script)],
-                                env=full, capture_output=True, text=True,
-                                timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return 124, "", f"klayout timed out after {timeout}s"
-        except OSError as exc:
-            return 127, "", f"klayout launch failed: {exc}"
-        return cp.returncode, cp.stdout or "", cp.stderr or ""
+        # No clock (vibe-ic#2051): `timeout` is a recorded budget; the job is
+        # stopped only when its CPU, I/O and output all sit still.
+        res = _wd.run_host_supervised([self._bin, *self._flags, str(script)],
+                                      env=full, hard_ceiling_s=float(timeout))
+        if res.outcome == "launch_error":
+            return 127, "", f"klayout launch failed: {res.err}"
+        return res.rc, res.out or "", res.err or ""
 
     def run_argv(self, argv, env, *, timeout=1800):
         full = dict(os.environ)
         full.setdefault("QT_QPA_PLATFORM", "offscreen")
         full.update({k: str(v) for k, v in env.items()})
-        try:
-            cp = subprocess.run([str(a) for a in argv], env=full,
-                                capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return 124, "", f"command timed out after {timeout}s"
-        except OSError as exc:
-            return 127, "", f"launch failed: {exc}"
-        return cp.returncode, cp.stdout or "", cp.stderr or ""
+        res = _wd.run_host_supervised([str(a) for a in argv], env=full,
+                                      hard_ceiling_s=float(timeout))
+        if res.outcome == "launch_error":
+            return 127, "", f"launch failed: {res.err}"
+        return res.rc, res.out or "", res.err or ""
 
     def run_argv_supervised(self, argv, env, *, stall_grace_s,
                             memory_limit_mb, progress_paths=()):
@@ -352,14 +347,7 @@ class ContainerRunner(KLayoutRunner):
         if exports:
             cmd += f"export {exports} && "
         cmd += f"{self._bin} {' '.join(self._flags)} {shlex.quote(script_c)}"
-        try:
-            cp = subprocess.run(login_shell_argv(self._c, cmd),
-                                capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return 124, "", f"klayout (container) timed out after {timeout}s"
-        except OSError as exc:
-            return 127, "", f"docker exec failed: {exc}"
-        return cp.returncode, cp.stdout or "", cp.stderr or ""
+        return self._supervised(cmd, script_c, timeout)
 
     def run_argv(self, argv, env, *, timeout=1800):
         exports = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in env.items())
@@ -367,14 +355,28 @@ class ContainerRunner(KLayoutRunner):
         if exports:
             cmd += f"export {exports} && "
         cmd += " ".join(shlex.quote(str(a)) for a in argv)
+        return self._supervised(cmd, str(argv[0]) if argv else self._c, timeout)
+
+    @staticmethod
+    def _raw_exec(container, probe, timeout=30):
         try:
-            cp = subprocess.run(login_shell_argv(self._c, cmd),
-                                capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return 124, "", f"command (container) timed out after {timeout}s"
-        except OSError as exc:
-            return 127, "", f"docker exec failed: {exc}"
-        return cp.returncode, cp.stdout or "", cp.stderr or ""
+            cp = subprocess.run(
+                login_shell_argv(container, probe),
+                capture_output=True, text=True, timeout=timeout)
+            return cp.returncode, cp.stdout or "", cp.stderr or ""
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 124, "", f"docker watchdog probe failed: {exc}"
+
+    def _supervised(self, cmd: str, marker: str,
+                    budget_s: float) -> Tuple[int, str, str]:
+        """Run `cmd` (stdout still parked) under the identity-stamped progress
+        supervisor. No clock (vibe-ic#2051): a tool that keeps moving runs to
+        its end however long this host needs; a still one is reaped by
+        identity and returns `_wd.RC_STALLED`."""
+        return _dwd.run_docker_supervised(
+            self._c, _UNPARK_STDOUT + cmd, marker,
+            docker_exec_raw=self._raw_exec, exec_argv=_parked_login_argv,
+            hard_ceiling_s=float(budget_s))
 
     def run_argv_supervised(self, argv, env, *, stall_grace_s,
                             memory_limit_mb, progress_paths=()):
@@ -388,15 +390,7 @@ class ContainerRunner(KLayoutRunner):
             cmd += f"export {exports} && "
         cmd += _memory_bounded_argv(argv, memory_limit_mb)
 
-        def raw_exec(container, probe, timeout=30):
-            try:
-                cp = subprocess.run(
-                    login_shell_argv(container, probe),
-                    capture_output=True, text=True, timeout=timeout)
-                return cp.returncode, cp.stdout or "", cp.stderr or ""
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                return 124, "", f"docker watchdog probe failed: {exc}"
-
+        raw_exec = self._raw_exec
         start = time.monotonic()
         rc, out, err = _dwd.run_docker_supervised(
             self._c, cmd, str(argv[0]), docker_exec_raw=raw_exec,

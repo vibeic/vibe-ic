@@ -11,7 +11,7 @@ import re
 import uuid
 import shutil
 import subprocess
-
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -377,7 +377,7 @@ def _execute_analog(project, context):
                             str(sorted(set(data['nets']) - names.keys())), status='FAIL')
                     keep.write_text(''.join(names[n] + '\n' for n in data['nets']))
                 record['native_started'] = True
-                proc = subprocess.run(argv, cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+                proc = _pr.run(argv, cwd=folder, env=env, capture_output=True, text=True)
                 log = folder / f'command-{index}.log'; log.write_text(proc.stdout + proc.stderr)
                 record['executions'].append(dict(corner=corner, argv=argv, returncode=proc.returncode,
                     log=_record(project, log), recipe=_record(project, script),

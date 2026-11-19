@@ -237,6 +237,7 @@ def test_structural_launcher_normalizes_native_and_legacy_without_masking_exit(t
             "cells": {"m": {"type": "$mux"}}}}}))
         return subprocess.CompletedProcess(argv, rc_value, "native-control", "failure-control" if rc_value else "")
     monkeypatch.setattr(rc.subprocess, "run", run)
+    monkeypatch.setattr(rc._pr, "run", run)  # tool launches are progress-supervised (vibe-ic#2051)
     candidate = tmp_path / "candidate.sv"
     candidate.write_text(existing.RIGHT)
     declaration = existing._contract(existing.RIGHT)

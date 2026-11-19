@@ -23,6 +23,7 @@ import math
 import re
 import shutil
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import vibeic_temp as tempfile
 import os
 import stat
@@ -698,11 +699,11 @@ def run_elaboration_matrix(
             output = Path(td) / f"{len(report['configurations'])}.vvp"
             command.extend(["-s", top, "-o", str(output), str(candidate_path)])
             try:
-                completed = subprocess.run(command, capture_output=True, text=True,
-                                           timeout=timeout)
+                completed = _pr.run(command, capture_output=True, text=True,
+                                    hard_ceiling_s=float(timeout))
                 rc = completed.returncode
                 stdout, stderr = completed.stdout, completed.stderr
-            except subprocess.TimeoutExpired as exc:
+            except (subprocess.TimeoutExpired, _pr.Stalled) as exc:
                 if aggregate == "PASS":
                     aggregate = "NOT_MEASURED"
                 report["findings"].append({"code": "TIMEOUT", "message": f"configuration {name!r} timed out"})
@@ -1182,10 +1183,10 @@ def run_structural_contract(
             # Keep the selected image's tool environment and this job's limits.
             import librelane_contract as launch
             command = launch._image_tool_argv(command, image=image)
-            completed = subprocess.run(
+            completed = _pr.run(
                 command, capture_output=True, text=True,
-                timeout=min(max(timeout, 1), 300))
-        except subprocess.TimeoutExpired as exc:
+                hard_ceiling_s=float(max(timeout, 1)))
+        except (subprocess.TimeoutExpired, _pr.Stalled) as exc:
             report["execution"] = {"command": command, "returncode": 124,
                                    "stdout": exc.stdout or "", "stderr": exc.stderr or ""}
             return finish("NOT_MEASURED", "STRUCTURAL_PROOF_TIMEOUT",

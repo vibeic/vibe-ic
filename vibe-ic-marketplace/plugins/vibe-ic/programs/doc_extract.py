@@ -32,6 +32,7 @@ Generality: domain-agnostic. Works for any vendor's documentation pack.
 """
 from __future__ import annotations
 import argparse, json, re, shutil, subprocess, sys
+import _progress_run as _pr  # no clock on document conversion (vibe-ic#2051)
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -145,10 +146,10 @@ def extract_office_libreoffice(p: Path, out_dir: Path, fmt: str) -> ExtractResul
             ascii_stem = "doc_" + str(abs(hash(p.name)))[:12]
             ascii_in = tdp / (ascii_stem + p.suffix)
             shutil.copy2(p, ascii_in)
-            r2 = subprocess.run([
+            r2 = _pr.run([
                 "libreoffice", "--headless", "--convert-to", "txt:Text",
                 "--outdir", str(tdp), str(ascii_in),
-            ], capture_output=True, timeout=180)
+            ], capture_output=True, text=False)
             cands = sorted(tdp.glob("*.txt"))
             if cands and cands[0].stat().st_size > 0:
                 shutil.copy2(cands[0], final_txt)
@@ -166,11 +167,11 @@ def extract_office_libreoffice(p: Path, out_dir: Path, fmt: str) -> ExtractResul
             ascii_stem = "doc_" + str(abs(hash(p.name)))[:12]
             ascii_in = tdp / (ascii_stem + p.suffix)
             shutil.copy2(p, ascii_in)
-            r3 = subprocess.run([
+            r3 = _pr.run([
                 "libreoffice", "--headless", f"-env:UserInstallation=file://{profile_td}",
                 "--convert-to", "txt:Text",
                 "--outdir", str(tdp), str(ascii_in),
-            ], capture_output=True, timeout=180)
+            ], capture_output=True, text=False)
             cands = sorted(tdp.glob("*.txt"))
             if cands and cands[0].stat().st_size > 0:
                 shutil.copy2(cands[0], final_txt)
