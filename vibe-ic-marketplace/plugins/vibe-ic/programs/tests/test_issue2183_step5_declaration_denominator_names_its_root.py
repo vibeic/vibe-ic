@@ -124,8 +124,9 @@ def test_ROOT_ABSENT_authoring_request_NAMES_the_root(tmp_path):
     request = json.loads(
         (project / "phase2/stage1/formal" / F.AUTHORING_REQUEST).read_text())
     assert request.get("declaration_root_present") is False
-    assert request.get("declaration_root") == str(
-        project / "phase1/generated_docs")
+    # Named relative to the project, so the request (and its hash) does not
+    # depend on where the project directory sits.
+    assert request.get("declaration_root") == "phase1/generated_docs"
 
 
 # ── (2) the declaration exists and could not be read ───────────────────────
@@ -177,3 +178,30 @@ def test_CONTROL_present_declarations_still_yield_their_obligations(tmp_path):
     assert contract["property_denominator"] == len(decl["obligations"])
     assert {r["status"] for r in contract["unresolved_obligations"]} == {
         "UNAUTHORED"}
+
+
+def test_the_authoring_request_text_does_not_depend_on_the_project_location(tmp_path):
+    texts = []
+    for where in ("a", "b/deeper"):
+        project = _project(tmp_path / where, {"L3_X.json": "{ this is not json",
+                                              "L6_Y.json": _L6, "L8_Z.json": _L8})
+        F.generate(project=project, top="dut")
+        text = (project / "phase2/stage1/formal" / F.AUTHORING_REQUEST).read_text()
+        assert str(tmp_path) not in text
+        texts.append(text)
+    assert texts[0] == texts[1]
+
+
+def test_an_absolute_request_from_an_earlier_version_keeps_its_identity(tmp_path):
+    project = _project(tmp_path, {"L3_X.json": "{ this is not json", "L6_Y.json": _L6, "L8_Z.json": _L8})
+    F.generate(project=project, top="dut")
+    active = project / "phase2/stage1/formal" / F.AUTHORING_REQUEST
+    request = json.loads(active.read_text())
+    request["declaration_root"] = str(project / request["declaration_root"])
+    for row in request["unresolved_obligations"]:
+        if row.get("source"):
+            row["source"] = str(project / row["source"])
+    legacy = json.dumps(request, indent=2, ensure_ascii=False) + "\n"
+    active.write_text(legacy)
+    F.generate(project=project, top="dut")
+    assert active.read_text() == legacy

@@ -98,3 +98,13 @@ def test_a_macro_or_inline_include_keeps_the_fragment_assume_visible(tmp_path):
     (inline / FRAG).write_text(FRAGMENT + "always @* assume (observed_state == 1'b0);\n")
     sby.write_text(sby.read_text() + f'\n[file formal_inline.sv]\nmodule m;\n`include "{FRAG}"\nendmodule\n')
     assert R.foreign_assumptions(R._model_texts(sby, inline, None))
+
+
+def test_only_a_literal_include_counts_the_fragment_for_the_contract_count(tmp_path):
+    d = tmp_path / "formal"
+    _deck(d, f'`define FR "{FRAG}"\n`include `FR\n')
+    harness = d / "formal_other.sv"
+    assert R._includes_expert_fragment([harness], d) is True
+    assert R._includes_expert_fragment([harness], d, macro=False) is False
+    (d / "formal_lit.sv").write_text(f'module m;\n`include "{FRAG}"\nendmodule\n')
+    assert R._includes_expert_fragment([d / "formal_lit.sv"], d, macro=False) is True

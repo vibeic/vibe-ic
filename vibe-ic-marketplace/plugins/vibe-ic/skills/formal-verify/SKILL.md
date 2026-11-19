@@ -545,6 +545,12 @@ output fails first, the requirement row reads NOT_MEASURED, not REFUTED. To show
 the document property itself catches the mutant, also run a scoped control with
 only the layer-3 assertion and the helpers that do not read the output. Keep the control out of
 `phase2/stage1/rtl` and record its native result in the disposition rationale.
+The flow also runs its own mutation control on every assertion bound to a
+must-prove requirement (`formal_nonvacuity`): Yosys `mutate` mutants of the
+design's own cells behind a free selector, a SymbiYosys BMC to the proof task's
+depth and timeout with only that assertion kept. An assertion no design mutant
+falsifies (a tautology, or a guard the design never drives) leaves the
+requirement NOT_MEASURED, so write the property so that a wrong design breaks it.
 Give these properties their own task, e.g.
 `// @task spec_prove prove depth=<one full computation> engine=smtbmc:bitwuzla -- -DSPEC_TASK`
 (engines: see the engine paragraph above), and put them inside `` `ifdef SPEC_TASK `` (observer wires

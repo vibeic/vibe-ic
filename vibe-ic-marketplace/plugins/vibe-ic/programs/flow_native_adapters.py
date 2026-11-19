@@ -1172,7 +1172,24 @@ def formal(project, directory, tool, commands):
     if required and all(row["status"] in {"PASS", "FAIL"} for row in native_steps):
         metrics["proof_partition_coverage"] = {"required": required, "observed": observed}
     from formal_accounting import account, metrics as accounting_metrics, summary as accounting_summary
+    import formal_nonvacuity
     accounting = account(project, accounted)
+    # A must-prove requirement is credited only when a design mutant falsifies
+    # its bound assertion (formal_nonvacuity); the control's own SBY records
+    # are measurements of the mutants, not of the design.
+    try:
+        rtl_files = inputs(project, tool)[0]
+    except Exception:  # noqa: BLE001 -- no RTL to mutate: nothing is credited
+        rtl_files = []
+    controls = formal_nonvacuity.run(commands, directory, accounting, accounted, rtl_files)
+    if controls:
+        frontend_failures.update(index for result in controls.values() for index in result["records"])
+        reports.append(formal_nonvacuity.report(controls, directory / "formal_mutation_control.json"))
+        scope.append("Mutation control: " + "; ".join(
+            f"{key[2]} {'falsified by a design mutant' if result['falsified'] else 'not falsified (NOT_MEASURED)'}"
+            f" ({result['mutations']} mutants, SBY {result.get('native_status') or 'not run'})"
+            for key, result in controls.items()) + ".")
+    accounting = account(project, accounted, controls)
     accounting["clock_models"] = clock_models
     accounting_report = directory / "formal_accounting.json"
     accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")

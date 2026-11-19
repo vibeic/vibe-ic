@@ -1098,9 +1098,13 @@ def _pragma_text(text: str) -> str:
     A `@task` / `@observe` pragma is a `//` comment that starts with the token;
     the token inside a block comment, a string, prose, or behind a second `//`
     (a commented-out pragma) is not one."""
-    return _BLOCK_COMMENT_OR_STRING_RE.sub(
-        lambda m: m.group(0) if re.match(r"//[ \t]*@", m.group(0)) else
-        re.sub(r"[^\n]", " ", m.group(0)), text)
+    def keep(comment: str) -> str:
+        if not re.match(r"//[ \t]*@", comment):
+            return re.sub(r"[^\n]", " ", comment)
+        # A second `//` starts an ordinary comment inside the pragma comment.
+        head, sep, tail = comment[2:].partition("//")
+        return "//" + head + (" " * (len(sep) + len(tail)))
+    return _BLOCK_COMMENT_OR_STRING_RE.sub(lambda m: keep(m.group(0)), text)
 
 
 def parse_harness_pragmas(text: str) -> dict:
@@ -2180,7 +2184,7 @@ def _attach_property_contract(results: dict, formal_dir: Path,
             break
     actual = _assertion_count(
         _harness, [formal_dir / EXPERT_PROPERTIES_SVH]
-        if _includes_expert_fragment([_harness], formal_dir) else [])
+        if _includes_expert_fragment([_harness], formal_dir, macro=False) else [])
     manifest_path = formal_dir / "property_contract.json"
     contract: dict = {}
     if manifest_path.is_file():
@@ -3338,10 +3342,11 @@ def deck_runs_expert_fragment(sby_path: Path, formal_dir: Path) -> bool:
 
 
 def _includes_expert_fragment(roots: List[Optional[Path]],
-                              formal_dir: Path) -> bool:
+                              formal_dir: Path, *, macro: bool = True) -> bool:
     """True when a file in `roots` includes the expert fragment, directly or
     through a file it includes. A fragment on disk that nothing the deck
-    reads includes is not part of that deck's proof."""
+    reads includes is not part of that deck's proof. `macro=False` counts only
+    a literal include (an unresolved macro include is not evidence of one)."""
     pending, seen = list(roots), set()
     while pending:
         f = pending.pop()
@@ -3352,7 +3357,7 @@ def _includes_expert_fragment(roots: List[Optional[Path]],
                       f.read_text(errors="replace"), flags=re.S)
         # A macro include cannot be resolved here; reading the fragment then
         # only reads more (its assumes stay visible), never less.
-        if re.search(r"`include\s+`", body):
+        if macro and re.search(r"`include\s+`", body):
             return True
         for name in re.findall(r'`include\s+"([^"]+)"', body):
             if Path(name).name == EXPERT_PROPERTIES_SVH:

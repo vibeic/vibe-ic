@@ -1,0 +1,133 @@
+"""Mutation control for the assertions that prove a document requirement.
+
+A proof of an assertion that no change of the design can falsify (an
+always-true assertion, or one whose guard the design never drives) says
+nothing about the design. Before a must-prove requirement is credited, its
+bound assertion must FAIL on at least one mutant of the design logic:
+
+1. Yosys `mutate -list` picks mutations of the design's own cells (cells whose
+   `src` is one of the design RTL files; harness, fragment and formal cells are
+   never mutated) in the proof's own native model (`model/design.il`).
+2. One SymbiYosys BMC task reads that model with every mutation behind a free
+   selector input (`mutate -ctrl`; selector 0 is the unmutated design), keeps
+   only the bound assertion (`chformal -remove` on every other assertion and
+   on the covers) and searches to the proof task's own depth, with the proof
+   task's own `timeout` (the formal program's default when it has none).
+
+The control is a measurement, not a verdict: a native FAIL of the bound
+assertion means it constrains the design; PASS, TIMEOUT, UNKNOWN, an error, no
+mutable design cell or a lost assertion leave the requirement NOT_MEASURED.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from formal_accounting import native_properties, sby_options
+
+MUTATIONS = 64          # mutations listed per control (one selector value each)
+SEED = 1                # `mutate -list` seed: the same design gives the same mutants
+DEFAULT_TIMEOUT = 900   # formal_property_run's default run budget
+SELECTOR = "vibeic_mutsel"
+
+
+def design_selection(rtl_files) -> str:
+    """Yosys selection of the cells that come from the design RTL files (pure)."""
+    names = sorted({Path(path).name for path in rtl_files})
+    # The file first, after a directory, or after another source (`a|b`).
+    patterns = [p for name in names for p in (f"a:src={name}:*", f"a:src=*/{name}:*", f"a:src=*|{name}:*")]
+    if not patterns:
+        return ""
+    expression = " ".join(patterns[:1] + [f"{p} %u" for p in patterns[1:]])
+    return expression + " t:$check %d t:$assert %d t:$assume %d t:$cover %d"
+
+
+def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
+    """The SymbiYosys BMC deck of one control (pure)."""
+    options = sby_options(config)
+    depth = options["depth"] or 20
+    timeout = re.search(r"(?m)^timeout[ \t]+(\d+)", config)
+    engine = next((line.strip() for line in config.partition("[engines]")[2].splitlines()
+                   if line.strip().startswith("smtbmc")), "smtbmc yices")
+    width = max(1, len(mutations).bit_length())
+    lines = ["[options]", "mode bmc", f"depth {depth}",
+             f"timeout {timeout[1] if timeout else DEFAULT_TIMEOUT}"]
+    if re.search(r"(?m)^multiclock[ \t]+on", config):
+        lines.append("multiclock on")
+    lines += ["", "[engines]", engine, "", "[script]", f"read_rtlil {design_il.name}"]
+    lines += [f"{mutation} -ctrl {SELECTOR} {width} {index}"
+              for index, mutation in enumerate(mutations, 1)]
+    lines += [f"chformal -assert -remove a:src={src} %n", "chformal -cover -remove",
+              "", "[files]", str(design_il), ""]
+    return "\n".join(lines)
+
+
+def control(commands, directory: Path, task: dict, name: str, rtl_files, label: str) -> dict:
+    """Run the control of assertion `name` proved by the accounted `task`."""
+    output = Path(task["output"])
+    design_il = output / "model/design.il"
+    work = directory / f"nonvacuity_{label}"
+    work.mkdir(parents=True, exist_ok=True)
+    result = {"assertion": name, "deck": task.get("deck"), "task": task.get("task_name"),
+              "falsified": False, "mutations": 0, "native_status": None, "records": []}
+    target = [row for row in native_properties(output) if row["kind"] == "ASSERT" and row["name"] == name]
+    selection = design_selection(rtl_files)
+    if not design_il.is_file() or len(target) != 1 or not selection:
+        result["detail"] = "No native model, bound assertion or design RTL to mutate."
+        return result
+    src = target[0]["src"]
+    listing = work / "mutations.txt"
+    first = len(commands.records)
+    listed = commands.run(["yosys", "-q", "-p", f"read_rtlil {design_il}; "
+                           f"mutate -list {MUTATIONS} -seed {SEED} -o {listing} {selection}"], cwd=work)
+    mutations = ([line.strip() for line in listing.read_text().splitlines() if line.startswith("mutate ")]
+                 if listed is not None and listed.returncode == 0 and listing.is_file() else [])
+    result["mutations"] = len(mutations)
+    if not mutations:
+        result["records"] = list(range(first, len(commands.records)))
+        result["detail"] = "Yosys listed no mutation of the design cells."
+        return result
+    deck = work / "control.sby"
+    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or ""))
+    native = work / "control"
+    ran = commands.run(["sby", "-f", "-d", native, deck], cwd=work)
+    result["records"] = list(range(first, len(commands.records)))
+    word = (native / "status").read_text().split() if (native / "status").is_file() else []
+    result["native_status"] = word[0] if word else None
+    rows = [row for row in native_properties(native) if row["kind"] == "ASSERT"]
+    kept = [row for row in rows if row["src"] == src]
+    result["falsified"] = bool(ran is not None and word and word[0] == "FAIL" and len(rows) == len(kept) == 1
+                               and kept[0]["status"] == "FAIL")
+    result["detail"] = ("The bound assertion FAILs on a design mutant." if result["falsified"] else
+                        "No design mutant falsified the bound assertion within the control's depth and "
+                        "run budget; the proof is not evidence about the design.")
+    result["report"] = str(work)
+    return result
+
+
+def run(commands, directory: Path, accounting: dict, accounted: list[dict], rtl_files) -> dict:
+    """Controls for every assertion bound to a PROVEN must-prove requirement.
+
+    Returns {(deck, task, name): control result}."""
+    controls = {}
+    for row in accounting.get("requirements", []):
+        if not row.get("must_prove") or row.get("status") != "PROVEN":
+            continue
+        for binding in row.get("native_assertions", []):
+            key = (binding["deck"], binding["task"], binding["name"])
+            if key in controls:
+                continue
+            task = next((t for t in accounted if t.get("deck") == key[0] and t.get("task_name") == key[1]), None)
+            if task is None:
+                controls[key] = {"assertion": key[2], "falsified": False, "records": [],
+                                 "detail": "The bound task was not run."}
+                continue
+            controls[key] = control(commands, directory, task, key[2], rtl_files, str(len(controls) + 1))
+    return controls
+
+
+def report(controls: dict, path: Path) -> Path:
+    path.write_text(json.dumps([{**value, "key": list(key)} for key, value in controls.items()],
+                               indent=2, default=str) + "\n")
+    return path

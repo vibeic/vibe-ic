@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 730
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 730)
+- **Total programs (excluding helpers / shims):** 731
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 731)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 729 |
+| `any` | 730 |
 
 ## Alphabetical listing
 
@@ -320,6 +320,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `formal_accounting` | any | — | What a SymbiYosys run actually proved, read from the tool's own records. |
 | `formal_harness_gen` | any | — | Step 5 DETERMINISTIC formal-property authoring. |
 | `formal_invariant_lemmas` | any | — | Check PDR control invariants as extra native assertions on the complete model. |
+| `formal_nonvacuity` | any | — | Mutation control for the assertions that prove a document requirement. |
 | `formal_proof_evidence_check` | any | — | Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448). |
 | `formal_property_run` | any | — | Step 5 formal-property RUNNER. |
 | `formal_sampling_lemmas` | any | — | Add checked sampling identities without changing any original RTLIL byte. |
@@ -782,7 +783,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (729 programs)
+### `any` (730 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1078,6 +1079,7 @@ _(no programs in this group)_
 - `formal_accounting` — What a SymbiYosys run actually proved, read from the tool's own records.
 - `formal_harness_gen` — Step 5 DETERMINISTIC formal-property authoring.
 - `formal_invariant_lemmas` — Check PDR control invariants as extra native assertions on the complete model.
+- `formal_nonvacuity` — Mutation control for the assertions that prove a document requirement.
 - `formal_proof_evidence_check` — Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448).
 - `formal_property_run` — Step 5 formal-property RUNNER.
 - `formal_sampling_lemmas` — Add checked sampling identities without changing any original RTLIL byte.
