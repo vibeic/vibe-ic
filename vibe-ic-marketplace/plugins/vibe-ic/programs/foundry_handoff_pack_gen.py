@@ -99,6 +99,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         calls.append(('foundry_handoff_package_check', code))
     result.native_steps.extend({'name': name, 'ran': True, 'exit_code': value,
         'status': 'PASS' if value == 0 else 'FAIL' if value == 1 else 'NOT_MEASURED'} for name, value in calls)
+    missing_patterns = _missing_test_patterns(destination / 'corner_test_vectors.json')
+    if missing_patterns:
+        result.native_steps.append({'name': 'ate_pattern_gen', 'ran': True, 'exit_code': None,
+                                    'status': 'NOT_MEASURED', 'detail': missing_patterns})
     result.exit_code = code
     result.tool_seconds += time.perf_counter() - started
     result.reports.extend(str(path) for path in destination.rglob('*') if path.is_file())
@@ -893,6 +897,28 @@ def _portable_ate_patterns(project, handoff_dir, ate):
         pattern.pop('sha256', None)
         ate['step5_record'] = doc['step5_record']
     return ate
+
+
+def _missing_test_patterns(kit_path):
+    """Why the declared L10 seeds have no complete set of ATE patterns, or None.
+
+    The test-pattern item is this flow's own work: when the design declares
+    seeds and the item is not CLOSED against its patterns (a conversion was
+    refused, or none was made), the release is not measured on its patterns."""
+    try:
+        kit = json.loads(Path(kit_path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not kit.get('test_pattern_seed_count'):
+        return None
+    item = next((it for it in kit.get('open_items') or []
+                 if isinstance(it, dict) and it.get('field') == 'PENDING_FOUNDRY_test_patterns'), None)
+    if item is not None and str(item.get('status')).upper() == STATUS_CLOSED.upper():
+        return None
+    refused = [f"{row.get('case')}: {row.get('reason')}" for row in kit.get('ate_patterns_not_converted') or []
+               if isinstance(row, dict)]
+    return (f"ATE patterns for {len(kit.get('ate_patterns') or [])} of {kit['test_pattern_seed_count']} "
+            "declared L10 seeds; " + ('; '.join(refused) if refused else 'no pattern was produced'))
 
 
 def _signoff_timing(state, config):
