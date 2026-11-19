@@ -113,6 +113,6 @@ def test_other_rows_are_not_gated_by_their_declared_dependencies(tmp_path):
         "required": ["lef", "lib", "gds", "nl"], "observed": ["lef", "lib", "gds", "nl"]}},
         native_steps=[{"name": "native report", "ran": True, "exit_code": 0, "status": "PASS"}])
     declare_signoff_inputs(tmp_path)
-    result = engine.finish_step(tmp_path, row, {"kind": "adapter"}, native, {}, {"always": True},
+    result = engine.finish_step(tmp_path, row, {"kind": "adapter"}, native, {}, {"always": True, "ip": True},
                                 elapsed=0, selection=IC_SELECTION | {row["name"]})
     assert result["status"] == "PASS"
