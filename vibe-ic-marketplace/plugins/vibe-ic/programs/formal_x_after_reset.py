@@ -5,6 +5,11 @@ active level for the documented number of cycles; afterwards every input is
 free but defined. SymbiYosys then proves that no primary output is X on any
 cycle after release. The verdict is SBY's own status.
 
+A declared interface payload (address/data) may be X only in a cycle where its
+own declared strobe is proven known and inactive (flow/rtl_conventions.json
+interface_payload_qualification, a convention named in the detail). A payload
+without a declared strobe is asserted like every other output.
+
 Internal flip-flops are not asserted: a register the design leaves out of its
 reset (a documented minimal-reset strategy, a datapath loaded before use) is
 a finding, never a blocking requirement (flow/rtl_conventions.json
@@ -46,6 +51,43 @@ def documented_reset(project):
     return levels, cycles
 
 
+def payload_strobes(project, outputs):
+    """{payload output: (strobe output, active level)} from the interface declaration.
+
+    The roles come from flow/rtl_conventions.json; the ports from the design's
+    plugin_output/declaration.json. Only declared top outputs take part."""
+    conventions = json.loads((Path(__file__).resolve().parents[1] / "flow/rtl_conventions.json").read_text())
+    rule = conventions.get("interface_payload_qualification") or {}
+    strobes, payloads = rule.get("strobe_roles", []), rule.get("payload_roles", [])
+    try:
+        declaration = json.loads((Path(project) / "plugin_output/declaration.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    outputs, found = set(outputs), {}
+
+    def visit(node):
+        if isinstance(node, list):
+            for item in node:
+                visit(item)
+        if not isinstance(node, dict):
+            return
+        for value in node.values():
+            visit(value)
+        names = {key: value for key, value in node.items() if isinstance(value, str) and value in outputs}
+        for key, strobe in names.items():
+            operation, _, role = key.rpartition("_")
+            if not operation or role not in strobes:
+                continue
+            level = 0 if str(node.get(f"{key}_active", "high")).lower() == "low" else 1
+            for other, payload in names.items():
+                prefix, _, kind = other.rpartition("_")
+                if prefix == operation and kind in payloads and payload != strobe:
+                    found[payload] = (strobe, level)
+
+    visit(declaration)
+    return found
+
+
 def _ports(document):
     modules = document.get("modules", {})
     tops = [name for name, body in modules.items() if str(body.get("attributes", {}).get("top", "0")).strip("0")]
@@ -63,8 +105,13 @@ def _id(name):
     return "\\" + name + " "
 
 
-def wrapper(top, inputs, unknown, levels, cycles, clock=None):
-    """The reset sequence and one assertion per output X mask."""
+def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None):
+    """The reset sequence and one assertion per output X mask.
+
+    `qualified` maps a payload output to (strobe output, active level): its X
+    is accepted only while the strobe is known and inactive."""
+    qualified = {name: value for name, value in (qualified or {}).items()
+                 if name in dict(unknown) and value[0] in dict(unknown)}
     reset_steps = 2 * cycles if clock else cycles
     width = max(1, reset_steps.bit_length())
     lines = [f"module {WRAPPER} (" + ", ".join(_id(name) for name, _ in inputs) + ");"]
@@ -84,14 +131,25 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None):
             connections.append(f".{_id(name)}(vibeic_xr_reset_{len(connections)})")
         else:
             connections.append(f".{_id(name)}({_id(name)})")
-    labels = {}
+    labels, index_of = {}, {name: index for index, (name, _) in enumerate(unknown)}
+    strobes = {strobe for strobe, _ in qualified.values()}
     for index, (name, width_) in enumerate(unknown):
         lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
         connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
+        if name in strobes:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index};")
+            connections.append(f".{_id(name + '_d')}(vibeic_xr_d_{index})")
         labels[f"known_{index}"] = name
     lines.append(f"  {_id(top)}vibeic_xr_dut (" + ", ".join(connections) + ");")
     lines.append("  always @* if (vibeic_xr_released) begin")
-    lines += [f"    known_{index}: assert (vibeic_xr_x_{index} == 0);" for index in range(len(unknown))]
+    for index, (name, _) in enumerate(unknown):
+        if name in qualified:
+            strobe, level = qualified[name]
+            s = index_of[strobe]
+            lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0 || "
+                         f"(vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {1 - level}));")
+        else:
+            lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0);")
     lines += ["  end", "endmodule", ""]
     return "\n".join(lines), labels
 
@@ -227,7 +285,11 @@ def prove(project, directory, commands, rtl_inputs):
             return {"row": row, "reports": [script, model.with_suffix(".json")],
                     "detail": "X-after-reset: " + row["detail"]}
         clock = next(iter(clocks))
-    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock)
+    qualified = {name: value for name, value in
+                 payload_strobes(project, [name for name, _ in unknown]).items()
+                 if dict(unknown).get(value[0]) == 1}
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified)
+    row["payload_qualified_by_strobe"] = {name: value[0] for name, value in sorted(qualified.items())}
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     deck = output / "x_after_reset.sby"
@@ -248,7 +310,11 @@ def prove(project, directory, commands, rtl_inputs):
                 *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
     detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
-              + (f"; X after reset: {', '.join(failed)}" if failed else "") + ".")
+              + (f"; X after reset: {', '.join(failed)}" if failed else "")
+              + ("; payload X accepted only while its strobe is known and inactive "
+                 "(convention interface_payload_qualification, from the interface declaration): "
+                 + ", ".join(f"{name} by {value[0]}" for name, value in sorted(qualified.items()))
+                 if qualified else "") + ".")
     if outside:
         detail += " OUT OF THIS PROOF SCOPE: " + "; ".join(
             f"{item['name']} ({item['reason']})" for item in row["out_of_scope_resets"]) + "."

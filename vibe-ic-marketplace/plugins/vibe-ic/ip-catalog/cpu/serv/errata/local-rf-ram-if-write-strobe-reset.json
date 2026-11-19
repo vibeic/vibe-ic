@@ -1,0 +1,25 @@
+{
+  "schema": "vibeic.reused_ip_erratum.v1",
+  "kind": "local_correction",
+  "ip": "serv",
+  "pinned_version": "1.4.0",
+  "upstream": "github.com/olofk/serv",
+  "pinned_commit": "7d9cde4e6ca4f4c84d7512a752a4c187537dd373",
+  "file": "rtl/serv_rf_ram_if.v",
+  "sha256_before": "110aa1f03d13de01469a6065d46544dfdf0964f3f5ef39b43f3b251fb1b0317c",
+  "sha256_after": "b1a41fbbc929fcf8c405901f24cd51e24b9ae04a45632d5ae0b10e886519b2a6",
+  "upstream_unchanged": "Upstream rtl/serv_rf_ram_if.v at the pinned commit (sha256 abb39b6bdf4d335bd2f90f75ddb1a410500a1a51a3e9f170453cb491d98d8697) leaves the same write-trigger and write-enable state out of its reset; no upstream fix exists. sha256_before is the reused copy as staged (pinned file plus the read-latency adaptation), not the upstream file.",
+  "erratum": "write-strobe control state reset",
+  "edits": [
+    {
+      "before": "      always @(posedge i_clk) wtrig0_r <= wtrig0;\n",
+      "after": "      // Disclosed erratum (vibe-ic local correction; upstream unchanged):\n      // the delayed write trigger gates o_wen, so it is reset control state.\n      always @(posedge i_clk)\n\tif (i_rst & (reset_strategy != \"NONE\"))\n\t  wtrig0_r <= 1'b0;\n\telse\n\t  wtrig0_r <= wtrig0;\n"
+    },
+    {
+      "before": "\t wen1_r    <= i_wen1;\n      end\n",
+      "after": "\t wen1_r    <= i_wen1;\n      end\n      // Disclosed erratum (vibe-ic local correction; upstream unchanged):\n      // the second write enable gates o_wen, so it is reset control state.\n      if (i_rst & (reset_strategy != \"NONE\"))\n\twen1_r <= 1'b0;\n"
+    }
+  ],
+  "reason": "With reset_strategy MINI, o_wen = (wtrig0 & wen0_r) | (wtrig1 & wen1_r) depends on wtrig0_r (wtrig1) and wen1_r, which no reset reaches; the reset edge loads them from unknown state. After the documented one-cycle synchronous reset the SRAM write strobe is unknown (silicon: a possible spurious register-file write). Native evidence: Yosys xprop + SymbiYosys X-after-reset proof, basecase FAIL on o_sram_wen/o_sram_waddr/o_sram_wdata/o_sram_raddr at the first cycles after release (job sf-sub-ip-formal-head-r2-i053-cl). The correction resets exactly these two flops under the file's own reset_strategy condition; datapath state is untouched.",
+  "owner_ruling": "Leader ruling 2026-11-19 under the owner precedent for this IP (isaprod_rulings 2026-09-28 ruling 2 B, SERV 1.4.0 x0/x31): a defect in reused IP control state is corrected in our copy as a disclosed erratum; the documented reset length is unchanged."
+}

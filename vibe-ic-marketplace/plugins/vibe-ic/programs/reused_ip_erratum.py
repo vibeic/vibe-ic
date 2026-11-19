@@ -86,6 +86,13 @@ REQUIRED = ("ip", "pinned_version", "upstream", "pinned_commit", "file",
             "sha256_before", "fix_commit", "fix_url", "sha256_after",
             "erratum", "reason", "owner_ruling")
 
+#: A LOCAL correction (`kind: local_correction`): the upstream is unchanged, so
+#: there is no fix commit to fetch. The record carries the exact replacements
+#: (`edits`, each `before` occurring once) and states `upstream_unchanged`.
+LOCAL = "local_correction"
+REQUIRED_LOCAL = tuple(k for k in REQUIRED if k not in ("fix_commit", "fix_url")) + (
+    "edits", "upstream_unchanged")
+
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 #: `<host/owner/repo>@<commit>` as a declaration's `ip_upstream` value spells
 #: it; anything after the commit (a licence in parentheses) is ignored.
@@ -133,13 +140,16 @@ def load_errata(root: Path = PLUGIN_ROOT) -> Tuple[List[Dict[str, Any]],
         if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
             refusals.append({"record": str(p), "why": "not a " + SCHEMA})
             continue
-        missing = [k for k in REQUIRED if not doc.get(k)]
+        missing = [k for k in (REQUIRED_LOCAL if doc.get("kind") == LOCAL else REQUIRED)
+                   if not doc.get(k)]
         bad = [k for k in ("sha256_before", "sha256_after")
                if not _SHA_RE.match(str(doc.get(k, "")))]
         if missing or bad:
             refusals.append({"record": str(p),
                              "why": f"missing {missing} / malformed {bad}"})
             continue
+        if doc.get("kind") == LOCAL:
+            doc = dict(doc, fix_commit=f"local:{p.stem}", fix_url=None)
         records.append(dict(doc, _record_path=str(p)))
     return records, refusals
 
@@ -189,6 +199,16 @@ def record_applies(record: Dict[str, Any],
                for repo, commit in upstreams)
 
 
+def apply_edits(data: bytes, edits: List[Dict[str, str]]) -> bytes:
+    """Exact replacements of a local correction; each `before` must occur once."""
+    text = data.decode("utf-8")
+    for edit in edits:
+        if text.count(edit["before"]) != 1:
+            raise ValueError(f"edit anchor occurs {text.count(edit['before'])} times")
+        text = text.replace(edit["before"], edit["after"])
+    return text.encode("utf-8")
+
+
 def default_fetch(url: str) -> bytes:
     import urllib.request
     with urllib.request.urlopen(url, timeout=FETCH_DEADLINE_S) as r:  # noqa: S310
@@ -211,6 +231,10 @@ def disclosure_line(record: Dict[str, Any],
                 f"evidence" if unmodified_result else
                 "unmodified-RTL result retained as evidence (ISA producer "
                 "arm A)")
+    if str(record.get("fix_commit", "")).startswith("local:"):
+        return (f"deviation from {record['ip']} {record['pinned_version']}: "
+                f"local correction {record['erratum']} applied to "
+                f"{Path(str(record['file'])).name}; upstream unchanged")
     return (f"deviation from {record['ip']} {record['pinned_version']}: "
             f"upstream {str(record['fix_commit'])[:10]} applied (erratum "
             f"{record['erratum']}); {evidence}")
@@ -238,10 +262,17 @@ def apply_errata(project: Path, rtl_dir: Optional[Path] = None, *,
     doc["record_refusals"] = refusals
     upstreams = declared_upstreams(project)
     for rec in records:
-        if not record_applies(rec, upstreams):
-            continue
         base = Path(rec["file"]).name
         staged = rtl_dir / base
+        local = rec.get("kind") == LOCAL
+        # A local correction binds by the staged bytes alone (sha256_before or
+        # its own after-image); there is no upstream pointer to declare.
+        if local:
+            if not staged.is_file() or sha256_bytes(staged.read_bytes()) not in (
+                    rec["sha256_before"], rec["sha256_after"]):
+                continue
+        elif not record_applies(rec, upstreams):
+            continue
         src = _input_original(project, base)
         row: Dict[str, Any] = {
             "ip": rec["ip"], "pinned_version": rec["pinned_version"],
@@ -274,6 +305,21 @@ def apply_errata(project: Path, rtl_dir: Optional[Path] = None, *,
                 f"REFUSED: staged {base} hashes to {current}, but erratum "
                 f"{Path(rec['_record_path']).name} is stated against "
                 f"{rec['sha256_before']} — no fuzzy apply"))
+        elif local:
+            try:
+                fixed = apply_edits(staged.read_bytes(), rec["edits"])
+            except (ValueError, KeyError, TypeError) as exc:
+                fixed = None
+                row.update(status=REFUSED, why=f"REFUSED: local edits do not apply: {exc}")
+            if fixed is not None and sha256_bytes(fixed) != rec["sha256_after"]:
+                row.update(status=REFUSED, why=(
+                    f"REFUSED: the edited file hashes to {sha256_bytes(fixed)}, "
+                    f"not the record's sha256_after {rec['sha256_after']}"))
+            elif fixed is not None:
+                _aa.write_bytes(staged, fixed)
+                row.update(status=APPLIED,
+                           why="local correction applied by its exact edits "
+                               "(sha256 verified before and after); upstream unchanged")
         else:
             try:
                 fixed = fetch(rec["fix_url"])
@@ -418,9 +464,11 @@ def staged_deviations(project: Path, rtl_dir: Optional[Path] = None, *,
             if key in seen:
                 continue
             seen.add(key)
+            origin = ("local correction (upstream unchanged)" if k["commit"].startswith("local:")
+                      else f"upstream {k['commit'][:10]}")
             out.append(dict(k, file=name, line=(
-                f"deviation from {k['ip']} {k['version']}: upstream "
-                f"{k['commit'][:10]} applied to staged {name} ({k['what']}); "
+                f"deviation from {k['ip']} {k['version']}: {origin} "
+                f"applied to staged {name} ({k['what']}); "
                 f"its bytes (sha256 {k['after'][:12]}) are the fix's "
                 f"after-image per {k['source']}")))
     return out

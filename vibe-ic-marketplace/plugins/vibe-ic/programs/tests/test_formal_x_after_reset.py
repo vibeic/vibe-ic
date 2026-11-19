@@ -133,6 +133,52 @@ def test_induction_step_failure_is_not_an_unknown_output():
     assert unknown_after_reset(log, labels, "FAIL") == ["o_wen"]
 
 
+_BUS = """module dut(input clk, rst_n, d, go, output reg we, output reg [1:0] addr);
+  reg [1:0] a;
+  always @(posedge clk) if (go) a <= {d, d};
+  STROBE
+  always @(posedge clk) addr <= PAYLOAD;
+endmodule
+"""
+_RESET_STROBE = "always @(posedge clk or negedge rst_n) if (!rst_n) we <= 0; else we <= go;"
+
+
+@pytest.mark.parametrize("case, strobe, payload, declared, status, unknown", [
+    ("payload X only while strobe inactive", _RESET_STROBE, "go ? {d, d} : a", True, "PASS", []),
+    ("payload X while strobe active", _RESET_STROBE, "a", True, "FAIL", ["addr"]),
+    ("strobe itself X", "always @(posedge clk) if (go) we <= d;", "go ? {d, d} : a", True, "FAIL", ["we"]),
+    ("no declared strobe relation", _RESET_STROBE, "go ? {d, d} : a", False, "FAIL", ["addr"]),
+])
+def test_native_payload_is_qualified_only_by_its_declared_strobe(tmp_path, case, strobe, payload, declared,
+                                                                 status, unknown):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(_BUS.replace("STROBE", strobe).replace("PAYLOAD", payload))
+    (tmp_path / "plugin_output").mkdir()
+    interface = {"bus": {"write_enable": "we", "write_address": "addr"}} if declared else {}
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(interface))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == status and row["unknown_after_reset"] == unknown, (case, row)
+    assert row["payload_qualified_by_strobe"] == ({"addr": "we"} if declared else {}), case
+
+
+def test_payload_strobes_come_from_the_declared_interface_roles(tmp_path):
+    from formal_x_after_reset import payload_strobes
+
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps({"sram": {
+        "write_enable": "o_we", "write_address": "o_wa", "write_data": "o_wd",
+        "read_address": "o_ra", "read_data": "i_rd"}, "bus": {"cmd_valid": "v", "cmd_valid_active": "low",
+        "cmd_data": "p"}}))
+    found = payload_strobes(tmp_path, ["o_we", "o_wa", "o_wd", "o_ra", "v", "p"])
+    assert found == {"o_wa": ("o_we", 1), "o_wd": ("o_we", 1), "p": ("v", 0)}
+
+
 def test_no_documented_reset_forms_no_proof(tmp_path):
     from formal_x_after_reset import prove
 
