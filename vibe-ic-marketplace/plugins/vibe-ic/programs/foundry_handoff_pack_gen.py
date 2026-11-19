@@ -814,11 +814,31 @@ def _resolve_pdk_and_node(project: Path, pdk_from_files, node_from_files):
     return pdk, node, mismatch
 
 
+def _l10_unreadable(project: Path):
+    """Why an existing L10_TEST_CASES.json cannot give the seed list, or None.
+    An unreadable declaration is not a declaration of no seeds."""
+    l10 = project / "phase1" / "generated_docs" / "L10_TEST_CASES.json"
+    if not l10.exists():
+        return None
+    try:
+        data = json.loads(l10.read_text(errors="replace"))
+    except (OSError, ValueError) as exc:
+        return f"{l10.name} is unreadable: {exc}"
+    fields = data.get("fields") if isinstance(data, dict) else None
+    cases = (data.get("test_cases") or (fields.get("test_cases") if isinstance(fields, dict) else None)
+             if isinstance(data, dict) else None)
+    if not isinstance(data, dict) or (cases is not None and not isinstance(cases, list)):
+        return f"{l10.name} has no list of test cases"
+    return None
+
+
 def _l10_test_pattern_ids(project: Path):
     """#446 — real ATE-pattern seeds from THIS design's L10 test cases
     (ids/names only; vectors are converted downstream). Empty list when
-    no L10 doc exists."""
+    no L10 doc exists or it is unreadable (`_l10_unreadable` says which)."""
     l10 = project / "phase1" / "generated_docs" / "L10_TEST_CASES.json"
+    if _l10_unreadable(project):
+        return []
     try:
         data = json.loads(l10.read_text(errors="replace"))
     except (OSError, ValueError):
@@ -909,6 +929,8 @@ def _missing_test_patterns(kit_path):
         kit = json.loads(Path(kit_path).read_text())
     except (OSError, ValueError):
         return None
+    if kit.get('test_pattern_seeds_unreadable'):
+        return 'The declared ATE pattern seeds are not known: ' + str(kit['test_pattern_seeds_unreadable'])
     if not kit.get('test_pattern_seed_count'):
         return None
     item = next((it for it in kit.get('open_items') or []
@@ -1144,6 +1166,7 @@ def main(argv=None, *, native_config=None, native_metrics=None, native_timing=No
     # pattern list is chip-specific (full vectors are converted from
     # sim traces downstream); TODOs only for foundry/ATE-supplied data.
     l10_ids = _l10_test_pattern_ids(project)
+    l10_unreadable = _l10_unreadable(project)
     # U18 — the test patterns are OURS (`OWNER_US`): convert the Step-5 traces
     # of every seed now. The item closes only when every seed Step 5 counted
     # as a functional case has a pattern; otherwise it stays OPEN, naming the
@@ -1162,6 +1185,7 @@ def main(argv=None, *, native_config=None, native_metrics=None, native_timing=No
         "pdk": pdk_name,
         "test_pattern_seeds_from_l10": l10_ids,
         "test_pattern_seed_count": len(l10_ids),
+        **({"test_pattern_seeds_unreadable": l10_unreadable} if l10_unreadable else {}),
         # NOT pending on anybody. These are the corners the sign-off liberty
         # files declare, read off the flow's own asset paths — the same ground
         # truth `_pdk_from_signoff_flow` uses to name the PDK. What stood here
