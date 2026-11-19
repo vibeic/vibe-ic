@@ -11930,7 +11930,8 @@ def _v455_sanitize_and_merge_pins(
         if _v2090_owner is not None:
             _v2090_record_exclusion(name, _v2090_owner)
             continue
-        if name.isupper() and name.isalpha():
+        if (name.isupper() and name.isalpha()
+                and not _v2060_record_declares_a_port_table(entry)):
             if name in _PIN_PROSE_DENY and name not in backticked:
                 continue  # ALL-CAPS English prose word — hallucination
             if name not in backticked and not _in_port_context(name):
@@ -15650,7 +15651,7 @@ def _is_real_port_token(tok, l1_chip_name=None, pin=None):
     _has_functional_dir = _dir in ("input", "output", "inout", "in", "out")
     if up in _POWER_RAIL_TOKENS and not _has_functional_dir:
         return False
-    if up in _NON_PORT_NARRATIVE_TOKENS:
+    if up in _NON_PORT_NARRATIVE_TOKENS and not _has_port_table_provenance:
         return False
     if l1_chip_name and up == str(l1_chip_name).upper():
         return False
