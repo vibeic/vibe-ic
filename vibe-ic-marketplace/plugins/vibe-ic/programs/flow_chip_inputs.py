@@ -1278,6 +1278,9 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
             magicrc.write_text("if {[info exists ::env(_TCL_ENV_IN)]} {source $::env(_TCL_ENV_IN)}\n"
                 + "source " + _tcl_word(native["MAGICRC"]) + "\n"
                 + ("source " + _tcl_word(str(io_recipe)) + "\n" if io_recipe.is_file() else "") + r'''
+# Vendor pad libraries can instance cells before defining them; read them in the
+# order Magic asks for instead of its rewind fallback, which LibreLane counts as fatal.
+gds ordering true
 if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     && [info exists ::env(PAD_LEFS)]} {
     ext2spice port makeall off
