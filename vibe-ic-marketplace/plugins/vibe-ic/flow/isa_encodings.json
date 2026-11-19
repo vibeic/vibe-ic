@@ -1,0 +1,229 @@
+{
+ "source": "riscv/riscv-opcodes (rv_i, rv32_i, rv_zifencei); match/mask as in encoding.h; RV32 shift-immediate masks",
+ "spec": "The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA, chapters RV32I and Zifencei",
+ "isa": {
+  "rv32": {
+   "I": [
+    {
+     "name": "lui",
+     "match": "0x00000037",
+     "mask": "0x0000007f"
+    },
+    {
+     "name": "auipc",
+     "match": "0x00000017",
+     "mask": "0x0000007f"
+    },
+    {
+     "name": "jal",
+     "match": "0x0000006f",
+     "mask": "0x0000007f"
+    },
+    {
+     "name": "jalr",
+     "match": "0x00000067",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "beq",
+     "match": "0x00000063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "bne",
+     "match": "0x00001063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "blt",
+     "match": "0x00004063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "bge",
+     "match": "0x00005063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "bltu",
+     "match": "0x00006063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "bgeu",
+     "match": "0x00007063",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "lb",
+     "match": "0x00000003",
+     "mask": "0x0000707f",
+     "class": "load"
+    },
+    {
+     "name": "lh",
+     "match": "0x00001003",
+     "mask": "0x0000707f",
+     "class": "load"
+    },
+    {
+     "name": "lw",
+     "match": "0x00002003",
+     "mask": "0x0000707f",
+     "class": "load"
+    },
+    {
+     "name": "lbu",
+     "match": "0x00004003",
+     "mask": "0x0000707f",
+     "class": "load"
+    },
+    {
+     "name": "lhu",
+     "match": "0x00005003",
+     "mask": "0x0000707f",
+     "class": "load"
+    },
+    {
+     "name": "sb",
+     "match": "0x00000023",
+     "mask": "0x0000707f",
+     "class": "store"
+    },
+    {
+     "name": "sh",
+     "match": "0x00001023",
+     "mask": "0x0000707f",
+     "class": "store"
+    },
+    {
+     "name": "sw",
+     "match": "0x00002023",
+     "mask": "0x0000707f",
+     "class": "store"
+    },
+    {
+     "name": "addi",
+     "match": "0x00000013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "slti",
+     "match": "0x00002013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "sltiu",
+     "match": "0x00003013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "xori",
+     "match": "0x00004013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "ori",
+     "match": "0x00006013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "andi",
+     "match": "0x00007013",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "slli",
+     "match": "0x00001013",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "srli",
+     "match": "0x00005013",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "srai",
+     "match": "0x40005013",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "add",
+     "match": "0x00000033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "sub",
+     "match": "0x40000033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "sll",
+     "match": "0x00001033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "slt",
+     "match": "0x00002033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "sltu",
+     "match": "0x00003033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "xor",
+     "match": "0x00004033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "srl",
+     "match": "0x00005033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "sra",
+     "match": "0x40005033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "or",
+     "match": "0x00006033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "and",
+     "match": "0x00007033",
+     "mask": "0xfe00707f"
+    },
+    {
+     "name": "fence",
+     "match": "0x0000000f",
+     "mask": "0x0000707f"
+    },
+    {
+     "name": "ecall",
+     "match": "0x00000073",
+     "mask": "0xffffffff"
+    },
+    {
+     "name": "ebreak",
+     "match": "0x00100073",
+     "mask": "0xffffffff"
+    }
+   ],
+   "Zifencei": [
+    {
+     "name": "fence.i",
+     "match": "0x0000100f",
+     "mask": "0x0000707f"
+    }
+   ]
+  }
+ },
+ "instruction_alignment_bytes": {
+  "without_C": 4,
+  "with_C": 2
+ }
+}

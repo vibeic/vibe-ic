@@ -15,6 +15,9 @@ errata:
   - upstream_commit: "61ef8eaef9f795e2e5425f620e96c6f732a5609b"
     file: rtl/serv_state.v
     disclosure: "Upstream declaration-order correction after 1.4.0; needed for Icarus elaboration of the reused core."
+  # Local correction, upstream unchanged (no upstream commit to fetch):
+  # errata/local-rf-ram-if-write-strobe-reset.json resets the write-strobe
+  # control flops of rtl/serv_rf_ram_if.v (wtrig0_r, wen1_r) in our copy.
 authors:
   - "Olof Kindgren <olof.kindgren@gmail.com>"
 description: >

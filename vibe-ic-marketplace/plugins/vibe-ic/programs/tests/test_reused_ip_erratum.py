@@ -169,7 +169,10 @@ def test_the_shipped_record_is_well_formed_and_pins_both_hashes():
     assert records, "the plugin ships no erratum record"
     for r in records:
         assert r["sha256_before"] != r["sha256_after"]
-        assert r["fix_commit"] in r["fix_url"]
+        if r.get("kind") == E.LOCAL:
+            assert r["edits"] and r["upstream_unchanged"]
+        else:
+            assert r["fix_commit"] in r["fix_url"]
 
 
 def test_the_staging_step_applies_and_discloses(tmp_path, monkeypatch):
@@ -189,3 +192,45 @@ def test_the_staging_step_applies_and_discloses(tmp_path, monkeypatch):
     assert res["deviation_disclosures"][0].startswith("deviation from core_x")
     note = D._deviation_note(res)
     assert note.startswith(" DISCLOSED: deviation from core_x 1.0.0")
+
+
+LOCAL_EDITS = [{"before": "assign zero = &addr;", "after": "assign zero = !(|addr);"}]
+
+
+def _local_catalog(tmp: Path) -> Path:
+    root = tmp / "plugin"
+    d = root / "ip-catalog" / "cpu" / "core_x" / "errata"
+    d.mkdir(parents=True)
+    (d / "local.json").write_text(json.dumps({
+        "schema": E.SCHEMA, "kind": E.LOCAL, "ip": "core_x", "pinned_version": "1.0.0",
+        "upstream": UPSTREAM, "pinned_commit": PIN, "file": "rtl/rf_if.v",
+        "sha256_before": _sha(BEFORE), "sha256_after": _sha(AFTER),
+        "upstream_unchanged": "no upstream fix", "edits": LOCAL_EDITS,
+        "erratum": "control reset", "reason": "proof evidence", "owner_ruling": "leader ruling"}))
+    return root
+
+
+def test_a_local_correction_applies_by_staged_bytes_without_fetch_and_is_disclosed(tmp_path):
+    root = _local_catalog(tmp_path)
+    p = _project(tmp_path, declare=False)
+
+    def _no_fetch(_url):
+        raise AssertionError("a local correction never fetches")
+
+    doc = E.apply_errata(p, fetch=_no_fetch, root=root, pol=APPLY)
+    assert [r["status"] for r in doc["rows"]] == [E.APPLIED]
+    assert _staged(p) == AFTER
+    assert "local correction control reset" in doc["disclosures"][0]
+    assert "upstream unchanged" in doc["disclosures"][0]
+    assert (p / "input" / "vendor_rtl" / "rf_if.v").read_bytes() == BEFORE
+    again = E.apply_errata(p, fetch=_no_fetch, root=root, pol=APPLY)
+    assert [r["status"] for r in again["rows"]] == [E.ALREADY_APPLIED]
+    assert any("local correction (upstream unchanged)" in line
+               for line in (d["line"] for d in E.staged_deviations(p, root=root)))
+
+
+def test_a_local_correction_never_touches_other_bytes(tmp_path):
+    root = _local_catalog(tmp_path)
+    p = _project(tmp_path, staged=b"module rf_if; endmodule\n", declare=False)
+    doc = E.apply_errata(p, root=root, pol=APPLY)
+    assert doc["rows"] == [] and _staged(p) == b"module rf_if; endmodule\n"

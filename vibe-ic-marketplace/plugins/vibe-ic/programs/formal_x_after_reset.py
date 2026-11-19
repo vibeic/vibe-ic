@@ -2,8 +2,20 @@
 
 Every flip-flop starts unknown (X). The documented resets are held at their
 active level for the documented number of cycles; afterwards every input is
-free but defined. SymbiYosys then proves that no flip-flop and no primary
-output is X on any cycle after release. The verdict is SBY's own status.
+free but defined. SymbiYosys then proves that no primary output is X on any
+cycle after release. The verdict is SBY's own status.
+
+A declared interface payload (address/data) may be X only in a cycle where its
+own declared strobe, with its declared active level, is proven known and
+inactive (flow/rtl_conventions.json interface_payload_qualification, a
+convention named in the detail). A payload without a declared strobe and
+polarity is asserted like every other output.
+
+Internal flip-flops are not asserted: a register the design leaves out of its
+reset (a documented minimal-reset strategy, a datapath loaded before use) is
+not a blocking requirement (flow/rtl_conventions.json
+register_initial_value.physical_delivery). An unknown that matters reaches an
+output and fails there.
 """
 from __future__ import annotations
 
@@ -40,6 +52,116 @@ def documented_reset(project):
     return levels, cycles
 
 
+def payload_strobes(project, outputs):
+    """{payload output: (strobe output, active level)} from the interface declaration.
+
+    The roles come from flow/rtl_conventions.json; the ports from the design's
+    plugin_output/declaration.json. Only declared top outputs take part, and only
+    a strobe whose active level is declared (<key>_active: high|low); there is no
+    default polarity."""
+    conventions = json.loads((Path(__file__).resolve().parents[1] / "flow/rtl_conventions.json").read_text())
+    rule = conventions.get("interface_payload_qualification") or {}
+    strobes, payloads = rule.get("strobe_roles", []), rule.get("payload_roles", [])
+    try:
+        declaration = json.loads((Path(project) / "plugin_output/declaration.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    outputs, found = set(outputs), {}
+
+    def visit(node):
+        if isinstance(node, list):
+            for item in node:
+                visit(item)
+        if not isinstance(node, dict):
+            return
+        for value in node.values():
+            visit(value)
+        names = {key: value for key, value in node.items() if isinstance(value, str) and value in outputs}
+        for key, strobe in names.items():
+            operation, _, role = key.rpartition("_")
+            if not operation or role not in strobes:
+                continue
+            polarity = str(node.get(f"{key}_active", "")).lower()
+            if polarity not in {"high", "low"}:
+                continue
+            level = int(polarity == "high")
+            for other, payload in names.items():
+                prefix, _, kind = other.rpartition("_")
+                if prefix == operation and kind in payloads and payload != strobe:
+                    found[payload] = (strobe, level)
+
+    visit(declaration)
+    return found
+
+
+FETCH_CONVENTION = "processor_instruction_stream_in_declared_isa"
+COVER_DEPTH = 100  # run budget of the vacuity cover; not reaching it is NOT_MEASURED, never PASS
+
+
+def instruction_fetch_assumption(project):
+    """The declared-ISA fetch assumption, or {"not_applied": reason}.
+
+    Every fact comes from the design's declaration and input documents; the
+    encodings come from flow/isa_encodings.json. Nothing is guessed by name."""
+    plugin = Path(__file__).resolve().parents[1]
+    try:
+        declaration = json.loads((Path(project) / "plugin_output/declaration.json").read_text())
+    except (OSError, ValueError):
+        return {"not_applied": "no declaration.json"}
+    fetch, extensions = declaration.get("instruction_fetch"), declaration.get("isa_extensions")
+    if not isinstance(extensions, list) or not extensions:
+        return {"not_applied": "the declaration names no ISA (isa_extensions)"}
+    docs = sorted((Path(project) / "input").rglob("*.md")) if (Path(project) / "input").is_dir() else []
+    base, citations, promises, misaligned, trap_lines = None, [], [], [], []
+    for path in docs:
+        for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if re.search(r"misalign|unaligned|非對齊|未對齊", line, re.I) and re.search(
+                    r"support|trap|exception|支援|例外|陷入", line, re.I):
+                misaligned.append(f"{path.name}:{number}")
+            if re.search(r"WITH_CSR|Zicsr", line):
+                trap_lines.append(f"{path.name}:{number}")
+            found = re.search(r"\bRV(32|64)I", line)
+            if found and base in (None, "rv" + found.group(1)):
+                base = "rv" + found.group(1)
+                citations.append(f"{path.name}:{number}")
+            if re.search(r"illegal|非法指令", line, re.I) and re.search(
+                    r"trap|exception|defined|例外|陷入|定義", line, re.I):
+                promises.append(f"{path.name}:{number}")
+    if promises:
+        return {"not_applied": "the documents promise illegal-instruction behaviour at " + ", ".join(promises)}
+    if base is None:
+        return {"not_applied": "no input document names the base ISA (RV32I/RV64I)"}
+    if not (isinstance(fetch, dict) and isinstance(fetch.get("data"), str) and isinstance(fetch.get("valid"), str)):
+        return {"not_applied": "the declaration binds no instruction fetch (instruction_fetch.data/valid)"}
+    table = json.loads((plugin / "flow/isa_encodings.json").read_text())["isa"].get(base, {})
+    missing = [name for name in extensions if name not in table]
+    if missing:
+        return {"not_applied": f"no {base} encodings for declared extension(s) {', '.join(missing)}"}
+    encodings = [row for name in extensions for row in table[name]]
+    signals = {"data": fetch["data"], "valid": fetch["valid"]}
+    with_csr = declaration.get("WITH_CSR")
+    if misaligned:
+        alignment = {"applied": False, "reason": "the documents declare misaligned behaviour at " + ", ".join(misaligned)}
+    elif "Zicsr" in extensions or with_csr not in (None, 0, False, "0"):
+        alignment = {"applied": False, "reason": "the design declares a trap mechanism (Zicsr / WITH_CSR)"}
+    else:
+        alignment = {"applied": True, "document_lines": trap_lines[:4] + ["plugin_output/declaration.json: "
+                     f"isa_extensions={extensions}, WITH_CSR={with_csr}"],
+                     "fetch_alignment_bytes": json.loads((plugin / "flow/isa_encodings.json").read_text())
+                     ["instruction_alignment_bytes"]["with_C" if "C" in extensions else "without_C"],
+                     "expressed": []}
+        if isinstance(fetch.get("address"), str):
+            signals["address"] = fetch["address"]
+            alignment["expressed"].append("control-transfer target (fetch address) aligned")
+    return {"convention": FETCH_CONVENTION, "base": base, "extensions": list(extensions),
+            "data": fetch["data"], "valid": fetch["valid"], "document_lines": citations[:4],
+            "encodings": encodings, "signals": signals, "alignment": alignment}
+
+
+def _label(name):
+    return re.sub(r"\W", "_", name)
+
+
 def _ports(document):
     modules = document.get("modules", {})
     tops = [name for name, body in modules.items() if str(body.get("attributes", {}).get("top", "0")).strip("0")]
@@ -53,12 +175,28 @@ def _ports(document):
     return top, inputs, unknown
 
 
+def _output_names(path):
+    """Output port names of the top module before `expose` added any port."""
+    try:
+        modules = json.loads(Path(path).read_text()).get("modules", {})
+    except (OSError, ValueError):
+        return None
+    tops = [body for body in modules.values() if str(body.get("attributes", {}).get("top", "0")).strip("0")]
+    body = tops[0] if len(tops) == 1 else next(iter(modules.values())) if len(modules) == 1 else {}
+    return {name for name, port in body.get("ports", {}).items() if port["direction"] == "output"}
+
+
 def _id(name):
     return "\\" + name + " "
 
 
-def wrapper(top, inputs, unknown, levels, cycles, clock=None):
-    """The reset sequence and one assertion per X mask (outputs and exposed flops)."""
+def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=()):
+    """The reset sequence and one assertion per output X mask.
+
+    `qualified` maps a payload output to (strobe output, active level): its X
+    is accepted only while the strobe is known and inactive."""
+    qualified = {name: value for name, value in (qualified or {}).items()
+                 if name in dict(unknown) and value[0] in dict(unknown)}
     reset_steps = 2 * cycles if clock else cycles
     width = max(1, reset_steps.bit_length())
     lines = [f"module {WRAPPER} (" + ", ".join(_id(name) for name, _ in inputs) + ");"]
@@ -78,16 +216,71 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None):
             connections.append(f".{_id(name)}(vibeic_xr_reset_{len(connections)})")
         else:
             connections.append(f".{_id(name)}({_id(name)})")
-    labels = {}
+    labels, index_of = {}, {name: index for index, (name, _) in enumerate(unknown)}
+    strobes = {strobe for strobe, _ in qualified.values()}
+    tags = {name: tag for tag, name in (fetch or {}).get("signals", {}).items()}
+    for name, width_ in exposed:
+        tag = tags[name]
+        lines += [f"  wire [{width_ - 1}:0] vibeic_xr_fetch_{tag}_d, vibeic_xr_fetch_{tag}_x;"]
+        connections += [f".{_id(name + '_d')}(vibeic_xr_fetch_{tag}_d)", f".{_id(name + '_x')}(vibeic_xr_fetch_{tag}_x)"]
+    bound = {name for name, _ in exposed}
     for index, (name, width_) in enumerate(unknown):
-        lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
-        connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
+        # A bound signal that is itself a primary output is still checked; its
+        # ports are already connected to the fetch wires above.
+        if name in bound:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index} = vibeic_xr_fetch_{tags[name]}_x;")
+        else:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
+            connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
+        if name in strobes or (fetch and name in {strobe for strobe, _ in (fetch.get("strobes") or [])}):
+            if name in bound:
+                lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index} = vibeic_xr_fetch_{tags[name]}_d;")
+            else:
+                lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index};")
+                connections.append(f".{_id(name + '_d')}(vibeic_xr_d_{index})")
         labels[f"known_{index}"] = name
     lines.append(f"  {_id(top)}vibeic_xr_dut (" + ", ".join(connections) + ");")
+    if fetch and exposed:
+        legal = " || ".join(f"((vibeic_xr_fetch_data_d & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
+                            for row in fetch["encodings"])
+        fetched = "vibeic_xr_fetch_valid_d && vibeic_xr_fetch_valid_x == 0 && vibeic_xr_fetch_data_x == 0"
+        def matches(word, row):
+            return f"(({word} & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
+        lines += [f"  wire vibeic_xr_fetched = vibeic_xr_released && {fetched};",
+                  f"  always @* if (vibeic_xr_fetched) declared_isa: assume ({legal});"]
+        if "address" in set(tags.values()):
+            low = fetch["alignment"]["fetch_alignment_bytes"].bit_length() - 2
+            lines.append("  always @* if (vibeic_xr_released && vibeic_xr_fetch_valid_d && vibeic_xr_fetch_valid_x == 0 && "
+                         f"vibeic_xr_fetch_address_x[{low}:0] == 0) fetch_aligned: assume (vibeic_xr_fetch_address_d[{low}:0] == 0);")
+        for row in fetch["encodings"]:
+            if row.get("class") != "store":
+                continue
+            seen = f"vibeic_xr_seen_{_label(row['name'])}"
+            lines += [f"  reg {seen} = 0;",
+                      f"  always @($global_clock) if (vibeic_xr_fetched && {matches('vibeic_xr_fetch_data_d', row)}) {seen} <= 1;"]
+            for strobe, level in fetch.get("strobes") or []:
+                s = index_of[strobe]
+                lines.append(f"  always @* if (vibeic_xr_released) {_label(row['name'])}_reaches_{_label(strobe)}: "
+                             f"cover ({seen} && vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {level});")
     lines.append("  always @* if (vibeic_xr_released) begin")
-    lines += [f"    known_{index}: assert (vibeic_xr_x_{index} == 0);" for index in range(len(unknown))]
+    for index, (name, _) in enumerate(unknown):
+        if name in qualified:
+            strobe, level = qualified[name]
+            s = index_of[strobe]
+            lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0 || "
+                         f"(vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {1 - level}));")
+        else:
+            lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0);")
     lines += ["  end", "endmodule", ""]
     return "\n".join(lines), labels
+
+
+def unknown_after_reset(log, labels, status):
+    """Outputs named by SBY's counterexample; an induction-step failure is not one."""
+    if status != "FAIL":
+        return []
+    return sorted({labels[label] for label in re.findall(
+        r"^(?!.*\.induction:).*Assert failed in \S+: (known_\d+)", log, re.M) if label in labels})
 
 
 def _similar_port_name(declared, port):
@@ -128,6 +321,7 @@ def prove(project, directory, commands, rtl_inputs):
     output = Path(directory) / "x_after_reset"
     output.mkdir(parents=True, exist_ok=True)
     model, script = output / "design_xprop.il", output / "xprop.ys"
+    primary_ports = output / "design_before_expose.json"
     includes = " ".join(f"-I {path}" for path in sorted({Path(path).parent for path in files}))
     sources = " ".join(map(str, files))
     frontends = [f"read_verilog -sv {includes} {sources}\nhierarchy -top {top} "
@@ -136,12 +330,15 @@ def prove(project, directory, commands, rtl_inputs):
                  + " ".join(parameter_args(parameters or {}, "slang")) + f" {includes} {sources}"]
     row = {"name": NAME, "ran": True, "exit_code": None, "status": "NOT_MEASURED", "task": KEY,
            "mode": "prove", "reset": {"levels": levels, "cycles": cycles}}
+    fetch = instruction_fetch_assumption(project)
     reports = [script]
     clock_lowered = False
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
-            "expose -dff\nmemory_map\nasync2sync\n"
+            + (f"write_json {primary_ports}\nexpose " + " ".join(f"w:{name}" for name in fetch["signals"].values()) + "\n"
+               if "data" in fetch else "")
+            + "memory_map\nasync2sync\n"
             "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
         elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
@@ -160,6 +357,16 @@ def prove(project, directory, commands, rtl_inputs):
         row.update(exit_code=elaborated.returncode, detail="Yosys xprop could not encode the RTL.")
         return {"row": row, "reports": reports, "detail": "X-after-reset: " + row["detail"]}
     module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
+    exposed = [(name, width_) for name, width_ in unknown if "data" in fetch and name in fetch["signals"].values()]
+    if "data" in fetch and len(exposed) != len(fetch["signals"]):
+        fetch = {"not_applied": "the declared bindings " + ", ".join(sorted(fetch["signals"].values()))
+                                + f" are not all signals of {top}"}
+    # Only internal wires made visible by `expose` leave the checked set; a bound
+    # signal that is a primary output of the design is asserted like any output.
+    primary = _output_names(primary_ports) if exposed else set()
+    unknown = [item for item in unknown if item not in exposed or primary is None or item[0] in primary]
+    if "data" not in fetch:
+        exposed = []
     if module is None:
         row["detail"] = "The xprop model has no top module."
         return {"row": row, "reports": [script, model.with_suffix(".json")], "detail": "X-after-reset: " + row["detail"]}
@@ -213,29 +420,82 @@ def prove(project, directory, commands, rtl_inputs):
             return {"row": row, "reports": [script, model.with_suffix(".json")],
                     "detail": "X-after-reset: " + row["detail"]}
         clock = next(iter(clocks))
-    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock)
+    qualified = {name: value for name, value in
+                 payload_strobes(project, [name for name, _ in unknown]).items()
+                 if dict(unknown).get(value[0]) == 1}
+    if "data" in fetch:
+        fetch["strobes"] = sorted({value for value in qualified.values()})
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified,
+                           fetch if "data" in fetch else None, exposed)
+    row["payload_qualified_by_strobe"] = {name: value[0] for name, value in sorted(qualified.items())}
+    row["instruction_stream_convention"] = (
+        {key: fetch[key] for key in ("convention", "base", "extensions", "data", "valid", "document_lines", "alignment")}
+        if "data" in fetch else {"applied": False, "reason": fetch["not_applied"]})
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     deck = output / "x_after_reset.sby"
     deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
-                    f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n\n"
+                    f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
+                    "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
     proof = output / "proof"
     completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
     words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
     status = words[0] if words else ""
-    failed = sorted({labels[label] for label in re.findall(
-        r"Assert failed in \S+: (known_\d+)", (proof / "logfile.txt").read_text(errors="replace"))
-        if label in labels}) if (proof / "logfile.txt").is_file() else []
+    failed = unknown_after_reset((proof / "logfile.txt").read_text(errors="replace"), labels, status) \
+        if (proof / "logfile.txt").is_file() else []
+    cover_status = None
+    if "data" in fetch:
+        cover_deck = output / "x_after_reset_cover.sby"
+        cover_deck.write_text(f"[options]\nmode cover\ndepth {COVER_DEPTH}\n\n[engines]\nsmtbmc yices\n\n[script]\n"
+                              f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
+                              "chformal -assert -remove\n\n"
+                              f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
+        cover = output / "cover"
+        commands.run(["sby", "-f", "-d", cover, cover_deck], cwd=output)
+        cover_words = (cover / "status").read_text().split() if (cover / "status").is_file() else []
+        cover_status = cover_words[0] if cover_words else "NOT_MEASURED"
+        if not fetch["strobes"]:
+            cover_status = "NOT_MEASURED"
+        row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"),
+            assumptions=["fetched word (known, when fetch valid) is a valid encoding of the declared ISA",
+                         *fetch["alignment"].get("expressed", [])])
+        reports += [cover_deck, *sorted(cover.glob("*.txt")), *sorted(cover.rglob("trace*.vcd"))]
+        if status == "PASS" and cover_status != "PASS":
+            status = "NOT_MEASURED"
     row.update(exit_code=completed.returncode if completed is not None else None,
                status=status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
                native_status=status, deck_path=str(deck), status_file=str(proof / "status"),
                checked_signals=len(labels), unknown_after_reset=failed)
+    row["assumptions"] = [
+        f"reset stimulus: {', '.join(f'{name} held at {level}' for name, level in sorted(levels.items()))} "
+        f"for {cycles} cycle(s); every flop starts X; afterwards every primary input is free but defined",
+        *(f"interface_payload_qualification: {name} may be X only while {value[0]} is known and inactive "
+          f"(declared active {'high' if value[1] else 'low'})" for name, value in sorted(qualified.items())),
+        *([f"{FETCH_CONVENTION}: fetched word at {fetch['data']} (known, when {fetch['valid']}) is a valid "
+           f"{fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding",
+           *(f"{FETCH_CONVENTION} EEI exclusion: {item}" for item in fetch["alignment"].get("expressed", []))]
+          if "data" in fetch else [])]
     reports += [model.with_suffix(".json"), output / "wrapper.sv", output / "known_signals.json", deck,
                 *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
-    detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} flop/output signals checked after "
+    detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
-              + (f"; X after reset: {', '.join(failed)}" if failed else "") + ".")
+              + (f"; X after reset: {', '.join(failed)}" if failed else "")
+              + ("; payload X accepted only while its strobe is known and inactive "
+                 "(convention interface_payload_qualification, from the interface declaration): "
+                 + ", ".join(f"{name} by {value[0]} (declared active {'high' if value[1] else 'low'})"
+                             for name, value in sorted(qualified.items()))
+                 if qualified else "")
+              + (f"; under disclosed convention {FETCH_CONVENTION}: every fetched word at {fetch['data']} "
+                 f"(when {fetch['valid']}) is a valid {fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding "
+                 f"(documents {', '.join(fetch['document_lines'])})"
+                 + ("; EEI-dependent behaviours the documents do not define are excluded: "
+                    + (", ".join(fetch["alignment"]["expressed"]) or "none expressible from declared bindings")
+                    + f" (documents/declaration {', '.join(fetch['alignment']['document_lines'])})"
+                    if fetch["alignment"].get("applied") else f"; EEI exclusions off: {fetch['alignment']['reason']}")
+                 + f"; vacuity covers (each store encoding fetched, then the write strobe active, within {COVER_DEPTH} steps): "
+                 f"{cover_status}"
+                 if "data" in fetch else "") + ".")
     if outside:
         detail += " OUT OF THIS PROOF SCOPE: " + "; ".join(
             f"{item['name']} ({item['reason']})" for item in row["out_of_scope_resets"]) + "."

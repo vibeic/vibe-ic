@@ -1,4 +1,4 @@
-"""Step 22 proves every flop and output known after the documented reset (Yosys xprop + SBY)."""
+"""The formal row proves every primary output known after the documented reset (Yosys xprop + SBY)."""
 import json
 import shutil
 import sys
@@ -72,6 +72,312 @@ def test_native_x_after_reset(tmp_path, defect):
     assert row["reset"] == {"levels": {"rst_n": 0}, "cycles": 1}
     if defect:
         assert row["unknown_after_reset"] and set(row["unknown_after_reset"]) <= {"o", "spare"}, row
+
+
+@pytest.mark.parametrize("observable", [False, True])
+def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable):
+    """A minimal-reset design: `data` has no reset and is loaded before `valid` lets it out."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    gate = "1'b1" if observable else "valid"
+    rtl.write_text(f"""module dut(input clk, rst_n, d, output q);
+  reg load, valid, data;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin load <= 0; valid <= 0; end
+    else begin load <= 1; valid <= load; end
+  always @(posedge clk) if (load) data <= d;
+  assign q = {gate} & data;
+endmodule
+""")
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["checked_signals"] == 1, result
+    assert row["status"] == ("FAIL" if observable else "PASS"), result
+    assert row["unknown_after_reset"] == (["q"] if observable else []), result
+
+
+def test_native_unreset_control_flop_still_fails_at_its_output(tmp_path):
+    """A mode flop left out of the reset holds its power-up value and steers an output: FAIL."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text("""module dut(input clk, rst_n, d, set, output busy);
+  reg q, mode;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) q <= 0; else q <= d;
+  always @(posedge clk) if (set) mode <= d;
+  assign busy = mode & q;
+endmodule
+""")
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["busy"], result
+
+
+def test_induction_step_failure_is_not_an_unknown_output():
+    from formal_x_after_reset import unknown_after_reset
+
+    log = ("SBY engine_0.induction: ##   0:00:02  Assert failed in vibeic_x_after_reset: known_1\n"
+           "SBY engine_0.basecase: ##   0:00:00  Assert failed in vibeic_x_after_reset: known_0\n")
+    labels = {"known_0": "o_wen", "known_1": "pwm_out"}
+    assert unknown_after_reset(log, labels, "PASS") == []
+    assert unknown_after_reset(log, labels, "FAIL") == ["o_wen"]
+
+
+_BUS = """module dut(input clk, rst_n, d, go, output reg we, output reg [1:0] addr);
+  reg [1:0] a;
+  always @(posedge clk) if (go) a <= {d, d};
+  STROBE
+  always @(posedge clk) addr <= PAYLOAD;
+endmodule
+"""
+_RESET_STROBE = "always @(posedge clk or negedge rst_n) if (!rst_n) we <= 0; else we <= go;"
+
+
+@pytest.mark.parametrize("case, strobe, payload, declared, status, unknown", [
+    ("payload X only while strobe inactive", _RESET_STROBE, "go ? {d, d} : a", True, "PASS", []),
+    ("payload X while strobe active", _RESET_STROBE, "a", True, "FAIL", ["addr"]),
+    # An unknown strobe never proves its payload inactive, so both fail.
+    ("strobe itself X", "always @(posedge clk) if (go) we <= d;", "go ? {d, d} : a", True, "FAIL", ["addr", "we"]),
+    ("no declared strobe relation", _RESET_STROBE, "go ? {d, d} : a", False, "FAIL", ["addr"]),
+])
+def test_native_payload_is_qualified_only_by_its_declared_strobe(tmp_path, case, strobe, payload, declared,
+                                                                 status, unknown):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(_BUS.replace("STROBE", strobe).replace("PAYLOAD", payload))
+    (tmp_path / "plugin_output").mkdir()
+    interface = {"bus": {"write_enable": "we", "write_enable_active": "high", "write_address": "addr"}} if declared else {}
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(interface))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == status and row["unknown_after_reset"] == unknown, (case, row)
+    assert row["payload_qualified_by_strobe"] == ({"addr": "we"} if declared else {}), case
+
+
+def test_payload_strobes_come_from_the_declared_interface_roles(tmp_path):
+    from formal_x_after_reset import payload_strobes
+
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps({"sram": {
+        "write_enable": "o_we", "write_enable_active": "high", "write_address": "o_wa", "write_data": "o_wd",
+        "read_address": "o_ra", "read_data": "i_rd"}, "bus": {"cmd_valid": "v", "cmd_valid_active": "low",
+        "cmd_data": "p"}, "aux": {"put_strobe": "s", "put_data": "q"}}))
+    found = payload_strobes(tmp_path, ["o_we", "o_wa", "o_wd", "o_ra", "v", "p", "s", "q"])
+    # "aux" declares no polarity for its strobe: there is no default, so q is not qualified.
+    assert found == {"o_wa": ("o_we", 1), "o_wd": ("o_we", 1), "p": ("v", 0)}
+
+
+_LOW_STROBE = """module dut(input clk, rst_n, go, d, output reg we_n, output reg [1:0] wd);
+  reg [1:0] a;
+  always @(posedge clk) if (go & d & !go) a <= {d, d};
+  always @(posedge clk) if (!rst_n) we_n <= 1; else we_n <= !go;
+  always @(posedge clk) if (!rst_n) wd <= 0; else wd <= go ? a : 2'b00;
+endmodule
+"""
+
+
+@pytest.mark.parametrize("polarity", [None, "low"])
+def test_native_active_low_strobe_without_declared_polarity_is_not_qualified(tmp_path, polarity):
+    """Review probe P5: wd is X while the active-low we_n is active; no default polarity may hide it."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(_LOW_STROBE)
+    bus = {"write_enable": "we_n", "write_data": "wd"}
+    if polarity:
+        bus["write_enable_active"] = polarity
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps({"bus": bus}))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["wd"], row
+    assert row["payload_qualified_by_strobe"] == ({"wd": "we_n"} if polarity else {}), row
+
+
+_CPU = """module dut(input clk, rst_n, go, input [31:0] instr, output reg we, output reg [7:0] wd);
+  reg [7:0] junk;
+  reg [31:0] ir;
+  reg v;
+  always @(posedge clk) if (!go && instr[0]) junk <= instr[15:8];
+  always @(posedge clk)
+    if (!rst_n) begin v <= 0; we <= 0; wd <= 0; end
+    else begin
+      v <= go; ir <= instr;
+      we <= v && (BAD || ir[6:0] == 7'h23);
+      wd <= (v && BAD) ? junk : ir[31:24];
+    end
+endmodule
+"""
+
+
+def _cpu_project(tmp_path, bad, *, bind=True, docs="| Base ISA | RV32I |\n"):
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(_CPU.replace("BAD", bad))
+    declaration = {"isa_extensions": ["I"], "bus": {"write_enable": "we", "write_enable_active": "high", "write_data": "wd"}}
+    if bind:
+        declaration["instruction_fetch"] = {"data": "ir", "valid": "v"}
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    (tmp_path / "input/docs").mkdir(parents=True)
+    (tmp_path / "input/docs/L2_architecture.md").write_text(docs)
+    return rtl
+
+
+@pytest.mark.parametrize("case, bad, bind, status, unknown", [
+    ("X only on an illegal encoding, convention applied", "(ir[1:0] == 2'b00)", True, "PASS", []),
+    ("X only on an illegal encoding, no fetch binding", "(ir[1:0] == 2'b00)", False, "FAIL", ["wd"]),
+    ("X on a legal instruction stays FAIL", "(ir[6:0] == 7'h33)", True, "FAIL", ["wd"]),
+])
+def test_native_declared_isa_fetch_convention(tmp_path, case, bad, bind, status, unknown):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _cpu_project(tmp_path, bad, bind=bind)
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == status and row["unknown_after_reset"] == unknown, (case, row)
+    convention = row["instruction_stream_convention"]
+    if bind:
+        assert convention["convention"] == "processor_instruction_stream_in_declared_isa", convention
+        assert convention["data"] == "ir" and convention["base"] == "rv32", convention
+        assert convention["vacuity_cover"] == "PASS", convention
+        assert "under disclosed convention" in result["detail"]
+    else:
+        assert convention["applied"] is False
+
+
+_PC = """module dut(input clk, rst_n, go, input [31:0] instr, output reg [3:0] pc, output reg we);
+  always @(posedge clk) if (go) pc <= pc + 4'd4;
+  always @(posedge clk) if (!rst_n) we <= 0; else we <= go;
+endmodule
+"""
+
+
+@pytest.mark.parametrize("bind", [False, True])
+def test_native_bound_primary_output_is_still_checked(tmp_path, bind):
+    """Review probe P4: pc is an unreset primary output; binding it as the fetch address must not hide it."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _cpu_project(tmp_path, "1'b0")
+    rtl.write_text(_PC)
+    declaration = {"isa_extensions": ["I"]}
+    if bind:
+        declaration["instruction_fetch"] = {"data": "instr", "valid": "go", "address": "pc"}
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["pc"], row
+    assert row["checked_signals"] == 2, row
+
+
+def test_wrapper_checks_a_bound_signal_that_is_a_primary_output():
+    """A bound primary output keeps its assertion; it is read from the fetch wires, connected once."""
+    from formal_x_after_reset import wrapper
+
+    fetch = {"signals": {"data": "ir", "valid": "v", "address": "pc"},
+             "encodings": [{"name": "add", "match": "0x00000033", "mask": "0xfe00707f"}],
+             "alignment": {"fetch_alignment_bytes": 4}}
+    text, labels = wrapper("dut", [("clk", 1), ("rst_n", 1)], [("pc", 4), ("we", 1)], {"rst_n": 0}, 1,
+                           fetch=fetch, exposed=[("ir", 32), ("v", 1), ("pc", 4)])
+    assert labels == {"known_0": "pc", "known_1": "we"}
+    assert text.count(".\\pc_x (") == 1 and ".\\pc_x (vibeic_xr_fetch_address_x)" in text
+    assert "wire [3:0] vibeic_xr_x_0 = vibeic_xr_fetch_address_x;" in text
+    assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
+
+
+_PIPE = """module dut(input clk, rst_n, go, input [31:0] instr, output reg we, output reg [7:0] wd);
+  reg [7:0] junk;
+  reg [31:0] ir, ir2;
+  reg v, v2, dv;
+  reg [1:0] da;
+  reg [2:0] df;
+  always @(posedge clk) if (!go && instr[0]) junk <= instr[15:8];
+  always @(posedge clk) if (go) ir <= instr;
+  always @(posedge clk) begin ir2 <= ir; da <= ir2[8:7]; df <= ir2[14:12]; end
+  always @(posedge clk)
+    if (!rst_n) begin v <= 0; v2 <= 0; dv <= 0; we <= 0; wd <= 0; end
+    else begin
+      v <= go; v2 <= v;
+      dv <= v2 && ir2[6:0] == 7'h23;
+      we <= dv;
+      wd <= (dv && df == 3'b000 && da == 2'b01 && v2 && ir2[6:0] == 7'h23 && ir2[14:12] == 3'b010) ? junk : 8'h00;
+    end
+endmodule
+"""
+
+
+def test_native_pipelined_legal_store_writing_x_fails_with_data_access_declared(tmp_path):
+    """Review probe P6: a legal, aligned sb x0,1(x0) followed by a sw writes X; a data_access binding excludes nothing."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _cpu_project(tmp_path, "1'b0")
+    rtl.write_text(_PIPE)
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    declaration["data_access"] = {"address": "da", "valid": "dv"}
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["wd"], row
+    assert row["instruction_stream_convention"]["convention"] == "processor_instruction_stream_in_declared_isa", row
+    assert not any("load/store" in item for item in row["assumptions"]), row
+
+
+def test_eei_exclusions_switch_off_on_declared_misaligned_behaviour_or_trap(tmp_path):
+    from formal_x_after_reset import instruction_fetch_assumption
+
+    _cpu_project(tmp_path, "1'b0")
+    assert instruction_fetch_assumption(tmp_path)["alignment"]["applied"] is True
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\nMisaligned loads are supported in hardware.\n")
+    assert "misaligned" in instruction_fetch_assumption(tmp_path)["alignment"]["reason"]
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\n")
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    declaration["WITH_CSR"] = 1
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    assert "trap" in instruction_fetch_assumption(tmp_path)["alignment"]["reason"]
+
+
+def test_fetch_convention_needs_declared_isa_binding_and_no_trap_promise(tmp_path):
+    from formal_x_after_reset import instruction_fetch_assumption
+
+    _cpu_project(tmp_path, "1'b0")
+    applied = instruction_fetch_assumption(tmp_path)
+    assert applied["document_lines"] == ["L2_architecture.md:1"]
+    assert {row["name"] for row in applied["encodings"]} >= {"add", "sw", "ecall"}
+    assert "fence.i" not in {row["name"] for row in applied["encodings"]}
+    (tmp_path / "input/docs/L2_architecture.md").write_text(
+        "| Base ISA | RV32I |\nIllegal instructions raise an illegal-instruction exception.\n")
+    assert "promise" in instruction_fetch_assumption(tmp_path)["not_applied"]
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\n")
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    declaration["isa_extensions"] = ["I", "Xvendor"]
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    assert "Xvendor" in instruction_fetch_assumption(tmp_path)["not_applied"]
 
 
 def test_no_documented_reset_forms_no_proof(tmp_path):
