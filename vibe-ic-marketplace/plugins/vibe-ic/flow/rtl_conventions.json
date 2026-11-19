@@ -304,5 +304,16 @@
     "active_level": "High unless the same interface object declares <operation>_<strobe role>_active as \"low\".",
     "timing": "Payload and strobe are judged in the same cycle.",
     "disclosure": "The X-after-reset detail names every qualified payload, its strobe, and this convention."
+  },
+  "processor_instruction_stream_in_declared_isa": {
+    "authority": "Leader ruling 2026-11-19: an illegal instruction is outside the documented operating domain; an environment assumption, never an erratum or a relaxed output check.",
+    "applies_when": [
+      "The documents declare the processor ISA: declaration.json isa_extensions plus a document line naming the base (RV32I or RV64I); both are cited in the proof record.",
+      "No input document line promises a trap or defined behaviour for illegal instructions (a line naming illegal instructions together with trap/exception/defined is a promise, and the convention does not apply).",
+      "declaration.json instruction_fetch binds the fetched word (data) and its acknowledge (valid) to signals of the elaborated top. Without that binding the convention does not apply; no signal is guessed by name."
+    ],
+    "assumption": "In every cycle where valid is known and 1 and data is known, data is a valid encoding of the declared ISA (flow/isa_encodings.json, selected by base and declared extensions). Memory and bus data that is not the bound fetch stays fully arbitrary. An unknown fetched word is not constrained.",
+    "vacuity": "A cover must reach a declared write strobe active after a fetched store encoding of the declared ISA; otherwise the row is NOT_MEASURED.",
+    "disclosure": "The proof record names the convention, the fetch binding, the ISA and the cited document lines; a PASS reads as PASS under this disclosed convention."
   }
 }

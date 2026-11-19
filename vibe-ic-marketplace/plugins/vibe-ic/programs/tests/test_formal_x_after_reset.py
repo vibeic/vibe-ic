@@ -180,6 +180,78 @@ def test_payload_strobes_come_from_the_declared_interface_roles(tmp_path):
     assert found == {"o_wa": ("o_we", 1), "o_wd": ("o_we", 1), "p": ("v", 0)}
 
 
+_CPU = """module dut(input clk, rst_n, go, input [31:0] instr, output reg we, output reg [7:0] wd);
+  reg [7:0] junk;
+  reg [31:0] ir;
+  reg v;
+  always @(posedge clk)
+    if (!rst_n) begin v <= 0; we <= 0; wd <= 0; end
+    else begin
+      v <= go; ir <= instr;
+      we <= v && (BAD || ir[6:0] == 7'h23);
+      wd <= (v && BAD) ? junk : ir[31:24];
+    end
+endmodule
+"""
+
+
+def _cpu_project(tmp_path, bad, *, bind=True, docs="| Base ISA | RV32I |\n"):
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(_CPU.replace("BAD", bad))
+    declaration = {"isa_extensions": ["I"], "bus": {"write_enable": "we", "write_data": "wd"}}
+    if bind:
+        declaration["instruction_fetch"] = {"data": "ir", "valid": "v"}
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    (tmp_path / "input/docs").mkdir(parents=True)
+    (tmp_path / "input/docs/L2_architecture.md").write_text(docs)
+    return rtl
+
+
+@pytest.mark.parametrize("case, bad, bind, status, unknown", [
+    ("X only on an illegal encoding, convention applied", "(ir[1:0] == 2'b00)", True, "PASS", []),
+    ("X only on an illegal encoding, no fetch binding", "(ir[1:0] == 2'b00)", False, "FAIL", ["wd"]),
+    ("X on a legal instruction stays FAIL", "(ir[6:0] == 7'h33)", True, "FAIL", ["wd"]),
+])
+def test_native_declared_isa_fetch_convention(tmp_path, case, bad, bind, status, unknown):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _cpu_project(tmp_path, bad, bind=bind)
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == status and row["unknown_after_reset"] == unknown, (case, row)
+    convention = row["instruction_stream_convention"]
+    if bind:
+        assert convention["convention"] == "processor_instruction_stream_in_declared_isa", convention
+        assert convention["data"] == "ir" and convention["base"] == "rv32", convention
+        assert convention["vacuity_cover"] == "PASS", convention
+        assert "under disclosed convention" in result["detail"]
+    else:
+        assert convention["applied"] is False
+
+
+def test_fetch_convention_needs_declared_isa_binding_and_no_trap_promise(tmp_path):
+    from formal_x_after_reset import instruction_fetch_assumption
+
+    _cpu_project(tmp_path, "1'b0")
+    applied = instruction_fetch_assumption(tmp_path)
+    assert applied["document_lines"] == ["L2_architecture.md:1"]
+    assert {row["name"] for row in applied["encodings"]} >= {"add", "sw", "ecall"}
+    assert "fence.i" not in {row["name"] for row in applied["encodings"]}
+    (tmp_path / "input/docs/L2_architecture.md").write_text(
+        "| Base ISA | RV32I |\nIllegal instructions raise an illegal-instruction exception.\n")
+    assert "promise" in instruction_fetch_assumption(tmp_path)["not_applied"]
+    (tmp_path / "input/docs/L2_architecture.md").write_text("| Base ISA | RV32I |\n")
+    declaration = json.loads((tmp_path / "plugin_output/declaration.json").read_text())
+    declaration["isa_extensions"] = ["I", "Xvendor"]
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    assert "Xvendor" in instruction_fetch_assumption(tmp_path)["not_applied"]
+
+
 def test_no_documented_reset_forms_no_proof(tmp_path):
     from formal_x_after_reset import prove
 
