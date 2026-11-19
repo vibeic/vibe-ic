@@ -116,3 +116,33 @@ def test_retained_native_metrics_survive_release_json_outputs(tmp_path, monkeypa
         assert audit['design_facts'][field] == value
     if not new_destination:
         assert (project / 'reports/phase3/foundry_handoff_audit.json').read_bytes() == audit_path.read_bytes()
+
+
+@pytest.mark.parametrize('sdc_text,expected,reason', [
+    ('set_units -time ns\ncreate_clock -name core -period 10 [get_ports {clk}]\n'
+     + ''.join(f'set_input_delay 2 -clock [get_clocks {{core}}] [get_ports {{{p}}}]\n'
+               for p in ('rst', *(f'x[{i}]' for i in range(32)), 'y')), 'PASS', None),
+    ('set_units -time ns\ncreate_clock -name core -period 10 [get_ports {clk}]\n',
+     'NOT_MEASURED', 'without one declared SDC input arrival'),
+    ('set_units -time ns\ncreate_clock -name core -period 10 [get_ports {clk}]\n'
+     'create_clock -name aux -period 20 [get_ports {rst}]\n', 'NOT_MEASURED', 'port clocks')])
+def test_a_declared_seed_whose_pattern_is_refused_is_not_measured(tmp_path, monkeypatch, sdc_text, expected, reason):
+    import _step5_trace_fixture as step5
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    step5.plant(project)
+    sdc = tmp_path / 'signoff.sdc'
+    sdc.write_text(sdc_text)
+    from librelane.common import Path as StatePath
+    state = State(state, overrides={DesignFormat.SDC: StatePath(str(sdc))})
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
+    config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
+    result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
+        {'delivery_target': 'foundry_handoff'}, state=state, config=config))
+    measurements = engine.measure(row['checks'], result.metrics, config, {'always': True}, project)
+    assert engine.evaluate(result, measurements) == expected, result
+    patterns = [item for item in result.native_steps if item['name'] == 'ate_pattern_gen']
+    if reason is None:
+        assert patterns == []
+    else:
+        assert patterns[0]['status'] == 'NOT_MEASURED' and reason in patterns[0]['detail']
+        assert patterns[0]['detail'].startswith('ATE patterns for 0 of 1 declared L10 seeds')
