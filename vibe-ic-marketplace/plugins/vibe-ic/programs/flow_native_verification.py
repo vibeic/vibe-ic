@@ -633,8 +633,11 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                             pg_pins.setdefault(master, {}).update({pin: direction.lower()
                                 for pin, (direction, use) in pins.items()
                                 if use in {"POWER", "GROUND"} and direction in {"INPUT", "OUTPUT", "INOUT"}})
-    physical = {name for name, kind in classes.items() if name in used
-                and (kind in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP "))}
+    def physical_only(names):
+        return {name for name in names if (kind := classes.get(name, "")) in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"}
+                or kind.startswith("ENDCAP ")}
+
+    physical = physical_only(used)
     corner = config.get("DEFAULT_CORNER", "")
     liberty, external_liberty, pad_liberty = [], [], []
     cell_rosters = {}
@@ -705,6 +708,8 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     pad_types -= physical
     if pad_types and state.get("pnl"):
         netlist = state["pnl"]
+        # The power view also carries the physical-only cells the logical netlist omits (well taps).
+        physical |= physical_only(netlist_used_cells(Path(netlist).read_text()))
     script = directory / "equivalence.eqy"
     source = eqy_script(top, rtl, Path(netlist), liberty[0], synthesis=config,
         views=directory, liberty_files=list(map(Path, liberty)), model_verilog=models,
