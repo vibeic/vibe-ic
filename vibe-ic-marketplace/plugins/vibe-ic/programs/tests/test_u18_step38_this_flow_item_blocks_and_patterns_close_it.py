@@ -339,7 +339,7 @@ def test_the_declared_sdc_arrival_moves_each_input_off_its_clock_edge(tmp_path):
     assert _rows(vec) == ["0 0_0 x -", "5000 1_0 x -", "7000 1_1 1 -", "10000 0_1 1 -",
                           "15000 1_1 1 -", "17000 1_0 0 -"]
     assert doc["input_arrival"]["ports"] == {"a": {"ns": "2", "trace_units": 2000}}
-    assert doc["input_arrival"]["sdc_sha256"] == ATE.sha256_file(sdc)
+    assert doc["input_arrival"]["sdc"] == str(sdc)
     assert doc["input_arrival"]["clocks"] == ["clk"]
     # The same trace without a declared SDC is the trace's own timestamps.
     assert ATE.write_pattern(wave, "tb/dut", _PORTS, vec)["status"] == "WROTE"

@@ -40,7 +40,7 @@ instant is a hold race the chip never sees. The arrival comes only from the
 SDC: an input that changes without one single declared arrival, a pulse
 narrower than its arrival (the pin would never see it), or an arrival that is
 not a whole number of trace time units refuses the pattern. Clocks are not
-moved. The pattern header names the SDC, its sha256 and each port's arrival.
+moved. The pattern header names the SDC and each port's arrival.
 
 Refusals are never silent: a port the trace does not carry, a scope the VCD
 does not declare, or a trace whose bytes no longer match the Step-5 record
@@ -257,13 +257,13 @@ _TIMESCALE_S = {"s": Decimal(1), "ms": Decimal("1e-3"), "us": Decimal("1e-6"),
 
 def declared_input_arrivals(sdc: Path, sdf_texts: List[str] = ()) -> Dict[str, Any]:
     """The design's declared tester input timing, read from its SDC by the
-    derivation the GLS bench bridge uses: {sdc, sdc_sha256, unit_source,
+    derivation the GLS bench bridge uses: {sdc, unit_source,
     clocks, arrival_ns {port: ns}}. ValueError when the SDC cannot be read."""
     import sdf_gate_sim as _gls
     clocks = _gls.declared_sdc_clocks(Path(sdc), list(sdf_texts))
     arrivals = _gls.bench_input_delays("`timescale 1ns/1ps", clocks, Path(sdc).read_text()) \
         if clocks.get("unit_s") else {}
-    return {"sdc": str(sdc), "sdc_sha256": sha256_file(Path(sdc)),
+    return {"sdc": str(sdc),
             "unit_source": clocks.get("unit_source"), "clocks": sorted(clocks["clocks_s"]),
             "arrival_ns": dict(sorted(arrivals.items()))}
 
@@ -296,7 +296,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
             tick = Decimal(words[:-len(unit)]) * _TIMESCALE_S[unit]
         except (TypeError, ArithmeticError, KeyError):
             return {"status": "REFUSED", "reason": f"the trace timescale {timescale!r} is not a time"}
-        arrival = {k: declared[k] for k in ("sdc", "sdc_sha256", "unit_source", "clocks")}
+        arrival = {k: declared[k] for k in ("sdc", "unit_source", "clocks")}
         arrival["ports"] = {}
         for name, vid, _w in cols["drive"]:
             if name in declared["clocks"]:
