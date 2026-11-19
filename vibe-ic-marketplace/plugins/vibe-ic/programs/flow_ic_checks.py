@@ -384,7 +384,7 @@ class GlitchNoise(Step):
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
             analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
         # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
-        # side on the container's CPUs, every deck stopped at the run's wall time.
+        # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
         pending = [(case, (key, spef, libraries, slews))
                    for corner, spef, cases, libraries, key, _, slews in analysed
                    for case in cases if case.get("reason") == "pending"]
@@ -401,7 +401,7 @@ class GlitchNoise(Step):
                     report["spice_correlation"] = glitch.correlate(
                         spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
                         self.config["GND_PIN"], root / "spice", deck_run, slews=slews,
-                        workers=container_cpus(), seconds=600)
+                        workers=container_cpus(), seconds=None)
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1

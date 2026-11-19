@@ -173,7 +173,7 @@ def recover(project: Path, *, cut_rel: str, tv_rel: str, coverage_rel: str,
         if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$./-]*", name):
             raise ValueError("unsupported SAT target identifier")
         script += (f"log OUTPUT_ACTIVATION {i} {name} {level}\n"
-                   f"sat -timeout 5 {fixed} -set \\{name} {level} -show-inputs "
+                   f"sat {fixed} -set \\{name} {level} -show-inputs "
                    f"-dump_json {ctr}/vector_{i:04d}.json {top}\n")
     (work / "run.ys").write_text(script)
     command = f"yosys -Q -T -s {shlex.quote(ctr + '/run.ys')} > {shlex.quote(ctr + '/yosys.log')} 2>&1"

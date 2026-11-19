@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from pathlib import Path
@@ -144,7 +145,7 @@ def selfcheck_lint(rtl: str, top: Optional[str] = None,
             cmd += ["--top-module", top]
         cmd += (extra_args or [])
         cmd += files
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = _pr.run(cmd, capture_output=True, text=True)
         raw = (proc.stdout or "") + (proc.stderr or "")
         diags = _parse_diags(raw)
         codes = sorted({d["code"] for d in diags if d["code"]})
@@ -159,7 +160,7 @@ def selfcheck_lint(rtl: str, top: Optional[str] = None,
             "raw": raw[-4000:],
             "skip_reason": None,
         }
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, _pr.Stalled):
         return {"status": "SKIP", "returncode": None, "warnings": [],
                 "n_warnings": 0, "codes": [], "verilator": binpath, "raw": "",
                 "skip_reason": "verilator timed out"}

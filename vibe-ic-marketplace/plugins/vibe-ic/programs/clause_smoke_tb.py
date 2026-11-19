@@ -84,6 +84,7 @@ import json
 import re
 import shutil
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from dataclasses import dataclass
@@ -402,10 +403,10 @@ def build_clause_tb(top: str, ports: List["_SRC.Port"],
 # ---------------------------------------------------------------------------
 def _run(cmd: List[str], timeout: int = 120) -> Tuple[int, str, str]:
     try:
-        cp = subprocess.run(cmd, capture_output=True, text=True,
-                            timeout=timeout)
+        cp = _pr.run(cmd, capture_output=True, text=True,
+                            hard_ceiling_s=float(timeout))
         return cp.returncode, cp.stdout, cp.stderr
-    except subprocess.TimeoutExpired as e:
+    except (subprocess.TimeoutExpired, _pr.Stalled) as e:
         out = e.stdout
         if isinstance(out, bytes):
             out = out.decode("utf-8", "replace")

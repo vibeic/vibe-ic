@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -282,7 +283,7 @@ def execute(project, declared, *, netlist, config, pdk_root, directory, timeout_
     try:
         report.update(simulate(worst, facts, declared, value, Path(pdk_root) / config["PDK"], Path(directory), n,
                                timeout_s=timeout_s))
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, _pr.Stalled):
         return {**report, "reason": f"ngspice run budget {timeout_s} s reached"}
     except (RuntimeError, OSError) as exc:
         return {**report, "reason": f"ngspice deck not run: {exc}"}
@@ -315,7 +316,7 @@ def simulate(group, facts, declared, value, pdk, directory, n_switching, *, time
                         directory / "models_ngspice.sp")
     sp = directory / "sso_worst_group.sp"
     sp.write_text(deck(group, facts, declared, value, spice, models["path"], n_switching))
-    run = subprocess.run(["ngspice", "-b", sp.name], capture_output=True, text=True, timeout=timeout_s, cwd=directory)
+    run = _pr.run(["ngspice", "-b", sp.name], capture_output=True, text=True, hard_ceiling_s=float(timeout_s), cwd=directory)
     log = directory / "sso_worst_group.log"
     log.write_text(run.stdout + run.stderr)
     measured = _measures(run.stdout + run.stderr)

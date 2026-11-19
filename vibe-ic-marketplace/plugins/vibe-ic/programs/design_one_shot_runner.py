@@ -804,7 +804,10 @@ def _run_stage_in_mounted_image(argv: List[str], run_dir: Path,
     for d in _bind_dirs_for(argv, run_dir):
         binds += ["-v", "%s:%s" % (d, d)]
     inner = " ".join(_shlex.quote(str(t)) for t in argv)
-    cmd = ["docker", "run", *_vtmp.docker_mounts(), "--rm",
+    import _docker_watchdog as _dwd
+    import _watchdog as _wd
+    cname = _dwd.ephemeral_container_name("vibeic_sim")
+    cmd = ["docker", "run", *_vtmp.docker_mounts(), "--rm", "--name", cname,
            # The plugin's standing ceiling. A container with no cgroup limit
            # does not share the host's memory, it IS the host's memory.
            *_dmem.docker_memory_flags(),
@@ -824,14 +827,16 @@ def _run_stage_in_mounted_image(argv: List[str], run_dir: Path,
     cmd += binds
     cmd += [image, "-lc",
             "export PATH=%s/bin:$PATH && %s" % (TOOLS_IN_CONTAINER, inner)]
-    try:
-        cp = subprocess.run(cmd, capture_output=True, text=True,
-                            timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return 124, "", ("mounted-image dispatch exceeded %ss" % timeout)
-    except Exception:                                        # noqa: BLE001
+    # No clock (vibe-ic#2051): the simulator runs until it finishes and is
+    # reaped (by container identity) only when its CPU and output sit still.
+    # `timeout` is recorded as the budget, never a kill.
+    res = _wd.run_host_supervised(
+        cmd, kill=_dwd.ephemeral_container_reap(cname),
+        cpu_probe=_dwd.ephemeral_container_cpu_probe(cname),
+        hard_ceiling_s=float(timeout))
+    if res.outcome == "launch_error":
         return None                        # docker itself is not usable here
-    return cp.returncode, cp.stdout or "", cp.stderr or ""
+    return res.rc, res.out or "", res.err or ""
 
 
 def _run_sim_stage(argv: List[str], run_dir: Path, container: str,
@@ -917,7 +922,9 @@ def _run_iverilog_stage(argv: List[str], run_dir: Path, container: str,
                       for tok in argv)
     cmd = (f"cd {_shlex.quote(c_dir)} && "
            f"export PATH={TOOLS_IN_CONTAINER}/bin:$PATH && {c_argv}")
-    rc, out, err = _docker_exec(container, cmd, timeout=timeout)
+    # Supervised by progress, not by `timeout` (vibe-ic#2051): a long
+    # simulation of a large design is not stopped by a clock we chose.
+    rc, out, err = _docker_exec(container, cmd, timeout=timeout, marker=c_dir)
     return (rc, _container_text_to_host(out, container),
             _container_text_to_host(err, container))
 
