@@ -87,3 +87,25 @@ def test_actual_synthesized_access_proof_and_counterexample(tmp_path, bypass):
         {'requires_security': True, 'digital_physical': True, 'analog_physical': False, 'assembly_only': False, 'child_has_digital': False, 'child_has_analog': False}, tmp_path)
     assert engine.evaluate(engine.ToolResult(**result), checks) == ('FAIL' if bypass else 'PASS')
     assert implemented.is_file()
+
+
+@pytest.mark.parametrize('name,metric,folder', [
+    ('implemented_security_and_debug_access', 'scan_debug_access_violations', 'phase3/stage3/formal/security'),
+    ('requirement_derived_security_verification', 'security_counterexample_failures', 'phase2/stage1/formal/security')])
+@pytest.mark.skipif(not all(shutil.which(name) for name in ('yosys', 'sby', 'yices-smt2')),
+                    reason='Native synthesis and formal tools required')
+def test_security_rows_count_only_their_decks(tmp_path, monkeypatch, name, metric, folder):
+    """The generic RTL reset proof belongs to the formal verification row, not to a security count."""
+    import formal_x_after_reset
+    subject(tmp_path)
+    if folder != 'phase3/stage3/formal/security':
+        shutil.copytree(tmp_path / 'phase3/stage3/formal/security', tmp_path / folder)
+    unknown = {'name': formal_x_after_reset.NAME, 'ran': True, 'exit_code': 2, 'status': 'FAIL',
+               'task': formal_x_after_reset.KEY, 'mode': 'prove', 'detail': 'X after reset: q.'}
+    monkeypatch.setattr(formal_x_after_reset, 'prove',
+                        lambda *args: {'row': unknown, 'reports': [], 'detail': 'X-after-reset FAIL'})
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == name)
+    tool = engine.choose_tool(row['tool'], {'has_digital': True, 'has_analog': False})
+    result = adapters.execute(tmp_path, tmp_path / 'step', tool, {})
+    assert result['metrics'][metric] == 0, result
+    assert formal_x_after_reset.NAME not in [step['name'] for step in result['native_steps']]
