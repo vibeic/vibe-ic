@@ -2,8 +2,14 @@
 
 Every flip-flop starts unknown (X). The documented resets are held at their
 active level for the documented number of cycles; afterwards every input is
-free but defined. SymbiYosys then proves that no flip-flop and no primary
-output is X on any cycle after release. The verdict is SBY's own status.
+free but defined. SymbiYosys then proves that no primary output is X on any
+cycle after release. The verdict is SBY's own status.
+
+Internal flip-flops are not asserted: a register the design leaves out of its
+reset (a documented minimal-reset strategy, a datapath loaded before use) is
+a finding, never a blocking requirement (flow/rtl_conventions.json
+register_initial_value.physical_delivery). An unknown that matters reaches an
+output and fails there.
 """
 from __future__ import annotations
 
@@ -58,7 +64,7 @@ def _id(name):
 
 
 def wrapper(top, inputs, unknown, levels, cycles, clock=None):
-    """The reset sequence and one assertion per X mask (outputs and exposed flops)."""
+    """The reset sequence and one assertion per output X mask."""
     reset_steps = 2 * cycles if clock else cycles
     width = max(1, reset_steps.bit_length())
     lines = [f"module {WRAPPER} (" + ", ".join(_id(name) for name, _ in inputs) + ");"]
@@ -141,7 +147,7 @@ def prove(project, directory, commands, rtl_inputs):
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
-            "expose -dff\nmemory_map\nasync2sync\n"
+            "memory_map\nasync2sync\n"
             "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
         elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
@@ -233,7 +239,7 @@ def prove(project, directory, commands, rtl_inputs):
                checked_signals=len(labels), unknown_after_reset=failed)
     reports += [model.with_suffix(".json"), output / "wrapper.sv", output / "known_signals.json", deck,
                 *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
-    detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} flop/output signals checked after "
+    detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
               + (f"; X after reset: {', '.join(failed)}" if failed else "") + ".")
     if outside:

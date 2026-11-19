@@ -1,4 +1,4 @@
-"""Step 22 proves every flop and output known after the documented reset (Yosys xprop + SBY)."""
+"""The formal row proves every primary output known after the documented reset (Yosys xprop + SBY)."""
 import json
 import shutil
 import sys
@@ -72,6 +72,33 @@ def test_native_x_after_reset(tmp_path, defect):
     assert row["reset"] == {"levels": {"rst_n": 0}, "cycles": 1}
     if defect:
         assert row["unknown_after_reset"] and set(row["unknown_after_reset"]) <= {"o", "spare"}, row
+
+
+@pytest.mark.parametrize("observable", [False, True])
+def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable):
+    """A minimal-reset design: `data` has no reset and is loaded before `valid` lets it out."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    gate = "1'b1" if observable else "valid"
+    rtl.write_text(f"""module dut(input clk, rst_n, d, output q);
+  reg load, valid, data;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin load <= 0; valid <= 0; end
+    else begin load <= 1; valid <= load; end
+  always @(posedge clk) if (load) data <= d;
+  assign q = {gate} & data;
+endmodule
+""")
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["checked_signals"] == 1, result
+    assert row["status"] == ("FAIL" if observable else "PASS"), result
+    assert row["unknown_after_reset"] == (["q"] if observable else []), result
 
 
 def test_no_documented_reset_forms_no_proof(tmp_path):
