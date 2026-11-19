@@ -58,57 +58,49 @@
      "name": "lb",
      "match": "0x00000003",
      "mask": "0x0000707f",
-     "access_bytes": 1,
      "class": "load"
     },
     {
      "name": "lh",
      "match": "0x00001003",
      "mask": "0x0000707f",
-     "access_bytes": 2,
      "class": "load"
     },
     {
      "name": "lw",
      "match": "0x00002003",
      "mask": "0x0000707f",
-     "access_bytes": 4,
      "class": "load"
     },
     {
      "name": "lbu",
      "match": "0x00004003",
      "mask": "0x0000707f",
-     "access_bytes": 1,
      "class": "load"
     },
     {
      "name": "lhu",
      "match": "0x00005003",
      "mask": "0x0000707f",
-     "access_bytes": 2,
      "class": "load"
     },
     {
      "name": "sb",
      "match": "0x00000023",
      "mask": "0x0000707f",
-     "class": "store",
-     "access_bytes": 1
+     "class": "store"
     },
     {
      "name": "sh",
      "match": "0x00001023",
      "mask": "0x0000707f",
-     "class": "store",
-     "access_bytes": 2
+     "class": "store"
     },
     {
      "name": "sw",
      "match": "0x00002023",
      "mask": "0x0000707f",
-     "class": "store",
-     "access_bytes": 4
+     "class": "store"
     },
     {
      "name": "addi",

@@ -6,13 +6,14 @@ free but defined. SymbiYosys then proves that no primary output is X on any
 cycle after release. The verdict is SBY's own status.
 
 A declared interface payload (address/data) may be X only in a cycle where its
-own declared strobe is proven known and inactive (flow/rtl_conventions.json
-interface_payload_qualification, a convention named in the detail). A payload
-without a declared strobe is asserted like every other output.
+own declared strobe, with its declared active level, is proven known and
+inactive (flow/rtl_conventions.json interface_payload_qualification, a
+convention named in the detail). A payload without a declared strobe and
+polarity is asserted like every other output.
 
 Internal flip-flops are not asserted: a register the design leaves out of its
 reset (a documented minimal-reset strategy, a datapath loaded before use) is
-a finding, never a blocking requirement (flow/rtl_conventions.json
+not a blocking requirement (flow/rtl_conventions.json
 register_initial_value.physical_delivery). An unknown that matters reaches an
 output and fails there.
 """
@@ -55,7 +56,9 @@ def payload_strobes(project, outputs):
     """{payload output: (strobe output, active level)} from the interface declaration.
 
     The roles come from flow/rtl_conventions.json; the ports from the design's
-    plugin_output/declaration.json. Only declared top outputs take part."""
+    plugin_output/declaration.json. Only declared top outputs take part, and only
+    a strobe whose active level is declared (<key>_active: high|low); there is no
+    default polarity."""
     conventions = json.loads((Path(__file__).resolve().parents[1] / "flow/rtl_conventions.json").read_text())
     rule = conventions.get("interface_payload_qualification") or {}
     strobes, payloads = rule.get("strobe_roles", []), rule.get("payload_roles", [])
@@ -78,7 +81,10 @@ def payload_strobes(project, outputs):
             operation, _, role = key.rpartition("_")
             if not operation or role not in strobes:
                 continue
-            level = 0 if str(node.get(f"{key}_active", "high")).lower() == "low" else 1
+            polarity = str(node.get(f"{key}_active", "")).lower()
+            if polarity not in {"high", "low"}:
+                continue
+            level = int(polarity == "high")
             for other, payload in names.items():
                 prefix, _, kind = other.rpartition("_")
                 if prefix == operation and kind in payloads and payload != strobe:
@@ -147,10 +153,6 @@ def instruction_fetch_assumption(project):
         if isinstance(fetch.get("address"), str):
             signals["address"] = fetch["address"]
             alignment["expressed"].append("control-transfer target (fetch address) aligned")
-        access = declaration.get("data_access")
-        if isinstance(access, dict) and isinstance(access.get("address"), str) and isinstance(access.get("valid"), str):
-            signals["daddr"], signals["dvalid"] = access["address"], access["valid"]
-            alignment["expressed"].append("load/store effective address naturally aligned")
     return {"convention": FETCH_CONVENTION, "base": base, "extensions": list(extensions),
             "data": fetch["data"], "valid": fetch["valid"], "document_lines": citations[:4],
             "encodings": encodings, "signals": signals, "alignment": alignment}
@@ -171,6 +173,17 @@ def _ports(document):
     unknown = [(name[:-2], len(port["bits"])) for name, port in ports.items()
                if port["direction"] == "output" and name.endswith("_x") and name[:-2] + "_d" in ports]
     return top, inputs, unknown
+
+
+def _output_names(path):
+    """Output port names of the top module before `expose` added any port."""
+    try:
+        modules = json.loads(Path(path).read_text()).get("modules", {})
+    except (OSError, ValueError):
+        return None
+    tops = [body for body in modules.values() if str(body.get("attributes", {}).get("top", "0")).strip("0")]
+    body = tops[0] if len(tops) == 1 else next(iter(modules.values())) if len(modules) == 1 else {}
+    return {name for name, port in body.get("ports", {}).items() if port["direction"] == "output"}
 
 
 def _id(name):
@@ -210,12 +223,21 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
         tag = tags[name]
         lines += [f"  wire [{width_ - 1}:0] vibeic_xr_fetch_{tag}_d, vibeic_xr_fetch_{tag}_x;"]
         connections += [f".{_id(name + '_d')}(vibeic_xr_fetch_{tag}_d)", f".{_id(name + '_x')}(vibeic_xr_fetch_{tag}_x)"]
+    bound = {name for name, _ in exposed}
     for index, (name, width_) in enumerate(unknown):
-        lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
-        connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
+        # A bound signal that is itself a primary output is still checked; its
+        # ports are already connected to the fetch wires above.
+        if name in bound:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index} = vibeic_xr_fetch_{tags[name]}_x;")
+        else:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
+            connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
         if name in strobes or (fetch and name in {strobe for strobe, _ in (fetch.get("strobes") or [])}):
-            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index};")
-            connections.append(f".{_id(name + '_d')}(vibeic_xr_d_{index})")
+            if name in bound:
+                lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index} = vibeic_xr_fetch_{tags[name]}_d;")
+            else:
+                lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index};")
+                connections.append(f".{_id(name + '_d')}(vibeic_xr_d_{index})")
         labels[f"known_{index}"] = name
     lines.append(f"  {_id(top)}vibeic_xr_dut (" + ", ".join(connections) + ");")
     if fetch and exposed:
@@ -225,24 +247,11 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
         def matches(word, row):
             return f"(({word} & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
         lines += [f"  wire vibeic_xr_fetched = vibeic_xr_released && {fetched};",
-                  f"  always @* if (vibeic_xr_fetched) declared_isa: assume ({legal});",
-                  "  reg [31:0] vibeic_xr_insn = 0;",
-                  "  reg vibeic_xr_insn_known = 0;",
-                  "  always @($global_clock) if (vibeic_xr_fetched) begin vibeic_xr_insn <= vibeic_xr_fetch_data_d; "
-                  "vibeic_xr_insn_known <= 1; end"]
-        bound = set(tags.values())
-        if "address" in bound:
+                  f"  always @* if (vibeic_xr_fetched) declared_isa: assume ({legal});"]
+        if "address" in set(tags.values()):
             low = fetch["alignment"]["fetch_alignment_bytes"].bit_length() - 2
             lines.append("  always @* if (vibeic_xr_released && vibeic_xr_fetch_valid_d && vibeic_xr_fetch_valid_x == 0 && "
                          f"vibeic_xr_fetch_address_x[{low}:0] == 0) fetch_aligned: assume (vibeic_xr_fetch_address_d[{low}:0] == 0);")
-        if {"daddr", "dvalid"} <= bound:
-            for row in fetch["encodings"]:
-                if row.get("access_bytes", 1) > 1:
-                    low = row["access_bytes"].bit_length() - 2
-                    lines.append(f"  always @* if (vibeic_xr_released && vibeic_xr_insn_known && {matches('vibeic_xr_insn', row)} && "
-                                 "vibeic_xr_fetch_dvalid_d && vibeic_xr_fetch_dvalid_x == 0 && "
-                                 f"vibeic_xr_fetch_daddr_x[{low}:0] == 0) aligned_{_label(row['name'])}: "
-                                 f"assume (vibeic_xr_fetch_daddr_d[{low}:0] == 0);")
         for row in fetch["encodings"]:
             if row.get("class") != "store":
                 continue
@@ -312,6 +321,7 @@ def prove(project, directory, commands, rtl_inputs):
     output = Path(directory) / "x_after_reset"
     output.mkdir(parents=True, exist_ok=True)
     model, script = output / "design_xprop.il", output / "xprop.ys"
+    primary_ports = output / "design_before_expose.json"
     includes = " ".join(f"-I {path}" for path in sorted({Path(path).parent for path in files}))
     sources = " ".join(map(str, files))
     frontends = [f"read_verilog -sv {includes} {sources}\nhierarchy -top {top} "
@@ -326,7 +336,8 @@ def prove(project, directory, commands, rtl_inputs):
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
-            + ("expose " + " ".join(f"w:{name}" for name in fetch["signals"].values()) + "\n" if "data" in fetch else "")
+            + (f"write_json {primary_ports}\nexpose " + " ".join(f"w:{name}" for name in fetch["signals"].values()) + "\n"
+               if "data" in fetch else "")
             + "memory_map\nasync2sync\n"
             "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
@@ -350,7 +361,10 @@ def prove(project, directory, commands, rtl_inputs):
     if "data" in fetch and len(exposed) != len(fetch["signals"]):
         fetch = {"not_applied": "the declared bindings " + ", ".join(sorted(fetch["signals"].values()))
                                 + f" are not all signals of {top}"}
-    unknown = [item for item in unknown if item not in exposed]
+    # Only internal wires made visible by `expose` leave the checked set; a bound
+    # signal that is a primary output of the design is asserted like any output.
+    primary = _output_names(primary_ports) if exposed else set()
+    unknown = [item for item in unknown if item not in exposed or primary is None or item[0] in primary]
     if "data" not in fetch:
         exposed = []
     if module is None:
@@ -453,6 +467,15 @@ def prove(project, directory, commands, rtl_inputs):
                status=status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
                native_status=status, deck_path=str(deck), status_file=str(proof / "status"),
                checked_signals=len(labels), unknown_after_reset=failed)
+    row["assumptions"] = [
+        f"reset stimulus: {', '.join(f'{name} held at {level}' for name, level in sorted(levels.items()))} "
+        f"for {cycles} cycle(s); every flop starts X; afterwards every primary input is free but defined",
+        *(f"interface_payload_qualification: {name} may be X only while {value[0]} is known and inactive "
+          f"(declared active {'high' if value[1] else 'low'})" for name, value in sorted(qualified.items())),
+        *([f"{FETCH_CONVENTION}: fetched word at {fetch['data']} (known, when {fetch['valid']}) is a valid "
+           f"{fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding",
+           *(f"{FETCH_CONVENTION} EEI exclusion: {item}" for item in fetch["alignment"].get("expressed", []))]
+          if "data" in fetch else [])]
     reports += [model.with_suffix(".json"), output / "wrapper.sv", output / "known_signals.json", deck,
                 *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
     detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
@@ -460,7 +483,8 @@ def prove(project, directory, commands, rtl_inputs):
               + (f"; X after reset: {', '.join(failed)}" if failed else "")
               + ("; payload X accepted only while its strobe is known and inactive "
                  "(convention interface_payload_qualification, from the interface declaration): "
-                 + ", ".join(f"{name} by {value[0]}" for name, value in sorted(qualified.items()))
+                 + ", ".join(f"{name} by {value[0]} (declared active {'high' if value[1] else 'low'})"
+                             for name, value in sorted(qualified.items()))
                  if qualified else "")
               + (f"; under disclosed convention {FETCH_CONVENTION}: every fetched word at {fetch['data']} "
                  f"(when {fetch['valid']}) is a valid {fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding "
