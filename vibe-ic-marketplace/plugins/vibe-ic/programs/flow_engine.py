@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 TABLE = HERE.parent / "flow/steps.json"
+FLOW109 = HERE.parent / "flow/flow109.json"
 REVIEW_ROUTING = HERE.parent / "benchmark/CAPTURE_ROUTING.json"
 COMPARE = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
            ">=": operator.ge, "==": operator.eq, "eq": operator.eq}
@@ -1017,9 +1018,41 @@ def evaluate(tool: ToolResult, measurements: list) -> str:
     return "PASS"
 
 
+def release_dependency_verdict(project: Path, row: dict, selection=None) -> tuple[str | None, str]:
+    """The release row's own declared acceptance dependencies (flow109 acceptance_deps).
+
+    Returns FAIL when a dependency failed, else NOT_MEASURED when one is not measured or has
+    no result, else None; with the dependencies' step numbers and names. A dependency outside
+    ``selection`` (the route's complete selection) does not apply; without a selection every
+    declared dependency applies."""
+    registry = (row.get("legacy_id") or {}).get("registry")
+    declared = next((item.get("acceptance_deps") or [] for item in read_json(FLOW109).get("rows", [])
+                     if item.get("id") == registry), [])
+    steps = read_json(TABLE)["steps"]
+    by_registry = {(step.get("legacy_id") or {}).get("registry"): (index, step)
+                   for index, step in enumerate(steps, 1)}
+    failed, unmeasured = [], []
+    for item in declared:
+        if item not in by_registry:
+            continue
+        number, step = by_registry[item]
+        if selection is not None and step["name"] not in selection:
+            continue
+        status = read_json(project / "steps" / step["name"] / "result.json").get("status", "NOT_MEASURED")
+        label = f"step {number} {step['title']} {status}"
+        if status == "FAIL":
+            failed.append(label)
+        elif status not in {"PASS", "PASS_WITH_WAIVERS"}:
+            unmeasured.append(label)
+    if failed or unmeasured:
+        verdict = "FAIL" if failed else "NOT_MEASURED"
+        return verdict, "Declared acceptance dependencies not passed: " + "; ".join(failed + unmeasured) + "."
+    return None, ""
+
+
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
-                previous=None, workload_result=None):
+                previous=None, workload_result=None, selection=None):
     finishing = time.perf_counter()
     directory = project / "steps" / row["name"]
     kind = tool["kind"]
@@ -1184,6 +1217,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                       approved_waivers=native.metrics.get("approved_waivers", []),
                       native_result={"status": status, "metrics": observed,
                                      "native_steps": native.native_steps, "tool_exit_code": native.exit_code})
+    if row["name"] == "design_release" and result["status"] != "FAIL":
+        verdict, reason = release_dependency_verdict(project, row, selection)
+        if verdict:
+            result.update(status=verdict, detail=(result["detail"] + " " + reason).strip())
     if row["name"] == "design_release" and tool.get("destination"):
         from signoff_waivers import release_record
         destination = project / tool["destination"]
@@ -1355,7 +1392,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 workload_result = activity
         result = finish_step(project, row, tool, native, context["config"], features,
             elapsed=context["elapsed"], preparation=context["preparation"],
-            previous=context.get("previous"), workload_result=workload_result)
+            previous=context.get("previous"), workload_result=workload_result,
+            selection={item["name"] for item in complete_selection})
         try:
             current_rtl = rtl_inputs(project)
             measured_rtl = context["rtl_inputs"]
