@@ -3433,6 +3433,16 @@ with a single full-width ripple carry as the dominant term of its worst path
    — with `xor`/`xnor` sums between them, and their summed delay dominates.
    And compute a SHARED sum ONCE: a value several consumers each recompute puts
    the same add on several paths, and the worst of them decides the corner.
+   And give EVERY wide add on a register-to-register path the fast structure,
+   not only the one on the loop you analysed: a plain TWO-operand add does not
+   match the shape above, so off-loop modular sums — a hash core's feed-forward
+   into its chaining state, an accumulate-into-result on the completion edge, a
+   base-plus-offset address — are the ones left as `+`, and once the loop's add
+   is fast the worst path moves to them. When the clock target is tight and the
+   design already has a fast adder, route every wide modular sum through that
+   one function or module, then confirm on the slow-corner STA that no worst
+   path still runs through a word-long majority chain, plus an equivalence or
+   known-answer check.
    A SYNTHESIS KNOB IS NOT THIS REMEDY — `tools/vibeic-eda/FIX_STATUS.md`
    records an A/B where a declared prefix-adder map did restructure the routed
    ripple and the sign-off corner still did not close, while total negative

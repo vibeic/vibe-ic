@@ -69,6 +69,10 @@ def native_activity(rows):
         fanout = measured.get("design__max_fanout_violation__count")
         if isinstance(fanout, (int, float)) and math.isfinite(fanout):
             activity["fanout_violations"] = fanout
+        setup = measured.get("timing__setup__ws")
+        if isinstance(setup, (int, float)) and math.isfinite(setup):
+            # The last measurement is the routed one; the original limit is 0 ns.
+            activity["setup_violated"] = setup < 0
     if em:
         activity["em_worst_utilization_pct"] = max(em)
     for call in calls:
@@ -237,7 +241,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
               "knob_families": ["minimum drive exclusion", "recover_power", "resizer max utilization",
                                 "candidate cell sizing area/leakage limits"],
               "native_activity": activity}
-    if any(name == "synthesis_area_2" for name, _ in candidates):
+    if any(name in ("synthesis_area_2", "synthesis_delay") for name, _ in candidates):
         report["knob_families"].append("synthesis strategy")
     if any(name.startswith("compact") for name, _ in candidates):
         report["knob_families"].append("compact mapping and floorplan")

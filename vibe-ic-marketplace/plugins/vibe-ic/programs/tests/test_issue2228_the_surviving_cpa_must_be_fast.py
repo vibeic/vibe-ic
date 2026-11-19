@@ -150,3 +150,18 @@ def test_the_section_stays_chip_agnostic():
                 f"generalised text was measured to author the same "
                 f"micro-architecture, so a design name costs a reader and "
                 f"buys nothing (vibe-ic#2178).")
+
+
+def test_every_wide_two_operand_add_reuses_the_fast_adder():
+    """The shape trigger (three or more operands, or a sum feeding a sum) does
+    not fire on a plain two-operand add, and that is the add an author leaves
+    as `+` once the loop's adder is fast. The section states the rule without
+    worked numbers (vibe-ic#2178)."""
+    for name, (path, heading) in SITES.items():
+        low = " ".join(_section(path, heading).lower().split())
+        assert "every wide add on a register-to-register path" in low, name
+        assert "two-operand add" in low, name
+        assert "feed-forward" in low, name
+        assert "fast adder" in low, name
+        assert not re.search(r"-\d+\.\d+ ns", low), (
+            f"{name}: worked slack numbers are back in the section (vibe-ic#2178)")

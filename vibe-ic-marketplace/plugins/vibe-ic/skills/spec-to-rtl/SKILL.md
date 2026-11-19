@@ -705,6 +705,19 @@ with a single full-width ripple carry as the dominant term of its worst path
    same remedy: the fast add is worth little while a slow copy of it survives
    somewhere else.
 
+   **And give EVERY wide add on a register-to-register path the fast
+   structure, not only the one on the loop you analysed.** The shape above
+   (three or more operands, or one sum feeding another) does not fire on a
+   plain TWO-operand add, and those are the adds left as `+`: an off-loop
+   modular sum such as a hash core's feed-forward into its chaining state, an
+   accumulate-into-result on the completion edge, a base-plus-offset address.
+   Once the loop's add is fast, the worst path moves to whichever of these is
+   still a ripple. When the clock target is tight and the design already has a
+   fast adder, route every wide modular sum through that one function or
+   module instead of writing `+` per sum, and confirm on the slow-corner STA
+   that no worst path still runs through a word-long majority chain, plus an
+   equivalence or known-answer check.
+
    **A SYNTHESIS KNOB IS NOT THIS REMEDY.** Declaring a prefix-adder map is a
    different act with a different outcome, and this repo has measured it:
    `tools/vibeic-eda/FIX_STATUS.md` records a full A/B in which the declared map
