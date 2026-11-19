@@ -288,3 +288,104 @@ def test_a_member_that_is_not_json_is_refused_by_name(tmp_path):
     member.write_text(member.read_text()[:-40])
     rc, _rep, rules = _gate(proj)
     assert rc == 1 and "FOUNDRY_HANDOFF_MEMBER_UNPARSEABLE" in rules
+
+
+# ── tester input timing comes from the declared SDC, never from the caller ──
+
+_SDC = ("set_units -time ns\n"
+        "create_clock -name core -period 10 [get_ports {{clk}}]\n"
+        "set_input_delay {delay} -clock [get_clocks {{core}}] [get_ports {{a}}]\n")
+_WAVE = '''$timescale 1ps $end
+$scope module tb $end
+$scope module dut $end
+$var wire 1 c clk $end
+$var wire 1 d a $end
+$var wire 1 o y $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+0c
+0d
+xo
+#5000
+1c
+1d
+#7000
+1o
+#10000
+0c
+#15000
+1c
+0d
+#17000
+0o
+'''
+_PORTS = [{"name": "clk", "direction": "input"}, {"name": "a", "direction": "input"},
+          {"name": "y", "direction": "output"}]
+
+
+def _rows(vec):
+    return gzip.decompress(vec.read_bytes()).decode().splitlines()
+
+
+def test_the_declared_sdc_arrival_moves_each_input_off_its_clock_edge(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_WAVE)
+    sdc.write_text(_SDC.format(delay="2"))
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+    assert doc["status"] == "WROTE"
+    # a was launched by the clock edges at 5 and 15 ns; the clock stays put.
+    assert _rows(vec) == ["0 0_0 x -", "5000 1_0 x -", "7000 1_1 1 -", "10000 0_1 1 -",
+                          "15000 1_1 1 -", "17000 1_0 0 -"]
+    assert doc["input_arrival"]["ports"] == {"a": {"ns": "2", "trace_units": 2000}}
+    assert doc["input_arrival"]["sdc"] == str(sdc)
+    assert doc["input_arrival"]["clocks"] == ["clk"]
+    # The same trace without a declared SDC is the trace's own timestamps.
+    assert ATE.write_pattern(wave, "tb/dut", _PORTS, vec)["status"] == "WROTE"
+    assert "input_arrival" not in ATE.write_pattern(wave, "tb/dut", _PORTS, vec)
+    assert _rows(vec)[1] == "5000 1_1 x -"
+
+
+def test_an_arrival_the_sdc_does_not_declare_once_is_refused(tmp_path):
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    wave.write_text(_WAVE)
+    for text in ("set_units -time ns\ncreate_clock -name core -period 10 [get_ports {clk}]\n",
+                 _SDC.format(delay="2") + "set_input_delay 1.4 -clock [get_clocks {core}] [get_ports {a}]\n"):
+        sdc.write_text(text)
+        doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+        assert doc["status"] == "REFUSED" and "declared SDC input arrival" in doc["reason"]
+        assert not vec.exists()
+    sdc.write_text(_SDC.format(delay="0.0005"))       # half a trace unit
+    assert "whole number" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    sdc.write_text(_SDC.format(delay="12"))           # longer than the 10 ns pulse of a
+    assert "narrower" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+    sdc.write_text("create_clock -name core -period 10 [get_ports {clk}]\n")   # no time unit
+    assert "cannot be read" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+
+
+def test_step38_converts_the_step5_trace_with_the_state_signoff_sdc(tmp_path):
+    proj = _project(tmp_path)
+    S5.plant(proj)
+    plain = tmp_path / "plain"
+    ATE.emit(proj, plain, [S5.CASE])
+    sdc = tmp_path / "signoff.sdc"
+    sdc.write_text("set_units -time ns\ncreate_clock -name core -period 10 [get_ports {clk}]\n"
+                   + "".join(f"set_input_delay 2 -clock [get_clocks {{core}}] [get_ports {{{p}}}]\n"
+                             for p in ("rst", *(f"x[{i}]" for i in range(32)), "y")))
+
+    class State(dict):
+        metrics = {}
+    timing = FH._signoff_timing(State(sdc=str(sdc), sdf=None), {})
+    FH.main([str(proj)], native_timing=timing)
+    kdir = proj / "phase3/stage4/foundry_handoff"
+    head = json.loads((kdir / "ate_patterns" / f"{S5.CASE}.json").read_text())
+    assert head["input_arrival"]["sdc"] == str(sdc)
+    assert set(head["input_arrival"]["ports"]) == {"rst", "x", "y"}
+    shifted = _rows(kdir / "ate_patterns" / f"{S5.CASE}.vec.gz")
+    original = _rows(plain / f"{S5.CASE}.vec.gz")
+    assert shifted[0] == original[0]                   # the initial levels
+    clock = lambda rows: [(r.split()[0], r.split()[1].split("_")[0]) for r in rows]
+    assert [c for c in clock(shifted) if c[1] == "1"][:1] == [c for c in clock(original) if c[1] == "1"][:1]
+    moved = {r.split()[0] for r in shifted} - {r.split()[0] for r in original}
+    assert moved and all((int(t) - 2000) in {int(r.split()[0]) for r in original} for t in moved)
