@@ -398,7 +398,7 @@ def account(project: Path, tasks: list[dict], controls: dict | None = None) -> d
             state = values[0] if len(values) == 1 else "UNKNOWN"
             if state == "PROVEN":
                 bound.append(binding)
-                if controls is not None:
+                if controls is not None and row["must_prove"]:
                     checked[binding["name"]] = controls.get(key) or {"falsified": False}
                     if not checked[binding["name"]].get("falsified"):
                         # No design mutant falsifies it: the proof says nothing about the design.
