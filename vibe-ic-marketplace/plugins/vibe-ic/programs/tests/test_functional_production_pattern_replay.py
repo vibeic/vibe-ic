@@ -65,3 +65,23 @@ def test_no_scan_replay_reports_native_good_machine_errors(tmp_path, inverted, m
     assert check["value"] == errors and check["limit"] == 0 and check["status"] == status
     # The undeclared coverage floors still keep the row open; a good-machine error still fails it.
     assert finished["status"] == ("FAIL" if status == "FAIL" else "NOT_MEASURED")
+
+
+@pytest.mark.parametrize("slow_delay,errors", [(1, 0), (8, 2)])
+def test_no_scan_replay_covers_every_native_sdf_corner(tmp_path, slow_delay, errors):
+    """The production replay runs at every corner the flow wrote an SDF for, and a
+    corner whose own delays break the suite counts its native failures."""
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    project, state, config = _project(tmp_path, inverted=False)
+    nominal = state["sdf"]["nom"]
+    slow = project / "unit_slow.sdf"
+    slow.write_text(open(nominal).read().replace("(1:1:1) (1:1:1)",
+                                                 f"({slow_delay}:{slow_delay}:{slow_delay}) " * 2))
+    state["sdf"] = {"nom": nominal, "max_slow": str(slow)}
+    result = flow_atpg.final_patterns(project, tmp_path / "work", state=state, config=config)
+    rows = result["native_steps"]
+    assert sorted(row["corner"] for row in rows) == ["max_slow", "nom"], rows
+    assert "other native SDF corners unmeasured: []" in result["detail"]
+    assert result["metrics"].get("final_pattern_good_machine_errors") == errors, result
+    assert {row["corner"]: row["status"] for row in rows}["max_slow"] == ("PASS" if errors == 0 else "FAIL")
