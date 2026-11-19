@@ -438,7 +438,8 @@ def collect(manifest):
             status = replayed.get("status", "NOT_MEASURED")
             values = replayed.get("measurements") or {}
             if status == "PASS" and (replayed.get("target_bits") != target or
-                    not isinstance(values.get("enob"), (int, float)) or values["enob"] < target):
+                    not isinstance(values.get("enob"), (int, float)) or
+                    (target is not None and values["enob"] < target)):
                 raise ValueError("native corner resolution is not graded against the current source minimum")
             measured_outputs = []
             enob = values.get("enob")
@@ -487,7 +488,8 @@ def collect(manifest):
             "scope": "process/temperature at the exact selected source operating configuration; deterministic transient SNDR; device noise not added",
             "spec_results": [{"name": key, "status": ("FAIL" if key == "vref" and any(
                     value.get("violation") for value in row.get("reference_observations", [])) else
-                    (row.get("resolution_status", "NOT_MEASURED") if key == "enob" else "PASS")
+                    (("OBSERVED" if target is None and row.get("resolution_status") == "PASS" else
+                      row.get("resolution_status", "NOT_MEASURED")) if key == "enob" else "PASS")
                     if key in row.get("measured_outputs", []) else "NOT_MEASURED"),
                 "value": row.get("measurements", {}).get(key), "target": target if key == "enob" else None,
                 "process": row["process"], "temperature_c": row["temperature_c"]} for row in rows for key in required],

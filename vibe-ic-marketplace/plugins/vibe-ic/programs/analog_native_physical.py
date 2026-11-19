@@ -722,7 +722,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
     import ams_analysis_select
     import analog_meas_from_spec_gen as meas
     from analog_native_flow import NativeCommands
-    from analog_native_sim import (_attempt, _context_rows, _context_coverage,
+    from analog_native_sim import (_attempt, _context_rows, _context_coverage, MEASURED_STATES,
                                    _measurement_requirements, _method_matches)
     from corner_yield_vs_spec_check import _spec_limits, _violates
 
@@ -890,7 +890,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             methods_by_style.setdefault(style, []).extend(
                 {"label": row["name"], "native": True,
                  **contextual["measurements"][row["label"]]}
-                for row in attributed if row["status"] == "PASS")
+                for row in attributed if row["status"] in MEASURED_STATES)
             analyses_by_style.setdefault(style, set()).add("." + kind.lower())
             missing = []
             violated = [row["label"] for row in attributed if row["violation"]]
@@ -914,7 +914,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             coverage, _ = _context_coverage(bdir / "spec.json", methods_by_style[style],
                 attributed_by_style[style], analyses_by_style[style])
             incomplete_context |= not bool(coverage["source_measurement_coverage"]["required"])
-            incomplete_context |= any(row["status"] != "PASS" and
+            incomplete_context |= any(row["status"] not in MEASURED_STATES and
                 _method_matches(requirements.get(row["name"], {}), row)
                 for row in attributed_by_style[style])
             missing = sorted(set(coverage["source_measurement_coverage"]["missing"])

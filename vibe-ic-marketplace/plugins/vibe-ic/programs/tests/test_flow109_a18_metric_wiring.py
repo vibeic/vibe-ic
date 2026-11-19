@@ -323,3 +323,24 @@ def test_openrcx_printed_precision_and_section_markers(tmp_path, control, reason
         assert refusals == {}
         assert sum(values["sense"][0]) == pytest.approx(66.4830047)
         assert values["sense"][1] == [20]
+
+
+@pytest.mark.parametrize("supply,expected", [
+    ({"status": "NOT_MEASURED", "reason": "PDK ships no 1.8 V IOVDD characterization"}, "NOT_MEASURED"),
+    ({"status": "PASS", "reason": ""}, "PASS"),
+    ({"status": "NOT_APPLICABLE", "reason": "no declared pad supply voltage"}, "PASS")])
+def test_uncharacterized_pad_supply_is_never_pass(carrier, monkeypatch, supply, expected):
+    _, _, run = carrier
+    monkeypatch.setattr(native, "_a18_io_supply", lambda project: supply)
+    result = run()
+    assert result["status"] == expected, result
+    assert result["io_supply_characterization"] == supply
+    assert (supply["reason"] in result["detail"]) == (expected == "NOT_MEASURED")
+
+
+def test_uncharacterized_pad_supply_still_lets_a_layout_failure_fail(carrier, monkeypatch):
+    _, evidence, run = carrier
+    evidence["checks"]["analog_top_pad_core_connectivity_errors"] = 1
+    monkeypatch.setattr(native, "_a18_io_supply", lambda project: {
+        "status": "NOT_MEASURED", "reason": "PDK ships no 1.8 V IOVDD characterization"})
+    assert run()["status"] == "FAIL"

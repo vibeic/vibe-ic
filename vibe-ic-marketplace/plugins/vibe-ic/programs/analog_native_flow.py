@@ -289,6 +289,31 @@ def _a18_metrics(project, evidence):
     return {"status": _aggregate(list(rows.values())), "metrics": rows}
 
 
+def _a18_io_supply(project):
+    """The pad supplies the design declares, against the PDK's pad timing views."""
+    import analog_pdk_availability as availability
+    import io_pad_chip_top_gen as top
+    from l21_doc_supply_rail_synth import derive
+
+    project = Path(project)
+    try:
+        l9 = _read(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {}) or {}
+        pads = [row for row in l9.get("pad_instances") or [] if isinstance(row, dict)]
+        settings = (_read(project / "input/analog_flow.json", {}) or {}).get("analog_top", {})
+        rails = {str(row["rail"]).casefold(): row for row in derive(project)["rails"]}
+        root = settings.get("pdk_root") or availability.local_pdks_root()
+        if not pads or not rails:
+            return {"status": "NOT_APPLICABLE", "reason": "no declared pad supply voltage"}
+        if not root or not settings.get("pdk"):
+            return {"status": "NOT_MEASURED", "reason": "pad supply characterization: PDK selection absent"}
+        context = {key: value for key, value in (("PDK_ROOT", root), ("PDK", settings["pdk"]),
+                   ("STD_CELL_LIBRARY", settings.get("scl")), ("PAD_CELL_LIBRARY", settings.get("pad")))
+                   if value}
+        return top.io_supply_characterization(root, settings["pdk"], pads, rails, context=context)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, top.Refusal) as exc:
+        return {"status": "NOT_MEASURED", "reason": "pad supply characterization unavailable: " + str(exc)}
+
+
 def _views(step, project, block, options, run):
     name = block.get("name") or block.get("block")
     directory = layout.analog_dir(project) / name
@@ -301,10 +326,15 @@ def _views(step, project, block, options, run):
         from analog_macro_top_run import RUN_RECORD
         import copy
         settings = options["config"].get("analog_top", {})
+        if "a18_io_supply" not in options:
+            options["a18_io_supply"] = _a18_io_supply(project)
+        supply = options["a18_io_supply"]
+        supply_reason = (" " + supply.get("reason", "")) if supply.get("status") not in ("PASS", "NOT_APPLICABLE") else ""
         if "a18_result" in options:
             result = copy.deepcopy(options["a18_result"])
             if not result.get("executions"):
-                return result
+                return {**result, "detail": (result.get("detail") or "") + supply_reason,
+                        "io_supply_characterization": supply}
             generated = _read(project / top.RECORD)
             execution = result["executions"][0]
             evidence = result["native_evidence"]
@@ -320,7 +350,8 @@ def _views(step, project, block, options, run):
                               "status": "NOT_MEASURED", "metrics": {}, "reason": str(exc)}}
                 write_json(project / top.RECORD, {"verdict": "REFUSED", **result})
                 options["a18_result"] = result
-                return result
+                return {**result, "detail": result["detail"] + supply_reason,
+                        "io_supply_characterization": supply}
             receipt = project / RUN_RECORD
             receipt.unlink(missing_ok=True)
             state_dir = ["--state-dir", options["attempt_dir"]] if options.get("attempt_dir") else []
@@ -342,11 +373,12 @@ def _views(step, project, block, options, run):
             options["a18_result"] = {"status": status, "outputs": outputs,
                                      "executions": [execution], "native_evidence": evidence}
         acceptance = _a18_metrics(project, evidence)
-        status = _aggregate([{"status": status}, acceptance])
-        result = {"status": status, "detail": evidence.get("detail") or evidence.get("reason")
-                  or "A18 native implementation receipt absent", "outputs": outputs,
+        # A pad supply the PDK does not characterize leaves the row NOT_MEASURED.
+        status = _aggregate([{"status": status}, acceptance, supply])
+        result = {"status": status, "detail": (evidence.get("detail") or evidence.get("reason")
+                  or "A18 native implementation receipt absent") + supply_reason, "outputs": outputs,
                   "executions": [execution], "native_evidence": evidence,
-                  "measurements": acceptance}
+                  "measurements": acceptance, "io_supply_characterization": supply}
         return result
     if step == "A19":
         prior = options["previous_results"]

@@ -245,6 +245,15 @@ def compare(project, metrics):
                     if _number(value):
                         value, reason = _source_unit_value(value, 'iout', spec, native.get('unit'))
                     unit = spec.get('unit')
+                elif kind == 'enob_noise' and 'min' not in spec and spec:
+                    noise_sources.add((ref['block'], ref['spec']))
+                    checks.append({'metric': f'{ref["block"]}.{ref["spec"]}.{kind}', 'block': owner,
+                        'value': value if _number(value) and native.get('native_executed') is True else None,
+                        'limit': None, 'unit': native.get('unit'), 'status': 'OBSERVED',
+                        'source': str(source), 'document': ref, 'report': native.get('report'),
+                        'condition': native.get('condition'),
+                        'reason': 'source ENOB is an observation without a minimum; no ENOB-derived noise limit'})
+                    continue
                 elif kind == 'enob_noise':
                     noise_sources.add((ref['block'], ref['spec']))
                     enob, _ = number({**ref, 'field': 'min'}, 'minimum ENOB')
@@ -294,11 +303,14 @@ def compare(project, metrics):
                 'value': value, 'limit': {'max': limit} if limit is not None else None,
                 'unit': unit, 'status': status, 'source': str(source), 'document': ref,
                 'report': native.get('report'), 'condition': native.get('condition'), 'reason': reason})
-    # A documented ENOB cannot disappear when no noise method was declared.
+    # A documented ENOB minimum cannot disappear when no noise method was
+    # declared. An ENOB the source reports only as an observation states no
+    # minimum, so it implies no noise limit.
     for block in blocks:
         name = block.get('name') or block.get('block')
         for spec in _spec_rows(block):
-            if normalize_spec_label(spec.get('name', '')) == 'enob' and (name, spec['name']) not in noise_sources:
+            if (normalize_spec_label(spec.get('name', '')) == 'enob' and 'min' in spec
+                    and (name, spec['name']) not in noise_sources):
                 checks.append({'metric': f'{name}.ENOB.enob_noise', 'block': name, 'value': None,
                     'limit': None, 'status': 'NOT_MEASURED', 'source': str(source),
                     'reason': 'missing documented full-scale input range, sampling rate/OSR bindings and native noise analysis'})
