@@ -820,7 +820,9 @@ def _resolve_pdk_and_node(project: Path, pdk_from_files, node_from_files):
 def _declared_model_resolver(config):
     """The chip top's cell and pad models from the PDK models the native
     configuration declares (CELL_VERILOG_MODELS, PAD_VERILOG_MODELS), resolved
-    by the same closure the gate-level simulation uses."""
+    by the same closure the gate-level simulation uses, with its same refusal
+    (a name nothing defines, or a clash); a supply pad only a black box
+    declares carries no logic."""
     def resolve(_project, used, _container):
         import sdf_gate_sim as native
         declared = [Path(path) for key in ('CELL_VERILOG_MODELS', 'PAD_VERILOG_MODELS')
@@ -828,9 +830,9 @@ def _declared_model_resolver(config):
         if not declared or any(not path.is_file() for path in declared):
             return None, 'the native configuration declares no readable cell/pad Verilog models'
         closure = native.verilog_model_closure(declared, set(used))
-        if closure['unresolved'] or closure['blackboxed']:
-            return None, ('no declared PDK model simulates ' +
-                          str(sorted({*closure['unresolved'], *closure['blackboxed']})[:8]))
+        if closure['unresolved'] or closure['clashes']:
+            return None, (f"declared PDK models incomplete: unresolved={closure['unresolved'][:8]}, "
+                          f"clashes={closure['clashes'][:4]}")
         return ({path: Path(path).read_text() for path in closure['files']},
                 'declared native PDK models (CELL_VERILOG_MODELS, PAD_VERILOG_MODELS)')
     return resolve

@@ -209,5 +209,7 @@ def test_the_chip_top_models_come_from_the_declared_native_pdk_models(tmp_path):
     files, why = resolve(tmp_path, {'TIE'}, None)
     assert files == {str(cells): cells.read_text()}, why
     files, why = resolve(tmp_path, {'TIE', 'PAD'}, None)
-    assert files is None and 'PAD' in why
+    assert set(files) == {str(cells), str(pads)}, why
+    files, why = resolve(tmp_path, {'TIE', 'UNKNOWN'}, None)
+    assert files is None and 'UNKNOWN' in why
     assert generator._declared_model_resolver({})(tmp_path, {'TIE'}, None)[0] is None
