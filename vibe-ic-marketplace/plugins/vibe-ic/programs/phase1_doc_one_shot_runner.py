@@ -1945,6 +1945,68 @@ _PIN_TABLE_LINE_RE = re.compile(
 )
 
 
+_PIN_NAME_HEADERS = {"pin name", "pin", "pins", "signal", "signal name", "port", "port name"}
+_PIN_DIR_HEADERS = {"i/o", "io", "dir", "direction"}
+_PIN_LAYOUT_NAME_HEADERS = ("pin name", "signal name", "port name")
+_PIN_DIR_CODES = {"i": "input", "in": "input", "input": "input",
+                  "o": "output", "out": "output", "output": "output",
+                  "i/o": "inout", "io": "inout", "inout": "inout", "b": "inout",
+                  "p": "power", "pwr": "power", "power": "power",
+                  "g": "ground", "gnd": "ground", "ground": "ground"}
+_PIN_NAME_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}$")
+
+
+def _labelled_pin_table_rows(text: str) -> List[Tuple[str, str, str]]:
+    """(name, mode, row) from tables headed by a pin-name and an I/O column.
+
+    Datasheets in Word, Excel and PDF mark direction with codes such as I, O,
+    I/O and P. A tab-separated row carries cells; a layout-aligned row (PDF
+    text) carries its code under the header's I/O column. A bare `Name` header
+    is not enough, so register field tables are not read as pins.
+    """
+    rows: List[Tuple[str, str, str]] = []
+    lines = (text or "").splitlines()
+    for index, header in enumerate(lines):
+        if "\t" in header:
+            cells = [cell.strip().lower() for cell in header.split("\t")]
+            name_col = next((i for i, c in enumerate(cells) if c in _PIN_NAME_HEADERS), None)
+            dir_col = next((i for i, c in enumerate(cells) if c in _PIN_DIR_HEADERS), None)
+            if name_col is None or dir_col is None:
+                continue
+            for line in lines[index + 1:]:
+                if "\t" not in line:
+                    break
+                row = [cell.strip() for cell in line.split("\t")]
+                if max(name_col, dir_col) >= len(row):
+                    continue
+                mode = _PIN_DIR_CODES.get(row[dir_col].rstrip("*").strip().lower())
+                if mode and _PIN_NAME_TOKEN.match(row[name_col]):
+                    rows.append((row[name_col], mode, line.strip()))
+            continue
+        lower = header.lower()
+        name_at = min((lower.find(h) for h in _PIN_LAYOUT_NAME_HEADERS if h in lower), default=-1)
+        io = re.search(r"(?<![a-z/])(i/o|dir(?:ection)?)(?![a-z/])", lower)
+        if name_at < 0 or not io or io.start() <= name_at:
+            continue
+        low, high = io.start() - 2, io.end() + 2
+        for line in lines[index + 1:index + 160]:
+            if any(h in line.lower() for h in _PIN_LAYOUT_NAME_HEADERS):
+                break
+            first = re.match(r"\s*(\S+)", line)
+            if not first or first.start(1) >= low or not _PIN_NAME_TOKEN.match(first.group(1)):
+                continue
+            for token in re.finditer(r"\S+", line[first.end(1):]):
+                start = first.end(1) + token.start()
+                if start > high:
+                    break
+                if start + len(token.group()) >= low:
+                    mode = _PIN_DIR_CODES.get(token.group().rstrip("*").lower())
+                    if mode:
+                        rows.append((first.group(1), mode, line.strip()))
+                    break
+    return rows
+
+
 def _l1_bare_pin_declaration(line: str) -> Optional[Tuple[Set[str], str]]:
     """Read a complete name/direction row, never a prose prefix (#3289).
 
@@ -23119,6 +23181,12 @@ def gen_l1_datasheet(project: Path,
                     ev.append({
                         "literal": (sig + " " + raw_dir)[:120],
                         "label": "pin (RST list-table Signals)"})
+        for _pin, _mode, _row in ([] if _v1_6_345_is_reference_doc_path(fname)
+                                  else _labelled_pin_table_rows(text or "")):
+            _add_pin(name=_pin, mode=_mode, fname=fname, source_row=_row,
+                     extraction_strategy="labelled_pin_table")
+            if len(ev) < 24:
+                ev.append({"literal": _row[:120], "label": "pin (labelled pin table)"})
         # v1.6.248 — for #109. Verilog port-decl / port-bind blocks
         # in markdown ```verilog``` fences or RST `.. code-block::
         # verilog` directives → L1.pin_table.
