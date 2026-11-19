@@ -1504,30 +1504,42 @@ def sensitised(cell, pin_name, tie):
     """Whether the input combination `tie` {other input: 0/1} lets `pin_name` act on a sequential
     cell: under some stored state, flipping the pin changes the Liberty next_state (or
     data_in), clocked_on/enable, clear, preset, or an output function. A data-type pin (named in
-    an ff's next_state or a latch's data_in, and in none of its clocked_on, enable, clear or
-    preset) acts only in the clock phase where the storage takes data: every ff's clocked_on is
-    false (the master is transparent; the capture edge itself is the timing windows' concern)
-    and every latch's enable is true. A combinational cell is always sensitised (its curves are
-    unchanged); an expression that cannot be evaluated counts as sensitised (the curve is kept)."""
+    an ff's next_state or a latch's data_in, and in none of the cell's clocked_on, enable, clear
+    or preset) acts on storage only in the clock phase where the storage it feeds takes data:
+    the clocked_on of every ff whose next_state names it is false (the master is transparent;
+    the receiver's capture aperture is not modelled here, it is judged by the same input stage
+    probed in that phase) and the enable of every latch whose data_in names it is true. The
+    phase rule is applied only where it is modelled: it is skipped (every combination is kept)
+    when an output function names the pin (a combinational path to the output acts in every
+    phase), or when a group the pin feeds is not a plain single-clock ff/latch (clocked_on_also,
+    an attribute not listed below, another storage kind, or a statetable in the cell). A
+    combinational cell is always sensitised (its curves are unchanged); an expression that
+    cannot be evaluated counts as sensitised (the curve is kept)."""
     groups = [g for k, g in cell["state"].items() if k != "_names" and isinstance(g, dict)]
     if not groups:
         return True
     control = any(_names_pin(g.get(key), pin_name) for g in groups for key in ("clocked_on", "enable", "clear", "preset"))
-    data = any(_names_pin(g.get("next_state"), pin_name) or _names_pin(g.get("data_in"), pin_name) for g in groups)
+    feeds = [g for g in groups if _names_pin(g.get("next_state"), pin_name) or _names_pin(g.get("data_in"), pin_name)]
+    outputs = [p.get("function") for p in cell["pins"].values()
+               if p.get("direction") in ("output", "inout") and p.get("function")]
     pairs = cell["state"].get("_names", [])
-    if data and not control:
+    modelled = {"ff": {"kind", "next_state", "clocked_on", "clear", "preset", "clear_preset_var1", "clear_preset_var2"},
+                "latch": {"kind", "data_in", "enable", "clear", "preset", "clear_preset_var1", "clear_preset_var2"}}
+    phase = (feeds and not control and not cell["state"].get("_unsupported")
+             and not any(_names_pin(f, pin_name) for f in outputs)
+             and all(set(g) <= modelled.get(g.get("kind"), set()) for g in feeds))
+    if phase:
         try:
-            for g in groups:
-                if g.get("kind") == "ff" and g.get("clocked_on") and evaluate(g["clocked_on"], dict(tie)):
-                    return False  # clock at its active level: the master holds, the pin reaches no state node
-                if g.get("kind") == "latch" and g.get("enable") and not evaluate(g["enable"], dict(tie)):
+            for g in feeds:
+                if g["kind"] == "ff" and g.get("clocked_on") and evaluate(g["clocked_on"], dict(tie)):
+                    return False  # its clock at the active level: the master holds, the pin reaches no state node
+                if g["kind"] == "latch" and g.get("enable") and not evaluate(g["enable"], dict(tie)):
                     return False  # latch closed
         except (KeyError, IndexError, TypeError):
             return True
     expressions = [g.get(key) for g in groups
                    for key in ("next_state", "data_in", "clocked_on", "enable", "clear", "preset") if g.get(key)]
-    expressions += [p.get("function") for p in cell["pins"].values()
-                    if p.get("direction") in ("output", "inout") and p.get("function")]
+    expressions += outputs
     for stored in itertools.product((0, 1), repeat=len(pairs)):
         state = {}
         for value, pair in zip(stored, pairs):
