@@ -49,8 +49,11 @@ write_aiger -I -B -zinit -no-startoffset -vmap model.aim -ywmap model.ywa model.
 
 def invoke(command, directory, log):
     with (directory / log).open('w') as stream:
+        # No clock (vibe-ic#2051): this runs as an `exec` step inside the
+        # enclosing sby task, which is the supervised unit (stall = the only
+        # killer). A 300 s clock here failed a proof that was still working.
         subprocess.run(command, cwd=directory, stdout=stream, stderr=subprocess.STDOUT,
-                       check=True, timeout=300)
+                       check=True)
 
 
 def only_controls(source, ywa, supports):

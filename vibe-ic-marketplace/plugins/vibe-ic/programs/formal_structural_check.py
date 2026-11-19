@@ -1843,7 +1843,7 @@ def _priority_load_retention(mod: dict, reset_bit: int, rows: List[dict],
             option = f"-set-any-undef {name}" if value is None else f"-prove {name} {value}"
             script += ["select -module transition_pair", f"select w:{name} %ci*",
                        "log VIBEIC_TRANSITION_QUERY " + ident,
-                       f"sat -timeout 10 -enable_undef -set-def-inputs {option} -show-inputs -show {name}",
+                       f"sat -enable_undef -set-def-inputs {option} -show-inputs -show {name}",
                        "log VIBEIC_TRANSITION_COMPLETE " + ident, "select -clear"]
         ys = directory / "priority_load.ys"
         _aa.write_text(ys, "\n".join(script)+"\n")
@@ -1954,7 +1954,7 @@ def _post_reset_independence(model: dict, rows: List[dict], work_dir: Path,
         domain = f"post_{group_index}_domain"
         domains[key] = domain
         script += ["log VIBEIC_TRANSITION_QUERY " + domain,
-                   f"sat -timeout 10 -enable_undef -set-def-inputs {sets}",
+                   f"sat -enable_undef -set-def-inputs {sets}",
                    "log VIBEIC_TRANSITION_COMPLETE " + domain]
         for row_index, row in enumerate(group["rows"]):
             ident = f"post_{group_index}_{row_index}_equal"
@@ -1963,7 +1963,7 @@ def _post_reset_independence(model: dict, rows: List[dict], work_dir: Path,
             if cone["eligible"]:
                 script += ["select -module transition_pair", f"select w:{port} %ci*"]
             script += ["log VIBEIC_TRANSITION_QUERY " + ident,
-                       f"sat -timeout 10 -enable_undef -set-def-inputs {sets} -prove {port} 1 -show-inputs -show {port}",
+                       f"sat -enable_undef -set-def-inputs {sets} -prove {port} 1 -show-inputs -show {port}",
                        "log VIBEIC_TRANSITION_COMPLETE " + ident]
             if cone["eligible"]:
                 script.append("select -clear")
@@ -2142,7 +2142,7 @@ def reset_control_mapping(netlist: dict, raw: Optional[dict], top: str,
         script += ["select -module transition_pair",
                    "select " + " ".join("w:" + p for p in domain_observed) + " %% %ci*"]
     script += ["log VIBEIC_TRANSITION_QUERY domain",
-               "sat -timeout 10 -enable_undef -set-def-inputs -show-inputs",
+               "sat -enable_undef -set-def-inputs -show-inputs",
                "log VIBEIC_TRANSITION_COMPLETE domain"]
     if domain_observed:
         script.append("select -clear")
@@ -2187,7 +2187,7 @@ def reset_control_mapping(netlist: dict, raw: Optional[dict], top: str,
             option = f"-set-any-undef {ports[port]}" if value is None else f"-prove {ports[port]} {value}"
             shown = (" ".join("-show " + p for p in observed)
                      if row_cone["eligible"] else "-show-outputs")
-            script.append(f"sat -timeout 10 -enable_undef -set-def-inputs {option} -show-inputs {shown}")
+            script.append(f"sat -enable_undef -set-def-inputs {option} -show-inputs {shown}")
             script.append("log VIBEIC_TRANSITION_COMPLETE " + ident)
         if row_cone["eligible"]:
             script.append("select -clear")

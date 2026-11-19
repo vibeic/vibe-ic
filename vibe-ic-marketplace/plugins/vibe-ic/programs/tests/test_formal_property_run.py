@@ -547,8 +547,10 @@ def test_emit_invariant_sby_flatten_connect_and_task_defines():
     # per-task read_verilog carries that task's own defines
     assert "refeq: read_verilog -formal -sv -DSPM_REFEQ -DSPM_NO_INV" in s
     assert "product: read_verilog -formal -sv -DSPM_NO_FINAL" in s
-    # a prove task with a timeout is bounded so it cannot hang
-    assert "refeq: timeout 90" in s
+    # a task pragma's timeout= is read but never written into the deck: a
+    # host-sized clock is not a budget (vibe-ic#2051); sby is supervised by
+    # progress and only a project-declared deck `timeout` stops it
+    assert "timeout" not in s
     # the bmc task is a bounded corroboration at its depth
     assert "product_bmc: mode bmc" in s and "product_bmc: depth 48" in s
     # all three tasks are declared
