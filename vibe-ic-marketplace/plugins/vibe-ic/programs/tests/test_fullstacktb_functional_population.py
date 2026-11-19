@@ -1889,3 +1889,105 @@ def test_issue3132_legacy_native_search_receipt_does_not_evade_current_contract(
     assert declaration['latency_cycles'] == 1
     assert declaration['latency_cycles_origin'] == 'settled_edge_offset'
     assert rc == 2 and consumed['functional_verified'] is False, consumed
+
+
+# ---------------------------------------------------------------------------
+# chip-top observation contract derived through the native pad wrapper
+# ---------------------------------------------------------------------------
+def _native_pad_wrapper(variant="plain", output_pad="PADOUT"):
+    """A wrapper in the shape chip preparation writes, and its pad records."""
+    pads, lines = {}, []
+    ins = [("clk", None), ("rst", None), ("y", None)] + [("x", i) for i in range(8)]
+    core_net = {"clk": "_core_port_0", "rst": "_core_port_1", "x": "_core_port_2",
+                "y": "_core_port_3", "p": "_core_port_4"}
+    for n, (port, bit) in enumerate(ins):
+        chip = port if bit is None else f"{port}[{bit}]"
+        core = core_net[port] if bit is None else f"{core_net[port]}[{bit}]"
+        lines.append(f"    PADIN u_pad_signal_{n} (.PAD({chip}), .Y({core}));")
+        pads[f"u_pad_signal_{n}"] = {"port": chip, "master": "PADIN", "direction": "input",
+                                     "terminal": "PAD", "core_pin": "Y", "ties": {}}
+    a_net = "_core_port_4"
+    if variant in ("inverted", "registered"):
+        a_net = "_vibeic_between"
+        lines.append("    INV u_inv (.A(_core_port_4), .Y(_vibeic_between));" if variant == "inverted"
+                     else "    DFF u_reg (.CK(_vibeic_reg_clock), .D(_core_port_4), .Q(_vibeic_between));")
+    if output_pad == "PADBI":
+        oe = "_vibeic_oe" if variant == "tristate" else "_vibeic_tie_oe"
+        lines.append("    TIEHI u_tie_oe (.Z(_vibeic_tie_oe));")
+        if variant == "tristate":
+            lines.append("    BUF u_oe (.A(_vibeic_oe_source), .Y(_vibeic_oe));")
+        lines.append(f"    PADBI u_pad_signal_out (.PAD(p), .A({a_net}), .OE({oe}));")
+        pads["u_pad_signal_out"] = {"port": "p", "master": "PADBI", "direction": "output",
+                                    "terminal": "PAD", "core_pin": "A", "ties": {"OE": 1}}
+    else:
+        lines.append(f"    PADOUT u_pad_signal_out (.A({a_net}), .PAD(p));")
+        pads["u_pad_signal_out"] = {"port": "p", "master": "PADOUT", "direction": "output",
+                                    "terminal": "PAD", "core_pin": "A", "ties": {}}
+    if variant == "shared":
+        lines.append("    PADIN u_pad_signal_extra (.PAD(y), .Y(_vibeic_spare));")
+        pads["u_pad_signal_extra"] = {"port": "y", "master": "PADIN", "direction": "input",
+                                      "terminal": "PAD", "core_pin": "Y", "ties": {}}
+    text = ("module chip_top (\n    input wire clk,\n    input wire rst,\n"
+            "    input wire [7:0] x,\n    input wire y,\n    output wire p\n);\n"
+            "    wire _core_port_0, _core_port_1, _core_port_3, _core_port_4;\n"
+            "    wire [7:0] _core_port_2;\n" + "\n".join(lines) + "\n"
+            f"    {CORE} u_core (.clk(_core_port_0), .rst(_core_port_1), .x(_core_port_2),"
+            " .y(_core_port_3), .p(_core_port_4));\nendmodule\n")
+    return text, {"pads": pads}
+
+
+_SPEC = {"top": CORE, "clk": "clk", "serial_out": "p",
+         "ports": [{"name": "clk", "dir": "input"}, {"name": "rst", "dir": "input"},
+                   {"name": "x", "dir": "input", "numeric_width": 8},
+                   {"name": "y", "dir": "input"}, {"name": "p", "dir": "output"}]}
+
+
+def _write_native(proj, text, prep):
+    fs = _fsf()
+    _write(proj / fs.NATIVE_CHIP_WRAPPER_REL, text)
+    _write(proj / fs.NATIVE_CHIP_PREPARATION_REL, json.dumps(prep))
+
+
+@pytest.mark.parametrize("output_pad", ["PADOUT", "PADBI"])
+def test_chip_top_contract_derives_through_one_to_one_pads(tmp_path, output_pad):
+    _write_native(tmp_path, *_native_pad_wrapper(output_pad=output_pad))
+    derived, why = aog.derived_pad_wrapper_observation(tmp_path, _SPEC, "chip_top")
+    assert derived is not None, why
+    assert derived["source"] == "core contract + wrapper mapping"
+    assert derived["port_map"] == {n: n for n in ("clk", "rst", "x", "y", "p")}
+
+
+@pytest.mark.parametrize("variant,port,words", [
+    ("shared", "y", "shared"),
+    ("tristate", "p", "not driven by a constant"),
+    ("inverted", "p", "inverted or registered"),
+    ("registered", "p", "inverted or registered")])
+def test_chip_top_contract_is_not_derived_through_a_path_that_is_not_a_plain_pad(
+        tmp_path, variant, port, words):
+    _write_native(tmp_path, *_native_pad_wrapper(variant, output_pad="PADBI"))
+    derived, why = aog.derived_pad_wrapper_observation(tmp_path, _SPEC, "chip_top")
+    assert derived is None
+    assert f"core port {port}" in why and words in why, why
+
+
+def test_derived_chip_top_contract_runs_the_cases_through_the_wrapper(tmp_path, arith_class):
+    """No author contract for the chip top: the core's contract, renamed through
+    the wrapper the native flow wrote, is the observation, and it says so."""
+    proj = _mk_project(tmp_path, die=True, chip_top=False)
+    _write_native(proj, *_native_pad_wrapper())
+    declaration = json.loads((proj / "plugin_output/declaration.json").read_text())
+    assert "chip_top" not in (declaration.get("verification_stimuli") or {}).get(
+        "arithmetic_observation", {})
+    rec = _fsf().generate(proj, "ctr", route="DIE", dispatch=_FakeSim(),
+                          model_resolver=_resolver)
+    assert rec["verdict"] == "PASS", rec["reason"]
+    scenarios = [c for c in rec["cases"] if c.get("family") == "declared_arithmetic_scenario"]
+    assert scenarios and all(c["state"] == "passed" for c in scenarios)
+    assert all(c["observation"]["derived"]["source"] == "core contract + wrapper mapping"
+               for c in scenarios)
+    _write_native(proj, *_native_pad_wrapper("inverted"))
+    rec = _fsf().generate(proj, "ctr", route="DIE", dispatch=_FakeSim(),
+                          model_resolver=_resolver)
+    assert rec["verdict"] == "NOT_MEASURED"
+    assert all(c["state"] == "no_oracle" and "core port p" in c["reason"] for c in rec["cases"]
+               if c.get("family") == "declared_arithmetic_scenario")
