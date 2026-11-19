@@ -659,8 +659,12 @@ def test_completed_op_method_coverage_does_not_invent_numeric_limits(project):
     assert methods["status"] == "PASS"
     assert methods["metrics"]["measurement_definition_coverage"]["missing"] == []
     measured = sim.run_step("A07", project, {"name": "stage"}, options, _never)
-    assert measured["status"] == "NOT_MEASURED"
-    assert measured["metrics"]["source_measurement_coverage"]["missing"] == ["vout"]
+    # A nominal value without bounds is reported as an observation: measured,
+    # never compared with an invented limit and never relabelled NOT_MEASURED.
+    assert measured["metrics"]["source_measurement_coverage"]["missing"] == []
+    assert measured["metrics"]["observed_without_source_limit"] == ["vout"]
+    assert measured["metrics"]["measured_spec_violations"] == []
+    assert measured["status"] == "PASS"
 
 
 @pytest.mark.parametrize("overrides", [

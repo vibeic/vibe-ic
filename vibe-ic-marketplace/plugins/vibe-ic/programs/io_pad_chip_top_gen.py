@@ -2111,6 +2111,88 @@ def _timing_model_record(path: Path, pdk_tree: Path) -> Dict[str, object]:
             **metadata}
 
 
+def _pad_rail_voltages(path: Path) -> Dict[str, Dict[str, float]]:
+    """{cell: {pg_pin: volts}} from one Liberty view's own voltage_map."""
+    from libparse import LibertyParser
+
+    with Path(path).open(encoding="utf8", errors="replace") as stream:
+        library = LibertyParser(stream).ast
+    vmap = {node.args[0].strip('"'): value
+            for node in library.children if node.id == "voltage_map" and len(node.args) == 2
+            and (value := _number_literal(node.args[1])) is not None}
+    cells: Dict[str, Dict[str, float]] = {}
+    for cell in library.children:
+        if cell.id != "cell" or not cell.args:
+            continue
+        rails = {}
+        for pin in cell.children:
+            if pin.id != "pg_pin" or not pin.args:
+                continue
+            name = pin.args[0].strip('"')
+            voltage = next((attribute.value.strip('"') for attribute in pin.children
+                            if attribute.id == "voltage_name"), name)
+            if voltage in vmap:
+                rails[name] = vmap[voltage]
+        cells[cell.args[0].strip('"')] = rails
+    return cells
+
+
+def io_supply_characterization(pdk_root: str, pdk: str,
+                               pad_instances: Sequence[Dict[str, object]],
+                               declared_rails: Dict[str, Dict[str, object]], *,
+                               context: Optional[dict] = None) -> Dict[str, object]:
+    """Whether the PDK's pad timing views characterize the declared pad supplies.
+
+    `pad_instances` are the declared pads ({"master", "connections": {pin: net}}).
+    `declared_rails` maps a net (case-folded) to the rail the design documents
+    state for it ({"rail", "voltage_v"}). The views are the PDK's own PAD_LIBS
+    roster, so an auxiliary or dummy Liberty is never taken as a corner. A pad
+    supply voltage that no roster view characterizes is NOT_MEASURED: the
+    vendor ships no model for it, and no other corner is substituted.
+    """
+    rows = [row for row in PR.discover_pad_liberty_rosters(pdk_root, pdk, context=context)
+            if not row.get("refusal")]
+    paths = sorted({str(path) for row in rows for path in row.get("paths") or []})
+    if not paths:
+        return {"status": "NOT_MEASURED", "views": [], "rails": [],
+                "reason": "the selected PDK declares no pad timing views (PAD_LIBS)"}
+    views = {path: _pad_rail_voltages(Path(path)) for path in paths}
+    checked: Dict[Tuple[str, str], Dict[str, object]] = {}
+    unmatched_instances = []
+    for instance in pad_instances:
+        master = str(instance.get("master") or "")
+        connections = instance.get("connections") or {}
+        bound = {}
+        for pin, net in sorted(connections.items()):
+            rail = declared_rails.get(str(net).casefold())
+            if rail is None or not any(pin in cells.get(master, {}) for cells in views.values()):
+                continue
+            bound[pin] = float(rail["voltage_v"])
+            entry = checked.setdefault((str(rail["rail"]), master + "/" + pin), {
+                "rail": rail["rail"], "net": net, "master": master, "pin": pin,
+                "declared_v": float(rail["voltage_v"]),
+                "characterized_v": sorted({cells[master][pin] for cells in views.values()
+                                           if pin in cells.get(master, {})})})
+            entry["characterized"] = any(math.isclose(value, entry["declared_v"], rel_tol=0, abs_tol=1e-9)
+                                         for value in entry["characterized_v"])
+        if bound and not any(all(math.isclose(cells.get(master, {}).get(pin, math.nan), volts,
+                                              rel_tol=0, abs_tol=1e-9)
+                                 for pin, volts in bound.items()) for cells in views.values()):
+            unmatched_instances.append({"instance": instance.get("name"), "master": master, "declared": bound})
+    rails = sorted(checked.values(), key=lambda row: (str(row["rail"]), str(row["master"]), str(row["pin"])))
+    missing = sorted({(row["declared_v"], str(row["rail"])) for row in rails if not row["characterized"]})
+    if missing:
+        reason = "; ".join(f"PDK ships no {volts:g} V {rail} characterization" for volts, rail in missing)
+    elif unmatched_instances:
+        reason = "PDK ships no pad view characterizing the declared supply combination " + ", ".join(
+            sorted({f"{row['master']} {row['declared']}" for row in unmatched_instances}))
+    else:
+        reason = ""
+    return {"status": "NOT_MEASURED" if reason else "PASS" if rails else "NOT_APPLICABLE",
+            "reason": reason or ("" if rails else "no declared supply rail reaches a pad supply pin"),
+            "views": paths, "rails": rails, "uncharacterized_instances": unmatched_instances}
+
+
 def _condition_tuple(model: Dict[str, object]
                      ) -> Optional[Tuple[float, float, float]]:
     condition = model.get("selected_condition")

@@ -33,6 +33,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from _atomic_artefact import write_json
 import analog_bound_measurements as bound
 import analog_incremental_decimator as decimator
+import analog_incremental_resolution as resolution
 import analog_resolution_stimulus as stimulus
 import analog_adc_enob_corner_check as enob_check
 import analog_real_corner_sweep as sweep
@@ -515,8 +516,12 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
             "alignment": DECODER_REVISION}
 
 
-def fit_coherent_sndr(values: list[float], tone_bin: int, target_bits: float) -> dict:
-    """Numerical instrument only; native provenance is checked by its caller."""
+def fit_coherent_sndr(values: list[float], tone_bin: int, target_bits: float | None) -> dict:
+    """Numerical instrument only; native provenance is checked by its caller.
+
+    `target_bits` is the source ENOB minimum. None means the source documents
+    ENOB as an observation: the value is reported and no limit is applied.
+    """
     length = len(values)
     if length < 2 or tone_bin < enob_check._MIN_SIGNAL_CYCLES or math.gcd(length, tone_bin) != 1 or 3 * tone_bin >= length / 2:
         raise ValueError("coherent record must resolve the tone and three harmonics")
@@ -535,8 +540,13 @@ def fit_coherent_sndr(values: list[float], tone_bin: int, target_bits: float) ->
         return {"status": "NOT_MEASURED", "detail": "no finite residual above stored numerical precision"}
     sndr = 10 * math.log10(signal / residual)
     bits = (sndr - 1.76) / 6.02
-    return {"status": "PASS" if bits >= target_bits else "FAIL", "measurements": {"sndr_db": sndr, "enob": bits},
-            "target_bits": target_bits, "samples": length, "tone_bin": tone_bin,
+    observed = target_bits is None
+    return {"status": "PASS" if observed or bits >= target_bits else "FAIL",
+            "measurements": {"sndr_db": sndr, "enob": bits},
+            "target_bits": target_bits,
+            **({"enob_limit": None, "enob_role": "observation: the source declares no ENOB minimum"}
+               if observed else {}),
+            "samples": length, "tone_bin": tone_bin,
             "method": "matched_incremental_decimation_coherent_fundamental_fit_all_residual",
             "scope": "deterministic native transient SNDR at the recorded input amplitude; transient device noise not added"}
 
@@ -615,12 +625,55 @@ def write_decoder_replay(record: dict, point_path: Path) -> dict:
     return {"decoded": decoded, "receipt": {'path': str(destination)}}
 
 
-def source_enob_min(spec: dict) -> float:
+def source_enob_min(spec: dict) -> float | None:
+    """The source ENOB minimum, or None when the one ENOB row declares none.
+
+    A row without a minimum is an observation: it is measured and reported,
+    never compared with a number the documents do not state.
+    """
     rows = [row for row in spec.get("specs", [])
-            if sweep.normalize_spec_label(str(row.get("name", ""))) == "enob" and "min" in row]
-    if len(rows) != 1 or isinstance(rows[0]["min"], bool) or not isinstance(rows[0]["min"], (int, float)) or not math.isfinite(rows[0]["min"]):
-        raise ValueError("one explicit source ENOB minimum is required")
-    return float(rows[0]["min"])
+            if sweep.normalize_spec_label(str(row.get("name", ""))) == "enob"]
+    bounded = [row for row in rows if "min" in row]
+    if not bounded and len(rows) == 1:
+        return None
+    if len(bounded) != 1 or isinstance(bounded[0]["min"], bool) or not isinstance(bounded[0]["min"], (int, float)) or not math.isfinite(bounded[0]["min"]):
+        raise ValueError("one explicit source ENOB row is required")
+    return float(bounded[0]["min"])
+
+
+def ideal_quantization_bound(points: list, conversions: dict, length: int, tone_bin: int) -> dict:
+    """The declared loop's own quantization-only result on the same held grid.
+
+    Computed by `analog_incremental_resolution.held_input_decodes` from the
+    point's declared state equations and its actual active-update count, then
+    scored with the same coherent fit. It is reported beside the measurement;
+    it is not a limit.
+    """
+    try:
+        declarations = {json.dumps(point["incremental_decode"]["loop_model"], sort_keys=True)
+                        for point in points}
+        windows = {conversion["active_update_clocks"] for conversion in conversions.values()}
+        if len(declarations) != 1 or len(windows) != 1:
+            raise ValueError("points do not share one declared loop and window")
+        model = points[0]["incremental_decode"]["loop_model"]
+        voltages = points[0]["settings"]["nominal_condition"]["voltages"]
+        high, low = voltages["reference_high_v"]["value"], voltages["reference_low_v"]["value"]
+        if not high > low:
+            raise ValueError("reference potentials are not ordered")
+        # Declared normalization: relative to the common mode, divided by the
+        # DAC full scale. The common mode is taken at the reference midpoint.
+        inputs = [(conversions[index]["input_v"] - (high + low) / 2) / ((high - low) / 2)
+                  for index in range(length)]
+        window = windows.pop()
+        fit = fit_coherent_sndr(resolution.held_input_decodes(model, window, inputs), tone_bin, None)
+        order = len(model["input_vector"])
+        return {"sndr_db": fit["measurements"]["sndr_db"], "enob": fit["measurements"]["enob"],
+                "active_updates": window, "order": order,
+                "textbook_ceiling_bits": math.log2(math.comb(window, order)),
+                "method": "declared_loop_held_input_recurrence_matched_decode_coherent_fit",
+                "role": "architecture quantization reference, not a limit"}
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        return {"status": "NOT_MEASURED", "detail": "ideal quantization bound unavailable: " + str(exc)}
 
 
 def native_failed(log: str) -> bool:
@@ -724,9 +777,9 @@ def _nominal_condition(point, conversion, declared):
             "equivalent_tone_hz": rate * settings["tone_bin"] / settings["series_length"]}
 
 
-def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: float) -> dict:
+def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: float | None) -> dict:
     """Fit only a complete set of independently validated native conversions."""
-    indexed, replays = {}, []
+    indexed, replays, held = {}, [], {}
     operating_condition = None
     identities = set()
     for point in points:
@@ -781,6 +834,7 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
             if key not in ("phase_index", "held_input_v")}, sort_keys=True, separators=(",", ":"))
         identities.add((signature, offset, amplitude, common_settings))
         indexed[index] = conversions[0]["decoded"]
+        held[index] = conversions[0]
     if len(identities) > 1:
         return {"status": "NOT_MEASURED", "detail": "coherent points do not share one DUT/model/stimulus and common measurement settings context"}
     if set(indexed) != set(range(length)):
@@ -788,6 +842,8 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
                 "present": len(indexed), "required": length}
     values = [indexed[index] for index in range(length)]
     result = fit_coherent_sndr(values, tone_bin, target_bits)
+    if "measurements" in result:
+        result["ideal_quantization_bound"] = ideal_quantization_bound(points, held, length, tone_bin)
     if operating_condition is not None:
         result["operating_condition"] = operating_condition
         result["scope"] = ("Nominal held-input ENOB at the recorded amplitude. "
@@ -1201,6 +1257,15 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             condition = scored["operating_condition"]
             row["operating_condition"] = condition
             row["detail"] += " Operating condition: " + json.dumps(condition, sort_keys=True)
+        if scored.get("enob_role"):
+            row.update(enob_limit=None, enob_role=scored["enob_role"])
+            row["detail"] += " ENOB is an observation: the source declares no ENOB minimum."
+        reference = scored.get("ideal_quantization_bound")
+        if reference:
+            row["ideal_quantization_bound"] = reference
+            if "enob" in reference:
+                row["detail"] += (f" Ideal quantization reference of the declared loop at "
+                                  f"{reference['active_updates']} active updates: {reference['enob']:.3f} bit.")
         row["outputs"] += scored.get("outputs") or []
         return row
     except (KeyError, OSError, ValueError, TypeError) as exc:

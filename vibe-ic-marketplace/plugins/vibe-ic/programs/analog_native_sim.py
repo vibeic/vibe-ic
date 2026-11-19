@@ -471,6 +471,10 @@ def _log_text(execution):
     return text
 
 
+#: Attributed-row states that carry a measured native value.
+MEASURED_STATES = ("PASS", "OBSERVED")
+
+
 def _bounds(spec_path, config, required):
     if "limits" in config:
         limits = config["limits"]
@@ -500,7 +504,7 @@ def _source_measurement_coverage(spec_path, rows):
     required = sorted({normalize(row["key"]) for row in mapping})
     measured = sorted({normalize(row["name"]) for row in rows
                        if isinstance(row, dict) and row.get("name")
-                       and row.get("status") == "PASS"
+                       and row.get("status") in MEASURED_STATES
                        and isinstance(row.get("value"), (int, float))
                        and not isinstance(row["value"], bool)
                        and math.isfinite(row["value"])})
@@ -515,7 +519,7 @@ def _context_coverage(spec_path, methods, rows=(), observed=()):
     defined = sorted({row["label"] for row in methods if row["native"] and row.get("analysis")
         and (row["label"] not in requirements or _method_matches(requirements[row["label"]], row))})
     observed = sorted(set(observed))
-    measured = sorted({row["name"] for row in rows if row.get("status") == "PASS"
+    measured = sorted({row["name"] for row in rows if row.get("status") in MEASURED_STATES
         and isinstance(row.get("value"), (int, float)) and not isinstance(row["value"], bool)
         and math.isfinite(row["value"]) and _method_matches(requirements.get(row["name"], {}), row)})
     missing_names = sorted(set(required) - set(defined))
@@ -550,6 +554,10 @@ def attributed_study_measurements(spec_path, bindings, values):
     from flow_native_analog import _source_unit_value
     required = sorted(_measurement_requirements(spec_path)[0])
     limits = _bounds(spec_path, {}, required)
+    # An unbounded source row still declares the unit its observation is reported in.
+    rows_declared = (_read(spec_path) or {}).get("specs") or []
+    units_declared = {str(row["name"]).casefold(): {"unit": row["unit"]} for row in rows_declared
+                      if isinstance(row, dict) and row.get("name") and row.get("unit")} if isinstance(rows_declared, list) else {}
     normalize = lambda key: sweep.normalize_spec_label(str(key)) or str(key).casefold()
     unit = lambda value: str(value).replace("µ", "u").replace("μ", "u")
     rows = []
@@ -561,7 +569,7 @@ def attributed_study_measurements(spec_path, bindings, values):
         bound = limits.get(key) or {}
         numeric = (isinstance(native_value, (int, float)) and not isinstance(native_value, bool)
                    and math.isfinite(native_value))
-        value, reason = (_source_unit_value(native_value, key, bound, binding.get("unit"))
+        value, reason = (_source_unit_value(native_value, key, bound or units_declared.get(key, {}), binding.get("unit"))
                          if numeric and isinstance(binding.get("unit"), str) and binding["unit"].strip()
                          else (None, "native measurement is not finite or has no unit"))
         compatible = not reason
@@ -569,10 +577,15 @@ def attributed_study_measurements(spec_path, bindings, values):
         edges = [bound[edge] for edge in ("min", "max") if edge in bound]
         valid_limits = bool(edges) and all(isinstance(limit, (int, float)) and
             not isinstance(limit, bool) and math.isfinite(limit) for limit in edges)
-        row = {**binding, "name": key, "label": label, "value": value, "unit": bound.get("unit") or binding.get("unit"),
+        # A source row without a numeric bound is an observation: reported,
+        # counted as measured, and never compared with an unstated number.
+        unbounded = not edges
+        row = {**binding, "name": key, "label": label, "value": value,
+               "unit": bound.get("unit") or units_declared.get(key, {}).get("unit") or binding.get("unit"),
                "native_value": native_value, "native_unit": binding.get("unit"),
                "analysis": binding.get("analysis"), "unit_mismatch": unit_mismatch,
-               "status": "PASS" if numeric and compatible and valid_limits else "NOT_MEASURED"}
+               "status": ("PASS" if numeric and compatible and valid_limits else
+                          "OBSERVED" if numeric and compatible and unbounded else "NOT_MEASURED")}
         if binding.get("interpretation") == "upper_bound_when_regulated":
             paired = binding.get("regulation_measurement")
             pair_binding = (bindings.get("measurements") or {}).get(paired) or {}
@@ -598,6 +611,8 @@ def attributed_study_measurements(spec_path, bindings, values):
                 row.update(status="NOT_MEASURED", detail="dropout headroom upper bound must be nonnegative")
             elif valid_limits and (("max" in bound and value > bound["max"]) or "min" in bound):
                 row.update(status="NOT_MEASURED", detail="an upper bound alone does not establish this source limit")
+        if row["status"] == "OBSERVED":
+            row["limit"] = None
         row["violation"] = row["status"] == "PASS" and any(
             (edge == "min" and value < limit) or (edge == "max" and value > limit)
             for edge, limit in bound.items() if edge in ("min", "max"))
@@ -766,7 +781,7 @@ def _bound_studies(project, name, config, options, run, step):
                     for metric in graded:
                         metric["operating_condition"] = row["operating_condition"]
                 attributed += graded
-                values.update({row["name"]: row["native_value"] for row in graded if row["status"] == "PASS"})
+                values.update({row["name"]: row["native_value"] for row in graded if row["status"] in MEASURED_STATES})
             continue
         if not isinstance(entry, dict) or not entry.get("testbench") or not entry.get("bindings"):
             studies.append({"status": "NOT_MEASURED", "detail": "measurement study lacks template/bindings"})
@@ -826,13 +841,13 @@ def _bound_studies(project, name, config, options, run, step):
             graded = _context_rows(spec, actual, record.get("measurements", {}))
             attributed += graded
             methods += [{"label": row["name"], "native": True, **actual["measurements"][row["label"]]}
-                        for row in graded if row["status"] == "PASS"]
+                        for row in graded if row["status"] in MEASURED_STATES]
             if kind:
                 analyses.add("." + kind.lower())
             native_inputs.update({f"study:{len(studies)}:{role}": view
                                   for role, view in (record.get("native_inputs") or {}).items()})
             for key, value in record.get("measurements", {}).items():
-                if key not in values and any(row["label"] == key and row["status"] == "PASS" for row in graded):
+                if key not in values and any(row["label"] == key and row["status"] in MEASURED_STATES for row in graded):
                     values[key] = value
                     units[key] = (actual.get("measurements", {}).get(key) or {}).get("unit")
     violations = [row["label"] for row in attributed if row["violation"]]
@@ -852,13 +867,15 @@ def _bound_studies(project, name, config, options, run, step):
                "analysis_coverage": {"source_required": coverage.get("analyses", []),
                     "observed": sorted(analyses), "missing": missing_analyses},
                "measured_spec_violations": violations,
-               "ungraded_native_units": [row["label"] for row in attributed if row["status"] != "PASS"]}
+               "ungraded_native_units": [row["label"] for row in attributed if row["status"] not in MEASURED_STATES],
+               "observed_without_source_limit": sorted({row["name"] for row in attributed
+                                                        if row["status"] == "OBSERVED"})}
     if completed is not None:
         metrics.update(op_measurements=completed["measurements"], op_units=completed["units"])
     complete = (bool(coverage["required"]) and not missing_analyses
                 and explicit_valid and not method_missing and (step == "A06" or not coverage["missing"])
                 and all(row["status"] == "PASS" for row in studies)
-                and (step == "A06" or all(row["status"] == "PASS" for row in attributed
+                and (step == "A06" or all(row["status"] in MEASURED_STATES for row in attributed
                     if _method_matches(_measurement_requirements(spec)[0].get(row["name"], {}), row))))
     status = "FAIL" if violations or any(row["status"] == "FAIL" for row in studies) else "PASS" if complete else "NOT_MEASURED"
     absent = method_missing if step == "A06" else sorted(set(method_missing) | set(coverage["missing"]))

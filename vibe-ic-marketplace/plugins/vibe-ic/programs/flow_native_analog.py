@@ -277,7 +277,7 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                     if has_attribution:
                         native_value = context.get("native_value") if context else None
                         native_unit = context.get("native_unit") if context else None
-                        value = native_value if context and context.get("status") == "PASS" else None
+                        value = native_value if context and context.get("status") in ("PASS", "OBSERVED") else None
                     if _number(value):
                         value, unit_reason = _source_unit_value(value, key, spec, native_unit)
                     if (has_attribution and context and
@@ -296,18 +296,21 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                                 regulation[0].get("native_unit"))
                         bounds = output_specs[0] if len(output_specs) == 1 else {}
                         edges = [bounds[edge] for edge in ("min", "max") if edge in bounds]
+                        # A row with no bound at all is an observation of the
+                        # regulated headroom; a stated bound must still be met.
+                        observed_only = not any(edge in spec for edge in ("min", "max"))
                         if (not _number(regulated) or reg_reason or not edges or
                                 any(not _number(edge) for edge in edges) or
                                 _violates(regulated, bounds.get("min"), bounds.get("max")) or
-                                value < 0 or _number(spec.get("min")) or
-                                not _number(spec.get("max")) or value > spec["max"]):
+                                value < 0 or (not observed_only and (_number(spec.get("min")) or
+                                not _number(spec.get("max")) or value > spec["max"]))):
                             value = None
                             unit_reason = "upper bound or paired regulation does not establish the original L5 limit"
                     executed = (corner["simulator_run"] is True if "simulator_run" in corner else
                                 corner.get("executed") is True or isinstance(corner.get("execution"), dict)
                                 and corner["execution"].get("returncode") == 0)
                     status, reason = "NOT_MEASURED", "native SPICE number is missing"
-                    if has_attribution and context and context.get("status") != "PASS":
+                    if has_attribution and context and context.get("status") not in ("PASS", "OBSERVED"):
                         reason = context.get("detail") or "source measurement context is not established"
                     if unit_reason:
                         reason = unit_reason

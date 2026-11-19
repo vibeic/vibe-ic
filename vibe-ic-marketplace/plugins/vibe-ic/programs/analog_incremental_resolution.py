@@ -641,3 +641,48 @@ def declared_input_span(spec_values: Dict[str, float],
                and x > 0 for x in (vin, vref)):
         return None
     return float(vin) / float(vref)
+
+
+NOT_CIFB_RECURRENCE = "declared_loop_model_is_not_the_cifb_recurrence_this_module_runs"
+
+
+def held_input_decodes(loop_model: Dict[str, Any], window: int,
+                       inputs: Sequence[float]) -> List[float]:
+    """The ideal loop's decoded value for each HELD input, in the loop's units.
+
+    This is the quantization-only counterpart of a native held-input series:
+    the same declared state equations, the same number of active updates and
+    the same matched decode, with no device, no noise and no simulator. It is
+    run only for a model this module's recurrence describes exactly: a CIFB
+    with the input on stage 1, unit-diagonal integrators, the quantiser on the
+    last state and a 1-bit decision. A delayed branch keeps the transfer-phase
+    decision documented above. Any other declared model raises
+    `NOT_CIFB_RECURRENCE`; its decision instant is not guessed.
+    """
+    model = _dec.validate_loop_model(loop_model)
+    transition, b = model["transition"], model["input_vector"]
+    order = len(b)
+    unit_bidiagonal = all(
+        transition[i][j] == (1.0 if i == j else transition[i][j] if j == i - 1 else 0.0)
+        for i in range(order) for j in range(order))
+    if (model.get("family") != "CIFB" or not unit_bidiagonal
+            or any(transition[i][i - 1] <= 0 for i in range(1, order))
+            or not b[0] > 0 or any(x != 0 for x in b[1:])
+            or list(model["feedforward_weights"]) != [0.0] * (order - 1) + [1.0]
+            or model["input_feedforward"] != 0 or model["feedback_compensation"] != 0
+            or list(model["quantizer_levels"]) != [-1, 1]
+            or not isinstance(window, int) or window < 2):
+        raise ValueError(NOT_CIFB_RECURRENCE)
+    a = [-x for x in model["feedback_vector"]]
+    c = [0.0] + [transition[i][i - 1] for i in range(1, order)]
+    decoded = []
+    for u in inputs:
+        run = run_loop(window, b[0], a, c, model["feedback_delay_clocks"], _dc(float(u)))
+        if run["unbounded"]:
+            raise ValueError(BAD_INPUT)
+        out, detail = _dec.decimate([1.0 if bit else -1.0 for bit in run["bits"]],
+                                    window, loop_model=model)
+        if not out:
+            raise ValueError(str(detail.get("reason")))
+        decoded.append(out[0])
+    return decoded

@@ -42,8 +42,13 @@ def temperature_matches(text, temperature):
         return False
 
 
-def measurement_state(required, limits, measured):
-    """Missing/invalid data removes PASS; a valid individual breach retains FAIL."""
+def measurement_state(required, limits, measured, observed=()):
+    """Missing/invalid data removes PASS; a valid individual breach retains FAIL.
+
+    `observed` names the required rows whose SOURCE spec states no min/max.
+    Only those are observations when no effective limit exists; a source
+    bound that an explicit limits override leaves out stays malformed.
+    """
     def finite(value):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
@@ -59,6 +64,8 @@ def measurement_state(required, limits, measured):
         if not valid_value:
             missing.append(key)
         limits_for_key = limits.get(key)
+        if limits_for_key is None and key in observed:
+            continue  # The source row states no bound: the value is an observation.
         if not isinstance(limits_for_key, dict):
             malformed.append(key)
             continue
@@ -131,6 +138,7 @@ def run(project, name, config, declaration, attempt, native):
     if set(required) & {'enob', 'snr', 'sinad', 'sndr'}:
         raise ValueError('A08_COMPLETE_SAMPLED_DYNAMIC_METHOD_REQUIRED')
     limits = sim._bounds(spec_path, config, required)
+    observed = sorted(set(required) - set(sim._bounds(spec_path, {}, required)))
     first_section, first_temperature = pairs[0]
     _deck, _dut, source_views = render_corner(project, name, config,
         attempt / corner_label(first_section, first_temperature), sections, first_section, first_temperature)
@@ -161,8 +169,9 @@ def run(project, name, config, declaration, attempt, native):
             for match in sweep._MEAS_LINE_RE.finditer(text):
                 for key, value in sweep._KV_RE.findall(match.group(1)):
                     measured.setdefault(key.casefold(), float(value))
-            missing, malformed, breach = measurement_state(required, limits, measured)
-            corner.update(measurements=measured, missing=missing, malformed_limits=malformed)
+            missing, malformed, breach = measurement_state(required, limits, measured, observed)
+            corner.update(measurements=measured, missing=missing, malformed_limits=malformed,
+                          observed_without_source_limit=observed)
             failed = execution.get('returncode') != 0 or any(sweep._scan_analysis_failures(text))
             interrupted = execution.get('returncode') in (-9, -15, 130, 137, 143)
             if failed and not interrupted:
