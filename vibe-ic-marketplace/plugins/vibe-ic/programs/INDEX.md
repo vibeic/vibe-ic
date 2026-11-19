@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 731
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 731)
+- **Total programs (excluding helpers / shims):** 732
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 732)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 730 |
+| `any` | 731 |
 
 ## Alphabetical listing
 
@@ -187,6 +187,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `cpu_datapath_program` | any | — | a CPU data-path case the flow builds itself (Step 5). |
 | `cpu_functional_oracle_waiver_check` | any | — | legacy-named Step-4 functional evidence requirement. |
 | `crc_synth` | any | — | a DETERMINISTIC solver for the CVDP CRC family. |
+| `critical_area_observe` | any | — | Observe final-mask critical area with the KLayout fork; no yield or limit. |
 | `crosslayer_search_space` | any | — | the CROSS-LAYER PPA search space, and the citation that authorises every lever in it. |
 | `crypto_arch_extractor` | any | — | Extract crypto architecture parameters from README/text docs. |
 | `cvdp_complete_extract` | any | — | a UNIFIED CVDP complete-extraction layer. |
@@ -783,7 +784,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (730 programs)
+### `any` (731 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -946,6 +947,7 @@ _(no programs in this group)_
 - `cpu_datapath_program` — a CPU data-path case the flow builds itself (Step 5).
 - `cpu_functional_oracle_waiver_check` — legacy-named Step-4 functional evidence requirement.
 - `crc_synth` — a DETERMINISTIC solver for the CVDP CRC family.
+- `critical_area_observe` — Observe final-mask critical area with the KLayout fork; no yield or limit.
 - `crosslayer_search_space` — the CROSS-LAYER PPA search space, and the citation that authorises every lever in it.
 - `crypto_arch_extractor` — Extract crypto architecture parameters from README/text docs.
 - `cvdp_complete_extract` — a UNIFIED CVDP complete-extraction layer.

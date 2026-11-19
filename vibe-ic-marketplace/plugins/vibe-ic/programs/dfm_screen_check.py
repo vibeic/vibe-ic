@@ -643,6 +643,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                              "status": "NOT_MEASURED", "detail": why})
     if why:
         reason = " ".join(filter(None, [reason, f"Recommended rules: {why}"]))
+    from critical_area_observe import observe
+    critical = observe(state, config, directory)
+    reports.append(critical["report"])
+    values.update(critical["metrics"])
+    report["critical_area"] = critical["observation"]
+    output.write_text(json.dumps(report, indent=2, default=str) + "\n")
     return ToolResult(True, 0, values, reports, time.perf_counter() - started,
         detail=reason, native_steps=native_steps).__dict__
 
