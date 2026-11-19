@@ -65,6 +65,27 @@ def test_each_analog_connection_calls_existing_native_dispatch(tmp_path, monkeyp
     assert not (project / "phase3/analog/analog_block_list.json").exists()
 
 
+@pytest.mark.parametrize("grant, cpus", [(4, 8), (16, 16), (1, 8)])
+def test_native_points_run_side_by_side_on_the_whole_cpu_grant(tmp_path, monkeypatch, grant, cpus):
+    """Each held-input/PVT point is one single-threaded ngspice: the ADC ENOB series ran its
+    56 points one at a time (workers 1) while the job held 4 CPUs."""
+    import flow_native_adapters as adapters
+    project = project_at(tmp_path)
+    output = tmp_path / "output"
+    output.mkdir()
+    seen = []
+
+    def dispatch(selected, current_project, block, options, run):
+        seen.append(options)
+        return {"status": "PASS", "detail": "native number", "executions": [run("@ngspice", ["-b", "u.sp"], cwd=project)],
+                "metrics": {}, "outputs": []}
+
+    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
+    monkeypatch.setattr(adapters, "container_cpus", lambda thread_budget=True: 1 if thread_budget else grant)
+    analog.execute(project, output, {"step": next(iter(analog.NATIVE_STEPS))}, CapturedCommands(output))
+    assert (seen[0]["workers"], seen[0]["cpus"]) == (grant, cpus)
+
+
 def test_bridge_runs_python_producer_and_preserves_outputs_and_stdin(tmp_path):
     commands = CapturedCommands(tmp_path)
     missing = tmp_path / "missing.json"

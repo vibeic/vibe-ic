@@ -21,10 +21,15 @@ def _word(path):
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def container_cpus() -> int:
-    """Thread budget within the inherited CPU set and container quota."""
+def container_cpus(thread_budget: bool = True) -> int:
+    """Thread budget within the inherited CPU set and container quota.
+
+    thread_budget=False is the whole grant (affinity and quota) for independent
+    single-threaded processes run side by side, such as one ngspice per deck;
+    the LibreLane tool-thread budget `_OPENLANE_MAX_CORES` then does not apply.
+    """
     cpus = len(os.sched_getaffinity(0))
-    if budget := os.environ.get("_OPENLANE_MAX_CORES"):
+    if thread_budget and (budget := os.environ.get("_OPENLANE_MAX_CORES")):
         cpus = min(cpus, int(budget))
     try:
         quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
