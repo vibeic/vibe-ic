@@ -728,7 +728,7 @@ def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics)
             + (f" during {found['worst_mode']}" if found.get("worst_mode") else "") + ".")
 
 
-_FUNCTIONAL_PATTERNS_MISSING = "The functional production pattern set and its native fault grading are missing."
+_FUNCTIONAL_PATTERNS_MISSING = "The functional production pattern set has no native fault grading."
 
 
 def _functional_production(project):
@@ -736,14 +736,27 @@ def _functional_production(project):
     return resolve(project, "ic", only=("dft_intent",))["inputs"]["dft_intent"].get("value") == "no_dft"
 
 
+def _functional_pattern_replay(project, directory, *, state, config):
+    """Without scan the production test set is the delivered functional suite; its
+    good-machine errors are the native Icarus gate-level replay counts at the chip pins
+    on the final netlist, default corner (the same GLS bench binding and SDC timing)."""
+    from flow_native_adapters import Commands
+    from flow_native_verification import gls
+
+    result = gls(project, directory, {"simulator": "icarus", "metric": "final_pattern_good_machine_errors"},
+                 Commands(directory), state=state, config=config)
+    result["metrics"] = {key: value for key, value in result["metrics"].items()
+                         if key in ("final_pattern_good_machine_errors", "sdf_delays_applied", "sdf_annotation_errors")}
+    result["detail"] = ("No scan: the functional suite is the production pattern set. " + result["detail"]
+                        + " " + _FUNCTIONAL_PATTERNS_MISSING)
+    return result
+
+
 def _native_pattern_manifest(project, directory, *, state, config):
     import atpg_pattern_replay as producer
     from l_doc_consumer_contract import l_doc_fields
     from librelane.steps import StepException
 
-    if _functional_production(project):
-        return directory / "pattern_replay.json", [{"name": "FunctionalProductionPatterns", "ran": False,
-            "exit_code": None, "status": "NOT_MEASURED", "detail": _FUNCTIONAL_PATTERNS_MISSING}], _FUNCTIONAL_PATTERNS_MISSING
     l20 = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
     fields = l_doc_fields(json.loads(l20.read_text())) if l20.is_file() else {}
     required = set(fields.get("fault_models") or ["stuck_at"])
@@ -1005,6 +1018,8 @@ def final_patterns(project, directory, *, state, config):
         return Commands(directory).result(detail="Final pattern replay needs the implementation netlist.")
     directory = project / "phase2/stage2/dft/replay" / ("run-" + uuid4().hex)
     directory.mkdir(parents=True, exist_ok=True)
+    if _functional_production(project):
+        return _functional_pattern_replay(project, directory, state=state, config=config)
     manifest, missing, preparation = _native_pattern_manifest(project, directory, state=state, config=config)
     if not manifest.is_file():
         result = Commands(directory).result(detail="Final pattern replay needs native manufacturing patterns. " + preparation)
