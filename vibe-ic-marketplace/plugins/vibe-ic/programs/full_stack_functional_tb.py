@@ -110,6 +110,10 @@ RECORD_NAME = "functional_cases.json"
 #: The chip-top producer's record — the SAME path the phase-3 runner and
 #: `sdf_gate_sim` read.
 CHIP_TOP_RECORD_REL = "reports/phase3/io_pad_chip_top.json"
+#: The native flow's chip preparation (`flow_chip_inputs.prepare`): the pad
+#: wrapper it wrote, and the report it writes after the wrapper.
+NATIVE_CHIP_WRAPPER_REL = "work/flow/chip/wrapper.v"
+NATIVE_CHIP_PREPARATION_REL = "work/flow/chip/preparation.json"
 SIMULATOR = "iverilog"
 #: The second simulation top that dumps the DUT's own scope (depth 1: its
 #: ports and top-level nets) for Step 38's ATE patterns (`ate_pattern_gen`).
@@ -213,15 +217,14 @@ def required_full_stack_top(project: Path, route: Optional[str] = None
                            "source_sha256": None, "core_module": None,
                            "refusal": None, "refusal_class": None}
     if ring:
-        rec = _read_json(Path(project) / CHIP_TOP_RECORD_REL)
-        if not rec or rec.get("verdict") != "WROTE" \
-                or not rec.get("chip_top_verilog") \
-                or not rec.get("chip_top_module") or not rec.get("core_module"):
+        rec = chip_top_record(project)
+        if rec is None:
             out["refusal"] = (
                 f"this delivery carries a pad ring ({basis}), so the full-stack "
-                f"top is the pad-ring chip top `io_pad_chip_top_gen` writes; "
-                f"{CHIP_TOP_RECORD_REL} records no written chip top yet, so no "
-                f"functional case can be executed through it")
+                f"top is the pad-ring chip top; neither {CHIP_TOP_RECORD_REL} "
+                f"nor the native chip preparation ({NATIVE_CHIP_WRAPPER_REL}) "
+                f"records a written chip top yet, so no functional case can be "
+                f"executed through it")
             out["refusal_class"] = BLOCKED_BY_UPSTREAM
             return out
         src = Path(project) / str(rec["chip_top_verilog"])
@@ -244,6 +247,37 @@ def required_full_stack_top(project: Path, route: Optional[str] = None
         return out
     out.update(module=mod, core_module=mod)
     return out
+
+
+def chip_top_record(project: Path) -> Optional[Dict[str, str]]:
+    """The written pad-ring chip top: {chip_top_verilog, chip_top_module,
+    core_module}, or None.
+
+    The `io_pad_chip_top_gen` record when it says WROTE; otherwise the native
+    flow's chip preparation, read from what it wrote: the wrapper's one module
+    and the one RTL module that wrapper instantiates."""
+    project = Path(project)
+    rec = _read_json(project / CHIP_TOP_RECORD_REL)
+    if rec and rec.get("verdict") == "WROTE" and rec.get("chip_top_verilog") \
+            and rec.get("chip_top_module") and rec.get("core_module"):
+        return {k: str(rec[k]) for k in
+                ("chip_top_verilog", "chip_top_module", "core_module")}
+    wrapper = project / NATIVE_CHIP_WRAPPER_REL
+    if not wrapper.is_file() \
+            or not (project / NATIVE_CHIP_PREPARATION_REL).is_file():
+        return None
+    text = wrapper.read_text(errors="replace")
+    tops = _MODULE_DEF_RE.findall(_hdl_text.strip_hdl_comments_and_strings(text))
+    rtl_defined = set()
+    for f in _rtl_sources(project):
+        rtl_defined.update(_MODULE_DEF_RE.findall(
+            _hdl_text.strip_hdl_comments_and_strings(
+                f.read_text(errors="replace"))))
+    cores = [m for m in masters_instantiated(text) if m in rtl_defined]
+    if len(tops) != 1 or len(cores) != 1:
+        return None
+    return {"chip_top_verilog": NATIVE_CHIP_WRAPPER_REL,
+            "chip_top_module": tops[0], "core_module": cores[0]}
 
 
 def _l9_top_module(project: Path) -> Optional[str]:
@@ -748,7 +782,6 @@ def _refresh_stale_observation_binding(project: Path, top: dict, models: list,
 
     project_root = project.resolve()
     declaration_path = project / "plugin_output" / "declaration.json"
-    pad_record_path = project / CHIP_TOP_RECORD_REL
 
     def refuse(reason: str) -> Dict[str, Any]:
         return {"state": "REFUSED", "provenance": "generated",
@@ -760,12 +793,12 @@ def _refresh_stale_observation_binding(project: Path, top: dict, models: list,
     try:
         original = declaration_path.read_bytes()
         declaration = json.loads(original)
-        pad_record = _read_json(pad_record_path)
+        pad_record = chip_top_record(project)
     except (OSError, ValueError, TypeError) as exc:
         return refuse(f"observation declaration is unavailable: {type(exc).__name__}: {exc}")
     if not isinstance(declaration, dict):
         return refuse("observation declaration is not a JSON object")
-    if not pad_record or pad_record.get("verdict") != "WROTE":
+    if not pad_record:
         return refuse("canonical pad producer record is absent or not WROTE")
     if (pad_record.get("chip_top_module") != top.get("module")
             or pad_record.get("chip_top_verilog") != top.get("source")):
