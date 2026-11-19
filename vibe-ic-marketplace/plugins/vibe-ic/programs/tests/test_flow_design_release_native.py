@@ -196,3 +196,18 @@ def test_declared_seeds_without_a_functional_record_run_the_producer(tmp_path, m
     assert fsf.record_path(project).is_file()
     patterns = next(item for item in result.native_steps if item['name'] == 'ate_pattern_gen')
     assert patterns['detail'].startswith('ATE patterns for 0 of 1 declared L10 seeds')
+
+
+def test_the_chip_top_models_come_from_the_declared_native_pdk_models(tmp_path):
+    import foundry_handoff_pack_gen as generator
+    cells = tmp_path / 'cells.v'
+    cells.write_text('module TIE(output Z); assign Z = 1\'b0; endmodule\n')
+    pads = tmp_path / 'pads_blackbox.v'
+    pads.write_text('module PAD(input PAD, output Y); endmodule\n')
+    resolve = generator._declared_model_resolver(
+        {'CELL_VERILOG_MODELS': [str(cells)], 'PAD_VERILOG_MODELS': [str(pads)]})
+    files, why = resolve(tmp_path, {'TIE'}, None)
+    assert files == {str(cells): cells.read_text()}, why
+    files, why = resolve(tmp_path, {'TIE', 'PAD'}, None)
+    assert files is None and 'PAD' in why
+    assert generator._declared_model_resolver({})(tmp_path, {'TIE'}, None)[0] is None

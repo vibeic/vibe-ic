@@ -86,7 +86,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         result.reports[:0] = exported.reports
     destination = project / tool['destination']
     started = time.perf_counter()
-    functional = _functional_record(project, route)
+    functional = _functional_record(project, route, config)
     if functional is not None:
         result.native_steps.append(functional)
     code = main([str(project), '--gds', str(destination / (config['DESIGN_NAME'] + tool['formats']['gds'])), '--top', config['DESIGN_NAME'],
@@ -817,7 +817,26 @@ def _resolve_pdk_and_node(project: Path, pdk_from_files, node_from_files):
     return pdk, node, mismatch
 
 
-def _functional_record(project, route):
+def _declared_model_resolver(config):
+    """The chip top's cell and pad models from the PDK models the native
+    configuration declares (CELL_VERILOG_MODELS, PAD_VERILOG_MODELS), resolved
+    by the same closure the gate-level simulation uses."""
+    def resolve(_project, used, _container):
+        import sdf_gate_sim as native
+        declared = [Path(path) for key in ('CELL_VERILOG_MODELS', 'PAD_VERILOG_MODELS')
+                    for path in (config or {}).get(key) or []]
+        if not declared or any(not path.is_file() for path in declared):
+            return None, 'the native configuration declares no readable cell/pad Verilog models'
+        closure = native.verilog_model_closure(declared, set(used))
+        if closure['unresolved'] or closure['blackboxed']:
+            return None, ('no declared PDK model simulates ' +
+                          str(sorted({*closure['unresolved'], *closure['blackboxed']})[:8]))
+        return ({path: Path(path).read_text() for path in closure['files']},
+                'declared native PDK models (CELL_VERILOG_MODELS, PAD_VERILOG_MODELS)')
+    return resolve
+
+
+def _functional_record(project, route, config=None):
     """Produce the functional-case record the ATE patterns convert, when none exists.
 
     The native flow runs no full-stack functional producer, and on a pad-ring
@@ -829,7 +848,7 @@ def _functional_record(project, route):
         return None
     target = route.get('delivery_target') if isinstance(route, dict) else None
     rec = _fsf.generate(project, route='DIE' if target in {'gds', 'shippable_gds', 'foundry_handoff'}
-                        else 'HARDMACRO')
+                        else 'HARDMACRO', model_resolver=_declared_model_resolver(config))
     verdict = rec.get('verdict')
     return {'name': _fsf.PROGRAM, 'ran': True, 'exit_code': 1 if verdict == _fsf.FAIL else 0,
             'status': verdict if verdict in (_fsf.PASS, _fsf.FAIL) else 'NOT_MEASURED',
