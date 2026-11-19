@@ -739,11 +739,12 @@ def _functional_production(project):
 def _functional_pattern_replay(project, directory, *, state, config):
     """Without scan the production test set is the delivered functional suite; its
     good-machine errors are the native Icarus gate-level replay counts at the chip pins
-    on the final netlist, default corner (the same GLS bench binding and SDC timing)."""
+    on the final netlist at every native SDF corner (the same GLS bench binding and SDC timing)."""
     from flow_native_adapters import Commands
     from flow_native_verification import gls
 
-    result = gls(project, directory, {"simulator": "icarus", "metric": "final_pattern_good_machine_errors"},
+    result = gls(project, directory, {"simulator": "icarus", "metric": "final_pattern_good_machine_errors",
+                                    "corners": "all"},
                  Commands(directory), state=state, config=config)
     result["metrics"] = {key: value for key, value in result["metrics"].items()
                          if key in ("final_pattern_good_machine_errors", "sdf_delays_applied", "sdf_annotation_errors")}
