@@ -871,7 +871,8 @@ def _brief(case):
                                      "margin_basis", "verdict", "reason", "verdict_basis", "holding_ohm",
                                      "holding_basis", "wire_ohm", "total_f")} | {
         "aggressors": len(case["aggressors"]),
-        "coupling_f": sum(a["cc_f"] for a in case["aggressors"])}
+        "coupling_f": sum(a["cc_f"] for a in case["aggressors"]),
+        "simulated_v": (case.get("simulation") or {}).get("receiver_max_v")}
 
 
 # ----------------------------------------------------- ngspice correlation

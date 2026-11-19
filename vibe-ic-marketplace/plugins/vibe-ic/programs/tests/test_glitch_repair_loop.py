@@ -1,0 +1,211 @@
+"""The glitch check's violation list drives a repair inside post_route_timing_repair, the rows
+up to the check are re-measured, and a pass is adopted only when a victim improved and
+nothing the flow checks got worse (glitch_repair_loop.py, flow_engine._run)."""
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import flow_engine as engine
+import glitch_repair_loop as loop
+
+PLUGIN = Path(__file__).resolve().parents[1] / "librelane_plugins" / "librelane_plugin_vibeic"
+ROWS = [loop.PRODUCER, "routed_candidate_physical_checks", loop.CHECK]
+
+
+def report(cases, unresolved=None):
+    return {"corners": {"c": {"violation_list": [
+                {"net": net, "simulated_v": v, "margin_v": 1.4} for net, v in cases]}},
+            "verdict": {"unresolved_by_reason": unresolved or {}}}
+
+
+def results(project, cases, *, middle="PASS", setup="PASS", netlist="a", unresolved=None):
+    folder = project / "steps" / loop.CHECK / "vibeic_glitchnoise"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "glitch_noise.json").write_text(json.dumps(report(cases, unresolved)))
+    return {loop.PRODUCER: {"status": "PASS", "power_netlist_sha256": netlist,
+                            "native_metrics": {loop.CHANGED: 1}},
+            "routed_candidate_physical_checks": {"status": middle, "metrics": [
+                {"metric": "route__drc_errors", "status": middle}]},
+            loop.CHECK: {"status": "FAIL" if cases else "PASS", "metrics": [
+                {"metric": "vyges__timing__setup__ws", "status": setup},
+                {"metric": loop.GLITCH_METRIC, "status": "FAIL" if cases else "PASS"}]}}
+
+
+def request(project):
+    return json.loads((project / loop.REQUEST_REL).read_text())
+
+
+def ledger(project):
+    return json.loads((project / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+
+
+def test_excess_is_the_worst_simulated_bump_over_its_margin_per_victim():
+    value = loop.excess({"corners": {
+        "a": {"violation_list": [{"net": "n", "simulated_v": 1.45, "margin_v": 1.40}]},
+        "b": {"violation_list": [{"net": "n", "simulated_v": 1.50, "margin_v": 1.40},
+                                 {"net": "m", "simulated_v": None, "margin_v": 1.40}]}}})
+    assert value["n"] == pytest.approx(0.10) and value["m"] == math.inf
+
+
+def test_baseline_requests_each_failing_victim_one_rank_up(tmp_path):
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is True
+    assert request(tmp_path) == {"victims": {"n1": 1}}
+    record = ledger(tmp_path)
+    assert record["adopted"] == 0 and record["passes"][0]["excess_v"]["n1"] == pytest.approx(0.055)
+    assert (tmp_path / record["passes"][0]["report"]).is_file()
+
+
+def test_clean_baseline_writes_no_request(tmp_path):
+    assert loop.after_check(tmp_path, results(tmp_path, []), ROWS) is False
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+
+
+def test_improved_pass_is_adopted_and_still_failing_victims_go_one_rank_further(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50), ("n2", 1.45)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.42)], netlist="b"), ROWS) is True
+    assert request(tmp_path) == {"victims": {"n1": 2, "n2": 1}}
+    assert ledger(tmp_path)["adopted"] == 1
+    assert loop.after_check(tmp_path, results(tmp_path, [], netlist="c"), ROWS) is False
+    assert ledger(tmp_path)["adopted"] == 2 and request(tmp_path) == {"victims": {"n1": 2, "n2": 1}}
+
+
+@pytest.mark.parametrize("worse", [
+    {"middle": "FAIL"}, {"setup": "FAIL"}, {"unresolved": {"bound_contradicted": 1}}])
+def test_a_regression_rejects_the_pass_and_regenerates_the_adopted_design(tmp_path, worse):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [], netlist="b", **worse), ROWS) is True
+    assert request(tmp_path) == {"victims": {}, "final": True}
+    assert ledger(tmp_path)["adopted"] == 0
+    assert ledger(tmp_path)["passes"][1]["decision"].startswith("not adopted: ")
+    # The regeneration pass ends the loop whatever it measures.
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is False
+
+
+def test_a_new_or_worse_victim_is_a_regression(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.42), ("n9", 1.41)],
+                                              netlist="b"), ROWS) is True
+    assert "victim n9" in ledger(tmp_path)["passes"][1]["decision"]
+    assert request(tmp_path)["final"] is True
+
+
+def test_no_improvement_on_the_same_design_stops_without_another_pass(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is False
+    assert ledger(tmp_path)["passes"][1]["decision"] == "not adopted: no victim improved"
+    assert request(tmp_path) == {"victims": {"n1": 1}}
+
+
+def test_a_run_that_reroutes_drops_the_request_and_one_from_the_producer_keeps_it(tmp_path):
+    path = tmp_path / loop.REQUEST_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"victims": {"n1": 2}, "final": True}))
+    loop.begin(tmp_path, ROWS)
+    assert json.loads(path.read_text()) == {"victims": {"n1": 2}}
+    loop.begin(tmp_path, ["routing_and_cell_filler", *ROWS])
+    assert not path.exists()
+
+
+def test_repair_step_reads_the_request_as_tcl_pairs(tmp_path):
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic import glitch_repair
+    assert glitch_repair.requested_victims(tmp_path) == {}
+    path = tmp_path / glitch_repair.REQUEST_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"victims": {"b\\[1\\]": 2, "a": 1, "z": 0}}))
+    victims = glitch_repair.requested_victims(tmp_path)
+    assert victims == {"b\\[1\\]": 2, "a": 1}
+    assert glitch_repair.tcl_pairs(victims) == "{a} 1 {b\\[1\\]} 2"
+    assert glitch_repair.REQUEST_REL == loop.REQUEST_REL and glitch_repair.CHANGED == loop.CHANGED
+
+
+def test_repair_uses_the_native_resizer_legalizer_and_scoped_reroute():
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    assert "sta::find_equiv_cells" in text and "swapMaster" in text and "vic_pnr_excluded" in text
+    assert "openroad/common/dpl.tcl" in text and "vic_scoped_unroute" in text
+    assert "scoped_unroute.tcl" in (PLUGIN / "postroute_sizing.tcl").read_text()
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == loop.PRODUCER)
+    order = row["tool"]["steps"]
+    repair = ["Vibeic.GlitchVictimRepair", "Vibeic.GlobalRoutingAfterGlitchRepair",
+              "Vibeic.DetailedRoutingAfterGlitchRepair", "Vibeic.FillInsertionAfterGlitchRepair",
+              "Vibeic.RCXAfterGlitchRepair"]
+    start = order.index(repair[0])
+    assert order[start:start + len(repair)] == repair
+    assert order.index("Vibeic.RCXAfterRuleRepair") < start < order.index("OpenROAD.STAPostPNR")
+    assert {"metric": loop.CHANGED, "steps": repair[1:]} in row["tool"]["skip_when_unchanged"]
+    assert "librelane_plugins.librelane_plugin_vibeic.glitch_repair" in row["tool"]["imports"]
+
+
+# ------------------------------------------------------------------ engine
+PRODUCER_SCRIPT = """
+import json, pathlib, sys
+step, project = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+with (project / "producer_runs.txt").open("a") as log:
+    log.write("run\\n")
+request = project / "work/flow/glitch_repair_request.json"
+victims = json.loads(request.read_text())["victims"] if request.is_file() else {}
+(step / "metrics.json").write_text(json.dumps({"errors": 0, "vibeic__glitch_repair__changed": int(bool(victims))}))
+"""
+MIDDLE_SCRIPT = """
+import json, pathlib, sys
+step, project, breaks = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3] == "1"
+request = project / "work/flow/glitch_repair_request.json"
+victims = json.loads(request.read_text())["victims"] if request.is_file() else {}
+(step / "metrics.json").write_text(json.dumps({"errors": int(breaks and bool(victims))}))
+"""
+CHECK_SCRIPT = """
+import json, pathlib, sys
+step, project = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+request = project / "work/flow/glitch_repair_request.json"
+rank = (json.loads(request.read_text())["victims"] if request.is_file() else {}).get("_0903_", 0)
+cases = [] if rank else [{"net": "_0903_", "simulated_v": 1.454951, "margin_v": 1.4025}]
+(step / "glitch_noise.json").write_text(json.dumps({"corners": {"c": {"violation_list": cases}},
+                                                    "verdict": {"unresolved_by_reason": {}}}))
+(step / "metrics.json").write_text(json.dumps({"errors": len(cases)}))
+"""
+
+
+def script_row(tmp_path, name, source, *extra):
+    script = tmp_path.parent / f"{tmp_path.name}-{name}.py"
+    script.write_text(source)
+    return {"name": name, "title": name, "when": "always", "legacy_id": {},
+            "tool": {"kind": "command", "command": [sys.executable, str(script), "{step}", "{project}", *extra]},
+            "checks": [{"metric": "errors", "operator": "<=", "limit": 0,
+                        "source": {"file": "test tool limit", "line": 1}}]}
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_engine_repairs_remeasures_and_adopts_only_what_got_no_worse(tmp_path, monkeypatch, breaks):
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    restored = []
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: restored.append(path.name))
+    routing = script_row(tmp_path, "routing_and_cell_filler",
+                         "import pathlib,sys; pathlib.Path(sys.argv[1], 'state_out.json').write_text('{}')")
+    rows = [routing, script_row(tmp_path, loop.PRODUCER, PRODUCER_SCRIPT),
+            script_row(tmp_path, "routed_candidate_physical_checks", MIDDLE_SCRIPT, str(int(breaks))),
+            script_row(tmp_path, loop.CHECK, CHECK_SCRIPT), script_row(tmp_path, "later",
+                                                                  "import json,pathlib,sys; pathlib.Path(sys.argv[1], 'metrics.json').write_text(json.dumps({'errors': 0}))")]
+    route = {"entry_step": rows[0]["name"], "verify_through": rows[-1]["name"],
+             "delivery_target": "rtl", "input_contract": "original"}
+    summary = engine.run(tmp_path, table={"steps": rows}, route=route)
+    status = {row["name"]: row["status"] for row in summary["steps"]}
+    passes = ledger(tmp_path)["passes"]
+    runs = (tmp_path / "producer_runs.txt").read_text().count("run")
+    assert restored == ["routing_and_cell_filler"] * (runs - 1)
+    assert summary["run"] == len(rows) and status["later"] == "PASS"
+    if not breaks:
+        assert runs == 2 and ledger(tmp_path)["adopted"] == 1
+        assert status[loop.CHECK] == "PASS" and status["routed_candidate_physical_checks"] == "PASS"
+        assert passes[0]["excess_v"]["_0903_"] == pytest.approx(0.052451)
+        assert passes[1]["excess_v"] == {}
+    else:
+        # The repair removed the violation but broke a passing row: the adopted (unrepaired)
+        # design is regenerated and the residual violation stays the check's FAIL.
+        assert runs == 3 and ledger(tmp_path)["adopted"] == 0
+        assert status[loop.CHECK] == "FAIL" and status["routed_candidate_physical_checks"] == "PASS"
+        assert passes[1]["decision"].startswith("not adopted: routed_candidate_physical_checks")
+        assert passes[2]["final"] is True

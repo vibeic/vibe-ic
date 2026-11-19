@@ -150,6 +150,11 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
         def run(self, state):
             raise AssertionError('re-extraction after an unchanged redundant-via pass')
 
+    class GlitchRepairNone(NativeStep):
+        # No glitch repair request: no edit, so its reroute and re-extraction are skipped.
+        def run(self, state):
+            return {}, {'vibeic__glitch_repair__changed': 0}
+
     registry = {
         'OpenROAD.RCX': Extract, 'OpenROAD.STAPostPNR': Timing,
         'Vibeic.RedundantVias': RedundantViasOff, 'Vibeic.RCXAfterRedundantVias': NotReached,
@@ -170,6 +175,11 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
         'Vibeic.FillInsertionAfterRuleRepair': transform(
             'rule_fill', 'rules-detail-routed', 'rules-refilled'),
         'Vibeic.RCXAfterRuleRepair': ExtractRules,
+        'Vibeic.GlitchVictimRepair': GlitchRepairNone,
+        'Vibeic.GlobalRoutingAfterGlitchRepair': NotReached,
+        'Vibeic.DetailedRoutingAfterGlitchRepair': NotReached,
+        'Vibeic.FillInsertionAfterGlitchRepair': NotReached,
+        'Vibeic.RCXAfterGlitchRepair': NotReached,
     }
     steps = ModuleType('librelane.steps')
     steps.Step = SimpleNamespace(factory=SimpleNamespace(get=registry.get))

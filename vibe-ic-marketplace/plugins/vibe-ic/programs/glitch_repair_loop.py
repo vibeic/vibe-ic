@@ -1,0 +1,177 @@
+"""Closed loop from the glitch check back into post-route repair.
+
+The candidate signal-integrity row (``VibeIC.GlitchNoise``) names every core victim whose
+simulated bump exceeds its receiver's noise margin. An IC engineer repairs such a victim in
+implementation and checks again; so does the flow:
+
+1. After the check row, the victims it failed are written as a repair request
+   (``work/flow/glitch_repair_request.json``, ``{"victims": {net: rank}}``).
+2. The engine re-runs ``post_route_timing_repair`` and every selected row up to the check.
+   Inside that row ``Vibeic.GlitchVictimRepair`` gives each victim's driver its rank-th
+   stronger equivalent master; the native router reroutes the nets the edit reopened and RCX
+   re-extracts before STA. Routing DRC, antenna, adopted-netlist equivalence, extraction and the
+   check row (setup/hold and glitch) all measure the repaired design.
+3. The new measurement is ADOPTED only when some victim improved (a lower excess over its
+   margin, or no longer failing), no victim got worse or newly failed, the count of unresolved
+   glitch cases did not grow, and no check of the re-run rows that passed before stopped
+   passing. Then still-failing victims go one rank further.
+4. Otherwise the loop stops on that evidence. If the rejected design differs from the adopted
+   one, one last pass regenerates the adopted design from the adopted request (the flow is
+   deterministic from the routed input), and the residual violation stays the row's FAIL.
+
+Nothing here judges noise or changes a bound: the check's own numbers decide. No clock limits
+the loop: each pass either raises a rank (finite per driver) or stops. Every pass is recorded in
+``reports/glitch_repair/ledger.json`` with the check's report copied beside it.
+"""
+from __future__ import annotations
+
+import json
+import math
+import shutil
+from pathlib import Path
+
+PRODUCER = "post_route_timing_repair"
+CHECK = "candidate_signal_integrity"
+REQUEST_REL = "work/flow/glitch_repair_request.json"
+LEDGER_DIR_REL = "reports/glitch_repair"
+CHANGED = "vibeic__glitch_repair__changed"
+GLITCH_METRIC = "glitch__margin_violation__count"
+PASSING = {"PASS", "PASS_WITH_WAIVERS"}
+
+
+def _read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def begin(project: Path, window: list[str]) -> None:
+    """At the start of a run. A window that re-derives the routed input of the producer makes
+    any request stale (its instances belong to the previous route); a window that starts at
+    the producer keeps the request in force, so the adopted repair is reproduced. The ledger
+    belongs to one run."""
+    if PRODUCER not in window:
+        return
+    request = project / REQUEST_REL
+    if window[0] != PRODUCER:
+        request.unlink(missing_ok=True)
+    elif request.is_file():
+        _write(request, {"victims": _read(request).get("victims") or {}})
+    shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
+
+
+def excess(report: dict) -> dict:
+    """{victim net: worst simulated bump minus its margin (V)} over every corner's FAIL."""
+    out: dict = {}
+    for corner in (report.get("corners") or {}).values():
+        for case in corner.get("violation_list") or []:
+            simulated, margin = case.get("simulated_v"), case.get("margin_v")
+            value = simulated - margin if simulated is not None and margin is not None else math.inf
+            out[case["net"]] = max(out.get(case["net"], -math.inf), value)
+    return out
+
+
+def _checks(result: dict) -> dict:
+    return {item["metric"]: item.get("status") for item in result.get("metrics") or []
+            if isinstance(item, dict) and item.get("metric") and item["metric"] != GLITCH_METRIC}
+
+
+def measure(project: Path, results: dict, rows: list[str], request: dict) -> dict | None:
+    """One pass of the loop as the flow measured it; None without the check's report."""
+    reports = sorted((project / "steps" / CHECK).rglob("glitch_noise.json"))
+    if not reports:
+        return None
+    report = _read(reports[-1])
+    producer = results.get(PRODUCER) or {}
+    return {"victims_requested": dict(request.get("victims") or {}),
+            "final": bool(request.get("final")),
+            "changed": (producer.get("native_metrics") or {}).get(CHANGED),
+            "netlist_sha256": producer.get("power_netlist_sha256"),
+            "excess_v": excess(report),
+            "unresolved": sum(((report.get("verdict") or {}).get("unresolved_by_reason") or {}).values()),
+            "status": {name: (results.get(name) or {}).get("status") for name in rows},
+            "checks": {name: _checks(results.get(name) or {}) for name in rows},
+            "report": str(reports[-1])}
+
+
+def regressions(base: dict, now: dict) -> list[str]:
+    """What got worse from the adopted pass to this one, by the flow's own verdicts."""
+    found = []
+    for name, status in base["status"].items():
+        if name != CHECK and status in PASSING and now["status"].get(name) not in PASSING:
+            found.append(f"{name}: {status} -> {now['status'].get(name)}")
+        for metric, check in base["checks"].get(name, {}).items():
+            if check in PASSING and now["checks"].get(name, {}).get(metric) not in PASSING:
+                found.append(f"{name} {metric}: {check} -> {now['checks'].get(name, {}).get(metric)}")
+    for net, value in now["excess_v"].items():
+        if value > base["excess_v"].get(net, -math.inf):
+            found.append(f"victim {net}: excess {base['excess_v'].get(net)} -> {value} V")
+    if now["unresolved"] > base["unresolved"]:
+        found.append(f"unresolved glitch cases: {base['unresolved']} -> {now['unresolved']}")
+    return found
+
+
+def escalate(victims: dict, failing) -> dict:
+    """Every still-failing victim one rank further; repaired victims keep their rank."""
+    out = dict(victims)
+    for net in failing:
+        out[net] = int(out.get(net, 0)) + 1
+    return out
+
+
+def after_check(project: Path, results: dict, rows: list[str]) -> bool:
+    """Called once the check row is published, with the selected rows from the producer
+    through the check. True: the request was (re)written and the engine must re-run those
+    rows from the producer. False: the loop ends here."""
+    project = Path(project)
+    if not rows or rows[0] != PRODUCER or rows[-1] != CHECK:
+        return False
+    folder = project / LEDGER_DIR_REL
+    ledger = _read(folder / "ledger.json") or {"passes": [], "adopted": None}
+    request = _read(project / REQUEST_REL)
+    now = measure(project, results, rows, request)
+    if now is None:
+        return False
+    number = len(ledger["passes"])
+    copy = folder / f"pass_{number}_glitch_noise.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(now["report"], copy)
+    now["report"] = str(copy.relative_to(project))
+    ledger["passes"].append(now)
+    rewind = False
+    if now["final"]:
+        now["decision"] = "regenerated the adopted design; the loop ends"
+    elif ledger["adopted"] is None:
+        ledger["adopted"] = number
+        if now["excess_v"]:
+            rewind = True
+            now["decision"] = "baseline; repair the failing victims"
+        else:
+            now["decision"] = "baseline; no glitch violation"
+    else:
+        base = ledger["passes"][ledger["adopted"]]
+        improved = sorted(net for net, value in base["excess_v"].items()
+                          if now["excess_v"].get(net, -math.inf) < value)
+        worse = regressions(base, now)
+        if improved and not worse:
+            ledger["adopted"] = number
+            rewind = bool(now["excess_v"])
+            now["decision"] = (f"adopted: improved {improved}" +
+                               ("; repair the remaining victims" if rewind else "; no glitch violation left"))
+        else:
+            now["decision"] = "not adopted: " + ("; ".join(worse) if worse else "no victim improved")
+            if base["netlist_sha256"] is None or now["netlist_sha256"] != base["netlist_sha256"]:
+                _write(project / REQUEST_REL, {"victims": base["victims_requested"], "final": True})
+                now["decision"] += "; regenerate the adopted design"
+                _write(folder / "ledger.json", ledger)
+                return True
+    if rewind:
+        _write(project / REQUEST_REL, {"victims": escalate(now["victims_requested"], now["excess_v"])})
+    _write(folder / "ledger.json", ledger)
+    return rewind
