@@ -1488,7 +1488,7 @@ def test_chip_eqy_separates_pad_wrapper_from_resettable_core(tmp_path, change, p
 
 
 @pytest.mark.parametrize("change", ["none", "core", "signal", "rail", "missing_pad", "no_power_view", "rail_logic",
-                                    "rail_state", "paired_rail_state"])
+                                    "rail_state", "paired_rail_state", "power_view_welltap"])
 @pytest.mark.parametrize("slang", [False, True])
 def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, change, slang):
     if not shutil.which("eqy"):
@@ -1506,7 +1506,9 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
     lef.write_text("\n".join(f"MACRO {master}\n CLASS {'PAD INOUT' if master in {'INPAD', 'OUTPAD', 'SUPPLY'} else 'CORE'} ;\n"
         " PIN VP\n  DIRECTION INOUT ;\n  USE POWER ;\n END VP\n"
         " PIN VN\n  DIRECTION INOUT ;\n  USE GROUND ;\n END VN\n"
-        f"END {master}\n" for master in ("INPAD", "OUTPAD", "SUPPLY", "TIELOW", "TIEHIGH", "BUF")))
+        f"END {master}\n" for master in ("INPAD", "OUTPAD", "SUPPLY", "TIELOW", "TIEHIGH", "BUF"))
+        + "MACRO TAP\n CLASS CORE WELLTAP ;\n PIN VP\n  DIRECTION INOUT ;\n  USE POWER ;\n END VP\n"
+        " PIN VN\n  DIRECTION INOUT ;\n  USE GROUND ;\n END VN\nEND TAP\n")
     gold.write_text("module unit(input a,b,output y,inout supply_high,supply_low); wire internal,core_out,high,low;\n"
         "TIELOW t0(.Y(low));\nTIEHIGH t1(.Y(high));\nBUF core_gate(.A(internal),.Y(core_out));\n"
         "INPAD pi(.PAD(a),.PD(low),.PU(high),.Y(internal),.VP(supply_high),.VN(supply_low));\n"
@@ -1526,6 +1528,8 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
         f"INPAD pi(.PAD({'b' if change == 'signal' else 'a'}),.PD(low),.PU(high),.Y(internal),.VP({high}),.VN({low}));\n"
         "OUTPAD po(.A(core_out),.PAD(y),.VP(supply_high),.VN(supply_low));\n"
         + ("" if change == "missing_pad" else "SUPPLY pv(.VP(supply_high),.VN(supply_low)); ")
+        # A well tap exists only in the power view: no Liberty, no model, absent from the logical netlist.
+        + ("\nTAP tap0(.VP(supply_high),.VN(supply_low));\n" if change == "power_view_welltap" else "")
         + "endmodule\n")
     if change in {"rail_state", "paired_rail_state"}:
         for path in (gold, gate, power):
@@ -1543,13 +1547,15 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
               "PAD_VERILOG_MODELS": [str(models)], "PAD_LEFS": [str(lef)], "USE_SLANG": slang}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state=state, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "signal", "rail_state", "paired_rail_state"} else "FAIL"), result
-    if change in {"none", "core", "no_power_view"}:
+    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "signal", "rail_state", "paired_rail_state",
+                                                              "power_view_welltap"} else "FAIL"), result
+    if change in {"none", "core", "no_power_view", "power_view_welltap"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change == "core" else "PASS"), result
-    assert (result["metrics"].get("unproved_equivalence") == 0) is (change in {"none", "paired_rail_state"}), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (
+        change in {"none", "paired_rail_state", "power_view_welltap"}), result
     if change in {"rail_state", "paired_rail_state"}:
         assert (rows.get("Yosys.EQY.Core") == "PASS") is (change == "paired_rail_state"), result
-    if change == "none":
+    if change in {"none", "power_view_welltap"}:
         for side in ("gold", "gate"):
             ports = json.loads((tmp_path / "core" / (side + ".json")).read_text())["modules"]["unit"]["ports"]
             assert not any(name in {"supply_high", "supply_low"} or name.endswith((".VP", ".VN")) for name in ports)
