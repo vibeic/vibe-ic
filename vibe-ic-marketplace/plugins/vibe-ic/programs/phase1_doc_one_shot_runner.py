@@ -540,6 +540,19 @@ def _looks_like_binary_garbage(raw: bytes, text: str) -> bool:
     return ctrl > 0.05 * len(text)
 
 
+def _libreoffice_output_text(directory: Path) -> str:
+    """Text of the file LibreOffice wrote; a .docx keeps its table rows."""
+    for c in sorted(directory.glob("*.docx")):
+        if c.stat().st_size > 0:
+            text = extract_docx(c)
+            if text and not text.startswith("[docx-extract-failed"):
+                return text
+    for c in sorted(directory.glob("*.txt")) + sorted(directory.glob("*.csv")):
+        if c.stat().st_size > 0:
+            return c.read_text(encoding="utf-8", errors="ignore")
+    return ""
+
+
 def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
     """ORGANIC-20260531-legacy-binary-office-doc-ingestion-depth (A).
 
@@ -561,10 +574,9 @@ def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
             shutil.copy2(p, ascii_in)
             _run([soffice, "--headless", "--convert-to", target_filter,
                   "--outdir", str(tdp), str(ascii_in)])
-            cands = sorted(tdp.glob("*.txt")) + sorted(tdp.glob("*.csv"))
-            for c in cands:
-                if c.stat().st_size > 0:
-                    return c.read_text(encoding="utf-8", errors="ignore")
+            text = _libreoffice_output_text(tdp)
+            if text:
+                return text
     except Exception:
         pass
     # Retry with an isolated profile (LibreOffice sometimes refuses to
@@ -579,10 +591,9 @@ def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
                   f"-env:UserInstallation=file://{profile_td}",
                   "--convert-to", target_filter,
                   "--outdir", str(tdp), str(ascii_in)])
-            cands = sorted(tdp.glob("*.txt")) + sorted(tdp.glob("*.csv"))
-            for c in cands:
-                if c.stat().st_size > 0:
-                    return c.read_text(encoding="utf-8", errors="ignore")
+            text = _libreoffice_output_text(tdp)
+            if text:
+                return text
     except Exception:
         pass
     return ""
@@ -598,9 +609,12 @@ def extract_doc_legacy(p: Path) -> str:
     # ORGANIC-20260531 (A): LibreOffice headless tier before the raw-byte
     # last resort. Decodes a real Word 97-2003 .doc to prose when
     # antiword/catdoc are absent but soffice/libreoffice is on PATH.
-    lo = _libreoffice_convert_to_text(p, "txt:Text")
-    if lo and lo.strip():
-        return lo
+    # Through .docx first: like a .docx input, its tables keep one line
+    # per row; the plain-text filter loses the row and cell boundaries.
+    for target in ("docx", "txt:Text"):
+        lo = _libreoffice_convert_to_text(p, target)
+        if lo and lo.strip():
+            return lo
     # ORGANIC-20260531 (B): last resort raw-byte decode — but NEVER feed
     # raw OLE bytes downstream. If the decoded string looks binary, return
     # "" so the existing skip path records it as a KNOWN gap instead.
