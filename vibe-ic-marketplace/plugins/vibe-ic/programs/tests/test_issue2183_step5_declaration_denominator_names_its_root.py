@@ -190,3 +190,18 @@ def test_the_authoring_request_text_does_not_depend_on_the_project_location(tmp_
         assert str(tmp_path) not in text
         texts.append(text)
     assert texts[0] == texts[1]
+
+
+def test_an_absolute_request_from_an_earlier_version_keeps_its_identity(tmp_path):
+    project = _project(tmp_path, {"L3_X.json": "{ this is not json", "L6_Y.json": _L6, "L8_Z.json": _L8})
+    F.generate(project=project, top="dut")
+    active = project / "phase2/stage1/formal" / F.AUTHORING_REQUEST
+    request = json.loads(active.read_text())
+    request["declaration_root"] = str(project / request["declaration_root"])
+    for row in request["unresolved_obligations"]:
+        if row.get("source"):
+            row["source"] = str(project / row["source"])
+    legacy = json.dumps(request, indent=2, ensure_ascii=False) + "\n"
+    active.write_text(legacy)
+    F.generate(project=project, top="dut")
+    assert active.read_text() == legacy

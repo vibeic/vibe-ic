@@ -174,7 +174,8 @@ def test_ROOT_UNREADABLE_handoff_carries_it_too(unlistable):
 
     request = json.loads(
         (unlistable / "phase2/stage1/formal" / F.AUTHORING_REQUEST).read_text())
-    assert request.get("declaration_root") == str(_docs_dir(unlistable))
+    # Named relative to the project (location-independent request text).
+    assert request.get("declaration_root") == str(_docs_dir(unlistable).relative_to(unlistable))
     assert request.get("declaration_root_error")
     assert {r["status"] for r in request["unresolved_obligations"]} == {
         ROOT_UNREADABLE}

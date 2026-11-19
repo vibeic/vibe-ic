@@ -882,6 +882,12 @@ def _project_relative(value, roots: tuple):
     return value
 
 
+def _request_roots(project) -> tuple:
+    """The project directory as given and resolved, longest first (pure)."""
+    return tuple(sorted({str(Path(project).absolute()), str(Path(project).resolve())},
+                        key=len, reverse=True))
+
+
 def _program_reference(project: Optional[Path], iface: "ModuleIface") -> Optional[dict]:
     """The program-emitted document reference offered to formal-verify, if any.
 
@@ -940,11 +946,12 @@ def _write_property_contract(project: Optional[Path], contract: dict,
         # The request names files relative to the project, so its text (and
         # the request_sha256 that answers it) does not depend on where the
         # project directory sits.
-        request = _project_relative(request, tuple(sorted(
-            {str(Path(project).absolute()), str(Path(project).resolve())}, key=len, reverse=True)))
+        request = _project_relative(request, _request_roots(project))
         text = json.dumps(request, indent=2, ensure_ascii=False) + "\n"
         if prior_request is not None:
-            original = json.loads(prior_request["text"])
+            # A request written by an earlier version may still name absolute
+            # paths under this project; it is the same request.
+            original = _project_relative(json.loads(prior_request["text"]), _request_roots(project))
             original_rows = {str(r.get("id")): r for r in
                              original["unresolved_obligations"] if isinstance(r, dict)}
             if (original.get("property_denominator") == request["property_denominator"]
@@ -1811,10 +1818,13 @@ def _expert_closed_obligations(formal_dir: Path, unresolved: List[dict],
             pass
     text = strip_comments(text)
     closed: List[dict] = []
+    # The request names files relative to the project (_write_property_contract).
+    roots = _request_roots(formal_dir.parent.parent.parent)
     for row in unresolved:
         oid = str(row.get("id", "")).strip()
         original = requested.get(oid)
-        if original is None or any(original.get(k) != row.get(k)
+        asked = _project_relative(row, roots)
+        if original is None or any(_project_relative(original.get(k), roots) != asked.get(k)
                                    for k in ("id", "layer", "source", "description")):
             continue
         d = dispositions.get(oid)
