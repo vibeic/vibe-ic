@@ -58,8 +58,8 @@ ASSUMPTIONS = [
     "any distribution of that capacitance along the extracted resistors.",
 ]
 HOLD_STATES = ("low", "high")
-#: Tier-2 wall time per step run (seconds): an execution budget, not a limit. Victims it does not
-#: reach stay NOT_MEASURED.
+#: Tier-2 wall time per victim (seconds): an execution budget, not a limit. Every pending victim
+#: gets its decks; a victim whose decks are stopped at its budget stays NOT_MEASURED (deck_timeout).
 SIMULATION_SECONDS = 3600
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
 HOLD_DEVIATION = 0.6
@@ -1230,14 +1230,14 @@ def choose_samples(cases, spef, libs, count, ports=None):
 
 def resolve(pending, seconds, simulate, workers=1):
     """Tier 2: core victims whose bound exceeds a margin are simulated, largest bound/margin
-    first, on `workers` parallel decks. No deck starts after `seconds` of wall time, and the
-    simulate callable stops a running deck at that same deadline (settle()). Each receiver's
-    simulated bump decides against that receiver's margin; a victim not started, stopped, or
-    without a complete deck stays NOT_MEASURED with its reason."""
+    first, on `workers` parallel decks. Every victim gets its decks: `seconds` is each victim's
+    own execution budget (settle() stops that victim's decks after it), not a deadline shared by
+    the run, so the number of victims never decides which are judged. Each receiver's simulated
+    bump decides against that receiver's margin; a victim whose decks were stopped or incomplete
+    stays NOT_MEASURED with its reason."""
     import time
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     ordered = sorted(pending, key=lambda item: (item[0]["bound_v"] or math.inf) / item[0]["margin_v"], reverse=True)
-    deadline = time.monotonic() + seconds
     queue = list(ordered)
     timings = []
 
@@ -1249,7 +1249,7 @@ def resolve(pending, seconds, simulate, workers=1):
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         running = set()
         while queue or running:
-            while queue and len(running) < max(1, workers) and time.monotonic() < deadline:
+            while queue and len(running) < max(1, workers):
                 running.add(pool.submit(one, queue.pop(0)))
             if not running:
                 break
@@ -1261,7 +1261,7 @@ def resolve(pending, seconds, simulate, workers=1):
     for case, _ in queue:
         _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
     return {"pending": len(ordered), "simulated_decks": len(timings), "not_reached": len(queue),
-            "workers": max(1, workers), "wall_budget_s": seconds,
+            "workers": max(1, workers), "victim_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
             "deck_seconds_max": max(timings, default=None)}
 
@@ -1348,7 +1348,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         deck_path.write_text(body)
         process = run(["ngspice", "-b", deck_path], cwd)
         if _stopped(process):
-            return {"error": f"ngspice {attempt} stopped at the run's wall time", "reason": "deck_timeout"}
+            return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
         if not _transient_complete(process, wave):
             # ngspice's own convergence aids, then one retry of the same circuit.
             wave.unlink(missing_ok=True)
@@ -1357,7 +1357,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                                               ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
             process = run(["ngspice", "-b", deck_path], cwd)
             if _stopped(process):
-                return {"error": f"ngspice {attempt} stopped at the run's wall time", "reason": "deck_timeout"}
+                return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
         if not _transient_complete(process, wave):
             tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
             return {"error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
@@ -2214,11 +2214,12 @@ def bounded(run, deadline):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
-    views, `workers` side by side, every deck stopped at `seconds` of wall time."""
+    views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
+    are stopped `seconds` after that victim starts (its own budget, never a shared deadline)."""
     import threading
     import time
     folder = Path(folder)
-    run = bounded(run, time.monotonic() + seconds)
+    unbounded_run = run
     views, lock, numbers = {}, threading.Lock(), itertools.count()
 
     def view(key, libs):
@@ -2241,6 +2242,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if gap:
             return {"error": gap, "reason": "no_deck"}
         number = next(numbers)
+        run = bounded(unbounded_run, time.monotonic() + seconds)  # this victim's own budget
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 folder / f"deck_{number:04d}", run, place, slews)
         place_w = folder / f"deck_{number:04d}" / "window"
