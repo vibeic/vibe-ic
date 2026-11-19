@@ -306,3 +306,71 @@ def test_an_exception_in_the_window_plan_keeps_this_case_on_its_all_aligned_resu
     kept = glitch.window_resolve(case, _aligned(1.3), lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
                                  waveforms=lambda p: broken)
     assert kept["receiver_max_v"] == 1.3 and kept["alignment"]["reason"].startswith("window plan: KeyError")
+
+
+def _enable_flop():
+    """An enable flop as Liberty states it: next_state = (D&DE) | (IQ&!DE), clocked on CLK; plus a
+    scan-like pin SX no expression uses."""
+    ff = {"kind": "ff", "next_state": "(D&DE) | (IQ&!DE)", "clocked_on": "CLK"}
+    pins = {p: {"direction": "input", "capacitance_f": 1e-15, "clock": p == "CLK", "arcs": []}
+            for p in ("D", "DE", "CLK", "SX")}
+    pins["Q"] = {"direction": "output", "function": "IQ", "arcs": []}
+    return {"pins": pins, "state": {"IQ": ff, "IQN": ff, "_names": [["IQ", "IQN"]]}}
+
+
+def test_a_sequential_pin_counts_only_where_liberty_lets_it_act():
+    cell = _enable_flop()
+    assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 0, "SX": 0})  # D deselected: next_state = IQ
+    assert not glitch.sensitised(cell, "D", {"DE": 0, "CLK": 1, "SX": 1})
+    assert glitch.sensitised(cell, "D", {"DE": 1, "CLK": 0, "SX": 0})
+    assert glitch.sensitised(cell, "DE", {"D": 0, "CLK": 1, "SX": 0})  # acts when the stored state is 1
+    assert glitch.sensitised(cell, "CLK", {"D": 0, "DE": 0, "SX": 0})  # clocked_on names it
+    assert not glitch.sensitised(cell, "SX", {"D": 1, "DE": 1, "CLK": 0})  # no expression uses it
+    assert glitch.sensitised({"pins": {"A": {"direction": "input"}}, "state": {}}, "A", {})  # combinational
+    odd = _enable_flop()
+    odd["state"]["IQ"] = dict(odd["state"]["IQ"], next_state="(D&UNKNOWN)")
+    assert glitch.sensitised(odd, "D", {"DE": 0, "CLK": 0, "SX": 0})  # cannot evaluate: the curve is kept
+
+
+def _flop_devices():
+    # D drives a static inverter (node d_n); SX drives another (node s_n): both are probed stages.
+    devs = [("d_n", "D", "VDD", "p"), ("d_n", "D", "VSS", "n"), ("s_n", "SX", "VDD", "p"), ("s_n", "SX", "VSS", "n")]
+    return {"eflop": (["D", "DE", "CLK", "SX", "Q", "VDD", "VSS"], devs)}
+
+
+def test_a_pin_no_combination_sensitises_has_no_margin_and_says_why(tmp_path):
+    libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
+    run = lambda argv, cwd: pytest.fail("no curve: no deck")  # noqa: E731
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "SX")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    assert margins == {}
+    record = detail["pins"]["eflop/SX"]
+    assert record["vil"] is None and record["insensitive_vectors"] == 8 and "sensitises" in record["reason"]
+
+
+def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets_the_margin(tmp_path):
+    # D with DE=1 is sensitised; its stage switches at 0.2 V: that low margin must stand (and fail a bump).
+    libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
+    decks = []
+
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        decks.append(deck)
+        for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
+            n = len(columns.split())
+            rows = []
+            for i in range(401):
+                x = 5.0 * i / 400
+                y = 5.0 if x < 0.2 else 0.0  # every probed curve: a sharp switch at 0.2 V
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+            Path(wave).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
+                                             "VDD", "VSS", tmp_path, run, tmp_path)
+    assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 4  # DE=0 vectors left out
+    assert margins[("eflop", "D", "low")] == pytest.approx(0.1875, abs=0.02)
+    assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 4  # only the DE=1 combinations were simulated
+    case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": margins[("eflop", "D", "low")],
+                           "bound_v": None, "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}})
+    assert case["verdict"] == "FAIL"

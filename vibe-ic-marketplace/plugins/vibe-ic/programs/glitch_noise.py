@@ -1496,6 +1496,38 @@ def unity_gain_points(xs, ys, vdd):
     return min(steep), max(steep)
 
 
+def sensitised(cell, pin_name, tie):
+    """Whether the input combination `tie` {other input: 0/1} lets `pin_name` act on a sequential
+    cell: under some stored state, flipping the pin changes the Liberty next_state (or
+    data_in), clocked_on/enable, clear, preset, or an output function. A combinational cell is
+    always sensitised (its curves are unchanged); an expression that cannot be evaluated counts
+    as sensitised (the curve is kept)."""
+    groups = [g for k, g in cell["state"].items() if k != "_names" and isinstance(g, dict)]
+    if not groups:
+        return True
+    names = [n for pair in cell["state"].get("_names", []) for n in pair]
+    expressions = [g.get(key) for g in groups
+                   for key in ("next_state", "data_in", "clocked_on", "enable", "clear", "preset") if g.get(key)]
+    expressions += [p.get("function") for p in cell["pins"].values()
+                    if p.get("direction") in ("output", "inout") and p.get("function")]
+    pairs = cell["state"].get("_names", [])
+    for stored in itertools.product((0, 1), repeat=len(pairs)):
+        state = {}
+        for value, pair in zip(stored, pairs):
+            state[pair[0]] = value
+            if len(pair) > 1:
+                state[pair[1]] = 1 - value
+        for expr in expressions:
+            try:
+                low = evaluate(expr, {**tie, **state, pin_name: 0})
+                high = evaluate(expr, {**tie, **state, pin_name: 1})
+            except (KeyError, IndexError, TypeError):
+                return True
+            if low != high:
+                return True
+    return False if names else True
+
+
 def characterize(libs, cells_path, models_path, devices, receivers, drivers, power, ground,
                  directory, run, cwd, *, points=400, vector_limit=256):
     """One ngspice deck: DC transfer curves of every receiver pin (all other-input vectors) and
@@ -1506,6 +1538,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
     probes, curves, holds = [], [], []
+    insensitive, considered = {}, set()
     for cell_name, pin in sorted(receivers):
         entry = devices.get(cell_name.lower())
         _, cell = _cell(libs, cell_name)
@@ -1517,9 +1550,17 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                   and (cell["pins"].get(p) or {}).get("direction") == "input"]
         if not nodes or 2 ** len(others) > vector_limit:
             continue
+        considered.add(f"{cell_name}/{pin}")
         for vector in itertools.product((0, 1), repeat=len(others)):
             name = f"xr{len(curves)}"
             tie = dict(zip(others, vector))
+            # A sequential cell's input margin comes only from combinations where the pin acts
+            # (Liberty): with the pin deselected, the probed node can be a held, bistable loop
+            # whose DC "curve" is the solver's flip, not an input threshold.
+            if not sensitised(cell, pin, tie):
+                insensitive.setdefault(f"{cell_name}/{pin}", 0)
+                insensitive[f"{cell_name}/{pin}"] += 1
+                continue
             mapped = []
             for port in ports:
                 if port == power:
@@ -1542,8 +1583,12 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                                         directory, run, cwd)
     except RuntimeError as exc:
         holding, held = {}, {"error": repr(exc)}
+    unsensitised = {key: {"vil": None, "vih": None, "curves": 0, "nodes": [], "insensitive_vectors": insensitive[key],
+                          "reason": "no input combination sensitises the pin (Liberty next_state/function)"}
+                    for key in sorted(considered) if key in insensitive
+                    and not any(f"{c[0]}/{c[1]}" == key for c in curves)}
     if not curves:
-        return {}, holding, {"curves": 0, "holding": held}
+        return {}, holding, {"curves": 0, "holding": held, "pins": unsensitised}
     # Swept up and down: a state-holding stage (a flop's asynchronous set or reset) flips only
     # in the direction that leaves its held state.
     waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
@@ -1586,10 +1631,13 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         record["vih"] = vih if record["vih"] is None else max(record["vih"], vih)
     for key, record in detail["pins"].items():
         record["nodes"] = sorted(record["nodes"])
+        if key in insensitive:
+            record["insensitive_vectors"] = insensitive[key]
         cell_name, pin = key.rsplit("/", 1)
         if record["vil"] is not None:
             margins[(cell_name, pin, "low")] = record["vil"]
             margins[(cell_name, pin, "high")] = vdd - record["vih"]
+    detail["pins"].update(unsensitised)
     detail["holding"] = held
     return margins, holding, detail
 
