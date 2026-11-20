@@ -200,6 +200,8 @@ def replay(proof, directory, commands, files, top, parameters, inputs, outputs, 
     if not traces:
         return None
     directory = Path(directory)
+    # Signals the proof made visible with `expose` are hierarchical names, not ports of `top`.
+    outputs = [(name, width) for name, width in outputs if "." not in name]
     steps, clocks, missing = witness_inputs(traces[0], inputs)
     report = {"witness": str(traces[0]), "steps": len(steps), "clocks": clocks,
               "inputs_not_in_witness": missing, "replayed": False}
