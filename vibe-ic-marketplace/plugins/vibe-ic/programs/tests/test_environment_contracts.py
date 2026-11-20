@@ -101,6 +101,7 @@ def test_native_cdc_handshake_under_declared_contract(tmp_path, declared, stage,
     rtl = proj / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
     (rtl / "hs.v").write_text(HANDSHAKE.replace("STAGE", stage))
+    (proj / "phase2/stage1/formal").mkdir()
     work = proj / "cdc"
     deck = cdc_signoff.protocol_deck(proj, proj / "phase2/stage1/formal", [rtl / "hs.v"], "hs", {}, work)
     assert deck is not None
@@ -126,6 +127,7 @@ def test_native_refused_contract_forms_no_cdc_proof(tmp_path):
     rtl = proj / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
     (rtl / "hs.v").write_text(HANDSHAKE.replace("STAGE", "sb[1]"))
+    (proj / "phase2/stage1/formal").mkdir()
     deck = cdc_signoff.protocol_deck(proj, proj / "phase2/stage1/formal", [rtl / "hs.v"], "hs", {}, proj / "cdc")
     assert deck is None
     obligations = json.loads((proj / "phase2/stage1/formal/cdc_protocol_obligations.json").read_text())
