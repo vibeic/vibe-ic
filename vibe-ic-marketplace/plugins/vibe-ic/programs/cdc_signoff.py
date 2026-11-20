@@ -752,7 +752,7 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
 
 
 def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: dict,
-                  directory: Path) -> Optional[Path]:
+                  directory: Path, route_target: Optional[str] = None) -> Optional[Path]:
     """Write the CDC protocol deck (multiclock) for step 22; None for one clock domain."""
     import _cdc_netlist as native
     directory = Path(directory)
@@ -797,7 +797,7 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     import environment_contracts
     refusal, contracts = None, []
     try:
-        contracts = environment_contracts.load(project, ports)
+        contracts = environment_contracts.load(project, ports, route_target)
     except environment_contracts.Refusal as exc:
         refusal = f"declared environment contract refused: {exc}"
     for item in obligations:

@@ -131,3 +131,11 @@ def test_native_refused_contract_forms_no_cdc_proof(tmp_path):
     obligations = json.loads((proj / "phase2/stage1/formal/cdc_protocol_obligations.json").read_text())
     assert obligations["environment_contract_refusal"]
     assert obligations["obligations"] and all(o.get("refused") for o in obligations["obligations"])
+
+
+@pytest.mark.parametrize("target,count", [("ip", 1), ("ic", 0), (None, 0)])
+def test_route_contract_file_is_read_only_on_its_route(tmp_path, target, count):
+    proj = project(tmp_path)
+    (proj / "input/verification/ip").mkdir(parents=True)
+    (proj / "input/verification/ip/environment_contracts.json").write_text(json.dumps({"contracts": [good()]}))
+    assert len(E.load(proj, PORTS, target)) == count

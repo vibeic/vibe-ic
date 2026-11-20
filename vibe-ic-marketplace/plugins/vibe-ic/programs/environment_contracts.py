@@ -8,7 +8,9 @@ No file, no contract: nothing is assumed. A malformed contract, or one whose
 signals are not top ports or whose citation is not a non-empty line of the
 design input, is refused; the caller then measures nothing it would depend on.
 
-File: input/verification/environment_contracts.json
+Files: input/verification/environment_contracts.json (every delivery route) and
+input/verification/<ic|ip>/environment_contracts.json (that route only: an IC chip
+wrapper and an IP hard macro expose different top ports).
   {"contracts": [{"kind": "req_ack_no_ack_without_req",
                   "req": "<top port>[<bit>]", "ack": "<top port>[<bit>]",
                   "clock": "<top input>", "resets": ["<active-low top input>", ...],
@@ -35,19 +37,28 @@ class Refusal(ValueError):
     """The declared contracts cannot be used as stated."""
 
 
-def load(project: Path, ports: dict) -> list[dict]:
+def files(route_target=None) -> list[str]:
+    """The contract files a route reads, shared first."""
+    return [FILE] + ([f"input/verification/{route_target}/environment_contracts.json"]
+                     if route_target in {"ic", "ip"} else [])
+
+
+def load(project: Path, ports: dict, route_target=None) -> list[dict]:
     """Valid contracts ([] when none are declared). ports: {name: {"direction", "bits"}}."""
-    path = Path(project) / FILE
-    if not path.is_file():
-        return []
-    try:
-        document = json.loads(path.read_text())
-    except ValueError as exc:
-        raise Refusal(f"{FILE} is not JSON: {exc}") from exc
-    contracts = document.get("contracts") if isinstance(document, dict) else None
-    if not isinstance(contracts, list):
-        raise Refusal(f"{FILE} has no contracts list")
-    return [_check(Path(project), ports, index, item) for index, item in enumerate(contracts)]
+    items = []
+    for name in files(route_target):
+        path = Path(project) / name
+        if not path.is_file():
+            continue
+        try:
+            document = json.loads(path.read_text())
+        except ValueError as exc:
+            raise Refusal(f"{name} is not JSON: {exc}") from exc
+        contracts = document.get("contracts") if isinstance(document, dict) else None
+        if not isinstance(contracts, list):
+            raise Refusal(f"{name} has no contracts list")
+        items += contracts
+    return [_check(Path(project), ports, index, item) for index, item in enumerate(items)]
 
 
 def _signal(ports, text, direction=None):
