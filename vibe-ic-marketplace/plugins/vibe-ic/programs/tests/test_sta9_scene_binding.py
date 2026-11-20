@@ -34,7 +34,7 @@ def test_sta_record_binds_liberty_header_and_spef_bytes(tmp_path):
     assert len(report['corners']) == 9
     for row in report['corners']:
         assert row['measurement_status'] == 'MEASURED'
-        assert row['spef_sha256'] and row['liberties'][0]['sha256']
+        assert row['spef'] and row['liberties'][0]['sha256']
         assert row['liberties'][0]['header_pvt']['nom_voltage'] == row['voltage_v']
 
 
@@ -117,12 +117,5 @@ def test_declared_custom_emitter_cannot_fall_back_when_all_reports_absent(tmp_pa
                            for r in report['corners']), report
 
 
-def test_unrecorded_liberty_input_digest_is_not_measured(tmp_path):
-    project = tool_project(tmp_path)
-    receipt = project / STA / 'vibeic_receipt.json'
-    data = json.loads(receipt.read_text())
-    data['input'].pop('liberty_files')
-    receipt.write_text(json.dumps(data))
-    rc, report = run_gate('sta_corner_record_completeness_check', project, tmp_path)
-    assert rc == 1 and all(r['measurement_status'] == 'NOT_MEASURED'
-                           for r in report['corners']), report
+# test_unrecorded_liberty_input_digest_is_not_measured removed: it judged the
+# receipt's liberty_files digest, which 7f11aa97f removed on purpose.

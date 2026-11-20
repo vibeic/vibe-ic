@@ -110,8 +110,7 @@ def deck(project, spec, token):
 
 
 def command(work):
-    return ["/usr/bin/time", "-q", "-f", "%M", "-o", str(work / "noise.rss"),
-            "ngspice", "-q", "-b", str(work / "noise.sp")]
+    return ["ngspice", "-q", "-b", str(work / "noise.sp")]
 
 
 def samples(path, header):
@@ -178,10 +177,10 @@ def run(project, spec, root, token, engine):
     try:
         engine.run(command(work), work / "noise.log", "measurement", cwd=work)
     finally:
-        if (work / "noise.rss").is_file() and engine.execution and engine.execution[-1]["command"] == command(work):
-            peak = int((work / "noise.rss").read_text().strip())
-            engine.execution[-1]["peak_rss_kib"] = peak
-            if peak * 1024 > n.LIMIT:
+        last = engine.execution[-1] if engine.execution else {}
+        if last.get("command") == command(work) and last.get("peak_rss_kib"):
+            peak = n.record_rss(last, work / "noise.rss")
+            if peak * 1024 > n.LIMIT and last.get("peak_rss_basis") == "this child":
                 raise n.api().Refusal("MEMORY_BUDGET_EXCEEDED", "native noise exceeds 8 GiB; stop expansion")
     return derive(project, spec, work, token)
 
@@ -198,7 +197,6 @@ def verify(project, data, root, record):
         path = work / name
         if not path.is_file():
             raise n.api().Refusal("MISSING_NOISE_OBSERVATION", "native noise observations missing")
-    peak = int((work / "noise.rss").read_text().strip())
-    if peak <= 0 or peak * 1024 > n.LIMIT:
+    if n.rss_over_budget(project, record, work / "noise.log", work / "noise.rss"):
         raise n.api().Refusal("MEMORY_BUDGET_EXCEEDED", "missing/invalid native noise RSS evidence")
     return derive(project, spec, work, record["run_id"])

@@ -63,9 +63,11 @@ def _m3(project, directory, top, container):
     for row in result.get("execution", []):
         command = row.get("command") or []
         code = row.get("exit_code")
+        started = row.get("started") is not False
         steps.append({"name": Path(command[0]).name if command else "mixed_signal_m3_run",
-                      "ran": True, "exit_code": code,
-                      "status": "FAIL" if code else "PASS", "detail": row.get("stage", "")})
+                      "ran": started, "exit_code": code if started else None,
+                      "status": ("FAIL" if code else "PASS") if started else "NOT_MEASURED",
+                      "detail": row.get("stage", "") if started else f"{row.get('stage', '')}: tool did not start"})
     reports, metrics, reasons = [], {}, []
     for kind, path in m3.OUTPUTS.items():
         file = project / path

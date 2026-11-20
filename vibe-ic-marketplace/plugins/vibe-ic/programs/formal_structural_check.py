@@ -2136,8 +2136,11 @@ def reset_control_mapping(netlist: dict, raw: Optional[dict], top: str,
     # real row cone instead of importing the entire paired design into SAT just
     # to establish that a witness exists.  The old whole-model domain query was
     # the only unscoped query even when every per-row query was cone selected.
-    domain_observed = (sorted(set(rows[0]["query_ports"].values()))
-                       if row_cone["eligible"] and rows else [])
+    # Rows the transition could not model (e.g. an unknown clock) have no
+    # query ports; the domain is measured through the first row that does.
+    queried = [row for row in rows if "query_ports" in row]
+    domain_observed = (sorted(set(queried[0]["query_ports"].values()))
+                       if row_cone["eligible"] and queried else [])
     if domain_observed:
         script += ["select -module transition_pair",
                    "select " + " ".join("w:" + p for p in domain_observed) + " %% %ci*"]

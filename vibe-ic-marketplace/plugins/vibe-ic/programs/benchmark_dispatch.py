@@ -299,7 +299,8 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     import flow_phase_attribution as fpa                      # noqa: PLC0415
 
     project = Path(str(task.get("project") or ""))
-    verification = task.get("program_verification") or {}
+    verification = task.get("program_verification")
+    verification = verification if isinstance(verification, dict) else {}
     invocation = verification.get("runner_invocation") or {}
     path = project / "reports/flow_engine.json"
     phases = result.get("phases")
@@ -1271,8 +1272,11 @@ def _required_gate_ledger(solve_result: Any) -> dict:
     if not isinstance(verification, dict):
         ledger["why"] = "The runner reported no tool results."
         return ledger
-    for source in (verification.get("ran"), verification.get("not_attempted"),
-                   verification.get("unclassified_status")):
+    for field in ("ran", "not_attempted", "unclassified_status"):
+        source = verification.get(field)
+        if source is not None and not isinstance(source, dict):
+            ledger["unmeasured_required"].append(f"phase3_verifying.{field} is malformed")
+            continue
         for name, status in (source or {}).items():
             if status not in {"NOT_APPLICABLE", "SKIPPED-BY-ENTRY", "SKIPPED-BY-EXIT"}:
                 ledger["in_scope"][name] = str(status)
@@ -5795,8 +5799,10 @@ def _invocation_rtl_input(invocation: dict | None) -> str:
 
 
 def _task_rtl_input(task: dict) -> str:
+    # A malformed verification record is reported BLOCKED by its own check.
+    verification = task.get("program_verification")
     return _invocation_rtl_input(
-        (task.get("program_verification") or {}).get("runner_invocation"))
+        verification.get("runner_invocation") if isinstance(verification, dict) else None)
 
 
 def _review_collection_supplied_rtl(task: dict, result: dict) -> bool:

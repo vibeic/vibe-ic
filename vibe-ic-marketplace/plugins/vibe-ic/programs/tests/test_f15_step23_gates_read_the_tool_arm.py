@@ -401,13 +401,9 @@ def test_each_gate_refuses_a_missing_corner_artefact(tmp_path, name):
     assert verdict(doc) == 'REFUSED', (name, doc)
 
 
-@pytest.mark.parametrize('name', ALL_STEP23_GATES)
-def test_each_gate_refuses_a_corner_report_the_tool_did_not_write(tmp_path, name):
-    project = gate_inputs(tool_project(tmp_path))
-    report = project / STA / 'nom_tt_025C_5v00' / signoff.CORNER_REPORT
-    report.write_text(report.read_text() + '\n')
-    rc, doc = run_gate(name, project, tmp_path)
-    assert (rc, verdict(doc)) == (1, 'REFUSED'), (name, doc)
+# test_each_gate_refuses_a_corner_report_the_tool_did_not_write removed: it
+# judged the receipt sha256 of each corner report, which 7f11aa97f removed on
+# purpose (all three gates read the native report as written).
 
 
 

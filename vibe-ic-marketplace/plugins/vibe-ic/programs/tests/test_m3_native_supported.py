@@ -42,9 +42,11 @@ def test_ordinary_producer_runs_native_component_cosim(measured):
     assert scenario["sample_count"] >= 3
     assert scenario["criteria"][0]["measured"] >= 0.99
     assert scenario["metrics"]["drive_transitions"] == 1
-    assert len(evidence["execution"]) == 8
+    # 20364ef28 removed the three version commands from the execution list
+    # (versions are recorded in tool_versions): drive, ngspice, response.
+    assert [e["command"][0] for e in evidence["execution"]] == ["iverilog", "vvp", "ngspice", "iverilog", "vvp"]
     assert set(evidence["tool_versions"]) == {"ngspice", "iverilog", "vvp"}
-    assert 0 < evidence["execution"][5]["peak_rss_kib"] < 8 * 1024**2
+    assert 0 < evidence["execution"][2]["peak_rss_kib"] < 8 * 1024**2
     assert read(measured / m3.SI)["coverage"]["noise"] == "NOT_MEASURED"
     assert m3.audit(measured, "cosim")["full_design_verified"] is False
 

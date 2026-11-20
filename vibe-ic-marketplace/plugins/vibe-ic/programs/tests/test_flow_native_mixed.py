@@ -198,14 +198,14 @@ def test_native_scenarios_do_not_require_schema_or_unrelated_input_binding(tmp_p
                     f"M3OBS k={k} t={5 + 10*k}.000 drive=0 sense=0 response=0\n" for k in range(3))
                     + f"M3DONE {token}\n")
                 log.write_text(observations)
-            elif command[0] == "/usr/bin/time":
+            elif command[0] == "ngspice":
                 (work / "wave.txt").write_text("0 0.9\n1e-8 0.9\n2e-8 0.9\n3e-8 0.9\n")
-                (work / "ngspice.rss").write_text("1000\n")
-            self.execution.append({"command": command, "exit_code": 0, "stage": stage})
+            self.execution.append({"command": command, "exit_code": 0, "stage": stage,
+                                   "peak_rss_kib": 1000, "peak_rss_basis": "this child"})
     monkeypatch.setattr(native, "Engine", Engine)
     monkeypatch.setattr(native, "interface_si", lambda *args: {"verdict": "NOT_MEASURED", "blockers": ["noise absent"]})
     result = invoke(tmp_path, "M02")
-    assert calls == ["iverilog", "vvp", "/usr/bin/time", "iverilog", "vvp"]
+    assert calls == ["iverilog", "vvp", "ngspice", "iverilog", "vvp"]
     assert result["ran"] and result["metrics"]["s.settled_voltage_min_v"] == 0.9
     assert result["metrics"]["s.settled_voltage_min_v.min"] == 1.0
     assert evaluate(ToolResult(**result), []) == "FAIL"

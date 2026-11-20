@@ -34,6 +34,7 @@ INPUT_SCHEMA = "vibeic.mixed_signal.native_inputs.v1"
 METRICS = {"settled_voltage_min_v", "settled_voltage_max_v", "response_mismatches",
            "unknown_samples", "drive_transitions"}
 LIMIT = 8 * 1024**3
+TOOLS = {"ngspice": ["ngspice", "--version"], "iverilog": ["iverilog", "-V"], "vvp": ["vvp", "-V"]}
 
 
 def api():
@@ -297,20 +298,62 @@ def limit_address_space():
     resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
 
 
+def record_rss(entry, rss):
+    """Write the run's recorded peak RSS (KiB) beside its outputs."""
+    peak = entry.get("peak_rss_kib")
+    if type(peak) is not int or peak <= 0:
+        raise api().Refusal("NATIVE_TOOL_NOT_MEASURED", f"no peak RSS recorded for {entry.get('command')}")
+    write_text(rss, f"{peak}\n")
+    return peak
+
+
+def rss_over_budget(project, record, log, rss):
+    """Peak RSS evidence for one recorded tool run. Over budget only when the
+    recorded peak is this child's own (not an upper bound from another child)."""
+    peak = int(rss.read_text().strip())
+    if peak <= 0:
+        raise api().Refusal("MEMORY_BUDGET_EXCEEDED", f"invalid native RSS evidence: {rss}")
+    entry = next((e for e in record.get("execution", [])
+                  if e.get("log") == str(log.relative_to(project))), {})
+    return peak * 1024 > LIMIT and entry.get("peak_rss_basis") == "this child"
+
+
+def runs_here(container):
+    return container == "host" or Path("/.dockerenv").exists()
+
+
+def tool_versions(container):
+    """What the tools print for their version flag, read by the plugin's one
+    tool-version reader; NOT_MEASURED when they ran in a container."""
+    if not runs_here(container):
+        return {name: {"command": " ".join(command), "version": None,
+                       "reason": "NOT_MEASURED: the tool ran in the EDA container, not on this host"}
+                for name, command in TOOLS.items()}
+    from flow_ppa_record import tool_version
+    return {name: tool_version(command) for name, command in TOOLS.items()}
+
+
 class Engine:
     def __init__(self, project, container):
         self.project, self.container = project, container
         self.execution = []
 
     def run(self, command, log, stage, cwd=None):
+        """Run one native tool. A tool that never started is NOT_MEASURED,
+        never FAIL. On this host the entry records the child's peak RSS (KiB)
+        and CPU from this process's own child resource usage (no wrapper)."""
         import _watchdog as wd
         import librelane_contract as lc
         before = time.time_ns()
-        if self.container == "host" or Path("/.dockerenv").exists():
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        started = True
+        if runs_here(self.container):
             def spawn(cmd, **kw):
                 return subprocess.Popen(cmd, start_new_session=True, preexec_fn=limit_address_space, **kw)
-            done = wd.completed_process(command, wd.run_host_supervised(
-                command, cwd=cwd or self.project, popen_factory=spawn, stall_grace_s=60))
+            supervised = wd.run_host_supervised(
+                command, cwd=cwd or self.project, popen_factory=spawn, stall_grace_s=60)
+            started = supervised.outcome != "launch_error"
+            done = wd.completed_process(command, supervised)
         else:
             image = lc.resolve_image(None)
             argv = [shutil.which("docker") or "docker", "run", "--rm", "--network", "none",
@@ -321,10 +364,26 @@ class Engine:
                 done = lc.run_container(argv, supervised=True, log=log)
             except lc.Refusal as exc:
                 raise api().Refusal("NATIVE_TOOL_NOT_MEASURED", str(exc)) from exc
+            # docker run: 125 the daemon failed, 126/127 the command could not be run.
+            started = done.returncode not in (125, 126, 127)
         write_text(log, done.stdout + done.stderr)
-        self.execution.append({"command": command, "stage": stage, "exit_code": done.returncode,
-                               "started_ns": before, "finished_ns": time.time_ns(),
-                               "log": str(log.relative_to(self.project)), "cwd": str(cwd or self.project)})
+        entry = {"command": command, "stage": stage, "exit_code": done.returncode,
+                 "started_ns": before, "finished_ns": time.time_ns(),
+                 "log": str(log.relative_to(self.project)), "cwd": str(cwd or self.project)}
+        self.execution.append(entry)
+        if not started:
+            entry["started"] = False
+            raise api().Refusal("NATIVE_TOOL_NOT_MEASURED",
+                                f"{command[0]} did not start (rc={done.returncode}); {log}")
+        if runs_here(self.container):
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            # ru_maxrss over reaped children is a running maximum: when this
+            # child raised it, it is this child's peak; otherwise this child's
+            # peak is at most that value, which is what is recorded.
+            entry["peak_rss_kib"] = after.ru_maxrss
+            entry["peak_rss_basis"] = ("this child" if after.ru_maxrss > usage.ru_maxrss
+                                       else "upper bound: largest child of this process")
+            entry["cpu_s"] = (after.ru_utime - usage.ru_utime) + (after.ru_stime - usage.ru_stime)
         if done.returncode:
             raise api().Refusal("NATIVE_EXECUTION_FAILED", f"{command[0]} rc={done.returncode}; {log}")
         return done
@@ -350,11 +409,9 @@ def simulate(project, data, row, work, token, engine):
     drive = observations(work / "drive.log", token, cycles)
     spice = work / "scenario.sp"
     write_text(spice, deck(project, data, row, drive, work / "wave.txt"))
-    engine.run(["/usr/bin/time", "-f", "%M", "-o", str(work / "ngspice.rss"),
-                "ngspice", "-q", "-b", str(spice)], work / "ngspice.log", "measurement", cwd=work)
-    rss = int((work / "ngspice.rss").read_text().strip())
-    engine.execution[-1]["peak_rss_kib"] = rss
-    if rss * 1024 > LIMIT:
+    engine.run(["ngspice", "-q", "-b", str(spice)], work / "ngspice.log", "measurement", cwd=work)
+    rss = record_rss(engine.execution[-1], work / "ngspice.rss")
+    if rss * 1024 > LIMIT and engine.execution[-1].get("peak_rss_basis") == "this child":
         raise api().Refusal("MEMORY_BUDGET_EXCEEDED", "stop expansion above 8 GiB")
     if not (work / "wave.txt").is_file():
         raise api().Refusal("NATIVE_EXECUTION_FAILED", "ngspice wrote no requested waveform (even if rc=0)")
@@ -425,7 +482,7 @@ def interface_si(project, data, root, engine):
         from _mixed_signal_current import blend
         return blend(project, data, root, interface_timing(project, data, root, engine))
     from _mixed_signal_receiver_noise import declaration, run
-    spec = declaration(project, data)  # preflight also happens before any execution in inputs()
+    spec = declaration(project, data)  # preflight also runs in produce() before any execution
     if spec is None:
         return interface_timing(project, data, root, engine)
     try:
@@ -524,6 +581,9 @@ def derive_si(project, data, root):
 def produce(project, top, container):
     m3 = api()
     data = contract(project, top)
+    # Refuse a bad noise declaration by name before any simulator runs.
+    from _mixed_signal_receiver_noise import declaration as noise_declaration
+    noise_declaration(project, data)
     rows = m3.plan(project)
     ids = [row.get("id") for row in rows]
     if not rows or any(not isinstance(i, str) or not re.fullmatch(r"[\w-]+", i) or i == "si" for i in ids) or len(set(ids)) != len(ids):
@@ -565,7 +625,7 @@ def produce(project, top, container):
         "PASS" if len(scenarios) == len(rows) and all(s["status"] == "PASS" for s in scenarios) else "NOT_MEASURED")
     common["execution"] = engine.execution
     common["native_root"] = str(root.relative_to(project))
-    common["tool_versions"] = engine.versions
+    common["tool_versions"] = tool_versions(container)
     cosim = {**common, "verdict": verdict, "scenarios": scenarios, "all_scenarios_passed": verdict == "PASS"}
     write_json(project / m3.COSIM, cosim)
     write_json(project / m3.SI, {**common, **si})
@@ -606,8 +666,7 @@ def verify(project, record, kind):
             if (f'M3RUN {record["run_id"]}' not in nglog or f'M3DONE {record["run_id"]}' not in nglog or
                     "No. of Data Rows" not in nglog):
                 raise m3.Refusal("MISSING_EXECUTION", "no completed transient run of this deck")
-            peak = int((work / "ngspice.rss").read_text().strip())
-            if peak <= 0 or peak * 1024 > LIMIT:
+            if rss_over_budget(project, record, work / "ngspice.log", work / "ngspice.rss"):
                 raise m3.Refusal("MEMORY_BUDGET_EXCEEDED", "invalid/excessive native ngspice RSS")
             _, _, _, cycles = settings(row)
             if (work / "initial.mem").read_text() != "0\n" * cycles:
