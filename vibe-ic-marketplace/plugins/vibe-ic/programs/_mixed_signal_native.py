@@ -482,7 +482,7 @@ def interface_si(project, data, root, engine):
         from _mixed_signal_current import blend
         return blend(project, data, root, interface_timing(project, data, root, engine))
     from _mixed_signal_receiver_noise import declaration, run
-    spec = declaration(project, data)  # preflight also happens before any execution in inputs()
+    spec = declaration(project, data)  # preflight also runs in produce() before any execution
     if spec is None:
         return interface_timing(project, data, root, engine)
     try:
@@ -581,6 +581,9 @@ def derive_si(project, data, root):
 def produce(project, top, container):
     m3 = api()
     data = contract(project, top)
+    # Refuse a bad noise declaration by name before any simulator runs.
+    from _mixed_signal_receiver_noise import declaration as noise_declaration
+    noise_declaration(project, data)
     rows = m3.plan(project)
     ids = [row.get("id") for row in rows]
     if not rows or any(not isinstance(i, str) or not re.fullmatch(r"[\w-]+", i) or i == "si" for i in ids) or len(set(ids)) != len(ids):
