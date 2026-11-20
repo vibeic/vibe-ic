@@ -102,3 +102,78 @@ def test_an_assertion_no_mutant_falsifies_is_not_credited(tmp_path):
         (tmp_path / "controls").mkdir(exist_ok=True)
         result, _ = _run(tmp_path / f"p{status}{mutations}", project, task, mutations, status)
         assert result["falsified"] is False, (status, mutations)
+
+
+IL = """module \\h
+  cell $dff $flatten\\dut.$procdff$194
+    parameter \\WIDTH 1
+    connect \\CLK \\clk
+    connect \\D \\d
+    connect \\Q \\q
+  end
+  cell $_DFF_P_ \\g
+    connect \\C \\clk
+  end
+  cell $_AOI3_ $aoi
+    connect \\C \\c
+  end
+  cell $dff $priv@12186  # $sva$3158
+    connect \\CLK $pub@1055  # \\CLK \\clk_i
+  end
+  cell $sdff $pub@7  # \\top.r
+    connect \\CLK $pub@1055  # \\CLK \\clk_i
+  end
+  connect \\y \\q
+end
+"""
+
+
+def test_a_clock_pin_mutation_is_dropped_before_the_control(tmp_path):
+    pins = N.clock_pins(IL)
+    assert pins == {("$flatten\\dut.$procdff$194", "CLK"), ("g", "C"), ("$sva$3158", "CLK"), ("top.r", "CLK")}
+    listed = ["mutate -mode const0 -module formal_spm -cell $flatten\\dut.$procdff$194 -port CLK -portbit 0",
+              "mutate -mode inv -module formal_spm -cell $flatten\\dut.$procdff$194 -port D -portbit 0",
+              "mutate -mode inv -module formal_spm -cell $aoi -port C -portbit 0"]
+    assert N.drop_clock_mutations(listed, pins) == listed[1:]
+    project, task = _bound_project(tmp_path / "p")
+    (tmp_path / "controls").mkdir()
+    (Path(task["output"]) / "model").mkdir(exist_ok=True)
+    (Path(task["output"]) / "model/design.il").write_text(IL)
+
+    class Listing(_Commands):
+        def run(self, argv, cwd=None):
+            if argv[0] == "yosys":
+                self.records.append({"argv": argv, "exit_code": 0})
+                Path(argv[-1].split(" -o ")[1].split()[0]).write_text("\n".join(listed) + "\n")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return super().run(argv, cwd)
+
+    accounted = [{**task, "deck": "h.sby", "task_name": "prove"}]
+    controls = N.run(Listing(tmp_path, 0, "FAIL_BASECASE"), tmp_path / "controls",
+                     account(project, accounted), accounted, [tmp_path / "rtl/h.v"])
+    result = controls[tuple(BINDING.values())]
+    assert result["mutations"] == 2 and result["falsified"] is True
+    assert result["clock_pin_mutations_dropped"] == 1 and result["clock_pin_mutations"] == listed[:1]
+    deck = (tmp_path / "controls/nonvacuity_1/control.sby").read_text()
+    assert "-port CLK" not in deck and "-ctrl vibeic_mutsel 2 2" in deck
+
+
+def test_a_control_whose_mutants_are_all_clock_pins_says_so_and_credits_nothing(tmp_path):
+    project, task = _bound_project(tmp_path / "p")
+    (tmp_path / "controls").mkdir()
+    (Path(task["output"]) / "model").mkdir(exist_ok=True)
+    (Path(task["output"]) / "model/design.il").write_text(IL)
+    only = ["mutate -mode const0 -module h -cell $flatten\\dut.$procdff$194 -port CLK -portbit 0"]
+
+    class Listing(_Commands):
+        def run(self, argv, cwd=None):
+            self.records.append({"argv": argv, "exit_code": 0})
+            Path(argv[-1].split(" -o ")[1].split()[0]).write_text(only[0] + "\n")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    accounted = [{**task, "deck": "h.sby", "task_name": "prove"}]
+    result = N.run(Listing(tmp_path, 0, None), tmp_path / "controls",
+                   account(project, accounted), accounted, [tmp_path / "rtl/h.v"])[tuple(BINDING.values())]
+    assert result["falsified"] is False and result["mutations"] == 0
+    assert result["clock_pin_mutations_dropped"] == 1 and result["clock_pin_mutations"] == only
+    assert "clock pin" in result["detail"]

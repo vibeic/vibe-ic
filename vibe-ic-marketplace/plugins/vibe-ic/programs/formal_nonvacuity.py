@@ -7,7 +7,10 @@ bound assertion must FAIL on at least one mutant of the design logic:
 
 1. Yosys `mutate -list` picks mutations of the design's own cells (cells whose
    `src` is one of the design RTL files; harness, fragment and formal cells are
-   never mutated) in the proof's own native model (`model/design.il`).
+   never mutated) in the proof's own native model (`model/design.il`). A
+   mutation of a flip-flop or memory clock pin is dropped: it changes the
+   stimulus, not the design logic, and the single-clock model rejects the
+   derived clock it makes (`formalff`), so it would error the whole control.
 2. One SymbiYosys BMC task reads that model with every mutation behind a free
    selector input (`mutate -ctrl`; selector 0 is the unmutated design), keeps
    only the bound assertion (`chformal -remove` on every other assertion and
@@ -41,6 +44,37 @@ def design_selection(rtl_files) -> str:
         return ""
     expression = " ".join(patterns[:1] + [f"{p} %u" for p in patterns[1:]])
     return expression + " t:$check %d t:$assert %d t:$assume %d t:$cover %d"
+
+
+_CLOCK_PORTS = {"CLK", "C", "RD_CLK", "WR_CLK"}
+
+
+def clock_pins(design_il: str) -> set[tuple[str, str]]:
+    """(cell, port) of every flip-flop or memory clock pin in an RTLIL model, named as
+    `mutate -list` writes them (pure)."""
+    pins, cell = set(), None
+    for line in design_il.splitlines():
+        words = line.split()
+        if words[:1] == ["cell"] and len(words) >= 3:
+            # A compacted dump names the cell by a local alias (`$priv@12`) and
+            # gives its name after `#`; `mutate -list` writes that name.
+            name = words[words.index("#") + 1] if "#" in words[3:-1] else words[2]
+            kind = words[1].lower()
+            cell = name.removeprefix("\\") if ("dff" in kind or kind.startswith("$mem")) else None
+        elif words[:1] == ["end"]:
+            cell = None
+        elif cell and words[:1] == ["connect"] and len(words) >= 2 and words[1].removeprefix("\\") in _CLOCK_PORTS:
+            pins.add((cell, words[1].removeprefix("\\")))
+    return pins
+
+
+def drop_clock_mutations(mutations: list[str], pins: set[tuple[str, str]]) -> list[str]:
+    """The listed mutations without those on a clock pin (pure)."""
+    def pin(line):
+        words = line.split()
+        value = {flag: words[i + 1] for i, flag in enumerate(words[:-1]) if flag in ("-cell", "-port")}
+        return value.get("-cell"), value.get("-port")
+    return [line for line in mutations if pin(line) not in pins]
 
 
 def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
@@ -83,10 +117,16 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
                            f"mutate -list {MUTATIONS} -seed {SEED} -o {listing} {selection}"], cwd=work)
     mutations = ([line.strip() for line in listing.read_text().splitlines() if line.startswith("mutate ")]
                  if listed is not None and listed.returncode == 0 and listing.is_file() else [])
+    kept = drop_clock_mutations(mutations, clock_pins(design_il.read_text(errors="replace")))
+    dropped = [line for line in mutations if line not in kept]
+    mutations = kept
     result["mutations"] = len(mutations)
+    result["clock_pin_mutations_dropped"] = len(dropped)
+    result["clock_pin_mutations"] = dropped
     if not mutations:
         result["records"] = list(range(first, len(commands.records)))
-        result["detail"] = "Yosys listed no mutation of the design cells."
+        result["detail"] = ("Every listed mutation was on a clock pin; no design mutant is left to run."
+                            if dropped else "Yosys listed no mutation of the design cells.")
         return result
     deck = work / "control.sby"
     deck.write_text(control_deck(design_il, src, mutations, task.get("config") or ""))
