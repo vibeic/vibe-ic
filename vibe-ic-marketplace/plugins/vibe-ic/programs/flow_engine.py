@@ -22,6 +22,7 @@ from typing import Any
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
+from _progress_run import Stalled
 from flow_engine_evidence import bound_files, evidence_summary, milestone_readiness, rtl_inputs
 
 HERE = Path(__file__).resolve().parent
@@ -384,6 +385,19 @@ class ToolResult:
     measured_reports: dict | None = None
 
 
+def stalled_result(exc) -> ToolResult:
+    """A native tool stopped by the stall supervisor: NOT_MEASURED, naming the stall.
+
+    There is no clock on native tools (vibe-ic#2051); a stall -- no output, CPU
+    or I/O across the supervisor's looks -- is the only thing that stops one, and
+    it is a finding about the run, never a verdict about the design.
+    """
+    detail = f"NOT_MEASURED: native tool stalled. {exc}"
+    return ToolResult(detail=detail, native_steps=[{
+        "name": "Native tool progress", "ran": False, "exit_code": None,
+        "status": "NOT_MEASURED", "detail": detail}])
+
+
 def power_netlist_sha256(project: Path, state) -> str | None:
     path = state.get("nl") if state is not None else None
     if not path or not isinstance(path, (str, os.PathLike)):
@@ -701,7 +715,7 @@ class NativeChain:
                     self.state = step.start(toolbox=self.toolbox, step_dir=str(destination))
                 finally:
                     os.chdir(working_directory)
-            except (StepException, FileNotFoundError) as exc:
+            except (StepException, FileNotFoundError, Stalled) as exc:
                 code, ran, detail = None, False, str(exc)
                 status = "NOT_MEASURED"
             except StepError as exc:
@@ -1069,8 +1083,12 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     for reader in tool.get("report_readers", []):
         module, function = reader["reader"].rsplit(".", 1)
         source = directory / reader["native_step"].lower().replace(".", "_")
-        report = getattr(importlib.import_module(module), function)(
-            source, read_json(source / "config.json") or config, project=project)
+        try:
+            report = getattr(importlib.import_module(module), function)(
+                source, read_json(source / "config.json") or config, project=project)
+        except Stalled as exc:
+            stalled = stalled_result(exc)
+            report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
         native.metrics.update(report.get("metrics", {}))
         native.reports.extend(report.get("reports", []))
         native.detail += " " + report.get("detail", "")
@@ -1557,7 +1575,10 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     "name": "Activity power input", "ran": False, "exit_code": None,
                     "status": "NOT_MEASURED", "detail": refusal}])
             else:
-                native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
+                try:
+                    native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
+                except Stalled as exc:
+                    native = stalled_result(exc)
                 if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
                         and netlist_digest == power_netlist_sha256(project, chain.state)):
                     native.power_netlist_sha256 = netlist_digest
