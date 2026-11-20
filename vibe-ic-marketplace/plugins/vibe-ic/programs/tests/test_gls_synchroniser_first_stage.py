@@ -156,7 +156,11 @@ def test_observation_and_row_disclosure(tmp_path):
     assert row["instances"][0]["data_pin"] == "D"
     metrics, detail = convention.row_disclosure([{"synchroniser_first_stage": row}])
     assert metrics == {"synchroniser_first_stage_relieved_flops": 1, "synchroniser_first_stage_violations": 1}
-    assert convention.CONVENTION in detail and "tb.dut._2138_ D" in detail and "1 timing-check violation" in detail
+    assert convention.CONVENTION in detail and "_2138_ D" in detail and "1 timing-check violation" in detail
+    twice, _ = convention.row_disclosure([{"synchroniser_first_stage": row},
+                                          {"synchroniser_first_stage": {**row, "instances": [
+                                              {**row["instances"][0], "instance": "tb2.dut._2138_"}]}}])
+    assert twice["synchroniser_first_stage_relieved_flops"] == 1  # one flop across benches
     old = convention.observe("Timing violation: $setup at 1 (module units), interval=0 limit=1, m.v:1, "
                              "scope=tb.dut._2138_\n", selection, names, tmp_path / "l.txt")
     assert old["applied"] is False and "does not support" in old["reason"]

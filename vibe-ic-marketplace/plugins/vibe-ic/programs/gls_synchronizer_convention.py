@@ -187,7 +187,7 @@ def row_disclosure(native_steps: List[dict]) -> Tuple[Dict[str, int], str]:
                if (r.get("synchroniser_first_stage") or {}).get("applied")]
     if not applied:
         return {}, ""
-    flops = sorted({f"{i['instance']} {i['data_pin']}" for row in applied for i in row["instances"]})
+    flops = sorted({f"{i['cdc_record']['gls_instance']} {i['data_pin']}" for row in applied for i in row["instances"]})
     count = sum(row["first_stage_violations"] for row in applied)
     kinds = sorted({k for row in applied for k in row["first_stage_violation_kinds"]})
     metrics = {"synchroniser_first_stage_relieved_flops": len(flops),
