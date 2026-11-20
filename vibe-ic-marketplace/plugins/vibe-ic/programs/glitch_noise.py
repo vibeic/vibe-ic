@@ -7,7 +7,7 @@ Scope first: a net whose driver or receiver is an IO pad cell is observed; every
 with a receiver is core and must be resolved. A net driven from an input port is held by the
 driver its constraints declare (set_driving_cell, set_drive); undeclared, it is unresolved. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
-    input_voltage / output_voltage groups, else the PDK cell's DC transfer curve (convention);
+    input_voltage group (VIL, VDD - VIH), else the PDK cell's DC transfer curve (convention);
   * tier 1, the RC bound: the victim's extracted resistor network held at the driver node by
     the PDK cell's holding resistance, each coupling injecting Cc x its aggressor's steepest
     slope; the resistive solution bounds the bump at every node whatever the ground
@@ -334,15 +334,17 @@ def edge_tau_s(lib, pin, direction, load_f):
     return measured / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-def library_margin(lib, receiver_pin, driver_pin, state):
-    """VIL - VOL (low victim) or VOH - VIH (high victim) from the library's own groups."""
+def library_margin(lib, receiver_pin, state):
+    """The receiver's own input level from the library's input_voltage group: VIL (low victim)
+    or VDD - VIH (high victim). The victim sits at the rail its PDK driver holds and every bump
+    is measured from that rail, so this is the quantity the PDK-curve convention gives (its
+    unity-gain VIL, VDD - VIH). The driver's output_voltage VOL/VOH is not subtracted: VIL - VOL
+    is the budget of a driver sitting at its worst stated output level, which the analysis does
+    not assume (it models the driver)."""
     inputs = lib["levels"]["input_voltage"].get(receiver_pin.get("input_voltage") or "default")
-    outputs = lib["levels"]["output_voltage"].get(
-        (driver_pin or {}).get("output_voltage") or "default")
-    if not inputs or not outputs:
+    if not inputs:
         return None
-    margin = (inputs.get("vil", 0) - outputs.get("vol", 0) if state == "low"
-              else outputs.get("voh", 0) - inputs.get("vih", 0))
+    margin = inputs.get("vil", 0) if state == "low" else lib["voltage"] - inputs.get("vih", lib["voltage"])
     return margin if margin > 0 else None
 
 
@@ -662,8 +664,6 @@ def judge(cases, libs, margins=None, design=None):
     pending for simulation (resolve())."""
     reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
     for case in cases:
-        dlib, dcell = _cell(libs, case["driver"])
-        dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
         receivers = []
         for sink in case["sinks"]:
             lib, cell = _cell(libs, sink["cell"])
@@ -672,7 +672,7 @@ def judge(cases, libs, margins=None, design=None):
             if design and design.get(case["state"]) is not None:
                 margin, basis = design[case["state"]], DESIGN_LABEL
             if margin is None and pin:
-                margin = library_margin(lib, pin, dpin, case["state"])
+                margin = library_margin(lib, pin, case["state"])
                 basis = "liberty" if margin is not None else None
             if margin is None and margins is not None:
                 found = margins.get((sink["cell"], sink["pin"], case["state"]))
@@ -1805,7 +1805,7 @@ def needs(spef, libs, pads=frozenset()):
         for sink in case["sinks"]:
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
-            if pin is not None and library_margin(lib, pin, dpin, case["state"]) is None:
+            if pin is not None and library_margin(lib, pin, case["state"]) is None:
                 receivers.add((sink["cell"], sink["pin"]))
     return receivers, drivers
 

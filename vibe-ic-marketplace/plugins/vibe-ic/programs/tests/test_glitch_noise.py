@@ -210,6 +210,23 @@ def test_library_margin_judges_and_seeded_aggressor_fails(tmp_path):
     assert all(r["cell"] == "DFF" for c in pending for r in c["failing_receivers"])
 
 
+def test_library_margin_is_the_receivers_input_level_from_the_held_rail():
+    # A library stating driver output levels inside the rails (VOL 0.5, VOH 4.5): the victim is
+    # held at the rail by its modelled driver, so the margin is VIL / VDD - VIH, not VIL - VOL.
+    lib = {"voltage": 5.0, "levels": {"input_voltage": {"G": {"vil": 1.5, "vih": 3.5}},
+                                       "output_voltage": {"G": {"vol": 0.5, "voh": 4.5}}}}
+    pin = {"input_voltage": "G"}
+    assert glitch.library_margin(lib, pin, "low") == pytest.approx(1.5)
+    assert glitch.library_margin(lib, pin, "high") == pytest.approx(1.5)
+    # Rail-to-rail levels (vil 0, vih VDD) state no margin; neither does a pin without a group.
+    rails = {"voltage": 5.0, "levels": {"input_voltage": {"default": {"vil": 0.0, "vih": 5.0}},
+                                         "output_voltage": {}}}
+    assert glitch.library_margin(rails, {}, "low") is None
+    assert glitch.library_margin(rails, {}, "high") is None
+    assert glitch.library_margin({"voltage": 5.0, "levels": {"input_voltage": {}, "output_voltage": {}}},
+                                 {}, "low") is None
+
+
 def test_no_driver_arc_falls_back_to_the_capacitive_divider(tmp_path):
     libs = [library(tmp_path)]
     text = SPEF.replace("*I *3:Y O *D INV", "*I *3:Y O *D NAND2")
