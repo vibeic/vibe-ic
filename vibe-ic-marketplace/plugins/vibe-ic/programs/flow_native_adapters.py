@@ -324,7 +324,11 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     crossing, reset = {}, {}
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
                             register_names=not implemented)
-    findings += native.judge(netlist, "async_input", is_probable_async_port, calibrate=False)
+    declared = declared_async_input_ports(project)
+    # A port the design declares asynchronous is checked whatever its name.
+    findings += native.judge(netlist, "async_input",
+                             lambda name: name in declared["ports"] or is_probable_async_port(name),
+                             calibrate=False)
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
     unresolved = [r for r in findings if r.get("rule") == "RESET_ROLE_UNRESOLVED"]
@@ -333,12 +337,14 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     # structural verdict here; it is listed, never cleared by a name.
     violations = [r for r in findings if r.get("rule") != "RESET_ROLE_UNRESOLVED"
                   and r.get("severity") not in ("PROOF", "OBSERVED")]
-    declared = declared_async_input_ports(project)
     complete = bool(crossing.get("traversal_complete") and reset.get("cycle_detection_complete")
                     and not unresolved)
+    rejected = []
     async_inputs = {"declaration": declared["file"], "traversal_complete": complete,
-                    "synchronisers": native.declared_async_input_synchronisers(netlist, declared["ports"])
-                    if complete else []}
+                    "netlist": str(state.get("nl")) if implemented and state is not None else None,
+                    "synchronisers": native.declared_async_input_synchronisers(
+                        netlist, declared["ports"], rejected=rejected) if complete else [],
+                    "rejected": rejected}
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
                                   "async_input_synchronisers": async_inputs}, indent=2) + "\n")

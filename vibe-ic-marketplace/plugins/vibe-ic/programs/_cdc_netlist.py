@@ -1335,19 +1335,26 @@ def netlist_instance(cell_name: str) -> str:
 
 
 def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
-                                       lookup: Optional[_LookupSnapshot] = None) -> List[dict]:
+                                       lookup: Optional[_LookupSnapshot] = None,
+                                       rejected: Optional[List[dict]] = None) -> List[dict]:
     """Two-flop synchronisers on input ports the design declares asynchronous.
 
     `declared` maps a top-level port name to the sources of its structured
     declaration (L9 ``timing_class: asynchronous``); a name never qualifies a
-    port. A record is a flop that samples the port bit directly (buffers and
-    inverters only) and whose Q is sampled directly by a second flop of the
-    same clock domain and edge. A port bit that reaches a flop through logic,
-    or a flop without a second stage, is not a synchroniser and is not listed.
+    port. A record is a first-stage flop whose D samples the port bit with no
+    logic between (``direct_source``: buffers, and a mux arm that is a constant
+    or the flop's own Q) and whose Q has exactly one consumer: the D of one
+    second-stage flop of the same clock domain and edge, with no other logic,
+    flop, clock, reset or output port reading it. A port bit captured by more
+    than one first stage in a domain (divergent synchronisation) yields no
+    record. Candidates that fail are appended to `rejected` with the reason.
     """
     lookup = lookup or _LookupSnapshot(nl)
     clock_or_reset = {nl.root(f.clk) for f in nl.flops} | \
         {nl.root(f.arst) for f in nl.flops if f.arst is not None}
+    outputs = [b for _n, (d, bits) in nl.ports.items() if d in ("output", "inout") for b in bits]
+    output_q = lookup.cone(outputs)[0] if outputs else set()
+    rejected = rejected if rejected is not None else []
     records: List[dict] = []
     for name, (direction, bits) in sorted(nl.ports.items()):
         if direction not in ("input", "inout") or not declared.get(name):
@@ -1355,21 +1362,38 @@ def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
         for port_index, bit in enumerate(bits):
             if bit in clock_or_reset:
                 continue
+            by_domain: Dict[str, List[Tuple[Flop, int]]] = {}
             for flop, index, direct in _consumers(nl, bit, lookup):
-                if not direct:
+                if direct:
+                    by_domain.setdefault(lookup.domain(flop), []).append((flop, index))
+            for domain, captures in sorted(by_domain.items()):
+                where = {"port": name, "port_bit_index": port_index, "to_domain": domain,
+                         "stage1_labels": [lookup.label(f) for f, _i in captures]}
+                if len(captures) != 1:
+                    rejected.append({**where, "reason": "the port bit is captured by more than one flop in the domain"})
                     continue
-                domain = lookup.domain(flop)
+                flop, index = captures[0]
+                q_bit = flop.q[index]
                 stage2 = lookup.sync_stage2_flops(flop, index, domain)
-                if not stage2:
+                readers = _consumers(nl, q_bit, lookup)
+                reason = ("no second-stage flop" if not stage2 else
+                          "the first stage feeds more than one flop or logic" if (
+                              len(stage2) != 1 or len(readers) != 1 or not readers[0][2]
+                              or readers[0][0] is not stage2[0][0]) else
+                          "the first stage drives a clock or reset" if q_bit in {
+                              nl.root(f.clk) for f in nl.flops} | {
+                              nl.root(f.arst) for f in nl.flops if f.arst is not None} else
+                          "the first stage reaches an output port" if q_bit in output_q else None)
+                if reason:
+                    rejected.append({**where, "stage1_cell": flop.name, "reason": reason})
                     continue
+                second = stage2[0][0]
                 records.append({
                     "port": name, "port_bit_index": port_index, "to_domain": domain,
                     "stage1_cell": flop.name, "stage1_instance": netlist_instance(flop.name),
-                    "stage1_d_index": index,
-                    "stage1_label": lookup.label(flop),
-                    "stage2_cells": sorted({g.name for g, _lane in stage2}),
-                    "stage2_instances": sorted({netlist_instance(g.name) for g, _lane in stage2}),
-                    "stage2_labels": sorted({lookup.label(g) for g, _lane in stage2}),
+                    "stage1_d_index": index, "stage1_label": lookup.label(flop),
+                    "stage2_cells": [second.name], "stage2_instances": [netlist_instance(second.name)],
+                    "stage2_labels": [lookup.label(second)],
                     "declaration_sources": declared[name]})
     return records
 
