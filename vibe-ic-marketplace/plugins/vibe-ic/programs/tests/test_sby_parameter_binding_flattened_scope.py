@@ -22,9 +22,13 @@ end
 """
 
 
-def write(output, final, snapshot=SLANG_SNAPSHOT, name="selected_parameters_slang_1.il"):
+SCRIPT = "[script]\nread_slang -GWIDTH=4 --single-unit --top core core.sv\nread_verilog -formal harness.sv\n"
+
+
+def write(output, final, snapshot=SLANG_SNAPSHOT, name="selected_parameters_slang_1.il", script=SCRIPT):
     model = output / "model"
     model.mkdir(parents=True)
+    (output / "config.sby").write_text(script)
     (model / name).write_text(snapshot)
     (model / "parameter_values.il").write_text(final)
 
@@ -39,6 +43,17 @@ def test_flattened_realized_top_is_retained(tmp_path):
 @pytest.mark.parametrize("module,not_derived", [("other", 1), ("core", 0)])
 def test_flattened_scope_must_name_the_underived_top(tmp_path, module, not_derived):
     write(tmp_path, final_model(module, not_derived))
+    assert not sby_parameter_binding(tmp_path, {"core": {"WIDTH": "4"}})["matched"]
+
+
+@pytest.mark.parametrize("script", [
+    SCRIPT.replace("-GWIDTH=4", "-GWIDTH=3"),          # wrong value
+    SCRIPT.replace("-GWIDTH=4 ", ""),                   # value never passed
+    SCRIPT.replace("--top core", "--top other"),        # elaborated another top
+    "",                                                 # no executed script
+])
+def test_flattened_scope_needs_the_recorded_frontend_values(tmp_path, script):
+    write(tmp_path, final_model("core", 1), script=script)
     assert not sby_parameter_binding(tmp_path, {"core": {"WIDTH": "4"}})["matched"]
 
 

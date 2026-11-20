@@ -1297,9 +1297,27 @@ def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) ->
                 for top, parameters in requested.items()}
     # A top whose parameters the frontend realized carries no parameter facts in
     # either model. When a harness flattened it, the final model still names it in
-    # an underived $scopeinfo cell; that is the same module, never re-derived.
+    # an underived $scopeinfo cell (the same module, never re-derived), and the
+    # executed script records the -G values the frontend elaborated it with.
+    config = output / "config.sby"
+    script = config.read_text() if config.is_file() else ""
+
+    def elaborated_with(top):
+        for line in script.splitlines():
+            words = line.split("#", 1)[0].split()
+            if "read_slang" not in words[:2] or not re.search(
+                    r"(?<!\S)--?top[ \t]+" + re.escape(top) + r"(?!\S)", line):
+                continue
+            given = {}
+            for word in words:
+                if word.startswith("-G") and "=" in word:
+                    name, value = word[2:].split("=", 1)
+                    given[name] = value
+            if all(given.get(name) == str(value) for name, value in requested[top].items()):
+                return True
+        return False
     present = {top for top in requested
-               if top in actual or (top in realized and top in flattened)}
+               if top in actual or (top in realized and top in flattened and elaborated_with(top))}
     return {"matched": (bool(expected) and set(expected) == set(requested)
                         and present == set(requested) and expected == observed),
             "expected": expected, "observed": observed, "realized_parameters": realized,
