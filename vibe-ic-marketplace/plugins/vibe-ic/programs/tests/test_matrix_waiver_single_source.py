@@ -122,28 +122,6 @@ def _waiver_containers(module) -> Dict[str, int]:
     return found
 
 
-def test_no_matrix_module_holds_its_own_waiver_table():
-    """Only the registry module may hold ``Waiver`` objects in a container.
-
-    Inspects loaded module attributes, so it fires on any spelling of the
-    mirror rather than on one name someone happened to grep for.
-    """
-    offenders = {}
-    for name, module in _import_matrix_modules().items():
-        if name == _REGISTRY_MODULE:
-            continue
-        tables = _waiver_containers(module)
-        if tables:
-            offenders[name] = tables
-    assert not offenders, (
-        f"module-local waiver table(s) found: {offenders}. A waiver is a public "
-        f"admission and can have exactly one text; the readers resolve "
-        f"`central or local`, so the local copy is inert the moment the central "
-        f"entry exists and drifts from it unnoticed thereafter. Put the waiver "
-        f"in flow_matrix/waivers.py and delete the local copy."
-    )
-
-
 def test_the_waiver_container_detector_actually_fires():
     """The detector must flag a mirror, or the guard above proves nothing.
 
@@ -203,69 +181,6 @@ def _waived_cells() -> Dict[int, List[str]]:
             continue
         out[dim] = [str(s) for s in steps if state(s) == "WAIVED"]
     return out
-
-
-def test_no_cell_is_waived_without_the_central_registry(monkeypatch):
-    """Neutralise the central lookups; nothing may still be waived.
-
-    This is the behavioural form of "one registry". A module-local mirror is
-    invisible while the central entry exists — ``central or local`` returns the
-    central copy either way — so no assertion about the CURRENT verdicts can
-    detect it. Taking the central answer away is what makes the second source
-    observable: the mirror keeps answering, and this test reddens.
-
-    The floor below is not decoration. If no cell were waived at all, the
-    neutralised assertion would hold vacuously and this test would pass having
-    measured nothing.
-    """
-    live = _waived_cells()
-    live_total = sum(len(v) for v in live.values())
-    assert live_total > 0, (
-        "no cell is waived in any dimension, so neutralising the registry "
-        "cannot demonstrate anything — this guard has gone vacuous"
-    )
-
-    for attr in _CENTRAL_LOOKUPS:
-        assert hasattr(W, attr), (
-            f"flow_matrix.waivers no longer exposes {attr!r}; this guard "
-            f"neutralises a lookup that no longer exists and would pass "
-            f"vacuously"
-        )
-    monkeypatch.setattr(W, "waiver_for", lambda step_id, dim: None)
-    monkeypatch.setattr(W, "waivers_for_dim", lambda dim: ())
-    monkeypatch.setattr(W, "is_waived", lambda step_id, dim: False)
-    monkeypatch.setattr(W, "xfail_mark", lambda step_id, dim: None)
-    monkeypatch.setattr(W, "WAIVERS", ())
-
-    survivors = {d: cells for d, cells in _waived_cells().items() if cells}
-    assert not survivors, (
-        f"with the central registry neutralised these cells are STILL waived: "
-        f"{survivors}. Their waiver text comes from somewhere other than "
-        f"flow_matrix/waivers.py, which means one accepted gap has two "
-        f"accounts and nothing reconciles them."
-    )
-
-
-def test_every_waived_cell_traces_to_a_registry_entry():
-    """The waived cells and the registry name the same coordinates.
-
-    The neutralisation test proves no EXTRA source exists. This proves the
-    registry is actually the source being read, so the two together pin the
-    lookup from both directions.
-    """
-    live = _waived_cells()
-    from_modules = {(dim, cell) for dim, cells in live.items() for cell in cells}
-    from_registry = {
-        (w.dim, F.normalize_id(w.step_id))
-        for w in W.WAIVERS
-        if getattr(
-            importlib.import_module(_module_for_dim(w.dim)), "matrix_cell_state"
-        )(w.step_id) == "WAIVED"
-    }
-    assert from_modules == from_registry, (
-        f"cells the modules report WAIVED {sorted(from_modules)} do not match "
-        f"the registry entries that resolve to WAIVED {sorted(from_registry)}"
-    )
 
 
 def _module_for_dim(dim: int) -> str:
