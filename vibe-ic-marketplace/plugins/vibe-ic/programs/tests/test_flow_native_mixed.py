@@ -188,7 +188,7 @@ def test_native_scenarios_do_not_require_schema_or_unrelated_input_binding(tmp_p
             self.execution, self.versions = [], {}
         def version(self, *args):
             pass
-        def run(self, command, log, stage, cwd=None, rss=None):
+        def run(self, command, log, stage, cwd=None):
             calls.append(command[0])
             work = log.parent
             if command[0] == "vvp":
@@ -200,9 +200,8 @@ def test_native_scenarios_do_not_require_schema_or_unrelated_input_binding(tmp_p
                 log.write_text(observations)
             elif command[0] == "ngspice":
                 (work / "wave.txt").write_text("0 0.9\n1e-8 0.9\n2e-8 0.9\n3e-8 0.9\n")
-                rss.write_text("1000\n")
             self.execution.append({"command": command, "exit_code": 0, "stage": stage,
-                                   "peak_rss_basis": "this child"})
+                                   "peak_rss_kib": 1000, "peak_rss_basis": "this child"})
     monkeypatch.setattr(native, "Engine", Engine)
     monkeypatch.setattr(native, "interface_si", lambda *args: {"verdict": "NOT_MEASURED", "blockers": ["noise absent"]})
     result = invoke(tmp_path, "M02")

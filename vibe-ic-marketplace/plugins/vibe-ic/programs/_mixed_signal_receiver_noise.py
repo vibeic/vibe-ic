@@ -175,11 +175,11 @@ def run(project, spec, root, token, engine):
     work.mkdir(parents=True)
     write_text(work / "noise.sp", deck(project, spec, token))
     try:
-        engine.run(command(work), work / "noise.log", "measurement", cwd=work, rss=work / "noise.rss")
+        engine.run(command(work), work / "noise.log", "measurement", cwd=work)
     finally:
         last = engine.execution[-1] if engine.execution else {}
-        if (work / "noise.rss").is_file() and last.get("command") == command(work):
-            peak = int((work / "noise.rss").read_text().strip())
+        if last.get("command") == command(work) and last.get("peak_rss_kib"):
+            peak = n.record_rss(last, work / "noise.rss")
             if peak * 1024 > n.LIMIT and last.get("peak_rss_basis") == "this child":
                 raise n.api().Refusal("MEMORY_BUDGET_EXCEEDED", "native noise exceeds 8 GiB; stop expansion")
     return derive(project, spec, work, token)
