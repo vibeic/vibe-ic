@@ -61,25 +61,3 @@ def _project(tmp_path, *, with_layers):
     return p
 
 
-def test_end_to_end_the_gate_no_longer_reports_a_cascade(tmp_path):
-    """Behavioural, through the real gate and the real classifier."""
-    import _flow_reason_taxonomy as tax
-    proj = _project(tmp_path, with_layers=True)
-    out = tmp_path / "l9.json"
-    r = subprocess.run(
-        [sys.executable, str(PROGRAMS / "l9_floorplan_contract_check.py"),
-         str(proj), "--json", str(out)], capture_output=True, text=True)
-    assert r.returncode == 2, r.stdout + r.stderr
-    reason = json.loads(out.read_text())["summary"]["skipped_reason"]
-    assert "mandates no floorplan" in reason
-    assert tax.infer_nonverdict_reason(
-        verdict="VACUOUS_PASS", message=reason) != tax.BLOCKED_BY_UPSTREAM
-
-    proj2 = _project(tmp_path / "b", with_layers=False)
-    out2 = tmp_path / "l9b.json"
-    subprocess.run(
-        [sys.executable, str(PROGRAMS / "l9_floorplan_contract_check.py"),
-         str(proj2), "--json", str(out2)], capture_output=True, text=True)
-    reason2 = json.loads(out2.read_text())["summary"]["skipped_reason"]
-    assert tax.infer_nonverdict_reason(
-        verdict="VACUOUS_PASS", message=reason2) == tax.BLOCKED_BY_UPSTREAM

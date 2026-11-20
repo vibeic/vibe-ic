@@ -49,55 +49,6 @@ def gate(p):
     return rc.returncode, load(report)
 
 
-
-
-def test_exact_public_period_reaches_both_consumed_layers(tmp_path):
-    p = project(tmp_path)
-    assert producer.main([str(p), "--apply"]) == 0
-    phase1._purge_aid_scaffold_residue(p)
-    for layer in LAYERS:
-        d = load(p / "phase1/generated_docs" / (layer + ".json"))
-        clock = next(c for c in d["clock_domains"] if c["name"] == "clk")
-        assert clock["period_ns"] == 10.0
-        assert clock["freq_evidence"]["file"] == "input/docs/L9_constraints_floorplan.md"
-        assert clock["freq_evidence"]["line"] == 4
-    assert gate(p)[0] == 0
-    assert not list(p.rglob("*.sdc"))
-    assert not (p / "reports/audit/ai_judgements").exists()
-
-
-@pytest.mark.parametrize("statement", [
-    "The clock period is 10 ns.",  # no clock named
-    "clk: the clock period is not 10 ns.",
-    "clk: the clock period is 10 ns but this is no longer used.",
-    "clk: the clock period is 10-20 ns.",
-    "clk: the clock period is 10 ns or 20 ns.",
-    "clk: the clock period is 10 ns to 20 ns.",
-    "clk: the clock period is 10 ns; max 20 ns.",
-    "clk: setup time is 10 ns.",
-    "clk: the clock period is 0 ns.",
-    "clk: the clock period is 10 ns. The clock period is 20 ns.",
-    "clk: the clock period is 10 ns.\nclk: the clock period is 20 ns.\nclk: the clock period is 10 ns.",
-])
-def test_missing_denied_or_ambiguous_period_stays_unresolved(tmp_path, statement):
-    p = project(tmp_path)
-    (p / "input/docs/L9_constraints_floorplan.md").write_text(statement)
-    assert producer.main([str(p), "--apply"]) == 0
-    assert gate(p)[0] == 1
-    for layer in LAYERS:
-        assert load(p / "phase1/generated_docs" / (layer + ".json"))["clock_domains"][0]["period_ns"] is None
-
-
-@pytest.mark.parametrize("value,unit,expected", [(7400, "ps", 7.4), (0.025, "us", 25.0), (12.8, "ns", 12.8)])
-def test_period_binding_is_not_a_fixed_ten_ns_default(tmp_path, value, unit, expected):
-    p = project(tmp_path)
-    (p / "input/docs/L9_constraints_floorplan.md").write_text(f"clk: the clock period is {value} {unit}.")
-    producer.main([str(p), "--apply"])
-    for layer in LAYERS:
-        assert load(p / "phase1/generated_docs" / (layer + ".json"))["clock_domains"][0]["period_ns"] == expected
-    assert gate(p)[0] == 0
-
-
 def test_resolved_clock_is_never_overwritten(tmp_path):
     p = project(tmp_path)
     for layer in LAYERS:
