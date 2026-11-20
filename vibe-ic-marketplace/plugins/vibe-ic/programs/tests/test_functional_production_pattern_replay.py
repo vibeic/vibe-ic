@@ -151,7 +151,10 @@ def test_no_scan_functional_suite_is_fault_graded_at_the_chip_pins(tmp_path, b_v
     grading = result["native_steps"][-1]
     assert grading["name"] == "Icarus.ProductionTestFaultGrade" and grading["status"] == "PASS", result["detail"]
     metrics = result["metrics"]
-    assert metrics["production_test_faults"] > metrics["production_test_detected"] > 0
+    assert metrics["production_test_faults"] >= metrics["production_test_detected"] > 0
+    # The held clock of q's only flop makes q a constant while q is compared at 0 and at 1.
+    assert {"clk sa0", "clk sa1", "f0.CLK sa0", "f0.CLK sa1"} <= set(
+        json.loads(next(project.rglob("production_test_grade.json")).read_text())["clock_blocked_detections"])
     report = json.loads(next(project.rglob("production_test_grade.json")).read_text())
     assert report["fresh_replay"] is True and report["fault_free"]["mismatches"] == 0
     undetected = set(report["classes"]["undetected"]) | set(report["classes"]["possibly_detected"])

@@ -727,6 +727,7 @@ def liberty_logic(liberty_paths):
             if cell.id != "cell":
                 continue
             inputs, outputs, texts, functions, pin_texts, groups, asynchronous = set(), set(), [], {}, {}, [], []
+            clocking = []
             stack = list(cell.children)
             while stack:
                 node = stack.pop()
@@ -741,6 +742,8 @@ def liberty_logic(liberty_paths):
                         groups.append((tokens(args), group))
                         asynchronous += [str(attr.value) for attr in node.children
                                          if hasattr(attr, "value") and attr.id in ("clear", "preset")]
+                        clocking += [str(attr.value) for attr in node.children
+                                     if hasattr(attr, "value") and attr.id in ("clocked_on", "clocked_on_also", "enable")]
                     continue
                 if node.id != "pin":
                     continue
@@ -772,6 +775,8 @@ def liberty_logic(liberty_paths):
                 "unread_inputs": inputs - read,
                 "reads": reads,
                 "asynchronous_inputs": tokens(asynchronous) & inputs,
+                "clock_inputs": tokens(clocking) & inputs,
+                "sequential": any(node.id in ("ff", "latch", "statetable") for node in cell.children),
                 "statetable": any(node.id == "statetable" for node in cell.children)}
     return cells
 
@@ -911,6 +916,118 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             verdict = "unobservable"
         classes[fault] = verdict
     return classes
+
+
+def _strobes(native):
+    """{output pin: [(absolute ps, expected 0/1)]} of a program's L/H compares."""
+    from native_stil_readback import _name, _time
+
+    found, start = {}, 0
+    for cycle in native["cycles"]:
+        if cycle.get("iddq") or "pins" not in cycle:
+            continue
+        for pin in cycle["pins"]:
+            for event in pin.get("events") or []:
+                if event["event"] in ("L", "H"):
+                    found.setdefault(_name(pin["name"]), []).append(
+                        (start + _time(event["time"]) * 1000, int(event["event"] == "H")))
+        start += _time(cycle["period"]) * 1000
+    return {name: sorted(items) for name, items in found.items()}
+
+
+def clock_blocked_detections(netlist_text, top, faults, logic, native):
+    """Possibly-detected faults whose faulty response at a strobed pin is provably a constant.
+
+    A fault upgrades to detected at output pin P when, with the fault present,
+    every clock pin of every sequential cell in P's combinational fan-in cone is
+    held constant (the fault's own net or pin, followed through one-input cells),
+    none of those cells has a set/reset or a clock this cannot prove constant,
+    and the cone reaches no chip input except through such a blocked cell or a
+    tie. The faulty value at P is then one unknown constant for the whole
+    program, while the good machine is compared at P with both 0 and 1, so one
+    of those two strobes mismatches whatever that constant is. Anything else
+    (an input path to P, an unblocked or unknown sequential cell, an unproven
+    reset) is not upgraded. Returns {fault: {"pin", "strobes": [(ps, expected), (ps, expected)]}}.
+    """
+    import sdf_gate_sim as native_netlist
+
+    ports, body = top_ports(netlist_text, top)
+    inputs = {port["name"] for port in ports if port["direction"] != "output"}
+    inputs |= {f"{port['name']}[{bit}]" for port in ports if port["direction"] != "output" and port["left"] is not None
+               for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
+    cells, driver = {}, {}
+    for statement in native_netlist._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name = statement[2].lstrip("\\").strip()
+        pins = {pin.lstrip("\\"): net.strip() for pin, net in native_netlist._CONN_RE.findall(statement[3])}
+        cells[name] = (statement[1], pins)
+        for pin, net in pins.items():
+            if pin in logic.get(statement[1], {}).get("outputs", ()):
+                driver[net] = (name, pin)
+    tied = {pins[pin] for cell, pins in cells.values()
+            for pin in logic.get(cell, {}).get("constant_outputs", {}) if pin in pins}
+    strobes = {pin: items for pin, items in _strobes(native).items()
+               if {value for _, value in items} == {0, 1}}
+    found = {}
+    for fault in faults:
+        site, _ = fault.rsplit(" sa", 1)
+        instance, _, pin = site.rpartition(".")
+        constant, blocked_pins = set(tied), set()
+        if instance in cells and pin in cells[instance][1]:
+            cell, pins = cells[instance]
+            if pin in logic.get(cell, {}).get("outputs", ()):
+                constant.add(pins[pin])
+            else:
+                blocked_pins.add((instance, pin))
+        else:
+            constant.add(site)
+        changed = True
+        while changed:   # a constant input of a one-input cell makes its output constant
+            changed = False
+            for name, (cell, pins) in cells.items():
+                info = logic.get(cell, {})
+                for out in info.get("outputs", ()):
+                    read = (info.get("reads") or {}).get(out)
+                    if out not in pins or pins[out] in constant or read is None or len(read) != 1:
+                        continue
+                    (source,) = read
+                    if source in pins and (pins[source] in constant or (name, source) in blocked_pins):
+                        constant.add(pins[out])
+                        changed = True
+
+        def held(name, pin):
+            return (name, pin) in blocked_pins or cells[name][1].get(pin) in constant
+
+        def provable(pin_name):
+            seen, stack = set(), [pin_name]
+            while stack:
+                net = stack.pop()
+                if net in seen or net in constant:
+                    continue
+                seen.add(net)
+                if net in inputs or net not in driver:
+                    return False
+                name, out = driver[net]
+                cell, pins = cells[name]
+                info = logic.get(cell)
+                if info is None:
+                    return False
+                if info.get("sequential"):
+                    clocks = info.get("clock_inputs") or set()
+                    if (not clocks or info.get("statetable") or info.get("asynchronous_inputs")
+                            or not all(held(name, clock) for clock in clocks)):
+                        return False
+                    continue
+                read = (info.get("reads") or {}).get(out, set(pins) - set(info.get("outputs", ())))
+                stack.extend(pins[source] for source in read if source in pins and (name, source) not in blocked_pins)
+            return True
+        for pin_name, items in sorted(strobes.items()):
+            if provable(pin_name):
+                first = {value: next(item for item in items if item[1] == value) for value in (0, 1)}
+                found[fault] = {"pin": pin_name, "strobes": [[int(first[0][0]), 0], [int(first[1][0]), 1]]}
+                break
+    return found
 
 
 PAD_PARAMETRIC_FILE = "pad_parametric_detections.json"

@@ -116,3 +116,47 @@ def test_a_suite_whose_trace_disagrees_with_the_netlist_grades_nothing_in_icarus
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json",
                           tmp_path / "work", jobs=2, logic=LOGIC, fresh=True)
     assert report["status"] == "FAIL" and "classes" not in report
+
+
+SEQ_LOGIC = {"BUF": {"outputs": {"Z"}, "reads": {"Z": {"I"}}},
+             "AND2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}},
+             "DFF": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D"}}, "sequential": True, "clock_inputs": {"CLK"}},
+             "DFFR": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D", "RN"}}, "sequential": True,
+                      "clock_inputs": {"CLK"}, "asynchronous_inputs": {"RN"}}}
+
+
+def _seq(out_logic, flop="DFF f0 (.CLK(ck), .D(d), .Q(n));"):
+    return ("module chip (clk, d, a, q);\n  input clk;\n  input d;\n  input a;\n  output q;\n"
+            f"  BUF cb (.I(clk), .Z(ck));\n  {flop}\n  {out_logic}\nendmodule\n")
+
+
+def _program(values):
+    events = [{"event": "H" if value else "L", "time": f"{10 * (index + 1)}ns"} for index, value in enumerate(values)]
+    return {"signals": [{"name": '"q"', "role": "Out"}],
+            "cycles": [{"period": "100ns", "pins": [{"name": '"q"', "events": events}]}]}
+
+
+CLOCK_FAULTS = ["clk sa0", "cb.I sa1", "cb.Z sa0", "f0.CLK sa1"]
+
+
+def test_a_held_clock_against_both_strobed_values_is_a_certain_mismatch():
+    netlist = _seq("BUF ob (.I(n), .Z(q));")
+    found = grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program([0, 1, 1]))
+    assert set(found) == set(CLOCK_FAULTS)
+    assert found["f0.CLK sa1"] == {"pin": "q", "strobes": [[10000, 0], [20000, 1]]}
+
+
+@pytest.mark.parametrize("netlist,values", [
+    (_seq("AND2 og (.A1(n), .A2(a), .Z(q));"), [0, 1]),                     # a toggling input reaches q
+    (_seq("BUF ob (.I(n), .Z(q));"), [1, 1]),                               # q is only compared at 1
+    (_seq("BUF ob (.I(n), .Z(q));", "DFFR f0 (.CLK(ck), .D(d), .RN(a), .Q(n));"), [0, 1]),   # a reset can move it
+])
+def test_a_faulty_value_that_could_vary_stays_possibly_detected(netlist, values):
+    assert grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program(values)) == {}
+
+
+def test_only_the_fault_that_holds_the_cone_clock_is_upgraded():
+    # f0 is clocked by input a: faults on the clk tree do not hold it; its own stuck clock pin does.
+    netlist = _seq("BUF ob (.I(n), .Z(q));", "DFF f0 (.CLK(a), .D(d), .Q(n));")
+    found = grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program([0, 1]))
+    assert set(found) == {"f0.CLK sa1"}

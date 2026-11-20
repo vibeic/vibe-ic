@@ -937,6 +937,17 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                     detail="Production test grading did not complete: " + (report.get("detail") or "no reason recorded."))
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
         return {"production_test_grading_failed": 1}, [step], step["detail"]
+    if not chain and report["classes"]["possibly_detected"]:
+        # No scan state: a fault that holds every clock of a strobed pin's cone is a certain mismatch.
+        upgraded = grader.clock_blocked_detections(simulated.read_text(), config["DESIGN_NAME"],
+                                                   report["classes"]["possibly_detected"], logic,
+                                                   json.loads(Path(expanded).read_text()))
+        report["clock_blocked_detections"] = upgraded
+        report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
+        report["classes"]["detected"] += sorted(upgraded)
+        report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
+                                                           len(report["classes"]["possibly_detected"]))
+        report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
@@ -978,6 +989,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                                       "VIBEIC_SECOND_FAULT_SIMULATOR=xezim."}
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
+               **({"production_test_clock_blocked_detected": len(report["clock_blocked_detections"])}
+                  if "clock_blocked_detections" in report else {}),
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
@@ -990,7 +1003,10 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     step.update(ran=True, exit_code=0, status="PASS")
     pins = sorted({fault.rsplit(" sa", 1)[0].rsplit(".", 1)[-1] for fault in parametric})
     detail = (f"Production test set graded at the chip pins: {report['detected']} of {report['faults']} stuck-at "
-              f"faults detected ({report['possibly_detected']} possibly); undetectable in the design {design}; "
+              f"faults detected ({report['possibly_detected']} possibly"
+              + (f"; {len(report['clock_blocked_detections'])} of the detected by a constant response under a held "
+                 "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
+              + f"); undetectable in the design {design}; "
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
