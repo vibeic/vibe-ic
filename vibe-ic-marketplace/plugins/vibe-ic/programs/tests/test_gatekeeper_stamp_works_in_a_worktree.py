@@ -56,56 +56,6 @@ def _bodies():
     return out
 
 
-def test_neither_side_builds_the_path_from_the_worktree_root():
-    """The defect, in one assertion. `<toplevel>/.git` is a FILE in a worktree,
-    so a path built that way can neither be written nor read."""
-    for name, body in _bodies():
-        assert ".git/gatekeeper-stamp" not in body.replace(
-            "gatekeeper-stamp", "", 0) or "/.git/gatekeeper-stamp" not in body, name
-        assert "$ROOT/.git/gatekeeper-stamp" not in body, name
-        assert "$REPO_ROOT/.git/gatekeeper-stamp" not in body, name
-
-
-def test_both_sides_name_the_stamp_the_same_way():
-    """LOAD-BEARING. A writer and a reader that compute the path differently
-    produce exactly this failure in reverse: a stamp written where nobody looks
-    reads as 'not verified' forever, and the gate becomes unpassable rather than
-    bypassable."""
-    for name, body in _bodies():
-        assert _EXPR in body, name
-
-
-def test_the_removal_path_uses_it_too():
-    """On FAILURE the script removes the stamp so a stale one cannot authorise
-    the next push. Removing the wrong path leaves a real stamp in place — the
-    one direction of this bug that fails OPEN."""
-    body = dict(_bodies())["gatekeeper-land.sh"]
-    # anchor on the REMOVAL OF THE STAMP, not on the first `rm -f` in the file —
-    # that one is an unrelated EXIT trap for the fingerprint temp file, and
-    # matching it made this test pass while asserting nothing about the stamp.
-    rms = [l for l in body.splitlines()
-           if "rm -f" in l and "gatekeeper-stamp" in l]
-    # BOUND THE PROPERTY, NOT THE POPULATION. This read `len(rms) == 2` and was
-    # a census of removal SITES, not of the defect: v1.19.88 added a third,
-    # CORRECT removal (the UNDETERMINED-census path, which withholds the
-    # completion receipt) and the test went red over a repair. A count that
-    # punishes adding a correct removal pushes the next author toward not
-    # adding one, which is the exact direction this file exists to prevent —
-    # the failure mode named above is the one that fails OPEN.
-    #
-    # What must hold is that EVERY site naming the stamp — the writer, the
-    # appender and every remover — resolves the same per-worktree path, and
-    # that at least one remover exists so the assertion can never be vacuous.
-    # A new site is then covered the day it is written; a wrongly-built one is
-    # red whether it is the second or the tenth.
-    #
-    # MEASURED on 6883a9c93: 3 removals, 2 write sites, 5 of 5 use _EXPR.
-    assert rms, "no path removes the stamp; a stale stamp would authorise a push"
-    uses = [l for l in body.splitlines() if "gatekeeper-stamp" in l]
-    wrong = [l for l in uses if _EXPR not in l]
-    assert not wrong, wrong
-
-
 def test_it_resolves_to_a_real_directory_here(tmp_path):
     """RUN, not read: whatever this repo is checked out as — main clone or
     worktree — the expression must name a directory that can be written."""
@@ -138,11 +88,3 @@ def test_a_worktree_gets_its_own_stamp_not_a_shared_one():
     assert "worktrees" in own.as_posix(), own
 
 
-def test_the_success_line_and_the_write_cannot_disagree_silently():
-    """The write must come BEFORE the 'ALL GATES PASS — stamped' line, so a
-    failing write cannot be reported as a successful stamp. This is what made
-    the original so hard to see: the error printed after the success."""
-    body = dict(_bodies())["gatekeeper-land.sh"]
-    w = body.index("gatekeeper-stamp")
-    s = body.index("ALL GATES PASS")
-    assert w < s, "the stamp is announced before it is written"

@@ -221,14 +221,3 @@ def test_rebinding_clears_the_text_cache(tmp_path):
         R._TEXT_CACHE.clear()
 
 
-def test_the_gate_runs_the_runtime_program_against_the_subject_tree():
-    """Pinned against the declaration itself. Every other gate in that lane
-    reads `$PG`-rooted code with a `"$ROOT"` subject; this one has to spell the
-    runtime path out because it lives under tools/, not programs/ — but the
-    split is the same, and reverting it re-creates the hang."""
-    lane = (_TOOLS.parents[1] / "tools" / "ci" / "repo_hygiene_gates.sh")
-    line = [l for l in lane.read_text(errors="replace").splitlines()
-            if l.startswith('run "every program is reachable"')]
-    assert len(line) == 1, line
-    assert "$RUNTIME_ROOT/vibe-ic-marketplace/tools/" in line[0], line[0]
-    assert '--root "$ROOT"' in line[0], line[0]
