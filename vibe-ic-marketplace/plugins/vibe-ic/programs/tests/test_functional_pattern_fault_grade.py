@@ -171,6 +171,33 @@ def test_only_the_fault_that_holds_the_cone_clock_is_upgraded():
     assert set(found) == {"f0.CLK sa1"}
 
 
+FRAME_SDC = SDC + "set_input_delay 2 -clock clk [get_ports {rst d}]\n"
+PLAN = [{"pin": "q", "kind": "VOH", "statement": '"q" "VOH"', "drive": 1},
+        {"pin": "q", "kind": "VOL", "statement": '"q" "VOL"', "drive": 0},
+        {"pin": "rst", "kind": "IIL", "statement": '"rst" "IIL"', "level": 0}]
+
+
+def test_pad_parametric_plan_becomes_clocked_frames_without_a_chain(tmp_path):
+    data, facts = grader.functional_parametric_frames([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], PORTS, FRAME_SDC,
+                                                      {"clk": 10e-9}, PLAN)
+    lines = data.splitlines()
+    assert lines[:4] == ["10ns", "2ns", "8ns", 'C\t"clk"\t0ns\t5ns']
+    assert "S" not in [line.split("\t")[0] for line in lines]
+    frames = [line for line in lines if line.startswith("F\t")]
+    # q is low after the first rising edge (frame 1) and high after the second (frame 2); VOL/VOH follow them.
+    assert lines.index('M\t"q" "VOL"') == lines.index(frames[1]) + 1
+    assert lines.index('M\t"q" "VOH"') == lines.index(frames[2]) + 1
+    assert frames[-1].startswith("F\t0") and lines[-1] == 'M\t"rst" "IIL"'
+    assert facts["parametric_measurements"] == 3 and not facts["parametric_unproduced"]
+
+
+def test_inputs_off_the_declared_arrival_write_no_frames(tmp_path):
+    with pytest.raises(ValueError, match="declared input arrival"):
+        grader.functional_parametric_frames([_vcd(tmp_path / "a.vcd.gz", STIMULUS)],
+                                            PORTS, SDC + "set_input_delay 3 -clock clk [get_ports {rst d}]\n",
+                                            {"clk": 10e-9}, PLAN)
+
+
 def _two_inputs(body, ports="input a;\n  input b;", faults=("x.I sa0", "g.A1 sa0")):
     netlist = f"module chip (a, b, e, d, clk, q);\n  {ports}\n  input e;\n  input d;\n  input clk;\n  output q;\n{body}\nendmodule\n"
     return grader.clock_blocked_detections(netlist, "chip", list(faults), SEQ_LOGIC, _program([0, 1]))
@@ -228,28 +255,11 @@ def test_liberty_facts_name_clocks_latches_bidirectional_and_enable_pins(tmp_pat
     assert logic["bi"]["sequential"] is False
 
 
-FRAME_SDC = SDC + "set_input_delay 2 -clock clk [get_ports {rst d}]\n"
-PLAN = [{"pin": "q", "kind": "VOH", "statement": '"q" "VOH"', "drive": 1},
-        {"pin": "q", "kind": "VOL", "statement": '"q" "VOL"', "drive": 0},
-        {"pin": "rst", "kind": "IIL", "statement": '"rst" "IIL"', "level": 0}]
-
-
-def test_pad_parametric_plan_becomes_clocked_frames_without_a_chain(tmp_path):
-    data, facts = grader.functional_parametric_frames(_vcd(tmp_path / "a.vcd.gz", STIMULUS), PORTS, FRAME_SDC,
-                                                      {"clk": 10e-9}, PLAN)
-    lines = data.splitlines()
-    assert lines[:4] == ["10ns", "2ns", "8ns", 'C\t"clk"\t0ns\t5ns']
-    assert "S" not in [line.split("\t")[0] for line in lines]
-    frames = [line for line in lines if line.startswith("F\t")]
-    # q is low after the first rising edge (frame 1) and high after the second (frame 2); VOL/VOH follow them.
-    assert lines.index('M\t"q" "VOL"') == lines.index(frames[1]) + 1
-    assert lines.index('M\t"q" "VOH"') == lines.index(frames[2]) + 1
-    assert frames[-1].startswith("F\t0") and lines[-1] == 'M\t"rst" "IIL"'
-    assert facts["parametric_measurements"] == 3 and not facts["parametric_unproduced"]
-
-
-def test_inputs_off_the_declared_arrival_write_no_frames(tmp_path):
-    with pytest.raises(ValueError, match="declared input arrival"):
-        grader.functional_parametric_frames(_vcd(tmp_path / "a.vcd.gz", STIMULUS),
-                                            PORTS, SDC + "set_input_delay 3 -clock clk [get_ports {rst d}]\n",
-                                            {"clk": 10e-9}, PLAN)
+def test_an_output_value_first_reached_in_a_later_bench_takes_the_benches_in_order(tmp_path):
+    low_only = [(1, "00"), (0, "00"), (0, "10")]
+    traces = [_vcd(tmp_path / "a.vcd.gz", low_only), _vcd(tmp_path / "b.vcd.gz", STIMULUS)]
+    data, facts = grader.functional_parametric_frames(traces, PORTS, FRAME_SDC, {"clk": 10e-9}, PLAN)
+    frames = [line for line in data.splitlines() if line.startswith("F\t")]
+    assert not facts["parametric_unproduced"]
+    # the first bench never drives q high: VOH follows a frame of the second bench
+    assert data.index('M\t"q" "VOH"') > data.index(frames[len(low_only) + 1])

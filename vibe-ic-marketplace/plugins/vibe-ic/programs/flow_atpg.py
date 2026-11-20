@@ -851,7 +851,7 @@ def _functional_pattern_replay(project, directory, *, state, config):
             graded, steps, detail = {}, [step], step["detail"]
         else:
             parametric_detail, parametric_steps, parametric_file = _functional_pad_parametric(
-                work, traces[0], ports, sdc, clocks, state=state, config=config)
+                work, traces, ports, sdc, clocks, state=state, config=config)
             graded, steps, detail = _grade_production_set(expanded, work, state=state, config=config,
                                                           chain=[], fresh=True, parametric_file=parametric_file)
             steps, detail = [*parametric_steps, *steps], parametric_detail + " " + detail
@@ -866,7 +866,7 @@ def _functional_pattern_replay(project, directory, *, state, config):
     return result
 
 
-def _functional_pad_parametric(work, trace, ports, sdc, clocks, *, state, config):
+def _functional_pad_parametric(work, traces, ports, sdc, clocks, *, state, config):
     """No scan: the scan route's pad parametric plan, written as clocked tester frames
     (`openstil-write --frames`), read back natively, replayed fault-free on the final
     netlist, and graded on the PDK pad cells exactly as the scan route grades it.
@@ -888,7 +888,7 @@ def _functional_pad_parametric(work, trace, ports, sdc, clocks, *, state, config
     folder.mkdir(parents=True, exist_ok=True)
     step = {"name": "OpenSTIL.PadParametricFrames", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     try:
-        data, facts = grader.functional_parametric_frames(trace, ports, sdc.read_text(), clocks,
+        data, facts = grader.functional_parametric_frames(traces, ports, sdc.read_text(), clocks,
                                                           pad_parametric.measurement_plan(pads))
     except (OSError, ValueError) as exc:
         step["detail"] = f"Pad parametric frames not written: {exc}"

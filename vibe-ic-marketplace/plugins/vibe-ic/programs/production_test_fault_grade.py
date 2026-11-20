@@ -639,14 +639,14 @@ def functional_program(traces, ports, sdc_text, clocks_s):
     return {"signals": signals, "cycles": cycles, "scan_chains": [], "form": "functional_suite_at_chip_pins"}, facts
 
 
-def functional_parametric_frames(trace, ports, sdc_text, clocks_s, plan):
+def functional_parametric_frames(traces, ports, sdc_text, clocks_s, plan):
     """The pad parametric plan as an `openstil-write --frames` program for a chip without scan.
 
     The same measurement plan the scan route writes (`pad_parametric.measurement_plan`):
-    an output measurement follows the functional suite's own clocked frames (the first
-    traced bench, one frame per rising edge of the declared clock, inputs as the trace
-    applies them, outputs compared at the strobe) up to the first frame whose traced
-    output is the measured value; an input measurement follows a quiet frame (the last
+    an output measurement follows the functional suite's own clocked frames (the traced
+    benches in suite order, each a frame before its first edge then one frame per rising
+    edge of the declared clock, inputs as the trace applies them, outputs compared at the
+    strobe) up to the first frame whose traced output is the measured value; an input measurement follows a quiet frame (the last
     frame's inputs, no clock edge) with that pin forced to the measured level.
     Returns (data, facts); ValueError when the trace is not a clocked frame program with
     one input arrival (then nothing is written).
@@ -676,47 +676,63 @@ def functional_parametric_frames(trace, ports, sdc_text, clocks_s, plan):
     if len(set(strobe.values())) != 1:
         raise ValueError("The parametric frames need one output strobe time.")
     offset = next(iter(strobe.values()))
-    tick, names, changes, last = _trace(trace["vcd"], trace["scope"])
-    history = {}
-    for time, values in changes:
-        for name, port, index in [*inputs, *outputs, (clock, {"name": clock}, None)]:
-            value = values.get(names[port["name"]][0])
-            if value is None:
-                continue
-            width = names[port["name"]][1]
-            value = value.rjust(width, value[0] if value[0] in "xz" else "0")[-width:]
-            bit = value[0 if index is None else index]
-            if not history.get(name) or history[name][-1][1] != bit:
-                history.setdefault(name, []).append((Decimal(time) * tick / 1000, bit))
-    clocked = history.get(clock, [])
-    edges = [time for (time, bit), (_, before) in zip(clocked[1:], clocked) if bit == "1" and before == "0"]
-    if not edges:
-        raise ValueError("The traced bench has no rising edge of the declared clock.")
-    late = arrival - rise if arrival >= rise else arrival - rise + period_ns
-    starts = [edge for edge in edges]
-    for name, _, _ in inputs:
-        for time, bit in history.get(name, [])[1:]:
-            if time < edges[0]:
-                continue
-            if bit not in "01" or (time - late) not in set(starts):
-                raise ValueError(f"Input {name} changes at {time} ns, not at the declared input arrival of a clock cycle.")
+    def segment(trace):
+        """One traced bench as frames: a frame before its first edge, then one per rising edge."""
+        tick, names, changes, last = _trace(trace["vcd"], trace["scope"])
+        history = {}
+        for time, values in changes:
+            for name, port, index in [*inputs, *outputs, (clock, {"name": clock}, None)]:
+                value = values.get(names[port["name"]][0])
+                if value is None:
+                    continue
+                width = names[port["name"]][1]
+                value = value.rjust(width, value[0] if value[0] in "xz" else "0")[-width:]
+                bit = value[0 if index is None else index]
+                if not history.get(name) or history[name][-1][1] != bit:
+                    history.setdefault(name, []).append((Decimal(time) * tick / 1000, bit))
+        clocked = history.get(clock, [])
+        edges = [time for (time, bit), (_, before) in zip(clocked[1:], clocked) if bit == "1" and before == "0"]
+        if not edges:
+            raise ValueError("The traced bench has no rising edge of the declared clock.")
+        late = arrival - rise if arrival >= rise else arrival - rise + period_ns
+        starts = [edge for edge in edges]
+        for name, _, _ in inputs:
+            for time, bit in history.get(name, [])[1:]:
+                if time < edges[0]:
+                    continue
+                if bit not in "01" or (time - late) not in set(starts):
+                    raise ValueError(f"Input {name} changes at {time} ns, not at the declared input arrival of a clock cycle.")
+    
+        def value(name, time, before=False):
+            items = history.get(name, [])
+            times = [t for t, _ in items]
+            index = (bisect_left(times, time) if before else bisect_right(times, time)) - 1
+            return items[index][1] if index >= 0 else "x"
+        frames = []
+        first = "".join(value(name, edges[0], before=True) for name, _, _ in inputs)
+        if "x" in first or "z" in first:
+            raise ValueError("Inputs are not all driven before the first clock edge.")
+        frames.append(("0", first, "X" * len(outputs)))
+        for edge in edges:
+            stimulus = "".join(value(name, edge + late) for name, _, _ in inputs)
+            expected = "".join("X" if any(t == edge + offset for t, _ in history.get(name, [])) else
+                               {"0": "L", "1": "H"}.get(value(name, edge + offset), "X") for name, _, _ in outputs)
+            if "x" in stimulus or "z" in stimulus:
+                raise ValueError("An input is undriven inside the clocked frames.")
+            frames.append(("P", stimulus, expected))
+        return frames
 
-    def value(name, time, before=False):
-        items = history.get(name, [])
-        times = [t for t, _ in items]
-        index = (bisect_left(times, time) if before else bisect_right(times, time)) - 1
-        return items[index][1] if index >= 0 else "x"
-    frames = []
-    first = "".join(value(name, edges[0], before=True) for name, _, _ in inputs)
-    if "x" in first or "z" in first:
-        raise ValueError("Inputs are not all driven before the first clock edge.")
-    frames.append(("0", first, "X" * len(outputs)))
-    for edge in edges:
-        stimulus = "".join(value(name, edge + late) for name, _, _ in inputs)
-        expected = "".join({"0": "L", "1": "H"}.get(value(name, edge + offset), "X") for name, _, _ in outputs)
-        if "x" in stimulus or "z" in stimulus:
-            raise ValueError("An input is undriven inside the clocked frames.")
-        frames.append(("P", stimulus, expected))
+    frames, first = [], None
+    for trace in traces:
+        frames.extend(segment(trace))
+        if first is None:
+            first = frames[0][1]
+        found = {item["statement"] for item in plan if "drive" in item and any(
+            expected[[name for name, _, _ in outputs].index(item["pin"])] == {"0": "L", "1": "H"}[str(item["drive"])]
+            for _, _, expected in frames) if item["pin"] in [name for name, _, _ in outputs]}
+        if all(item["statement"] in found for item in plan if "drive" in item
+               and item["pin"] in [name for name, _, _ in outputs]):
+            break
     order = [name for name, _, _ in outputs]
     measures, produced, unproduced, need = {}, [], [], 0
     for item in (item for item in plan if "drive" in item):
