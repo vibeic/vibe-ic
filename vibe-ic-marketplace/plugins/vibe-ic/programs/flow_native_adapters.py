@@ -21,6 +21,11 @@ def _word(path):
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+#: Verilator flags for the one AST the check count reads: JSON dumps enabled at level 1 and
+#: level 3 for the V3Coverage stage only, giving `*_coverage.tree.json` + `*.tree.meta.json`.
+CHECK_TREE_FLAGS = ("--dumpi-tree-json", "1", "--dumpi-V3Coverage", "3")
+
+
 def container_cpus(thread_budget: bool = True) -> int:
     """Thread budget within the inherited CPU set and container quota.
 
@@ -563,7 +568,12 @@ def simulation(project, directory, tool, commands):
                    if flag in argv else parameters)
         if argv[0] == "verilator":
             if failures is None:
-                argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
+                # Only the coverage-stage tree (+ its .tree.meta.json) is read, by
+                # _native_check_counts.measure(). JSON dumps on at level 1, level 3 for
+                # V3Coverage alone: --dumpi-tree-json 3 wrote one tree per pass (82 files
+                # vs 2 on a 20-line design; hundreds of tens-of-MB files per AES testbench,
+                # all copied and re-parsed when the run directory is published).
+                argv[1:1] = list(CHECK_TREE_FLAGS)
             argv = [argv[0], *["-I" + str(path) for path in include_dirs
                               if "-I" + str(path) not in argv], *argv[1:]]
         completed, _ = run_hdl_command(commands, argv, binding, frontend_failures, cwd=cwd)
