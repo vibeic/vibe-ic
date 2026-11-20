@@ -1084,6 +1084,42 @@ def native_limits(text: str, margin: float = _DEFAULT_MARGIN,
     return "".join(result)
 
 
+def pdk_em_basis_temperature_c(lef_text: str, pdk_name: Optional[str]) -> Optional[float]:
+    """Junction temperature at which the selected PDK publishes its current-density limits."""
+    authority = native_jmax_table(lef_text, pdk_name)[1]
+    return float(authority["temperature_c"]) if authority else None
+
+
+def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
+                     temperatures: Dict[str, Optional[float]], basis: Optional[float]) -> Dict[str, Any]:
+    """Row metrics from per-corner native results, judged at the PDK's temperature basis.
+
+    A corner hotter than ``basis`` (or of unknown temperature) is not judged: the PDK publishes
+    no derating. It is named with its temperature, and ``em_corners_above_pdk_basis`` = 0 is
+    written only when no corner is above the basis. A violation at such a corner still counts,
+    the limit there being only lower."""
+    above = [c for c in corners if basis is not None and (temperatures.get(c) is None or temperatures[c] > basis)]
+    judged = [c for c in corners if c not in above]
+    out: Dict[str, Any] = {}
+    if basis is not None:
+        out["em_pdk_basis_temperature_c"] = basis
+    for corner in above:
+        if temperatures.get(corner) is not None:
+            out[f"em_above_pdk_basis_temperature_c__corner:{corner}"] = temperatures[corner]
+    if not above:
+        out["em_corners_above_pdk_basis"] = 0
+    for name, reducer, failed in (
+        ("em_violations", sum, lambda value: value > 0),
+        ("em_worst_utilization_pct", max, lambda value: value > 100),
+    ):
+        values = [metrics[f"{name}__corner:{c}"] for c in judged if f"{name}__corner:{c}" in metrics]
+        beyond = [metrics[f"{name}__corner:{c}"] for c in above
+                  if f"{name}__corner:{c}" in metrics and failed(metrics[f"{name}__corner:{c}"])]
+        if len(values) == len(judged) or any(map(failed, values)) or beyond:
+            out[name] = reducer(values + beyond)
+    return out
+
+
 def native_project(em_path: Path) -> Optional[Path]:
     """Locate the project carrying an OpenROAD PSM report."""
     for candidate in (em_path, *em_path.parents):
