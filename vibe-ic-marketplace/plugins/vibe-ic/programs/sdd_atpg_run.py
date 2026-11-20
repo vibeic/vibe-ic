@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"K longest paths to grade (DISCLOSED; default "
                         f"{_pdf.DEFAULT_K}; passed to DT2 if it must run)")
     p.add_argument("--max-faults", type=int, default=_tdf.DEFAULT_MAX_FAULTS
-                   if _tdf is not None else 400,
+                   if _tdf is not None else 0,
                    help="DT1 population sample size (if DT1 must run)")
     p.add_argument("--pdk-dir", default=None,
                    help="PDK dir mounted at /pdk (default ../shared_pdk)")

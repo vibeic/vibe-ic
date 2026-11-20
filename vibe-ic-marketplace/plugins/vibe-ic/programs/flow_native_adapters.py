@@ -52,7 +52,20 @@ class Commands:
         self.records = []
         self.seconds = 0.0
 
-    def run(self, argv, cwd=None, *, input_text=None):
+    def run(self, argv, cwd=None, *, input_text=None, container=None):
+        """Run a native tool to completion, however long it legitimately takes.
+
+        No clock (owner 2026-11-20, vibe-ic#2051): both streams are copied live
+        into the command log (as before) while `_watchdog.supervise` watches
+        forward progress only -- output bytes, CPU and I/O of the tool's process
+        tree, and with ``container`` the work inside that container, which a
+        `docker exec` client cannot see. A tool that shows none of them for the
+        stall grace is stopped and `_progress_run.Stalled` propagates, so the
+        row is NOT_MEASURED naming the stall, never PASS or FAIL.
+        """
+        import threading
+        import _progress_run as _pr
+        import _watchdog as _wd
         started = time.perf_counter()
         argv = list(map(str, argv))
         if Path(argv[0]).name == "sby":
@@ -62,6 +75,17 @@ class Commands:
                 argv[1:1] = ["-j", str(container_cpus())]
         log = self.directory / f"command_{len(self.records) + 1}.log"
         input_stream = tempfile.TemporaryFile() if input_text is not None else None
+        signals = {"output": True, "cpu": True, "io": True}
+        inside = None
+        if container:
+            from _container_exec import container_tree_probe
+            inside = container_tree_probe(container)(signals)
+        looks = _pr.DEFAULT_STALL_LOOKS
+        poll_s = max(min(_pr._poll_interval(),
+                         (_pr.outer_stall_window_s() or 0) * _pr._INNER_SHARE / looks
+                         or _pr._poll_interval()),
+                     _pr.spawn_floor_s() * 2.0)
+        written = [0]
         try:
             if input_stream is not None:
                 input_stream.write(input_text.encode())
@@ -69,21 +93,51 @@ class Commands:
             with log.open("wb") as output:
                 with subprocess.Popen(argv, cwd=cwd or self.directory, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, stdin=input_stream,
-                                      text=True) as process, selectors.DefaultSelector() as selector:
+                                      text=True, start_new_session=True) as process:
                     captured = {process.stdout: bytearray(), process.stderr: bytearray()}
-                    for pipe in captured:
-                        selector.register(pipe, selectors.EVENT_READ)
-                    while selector.get_map():
-                        for key, _ in selector.select():
-                            chunk = os.read(key.fd, 65536)
-                            if not chunk:
-                                selector.unregister(key.fileobj)
-                                continue
-                            captured[key.fileobj].extend(chunk)
-                            output.write(chunk)
-                            output.flush()
-                    streams = [data.decode(pipe.encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+                    def copy():
+                        with selectors.DefaultSelector() as selector:
+                            for pipe in captured:
+                                selector.register(pipe, selectors.EVENT_READ)
+                            while selector.get_map():
+                                for key, _ in selector.select():
+                                    chunk = os.read(key.fd, 65536)
+                                    if not chunk:
+                                        selector.unregister(key.fileobj)
+                                        continue
+                                    captured[key.fileobj].extend(chunk)
+                                    written[0] += len(chunk)
+                                    output.write(chunk)
+                                    output.flush()
+
+                    reader = threading.Thread(target=copy, daemon=True)
+                    reader.start()
+
+                    def cpu():
+                        values = [_wd.host_tree_progress(process.pid),
+                                  inside(process) if inside else None]
+                        values = [v for v in values if v is not None]
+                        return sum(values) if values else None
+
+                    meter = _wd.ProgressMeter(size_fn=lambda: written[0], cpu_fn=cpu)
+                    t0 = time.monotonic()
+                    outcome, code = _wd.supervise(
+                        process, meter.sample, _wd._default_kill, poll_s=poll_s,
+                        stall_grace_s=looks * poll_s, hard_ceiling_s=_pr.HARD_CEILING_S)
+                    reader.join()
+                    streams = [data.decode(pipe.encoding)
+                               .replace("\r\n", "\n").replace("\r", "\n")
                                for pipe, data in captured.items()]
+                    if outcome != "natural":
+                        seconds = time.perf_counter() - started
+                        self.seconds += seconds
+                        failure = _pr.Stalled(argv, looks, poll_s, time.monotonic() - t0,
+                                              signals, *streams)
+                        self.records.append({"command": argv, "exit_code": None,
+                                             "status": "NOT_MEASURED", "stalled": str(failure),
+                                             "log": str(log), "seconds": seconds})
+                        raise failure
                     completed = subprocess.CompletedProcess(argv, process.wait(), *streams)
         except FileNotFoundError:
             log.unlink(missing_ok=True)
@@ -1465,7 +1519,7 @@ Path(sys.argv[5]).write_text(json.dumps(result))
     for key, value in tempfile.configure().items():
         options.extend(["-e", key + "=" + mapped(value, mounts)])
     completed = commands.run(["docker", "exec", *options, container, "bash", "-lc",
-                              "exec " + shlex.join(mapped(argv, mounts))])
+                              "exec " + shlex.join(mapped(argv, mounts))], container=container)
     if completed is None or completed.returncode or not result_path.is_file():
         return {**commands.result(detail="The declared simulation runtime did not return a result."),
                 "ran": False, "exit_code": None}

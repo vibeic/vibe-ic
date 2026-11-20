@@ -15,18 +15,18 @@
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4197,
-      "sha256_of_sorted_paths": "c644c426e105a1c8b145e46c25ea8957c97ae821990751f0bf17b5914ace8138"
+      "count": 4200,
+      "sha256_of_sorted_paths": "e7266196092aaedbadc6d620b43e4b0ff8e4edff2c3145e707ad7afecd11852d"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",
-      "count": 3208,
-      "sha256_of_sorted_paths": "249be9cb9ef38c6b548182f19d3e6e3f0bdb841c1802b95251a5a5b9dfbcaa41"
+      "count": 3211,
+      "sha256_of_sorted_paths": "1ed0966d8aafe0b47113db24533be2be09a7e9fb10af1d114f60746687ee3a9e"
     },
     "mcp_eda_test_files": {
       "definition": "Every test_*.py directly under plugins/vibe-ic/mcp-eda/test/.",
-      "count": 49,
-      "sha256_of_sorted_paths": "b003f2a5397af12f140dcf8f28df12e107c6e31e295a37c8ea99a131b1e898a0"
+      "count": 50,
+      "sha256_of_sorted_paths": "10584311ad96a20eb7d62516692db01c94dc8af639c4a3d7bbf44209b8429abc"
     },
     "programs_helpers_and_shims": {
       "definition": "programs_top_level minus programs_catalogued: the helper modules and deprecation shims that INDEX.md deliberately omits. Stated in the plugin README so the gap between the two program counts is accounted for rather than left as an unexplained discrepancy.",

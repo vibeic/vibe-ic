@@ -108,7 +108,9 @@ import shlex
 
 import argparse
 import json
+import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -157,34 +159,18 @@ _VERSION = "1.0.0"
 # *logic* (not timing-graded) measurement — see the disclosure. Configurable.
 TDF_LOGIC_FLOOR_DEFAULT = None
 
-# Default disclosed sample cap. Each fault is one full SAT solve; for a large
-# design the full 2×|nets| fault list is bounded to keep the step tractable.
-# NEVER a silent cap — total vs sampled are always reported.
-DEFAULT_MAX_FAULTS = 400
-
-# #154 — the dominant per-fault cost is the SAT solve on the 3×-instantiated
-# 2-frame miter (measured ~20-25 s/fault on a 461 k-var CNF for a 1.6 k-flop
-# sha256; the per-fault flatten is <1 s). At DEFAULT_MAX_FAULTS × 25 s ≈ 2.8 h
-# a single 1800 s batch is killed by the wall long before any verdict is parsed
-# → the OLD producer scored every fault ABORT → 0 % on a design with REAL
-# coverage. Three chip-AGNOSTIC levers now keep a real number landing:
-#   (b) FLATTEN-ONCE: the faulty core copy + the 3×-core miter are built and
-#       flattened ONE time (`design -save`); each fault reloads that flat
-#       snapshot and injects the launch-frame stuck-at directly on the flat
-#       faulty-instance net (no per-fault copy/hierarchy/flatten). Verdict-
-#       identical to the per-fault-flatten recipe (proven by an A/B parity run).
-#   (c) BUDGET-AWARE RIGHT-SIZING: a tiny calibration probe measures the real
-#       per-fault SAT seconds on THIS design, then the sample is sized so the
-#       batch COMPLETES within the wall budget — a smaller-but-fully-graded,
-#       design-spread sample beats a 400-fault batch that all-ABORTs.
-#   (outlier guard) a per-fault `sat -timeout` caps ONE pathological deep-cone
-#       fault so it cannot stall the whole batch; an undecided fault is a
-#       conservative ABORT (undetected), never a false detection.
-# The honest disclosure that this is TDF LOGIC coverage (not at-speed timing-
-# graded) is unchanged.
-DEFAULT_PER_FAULT_SAT_TIMEOUT = 180   # s; generous (normal solves finish first)
-_CALIBRATION_FAULTS = 3               # tiny strided probe to measure per-fault s
-_BUDGET_SAFETY = 0.85                 # leave head-room for parse / SIGKILL slack
+# The graded population never depends on host speed (owner 2026-11-20,
+# vibe-ic#2051). Default = the FULL fault list. A sample exists only when it is
+# declared -- by the project (`input/transition_atpg.json`, see
+# `declared_atpg`) or by an explicit `--max-faults N` -- and it is then the same
+# on every host (strided, or seeded when a fraction + seed is declared) and
+# disclosed in the row. Likewise there is no per-fault SAT clock by default: the
+# batch is supervised by forward progress only (`_run_in_docker`). A project
+# that declares `per_fault_sat_seconds` gets `sat -timeout N`; a fault the
+# solver leaves undecided under it is ABORTED (standard ATPG term), counted
+# undetected, and the count is shown in the row.
+DEFAULT_MAX_FAULTS = 0
+DECLARATION_FILE = "input/transition_atpg.json"
 _SETUP_MARKER = "VIBEICTDF_SETUP_DONE"
 
 # ── external CDCL SAT solver for the ATPG prove (fork enhancement) ───────────
@@ -205,35 +191,14 @@ _SETUP_MARKER = "VIBEICTDF_SETUP_DONE"
 _ATPG_SAT_SOLVER_PREFERENCE = ("kissat", "cadical")
 _SAT_SOLVER_PROBE_CACHE: dict = {}
 
-# ── size-scaled at-speed ATPG wall budget ───────────────────────────────────
-# The per-fault SAT solve on the 2-frame LOC miter dominates, and BOTH its
-# per-fault cost AND the one-time miter flatten grow with the design's flop
-# count. A FIXED wall (the old 1800 s) therefore does two harmful things on a
-# large design and nothing on a small one:
-#   (a) it grades only a small strided slice of the disclosed sample — measured
-#       on subservient×GF180MCU (1272 scan flops, ~24 k-cell flat 2-frame miter,
-#       isolated --cpus=20 container): flatten ~8 s, per-fault SAT ~25 s, so a
-#       1800 s wall right-sizes to only ~57 of the 400-fault disclosed sample,
-#       while a 65-flop design grades its full sample; and
-#   (b) under host contention the fixed calibration ceiling can kill the
-#       one-time flatten BEFORE the probe emits its setup marker (yosys exit
-#       124, setup_done=False), which the producer then books as a hard ERROR —
-#       a false timeout, not an honest coverage number.
-# So the wall AND the calibration setup-allowance SCALE with the design's own
-# measured scale (the scan-flop count the cut exposed). The caller's --timeout
-# is the FLOOR (small designs are unchanged); a large design earns proportially
-# more wall, capped. Chip/PDK/vendor-AGNOSTIC — keyed ONLY on flop count, never
-# on a chip / SKU / library literal.
-WALL_PER_SCAN_FLOP = 3.0              # s/flop added above the floor. Measured:
-                                     # 1272 flops → 1800+3·1272 ≈ 5.6 k s →
-                                     # right-sizes to ~190 of the 400 disclosed
-                                     # faults (vs ~57 under the fixed 1800 s).
-WALL_BUDGET_MAX = 7200               # s (2 h) — campaign safety ceiling so an
-                                     # arbitrarily large design cannot run away.
-SETUP_ALLOWANCE_FLOOR = 120          # s — min one-time flatten allowance (was a
-                                     # fixed 60 s baked into cal_wall).
-SETUP_ALLOWANCE_PER_SCAN_FLOP = 0.5  # s/flop — the miter flatten grows with the
-                                     # flop count; 1272 flops → +636 s head-room.
+# ── size-scaled RECORDED ATPG budget ────────────────────────────────────────
+# `_scaled_wall_budget` sizes the budget the stuck-at producer RECORDS and
+# announces (fault_atpg_run, vibe-ic#2082): the caller's floor plus a per-flop
+# term, capped. Since vibe-ic#2051 it stops nothing and sizes nothing -- it is
+# never an input to which faults are graded (see DEFAULT_MAX_FAULTS).
+# Chip/PDK/vendor-AGNOSTIC -- keyed ONLY on flop count.
+WALL_PER_SCAN_FLOP = 3.0              # s/flop added above the floor (recorded)
+WALL_BUDGET_MAX = 7200               # s -- cap on the RECORDED number only
 
 _DISCLOSURE = (
     "TDF LOGIC coverage (each fault's transition is LAUNCHED in frame-1 and "
@@ -376,6 +341,49 @@ def sample_faults(faults: list, max_faults: int):
         return list(faults), False
     stride = total / float(max_faults)
     idx = sorted({int(i * stride) for i in range(max_faults)})
+    return [faults[i] for i in idx], True
+
+
+def declared_atpg(project: Path) -> dict:
+    """What the PROJECT declares for transition ATPG, from `DECLARATION_FILE`.
+
+    ``{"fault_sample": {"count": N} | {"fraction": f, "seed": s},
+       "per_fault_sat_seconds": S}`` -- every key optional. A file no producer
+    writes, so a user's declaration survives re-emits. Anything malformed is
+    ignored (never guessed); the result names its source. Pure apart from the
+    read."""
+    try:
+        doc = json.loads((project / DECLARATION_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out = {}
+    sample = doc.get("fault_sample")
+    if isinstance(sample, dict):
+        count, fraction, seed = sample.get("count"), sample.get("fraction"), sample.get("seed")
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            out["fault_sample"] = {"count": count}
+        elif (isinstance(fraction, (int, float)) and not isinstance(fraction, bool)
+              and 0 < fraction <= 1 and isinstance(seed, int) and not isinstance(seed, bool)):
+            out["fault_sample"] = {"fraction": float(fraction), "seed": seed}
+    budget = doc.get("per_fault_sat_seconds")
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0:
+        out["per_fault_sat_seconds"] = int(math.ceil(budget))
+    if out:
+        out["source"] = DECLARATION_FILE
+    return out
+
+
+def declared_sample(faults: list, declared: dict):
+    """The declared sample: identical on every host. A count is the strided
+    `sample_faults`; a fraction is a seeded draw kept in fault order. Pure."""
+    if "count" in declared:
+        return sample_faults(faults, declared["count"])
+    size = max(1, round(len(faults) * declared["fraction"]))
+    if size >= len(faults):
+        return list(faults), False
+    idx = sorted(random.Random(declared["seed"]).sample(range(len(faults)), size))
     return [faults[i] for i in idx], True
 
 
@@ -1433,8 +1441,11 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
                         faults: list, prim_in_names: list[str],
                         select_solver: str = "", *, model_directory: str | None = None,
                         show_signals: list[str] | None = None,
-                        capture_controls: dict[str, int] | None = None) -> _NativeBatch:
-    """Solve each requested fault in one native SAT batch."""
+                        capture_controls: dict[str, int] | None = None,
+                        per_fault_sat_seconds: int | None = None) -> _NativeBatch:
+    """Solve each requested fault in one native SAT batch.
+
+    No per-fault clock unless the project declared `per_fault_sat_seconds`."""
     show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
     controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     # #ATPG-SAT: route the per-fault prove at a modern external CDCL solver
@@ -1445,6 +1456,8 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
     # → built-in engine (unchanged behaviour) when the probe found no external
     # backend, so this is a no-op fallback on an image without the backend.
     sel = f"-select-solver {select_solver} " if select_solver else ""
+    if per_fault_sat_seconds:
+        sel += f"-timeout {int(per_fault_sat_seconds)} "
     L = [
         f"read_verilog /work/{flat_rel} /work/{miter_rel}",
         # Build + flatten the faulty miter ONCE, then snapshot.
@@ -1482,9 +1495,8 @@ _TIME_FLATTEN_RE = re.compile(r"(\d+)x\s+flatten\s+\((\d+)\s+sec\)")
 
 def _parse_time_spent(log: str) -> "tuple[int, int, int]":
     """Parse Yosys' final `Time spent: … Nx sat (S sec), … Mx flatten (F sec)`
-    line. Returns (sat_calls, sat_sec, flatten_sec); any field absent → 0. Used
-    by the calibration probe to size the real fault sample against the wall
-    budget from THIS design's measured per-fault SAT seconds. Pure."""
+    line. Returns (sat_calls, sat_sec, flatten_sec); any field absent → 0. An
+    observation only: it never sizes which faults are graded. Pure."""
     sat_calls = sat_sec = flatten_sec = 0
     m = _TIME_SAT_RE.search(log or "")
     if m:
@@ -1503,40 +1515,14 @@ _WALL_SPENT_FRACTION = 0.5
 
 
 def _scaled_wall_budget(floor_wall: int, scan_flops: int) -> int:
-    """The at-speed ATPG wall budget for THIS design: the caller's floor plus a
-    per-scan-flop term, capped at WALL_BUDGET_MAX. A design with no/few flops
-    keeps the floor unchanged; a large design earns proportionally more wall so
-    its disclosed sample is not starved and its one-time flatten is never killed
-    by a fixed ceiling. Chip-AGNOSTIC — keyed ONLY on the flop count the cut
+    """The RECORDED ATPG budget for THIS design (it stops and sizes nothing,
+    vibe-ic#2051): the caller's floor plus a per-scan-flop term, capped at
+    WALL_BUDGET_MAX. Chip-AGNOSTIC — keyed ONLY on the flop count the cut
     exposed. Monotonic non-decreasing in scan_flops. Pure."""
     if scan_flops <= 0:
         return int(floor_wall)
     want = floor_wall + WALL_PER_SCAN_FLOP * scan_flops
     return int(min(WALL_BUDGET_MAX, max(floor_wall, want)))
-
-
-def _scaled_setup_allowance(scan_flops: int) -> int:
-    """One-time flatten (setup) time allowance for the calibration probe, scaled
-    with flop count so a large 2-frame miter's flatten is not killed before it
-    emits the setup marker (the yosys-exit-124 / setup_done=False false-ERROR
-    that a fixed 60 s allowance produced under host contention). Chip-AGNOSTIC —
-    keyed ONLY on flop count. Pure."""
-    return int(SETUP_ALLOWANCE_FLOOR
-               + SETUP_ALLOWANCE_PER_SCAN_FLOP * max(0, scan_flops))
-
-
-def _rightsize_sample(per_fault_sec: float, setup_sec: float,
-                      wall_budget: float, hard_cap: int,
-                      total_available: int) -> int:
-    """How many faults fully grade within `wall_budget` given the measured
-    per-fault SAT seconds and one-time setup (flatten) seconds. Deterministic,
-    unit-tested. Returns at least 1 (an honest tiny partial beats 0) and never
-    more than the disclosed `hard_cap` (--max-faults) or what exists. Pure."""
-    if per_fault_sec <= 0:
-        return min(hard_cap, total_available)
-    usable = wall_budget * _BUDGET_SAFETY - setup_sec
-    affordable = int(usable // per_fault_sec) if usable > 0 else 0
-    return max(1, min(hard_cap, total_available, affordable))
 
 
 def _spread_order(items: list) -> list:
@@ -1785,11 +1771,15 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
 
     base["sat_solver"] = "native default"
 
+    declared = declared_atpg(project)
+    sat_budget = declared.get("per_fault_sat_seconds")
+
     def _run_batch(sample, tag):
         batch = _build_batch_script(flat_rel, miter_rel, _top, sample,
                                     prim_in_names, model_directory=model_directory,
                                     show_signals=_loc_model_signals(model_ports),
-                                    capture_controls=capture_controls)
+                                    capture_controls=capture_controls,
+                                    per_fault_sat_seconds=sat_budget)
         for relative, contents in batch.selection_files.items():
             path = project / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1801,7 +1791,16 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                                       timeout=timeout, pdk_dir=pdk_dir)
         return ec, (out + "\n" + err), time.time() - t0
 
-    faults, _ = sample_faults(all_faults, max_faults)
+    if "fault_sample" in declared:
+        faults, applied = declared_sample(all_faults, declared["fault_sample"])
+        base["fault_sample"] = {**declared["fault_sample"], "source": declared["source"],
+                                "applied": applied}
+    else:
+        faults, applied = sample_faults(all_faults, max_faults)
+        base["fault_sample"] = ({"count": max_faults, "source": "--max-faults", "applied": True}
+                                if applied else {"source": "full fault list", "applied": False})
+    if sat_budget:
+        base["per_fault_sat_budget"] = {"seconds": sat_budget, "source": declared["source"]}
     real_ec, log, real_elapsed = _run_batch(faults, "batch")
     (tdf_dir / "sat_run.log").write_text(log)
     results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
@@ -1862,6 +1861,10 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
     measured = test_cov is not None
     status = "NOT_MEASURED" if floor is None and not measured else "FAIL" if ge_floor is False else "PASS"
     reasons = []
+    if sat_budget and abort:
+        reasons.append(
+            f"{abort} fault(s) ABORTED under the declared per-fault SAT budget of "
+            f"{sat_budget} s ({declared['source']}); counted undetected")
     if ge_floor is False:
         reasons.append(
             f"TDF logic test-coverage {test_cov}% < floor {floor}% "
@@ -1970,9 +1973,10 @@ def main(argv: list[str] | None = None) -> int:
     coverage.add_argument("--observe-only", action="store_true",
                           help="Report measured coverage without an acceptance target.")
     p.add_argument("--max-faults", type=int, default=DEFAULT_MAX_FAULTS,
-                   help=f"DISCLOSED bounded fault-sample size (default "
-                        f"{DEFAULT_MAX_FAULTS}; <=0 = all). Never a silent cap "
-                        "— total vs sampled are reported.")
+                   help="DECLARED fault-sample size (default 0 = the full "
+                        "fault list; a project declaration in "
+                        f"{DECLARATION_FILE} takes precedence). Never sized "
+                        "from host speed; total vs sampled are reported.")
     p.add_argument("--pdk-dir", default=None,
                    help="PDK dir mounted at /pdk (default ../shared_pdk for the "
                         "commercial model, if present)")

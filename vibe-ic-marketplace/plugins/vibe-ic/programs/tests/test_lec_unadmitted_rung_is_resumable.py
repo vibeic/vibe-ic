@@ -5,6 +5,8 @@ from test_issue2194_ladder_runs_one_rung_per_process import _FakeYosys, _drive
 
 def _run_with_admission_exhaustion(monkeypatch, after):
     now = [0.0]
+    # Admission exhaustion needs a DECLARED budget (vibe-ic#2051: none by default).
+    monkeypatch.setattr(lec_run, "DEFAULT_YOSYS_TIMEOUT_S", 7200)
     budget_cls = lec_run.StepBudget
     monkeypatch.setattr(lec_run, "StepBudget", lambda total_s: budget_cls(
         total_s, clock=lambda: now[0]))

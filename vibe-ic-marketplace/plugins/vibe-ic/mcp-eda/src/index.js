@@ -49,6 +49,7 @@ import {
 import { antennaRepairTcl } from "./lib/pnr_antenna.mjs";
 import { threadCountTcl } from "./lib/pnr_threads.mjs";
 import { layoutHasGeometry } from "./lib/analog_layout_geometry.mjs";
+import { runSupervised, containerTree, stopNote, RC_STALLED } from "./lib/progress_supervisor.mjs";
 import { gateManifestEntry } from "./lib/manifest_metrics.mjs";
 import { parseWns, parseTns } from "./lib/sta_slack.mjs";
 import { parseIrReport, parseReportPower } from "./lib/psm_report.mjs";
@@ -298,7 +299,17 @@ function _invalidateDockerProbe() {
   _containerTimeoutOk = null;
 }
 
-function dockerExec(cmd, timeoutMs = 300000) {
+// TWO SHAPES (owner 2026-11-20, vibe-ic#2051, leader ruling 4):
+//   dockerExec(cmd, <ms>)          — a short PROBE (cat/grep/base64/ls/test):
+//                                    synchronous, with that small timeout.
+//   await dockerExec(cmd)          — TOOL WORK: no clock. Supervised by
+//   await dockerExec(cmd, {budgetMs}) progress (container CPU of the tool tree
+//                                    + output growth); stopped only on a stall,
+//                                    or when the CALLER declared `budgetMs`.
+// Both resolve to {success, output, error, exitCode}; a supervised stop adds
+// `stalled` / `budget_fired` and says so in `output` (NOT_MEASURED, not a verdict).
+function dockerExec(cmd, timeoutMs) {
+  if (typeof timeoutMs !== "number") return _dockerExecSupervised(cmd, timeoutMs || {});
   const probe = _probeDocker();
   if (!probe.ok) {
     const diag = `[docker unreachable] ${probe.hint}\nstderr: ${probe.stderr}`;
@@ -383,6 +394,37 @@ function dockerExec(cmd, timeoutMs = 300000) {
     _invalidateDockerProbe();
   }
   return { success: false, output: combined, error: stderr, exitCode: r.status };
+}
+
+async function _dockerExecSupervised(cmd, { budgetMs = null } = {}) {
+  const probe = _probeDocker();
+  if (!probe.ok) {
+    const diag = `[docker unreachable] ${probe.hint}\nstderr: ${probe.stderr}`;
+    return { success: false, output: diag, error: diag, exitCode: 127 };
+  }
+  const pidfile = `/tmp/vibeic-mcp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.pid`;
+  const tree = containerTree(CONTAINER, pidfile, _spawnSync);
+  const r = await runSupervised("docker", tree.argv(cmd), {
+    tree: () => tree, budgetMs, maxBuffer: 10 * 1024 * 1024,
+  });
+  const stdout = r.stdout || "";
+  const note = stopNote(r, { budgetMs });
+  if (note) {
+    return {
+      success: false, output: stdout + (stdout ? "\n" : "") + note, error: note,
+      exitCode: r.outcome === "stalled" ? RC_STALLED : 124,
+      stalled: r.outcome === "stalled", budget_fired: r.outcome === "budget",
+    };
+  }
+  const stderr = (r.stderr || "") || (r.error ? (r.error.message || String(r.error)) : "");
+  if (r.error || r.status === null) {
+    const msg = stderr || "spawn failed";
+    if (_UNREACHABLE_HINTS.some(h => msg.includes(h))) _invalidateDockerProbe();
+    return { success: false, output: stdout + (stdout ? "\n" : "") + msg, error: msg, exitCode: r.status ?? 1 };
+  }
+  if (r.status === 0) return { success: true, output: stdout };
+  if (_UNREACHABLE_HINTS.some(h => stderr.includes(h))) _invalidateDockerProbe();
+  return { success: false, output: stdout + (stderr && stdout ? "\n" : "") + stderr, error: stderr, exitCode: r.status };
 }
 
 function pdkConfig(pdk, customOpts) {
@@ -897,7 +939,8 @@ server.tool(
       const args = [`${VIBE_IC_PROGRAMS_DIR}/fastercap_extract.py`,
         "--def", def_file, "--lef", custom_techlef, "--spef", field_solve_spef,
         "--container", field_solve_container];
-      const o = _spawnSync("python3", args, { timeout: 1800000, maxBuffer: 10 * 1024 * 1024, encoding: "utf-8" });
+      // No clock (vibe-ic#2051): FasterCap runs until it answers or stalls.
+      const o = await _runHostSupervised("python3", args);
       const merged = (o.stdout || "") + (o.stderr || "");
       return wrapResult({
         success: !o.error && o.status === 0,
@@ -1003,9 +1046,8 @@ quit
     // is not on PATH → magic fails with "command not found". Other handlers
     // (eda_ir_drop, eda_pnr, ...) fix this by explicitly prepending PATH.
     // Match that pattern here rather than changing the shared helper.
-    const result = dockerExec(
-      `export PATH=${TOOLS}/bin:$PATH && mkdir -p ${output_dir} && cd ${output_dir} && echo '${magicScript.replace(/'/g, "'\\''")}' | magic -dnull -noconsole -T ${techFile} 2>&1 && ls -la ${output_dir}/*.${outputExt} 2>/dev/null`,
-      300000
+    const result = await dockerExec(
+      `export PATH=${TOOLS}/bin:$PATH && mkdir -p ${output_dir} && cd ${output_dir} && echo '${magicScript.replace(/'/g, "'\\''")}' | magic -dnull -noconsole -T ${techFile} 2>&1 && ls -la ${output_dir}/*.${outputExt} 2>/dev/null`
     );
 
     const complete = result.output.includes("EXTRACTION_COMPLETE");
@@ -1080,7 +1122,8 @@ server.tool(
       "--out-dir", out_dir, recflag];
     let r;
     {
-      const out = _spawnSync("python3", args, { timeout: 600000, maxBuffer: 10 * 1024 * 1024, encoding: "utf-8" });
+      // No clock (vibe-ic#2051): converters run until they answer or stall.
+      const out = await _runHostSupervised("python3", args);
       const merged = (out.stdout || "") + (out.stderr || "");
       if (out.error) r = { success: false, output: merged, error: out.error.message || String(out.error) };
       else if (out.status === 0) r = { success: true, output: merged };
@@ -1341,7 +1384,7 @@ server.tool(
     script: z.string().describe("Inline script content (e.g. OpenROAD TCL). EITHER `script` OR `script_file` is required."),
     script_file: z.string().optional().describe("Path to script file (alternative to inline script)"),
     extra_args: z.array(z.string()).default([]).describe("Extra CLI args appended after the script"),
-    timeout_sec: z.number().default(900).describe("Timeout in seconds (default 15 min)"),
+    timeout_sec: z.number().optional().describe("DECLARED budget in seconds. Default: none — the tool runs to completion and is stopped only if it stalls (no output and no CPU progress). A declared budget that fires returns NOT_MEASURED, never a verdict."),
     pdk: z.enum(["gf180", "sky130", "nangate45", "custom"]).optional().describe("engine=magic: which PDK to export (PDK/PDK_ROOT) and whose foundry .magicrc to load via -rcfile. REQUIRED for magic GDS/extraction scripts — without it magic aborts on env(PDK) and never reads the script. Ignored by other engines."),
     custom_magicrc: z.string().optional().describe("engine=magic, pdk=custom: explicit path to the foundry .magicrc to pass via -rcfile."),
     pdk_root: z.string().optional().describe("engine=magic: PDK_ROOT to export (default /foss/pdks)."),
@@ -1425,8 +1468,8 @@ server.tool(
         runCmd = `${PATH_PREFIX} && ngspice -b ${scriptArg} ${extras} 2>&1`;
         break;
     }
-    const timeoutMs = Math.min(Math.max(timeout_sec * 1000, 60000), 3600000);
-    const r = dockerExec(runCmd, timeoutMs);
+    const r = await dockerExec(runCmd, {
+      budgetMs: timeout_sec === undefined ? null : Math.max(1, timeout_sec) * 1000 });
     return wrapResult({
       success: r.success,
       t0,
@@ -1578,7 +1621,7 @@ print('GDS_CELL_SAMPLE=' + ','.join(names[:10]))
       const gdsB64 = Buffer.from(gdsScript, "utf-8").toString("base64");
       const gdsWrite = dockerExec(`echo '${gdsB64}' | base64 -d > ${shq(gdsTmp)}`, 30000);
       const gdsRes = gdsWrite.success
-        ? dockerExec(`${containerToolCommand("klayout", `${TOOLS}/klayout/klayout`)} -b -r ${shq(gdsTmp)} 2>&1`, 60000)
+        ? await dockerExec(`${containerToolCommand("klayout", `${TOOLS}/klayout/klayout`)} -b -r ${shq(gdsTmp)} 2>&1`)
         : gdsWrite;
       const gdsMatch = (gdsRes.output || "").match(/^GDS_CELL_COUNT=(\d+)[ \t]*$/m);
       const gdsCount = gdsMatch ? Number(gdsMatch[1]) : null;
@@ -2419,7 +2462,7 @@ puts "DONE: analog layout complete for ${block_name}"
     // Run Magic inside Docker via dockerExec, which now uses an argv-based
     // spawnSync — no host-shell layer, inputs already validated at entry.
     const magicCmd = `magic -dnull -noconsole -T ${pdkInfo.magicrc} < ${tclPath}`;
-    const mres = dockerExec(magicCmd, 300000);
+    const mres = await dockerExec(magicCmd);
     let stdout = mres.output || "";
     let stderr = mres.success ? "" : (mres.error || "");
     let exitCode = mres.success ? 0 : (mres.exitCode || 1);
@@ -2464,7 +2507,7 @@ puts "DONE: analog layout complete for ${block_name}"
 
     if (drc_check && layoutOk) {
       const drcCmd = `cd ${output_dir} && magic -dnull -noconsole -T ${pdkInfo.magicrc} -c 'load ${block_name}; drc check; drc count; quit'`;
-      const drcRes = dockerExec(drcCmd, 120000);
+      const drcRes = await dockerExec(drcCmd);
       if (drcRes.success) {
         const drcOut = drcRes.output || "";
         const countMatch = drcOut.match(/(\d+)\s+error/i);
@@ -2476,7 +2519,7 @@ puts "DONE: analog layout complete for ${block_name}"
 
     if (lvs_check && layoutOk) {
       const lvsCmd = `cd ${output_dir} && netgen -batch lvs '${block_name}_extracted.sp ${block_name}' '${spice_netlist} ${block_name}' ${pdkInfo.tech}_setup.tcl ${block_name}_lvs.log`;
-      const lvsRes = dockerExec(lvsCmd, 120000);
+      const lvsRes = await dockerExec(lvsCmd);
       if (lvsRes.success) {
         const lvsOut = lvsRes.output || "";
         // #524: use the shared empirically-validated classifier — the old
@@ -2886,9 +2929,19 @@ server.tool(
 // Each wraps one program shipped in v1.6.231. Programs are the source
 // of truth; these MCP tools just give agents a uniform calling surface.
 
-function _runPyProgram(programRelPath, args, timeoutMs = 600_000) {
+// A host child (a plugin program, which may itself launch EDA tools), with no
+// clock: supervised by its /proc tree's CPU and its output, stopped only on a
+// stall. Returns the spawnSync-shaped {status, stdout, stderr, error}; a stall
+// is an `error` whose message says NOT_MEASURED.
+async function _runHostSupervised(file, args) {
+  const r = await runSupervised(file, args);
+  const note = stopNote(r);
+  if (note) return { status: RC_STALLED, stdout: r.stdout, stderr: (r.stderr || "") + "\n" + note, error: new Error(note) };
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, error: r.error || undefined };
+}
+
+async function _runPyProgram(programRelPath, args) {
   const path = require("path");
-  const { execFileSync } = require("child_process");
   const here = path.dirname(new URL(import.meta.url).pathname);
   // index.js lives at mcp-eda/src/, programs are in the
   // sibling plugin tree.
@@ -2910,18 +2963,10 @@ function _runPyProgram(programRelPath, args, timeoutMs = 600_000) {
     return { output: `error: program not found in any of ${JSON.stringify(candidates)}`,
               exitCode: 2, program: programRelPath };
   }
-  let output, exitCode;
-  try {
-    output = execFileSync("python3", [program, ...args], {
-      encoding: "utf-8",
-      timeout: timeoutMs,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    exitCode = 0;
-  } catch (e) {
-    output = (e.stdout || "") + (e.stderr || "");
-    exitCode = e.status ?? 1;
-  }
+  // No clock (vibe-ic#2051): the program runs until it answers or stalls.
+  const r = await _runHostSupervised("python3", [program, ...args]);
+  const exitCode = r.error && r.status === null ? 1 : (r.status ?? 1);
+  const output = exitCode === 0 ? (r.stdout || "") : (r.stdout || "") + (r.stderr || "");
   return { output, exitCode, program };
 }
 
@@ -2957,7 +3002,7 @@ server.tool(
     if (args.bus_prefix) cli.push("--bus-prefix", args.bus_prefix);
     if (args.skip_program) cli.push("--skip-program");
     if (args.post_compile) cli.push("--post-compile", args.post_compile);
-    const { output, exitCode } = _runPyProgram("pdk_fpga_gds_reverify_runner.py", cli);
+    const { output, exitCode } = await _runPyProgram("pdk_fpga_gds_reverify_runner.py", cli);
     let parsed; try { parsed = JSON.parse(output); } catch { parsed = { raw_output: output }; }
     return { content: [{ type: "text",
       text: JSON.stringify({ ...parsed, exit_code: exitCode }, null, 2) }] };
@@ -2980,7 +3025,7 @@ server.tool(
     if (args.gate_top) cli.push("--gate-top", args.gate_top);
     if (args.rtl_submodules) cli.push("--rtl-submodules", args.rtl_submodules);
     cli.push("--json", "-");
-    const { output, exitCode } = _runPyProgram("fpga_gate_level_attestation_check.py", cli, 60_000);
+    const { output, exitCode } = await _runPyProgram("fpga_gate_level_attestation_check.py", cli);
     let parsed; try { parsed = JSON.parse(output); } catch { parsed = { raw_output: output }; }
     return { content: [{ type: "text",
       text: JSON.stringify({ ...parsed, exit_code: exitCode }, null, 2) }] };
@@ -3006,7 +3051,7 @@ server.tool(
                  "--output", args.output];
     if (args.bus) cli.push("--bus", args.bus);
     if (args.gate_top) cli.push("--gate-top", args.gate_top);
-    const { output, exitCode } = _runPyProgram("chip_top_gate_wrapper_gen.py", cli, 60_000);
+    const { output, exitCode } = await _runPyProgram("chip_top_gate_wrapper_gen.py", cli);
     return { content: [{ type: "text",
       text: JSON.stringify({ exit_code: exitCode, output, wrapper_path: args.output }, null, 2) }] };
   },
@@ -3026,7 +3071,7 @@ server.tool(
   async (args) => {
     const cli = [args.rtl, "--json", "-"];
     if (args.fail_on_warn) cli.push("--fail-on-warn");
-    const { output, exitCode } = _runPyProgram("rtl_signal_name_semantic_check.py", cli, 60_000);
+    const { output, exitCode } = await _runPyProgram("rtl_signal_name_semantic_check.py", cli);
     let parsed; try { parsed = JSON.parse(output); } catch { parsed = { raw_output: output }; }
     return { content: [{ type: "text",
       text: JSON.stringify({ ...parsed, exit_code: exitCode }, null, 2) }] };
@@ -3050,7 +3095,7 @@ server.tool(
     project_dir: z.string().describe("sbt project root INSIDE the container (contains build.sbt), e.g. /foss/designs/_vexriscv_gen"),
     main_class: z.string().describe("Fully-qualified runMain target, e.g. vexriscv.demo.GenSmallest"),
     expected_verilog: z.string().optional().describe("Optional expected output .v path (inside container) to verify + hash"),
-    timeout_sec: z.number().int().min(30).max(3600).default(1200).describe("Max seconds for the sbt run (cold runs download deps and can take minutes)"),
+    timeout_sec: z.number().int().min(1).optional().describe("DECLARED budget in seconds for the sbt run. Default: none — stopped only on a stall (no output and no CPU progress)."),
   },
   async ({ project_dir, main_class, expected_verilog, timeout_sec }) => {
     try {
@@ -3061,7 +3106,8 @@ server.tool(
 
     const cmdStr = `command -v sbt >/dev/null 2>&1 || { echo "SBT_MISSING (java=$(command -v java || echo none))"; exit 127; }; cd ${project_dir} && sbt -batch "runMain ${main_class}" 2>&1; echo "SBT_RC=$?"`;
     const t0 = Date.now();
-    const result = dockerExec(cmdStr, timeout_sec * 1000);
+    const result = await dockerExec(cmdStr, {
+      budgetMs: timeout_sec === undefined ? null : timeout_sec * 1000 });
     const durationMs = Date.now() - t0;
 
     const out = result.output || "";
