@@ -12,7 +12,7 @@ Files: input/verification/environment_contracts.json (every delivery route) and
 input/verification/<ic|ip>/environment_contracts.json (that route only: an IC chip
 wrapper and an IP hard macro expose different top ports).
   {"contracts": [{"kind": "req_ack_no_ack_without_req",
-                  "req": "<top port>[<bit>]", "ack": "<top port>[<bit>]",
+                  "req": "<top output>[<bit>]", "ack": "<top input>[<bit>]",
                   "clock": "<top input>", "resets": ["<active-low top input>", ...],
                   "source": [{"file": "input/...", "line": N}, ...]}]}
 
@@ -103,7 +103,7 @@ def _check(project, ports, index, item):
     if not isinstance(resets, list) or not resets:
         raise Refusal(f"contract {index}: resets must list the active-low resets that disable it")
     return {"kind": item["kind"], "id": f"env_{index + 1}",
-            "req": _signal(ports, item["req"]), "ack": _signal(ports, item["ack"], "input"),
+            "req": _signal(ports, item["req"], "output"), "ack": _signal(ports, item["ack"], "input"),
             "clock": _signal(ports, item["clock"], "input"),
             "resets": [_signal(ports, r, "input") for r in resets], "source": cited}
 
@@ -119,6 +119,6 @@ def assume_lines(contract: dict) -> list[str]:
 
 
 def describe(contract: dict) -> str:
-    citation = "; ".join(f"{s['file']}:{s['line']}" for s in contract["source"])
+    citation = "; ".join(f"{s['file']}:{s['line']} \"{s['text']}\"" for s in contract["source"])
     return (f"m_{contract['id']} {contract['kind']}: {contract['ack']} only while {contract['req']} "
             f"at {contract['clock']} rising edges, resets {', '.join(contract['resets'])} released ({citation})")

@@ -65344,6 +65344,7 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
             declared = declared_resets.get(name_raw)
             # flow/rtl_conventions.json#reset_port_naming: rst_<domain>_n[i].
             domain_reset = (not declared and not _RE_RESET_PORT_v1_6_316.match(name_lc)
+                            and p.get("direction") == "input"
                             and _reset_port_naming_convention(name_raw))
             if not declared and not domain_reset and not _RE_RESET_PORT_v1_6_316.match(name_lc):
                 continue

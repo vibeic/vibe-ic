@@ -39,6 +39,7 @@ def test_valid_contract_is_one_cited_assume(tmp_path):
     assert "assume (!$past(ack_i[1]) || $past(req_o))" in lines
     assert "clk_b && !$past(clk_b) && $past(rst_a_ni) && $past(rst_b_ni)" in lines
     assert "input/docs/if.md:3" in lines and "input/docs/if.md:3" in E.describe(contract)
+    assert "not allowed to send an ACK without a REQ" in E.describe(contract)
 
 
 @pytest.mark.parametrize("change", [
@@ -47,6 +48,7 @@ def test_valid_contract_is_one_cited_assume(tmp_path):
     {"ack": "ack_i"},                      # two bits, no bit select
     {"ack": "ack_i[2]"},                   # out of range
     {"ack": "req_o"},                      # not an input
+    {"req": "ack_i[0]"},                   # the request must be a top output
     {"clock": "req_o"},
     {"resets": []},
     {"resets": ["nope_ni"]},

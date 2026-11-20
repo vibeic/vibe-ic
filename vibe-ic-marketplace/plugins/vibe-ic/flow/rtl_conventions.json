@@ -324,7 +324,7 @@
     }
   },
   "reset_port_naming": {
-    "authority": "Leader ruling 2026-11-20 (general naming convention; applied only to top ports the documents and the declaration do not already classify).",
+    "authority": "Basis: the public lowRISC Verilog Coding Style Guide and the OpenTitan Comportability Specification (quoted under sources). Adoption confirmed by the leader (2026-11-20). Applied only to top inputs the documents and the declaration do not already classify.",
     "rule": "A top input named rst_<domain>_n or rst_<domain>_ni (one or more lower-case alphanumeric name parts between the rst_ prefix and the _n / _ni suffix) is an active-low reset of that domain. The plain rst_ni / rst_n is the primary reset and is matched by the existing reset shape.",
     "pattern": "^rst(?:_[a-z0-9]+)+_ni?$",
     "polarity": "active_low",
