@@ -1096,7 +1096,8 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
 
     A corner hotter than ``basis`` (or of unknown temperature) is not judged: the PDK publishes
     no derating. It is named with its temperature, and ``em_corners_above_pdk_basis`` = 0 is
-    written only when no corner is above the basis. A violation at such a corner still counts,
+    written only when the PDK states a basis and no corner is above it; with no basis it is
+    left missing (the PDK publishes no temperature for its limits). A violation at such a corner still counts,
     the limit there being only lower."""
     above = [c for c in corners if basis is not None and (temperatures.get(c) is None or temperatures[c] > basis)]
     judged = [c for c in corners if c not in above]
@@ -1106,7 +1107,7 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
     for corner in above:
         if temperatures.get(corner) is not None:
             out[f"em_above_pdk_basis_temperature_c__corner:{corner}"] = temperatures[corner]
-    if not above:
+    if basis is not None and not above:
         out["em_corners_above_pdk_basis"] = 0
     for name, reducer, failed in (
         ("em_violations", sum, lambda value: value > 0),

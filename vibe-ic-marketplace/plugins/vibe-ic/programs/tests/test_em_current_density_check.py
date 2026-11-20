@@ -451,7 +451,19 @@ def test_unknown_corner_temperature_is_not_judged_and_no_basis_keeps_old_behavio
     out = judge_em_corners(metrics, ["a", "b"], {"a": 25.0, "b": None}, 90.0)
     assert "em_corners_above_pdk_basis" not in out and out["em_worst_utilization_pct"] == 10.0
     out = judge_em_corners(metrics, ["a", "b"], {"a": 25.0, "b": None}, None)
-    assert out["em_corners_above_pdk_basis"] == 0 and out["em_worst_utilization_pct"] == 20.0
+    assert "em_corners_above_pdk_basis" not in out and out["em_worst_utilization_pct"] == 20.0
+
+
+def test_a_pdk_without_a_temperature_basis_leaves_the_basis_check_not_measured():
+    import flow_engine as engine
+    from em_current_density_check import judge_em_corners
+    out = judge_em_corners(_corner_metrics(a=(0, 10.0)), ["a"], {"a": 25.0}, None)
+    assert "em_corners_above_pdk_basis" not in out and "em_pdk_basis_temperature_c" not in out
+    row = next(row for row in json.loads(engine.TABLE.read_text())["steps"]
+               if row["name"] == "candidate_electromigration")
+    observed = engine.measure(row["checks"], out, {}, {"ic": True, "hard_ip": False})
+    basis = next(item for item in observed if item["metric"] == "em_corners_above_pdk_basis")
+    assert basis["status"] == "NOT_MEASURED" and "no temperature basis" in basis["missing"]
 
 
 def test_registry_basis_temperatures_are_the_published_ones():

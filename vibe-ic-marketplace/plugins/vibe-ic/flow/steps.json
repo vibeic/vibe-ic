@@ -4508,10 +4508,10 @@
           "when": "ic or hard_ip",
           "source": {
             "file": "programs/em_current_density_check.py",
-            "line": 1110,
+            "line": 1111,
             "note": "Corners hotter than the junction temperature at which the PDK publishes its current-density limits (pdk_registry em_current_limits.temperature_c). The PDK publishes no derating, so they are not judged; a violation there still counts, the limit being only lower."
           },
-          "missing": "Corners above the PDK's electromigration temperature basis are not judged: the PDK publishes no derating above em_pdk_basis_temperature_c; see em_above_pdk_basis_temperature_c__corner:*."
+          "missing": "Corners above the PDK's electromigration temperature basis are not judged: the PDK publishes no derating above em_pdk_basis_temperature_c; see em_above_pdk_basis_temperature_c__corner:*. Without em_pdk_basis_temperature_c the PDK publishes no temperature basis for its limits, so no corner can be placed inside it."
         }
       ],
       "legacy_id": {
