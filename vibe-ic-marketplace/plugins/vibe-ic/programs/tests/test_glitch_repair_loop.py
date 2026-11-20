@@ -16,17 +16,23 @@ PLUGIN = Path(__file__).resolve().parents[1] / "librelane_plugins" / "librelane_
 ROWS = [loop.PRODUCER, "routed_candidate_physical_checks", loop.CHECK]
 
 
-def report(cases, unresolved=None):
+CURVE = loop.glitch.CONVENTION_LABEL
+
+
+def report(cases, unresolved=None, unresolved_nets=(), basis=CURVE):
     return {"corners": {"c": {"violation_list": [
-                {"net": net, "simulated_v": v, "margin_v": 1.4} for net, v in cases]}},
+                {"net": net, "simulated_v": v, "margin_v": 1.4, "margin_basis": basis} for net, v in cases],
+                              "unresolved_list": [{"net": net} for net in unresolved_nets],
+                              "not_measured": len(unresolved_nets)}},
             "verdict": {"unresolved_by_reason": unresolved or {}}}
 
 
-def results(project, cases, *, middle="PASS", setup="PASS", netlist="a", unresolved=None):
+def results(project, cases, *, middle="PASS", setup="PASS", netlist="a", unresolved=None,
+            unresolved_nets=(), basis=CURVE):
     # Outside steps/: during a run the row's native folder is the execution's temporary one.
     folder = project / "native_tmp" / loop.CHECK / "vibeic_glitchnoise"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "glitch_noise.json").write_text(json.dumps(report(cases, unresolved)))
+    (folder / "glitch_noise.json").write_text(json.dumps(report(cases, unresolved, unresolved_nets, basis)))
     return {loop.PRODUCER: {"status": "PASS", "power_netlist_sha256": netlist,
                             "native_metrics": {loop.CHANGED: 1}},
             "routed_candidate_physical_checks": {"status": middle, "metrics": [
@@ -113,6 +119,53 @@ def test_a_run_that_reroutes_drops_the_request_and_one_from_the_producer_keeps_i
     assert not path.exists()
 
 
+def test_a_run_not_starting_at_the_producer_drops_a_request_even_without_the_producer(tmp_path):
+    # Review H1: a window that re-derives the route but stops before the producer.
+    path = tmp_path / loop.REQUEST_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"victims": {"_0903_": 1}}))
+    loop.begin(tmp_path, ["synthesis", "routing_and_cell_filler"])
+    assert not path.exists()
+
+
+def test_a_victim_that_turns_unresolved_is_not_improved(tmp_path):
+    # Review H2: leaving the violation list for "unresolved" proves nothing.
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50)], unresolved={"bound_contradicted": 1},
+                                       unresolved_nets=["m"]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [], netlist="b", unresolved={"bound_contradicted": 1},
+                                              unresolved_nets=["n1"]), ROWS) is True
+    assert ledger(tmp_path)["adopted"] == 0 and request(tmp_path)["final"] is True
+
+
+def test_a_truncated_unresolved_list_cannot_prove_a_victim_left(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50)]), ROWS)
+    record = results(tmp_path, [], netlist="b")
+    folder = next((tmp_path / "native_tmp").rglob("glitch_noise.json"))
+    data = json.loads(folder.read_text())
+    data["corners"]["c"]["not_measured"] = 51  # more unresolved cases than the report lists
+    folder.write_text(json.dumps(data))
+    loop.after_check(tmp_path, record, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+
+
+def test_victims_on_a_library_voltage_group_margin_are_not_repaired(tmp_path):
+    folder = tmp_path / "steps" / loop.CHECK
+    folder.mkdir(parents=True)
+    rows = results(tmp_path, [("n1", 0.40)], basis="liberty")
+    (folder / "result.json").write_text(json.dumps(rows[loop.CHECK]))
+    assert loop.after_check(tmp_path, rows, ROWS) is False
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+    assert ledger(tmp_path)["passes"][0]["unrepairable"] == {"n1": "liberty"}
+    detail = json.loads((folder / "result.json").read_text())["detail"]
+    assert "Glitch repair: baseline; not repaired" in detail and rows[loop.CHECK]["status"] == "FAIL"
+
+
+def test_an_exhausted_rank_keeps_the_strongest_master():
+    # Review H3: the design stays the adopted one, so no regeneration pass is needed.
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    assert "set rank [llength $stronger]" in text and "GVR_EXHAUSTED" in text
+
+
 def test_repair_step_reads_the_request_as_tcl_pairs(tmp_path):
     pytest.importorskip("librelane")
     from librelane_plugins.librelane_plugin_vibeic import glitch_repair
@@ -165,7 +218,8 @@ import json, pathlib, sys
 step, project = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 request = project / "work/flow/glitch_repair_request.json"
 rank = (json.loads(request.read_text())["victims"] if request.is_file() else {}).get("_0903_", 0)
-cases = [] if rank else [{"net": "_0903_", "simulated_v": 1.454951, "margin_v": 1.4025}]
+cases = [] if rank else [{"net": "_0903_", "simulated_v": 1.454951, "margin_v": 1.4025,
+                          "margin_basis": "noise margin from the PDK cell's DC transfer curve (convention)"}]
 (step / "glitch_noise.json").write_text(json.dumps({"corners": {"c": {"violation_list": cases}},
                                                     "verdict": {"unresolved_by_reason": {}},
                                                     "metrics": {"errors": len(cases)}}))

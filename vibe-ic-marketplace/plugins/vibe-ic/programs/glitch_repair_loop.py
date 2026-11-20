@@ -30,6 +30,8 @@ import math
 import shutil
 from pathlib import Path
 
+import glitch_noise as glitch
+
 PRODUCER = "post_route_timing_repair"
 CHECK = "candidate_signal_integrity"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
@@ -52,18 +54,18 @@ def _write(path: Path, value: dict) -> None:
 
 
 def begin(project: Path, window: list[str]) -> None:
-    """At the start of a run. A window that re-derives the routed input of the producer makes
-    any request stale (its instances belong to the previous route); a window that starts at
-    the producer keeps the request in force, so the adopted repair is reproduced. The ledger
-    belongs to one run."""
-    if PRODUCER not in window:
-        return
+    """At the start of a run. The request names nets and their drivers on one route; only a run
+    that starts AT the producer reproduces that route (the producer re-runs from its own saved
+    input), so only such a run keeps it in force. Every other run drops it: one that re-derives
+    the route (whether or not it reaches the producer) would otherwise apply it by name to
+    different wires. The ledger belongs to one run."""
     request = project / REQUEST_REL
-    if window[0] != PRODUCER:
-        request.unlink(missing_ok=True)
-    elif request.is_file():
+    if window and window[0] == PRODUCER and request.is_file():
         _write(request, {"victims": _read(request).get("victims") or {}})
-    shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
+    else:
+        request.unlink(missing_ok=True)
+    if PRODUCER in window:
+        shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
 
 
 def excess(report: dict) -> dict:
@@ -75,6 +77,34 @@ def excess(report: dict) -> dict:
             value = simulated - margin if simulated is not None and margin is not None else math.inf
             out[case["net"]] = max(out.get(case["net"], -math.inf), value)
     return out
+
+
+def unproven(report: dict) -> tuple[set, bool]:
+    """Nets the check left without a verdict (unresolved, or a deck contradicting its bound), and
+    whether that list is complete (the report keeps at most 50 unresolved cases per corner)."""
+    nets, complete = set(), True
+    for corner in (report.get("corners") or {}).values():
+        listed = corner.get("unresolved_list") or []
+        nets |= {case["net"] for case in listed}
+        nets |= {case["net"] for case in corner.get("bound_exceeded_list") or []}
+        complete &= len(listed) >= (corner.get("not_measured") or 0)
+    nets |= {row["net"] for row in (report.get("spice_correlation") or {}).get("rows") or []
+             if row.get("bounds") is False}
+    return nets, complete
+
+
+#: Margins the repair may chase: one measured on the receiving PDK cell (its DC transfer curve)
+#: or stated by the design. A library's generic input/output voltage group is not a measurement
+#: of this receiver; upsizing drivers against it is not a repair.
+REPAIRABLE_MARGINS = (glitch.CONVENTION_LABEL, glitch.DESIGN_LABEL)
+
+
+def unrepairable(report: dict) -> dict:
+    """{net: margin basis} of failing victims whose margin is not one the repair may chase."""
+    return {case["net"]: case.get("margin_basis")
+            for corner in (report.get("corners") or {}).values()
+            for case in corner.get("violation_list") or []
+            if case.get("margin_basis") not in REPAIRABLE_MARGINS}
 
 
 def _checks(result: dict) -> dict:
@@ -97,6 +127,9 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "changed": (producer.get("native_metrics") or {}).get(CHANGED),
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "excess_v": excess(report),
+            "unproven": sorted(unproven(report)[0]),
+            "unproven_complete": unproven(report)[1],
+            "unrepairable": unrepairable(report),
             "unresolved": sum(((report.get("verdict") or {}).get("unresolved_by_reason") or {}).values()),
             "status": {name: (results.get(name) or {}).get("status") for name in rows},
             "checks": {name: _checks(results.get(name) or {}) for name in rows},
@@ -128,6 +161,17 @@ def escalate(victims: dict, failing) -> dict:
     return out
 
 
+def _explain(project: Path, results: dict, text: str) -> None:
+    """Say on the check row itself why the flow did not repair its FAIL (the verdict is unchanged)."""
+    path = project / "steps" / CHECK / "result.json"
+    row = results.get(CHECK)
+    if row is None or not path.is_file():
+        return
+    from flow_engine import write_json  # the engine's own result writer
+    row["detail"] = (row.get("detail") or "") + f" Glitch repair: {text}."
+    write_json(path, row)
+
+
 def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     """Called once the check row is published, with the selected rows from the producer
     through the check. True: the request was (re)written and the engine must re-run those
@@ -152,15 +196,23 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         now["decision"] = "regenerated the adopted design; the loop ends"
     elif ledger["adopted"] is None:
         ledger["adopted"] = number
-        if now["excess_v"]:
+        if now["unrepairable"]:
+            now["decision"] = ("baseline; not repaired: failing victims judged against a margin that "
+                               f"is not measured on the receiving cell {now['unrepairable']}")
+            _explain(project, results, now["decision"])
+        elif now["excess_v"]:
             rewind = True
             now["decision"] = "baseline; repair the failing victims"
         else:
             now["decision"] = "baseline; no glitch violation"
     else:
         base = ledger["passes"][ledger["adopted"]]
+        # A victim improved when its excess fell, or when it left the violation list AND the check
+        # gave it a verdict (not unresolved): leaving FAIL for "unresolved" proves nothing.
         improved = sorted(net for net, value in base["excess_v"].items()
-                          if now["excess_v"].get(net, -math.inf) < value)
+                          if now["excess_v"].get(net, value) < value
+                          or (net not in now["excess_v"] and now["unproven_complete"]
+                              and net not in now["unproven"]))
         worse = regressions(base, now)
         if improved and not worse:
             ledger["adopted"] = number

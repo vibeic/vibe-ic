@@ -83,10 +83,16 @@ foreach {net_name rank} $::env(VIBEIC_GVR_VICTIMS) {
         continue
     }
     set stronger [vic_stronger_masters $inst]
-    if {$rank < 1 || $rank > [llength $stronger]} {
-        vic_say "GVR_EXHAUSTED net=$net_name driver=[$inst getName] [[$inst getMaster] getName]: rank $rank of [llength $stronger]"
+    if {$rank < 1 || [llength $stronger] == 0} {
+        vic_say "GVR_REFUSED net=$net_name driver=[$inst getName]: no stronger master (rank $rank)"
         incr refused
         continue
+    }
+    # Past the strongest master the rank stays on it, so the design equals the adopted one and
+    # the loop stops on "no victim improved" instead of reverting the driver.
+    if {$rank > [llength $stronger]} {
+        vic_say "GVR_EXHAUSTED net=$net_name driver=[$inst getName]: rank $rank of [llength $stronger]; keeping the strongest"
+        set rank [llength $stronger]
     }
     lassign [lindex $stronger [expr {$rank - 1}]] area name master
     set old_name [[$inst getMaster] getName]
