@@ -298,6 +298,17 @@ def limit_address_space():
     resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
 
 
+def rss_over_budget(project, record, log, rss):
+    """Peak RSS evidence for one recorded tool run. Over budget only when the
+    recorded peak is this child's own (not an upper bound from another child)."""
+    peak = int(rss.read_text().strip())
+    if peak <= 0:
+        raise api().Refusal("MEMORY_BUDGET_EXCEEDED", f"invalid native RSS evidence: {rss}")
+    entry = next((e for e in record.get("execution", [])
+                  if e.get("log") == str(log.relative_to(project))), {})
+    return peak * 1024 > LIMIT and entry.get("peak_rss_basis") == "this child"
+
+
 def runs_here(container):
     return container == "host" or Path("/.dockerenv").exists()
 
@@ -318,15 +329,22 @@ class Engine:
         self.project, self.container = project, container
         self.execution = []
 
-    def run(self, command, log, stage, cwd=None):
+    def run(self, command, log, stage, cwd=None, rss=None):
+        """Run one native tool. A tool that never started is NOT_MEASURED,
+        never FAIL. With ``rss``, the child's peak RSS (KiB) is written there
+        from this process's own child resource usage (no wrapper binary)."""
         import _watchdog as wd
         import librelane_contract as lc
         before = time.time_ns()
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        started = True
         if runs_here(self.container):
             def spawn(cmd, **kw):
                 return subprocess.Popen(cmd, start_new_session=True, preexec_fn=limit_address_space, **kw)
-            done = wd.completed_process(command, wd.run_host_supervised(
-                command, cwd=cwd or self.project, popen_factory=spawn, stall_grace_s=60))
+            supervised = wd.run_host_supervised(
+                command, cwd=cwd or self.project, popen_factory=spawn, stall_grace_s=60)
+            started = supervised.outcome != "launch_error"
+            done = wd.completed_process(command, supervised)
         else:
             image = lc.resolve_image(None)
             argv = [shutil.which("docker") or "docker", "run", "--rm", "--network", "none",
@@ -337,10 +355,27 @@ class Engine:
                 done = lc.run_container(argv, supervised=True, log=log)
             except lc.Refusal as exc:
                 raise api().Refusal("NATIVE_TOOL_NOT_MEASURED", str(exc)) from exc
+            # docker run: 125 the daemon failed, 126/127 the command could not be run.
+            started = done.returncode not in (125, 126, 127)
         write_text(log, done.stdout + done.stderr)
-        self.execution.append({"command": command, "stage": stage, "exit_code": done.returncode,
-                               "started_ns": before, "finished_ns": time.time_ns(),
-                               "log": str(log.relative_to(self.project)), "cwd": str(cwd or self.project)})
+        entry = {"command": command, "stage": stage, "exit_code": done.returncode,
+                 "started_ns": before, "finished_ns": time.time_ns(),
+                 "log": str(log.relative_to(self.project)), "cwd": str(cwd or self.project)}
+        self.execution.append(entry)
+        if not started:
+            entry["started"] = False
+            raise api().Refusal("NATIVE_TOOL_NOT_MEASURED",
+                                f"{command[0]} did not start (rc={done.returncode}); {log}")
+        if rss is not None and runs_here(self.container):
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            # ru_maxrss over reaped children is a running maximum: when this
+            # child raised it, it is this child's peak; otherwise this child's
+            # peak is at most that value, which is what is recorded.
+            entry["peak_rss_kib"] = after.ru_maxrss
+            entry["peak_rss_basis"] = ("this child" if after.ru_maxrss > usage.ru_maxrss
+                                       else "upper bound: largest child of this process")
+            entry["cpu_s"] = (after.ru_utime - usage.ru_utime) + (after.ru_stime - usage.ru_stime)
+            write_text(rss, f"{after.ru_maxrss}\n")
         if done.returncode:
             raise api().Refusal("NATIVE_EXECUTION_FAILED", f"{command[0]} rc={done.returncode}; {log}")
         return done
@@ -366,11 +401,10 @@ def simulate(project, data, row, work, token, engine):
     drive = observations(work / "drive.log", token, cycles)
     spice = work / "scenario.sp"
     write_text(spice, deck(project, data, row, drive, work / "wave.txt"))
-    engine.run(["/usr/bin/time", "-f", "%M", "-o", str(work / "ngspice.rss"),
-                "ngspice", "-q", "-b", str(spice)], work / "ngspice.log", "measurement", cwd=work)
+    engine.run(["ngspice", "-q", "-b", str(spice)], work / "ngspice.log", "measurement", cwd=work,
+               rss=work / "ngspice.rss")
     rss = int((work / "ngspice.rss").read_text().strip())
-    engine.execution[-1]["peak_rss_kib"] = rss
-    if rss * 1024 > LIMIT:
+    if rss * 1024 > LIMIT and engine.execution[-1]["peak_rss_basis"] == "this child":
         raise api().Refusal("MEMORY_BUDGET_EXCEEDED", "stop expansion above 8 GiB")
     if not (work / "wave.txt").is_file():
         raise api().Refusal("NATIVE_EXECUTION_FAILED", "ngspice wrote no requested waveform (even if rc=0)")
@@ -622,8 +656,7 @@ def verify(project, record, kind):
             if (f'M3RUN {record["run_id"]}' not in nglog or f'M3DONE {record["run_id"]}' not in nglog or
                     "No. of Data Rows" not in nglog):
                 raise m3.Refusal("MISSING_EXECUTION", "no completed transient run of this deck")
-            peak = int((work / "ngspice.rss").read_text().strip())
-            if peak <= 0 or peak * 1024 > LIMIT:
+            if rss_over_budget(project, record, work / "ngspice.log", work / "ngspice.rss"):
                 raise m3.Refusal("MEMORY_BUDGET_EXCEEDED", "invalid/excessive native ngspice RSS")
             _, _, _, cycles = settings(row)
             if (work / "initial.mem").read_text() != "0\n" * cycles:
