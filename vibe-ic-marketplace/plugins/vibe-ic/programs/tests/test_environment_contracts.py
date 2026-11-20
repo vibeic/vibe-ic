@@ -77,21 +77,24 @@ HANDSHAKE = """module hs(input clk_a, input rst_a_ni, input go_i, input clk_b, i
   reg [1:0] sa, sb;
   always @(posedge clk_a or negedge rst_a_ni) if (!rst_a_ni) sa <= 2'b0; else sa <= {sa[0], dst_q};
   always @(posedge clk_a or negedge rst_a_ni)
-    if (!rst_a_ni) src_q <= 1'b0; else if (go_i && src_q == sa[1]) src_q <= ~src_q;
+    if (!rst_a_ni) src_q <= 1'b0; else if (go_i && (ACKED)) src_q <= ~src_q;
   always @(posedge clk_b or negedge rst_b_ni) if (!rst_b_ni) sb <= 2'b0; else sb <= {sb[0], src_q};
   always @(posedge clk_b or negedge rst_b_ni)
     if (!rst_b_ni) dst_q <= 1'b0; else if (ack_i) dst_q <= ~dst_q;
-  assign req_o = STAGE ^ dst_q;
+  assign req_o = sb[1] ^ dst_q;
 endmodule
 """
 
 
-@pytest.mark.parametrize("declared,stage,verdict", [
-    (False, "sb[1]", "FAIL"),   # an environment acking with no request refutes the handshake
-    (True, "sb[1]", "PASS"),    # the cited contract excludes exactly that environment
-    (True, "sb[0]", "FAIL"),    # a real bug (request taken from the first synchroniser stage) still fails
+CORRECT, EARLY = "src_q == sa[1]", "src_q == sa[1] || sa[0]"
+
+
+@pytest.mark.parametrize("declared,acked,verdict", [
+    (False, CORRECT, "FAIL"),   # an environment acking with no request refutes the handshake
+    (True, CORRECT, "PASS"),    # the cited contract excludes exactly that environment
+    (True, EARLY, "FAIL"),      # a real bug (source re-requests on the unsynchronised first stage) still fails
 ])
-def test_native_cdc_handshake_under_declared_contract(tmp_path, declared, stage, verdict):
+def test_native_cdc_handshake_under_declared_contract(tmp_path, declared, acked, verdict):
     import cdc_signoff
     from flow_native_adapters import Commands, formal
 
@@ -102,7 +105,7 @@ def test_native_cdc_handshake_under_declared_contract(tmp_path, declared, stage,
     proj = project(tmp_path, contract if declared else None)
     rtl = proj / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
-    (rtl / "hs.v").write_text(HANDSHAKE.replace("STAGE", stage))
+    (rtl / "hs.v").write_text(HANDSHAKE.replace("ACKED", acked))
     (proj / "phase2/stage1/formal").mkdir()
     work = proj / "cdc"
     deck = cdc_signoff.protocol_deck(proj, proj / "phase2/stage1/formal", [rtl / "hs.v"], "hs", {}, work)
@@ -128,7 +131,7 @@ def test_native_refused_contract_forms_no_cdc_proof(tmp_path):
     proj = project(tmp_path, bad)
     rtl = proj / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
-    (rtl / "hs.v").write_text(HANDSHAKE.replace("STAGE", "sb[1]"))
+    (rtl / "hs.v").write_text(HANDSHAKE.replace("ACKED", CORRECT))
     (proj / "phase2/stage1/formal").mkdir()
     deck = cdc_signoff.protocol_deck(proj, proj / "phase2/stage1/formal", [rtl / "hs.v"], "hs", {}, proj / "cdc")
     assert deck is None
