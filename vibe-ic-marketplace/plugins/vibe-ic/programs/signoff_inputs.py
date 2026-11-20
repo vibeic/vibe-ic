@@ -49,6 +49,14 @@ _NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\
 # A stated range names its limits: minimum/maximum, a span or a tolerance.
 _RANGE = r"\b(?:min(?:imum)?|max(?:imum)?|range|tolerance|between)\b|±|\+/-|\d\s*%|\d\s*V?\s*(?:to|–|—|\.\.)\s*\d"
 _NEGATION = r"\b(?:no|not|without|none)\b|不(?:需|要求|指定)|無"
+# A sentence about the IO supplies only (it names IO and not the core) declares those rails by
+# name for the per-rail maximum; it is not the chip's operating supply range.
+_IO = r"\bI/?O\b"
+_CORE = r"\bcore\b"
+
+
+def _io_only(text: str) -> bool:
+    return bool(re.search(_IO, text)) and not re.search(_CORE, text, re.I)
 
 
 def table() -> dict:
@@ -140,7 +148,7 @@ def _l_doc_field(project: Path, code: str, field: str, *, nested_only=False):
 def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
     """Return (value, citations) the design documents state for one input."""
     if name == "operating_supply_voltage_range":
-        hits = _electrical(project, "supply_voltage")
+        hits = [hit for hit in _electrical(project, "supply_voltage") if not _io_only(hit["text"])]
         ranges = [hit for hit in hits if re.search(_RANGE, hit["text"], re.I)
                   and len({hit2["value"].get("value") for hit2 in hits if hit2["text"] == hit["text"]}) > 1]
         # A lone nominal supply is not an operating range: it is offered with the question.
@@ -301,7 +309,8 @@ def declared_supply_maxima(project, rails: dict) -> tuple[dict | None, dict]:
     bindings = []
     if declared["status"] == "STATED":
         seen = set()
-        for cited in declared.get("citations", []):
+        io_rails = [hit for hit in _electrical(Path(project), "supply_voltage") if _io_only(hit["text"])]
+        for cited in [*declared.get("citations", []), *io_rails]:
             key = (cited.get("document"), cited.get("line"), cited.get("text"))
             if key in seen:
                 continue
