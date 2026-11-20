@@ -1,0 +1,71 @@
+"""final_test_pattern_replay also replays the functional ATE patterns this flow ships."""
+import gzip
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import ate_pattern_replay as R  # noqa: E402
+import flow_atpg  # noqa: E402
+
+HEADER = {"timescale": "1ps", "dut_module": "chip",
+          "columns": {"drive": [{"name": "clk", "width": 1}, {"name": "a", "width": 2}],
+                      "expect": [{"name": "y", "width": 1}], "bidir": []},
+          "output_strobe": {"clock": "clk", "edge": "rise",
+                            "ports": {"y": {"ns": 8, "trace_units": 8000}}}}
+
+
+def _vec(tmp_path, rows):
+    path = tmp_path / "p.vec.gz"
+    path.write_bytes(gzip.compress("".join(r + "\n" for r in rows).encode(), mtime=0))
+    return path
+
+
+def test_each_expect_is_compared_at_its_strobe_on_the_value_the_rows_hold(tmp_path):
+    vec = _vec(tmp_path, ["0 0_00 x -", "10000 1_01 x -", "12000 1_01 1 -", "15000 0_01 1 -",
+                          "20000 1_10 1 -", "26000 1_10 0 -"])
+    events = R.replay_events(HEADER, vec)
+    applies = [e for e in events if e[2] == "A"]
+    compares = [e for e in events if e[2] == "C"]
+    assert [e[0] for e in applies] == [0, 20000, 24000, 30000, 40000, 52000]
+    assert applies[1][3:] == ("101", "0")
+    # rises at 10000 and 20000; strobes 8000 ps later, one half unit before.
+    assert compares == [(2 * 18000 - 1, 1, "C", "1"), (2 * 28000 - 1, 1, "C", "0")]
+
+
+def test_without_a_strobe_each_row_is_compared_settled(tmp_path):
+    header = {**HEADER, "output_strobe": None}
+    vec = _vec(tmp_path, ["0 0_00 x -", "5000 1_01 1 -"])
+    compares = [e for e in R.replay_events(header, vec) if e[2] == "C"]
+    assert compares == [(2 * 5000 - 1, 1, "C", "x"), (2 * 5001 - 1, 1, "C", "1")]
+
+
+def test_the_bench_drives_the_netlist_top_by_its_columns(tmp_path):
+    text = R.replay_bench(HEADER, tmp_path / "events.txt", "chip")
+    assert text.startswith("`timescale 1ps/1fs\nmodule vibeic_ate_replay;")
+    assert "chip dut(.clk(D[2:2]), .a(D[1:0]), .y(E[0:0]));" in text
+    assert "REPLAY_RESULT checks=%0d mismatches=%0d" in text
+
+
+def _final(monkeypatch, shipped, errors=0):
+    monkeypatch.setattr(flow_atpg, "_final_patterns", lambda *a, **k: {
+        "metrics": ({"final_pattern_good_machine_errors": errors} if errors is not None else {}),
+        "native_steps": [], "reports": [], "detail": "base."})
+    monkeypatch.setattr(R, "run", lambda *a, **k: shipped)
+    return flow_atpg.final_patterns(Path("."), Path("."), state={"nl": "n.v"}, config={})
+
+
+def test_shipped_mismatches_add_to_the_good_machine_errors_and_never_relax_them(monkeypatch):
+    measured = {"status": "MEASURED", "native_steps": [], "reports": [], "detail": "shipped.",
+                "metrics": {"shipped_pattern_replay_mismatches": 3, "shipped_pattern_replay_checks": 9}}
+    result = _final(monkeypatch, measured)
+    assert result["metrics"]["final_pattern_good_machine_errors"] == 3
+    assert result["metrics"]["shipped_pattern_replay_checks"] == 9
+    # A base row that was not measured stays not measured.
+    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, measured, errors=None)["metrics"]
+    # A shipped pattern that could not be replayed leaves the count unmeasured.
+    unmeasured = {**measured, "status": "NOT_MEASURED"}
+    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, unmeasured)["metrics"]
+    # No declared seed: the row is unchanged.
+    none = {"status": "NONE", "metrics": {}, "native_steps": [], "reports": [], "detail": ""}
+    assert _final(monkeypatch, none, errors=2)["metrics"] == {"final_pattern_good_machine_errors": 2}

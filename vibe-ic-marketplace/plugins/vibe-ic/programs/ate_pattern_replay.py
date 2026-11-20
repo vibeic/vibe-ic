@@ -1,0 +1,279 @@
+"""Replay the ATE patterns this flow ships on the final netlist with SDF (Icarus).
+
+The production test set of the functional seeds is the set of `.vec.gz` files
+`ate_pattern_gen` writes from the Step-5 functional record (the same conversion,
+with the same signoff SDC, that design release ships). This replays each of
+those files as a tester would apply it: drive columns at their row times, each
+expect column compared at its header strobe after every rising edge of the
+tester clock (or, without a strobe, at each row's settled state), on the final
+netlist with every native SDF corner annotated. A mismatch is a good-machine
+error of the shipped production test set.
+
+Nothing here decides a verdict; the caller adds the counts to its row.
+"""
+from __future__ import annotations
+
+import bisect
+import gzip
+import json
+import re
+from pathlib import Path
+
+_NEXT = {"s": "ms", "ms": "us", "us": "ns", "ns": "ps", "ps": "fs"}
+_RESULT = re.compile(r"REPLAY_RESULT checks=(\d+) mismatches=(\d+)")
+MODULE = "vibeic_ate_replay"
+
+
+def _bits(name, width):
+    return [name] if width == 1 else [f"{name}[{i}]" for i in range(width - 1, -1, -1)]
+
+
+def replay_events(header: dict, vectors: Path) -> list:
+    """(half-unit time, order, kind, payload...) events of one pattern (pure).
+
+    Kind A applies drive and bidir values at a row's time; kind C compares the
+    expect bits at a strobe, one half unit before it (the value the rows hold
+    then), with 'x' where nothing is compared."""
+    cols = header["columns"]
+    drive, expect = cols.get("drive") or [], cols.get("expect") or []
+    rows = []
+    with gzip.open(vectors, "rt") as stream:
+        for line in stream:
+            fields = line.split()
+            fields += ["-"] * (4 - len(fields))
+            rows.append((int(fields[0]), *(x.replace("_", "").replace("-", "") for x in fields[1:4])))
+    events = [(2 * t, 0, "A", dv or "0", (bv or "").replace("x", "z") or "0") for t, dv, _ev, bv in rows]
+    width = sum(c["width"] for c in expect)
+    strobe = header.get("output_strobe")
+    if strobe:
+        keys = [r[0] for r in rows]
+        dbits = [b for c in drive for b in _bits(c["name"], c["width"])]
+        k = dbits.index(strobe["clock"])
+        rises = [rows[i][0] for i in range(1, len(rows)) if rows[i - 1][1][k] == "0" and rows[i][1][k] == "1"]
+        offsets = []
+        for c in expect:
+            port = strobe["ports"].get(c["name"])
+            for i in range(c["width"]):
+                index = str(c["width"] - 1 - i)
+                offsets.append(None if port is None else ((port.get("bits") or {}).get(index, port))["trace_units"])
+        at = {}
+        for rise in rises:
+            for i, offset in enumerate(offsets):
+                at.setdefault(rise + (offset if offset is not None else -1), []).append(i)
+        for when, indices in at.items():
+            j = bisect.bisect_left(keys, when) - 1
+            if j < 0:
+                continue
+            want = ["x"] * width
+            for i in indices:
+                want[i] = rows[j][2][i]
+            events.append((2 * when - 1, 1, "C", "".join(want)))
+    else:
+        for n, (t, _dv, ev, _bv) in enumerate(rows):
+            following = rows[n + 1][0] if n + 1 < len(rows) else t + 1
+            events.append((2 * following - 1, 1, "C", ev))
+    events.sort(key=lambda e: (e[0], e[1]))
+    return events
+
+
+def replay_bench(header: dict, events_path: Path, dut_module: str) -> str:
+    """The Icarus replay bench of one pattern; the DUT instance is `dut` (pure)."""
+    cols = header["columns"]
+    drive, expect, bidir = (cols.get(k) or [] for k in ("drive", "expect", "bidir"))
+    nd, ne, nb = (sum(c["width"] for c in cs) for cs in (drive, expect, bidir))
+    unit = header["timescale"].replace(" ", "")
+    match = re.fullmatch(r"(\d+)([a-z]+)", unit)
+    if not match or match[2] not in _NEXT:
+        raise ValueError(f"the pattern timescale {header['timescale']!r} is not a time unit")
+    connections, offset = [], {"D": nd, "B": nb, "E": ne}
+    for tag, cs in (("D", drive), ("B", bidir), ("E", expect)):
+        for c in cs:
+            hi = offset[tag] - 1
+            lo = offset[tag] - c["width"]
+            offset[tag] = lo
+            connections.append(f'.{c["name"]}({"bw" if tag == "B" else tag}[{hi}:{lo}])')
+    return f'''`timescale {unit}/1{_NEXT[match[2]]}
+module {MODULE};
+  reg [{max(nd, 1) - 1}:0] D; reg [{max(nb, 1) - 1}:0] BD; wire [{max(nb, 1) - 1}:0] bw; wire [{max(ne, 1) - 1}:0] E;
+  reg [{max(nd, 1) - 1}:0] dv; reg [{max(nb, 1) - 1}:0] bv; reg [{max(ne, 1) - 1}:0] ev;
+  assign bw = BD;
+  {dut_module} dut({", ".join(connections)});
+  integer fd, rc, t, i, checks, mism, shown; reg [7:0] k; real w;
+  initial begin
+    checks = 0; mism = 0; shown = 0; BD = {{{max(nb, 1)}{{1'bz}}}};
+    fd = $fopen("{events_path}", "r");
+    if (fd == 0) $fatal(1, "REPLAY_EVENTS_UNREADABLE");
+    while (!$feof(fd)) begin
+      rc = $fscanf(fd, "%c %d ", k, t);
+      if (rc == 2) begin
+        w = t / 2.0 - $realtime; if (w > 0) #(w);
+        if (k == "A") begin rc = $fscanf(fd, "%b %b\\n", dv, bv); D = dv; {"BD = bv;" if nb else ""} end
+        else begin rc = $fscanf(fd, "%b\\n", ev);
+          for (i = 0; i < {ne}; i = i + 1) if (ev[i] === 1'b0 || ev[i] === 1'b1) begin
+            checks = checks + 1;
+            if (E[i] !== ev[i]) begin mism = mism + 1;
+              if (shown < 5) begin shown = shown + 1;
+                $display("REPLAY_MISMATCH t=%0t bit=%0d want=%b got=%b", $realtime, i, ev[i], E[i]); end end
+          end end
+      end
+    end
+    $display("REPLAY_RESULT checks=%0d mismatches=%0d", checks, mism); $finish;
+  end
+endmodule
+'''
+
+
+def _shipped_patterns(project: Path, directory: Path, state: dict, config: dict, route):
+    """Produce (if absent) the Step-5 record and convert its seeds exactly as the
+    release does. Returns (ate result, native steps, why-not or None)."""
+    import foundry_handoff_pack_gen as release
+    import ate_pattern_gen as ate
+
+    seeds = release._l10_test_pattern_ids(project)
+    if not seeds:
+        return None, [], None
+    steps = []
+    produced = release._functional_record(project, route or {}, config)
+    if produced is not None:
+        steps.append(produced)
+    timing = release._signoff_timing(state, config)
+    if not timing:
+        return None, steps, "the native State has no signoff SDC to convert the shipped patterns with"
+    return ate.emit(project, directory / ate.PATTERN_SUBDIR, seeds, **timing), steps, None
+
+
+def run(project, directory, *, state, config, route=None) -> dict:
+    """Replay every shipped pattern at every native SDF corner.
+
+    Returns {"status": NONE|MEASURED|NOT_MEASURED, "metrics", "native_steps",
+    "detail", "reports"}. NONE: the design declares no L10 seed. NOT_MEASURED: a
+    converted pattern could not be replayed at a corner (no compile, no applied
+    SDF delay, no result line)."""
+    import sdf_gate_sim as native
+    from flow_native_adapters import Commands, container_cpus
+    from flow_native_verification import hierarchy_netlist
+    from concurrent.futures import ThreadPoolExecutor
+
+    project, directory = Path(project), Path(directory) / "shipped_patterns"
+    directory.mkdir(parents=True, exist_ok=True)
+    out = {"status": "NONE", "metrics": {}, "native_steps": [], "detail": "", "reports": []}
+    ate, steps, why = _shipped_patterns(project, directory, state, config, route)
+    out["native_steps"] = steps
+    if ate is None and why is None:
+        out["detail"] = "No L10 seed is declared, so no functional ATE pattern ships."
+        return out
+    if ate is None:
+        out.update(status="NOT_MEASURED", detail=f"Shipped ATE patterns not replayed: {why}.")
+        return out
+    out["metrics"]["shipped_patterns_not_converted"] = len(ate["not_converted"])
+    if not ate["patterns"]:
+        out.update(status="NOT_MEASURED", detail="Shipped ATE patterns not replayed: none was converted ("
+                   + "; ".join(f"{r['case']}: {r['reason']}" for r in ate["not_converted"]) + ").")
+        return out
+    top, netlist = config.get("DESIGN_NAME"), state.get("nl")
+    sdfs = state.get("sdf") if isinstance(state.get("sdf"), dict) else {"default": state.get("sdf")}
+    declared = [Path(p) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS") for p in config.get(key) or []]
+    if not top or not netlist or not Path(netlist).is_file() or not all(sdfs.values()):
+        out.update(status="NOT_MEASURED", detail="Shipped ATE patterns not replayed: no final netlist or SDF.")
+        return out
+    simulated, _ = hierarchy_netlist(directory, netlist, Path(netlist).read_text(), config)
+    text = simulated.read_text()
+    used = native.netlist_used_cells(text)
+    closure = native.verilog_model_closure(declared, used)
+    sources = {path: Path(path).read_text() for path in closure["files"]}
+    stubs = native.missing_empty_cell_stubs(text, used, "\n".join(sources.values()))
+    unresolved = sorted(set(closure["unresolved"]) - set(stubs))
+    if unresolved or closure["clashes"]:
+        out.update(status="NOT_MEASURED", detail=f"Shipped ATE patterns not replayed: cell models incomplete "
+                   f"(unresolved={unresolved[:8]}, clashes={closure['clashes'][:4]}).")
+        return out
+    stub_file = directory / "physical_cells.v"
+    stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    bound = {}
+    for corner, path in sdfs.items():
+        source = Path(path).read_text()
+        text_bound = native.bind_sdf_model_scopes(source, sources)
+        if text_bound != source:
+            target = directory / "sdf" / corner / Path(path).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text_bound)
+            path = str(target)
+        bound[corner] = path
+    models = [str(simulated), *closure["files"], str(stub_file)]
+    rows, prepared = [], []
+    for pattern in ate["patterns"]:
+        case = pattern["case"]
+        header_path = project / pattern["path"]
+        header = json.loads(header_path.read_text())
+        work = directory / case
+        work.mkdir(parents=True, exist_ok=True)
+        if header.get("dut_module") != top:
+            rows.append({"case": case, "status": "NOT_MEASURED",
+                         "detail": f"pattern DUT {header.get('dut_module')!r} is not the final netlist top {top!r}"})
+            continue
+        events = work / "events.txt"
+        with events.open("w") as stream:
+            for event in replay_events(header, project / header["vectors_file"]["path"]):
+                stream.write(f"{event[2]} {event[0]} " + " ".join(event[3:]) + "\n")
+        bench = work / "replay_tb.v"
+        bench.write_text(native.inject_sdf_annotation(replay_bench(header, events, top), MODULE, "dut",
+                                                      "", runtime=True))
+        commands = Commands(work)
+        built = commands.run(["iverilog", *native._IVERILOG_FLAGS.split(), "-s", MODULE, "-o",
+                              work / "replay.vvp", bench, *models], cwd=work)
+        if built is None or built.returncode:
+            rows.append({"case": case, "status": "NOT_MEASURED", "detail": "the replay bench did not compile",
+                         "log": str(work / "command_1.log")})
+            continue
+        prepared.append((case, pattern, work))
+
+    def simulate(item):
+        (case, pattern, work), (index, (corner, sdf)) = item
+        mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
+        place = work / f"corner_{index + 1}"
+        place.mkdir(exist_ok=True)
+        done = Commands(place).run(["vvp", work / "replay.vvp", "-sdf-info", f"+FLOW_SDF={sdf}",
+                                    f"+FLOW_SDF_MTM={mtm}"], cwd=place)
+        transcript = (done.stdout + done.stderr) if done is not None else ""
+        found = _RESULT.search(transcript)
+        applied = len(native._SDF_APPLIED_RE.findall(transcript))
+        errors = len(native._SDF_ERROR_RE.findall(transcript))
+        row = {"case": case, "corner": corner, "pattern": pattern["path"],
+               "exit_code": done.returncode if done is not None else None,
+               "sdf_delays_applied": applied, "sdf_errors": errors}
+        if done is None or done.returncode or not found or not applied or errors:
+            row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
+                       "or a nonzero exit")
+        else:
+            row.update(status="PASS" if int(found[2]) == 0 else "FAIL", checks=int(found[1]),
+                       mismatches=int(found[2]),
+                       first_mismatches=re.findall(r"REPLAY_MISMATCH .*", transcript)[:5])
+        return row
+
+    jobs = [(p, c) for p in prepared for c in enumerate(bound.items())]
+    with ThreadPoolExecutor(max_workers=max(1, container_cpus())) as pool:
+        rows.extend(pool.map(simulate, jobs))
+    measured = [r for r in rows if r["status"] in ("PASS", "FAIL")]
+    report = directory / "shipped_pattern_replay.json"
+    report.write_text(json.dumps({"patterns": ate["patterns"], "not_converted": ate["not_converted"],
+                                  "excluded": ate["excluded"], "corners": list(bound), "rows": rows},
+                                 indent=1, default=str) + "\n")
+    out["reports"] = [str(report)]
+    out["native_steps"] += [{"name": "Icarus.ShippedPatternReplay", "ran": r["status"] in ("PASS", "FAIL"),
+                             "exit_code": r.get("exit_code"), "status": r["status"],
+                             "detail": f"{r['case']} @ {r.get('corner')}: " + (r.get("detail") or
+                                       f"{r.get('checks')} checks, {r.get('mismatches')} mismatches")}
+                            for r in rows]
+    out["metrics"].update(shipped_patterns_replayed=len(prepared),
+                          shipped_pattern_replay_checks=sum(r["checks"] for r in measured),
+                          shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured))
+    unmeasured = [r for r in rows if r["status"] == "NOT_MEASURED"]
+    out["status"] = "NOT_MEASURED" if unmeasured or not measured else "MEASURED"
+    out["detail"] = (f"Shipped ATE patterns ({', '.join(p['case'] for p in ate['patterns'])}) replayed on the "
+                     f"final netlist at {len(bound)} SDF corner(s): {out['metrics']['shipped_pattern_replay_checks']} "
+                     f"strobed compares, {out['metrics']['shipped_pattern_replay_mismatches']} mismatches"
+                     + (f"; {len(unmeasured)} pattern/corner replay(s) not measured" if unmeasured else "")
+                     + (f"; {len(ate['not_converted'])} seed(s) not converted, so not shipped: "
+                        + "; ".join(f"{r['case']}: {r['reason']}" for r in ate["not_converted"])
+                        if ate["not_converted"] else "") + ".")
+    return out

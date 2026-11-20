@@ -1608,7 +1608,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return small_delay(project, work, config=config, state=state)
     if tool.get("adapter") == "final_patterns":
         from flow_atpg import final_patterns
-        return final_patterns(project, work, state=state, config=config)
+        return final_patterns(project, work, state=state, config=config, route=route)
     if tool.get("adapter") in {"security_requirements", "implemented_security"}:
         from flow_security import requirements
         return requirements(project, work, tool, route)
