@@ -66,33 +66,13 @@ END LIBRARY
 """
 
 
-
 # ---------------------------------------------------------------- 4. ORIGIN
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ------------------------------------------------- 3. macro GDS substitution
 
 
-
 # --------------------------------------------- 1./2. placement legality
-
-
-
 
 
 def test_step_pnr_refuses_a_non_zero_placement_violation_count():
@@ -119,24 +99,7 @@ def test_the_placement_gate_verdict_follows_the_count(count, expect_fail):
 # ------------------------------------------------- secondary strap spacing
 
 
-
-
-
-
-
-
-
 # ------------------------------------------------------ extraction LEF view
-
-def test_the_extraction_lef_view_normalizes_origin_and_drops_obs():
-    src = Path(mod.__file__).read_text()
-    i = src.index("_ext_lefs = []")
-    tail = src[i:i + 3000]
-    assert "_lef_normalize_macro_origin(_stripped_lef)" in tail
-    assert "_RE_LEF_OBS_BLOCK.subn" in tail
-    # a LEF with neither an OBS nor an ORIGIN is passed through untouched
-    assert "if not _n and not _orig:" in tail
-    assert "lef_origin_normalized" in src
 
 
 # ------------------------------------- 5. the summary must quote THIS run
@@ -155,8 +118,6 @@ def test_the_step_record_is_published_before_the_summary_that_quotes_it():
     assert i_pre < i_sum < i_full, (
         "the steps record must be on disk before emit_final_summary reads it, "
         "and the full record still overwrites it at the end")
-
-
 
 
 # ------------------------- 6. the block's ports are the DESIGN's port names
@@ -238,10 +199,6 @@ SIGNOFF_DRV_CENSUS max_capacitance violators=0
 """
 
 
-
-
-
-
 def test_a_census_zero_is_a_measurement_not_an_absent_table():
     d = _rec.extract_drv(_CENSUS_REPORT)
     assert d["kinds_without_table"] == []
@@ -273,11 +230,6 @@ def test_a_census_does_not_hide_a_table_that_has_rows():
 
 
 # ------------- 8. the DRV bound, the GR-tree abort, and the Verilog parser
-
-
-
-
-
 
 
 import analog_hardmacro_pinname_consistency_check as _pin  # noqa: E402

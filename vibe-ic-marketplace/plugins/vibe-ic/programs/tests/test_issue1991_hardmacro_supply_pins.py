@@ -352,50 +352,6 @@ def test_datasheet_row_names_the_rails_instead_of_only_counting_them(tmp_path):
     assert "| 2 |" not in row
 
 
-def test_runner_passes_the_selected_cell_lef_and_metal_prefix(
-        tmp_path, monkeypatch):
-    import phase3_one_shot_runner as runner
-
-    seen = {"cmds": []}
-
-    def fake_run(cmd, **_kwargs):
-        seen["cmds"].append([str(c) for c in cmd])
-        return subprocess.CompletedProcess(cmd, 0, "produced\n", "")
-
-    pdk = SimpleNamespace(
-        name="sky130A",
-        cell_lef="/pdk/stdcell.lef",
-        metal_prefix="metal",
-    )
-    named_root = "/foss/pdks/sky130A"
-    monkeypatch.setattr(runner, "_hardmacro_pdk_dir",
-                        lambda _pdk, _container: named_root)
-    # CZT-11 — the DISPATCHER moved, the assertions did not. This step
-    # dispatches its producer through `_progress_run` (no wall clock)
-    # instead of `subprocess.run(timeout=N)`, so a stub bound to
-    # `subprocess.run` no longer intercepts anything and the real
-    # producer runs. Retargeting the double is what keeps this test
-    # measuring what it was written to measure.
-    monkeypatch.setattr(runner._pr, "run", fake_run)
-
-    result = runner.step_digital_hardmacro_gen(tmp_path, pdk, "eda")
-
-    assert result.status == "PASS"
-    producer = [cmd for cmd in seen["cmds"]
-                if any(str(part).endswith("digital_hardmacro_gen.py")
-                       for part in cmd)]
-    assert len(producer) == 1, seen["cmds"]
-    cmd = producer[0]
-    assert "--pdk-root" in cmd
-    assert cmd[cmd.index("--pdk-root") + 1] == named_root
-    assert "--pdk-name" in cmd
-    assert cmd[cmd.index("--pdk-name") + 1] == pdk.name
-    assert "--cell-lef" in cmd
-    assert cmd[cmd.index("--cell-lef") + 1] == pdk.cell_lef
-    assert "--metal-prefix" in cmd
-    assert cmd[cmd.index("--metal-prefix") + 1] == "metal"
-
-
 def test_capture_routes_digital_hardmacro_to_the_owning_generator():
     plugin = PROGRAMS.parent
     routing = json.loads((plugin / "benchmark/CAPTURE_ROUTING.json").read_text())

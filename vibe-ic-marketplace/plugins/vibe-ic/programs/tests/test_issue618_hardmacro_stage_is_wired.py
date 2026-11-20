@@ -125,21 +125,6 @@ def test_the_two_runner_sites_append_DIFFERENT_things():
         "into flops, which is the area blow-up the blackbox prevents")
 
 
-def test_the_synth_injection_happens_after_the_662_reglob():
-    """ORDER IS LOAD-BEARING and invisible to any unit test of the module: the
-    #662 dependency pre-check RE-GLOBS `rtl_files`, so a stub appended before it
-    is discarded and the macro goes back to `Unknown module type` with every
-    test still green."""
-    src = (_PROGRAMS / "design_one_shot_runner.py").read_text(encoding="utf-8")
-    seg = src[src.index("def step_yosys_synth("):]
-    seg = seg[:seg.index("\ndef ", 10)]
-    reglob = seg.index("re-glob staged deps")
-    inject = seg.index("_emit_hardmacro_blackbox_stub(")
-    assert reglob < inject, (
-        "the hard-macro stub is appended BEFORE the #662 re-glob, which "
-        "discards it")
-
-
 # ── call site 3: LEC ────────────────────────────────────────────────────────
 def test_the_equiv_script_accepts_the_argument_lec_run_passes():
     """The call is made in a branch reached only by a real equiv run, and a

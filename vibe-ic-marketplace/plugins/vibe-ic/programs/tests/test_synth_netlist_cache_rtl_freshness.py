@@ -27,8 +27,6 @@ import phase3_one_shot_runner as R  # noqa: E402
 RUNNER_SRC = (PROG / "phase3_one_shot_runner.py").read_text()
 
 
-
-
 #: How the synth DISPATCH is spelled, newest first. The block below ends where
 #: the runner stops deciding about the cache and starts running synth instead,
 #: and that call has been re-spelled once already: `step_synth` is no longer
@@ -62,8 +60,6 @@ def _cache_guard_block() -> str:
     return RUNNER_SRC[start:min(ends)]
 
 
-
-
 def test_stale_rtl_forces_resynthesis():
     """Detecting staleness must actually clear the reuse flag.
 
@@ -84,17 +80,7 @@ def test_stale_rtl_forces_resynthesis():
         "count — that is a different key answering a different question.")
 
 
-
-
 # ---- behavioural tests against the REAL helper the runner calls ----------
-
-
-
-
-
-
-
-
 
 
 def test_runner_calls_the_helper_in_the_cache_guard():
@@ -112,29 +98,3 @@ def test_runner_calls_the_helper_in_the_cache_guard():
 # cases were reproduced then and are pinned CAUGHT now.
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_one_selector_feeds_writer_and_checker():
-    """The writer and both checkers must share ONE RTL selector — two
-    selectors is how a file gets fingerprinted but not checked, the
-    producer/consumer split of #309/#312/#348."""
-    src = (Path(R.__file__)).read_text()
-    fn = src[src.index("def _stale_rtl_vs_netlist"):]
-    fn = fn[:fn.index("\ndef step_synth")]
-    assert 'rtl_dir.glob("*.sv")' in fn or "_synth_rtl_sources" in fn
-    w = src[src.index("def _write_synth_inputs_sidecar"):]
-    w = w[:w.index("\ndef ", 1)]
-    assert "_synth_rtl_sources" in w

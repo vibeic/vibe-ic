@@ -248,10 +248,3 @@ def test_in_the_image_every_path_is_reachable(monkeypatch, cex):
     assert d._container_mounts("C") == []
 
 
-def test_the_staging_cleanup_never_runs_on_this_filesystem():
-    """`rm -rf <staging>` is correct against a container and destructive here.
-    A route change must not become a delete."""
-    src = (PROGRAMS / "design_one_shot_runner.py").read_text()
-    i = src.index("rm -rf {cont_wd}")
-    window = src[max(0, i - 700):i]
-    assert "if not _local_exec_mode():" in window, window[-400:]

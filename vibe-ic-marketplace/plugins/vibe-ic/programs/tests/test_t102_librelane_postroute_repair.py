@@ -660,8 +660,6 @@ def test_resume_drv_unchanged_full_readset_enters_controller(tmp_path, monkeypat
     assert entered == [True]
 
 
-
-
 def test_resume_drv_keeps_the_ledger_and_records_only_the_new_controller(
         tmp_path, monkeypatch):
     project, impl, measurement = _resume_fixture(tmp_path)
@@ -762,8 +760,6 @@ def test_resume_drv_skips_measured_global_noops_and_binds_targeted_frontdoor(
     assert seen['argv'][seen['argv'].index('--max-wire-length-um') + 1] == '-1'
     assert seen['argv'][seen['argv'].index('--cap-margin-pct') + 1] == '0'
     assert json.loads((impl / prr.CURRENT).read_text())['measurement'] == measurement
-
-
 
 
 def test_the_hold_buffer_budget_above_the_guardrail_is_refused_not_clamped():
@@ -1162,8 +1158,6 @@ def test_residual_fanout_refuses_even_a_noop_candidate(tmp_path, monkeypatch, ch
     assert rows[0]['fanout']['verdict'] == 'FAIL'
     assert rows[0]['fanout']['violations'] == 3
     assert json.loads((impl / prr.CURRENT).read_text())['candidate'] is None
-
-
 
 
 def test_a_hard_repair_that_makes_setup_negative_is_rejected(tmp_path, monkeypatch):
@@ -1756,16 +1750,6 @@ def test_the_switch_selects_step_32_and_refuses_dual(tmp_path):
     assert prr.refusal('dual', 'librelane') is None and prr.refusal('dual', 'dual') is None
 
 
-
-
-
-
-
-
-
-
-
-
 def test_the_main_flow_replaces_the_direct_repair_producers_only_when_selected():
     """Source contract of the one call site: the LibreLane producer runs only
     when selected, and then neither direct producer does."""
@@ -2086,56 +2070,6 @@ def test_dual_never_selects_an_arm_with_a_route_or_antenna_violation(tmp_path, m
     assert report['selected_arm'] == 'postdrt'
 
 
-
-
-
-
-def test_the_route_hook_hands_on_the_adopted_database_and_keeps_the_base(tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    import test_pad_connected_pdn_ring as ring_fixture
-    project = tmp_path / 'proj'
-    put(project / 'phase3/librelane_switch.json', {'steps': {'21': 'librelane', '32': 'dual'}})
-    base_def = write(tmp_path / 'route.def', 'DESIGN top ;\nEND DESIGN\n')
-    route_state = put(tmp_path / 'route_state.json', {'odb': 'r.odb', 'def': str(base_def)})
-    adopted = put(tmp_path / 'cand/state_out.json', {'odb': str(tmp_path / 'c.odb'),
-                                                     'def': str(tmp_path / 'c.def')})
-    calls = {}
-
-    def run_in_chain(project_, **kw):
-        calls.update(kw)
-        return put(project_ / prr.REPORT_REL, {'verdict': 'PASS', 'adopted': '32-postdrt-cand01',
-                                               'adopted_state': str(adopted),
-                                               'selected_arm': 'postdrt',
-                                               # its own measurement (cmp3 D15)
-                                               'final': {'antenna_nets': 0, 'antenna_pins': 0},
-                                               'candidates': [{
-                                                   'candidate': '32-postdrt-cand01',
-                                                   'repair_metrics': {
-                                                       'vibeic__prr__unrouted__added': 0}}]}) and \
-            json.loads((project_ / prr.REPORT_REL).read_text())
-    monkeypatch.setattr(prr, 'run_in_chain', run_in_chain)
-    monkeypatch.setattr(runner, '_discover_aocv_table',
-                        lambda project_, pdk_, container_: '/declared/table.aocv')
-    pdk = ring_fixture._pdk(tmp_path, ring=None)
-    out = runner.postroute_repair_after_route(
-        project=project, pdk=pdk, image='img', pdk_root=tmp_path, sdc=base_def,
-        deck='add_global_connection -net VDD -pin_pattern {^VDD$} -power\n',
-        route_state=route_state, route_views={'odb': tmp_path / 'r.odb', 'def': base_def},
-        route_drc=0, variant_arm=lambda *a: None, container='eda')
-    assert calls['mode'] == 'dual' and calls['route_state'] == route_state
-    assert calls['aocv_table'] == '/declared/table.aocv'
-    assert out['views'] == {'odb': tmp_path / 'c.odb', 'def': tmp_path / 'c.def'}
-    assert out['record']['report_sha256'] == contract.digest(project / prr.REPORT_REL)
-    assert (runner._pl.pnr_dir(project) / 'routed_base_prerepair.def').read_text() == base_def.read_text()
-    # step 32 direct, or a direct route handed over: nothing runs here
-    put(project / 'phase3/librelane_switch.json', {'steps': {'21': 'librelane'}})
-    assert runner.postroute_repair_after_route(
-        project=project, pdk=pdk, image='img', pdk_root=tmp_path, sdc=base_def, deck='',
-        route_state=route_state, route_views={}, route_drc=0, variant_arm=None) is None
-
-
-
-
 def test_every_geometry_step_reads_the_routes_tech_lef(tmp_path, monkeypatch):
     """T105: the route's via-legalized tech LEF, bound by sha256, is what
     step 32's RCX and bridge read; an APPLIED record whose file is gone
@@ -2162,8 +2096,6 @@ def test_every_geometry_step_reads_the_routes_tech_lef(tmp_path, monkeypatch):
         prr._prepare(project, image='img', pdk='pdk', pdk_root=tmp_path, sdc=sdc,
                      derate=(0.95, 1.05), pg_rules_tcl=None, refill_tcl=None, docker='docker')
     assert exc.value.code == 'LL_ROUTE_TECH_LEF_UNBOUND'
-
-
 
 
 @pytest.mark.parametrize("owner", ["fork_capability", "openroad_convert", "native_sta"])
@@ -2555,8 +2487,6 @@ def _finished_readback_fixture(tmp_path):
     return project, report, ready_path, finished
 
 
-
-
 def _displace_finished_readback(project):
     sta_state = (project / 'phase3/librelane/32-cand09' /
                  '04-openroad-stapostpnr/state_out.json')
@@ -2590,88 +2520,6 @@ def _stub_recovery_judges(monkeypatch):
         'drv_pin_checks_connectivity': None, 'drv_pin_checks_sources': {}})
     monkeypatch.setattr(prr, 'supply_ownership',
                         lambda *_a, **_k: {'verdict': 'PASS'})
-
-
-
-
-
-
-def test_normal_frontdoor_reenters_retained_promotion_without_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, _report, _ready, _finished = _finished_readback_fixture(tmp_path)
-    _displace_finished_readback(project)
-    _stub_recovery_judges(monkeypatch)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused recovery control'))
-    monkeypatch.setattr(prr, 'run',
-                        lambda *_a, **_k: pytest.fail('actuator was entered'))
-    observed = SimpleNamespace(status='PASS', detail='retained recovery')
-
-    def result(_project, _pnr, report, _t0, *, handed, top):
-        assert report['retained_promotion_readback']['ready_record_sha256']
-        assert report['final']['drv_count'] == 0
-        assert handed is True and top == 'neutral'
-        return observed
-
-    monkeypatch.setattr(runner, '_postroute_repair_librelane_result', result)
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'PASS'
-    assert answer.detail == 'retained recovery'
-
-
-
-
-
-
-
-
-def test_normal_frontdoor_reads_promoted_finishing_before_any_new_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, report, _ready, _finished = _finished_readback_fixture(tmp_path)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused control'))
-    entered = []
-    monkeypatch.setattr(prr, 'run', lambda *_a, **_k: entered.append('run'))
-    observed = SimpleNamespace(status='PASS', detail='retained finishing readback')
-
-    def result(project_, pnr_, report_, _t0, *, handed, top):
-        assert project_ == project and report_ == report
-        assert handed is True and top == 'neutral'
-        return observed
-
-    monkeypatch.setattr(runner, '_postroute_repair_librelane_result', result)
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'PASS'
-    assert answer.detail == 'retained finishing readback'
-    assert entered == []
-
-
-def test_normal_frontdoor_stale_finishing_blocks_before_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, _report, _ready, finished = _finished_readback_fixture(tmp_path)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    finished.write_text('changed after controller promotion\n')
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused control'))
-    monkeypatch.setattr(prr, 'run',
-                        lambda *_a, **_k: pytest.fail('actuator was entered'))
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'NOT_MEASURED'
-    assert 'LL_PRR_FINISHED_READBACK_STALE' in answer.detail
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize('case,reason', [

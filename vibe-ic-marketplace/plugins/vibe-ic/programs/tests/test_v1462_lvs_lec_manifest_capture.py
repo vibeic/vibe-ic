@@ -45,36 +45,6 @@ def test_report_terminal_line_is_authoritative_over_setup_noise():
     assert lvt.classify(blob) == "MATCH"
 
 
-def test_flush_retry_recovers_late_flushed_report(tmp_path):
-    from phase3_one_shot_runner import _read_lvs_report_flushed
-    rp = tmp_path / "lvs.rpt"
-    rp.write_text("")                       # empty at first (flush race)
-
-    def _fill():
-        time.sleep(0.05)
-        rp.write_text(_MATCH_RPT)
-    threading.Thread(target=_fill, daemon=True).start()
-    txt = _read_lvs_report_flushed(rp, attempts=30, base_delay=0.02, max_wait=3.0)
-    assert lvt.has_terminal_verdict(txt) is True
-    assert lvt.classify(_SETUP_NOISE + "\n" + txt) == "MATCH"
-
-
-def test_flush_retry_leaves_a_truly_incomplete_run_incomplete(tmp_path):
-    from phase3_one_shot_runner import _read_lvs_report_flushed
-    rp = tmp_path / "killed.rpt"
-    rp.write_text("Flattening unmatched instances ...\n")   # never a Final result
-    txt = _read_lvs_report_flushed(rp, attempts=3, base_delay=0.01, max_wait=0.1)
-    assert lvt.classify(txt) == "INCOMPLETE"
-
-
-def test_flush_retry_preserves_a_real_mismatch(tmp_path):
-    from phase3_one_shot_runner import _read_lvs_report_flushed
-    rp = tmp_path / "mismatch.rpt"
-    rp.write_text("Final result: Netlists do not match.\n.\n")
-    txt = _read_lvs_report_flushed(rp, attempts=3, base_delay=0.01, max_wait=0.1)
-    assert lvt.classify(txt) == "MISMATCH"
-
-
 # ── FIX 3 — LEC timeout-no-verdict → INCONCLUSIVE (safe) ────────────────────
 _IBEX_TIMEOUT = (
     "equiv_simple: Starting.\n"

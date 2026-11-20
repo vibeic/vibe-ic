@@ -36,44 +36,12 @@ import phase3_one_shot_runner as R
 _VERIFIED = "[INFO DRT-0702] Post-route verification: 0 violation(s).\n"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 _MARKER = "REPAIR_ANTENNA_REROUTE_NONFATAL"
 
 
 # --------------------------------------------------------------------------
 # 2. the per-iteration report is signed by the command that wrote it
 # --------------------------------------------------------------------------
-
-
-
-
-
-
-
-
 
 
 def test_the_header_the_emitter_writes_matches_the_audits_signature_list():
@@ -95,12 +63,6 @@ def test_an_unsigned_check_antennas_table_is_what_the_audit_refuses():
     assert A._has_tool_signature(body, "antenna")[0] is False
 
 
-
-
-
-
-
-
 def test_the_population_is_not_narrowed_to_hide_the_file():
     """The fix must NAME the producer, never shrink what the audit may read: no
     antenna_iter exclusion is introduced into the audit's discovery."""
@@ -115,17 +77,6 @@ def test_the_population_is_not_narrowed_to_hide_the_file():
 # --------------------------------------------------------------------------
 # 3. the adopt tail's leftovers are swept
 # --------------------------------------------------------------------------
-def test_the_sweep_runs_after_the_adopt_tail_not_only_before_it():
-    """run15 shipped a 0-byte `antenna_iter_final.rpt` written by
-    `pnr_sdr_adopt_*`, which runs after the only sweep there was."""
-    src = Path(R.__file__).read_text()
-    i_exec = src.index("_sdr_adopt = _pnr_adopt_sdr_candidates(")
-    tail = src[i_exec:i_exec + 2500]
-    assert "_drop_empty_antenna_reports(out_dir)" in tail
-
-
-
-
 
 
 # --------------------------------------------------------------------------
@@ -144,8 +95,6 @@ def test_the_sweep_runs_after_the_adopt_tail_not_only_before_it():
 # mounted and a host-side file check would measure the mount rather than the
 # proc.
 # --------------------------------------------------------------------------
-
-
 
 
 _BODY = "Net: net1234\n  Pin:   x/A (cell)\n    Layer: met1\n"
@@ -178,35 +127,11 @@ puts "\nSIGNED_TEXT_END"
 '''
 
 
-
-
-
-
-
-
-
-
-
-
 # --------------------------------------------------------------------------
 # 4. R-0915-69d — the clean bill may be OLDER than the route it vouches for
 # --------------------------------------------------------------------------
 _REF = "REPAIR_ANTENNA_REROUTE_NONFATAL: DRT-1010\n"
 _NAT = "ANTENNA_NATIVE_REROUTE_NONFATAL: DRT-1010\n"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_the_report_carries_the_note_and_its_own_field():

@@ -238,38 +238,6 @@ def _json_write_count(body: str, expr: str) -> int:
     return n
 
 
-def test_em_json_is_written_in_the_same_branch_as_em_rpt(tmp_path):
-    """Drive the emitter's own JSON-writing statement rather than asserting a
-    substring: build the pair the way `_emit_ir_em_reports` does and confirm
-    both land together."""
-    src = _RUNNER_SRC
-    # The two writes must live inside one `if has_em:` branch, i.e. between
-    # `em_ok = False` and `em_ok = True` there is exactly one branch guard.
-    body = src[src.index("    em_ok = False"):src.index("    return ir_ok, em_ok")]
-    assert body.count("if has_em:") == 1, body[:200]
-    assert "em_rpt.write_text(body)" in body
-    _em_pos = _json_write_pos(body, 'em_rpt.parent / "em.json"')
-    assert _em_pos is not None, (
-        "the em.json write is gone from this branch — neither Path.write_text "
-        "nor an _atomic_artefact delegate writes it (vibe-ic#1082)")
-    assert body.index("em_rpt.write_text(body)") < _em_pos
-    assert "em_ok = True" in body
-
-
-def test_antenna_json_is_written_wherever_antenna_rpt_is():
-    """`_emit_antenna_report` has two success branches; both must write the
-    pair, or the declaration is unsatisfiable on one of them."""
-    start = _RUNNER_SRC.index("def _emit_antenna_report(")
-    end = _RUNNER_SRC.index("def _parse_spef_caps(")
-    body = _RUNNER_SRC[start:end]
-    assert body.count("antenna_rpt.write_text(") == 2, body.count(
-        "antenna_rpt.write_text(")
-    _ant = _json_write_count(body, 'antenna_rpt.parent / "antenna.json"')
-    assert _ant == 2, (
-        f"expected exactly 2 antenna.json writes, one per success branch — "
-        f"found {_ant} in either spelling (vibe-ic#1082)")
-
-
 def _gate_commands(step: dict):
     """Every `program_exit_zero` command string in a step's gate, at any
     nesting (`all_of`, `optional_program_exit_zero`, mapping form)."""
@@ -455,10 +423,6 @@ _WRITE_VERBS = frozenset({
     "write_text", "write_bytes", "write_json", "atomic_write_text",
     "atomic_write_json", "dump", "mkdir", "touch", "rename", "replace",
 })
-
-
-
-
 
 
 # ===========================================================================

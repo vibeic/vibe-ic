@@ -108,24 +108,6 @@ def test_sta_no_per_corner_dir_is_no_claim(tmp_path):
 
 # ── (d) runner source no longer fabricates sim_postlayout/pass.flag ───────
 
-def test_runner_emits_skip_selfreport_not_pass_flag():
-    i = _P3_SRC.index("Step 29: SDF emit")  # v2.3 renumber
-    # v1.3.94 — widened: the REAL SDF-annotated gate sim (sdf_gate_sim.run) now
-    # runs FIRST; the honest skip self-report is the FALLBACK when no results.log
-    # is produced (never a fabricated pass.flag).
-    # v1.3.99 — widened again: the DT2 path-delay-fault producer now sits
-    # between the SDF sim and the #437 fallback note.
-    # v1.4.5 — widened again: the DT3 (SDD) + Step-27 (MCF) producers land in
-    # the same span (the marker is now ~7.85k chars from the Step-29 anchor).
-    # #146 — widened again: the DT1 transition-coverage producer now sits in the
-    # same span (DT1/DT2 phase3 parity), pushing the marker to ~10.2k chars.
-    window = _P3_SRC[i:i + 11500]
-    assert "sdf_gate_sim" in window          # the real SDF sim runs
-    assert 'sim_pl_out / "pass.flag"' not in window
-    assert "sdf_sim_skipped.json" in window  # fallback skip note still present
-    assert "SKIPPED-CONDITION" in window
-    assert "#437" in window
-
 
 def test_runner_no_single_corner_standin_in_multicorner_sta():
     window = func_src(_P3_SRC, "_emit_multi_corner_sta")

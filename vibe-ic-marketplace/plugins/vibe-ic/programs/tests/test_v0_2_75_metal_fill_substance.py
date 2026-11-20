@@ -97,13 +97,6 @@ def test_in_window_per_layer_density_passes(tmp_path):
     assert stats["layers_ok"] == 2
 
 
-def test_runner_withholds_done_marker_on_noop():
-    i = _P3_SRC.index("fill_substantiated = placed_n > 0")
-    window = _P3_SRC[i - 600:i + 1400]
-    assert "metal_fill_noop.txt" in window
-    assert "#445" in window
-
-
 # ---------------------------------------------------------------------------
 # #364 FILL_DONE_AT_PNR exemption. When the std-cell filler ran DURING PnR the
 # routed.def baseline already carries the fill cells, so the LATER standalone

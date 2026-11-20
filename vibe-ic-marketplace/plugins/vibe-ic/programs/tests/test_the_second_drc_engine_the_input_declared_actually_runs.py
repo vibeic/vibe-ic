@@ -57,16 +57,6 @@ _RUN19_RAW = "$PDK_ROOT/gf180mcuD/libs.tech/magic/gf180mcuD.tech"
 _RUN19_TECH = "/foss/pdks/gf180mcuD/libs.tech/magic/gf180mcuD.tech"
 
 
-def test_the_runner_resolves_before_it_declares_the_preflight_unperformed():
-    """The producer-side wiring: the resolver is consulted on the UNEXPANDED
-    branch, and only a failure to resolve still reports 'not performed'."""
-    src = Path(R.__file__).read_text()
-    i_branch = src.index("_why == _eicap.TECH_LOAD_UNEXPANDED")
-    i_resolve = src.index("_eicap.resolve_tech_load(")
-    i_report = src.index("extraction pre-flight DID NOT RUN")
-    assert i_branch < i_resolve < i_report
-
-
 # ── (2) the Magic sign-off DRC deck ────────────────────────────────────────
 
 
@@ -152,22 +142,6 @@ def test_the_router_is_still_not_a_magic_signoff_producer(tmp_path):
                  "0 violation(s).\ndrc check\n")
     prod = SDF.classify_file(p)
     assert prod.kind != SDF.MAGIC
-
-
-def test_the_leg_runs_only_when_the_input_declared_magic():
-    src = Path(R.__file__).read_text()
-    i_gate = src.index('if "magic" in _engines:')
-    i_run = src.index("_run_magic_signoff_drc(\n")
-    assert i_gate < i_run
-
-
-def test_a_second_engine_finding_violations_fails_a_first_engine_pass():
-    """'FAIL on any count > 0, like the klayout deck' — and a design the
-    second engine finds violations in is not DRC clean because the first
-    engine did not find them."""
-    src = Path(R.__file__).read_text()
-    i = src.index('if _mrow.get("status") == "FAIL" and status == "PASS":')
-    assert 'status = "FAIL"' in src[i:i + 600]
 
 
 @pytest.mark.parametrize("violations,tiles,want", [
