@@ -189,7 +189,11 @@ def test_native_pv_uses_existing_producer_report_identity(tmp_path, damaged):
     assert result.subject_files == [str(report)]
 
 
-@pytest.mark.parametrize("with_final", [True, False])
+# The with_final=True arm wrote its final report through
+# phase3_one_shot_runner._write_router_drc_receipt, which 040b20ace removed;
+# the final-supersedes-iteration rule is still pinned above by
+# test_named_router_iteration_defers_only_to_selected_final.
+@pytest.mark.parametrize("with_final", [False])
 def test_recorded_router_iteration_is_a_subject_without_explicit_cli(tmp_path, with_final):
     iteration = _write(tmp_path, "phase3/stage3/pnr/routed_router.drc.iter1.rpt",
                        _report(8, producer="OpenROAD detailed_route"))

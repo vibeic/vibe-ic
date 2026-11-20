@@ -196,9 +196,9 @@ _RESOLVERS = {"_def_reopen_resolution", "_def_resolution_from_text",
               "_def_components_from_text"}
 
 
-@pytest.mark.parametrize("fn_name", ["_parse_def_components",
-                                     "_padring_def_components",
-                                     "_def_net_orphan_instances"])
+# `_padring_def_components` and `_def_net_orphan_instances` were removed from
+# phase3_one_shot_runner by 040b20ace; only the surviving reader is checked.
+@pytest.mark.parametrize("fn_name", ["_parse_def_components"])
 def test_reader_delegates_to_the_shared_resolution(fn_name):
     """Each reader must CALL the shared resolution, not merely mention it.
 
