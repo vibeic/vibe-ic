@@ -118,7 +118,8 @@ def test_a_helper_that_calls_require_actually_runs():
     eda_chip_top_gate_wrapper_gen, eda_rtl_name_semantic_check) each call it.
     """
     src = INDEX_JS.read_text()
-    a = src.index("function _runPyProgram(")
+    # async since vibe-ic#2051: the program runs stall-supervised, no clock.
+    a = src.index("async function _runPyProgram(")
     fn = src[a: src.index("\n}\n", a) + 3]
     # THE PRELUDE IS THE PRODUCT'S, NOT OURS. Injecting a createRequire here
     # would test the harness: an earlier draft did exactly that, keyed on the
@@ -134,7 +135,7 @@ def test_a_helper_that_calls_require_actually_runs():
     # Drive the REAL function with only its filesystem probe stubbed, so the
     # require()s themselves are exercised.
     js = (prelude + "const existsSync = () => false;\n" + fn + "\n"
-          'try { _runPyProgram("x.py", ["a"]); console.log("RAN"); }\n'
+          'try { await _runPyProgram("x.py", ["a"]); console.log("RAN"); }\n'
           'catch (e) { console.log("THREW:" + e.message); }\n')
     r = subprocess.run([NODE, "--input-type=module", "-e", js],
                        capture_output=True, text=True, timeout=60)

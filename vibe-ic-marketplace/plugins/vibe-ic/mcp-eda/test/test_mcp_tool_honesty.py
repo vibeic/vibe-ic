@@ -221,7 +221,8 @@ def test_operator_explicit_missing_path_is_not_replaced_by_native_path(tmp_path)
         "function _invalidateDockerProbe() {}",
         "function _spawnSync(bin,argv,opts) {calls.push(argv); return spawnSync(" + json.dumps(shutil.which("bash")) + ",['-c',argv.at(-1)],{...opts,env:{...process.env,PATH:" + json.dumps(str(native)) + "}});}",
         consumer,
-        "const result=dockerExec(" + json.dumps(command) + "); console.log(JSON.stringify({result,calls}));",
+        # A numeric timeout selects the synchronous PROBE shape (vibe-ic#2051).
+        "const result=dockerExec(" + json.dumps(command) + ", 30000); console.log(JSON.stringify({result,calls}));",
     ])
     run = _pr.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr

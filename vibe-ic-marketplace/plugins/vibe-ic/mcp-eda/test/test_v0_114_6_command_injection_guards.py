@@ -157,7 +157,8 @@ def test_doc_extract_runs_via_argv():
     w = _slice("eda_doc_extract")
     assert "assertSafePath(out_dir" in w
     assert "python3 ${programPath}" not in w
-    assert '_spawnSync("python3", args' in w
+    # argv, no shell: since vibe-ic#2051 through the stall supervisor (no clock).
+    assert '_runHostSupervised("python3", args' in w
 
 
 def test_camera_led_diff_passes_paths_via_argv():
