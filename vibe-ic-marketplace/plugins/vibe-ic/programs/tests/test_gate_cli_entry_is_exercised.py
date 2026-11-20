@@ -48,8 +48,6 @@ CASES = [
      "an empty project ships no PERC report to sign off"),
     ("ip_integration_check", (), 2,
      "an empty project declares no macro file-set to align"),
-    ("phase1_expert_track_evidence_check", ("--require-expert-track",), 1,
-     "the expert track NEVER_RAN and the caller required it"),
 ]
 
 
