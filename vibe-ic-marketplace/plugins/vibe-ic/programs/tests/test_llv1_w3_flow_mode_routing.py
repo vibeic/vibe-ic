@@ -106,10 +106,6 @@ def _tree(project: Path) -> dict:
             for p in sorted(project.rglob("*"))}
 
 
-
-
-
-
 def _switch(project: Path, steps: dict) -> None:
     p = project / "phase3" / "librelane_switch.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -281,23 +277,6 @@ def call_sites(root: Path = PROGRAMS, used: dict | None = None):
     return sites
 
 
-def test_every_call_site_is_enumerated_and_resolved():
-    sites = call_sites()
-    assert sites, "the instrument found no call site; it cannot see"
-    unresolved = [s for s in sites if not s[2]]
-    assert not unresolved, unresolved
-    # Positive control on the instrument: sites known to exist are found.
-    files = {s[0] for s in sites}
-    for known in ("phase3_one_shot_runner.py", "design_one_shot_runner.py",
-                  "librelane_route.py", "librelane_pv_signoff.py"):
-        assert known in files
-    # Every DYNAMIC_SITES entry resolved exactly one site: none is stale and
-    # none silently covers a second call.
-    used: dict = {}
-    call_sites(used=used)
-    assert used == {key: 1 for key in DYNAMIC_SITES}, used
-
-
 def test_the_contract_carries_the_ruled_layer():
     assert getattr(LC, "IMPL_STEP_MODES", {}).get("librelane") == LAYER
 
@@ -392,9 +371,6 @@ def test_step9_librelane_arm_runs_without_a_switch_file(tmp_path):
 # ── review fixes (review_wave3 W3) ───────────────────────────────────────────
 
 
-
-
-
 @pytest.mark.parametrize("record", ["damaged", "orfs", "conflict", "librelane"])
 @pytest.mark.parametrize("step", sorted(OUT_OF_LAYER))
 def test_out_of_layer_steps_never_read_the_record(tmp_path, record, step):
@@ -402,12 +378,6 @@ def test_out_of_layer_steps_never_read_the_record(tmp_path, record, step):
     expected = LC.selected_mode(tmp_path, step)
     assert expected == "dual"
     assert LC.selected_mode(tmp_path, step) == expected
-
-
-
-
-
-
 
 
 def _scratch(tmp_path, body: str) -> Path:

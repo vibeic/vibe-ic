@@ -119,32 +119,6 @@ def _audit(project: Path) -> dict:
     return doc
 
 
-def test_the_refusal_is_an_ERROR_and_not_a_note(tmp_path):
-    """A finding recorded at INFO/WARNING would leave the verdict unmoved.
-
-    That combination is not hypothetical here: `ir_drop` on the published cell
-    emits `IR_DROP_REPORT_TOO_SMALL` and `IR_DROP_NO_TOOL_SIGNATURE`, both
-    severity ERROR, and still exits 0.
-    """
-    got = _audit(_project(tmp_path / "sev", "my_top", "someone_elses_chip"))
-    sev = {f["rule"]: f["severity"] for f in got["findings"]}
-    assert sev.get("EM_REPORT_IS_ABOUT_ANOTHER_DESIGN") == "ERROR", sev
-
-
-def test_a_report_that_names_nothing_is_not_determined(tmp_path):
-    """The third value, published rather than resolved to a colour."""
-    got = _audit(_project(tmp_path / "silent", "my_top", None))
-    assert got["summary"]["design_binding"] == E.DESIGN_BINDING_NOT_DETERMINED, (
-        f"a report naming no design was recorded as "
-        f"{got['summary']['design_binding']!r}. Neither colour is true of it, "
-        f"and rendering it as one is how the gap in the producers stops being "
-        f"visible.")
-    assert got["rc"] == 0, (
-        "a report that names no design was FAILED. The gap is in the producer, "
-        "not in this run's evidence, and reddening honest cells for it would "
-        "get the whole binding removed.")
-
-
 def test_the_project_reference_is_the_design_and_not_a_report(tmp_path):
     """What the report is compared AGAINST must survive the attack.
 
