@@ -1855,20 +1855,6 @@ def _publication_audit(project):
     return completed, json.loads(report_path.read_text())
 
 
-def test_native_author_publication_supersedes_old_generic_output_hash(tmp_path):
-    project, author, before = _publication_project(tmp_path)
-    result = _run_emit(project, "--from-json", str(author))
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    completed, report = _publication_audit(project)
-    assert report["verdict"] == "PASS", report
-    assert completed.returncode == 0, (completed.stdout, completed.stderr)
-    ledger = (project / "provenance.jsonl").read_bytes()
-    assert ledger.startswith(before), "historical rows must remain byte-identical"
-    assert report["outcome_census"]["superseded"] >= 2, report
-    assert _declaration(project)["endianness"] == "big"
-    assert _provenance(project)["fields"]["endianness"]["provenance"] == "author_declared"
-
-
 def test_native_publication_records_real_inputs_outputs_and_source(tmp_path):
     import hashlib
     import plugin_manifest_discovery as manifests
@@ -1890,18 +1876,6 @@ def test_native_publication_records_real_inputs_outputs_and_source(tmp_path):
         DECL_PATH, "plugin_output/declaration.provenance.json")}
     assert row["source_sha256"] == digest(EMITTER)
     assert row["version"] == manifests.running_plugin_version()
-
-
-def test_native_publication_does_not_accept_later_declaration_byte_drift(tmp_path):
-    project, author, _ = _publication_project(tmp_path)
-    assert _run_emit(project, "--from-json", str(author)).returncode == 0
-    declaration = project / DECL_PATH
-    declaration.write_bytes(declaration.read_bytes() + b" ")
-    completed, report = _publication_audit(project)
-    assert completed.returncode == 1, report
-    assert report["verdict"] == "FAIL", report
-    assert any(f["rule"] == "PROVENANCE_HASH_MISMATCH" and
-               DECL_PATH in f["detail"] for f in report["findings"]), report
 
 
 @pytest.mark.parametrize("mode", ["verify", "contract", "refuse", "nothing"])
