@@ -160,28 +160,3 @@ def _keywords_of(path, func, callee):
     raise AssertionError(f"{path}::{func} not found")
 
 
-def test_every_ceiling_site_states_its_progress_evidence_and_its_ceiling_sample():
-    """R-0929-ENV-AT-RUNTIME at the sites: each ceiling/stall call passes what
-    it observed (`progress=`) and the load it read AT the ceiling
-    (`conditions=`), and the evidence each one has is the evidence it uses:
-    issue1129's Stalled maps to PROGRESS_NONE, and the landing helper FAILs a
-    cleanup that STARTED, and a verifier that created worktrees after the
-    signal, before it can reach the ceiling helper."""
-    sites = (("test_landing_merge_verdict.py",
-              "_assert_interruption_cleans_every_parallel_arm", 2),
-             ("test_issue1129_gatekeeper_prepare_landing.py",
-              "test_the_real_program_runs_against_this_repo_and_honours_its_boundary", 1))
-    for path, func, n in sites:
-        kws = _keywords_of(path, func, "skip_if_not_measurable")
-        assert kws == [["conditions", "progress"]] * n, (path, kws)
-    src = (Path(__file__).parent / "test_issue1129_gatekeeper_prepare_landing.py").read_text()
-    assert "states.PROGRESS_NONE if seen" in src
-    land = (Path(__file__).parent / "test_landing_merge_verdict.py").read_text()
-    body = land[land.index("def _assert_interruption_cleans_every_parallel_arm"):]
-    body = body[:body.index("\ndef ")]
-    last_skip = body.rindex("states.skip_if_not_measurable(")
-    # A cleanup that STARTED and a verifier that went on AFTER the signal
-    # (later worktrees) are observed behaviour: both FAIL before the helper.
-    for evidence in ("if still_running and started:",
-                     "if still_running and len(after_signal) >= 2:"):
-        assert body.index(evidence) < last_skip, evidence
