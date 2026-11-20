@@ -639,6 +639,119 @@ def functional_program(traces, ports, sdc_text, clocks_s):
     return {"signals": signals, "cycles": cycles, "scan_chains": [], "form": "functional_suite_at_chip_pins"}, facts
 
 
+def functional_parametric_frames(trace, ports, sdc_text, clocks_s, plan):
+    """The pad parametric plan as an `openstil-write --frames` program for a chip without scan.
+
+    The same measurement plan the scan route writes (`pad_parametric.measurement_plan`):
+    an output measurement follows the functional suite's own clocked frames (the first
+    traced bench, one frame per rising edge of the declared clock, inputs as the trace
+    applies them, outputs compared at the strobe) up to the first frame whose traced
+    output is the measured value; an input measurement follows a quiet frame (the last
+    frame's inputs, no clock edge) with that pin forced to the measured level.
+    Returns (data, facts); ValueError when the trace is not a clocked frame program with
+    one input arrival (then nothing is written).
+    """
+    from bisect import bisect_left, bisect_right
+    from decimal import Decimal
+    import sdc_constraints
+
+    if len(clocks_s) != 1:
+        raise ValueError(f"The parametric frames need one declared port clock; the SDC declares {sorted(clocks_s)}.")
+    (clock, period_s), = clocks_s.items()
+
+    def scalars(port):
+        if port["left"] is None:
+            return [(port["name"], None)]
+        step = -1 if port["left"] >= port["right"] else 1
+        return [(f"{port['name']}[{bit}]", index) for index, bit in
+                enumerate(range(port["left"], port["right"] + step, step))]
+    inputs = [(name, port, index) for port in ports if port["direction"] == "input" and port["name"] != clock
+              for name, index in scalars(port)]
+    outputs = [(name, port, index) for port in ports if port["direction"] == "output" for name, index in scalars(port)]
+    period_ns = Decimal(str(period_s)) / Decimal("1e-9")
+    timing = sdc_constraints.bench_input_timing(sdc_text, [name for name, _, _ in inputs], clock, float(period_ns))
+    rise, arrival = Decimal(str(timing["rise_ns"])), Decimal(str(timing["input_arrival_ns"]))
+    strobe = {name: Decimal(str(sdc_constraints.bench_output_deadline(sdc_text, name, clock, float(period_ns))
+                                ["sample_offset_ns"])) for name, _, _ in outputs}
+    if len(set(strobe.values())) != 1:
+        raise ValueError("The parametric frames need one output strobe time.")
+    offset = next(iter(strobe.values()))
+    tick, names, changes, last = _trace(trace["vcd"], trace["scope"])
+    history = {}
+    for time, values in changes:
+        for name, port, index in [*inputs, *outputs, (clock, {"name": clock}, None)]:
+            value = values.get(names[port["name"]][0])
+            if value is None:
+                continue
+            width = names[port["name"]][1]
+            value = value.rjust(width, value[0] if value[0] in "xz" else "0")[-width:]
+            bit = value[0 if index is None else index]
+            if not history.get(name) or history[name][-1][1] != bit:
+                history.setdefault(name, []).append((Decimal(time) * tick / 1000, bit))
+    clocked = history.get(clock, [])
+    edges = [time for (time, bit), (_, before) in zip(clocked[1:], clocked) if bit == "1" and before == "0"]
+    if not edges:
+        raise ValueError("The traced bench has no rising edge of the declared clock.")
+    late = arrival - rise if arrival >= rise else arrival - rise + period_ns
+    starts = [edge for edge in edges]
+    for name, _, _ in inputs:
+        for time, bit in history.get(name, [])[1:]:
+            if time < edges[0]:
+                continue
+            if bit not in "01" or (time - late) not in set(starts):
+                raise ValueError(f"Input {name} changes at {time} ns, not at the declared input arrival of a clock cycle.")
+
+    def value(name, time, before=False):
+        items = history.get(name, [])
+        times = [t for t, _ in items]
+        index = (bisect_left(times, time) if before else bisect_right(times, time)) - 1
+        return items[index][1] if index >= 0 else "x"
+    frames = []
+    first = "".join(value(name, edges[0], before=True) for name, _, _ in inputs)
+    if "x" in first or "z" in first:
+        raise ValueError("Inputs are not all driven before the first clock edge.")
+    frames.append(("0", first, "X" * len(outputs)))
+    for edge in edges:
+        stimulus = "".join(value(name, edge + late) for name, _, _ in inputs)
+        expected = "".join({"0": "L", "1": "H"}.get(value(name, edge + offset), "X") for name, _, _ in outputs)
+        if "x" in stimulus or "z" in stimulus:
+            raise ValueError("An input is undriven inside the clocked frames.")
+        frames.append(("P", stimulus, expected))
+    order = [name for name, _, _ in outputs]
+    measures, produced, unproduced, need = {}, [], [], 0
+    for item in (item for item in plan if "drive" in item):
+        column = order.index(item["pin"]) if item["pin"] in order else None
+        want = {"0": "L", "1": "H"}[str(item["drive"])]
+        index = next((k for k, (_, _, expected) in enumerate(frames) if column is not None
+                      and expected[column] == want), None)
+        if index is None:
+            unproduced.append(item["statement"])
+            continue
+        measures.setdefault(index, []).append(item["statement"])
+        produced.append(item["statement"])
+        need = max(need, index)
+    lines = [f"{period_ns.normalize():f}ns", f"{arrival.normalize():f}ns", f"{((rise + offset) % period_ns).normalize():f}ns",
+             "\t".join(["C", json.dumps(clock), f"{rise.normalize():f}ns", f"{Decimal(str(timing['fall_ns'])).normalize():f}ns"])]
+    lines += ["I\t" + json.dumps(name) for name, _, _ in inputs] + ["O\t" + json.dumps(name) for name in order]
+    lines += ["", "", first, ""]
+    kept = frames[:need + 1] if measures else frames[:1]
+    for k, (pulse, stimulus, expected) in enumerate(kept):
+        lines.append("F\t" + pulse + stimulus + expected)
+        lines += ["M\t" + statement for statement in measures.get(k, [])]
+    quiet = kept[-1][1]
+    for item in (item for item in plan if "level" in item):
+        names_in = [name for name, _, _ in inputs]
+        if item["pin"] not in names_in:
+            unproduced.append(item["statement"])
+            continue
+        column = names_in.index(item["pin"])
+        lines.append("F\t0" + quiet[:column] + str(item["level"]) + quiet[column + 1:] + "X" * len(order))
+        lines.append("M\t" + item["statement"])
+        produced.append(item["statement"])
+    return "\n".join(lines) + "\n", {"frames": len(kept), "parametric_measurements": len(produced),
+                                     "parametric_statements": produced, "parametric_unproduced": unproduced}
+
+
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
 _VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf error)\b|warning\b[^\n]*\$readmem[hb]\b)",
                            re.I | re.M)
@@ -750,7 +863,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False, model="stuck_at", delay_ps=None, sdf=None):
+          fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -905,6 +1018,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+        return report
+    if golden_only:
+        report.update(status="PASS", detail="Fault-free replay only.")
         return report
     if fresh and native.get("scan_chains"):
         report.update(status="NOT_MEASURED", detail="Bridged scan grading needs independent scan initialization; only golden replay ran.")

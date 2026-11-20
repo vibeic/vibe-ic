@@ -226,3 +226,30 @@ def test_liberty_facts_name_clocks_latches_bidirectional_and_enable_pins(tmp_pat
     assert logic["lat"]["latch"] is True and logic["lat"]["clock_inputs"] == set()
     assert logic["bi"]["inouts"] == {"PAD"} and logic["bi"]["three_state_inputs"] == {"OE"}
     assert logic["bi"]["sequential"] is False
+
+
+FRAME_SDC = SDC + "set_input_delay 2 -clock clk [get_ports {rst d}]\n"
+PLAN = [{"pin": "q", "kind": "VOH", "statement": '"q" "VOH"', "drive": 1},
+        {"pin": "q", "kind": "VOL", "statement": '"q" "VOL"', "drive": 0},
+        {"pin": "rst", "kind": "IIL", "statement": '"rst" "IIL"', "level": 0}]
+
+
+def test_pad_parametric_plan_becomes_clocked_frames_without_a_chain(tmp_path):
+    data, facts = grader.functional_parametric_frames(_vcd(tmp_path / "a.vcd.gz", STIMULUS), PORTS, FRAME_SDC,
+                                                      {"clk": 10e-9}, PLAN)
+    lines = data.splitlines()
+    assert lines[:4] == ["10ns", "2ns", "8ns", 'C\t"clk"\t0ns\t5ns']
+    assert "S" not in [line.split("\t")[0] for line in lines]
+    frames = [line for line in lines if line.startswith("F\t")]
+    # q is low after the first rising edge (frame 1) and high after the second (frame 2); VOL/VOH follow them.
+    assert lines.index('M\t"q" "VOL"') == lines.index(frames[1]) + 1
+    assert lines.index('M\t"q" "VOH"') == lines.index(frames[2]) + 1
+    assert frames[-1].startswith("F\t0") and lines[-1] == 'M\t"rst" "IIL"'
+    assert facts["parametric_measurements"] == 3 and not facts["parametric_unproduced"]
+
+
+def test_inputs_off_the_declared_arrival_write_no_frames(tmp_path):
+    with pytest.raises(ValueError, match="declared input arrival"):
+        grader.functional_parametric_frames(_vcd(tmp_path / "a.vcd.gz", STIMULUS),
+                                            PORTS, SDC + "set_input_delay 3 -clock clk [get_ports {rst d}]\n",
+                                            {"clk": 10e-9}, PLAN)
