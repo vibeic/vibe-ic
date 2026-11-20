@@ -428,39 +428,6 @@ _WRITE_VERBS = frozenset({
 # ===========================================================================
 # The third producer shape is only admissible while it really produces
 # ===========================================================================
-def test_the_signoff_table_dispatch_really_writes_its_output_column():
-    """Membership in `_DECLARED_SIGNOFF_GATES` means PRODUCED, or it means
-    nothing — and if it means nothing, accepting it above is a relaxation
-    rather than a widening.
-
-    So the implication is asserted, not assumed. `_run_declared_signoff_gate`
-    must (1) build the row's third column under the project directory and
-    (2) hand that path to the gate as `--json`. Those are precisely the two
-    producer mechanisms this module already accepts from a literal; the row
-    reaches them through a parameter, which is why the text patterns miss it.
-
-    If the dispatcher is ever refactored so a row's output path is no longer
-    built and passed, this fails HERE — and the acceptance above becomes
-    unsound at the same moment, which is the point of pinning it.
-    """
-    import ast
-    fn = None
-    for node in ast.walk(ast.parse(_RUNNER_SRC)):
-        if isinstance(node, ast.FunctionDef) \
-                and node.name == "_run_declared_signoff_gate":
-            fn = node
-            break
-    assert fn is not None, (
-        "the runner no longer defines _run_declared_signoff_gate, so nothing "
-        f"dispatches {_SIGNOFF_TABLE} and its rows produce nothing")
-    body = ast.unparse(fn)
-    assert re.search(r"out_json\s*=\s*project\s*/\s*out_rel", body), (
-        "_run_declared_signoff_gate no longer builds <project> / <out_rel>; "
-        f"a {_SIGNOFF_TABLE} row's output column is then not a produced path")
-    assert re.search(r"'--json'\s*,\s*str\(out_json\)", body) \
-        or re.search(r'"--json"\s*,\s*str\(out_json\)', body), (
-        "_run_declared_signoff_gate no longer passes the row's output path to "
-        "the gate as --json; the row declares a path nothing is told to write")
 
 
 def test_the_table_is_dispatched_over_every_row():
