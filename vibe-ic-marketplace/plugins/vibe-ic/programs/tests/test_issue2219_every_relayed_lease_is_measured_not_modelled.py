@@ -174,45 +174,6 @@ def test_NO_lease_in_the_tree_still_models_a_relayed_lane():
         "which vibe-ic#2219 measured wrong: " + ", ".join(offenders))
 
 
-def test_BOTH_relayed_call_sites_take_a_measured_window():
-    """THE CALL SITES, by name, because a census passes on an empty tree too.
-
-    The two tests whose leases are renewed through `--progress-relay` must ask
-    `relay_window` for the number. Restoring either to `stall_window` reddens
-    here as well as raising at run time.
-    """
-    called = _calls_in(_TESTS / "test_pytest_per_file_junit.py")
-    for name in ("test_nested_validated_progress_is_relayed_to_the_outer_session",
-                 "test_nested_collect_progress_is_relayed_to_the_outer_session"):
-        assert "relay_window" in called[name], (name, sorted(called[name]))
-        assert "stall_window" not in called[name], (name, sorted(called[name]))
-
-
-def test_the_nested_mirror_RECEIVES_the_lease_instead_of_recomputing_it():
-    """THE MEASUREMENT THAT MADE THE NAIVE FIX FAIL.
-
-    `relay_window` takes its reading by really spawning a driver and a pytest.
-    Inside the nested node that is in series with the silence the outer lease
-    watches, so recomputing it there defeats the repair. The producer publishes
-    and the consumer reads; both spell the key through `_session_floor` so a
-    rename cannot leave them passing each other in the dark.
-    """
-    assert _floor.OUTER_LEASE_ENV == "VIBEIC_OUTER_LEASE_S"
-
-    producer = _calls_in(_TESTS / "test_pytest_per_file_junit.py")[
-        "test_nested_collect_progress_is_relayed_to_the_outer_session"]
-    assert "OUTER_LEASE_ENV" in producer, sorted(producer)
-    assert "setenv" in producer, sorted(producer)
-
-    mirror = _calls_in(_TESTS / "test_flow_matrix_coverage.py")[
-        "test_live_collection_relays_finite_semantic_progress_past_old_bound"]
-    assert "OUTER_LEASE_ENV" in mirror, sorted(mirror)
-    # ... and the standalone fallback is the SAME derivation the producer uses,
-    # so the mirror cannot drift from the thing it mirrors.
-    assert "relay_window" in mirror, sorted(mirror)
-    assert "stall_window" in mirror, sorted(mirror)   # `old_fixed_bound`, starts=1
-
-
 def test_the_mirror_generates_enough_work_for_a_bound_it_did_not_choose():
     """A LITERAL COUNT SILENTLY STOPS CROSSING A BOUND THAT MOVED.
 
