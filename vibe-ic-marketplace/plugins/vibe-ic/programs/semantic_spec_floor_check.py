@@ -26,6 +26,7 @@ CLI:
 """
 from __future__ import annotations
 import argparse, itertools, json, re, subprocess, sys, vibeic_temp as tempfile, os
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -174,12 +175,12 @@ endmodule
         binp = Path(td) / "g.out"
         try:
             # watchdog-exempt: bounded single-file iverilog compile (elaboration/sim build); fixed budget adequate — not an open-ended EDA generator
-            c = subprocess.run(["iverilog", "-g2012", "-o", str(binp), str(f)],
-                               capture_output=True, text=True, timeout=timeout)
+            c = _pr.run(["iverilog", "-g2012", "-o", str(binp), str(f)],
+                               capture_output=True, text=True, hard_ceiling_s=float(timeout))
             if c.returncode != 0:
                 return None
-            r = subprocess.run(["vvp", str(binp)], capture_output=True, text=True,
-                               timeout=timeout, cwd=td)
+            r = _pr.run(["vvp", str(binp)], capture_output=True, text=True,
+                               hard_ceiling_s=float(timeout), cwd=td)
         except Exception:
             return None
     res = {}

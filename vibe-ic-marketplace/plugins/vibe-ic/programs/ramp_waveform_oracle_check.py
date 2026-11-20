@@ -65,6 +65,7 @@ import argparse
 import json
 import re
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from pathlib import Path
@@ -252,14 +253,14 @@ def _simulate(rtl: str, module: str, outport: str, width: int, clk: str,
             # TB against one module's RTL — a fixed, small elaboration, not an
             # open-ended EDA run. The sibling oracle checks carry the same
             # marker for the same shape.
-            b = subprocess.run(
+            b = _pr.run(
                 ["iverilog", "-g2012", "-o", str(d / "a.out"),
                  str(d / "dut.v"), str(d / "tb.v")],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True)
             if b.returncode != 0:
                 return None
-            subprocess.run(["vvp", str(d / "a.out")],
-                           capture_output=True, text=True, timeout=180)
+            _pr.run(["vvp", str(d / "a.out")],
+                           capture_output=True, text=True)
         except (OSError, subprocess.SubprocessError):
             return None
         if not res.is_file():

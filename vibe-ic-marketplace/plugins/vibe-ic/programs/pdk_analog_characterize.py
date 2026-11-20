@@ -170,7 +170,7 @@ CAP_S2_UM = 20.0
 CAP_PROBE_HZ = 1000.0
 DEFAULT_TEMP_C = 27.0
 DEFAULT_CONTAINER = _pin.default_container_name()
-DECK_DEADLINE_S = 300
+DECK_DEADLINE_S = 0  # 0 = no clock: progress-supervised ngspice (vibe-ic#2051)
 
 # A width the resolved primitive ignores cannot carry a sheet resistance. The
 # probe doubles the width; anything under this relative change is "ignored".

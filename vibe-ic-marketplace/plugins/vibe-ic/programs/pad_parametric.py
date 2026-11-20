@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
-
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 DATA = Path(__file__).resolve().parent.parent / "data/pdk_io_electrical"
 
 
@@ -177,7 +177,7 @@ def _run(directory, name, deck, probes):
     path = directory / (name + ".cir")
     control = ".control\nop\n" + "".join(f'echo "VAL {p} $&{e}"\n' for p, e in probes.items()) + "quit\n.endc\n.end\n"
     path.write_text(deck + control)
-    process = subprocess.run(["ngspice", "-b", str(path)], capture_output=True, text=True, timeout=900)
+    process = _pr.run(["ngspice", "-b", str(path)], capture_output=True, text=True)
     log = process.stdout + process.stderr
     (directory / (name + ".log")).write_text(log)
     values = {m[1]: float(m[2]) for m in re.finditer(r"VAL (\S+) ([-+0-9.eE]+)", log)}

@@ -90,7 +90,7 @@ def test_an_aborted_deck_names_ngspice_s_own_abort_line(tmp_path, monkeypatch):
     log = ('Warning: diode_nd2ps_06v0: IKR too small\n'
            'doAnalyses: TRAN:  Timestep too small; time = 1.5e-08, timestep = 6.25e-23: '
            'trouble with node "e.x4.x3.ec_moscap#branch"\nrun simulation(s) aborted\n')
-    monkeypatch.setattr(SB.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 1, log, ""))
+    monkeypatch.setattr(SB._pr, "run", lambda *a, **k: sp.CompletedProcess(a, 1, log, ""))
     monkeypatch.setattr(SB, "deck", lambda *a, **k: "* deck\n")
     import path_spice_tool
     monkeypatch.setattr(path_spice_tool, "model_file", lambda *a, **k: {"path": "m.sp", "sections": []})
@@ -139,7 +139,7 @@ def _run(tmp_path, log=None, rc=0, declared=DECLARED, timeout=False, netlist_tex
         return subprocess.CompletedProcess(args[0], rc, log, "")
     with patch.object(S, "_subckt_pins", return_value=(PINS, str(spice))), \
             patch.object(S.shutil, "which", return_value="/bin/ngspice"), \
-            patch.object(S.subprocess, "run", side_effect=fake), \
+            patch.object(S._pr, "run", side_effect=fake), \
             patch.object(path_spice_tool, "model_file", return_value={"path": "m.sp", "sections": []}), \
             patch.object(path_spice_tool, "device_names", return_value=set()):
         return S.execute(tmp_path, declared, netlist=netlist, config=CONFIG, pdk_root="", directory=tmp_path / "run")

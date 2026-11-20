@@ -2004,7 +2004,7 @@ def run_fault(
                               "--netlist", shlex.quote(f"/work/{netlist_rel}"),
                               "--cut", shlex.quote(f"/work/{cut_out}"), "--liberty", shlex.quote(lib_ctr),
                               "--output", shlex.quote(str(augmented)), "--json", shlex.quote(str(measured))],
-                    timeout=180, pdk_dir=pdk_dir)
+                    pdk_dir=pdk_dir, supervised=True, ceiling_s=180.0)
                 if ec_l == 0 and measured.is_file():
                     async_obs = json.loads(measured.read_text())
                     async_obs.pop("output", None)

@@ -339,13 +339,15 @@ def test_dut_cannot_spoof_verdict_token():
 @pytest.mark.skipif(not _HAS_IVERILOG, reason="iverilog unavailable")
 def test_sim_timeout_yields_skip_not_block(monkeypatch):
     # a vvp timeout must FAIL-SAFE to SKIP (rc 0 advisory), never raise / never BLOCK.
-    real_run = g.subprocess.run
+    # No clock any more (vibe-ic#2051): a vvp that never finishes is stopped
+    # by the progress supervisor, which raises `Stalled`.
+    real_run = g._pr.run
 
     def fake_run(cmd, *a, **k):
         if cmd and cmd[0] == "vvp":
-            raise g.subprocess.TimeoutExpired(cmd, 60)
+            raise g._pr.Stalled(cmd, 12, 30.0, 360.0, {"output": True}, "", "")
         return real_run(cmd, *a, **k)
 
-    monkeypatch.setattr(g.subprocess, "run", fake_run)
+    monkeypatch.setattr(g._pr, "run", fake_run)
     r = g.analyze(RTL_MEALY, SPEC)
     assert r["verdict"] == "SKIP" and "timeout" in r["reason"].lower()

@@ -62,6 +62,7 @@ import argparse
 import json
 import re
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from pathlib import Path
@@ -238,10 +239,10 @@ def _run_tb(tb: str, td: Path, phase: str, result_path: Path) -> dict:
     try:  # build hang / tool error → fail-safe SKIP, never BLOCK
         # watchdog-exempt: bounded single-file iverilog compile (elaboration/sim
         # build); fixed budget adequate — not an open-ended EDA generator
-        compiled = subprocess.run(
+        compiled = _pr.run(
             ["iverilog", "-g2012", "-o", str(sim_path),
              str(td / "dut.v"), str(tb_path)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True)
     except Exception as exc:
         return {"verdict": "SKIP",
                 "reason": "oracle build timeout/error (skip): " + str(exc)[:160]}
@@ -252,8 +253,8 @@ def _run_tb(tb: str, td: Path, phase: str, result_path: Path) -> dict:
                       + (compiled.stdout + compiled.stderr).strip()[-200:],
         }
     try:  # sim hang/timeout → fail-safe SKIP per the contract, never BLOCK
-        ran = subprocess.run(
-            ["vvp", str(sim_path)], capture_output=True, text=True, timeout=60)
+        ran = _pr.run(
+            ["vvp", str(sim_path)], capture_output=True, text=True)
     except Exception as exc:
         return {"verdict": "SKIP",
                 "reason": "oracle sim timeout/error (skip): " + str(exc)[:160]}

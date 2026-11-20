@@ -86,6 +86,7 @@ import json
 import os
 import re
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import time
 from pathlib import Path
@@ -827,9 +828,12 @@ def run_acceptance_checks(project: Path, report: "dict | None" = None,
             continue
         env = dict(os.environ)
         env[PROGRAMS_DIR_ENV] = str(_HERE)
-        proc = subprocess.run([sys.executable, str(script)],
-                              capture_output=True, text=True,
-                              timeout=timeout, cwd=str(project), env=env)
+        # No clock (vibe-ic#2051); a stall comes back as RC_STALLED, which is
+        # not a verdict code, so the clause is NOT_MEASURED below.
+        proc = _pr.run_best_effort([sys.executable, str(script)],
+                                   capture_output=True, text=True,
+                                   hard_ceiling_s=float(timeout),
+                                   cwd=str(project), env=env)
         transcript = (proc.stdout or "") + (proc.stderr or "")
         verdict = _EXIT_VERDICT.get(proc.returncode)
         if verdict is None:

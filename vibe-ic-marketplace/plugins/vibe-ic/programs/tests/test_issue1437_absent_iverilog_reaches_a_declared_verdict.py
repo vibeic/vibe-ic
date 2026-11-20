@@ -425,17 +425,20 @@ def test_an_absent_tool_never_turns_a_clean_emit_into_a_block():
     blocking = set(_scc.EMIT_BLOCKING_CONFORMANCE_RULES)
     clean = ("module TopModule(input a, input b, output out);\n"
              "  assign out = a & b;\nendmodule\n")
-    real_run = _sp.run
+    import _progress_run as _pr
+    real_run, real_pr_run = _sp.run, _pr.run
 
     def _absent(*a, **k):
         raise FileNotFoundError("simulated: the tool is not installed")
 
     _sp.run = _absent
+    _pr.run = _absent  # the checker is launched under progress supervision (vibe-ic#2051)
     try:
         look = C.emit_block_report("Assign out to a AND b.", clean)
         listed = C.emit_would_be_blocked("Assign out to a AND b.", clean)
     finally:
         _sp.run = real_run
+        _pr.run = real_pr_run
 
     assert _no_rule_name_was_fabricated(look, blocking), look
     assert not (set(listed) & blocking), listed
@@ -468,17 +471,24 @@ def test_a_clean_look_and_a_failed_look_are_not_the_same_value():
     # defect as its message. If the arms below came first the whole test would
     # die on `AttributeError: no attribute emit_block_report`, which proves the
     # new function is absent and says nothing about the behaviour that was
-    # wrong. `timeout=0` is a real way for the spawn to reach no verdict, and
-    # it is applied to the emit the gate WOULD have refused — so a fail-open
+    # wrong. A spawn the progress supervisor stops (no clock since vibe-ic#2051;
+    # `timeout=0` no longer stops anything) is a real way to reach no verdict,
+    # and it is applied to the emit the gate WOULD have refused — so a fail-open
     # answer is not merely imprecise, it accepts an emit known to be wrong.
-    assert C.emit_would_be_blocked(clean_spec, clean_rtl) != \
-        C.emit_would_be_blocked(bad_spec, bad_rtl, timeout=0), (
+    import _progress_run as _pr
+    from unittest import mock
+
+    def _stalled(cmd, **_kw):
+        raise _pr.Stalled(cmd, 12, 30.0, 360.0, {"cpu": True})
+    with mock.patch.object(_pr, "run", _stalled):
+        never_looked = C.emit_would_be_blocked(bad_spec, bad_rtl)
+        could_not_look = C.emit_block_report(bad_spec, bad_rtl)
+    assert C.emit_would_be_blocked(clean_spec, clean_rtl) != never_looked, (
         "a clean look and a look that never happened produce the same value; "
         "this is the fail-open defect, and it is invisible in either call alone")
 
     measured_clean = C.emit_block_report(clean_spec, clean_rtl)
     assert measured_clean.measured is True and measured_clean.rules == ()
-    could_not_look = C.emit_block_report(bad_spec, bad_rtl, timeout=0)
     assert could_not_look.measured is False, (
         "a spawn that timed out was reported as a completed measurement")
 
@@ -489,14 +499,14 @@ def test_a_clean_look_and_a_failed_look_are_not_the_same_value():
         "a genuinely clean emit must still be accepted — a check that refuses "
         "everything is not a check")
     import subprocess as _sp
-    real_run = _sp.run
-    _sp.run = lambda *a, **k: (_ for _ in ()).throw(
+    real_run, real_pr_run = _sp.run, _pr.run
+    _sp.run = _pr.run = lambda *a, **k: (_ for _ in ()).throw(
         FileNotFoundError("simulated: the checker binary is gone"))
     try:
         refused = C._refusals(bad_spec, bad_rtl, None, True)
         refused_clean = C._refusals(clean_spec, clean_rtl, None, True)
     finally:
-        _sp.run = real_run
+        _sp.run, _pr.run = real_run, real_pr_run
     assert refused and refused[0].startswith(C.NOT_MEASURED), refused
     # Deliberately also on the CLEAN emit: the refusal is a statement about the
     # LOOK, not about the RTL. A version that refused only the bad emit would be

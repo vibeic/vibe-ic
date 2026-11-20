@@ -2313,11 +2313,14 @@ def default_dispatch(argv: List[str], run_dir: Path,
             return rc, (err or "") + (out or "")
         except Exception as e:                               # noqa: BLE001
             return 127, f"dispatch unavailable: {e}"
+    import _progress_run as _pr
     try:
-        pr = subprocess.run([str(a) for a in argv], cwd=str(run_dir),
-                            capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return 124, f"TIMEOUT after {timeout}s"
+        # No clock (vibe-ic#2051): stopped only when it stops progressing.
+        pr = _pr.run([str(a) for a in argv], cwd=str(run_dir),
+                     capture_output=True, text=True,
+                     hard_ceiling_s=float(timeout))
+    except _pr.Stalled as e:
+        return _pr.RC_STALLED, f"STALLED (no progress): {e}"
     except OSError as e:
         return 127, f"could not dispatch: {e}"
     # stderr FIRST: the container prints an environment banner, and a

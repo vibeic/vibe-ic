@@ -422,6 +422,11 @@ def test_die_finishing_names_the_technology_through_a_login_banner(
     monkeypatch.setattr(launch.subprocess, "run", fake_run)
     monkeypatch.setattr(launch._pr, "run_best_effort",
                         lambda argv, **kw: fake_run(argv, **kw), raising=False)
+
+    def supervised(container, cmd, marker, **kw):  # the launcher's progress-supervised route
+        cp = fake_run(["docker", "exec", container, "bash", "-lc", cmd])
+        return cp.returncode, cp.stdout, cp.stderr
+    monkeypatch.setattr(launch._dwd, "run_docker_supervised", supervised)
     runner = launch.ContainerRunner("fixture-eda")
     name, why = dfg.derive_tech(runner, f"{tech}/scripts/sealring.py")
     assert name == "fx", why

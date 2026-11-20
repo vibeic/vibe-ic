@@ -393,7 +393,7 @@ def emit(project: Path, block: str, container: str,
         cp = _rcs._docker(
             container,
             f"{shlex.quote(ngspice)} -b {shlex.quote(probe_cont)} 2>&1",
-            timeout=_rcs.sim_deadline_s(deck))
+            timeout=0)  # no clock: progress-supervised (vibe-ic#2051)
         rec["ngspice_rc"] = cp.returncode
         if not wr_host.is_file():
             tail = "\n".join((cp.stdout or "").splitlines()[-8:])

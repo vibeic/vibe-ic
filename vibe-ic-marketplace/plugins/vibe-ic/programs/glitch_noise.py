@@ -58,9 +58,10 @@ ASSUMPTIONS = [
     "any distribution of that capacitance along the extracted resistors.",
 ]
 HOLD_STATES = ("low", "high")
-#: Tier-2 wall time per victim (seconds): an execution budget, not a limit. Every pending victim
-#: gets its decks; a victim whose decks are stopped at its budget stays NOT_MEASURED (deck_timeout).
-SIMULATION_SECONDS = 3600
+#: Tier-2 wall time per victim (seconds). None = no clock (vibe-ic#2051): every deck runs until
+#: ngspice answers, however long this host needs. A caller that DECLARES a budget passes seconds;
+#: a victim whose decks are stopped at that declared budget stays NOT_MEASURED (deck_timeout).
+SIMULATION_SECONDS = None
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
 HOLD_DEVIATION = 0.6
 
@@ -778,7 +779,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
     from concurrent.futures import ThreadPoolExecutor
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    run = bounded(run, time.monotonic() + seconds)
+    run = bounded(run, None if seconds is None else time.monotonic() + seconds)
     todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
             and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
     todo.sort(key=lambda c: (c["holding_ohm"] or 0) * (spef["nets"][c["net"]]["ground_f"]
@@ -2200,9 +2201,13 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
 
 
 def bounded(run, deadline):
-    """`run` with every command stopped at `deadline` (time.monotonic()) by coreutils timeout."""
+    """`run` with every command stopped at `deadline` (time.monotonic()) by coreutils timeout.
+
+    `deadline=None` (no declared budget) returns `run` unchanged: no clock."""
     import time
     from types import SimpleNamespace
+    if deadline is None:
+        return run
 
     def call(argv, cwd):
         left = deadline - time.monotonic()
@@ -2242,7 +2247,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if gap:
             return {"error": gap, "reason": "no_deck"}
         number = next(numbers)
-        run = bounded(unbounded_run, time.monotonic() + seconds)  # this victim's own budget
+        run = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)  # this victim's own budget
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 folder / f"deck_{number:04d}", run, place, slews)
         place_w = folder / f"deck_{number:04d}" / "window"
@@ -2305,7 +2310,7 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     import time
     from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
-    run = bounded(run, time.monotonic() + seconds)
+    run = bounded(run, None if seconds is None else time.monotonic() + seconds)
     cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
     samples = choose_samples(cases, spef, libs, count, ports)
     chosen = {id(c) for c, _ in samples}

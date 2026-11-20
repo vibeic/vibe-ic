@@ -76,6 +76,7 @@ import json
 import re
 import shutil
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from dataclasses import dataclass, field, asdict
@@ -948,9 +949,9 @@ def _compile_run(tb_text: str, rtl_text: str, rtl_suffix: str
         if comp.returncode != 0:
             return "nocompile", (comp.stdout + comp.stderr).strip()
         try:
-            sim = subprocess.run(["vvp", str(out)], capture_output=True,
-                                 text=True, timeout=60)
-        except subprocess.TimeoutExpired:
+            sim = _pr.run(["vvp", str(out)], capture_output=True,
+                                 text=True)
+        except (subprocess.TimeoutExpired, _pr.Stalled):
             return "timeout", "vvp timed out"
         log = (sim.stdout + sim.stderr).strip()
     if "PROMPT_EXAMPLE_SELFTEST=PASS" in log:

@@ -175,7 +175,9 @@ def test_explicit_native_sweep_binary_returns_real_measurements(project, monkeyp
     deck.write_text('* selected native binary\nv1 node 0 1.025\nr1 node 0 1k\n.control\ntran 1n 100n\n'
                     'meas tran level avg v(node) from=10n to=100n\n.endc\n.end\n')
     def local_transport(container, command, timeout=None):
-        return subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
+        # 0 is `_docker`'s "no clock" (progress-supervised), never a 0 s deadline.
+        return subprocess.run(["bash", "-lc", command], capture_output=True, text=True,
+                              timeout=timeout or None)
     monkeypatch.setattr(sweep, "_docker", local_transport)
     binary = shutil.which("ngspice")
     ok, values, transcript, state = sweep._run_ngspice("", str(deck), cwd=str(project), ngspice_bin=binary)

@@ -1000,9 +1000,13 @@ def _run(argv: List[str], cwd: Path, log: Path, *, deadline: Optional[float] = N
         fh.write("$ " + " ".join(map(str, argv)) + "\n")
     if deadline is not None:
         try:
-            pr = subprocess.run([str(a) for a in argv], cwd=str(cwd),
-                                capture_output=True, text=True,
-                                timeout=deadline)
+            import _progress_run as _pr  # no clock on spike (vibe-ic#2051)
+            try:
+                pr = _pr.run([str(a) for a in argv], cwd=str(cwd),
+                             capture_output=True, text=True,
+                             hard_ceiling_s=float(deadline))
+            except _pr.Stalled as exc:
+                return _pr.RC_STALLED, f"stalled (no progress): {exc}"
             return pr.returncode, (pr.stdout or "") + (pr.stderr or "")
         except subprocess.TimeoutExpired:
             return 124, f"deadline {deadline}s exceeded"

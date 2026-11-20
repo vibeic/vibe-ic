@@ -50,6 +50,7 @@ import hashlib
 import io
 import json
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import os
 import re
 import sys
@@ -3378,8 +3379,8 @@ with open(sys.argv[1], encoding='utf8') as stream:
  library = LibertyParser(stream).ast
 print(json.dumps(next((node.value for node in library.children if node.id == 'time_unit'), None)))
 """) + " " + _shlex.quote(str(lib))])
-        r = subprocess.run(argv, capture_output=True, text=True,
-                           errors="replace", timeout=180)
+        r = _pr.run(argv, capture_output=True, text=True,
+                           errors="replace")
     except Exception as exc:                                 # noqa: BLE001
         return None, (f"the image could not be reached to read it "
                       f"({type(exc).__name__})")

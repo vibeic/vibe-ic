@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 import subprocess
+import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import sys
 import vibeic_temp as tempfile
 from pathlib import Path
@@ -357,16 +358,16 @@ def _measure(rtl: str, tb: str) -> Optional[dict]:
         (tdp / "sim.v").write_text(rtl + "\n\n" + tbtxt)
         try:
             # watchdog-exempt: bounded single-file iverilog compile (elaboration/sim build)
-            c = subprocess.run(["iverilog", "-g2012", "-o", str(tdp / "sim"),
+            c = _pr.run(["iverilog", "-g2012", "-o", str(tdp / "sim"),
                                 str(tdp / "sim.v")],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True)
         except Exception:
             return None
         if c.returncode != 0:
             return None
         try:
-            subprocess.run(["vvp", str(tdp / "sim")], capture_output=True,
-                           text=True, timeout=60)
+            _pr.run(["vvp", str(tdp / "sim")], capture_output=True,
+                           text=True)
         except Exception:
             return None
         if not rp.is_file():

@@ -347,11 +347,12 @@ def emit_block_report(prompt_text: str, rtl: str,
             # from its exit code — a rule that FIRED and a checker that DIED
             # both leave a non-zero status, so the status cannot separate them.
             # The report can: it exists and parses, or it does not.
-            proc = _sp.run(
+            import _progress_run as _pr  # no clock (vibe-ic#2051)
+            proc = _pr.run(
                 [sys.executable, str(_HERE / "spec_conformance_check.py"),
                  "--rtl-dir", str(tdp), "--spec", str(spec),
                  "--top", "TopModule", "--json", str(outj)],
-                capture_output=True, text=True, timeout=timeout)
+                capture_output=True, text=True, hard_ceiling_s=float(timeout))
         except Exception as exc:                            # noqa: BLE001
             # TimeoutExpired, FileNotFoundError, OSError — the checker never
             # reached a verdict, which is not a verdict of "clean".
