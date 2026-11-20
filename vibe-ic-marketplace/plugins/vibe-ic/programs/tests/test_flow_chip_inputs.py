@@ -434,6 +434,7 @@ def test_prepare_writes_usable_chip_inputs_and_preserves_pdn(inputs):
     assert result["DESIGN_NAME"] == "logic_chip"
     assert result["PDN_ENABLE_PINS"] is False
     assert result["MAGIC_EXT_USE_GDS"] is True
+    assert "MAGIC_DRC_PREVERIFIED_GDS" not in result
     assert len(result["PAD_NORTH"]) == 4
     assert len(result["PAD_EAST"]) == 3
     assert len(result["PAD_SOUTH"]) == 1
@@ -462,6 +463,13 @@ def test_prepare_writes_usable_chip_inputs_and_preserves_pdn(inputs):
     assert report["assumptions"]
     assert result["DIE_AREA"][2] >= 84
     assert result["CORE_AREA"][0] == 22
+
+
+def test_prepare_offers_the_pad_library_gds_as_the_drc_preverified_reference(inputs):
+    project, config, native, ports, _ = inputs
+    native["PAD_GDS"] = ["/pdk/io/fixture_io.gds"]
+    result = chip.prepare(project, config)
+    assert result["MAGIC_DRC_PREVERIFIED_GDS"] == ["/pdk/io/fixture_io.gds"]
 
 
 def test_prepare_adds_declared_scan_pads_without_changing_the_core_interface(inputs):
