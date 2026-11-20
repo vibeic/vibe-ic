@@ -728,7 +728,8 @@ def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics)
             + (f" during {found['worst_mode']}" if found.get("worst_mode") else "") + ".")
 
 
-_FUNCTIONAL_PATTERNS_MISSING = "The functional production pattern set has no native fault grading."
+_FUNCTIONAL_PATTERNS_MISSING = ("The functional production pattern set was not fault-graded natively; "
+                                "see the Icarus.ProductionTestFaultGrade step.")
 
 
 def _functional_production(project):
@@ -739,17 +740,56 @@ def _functional_production(project):
 def _functional_pattern_replay(project, directory, *, state, config):
     """Without scan the production test set is the delivered functional suite; its
     good-machine errors are the native Icarus gate-level replay counts at the chip pins
-    on the final netlist at every native SDF corner (the same GLS bench binding and SDC timing)."""
+    on the final netlist at every native SDF corner (the same GLS bench binding and SDC timing).
+    The same replay at the default corner is traced at the chip pins; that waveform, as a
+    tester program, is fault-graded on the final netlist like the scan route's STIL."""
+    import production_test_fault_grade as grader
+    import sdf_gate_sim as native
     from flow_native_adapters import Commands
     from flow_native_verification import gls
 
+    sdfs = state.get("sdf") if isinstance(state.get("sdf"), dict) else {"default": state.get("sdf")}
+    traced = config.get("DEFAULT_CORNER") if config.get("DEFAULT_CORNER") in sdfs else next(iter(sdfs), None)
     result = gls(project, directory, {"simulator": "icarus", "metric": "final_pattern_good_machine_errors",
-                                    "corners": "all"},
+                                    "corners": "all", "trace_ports": traced},
                  Commands(directory), state=state, config=config)
     result["metrics"] = {key: value for key, value in result["metrics"].items()
                          if key in ("final_pattern_good_machine_errors", "sdf_delays_applied", "sdf_annotation_errors")}
+    step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    rows = [row for row in result.get("native_steps", []) if row.get("corner") == traced]
+    traces = [row.get("port_trace") for row in rows]
+    work = directory / "functional_production_grade"
+    if result["metrics"].get("final_pattern_good_machine_errors") != 0 or not rows or not all(traces):
+        step["detail"] = ("Functional pattern set not graded: the fault-free replay at corner "
+                          f"{traced} did not pass with a chip-pin trace for every bench.")
+        graded, steps, detail = {}, [step], step["detail"]
+    else:
+        try:
+            netlist_text = Path(str(state["nl"])).read_text()
+            ports, _ = grader.top_ports(netlist_text, config["DESIGN_NAME"])
+            if not traces[0].get("sdc"):
+                raise ValueError("the replay has no declared SDC tester timing")
+            sdc = Path(traces[0]["sdc"])
+            clocks = native.declared_sdc_clocks(sdc, [Path(traces[0]["sdf"]).read_text()])["clocks_s"]
+            program, facts = grader.functional_program(traces, ports, sdc.read_text(), clocks)
+            work.mkdir(parents=True, exist_ok=True)
+            expanded = work / "functional_program_expanded.json"
+            expanded.write_text(json.dumps(program) + "\n")
+            (work / "functional_program.json").write_text(json.dumps(facts, indent=1) + "\n")
+        except (OSError, ValueError, KeyError) as exc:
+            step["detail"] = f"Functional pattern set not converted to a tester program: {exc}"
+            graded, steps, detail = {}, [step], step["detail"]
+        else:
+            graded, steps, detail = _grade_production_set(expanded, work, state=state, config=config,
+                                                          chain=[], fresh=True)
+            detail = (f"Functional tester program: {len(traces)} benches at corner {traced}, "
+                      f"{facts['strobes']} output strobes at the SDC deadline after each {facts['clock']} rise "
+                      f"({facts['masked_strobes']} not compared: output X/Z or changing at the strobe). " + detail)
+    result["metrics"].update(graded)
+    result["native_steps"] = [*result.get("native_steps", []), *steps]
+    result["reports"] = [*result.get("reports", []), *map(str, work.rglob("*.json"))] if work.is_dir() else result.get("reports", [])
     result["detail"] = ("No scan: the functional suite is the production pattern set. " + result["detail"]
-                        + " " + _FUNCTIONAL_PATTERNS_MISSING)
+                        + " " + detail)
     return result
 
 
@@ -848,24 +888,36 @@ def _production_test_grading(project, directory, *, state, config):
     comparison. It is an observation and never changes the first verdict.
     """
     import production_test_fault_grade as grader
-    import sdf_gate_sim as native
-    from flow_native_verification import hierarchy_netlist
 
-    started = time.monotonic()
     expanded = [path for path in sorted(directory.rglob("native_stil_expanded.json"))
                 if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model") == "stuck_at"
                 and json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
-    step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
-    netlist = Path(str(state.get("nl") or ""))
-    if len(expanded) != 1 or not netlist.is_file():
+    if len(expanded) != 1 or not Path(str(state.get("nl") or "")).is_file():
         # Nothing to grade; a declared target then reads as NOT_MEASURED through its missing metric.
         return {}, [], ""
+    chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", []) for cell in item.get("cells", [])]
+    return _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
+                                 config=config, chain=chain,
+                                 parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
+
+
+def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None):
+    """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
+    the final netlist, then classify what it leaves undetected by the netlist rule."""
+    import production_test_fault_grade as grader
+    import sdf_gate_sim as native
+    from flow_native_adapters import container_cpus
+    from flow_native_verification import hierarchy_netlist
+
+    started = time.monotonic()
+    step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    netlist = Path(str(state.get("nl") or ""))
+    jobs = container_cpus() if fresh else os.cpu_count() or 1
     try:
         libraries = _atpg_libraries(config, str(netlist))
     except _LibrarySelectionError as exc:
         step["detail"] = str(exc)
         return {}, [step], step["detail"]
-    work = expanded[0].parent.parent / "production_test_grade"
     work.mkdir(parents=True, exist_ok=True)
     simulated, _ = hierarchy_netlist(work, netlist, netlist.read_text(), config)
     declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
@@ -876,10 +928,9 @@ def _production_test_grading(project, directory, *, state, config):
                                             "\n".join(Path(path).read_text() for path in closure["files"]))
     stub_file = work / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
-    native_cycles = json.loads(expanded[0].read_text())
     logic = grader.liberty_logic(libraries)
-    report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
-                          jobs=os.cpu_count() or 1, logic=logic)
+    report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
+                          jobs=jobs, logic=logic, fresh=fresh)
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
@@ -887,12 +938,11 @@ def _production_test_grading(project, directory, *, state, config):
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
         return {"production_test_grading_failed": 1}, [step], step["detail"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
-    chain = [cell for item in native_cycles.get("scan_chains", []) for cell in item.get("cells", [])]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
     report["structural_cross_table"] = grader.cross_table(every_class, report["classes"])
     covered, ignored, parametric_contradictions = grader.pad_parametric_detections(
-        expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE, report["classes"]["detected"], every_class)
+        parametric_file or work / grader.PAD_PARAMETRIC_FILE, report["classes"]["detected"], every_class)
     contradictions = [fault for fault in report["classes"]["detected"]
                       if every_class[fault] in ("tied", "unobservable")] + parametric_contradictions
     if contradictions:
@@ -915,7 +965,7 @@ def _production_test_grading(project, directory, *, state, config):
     if os.environ.get("VIBEIC_SECOND_FAULT_SIMULATOR") == "xezim":
         try:
             report["second_simulator"] = grader.second_simulator(report, [*closure["files"], stub_file], work,
-                                                               jobs=os.cpu_count() or 1)
+                                                               jobs=jobs)
         except Exception as exc:
             report["second_simulator"] = {"tool": "Xezim", "status": "NOT_MEASURED", "observation_only": True,
                                           "qualified": False, "detail": f"Second engine failed: {type(exc).__name__}: {exc}"}

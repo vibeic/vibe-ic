@@ -5,6 +5,8 @@ The pattern set is the tester program itself: the native STIL as expanded by
 `openstil-read --expand` (every cycle, every pin's force or compare event and
 its time). The chain (flush) test, the capture patterns and any other vectors
 in it are applied together, exactly as written, to the gate netlist in Icarus.
+Without scan, the tester program is the functional suite itself: its fault-free
+gate-level trace at the chip pins in the same form (`functional_program`).
 
 Fault universe: the stuck-at-0 and stuck-at-1 faults of every explicit pin
 connection of the netlist plus every chip port, the same site convention as
@@ -180,14 +182,16 @@ def scan_preload_cycles(native, value, compare=False):
     return built * max(chain["length"] for chain in chains)
 
 
-def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=None, netlist_text=None):
+def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=None, netlist_text=None,
+          fresh=False):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
     STIL replay. Per fault, the program is graded twice: once after a fault-free
     run of the program that ends with every scan cell loaded with 0, once with 1
     (state a tester can establish through the chain). Each pass records whether
-    a compare saw the opposite value (hard) or only X/Z (soft).
+    a compare saw the opposite value (hard) or only X/Z (soft). With `fresh`
+    (and for bridged pads) each fault is one simulation from time zero instead.
     """
     from bisect import bisect_left
     from decimal import Decimal
@@ -203,7 +207,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
                                                  module="production_fault_grade_tb",
                                                  pad_inputs=pad_inputs, netlist_text=netlist_text)
-    fresh = bool(facts.get("bridged_pads"))
+    fresh = fresh or bool(facts.get("bridged_pads"))
     if fresh and (load0 or load1 or verify0 or verify1):
         combined = native
         load0 = verify0 = []
@@ -280,7 +284,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
             'if (fault_first != fault_last) $fatal(1, "Bridged replay requires one fault per simulator");',
             'fault = fault_first; hit_hard = 0; hit_soft = 0; first = 0;',
             'if (fault >= 0) inject(fault);',
-            f'walk(0, {r0}, 0);',
+            f'walk(0, {r0}, fault >= 0);',
             '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_hard, hit_soft, first, checks, errors);',
         ]
     tasks = ["task inject(input integer f); case (f)"]
@@ -298,6 +302,149 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
                                    if event["event"] in ("H", "L"))}
+
+
+_PS = {"fs": "0.001", "ps": "1", "ns": "1000", "us": "1000000", "ms": "1000000000", "s": "1000000000000"}
+
+
+def _trace(path, scope):
+    """(picoseconds per tick, {name: (id, width)}, [(tick, {id: value})], last tick) of one gzip VCD scope."""
+    import gzip
+    from decimal import Decimal
+
+    want, stack, names, timescale, changes, now, current = scope.split("/"), [], {}, "", [], None, {}
+    with gzip.open(path, "rt", errors="replace") as stream:
+        header = True
+        for line in stream:
+            words = line.split()
+            if not words:
+                continue
+            if header:
+                if words[0] == "$timescale" or (timescale == "$" and words[0] != "$end"):
+                    timescale = "$" if words == ["$timescale"] else " ".join(w for w in words if w not in ("$timescale", "$end"))
+                elif words[0] == "$scope" and len(words) >= 3:
+                    stack.append(words[2])
+                elif words[0] == "$upscope" and stack:
+                    stack.pop()
+                elif words[0] == "$var" and len(words) >= 5 and stack == want:
+                    names[words[4].lstrip("\\")] = (words[3], int(words[2]))
+                elif words[0] == "$enddefinitions":
+                    header = False
+                continue
+            head = words[0]
+            if head[0] == "#":
+                if current:
+                    changes.append((now, current))
+                now, current = int(head[1:]), {}
+            elif head[0] in "01xzXZ" and len(words) == 1:
+                current[head[1:]] = head[0].lower()
+            elif head[0] in "bB" and len(words) == 2:
+                current[words[1]] = head[1:].lower()
+    if current:
+        changes.append((now, current))
+    match = re.fullmatch(r"\s*(\d+)\s*(fs|ps|ns|us|ms|s)\s*", timescale)
+    if not match:
+        raise ValueError(f"The suite trace has no readable timescale: {timescale!r}")
+    return Decimal(match[1]) * Decimal(_PS[match[2]]), names, changes, now or 0
+
+
+def functional_program(traces, ports, sdc_text, clocks_s):
+    """The functional production pattern set as a tester program at the chip pins.
+
+    Each traced bench of the suite (the fault-free gate-level replay at one
+    corner, dumped at the chip ports) becomes one segment, in suite order: every
+    input change is a drive event at its traced time; every output is strobed
+    once per rising edge of the one declared tester clock, at its SDC deadline
+    (`sdc_constraints.bench_output_deadline`, the deadline the GLS bench samples
+    at), expecting the traced value. An output the trace leaves X/Z at a strobe,
+    or that changes exactly at it, is not compared. Returns (program, facts) in
+    the `openstil-read --expand` form the grading bench reads.
+    """
+    from bisect import bisect_left, bisect_right
+    from decimal import Decimal
+    import sdc_constraints
+
+    if len(clocks_s) != 1:
+        raise ValueError(f"The functional tester program needs one declared port clock; the SDC declares {sorted(clocks_s)}.")
+    (clock, period_s), = clocks_s.items()
+    if any(port["direction"] not in ("input", "output") for port in ports):
+        raise ValueError("The functional tester program has no bidirectional-pin model.")
+
+    def scalars(port):
+        if port["left"] is None:
+            return [(port["name"], None)]
+        step = -1 if port["left"] >= port["right"] else 1
+        return [(f"{port['name']}[{bit}]", index) for index, bit in
+                enumerate(range(port["left"], port["right"] + step, step))]
+    pins = {name: (port, index) for port in ports for name, index in scalars(port)}
+    ps = lambda value: format(value.normalize(), "f") + "ps"
+    if clock not in pins or pins[clock][0]["direction"] != "input":
+        raise ValueError(f"The declared clock {clock!r} is not a chip input pin.")
+    period_ns = Decimal(str(period_s)) / Decimal("1e-9")
+    offsets = {name: Decimal(str(sdc_constraints.bench_output_deadline(sdc_text, name, clock, float(period_ns))
+                                 ["sample_offset_ns"])) * 1000
+               for name, (port, _) in pins.items() if port["direction"] == "output"}
+    signals = [{"name": json.dumps(name), "role": "In" if port["direction"] == "input" else "Out"}
+               for name, (port, _) in sorted(pins.items())]
+    cycles, facts = [], {"segments": [], "strobes": 0, "masked_strobes": 0, "clock": clock,
+                         "period_ns": float(period_ns), "strobe_offsets_ns": {k: float(v / 1000) for k, v in offsets.items()}}
+    for item in traces:
+        tick, names, changes, last = _trace(item["vcd"], item["scope"])
+        absent = sorted({port["name"] for port, _ in pins.values()} - names.keys())
+        if absent:
+            raise ValueError(f"The suite trace {item['vcd']} carries no value for chip pins {absent}.")
+        ids = {port["name"]: names[port["name"]] for port, _ in pins.values()}
+        history = {name: [] for name in pins}
+        for time, values in changes:
+            for name, (port, index) in pins.items():
+                value = values.get(ids[port["name"]][0])
+                if value is None:
+                    continue
+                width = ids[port["name"]][1]
+                value = value.rjust(width, value[0] if value[0] in "xz" else "0")[-width:]
+                bit = value[0 if index is None else index]
+                if not history[name] or history[name][-1][1] != bit:
+                    history[name].append((Decimal(time) * tick, bit))
+        end = Decimal(last) * tick
+        events = {name: [] for name in pins}
+        for name, (port, _) in pins.items():
+            if port["direction"] != "input":
+                continue
+            driven = False
+            for time, bit in history[name]:
+                if bit not in "01":
+                    if driven:
+                        raise ValueError(f"The suite drives {bit.upper()} on input pin {name} at {time} ps.")
+                    continue
+                driven = True
+                events[name].append({"event": "U" if bit == "1" else "D", "time": ps(time)})
+        edges = [time for (time, bit), (_, before) in zip(history[clock][1:], history[clock]) if bit == "1" and before == "0"]
+        strobes = masked = 0
+        for name, offset in offsets.items():
+            times = [time for time, _ in history[name]]
+            for edge in edges:
+                at = edge + offset
+                if at >= end:
+                    continue
+                if bisect_right(times, at) != bisect_left(times, at):
+                    masked += 1
+                    continue
+                index = bisect_left(times, at) - 1
+                bit = history[name][index][1] if index >= 0 else "x"
+                if bit not in "01":
+                    masked += 1
+                    continue
+                events[name].append({"event": "H" if bit == "1" else "L", "time": ps(at)})
+                strobes += 1
+        cycles.append({"period": ps(end + 1), "pins": [{"name": json.dumps(name), "events": events[name]}
+                                                       for name in sorted(pins)]})
+        facts["segments"].append({"trace": str(item["vcd"]), "duration_ns": float(end / 1000),
+                                  "clock_edges": len(edges), "strobes": strobes, "masked_strobes": masked})
+        facts["strobes"] += strobes
+        facts["masked_strobes"] += masked
+    if not facts["strobes"]:
+        raise ValueError("The functional suite trace gives no output compare at any strobe.")
+    return {"signals": signals, "cycles": cycles, "scan_chains": [], "form": "functional_suite_at_chip_pins"}, facts
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
@@ -410,7 +557,11 @@ def second_simulator(primary, models, directory, *, jobs=1):
     return report
 
 
-def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None):
+def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
+          fresh=False):
+    """`fresh`: grade every fault in its own simulation from time zero (a program
+    with no scan state to establish, such as a functional pattern set: the
+    device starts unknown, as at power-up, exactly as the fault-free replay)."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
@@ -429,7 +580,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
-                          pad_inputs=pad_inputs, netlist_text=text)
+                          pad_inputs=pad_inputs, netlist_text=text, fresh=fresh)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
     finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
@@ -501,8 +652,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     exits = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for code, found in pool.map(run, spans):
+            # A fresh replay stops at its first hard mismatch; a fault it did not detect ran every compare.
             if any((checks == "0" or int(misses) > int(checks)
-                    or (fresh and checks != golden[0][5])
+                    or (fresh and (int(checks) > int(golden[0][5]) if hard0 == "1" else checks != golden[0][5]))
                     or (hard0 == hard1 == "1" and (int(misses) == 0 or not 1 <= int(row) <= facts["rows"])))
                    for _, hard0, hard1, _, row, checks, misses in found):
                 found = []
