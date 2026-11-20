@@ -408,10 +408,12 @@ class GlitchNoise(Step):
                     extra["spot_check_missing"] = 1
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
-            for name in ("characterization", "aggressor_edges", "annotation", "zero_couplings", "linear"):
+            for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
+                                 "zero_couplings", "linear"):
                 if name in first:
                     result[name] = first[name]
-            result["bound_exceeded_list"] = [glitch._brief(c) for c in cases if c.get("bound_exceeded")]
+            result["bound_exceeded_list"] = [{**glitch._brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
+                                             for c in cases if c.get("bound_exceeded")]
             report["corners"][corner] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
             metrics[f"glitch__peak__max_v__corner:{corner}"] = result["peak_max_v"]
         corners = list(report["corners"].values())

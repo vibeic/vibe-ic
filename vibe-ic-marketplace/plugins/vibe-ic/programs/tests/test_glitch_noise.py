@@ -227,6 +227,52 @@ def test_library_margin_is_the_receivers_input_level_from_the_held_rail():
                                  {}, "low") is None
 
 
+def _judged_by_waveform(series, state, margin, vdd=1.95):
+    level = glitch.rail_distance(series, state, vdd)
+    quiet = series[0]
+    bump = max(abs(v - quiet) for v in series)
+    case = {"receivers": [{"cell": "X", "inst": "u", "pin": "A", "node": "n", "margin_v": margin,
+                           "bound_v": None, "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": bump, "receivers_v": {"u/A": bump},
+                          "receivers_level_v": {"u/A": level}, "receiver_level_max_v": level})
+    return level, case["verdict"]
+
+
+def test_simulated_receiver_is_judged_on_its_absolute_level_against_the_liberty_threshold():
+    # Liberty levels of the sky130 ff_n40C_1v95 kind: VIL 0.39, VIH 1.56 at VDD 1.95 -> 0.39 from each rail.
+    lib = {"voltage": 1.95, "levels": {"input_voltage": {"G": {"vil": 0.39, "vih": 1.56}},
+                                        "output_voltage": {"G": {"vol": 0.195, "voh": 1.755}}}}
+    low, high = (glitch.library_margin(lib, {"input_voltage": "G"}, s) for s in ("low", "high"))
+    assert low == pytest.approx(0.39) and high == pytest.approx(0.39)
+    # Low victim, quiet at 0.05 V: a bump to 0.30 V stays below VIL; a bump to 0.45 V crosses it.
+    assert _judged_by_waveform([0.05, 0.12, 0.30, 0.10, 0.05], "low", low) == (pytest.approx(0.30), "PASS")
+    assert _judged_by_waveform([0.05, 0.20, 0.45, 0.10, 0.05], "low", low) == (pytest.approx(0.45), "FAIL")
+    # The quiet level counts: 0.05 + a 0.37 V bump reaches 0.42 V > VIL although the bump alone is < 0.39.
+    assert _judged_by_waveform([0.05, 0.42, 0.05], "low", low) == (pytest.approx(0.42), "FAIL")
+    # High victim, quiet at 1.90 V: a dip to 1.65 V stays above VIH (0.30 from VDD); a dip to 1.50 V does not.
+    assert _judged_by_waveform([1.90, 1.80, 1.65, 1.90], "high", high) == (pytest.approx(0.30), "PASS")
+    assert _judged_by_waveform([1.90, 1.70, 1.50, 1.90], "high", high) == (pytest.approx(0.45), "FAIL")
+
+
+def test_a_load_cell_without_output_or_state_is_not_a_receiver():
+    pin = lambda d: {"direction": d, "function": None}  # noqa: E731
+    diode = {"pins": {"DIODE": pin("input")}, "state": {}}
+    inv = {"pins": {"A": pin("input"), "Y": {"direction": "output", "function": "!A"}}, "state": {}}
+    flop = {"pins": {"D": pin("input"), "CLK": pin("input")}, "state": {"IQ": {"kind": "ff"}}}
+    assert not glitch.logic_receiver(diode)
+    assert glitch.logic_receiver(inv) and glitch.logic_receiver(flop)
+    libs = [{"cells": {"DIODE": diode, "INV": inv}}]
+    sink = lambda c, i: {"node": f"{i}:A", "inst": i, "cell": c, "pin": "DIODE" if c == "DIODE" else "A"}  # noqa: E731
+    spef = {"nets": {"mixed": {"driver": {"cell": "INV"}, "sinks": [sink("DIODE", "d1"), sink("INV", "u1")]},
+                     "diode_only": {"driver": {"cell": "INV"}, "sinks": [sink("DIODE", "d2")]},
+                     "unknown": {"driver": {"cell": "INV"}, "sinks": [sink("MYSTERY", "m1")]}}}
+    assert [r for _, r in glitch.logic_loads(spef["nets"]["mixed"], libs)] == [False, True]
+    # An unknown cell stays a receiver (its case needs a margin, else NOT_MEASURED).
+    assert [r for _, r in glitch.logic_loads(spef["nets"]["unknown"], libs)] == [True]
+    counts = glitch.non_receiver_loads(spef, libs)
+    assert counts["non_receiver_pins"] == 2 and counts["nets_without_receiver"] == 1
+
+
 def test_no_driver_arc_falls_back_to_the_capacitive_divider(tmp_path):
     libs = [library(tmp_path)]
     text = SPEF.replace("*I *3:Y O *D INV", "*I *3:Y O *D NAND2")
