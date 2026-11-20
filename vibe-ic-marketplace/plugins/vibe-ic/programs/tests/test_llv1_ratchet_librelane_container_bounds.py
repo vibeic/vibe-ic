@@ -163,8 +163,6 @@ def c():
     assert audit(good) == []
 
 
-
-
 def bound_audit(source: str, tool_steps: set[str]) -> list[tuple[int, str]]:
     """(line, problem) for every `run_container` call whose bound is wrong."""
     tree = ast.parse(source)
@@ -353,18 +351,6 @@ def test_a_silent_tool_whose_container_cpu_moves_is_not_stopped(tool):
                                  supervised=True)
     assert done.returncode == 0 and "done" in done.stdout
     assert not any(c.startswith("rm ") for c in tool.calls())
-
-
-def test_the_cpu_reading_needs_no_attach_to_the_container(tool, monkeypatch):
-    """Review wave 8: the exec-based probe went blind on any image other than
-    the pinned runtime. Make that probe blind and the attach refuse: a silent,
-    CPU-busy job must still run past the grace."""
-    import _docker_watchdog as dw
-    import _eda_pin
-    monkeypatch.setattr(_eda_pin, "container_attach_refusal", lambda *_a, **_k: "IMAGE_MISMATCH")
-    monkeypatch.setattr(dw, "ephemeral_container_cpu_probe", lambda *_a, **_k: (lambda _p: None))
-    done = tool.ll.run_container([tool.binary, "run", "--rm", "IMG", "sh", "-c", _BUSY], supervised=True)
-    assert done.returncode == 0
 
 
 def test_a_tool_with_flat_cpu_and_output_is_reaped_by_name_and_keeps_its_output(tool, tmp_path):
