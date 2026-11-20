@@ -101,10 +101,14 @@ def test_x_sources_are_the_register_bits_never_known_since_reset_release(tmp_pat
 
     dump = tmp_path / "replay.vcd"
     dump.write_text(DUMP)
-    x_out, candidates = x_sources(dump, [("o", 1)], 1)
-    assert x_out == {"o": "0"}
+    failing, x_out, candidates = x_sources(dump, [("o", 1)], 1)
+    assert failing == 2 and x_out == {"o": "0"}
     # stale[1:0] and sub.deep[0] stay X from release (step 1) to the last step; late and busy become known.
     assert candidates == {"stale": "1:0", "sub.deep": "0"}
+    # A witness that runs one step past the violation: the failing step is still the first X step.
+    dump.write_text(DUMP.replace("#30000\n", "#30000\n0!\n#40000\n"))
+    failing, x_out, candidates = x_sources(dump, [("o", 1)], 1)
+    assert failing == 2 and x_out == {"o": "0"} and candidates == {"stale": "1:0", "sub.deep": "0"}
 
 
 def _project(tmp_path):

@@ -13,9 +13,9 @@ minutes.
 
 WHAT. The witness's input values per step drive the selected top in a generated
 testbench (the documented reset is held for the proof's reset steps, as the
-proof wrapper does). At the failing step (the witness's last step) the replay
+proof wrapper does). At the failing step (the first step a checked output is X) the replay
 lists every output bit that is X and every register bit that has been X at
-every step since reset release: state that reset and the stimulus never
+every step from reset release to it: state that reset and the stimulus never
 initialised, i.e. the X-source candidates.
 
 LIMIT. Simulation resolves an X-valued branch condition to one side, so it can
@@ -168,30 +168,37 @@ def _ranges(bits):
 
 
 def x_sources(dump, outputs, release):
-    """(X output bits at the last step, register bits X at every step from `release` to the last step)."""
+    """(failing step, X output bits there, register bits X at every step from `release` to it).
+
+    The failing step is the first step from `release` at which a checked output
+    has an X bit (a witness can run past the violation); without one, the last."""
     ids, changes, unit = parse_vcd(dump)
     if not changes:
-        return {}, {}
+        return None, {}, {}
     period = _step_units(unit)
-    last = changes[-1][0] // period - 1
+    last = max(changes[-1][0] // period - 1, 0)
     # Each step: inputs applied at the step start, the rising edge half a period later.
-    samples = {step: at(changes, step * period + period // 2 - 1) for step in range(max(last, 0) + 1)}
-    window = [samples[k] for k in sorted(samples) if release <= k <= last] or [samples[last]]
+    samples = {step: at(changes, step * period + period // 2 - 1) for step in range(last + 1)}
     root = min((scope for entries in ids.values() for scope, *_ in entries), key=len)
     output_names = {name for name, _ in outputs}
-    x_out, candidates = {}, {}
+    ports = [(ident, name, width) for ident, entries in ids.items() for scope, name, width, _ in entries
+             if scope == root and name.partition("[")[0] in output_names]
+    failing = next((step for step in range(min(release, last), last + 1)
+                    if any(_bits(name, width, samples[step].get(ident)) for ident, name, width in ports)), last)
+    x_out = {}
+    for ident, name, width in ports:
+        bits = _bits(name, width, samples[failing].get(ident))
+        if bits:
+            x_out[name.partition("[")[0]] = _ranges(bits)
+    window = [samples[k] for k in range(min(release, failing), failing + 1)]
+    candidates = {}
     for ident, entries in ids.items():
         for scope, name, width, kind in entries:
-            base = name.partition("[")[0]
-            if scope == root and base in output_names:
-                bits = _bits(name, width, samples[last].get(ident))
-                if bits:
-                    x_out[base] = _ranges(bits)
             if kind in _STATE_TYPES:
                 always = set.intersection(*(_bits(name, width, values.get(ident)) for values in window))
                 if always:
-                    candidates[".".join([*scope[len(root):], base])] = _ranges(always)
-    return x_out, dict(sorted(candidates.items()))
+                    candidates[".".join([*scope[len(root):], name.partition("[")[0]])] = _ranges(always)
+    return failing, x_out, dict(sorted(candidates.items()))
 
 
 def replay(proof, directory, commands, files, top, parameters, inputs, outputs, levels, reset_steps):
@@ -223,15 +230,15 @@ def replay(proof, directory, commands, files, top, parameters, inputs, outputs, 
             report["detail"] = "witness replay not run: Icarus Verilog " + (
                 "is unavailable" if built is None else "could not build or run the testbench")
         else:
-            x_out, candidates = x_sources(dump, outputs, reset_steps)
-            report.update(replayed=True, failing_step=len(steps) - 1, x_outputs=x_out, x_source_candidates=candidates)
+            failing, x_out, candidates = x_sources(dump, outputs, reset_steps)
+            report.update(replayed=True, failing_step=failing, x_outputs=x_out, x_source_candidates=candidates)
             shown = "; ".join(f"{name}[{bits}]" for name, bits in list(candidates.items())[:12])
             report["detail"] = (
                 (f"witness replay (4-state simulation) reproduces X on "
                  + ", ".join(f"{name}[{bits}]" for name, bits in sorted(x_out.items()))
                  if x_out else "witness replay (4-state simulation) does not show the failing output X "
                  "(simulation resolves X-valued conditions to one side; not evidence of a clean design)")
-                + f" at step {len(steps) - 1}; {len(candidates)} register(s) X at every step since reset release"
+                + f" at step {failing}; {len(candidates)} register(s) X at every step from reset release to it"
                 + (f": {shown}" + (" ..." if len(candidates) > 12 else "") if candidates else ""))
     (directory / REPORT).write_text(json.dumps(report, indent=2) + "\n")
     return report
