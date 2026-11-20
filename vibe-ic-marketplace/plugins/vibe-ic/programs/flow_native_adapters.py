@@ -1552,7 +1552,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return final_patterns(project, work, state=state, config=config)
     if tool.get("adapter") in {"security_requirements", "implemented_security"}:
         from flow_security import requirements
-        return requirements(project, work, tool)
+        return requirements(project, work, tool, route)
     if tool.get("adapter") == "safety_injection":
         from flow_safety import injection
         return injection(project, work, tool)

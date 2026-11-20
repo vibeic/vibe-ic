@@ -161,7 +161,14 @@ def declared_checks(project, *, config=None, metrics=None):
     return checks
 
 
-def requirements(project, directory, tool):
+def route_target(route):
+    """'ic' or 'ip' for a delivery route (the signoff-input route mapping), else None."""
+    target = (route or {}).get("delivery_target")
+    return "ic" if target in {"gds", "shippable_gds", "foundry_handoff"} else (
+        "ip" if target == "ip_hardmacro" else None)
+
+
+def requirements(project, directory, tool, route=None):
     from flow_native_adapters import Commands, formal
 
     commands = Commands(directory)
@@ -171,7 +178,13 @@ def requirements(project, directory, tool):
     paths = [Path(path) if Path(path).is_absolute() else project / path
              for path in tool.get("properties", [])]
     if not paths:
-        paths = sorted((project / shipped).glob("*.sby")) + sorted((project / root).glob("*.sby"))
+        # Decks shared by both routes, then the decks of this delivery route only
+        # (<shipped>/ic or <shipped>/ip): a route's own integration (an IC chip
+        # wrapper, the hard macro's full interface) is verified on that route.
+        target = route_target(route)
+        paths = (sorted((project / shipped).glob("*.sby"))
+                 + (sorted((project / shipped / target).glob("*.sby")) if target else [])
+                 + sorted((project / root).glob("*.sby")))
     if not paths:
         return commands.result(detail=f"No security property .sby decks in {shipped} or {root}; a generic reset proof does not measure security.")
     result = formal(project, directory, {**tool, "properties": paths, "x_after_reset": False}, commands)
