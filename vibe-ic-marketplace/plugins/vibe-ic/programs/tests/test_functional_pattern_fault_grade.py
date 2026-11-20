@@ -1,0 +1,118 @@
+"""No scan: the functional suite's chip-pin trace becomes a tester program that Icarus fault-grades."""
+import gzip
+import json
+import shutil
+
+import production_test_fault_grade as grader
+import pytest
+
+NETLIST = """module chip (clk, rst, d, q);
+  input clk;
+  input rst;
+  input [1:0] d;
+  output q;
+  INV i0 (.I(rst), .ZN(rn));
+  AND2 g0 (.A1(d[0]), .A2(rn), .Z(n1));
+  AND2 g1 (.A1(n1), .A2(d[1]), .Z(n2));
+  DFF f0 (.CLK(clk), .D(n2), .Q(q));
+endmodule
+"""
+MODELS = """module INV(input I, output ZN); assign ZN = ~I; endmodule
+module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
+module DFF(input CLK, input D, output reg Q); always @(posedge CLK) Q <= D; endmodule
+"""
+LOGIC = {"INV": {"outputs": {"ZN"}}, "AND2": {"outputs": {"Z"}}, "DFF": {"outputs": {"Q"}}}
+SDC = "create_clock -name clk -period 10 [get_ports clk]\nset_output_delay 2 -clock clk [get_ports q]\n"
+PORTS = [{"name": "clk", "direction": "input", "left": None, "right": None},
+         {"name": "rst", "direction": "input", "left": None, "right": None},
+         {"name": "d", "direction": "input", "left": 1, "right": 0},
+         {"name": "q", "direction": "output", "left": None, "right": None}]
+
+
+def _vcd(path, stimulus, *, late_q=False):
+    """A zero-delay chip-pin trace (1 ps ticks): clock period 10 ns, inputs 2 ns after each rise."""
+    lines = ["$timescale", "  1ps", "$end", "$scope module tb $end", "$scope module dut $end",
+             "$var wire 1 ! clk $end", "$var wire 1 \" rst $end", "$var wire 2 # d [1:0] $end",
+             "$var wire 1 $ q $end", "$upscope $end", "$upscope $end", "$enddefinitions $end",
+             "#0", "0!", "x\"", "bxx #", "x$"]
+    q = "x"
+    for cycle, (rst, d) in enumerate(stimulus):
+        rise = cycle * 10000 + 5000
+        if cycle:
+            lines += [f"#{rise}", "1!"]
+            q = "0" if previous[0] else str(int(previous[1] == "11"))
+            lines.append(f"{q}$" if not late_q else "")
+            if late_q:
+                lines += [f"#{rise + 8000}", f"{q}$"]
+        lines += [f"#{rise + 2000}", f"{rst}\"", f"b{d} #", f"#{rise + 5000 if cycle else 10000}", "0!"]
+        previous = (rst, d)
+    lines.append(f"#{len(stimulus) * 10000 + 5000}")
+    with gzip.open(path, "wt") as stream:
+        stream.write("\n".join(line for line in lines if line) + "\n")
+    return {"vcd": str(path), "scope": "tb/dut"}
+
+
+STIMULUS = [(1, "00"), (0, "11"), (0, "11"), (0, "10"), (0, "11"), (1, "11"), (0, "00")]
+
+
+def test_trace_becomes_drive_events_and_one_strobe_per_clock_rise(tmp_path):
+    program, facts = grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], PORTS, SDC, {"clk": 10e-9})
+    (cycle,) = program["cycles"]
+    pins = {json.loads(pin["name"]): pin["events"] for pin in cycle["pins"]}
+    assert set(pins) == {"clk", "rst", "d[0]", "d[1]", "q"} and not program["scan_chains"]
+    assert pins["rst"][0] == {"event": "U", "time": "7000ps"}
+    assert [event["event"] for event in pins["clk"]][:3] == ["D", "U", "D"]
+    # q is compared 8 ns (period - output delay) after every rise; X before the first rise is not compared.
+    assert [event["time"] for event in pins["q"]][:2] == ["23000ps", "33000ps"]
+    assert facts["strobes"] == len(pins["q"]) == len(STIMULUS) - 1 and facts["masked_strobes"] == 0
+
+
+def test_an_output_changing_at_its_strobe_is_not_compared(tmp_path):
+    _, facts = grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS, late_q=True)], PORTS, SDC,
+                                         {"clk": 10e-9})
+    with pytest.raises(ValueError, match="no output compare"):
+        grader.functional_program([_vcd(tmp_path / "b.vcd.gz", STIMULUS[:1])], PORTS, SDC, {"clk": 10e-9})
+    # Every strobe where q changes exactly then is dropped; the ones where q holds its value stay.
+    assert facts["masked_strobes"] == 5 and facts["strobes"] + facts["masked_strobes"] == len(STIMULUS) - 1
+
+
+@pytest.mark.parametrize("clocks", [{}, {"clk": 10e-9, "rst": 10e-9}])
+def test_the_program_needs_exactly_one_declared_clock(tmp_path, clocks):
+    with pytest.raises(ValueError, match="one declared port clock"):
+        grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], PORTS, SDC, clocks)
+
+
+def test_functional_program_is_fault_graded_fresh_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(MODELS)
+    (tmp_path / "chip.v").write_text(NETLIST)
+    traces = [_vcd(tmp_path / "a.vcd.gz", STIMULUS), _vcd(tmp_path / "b.vcd.gz", STIMULUS[:3])]
+    program, facts = grader.functional_program(traces, PORTS, SDC, {"clk": 10e-9})
+    expanded = tmp_path / "program.json"
+    expanded.write_text(json.dumps(program))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], expanded, tmp_path / "work",
+                          jobs=2, logic=LOGIC, fresh=True)
+    assert report["compile_exit"] == 0, (tmp_path / "work/compile.log").read_text()
+    assert report["status"] == "PASS" and report["fresh_replay"] is True
+    assert report["fault_free"] == {"exit": 0, "checks": facts["strobes"], "mismatches": 0}
+    assert report["ungraded_faults"] == 0 and sum(map(len, report["classes"].values())) == report["faults"]
+    detected = set(report["classes"]["detected"])
+    assert {"q sa0", "q sa1", "g1.A2 sa0", "g0.A1 sa0", "i0.ZN sa0"} <= detected
+    # The suite never drives d[1]=0 while d[0]=1 and reset is low: g1.A2 stuck-at-1 is a real escape.
+    assert "g1.A2 sa1" not in detected
+    # A detection stops its simulation at the first hard mismatch.
+    log = (tmp_path / "work/vvp_0_0.log").read_text()
+    assert "FAULT_GRADE 0 " in log
+
+
+def test_a_suite_whose_trace_disagrees_with_the_netlist_grades_nothing_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(MODELS.replace("Q <= D", "Q <= ~D"))
+    (tmp_path / "chip.v").write_text(NETLIST)
+    program, _ = grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], PORTS, SDC, {"clk": 10e-9})
+    (tmp_path / "program.json").write_text(json.dumps(program))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json",
+                          tmp_path / "work", jobs=2, logic=LOGIC, fresh=True)
+    assert report["status"] == "FAIL" and "classes" not in report

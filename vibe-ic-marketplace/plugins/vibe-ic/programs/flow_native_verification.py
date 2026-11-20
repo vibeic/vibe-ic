@@ -1463,6 +1463,8 @@ def gls(project, directory, tool, commands, *, state, config):
             previous.get("corner") == corner and previous.get("status") == "PASS"
             and previous.get("activity", {}).get("status") == "PASS"
             and previous["activity"].get("scope_verified") for previous in rows))
+        # The chip-pin waveform of the suite at one named corner (the functional tester program's source).
+        port_trace = tool.get("trace_ports") == corner
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
@@ -1557,8 +1559,8 @@ def gls(project, directory, tool, commands, *, state, config):
                     reports.append(entry)
                     clock_ports = {port.name for port in ports if port.width == 1}
                     if set(clocks["clocks_s"]) <= clock_ports:
-                        targets = ("dut" if dump_activity else
-                                   ", ".join(f"dut.\\{name} " for name in clocks["clocks_s"]))
+                        targets = ("dut" if dump_activity else ", ".join(f"dut.\\{name} " for name in (
+                            [port.name for port in ports] if port_trace else clocks["clocks_s"])))
                         depth = 1 if dump_activity else 0
                         dump = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
                                 f'  $dumpvars({depth}, {targets});\nend\n'
@@ -1610,6 +1612,9 @@ def gls(project, directory, tool, commands, *, state, config):
                         shutil.copyfileobj(source, destination)
                     clock_trace.unlink()
                     reports.append(compressed)
+                    if port_trace:
+                        row["port_trace"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
+                                             "sdc": str(sdc) if sdc else None, "sdf": str(sdf)}
                     if dump_activity:
                         row["activity"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
                                            "vcd_sha256": trace_sum,
@@ -1829,11 +1834,14 @@ def gls(project, directory, tool, commands, *, state, config):
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
             observe_clock_trace = bool(clock_trace)
-            if dump_activity:
+            if dump_activity or port_trace:
                 clock_trace = work / "flow_clocks.vcd"
             if clock_trace:
+                if port_trace:
+                    from _specrtl_common import parse_rtl_ports
+                    traced = [port.name for port in parse_rtl_ports(signal_text, top)[1]]
                 targets = (instance if dump_activity else
-                           ", ".join(f"{instance}.\\{port} " for port in clocks["clocks_s"]))
+                           ", ".join(f"{instance}.\\{port} " for port in (traced if port_trace else clocks["clocks_s"])))
                 depth = 1 if dump_activity else 0
                 probe = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
                          f'  $dumpvars({depth}, {targets});\nend\n'
@@ -1903,6 +1911,9 @@ def gls(project, directory, tool, commands, *, state, config):
                             shutil.copyfileobj(source, destination)
                         clock_trace.unlink()
                         reports.append(compressed)
+                        if port_trace:
+                            row["port_trace"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
+                                                 "sdc": str(sdc) if sdc else None, "sdf": str(sdf)}
                         if dump_activity:
                             row["activity"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
                                                "vcd_sha256": trace_sum,
