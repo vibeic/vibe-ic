@@ -393,7 +393,7 @@ def _declared_scenario_project(root, *, width=8, order="LSB_first",
     rtl.joinpath("neutral_serial.v").write_text(f"""`timescale 1ns/1ps
 module neutral_serial(input clk,rst,input [{width-1}:0] x,input y,output reg p);
 integer idx=0;
-always @(posedge clk) begin
+always @(posedge clk{" or posedge rst" if mode == "async_reset" else ""}) begin
  if ({reset}) begin idx<=0; p<=0; end
  else begin p<={inv}(x[{bit}] & y); idx <= (idx=={width-1})?0:idx+1; end
 end
@@ -480,13 +480,15 @@ def test_declared_arithmetic_scenarios_gain_only_actual_native_credit(
 @pytest.mark.parametrize("mode,latency,stale,expected", [
     ("wrong_product",0,False,"FAIL"),("ignored_reset",0,False,"FAIL"),
     ("good",1,False,"FAIL"),("good",0,True,"NOT_MEASURED"),
+    # A reset that acts between edges is caught by the between-edge pulse.
+    ("async_reset",0,False,"FAIL"),
 ])
 def test_generated_arithmetic_scenario_controls_remain_falsifiable(
         tmp_path,mode,latency,stale,expected):
     root=tmp_path/"neutral"
     cases=_declared_scenario_project(root,mode=mode,latency=latency)
     measured=_scenario_icarus_execution(root,cases,stale=stale)
-    row=measured["reset_situations"] if mode=="ignored_reset" else measured["operand_limits"]
+    row=measured["reset_situations"] if mode in ("ignored_reset","async_reset") else measured["operand_limits"]
     assert row["verdict"]==expected, row
 
 
@@ -912,3 +914,83 @@ def test_non_dft_scenario_bytes_match_main(tmp_path):
     main_bytes = (Path(__file__).parent / 'fixtures/non_dft_arithmetic_scenario.v').read_bytes()
     assert [line.rstrip(b' \t') for line in generated.encode().split(b'\n')] == [
         line.rstrip(b' \t') for line in main_bytes.split(b'\n')]
+
+
+_RESET_ARRIVAL_SDC = ("create_clock -name clk -period 10 [get_ports clk]\n"
+                      "set_input_delay -clock clk -max 2 [get_ports {rst}]\n"
+                      "set_input_delay -clock clk -min 0.0 [get_ports {rst}]\n")
+
+
+def _with_sdc(root, text):
+    sdc = root / "phase2/stage2/constraints"
+    sdc.mkdir(parents=True, exist_ok=True)
+    (sdc / "neutral.sdc").write_text(text)
+
+
+def test_between_edge_reset_pulse_is_placed_by_the_declared_reset_arrival(tmp_path):
+    """Asserted at the reset input's declared arrival after an edge and released at the
+    falling-edge drive point, the pulse is wide enough for a tester that places each
+    change at that arrival; with no declared arrival the 1-unit pulse is kept."""
+    import ate_pattern_gen as ate
+    root = tmp_path / 'p'
+    cases = _declared_scenario_project(root)
+    plain = aotg.emit_arithmetic_scenario_module(
+        'reset_case', aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[2]))
+    assert "begin rst=1'b1; #1; rst=1'b0; #1; end" in plain
+    _with_sdc(root, _RESET_ARRIVAL_SDC)
+    plan = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[2])
+    assert plan['observation']['reset_input_arrival_ns'] == 2.0
+    assert plan['observation']['input_delays_ns'] == {}
+    text = aotg.emit_arithmetic_scenario_module('reset_case', plan)
+    assert "  if(pulse>0 && k==pulse) rst=1'b0;" in text
+    assert "  if(pulse>0 && k+1==pulse) rst <= #(2) 1'b1;\n  @(negedge clk);" in text
+    assert "#1; rst=1'b0; #1;" not in text
+    # An arrival that leaves no pulse wider than itself before the drive point is refused.
+    late = json.loads(json.dumps(plan))
+    late['observation']['reset_input_arrival_ns'] = 2.5
+    with pytest.raises(ValueError, match='no between-edge reset pulse'):
+        aotg.emit_arithmetic_scenario_module('reset_case', late)
+    # The waveform it makes (period 10, edges at 5/15/25, release at the falling edge)
+    # survives the declared arrival of 2; the 1-unit pulse after the drive point does not.
+    def vcd(changes):
+        lines = ['$timescale 1ns $end', '$scope module t $end', '$var reg 1 ! clk $end',
+                 '$var reg 1 " rst $end', '$var wire 1 # p $end', '$upscope $end', '$enddefinitions $end',
+                 '#0', '0!', '0"', '0#']
+        events = {t: [f'{v}!'] for t, v in [(5, 1), (10, 0), (15, 1), (20, 0), (25, 1)]}
+        for t, v in changes:
+            events.setdefault(t, []).append(f'{v}"')
+        for t in sorted(events):
+            lines += [f'#{t}', *events[t]]
+        path = tmp_path / f'{len(changes)}-{changes[0][0]}.vcd'
+        path.write_text('\n'.join(lines) + '\n')
+        return path
+    cols = {'drive': [('clk', '!', 1), ('rst', '"', 1)], 'expect': [('p', '#', 1)], 'bidir': []}
+    rows = lambda path: list(ate.vector_rows(path, cols, {'"': 2}, {}, None, [5, 15, 25]))
+    assert rows(vcd([(7, 1), (10, 0)]))
+    with pytest.raises(ValueError, match='narrower than the declared arrival'):
+        rows(vcd([(10, 1), (11, 0)]))
+
+
+@pytest.mark.parametrize("mode,expected", [("good", "PASS"), ("async_reset", "FAIL")])
+def test_arrival_placed_reset_pulse_runs_natively(tmp_path, mode, expected):
+    root = tmp_path / "neutral"
+    cases = _declared_scenario_project(root, mode=mode)
+    _with_sdc(root, _RESET_ARRIVAL_SDC)
+    measured = _scenario_icarus_execution(root, cases)
+    assert measured["reset_situations"]["verdict"] == expected, measured["reset_situations"]
+    if mode == "good":
+        assert {k: v["verdict"] for k, v in measured.items()} == {c["name"]: "PASS" for c in cases}, measured
+
+
+@pytest.mark.parametrize("output_delay", [4, 6])
+def test_good_sync_reset_design_passes_reset_situations(tmp_path, output_delay):
+    """Reviewer negative test (rev-spm-close): a bench whose SDC output deadline is
+    earlier than mid-cycle (set_output_delay > T/2, no set_input_delay) still
+    measures a correct synchronous-reset design as PASS on every declared scenario,
+    including the between-edge reset pulse. Native Icarus."""
+    root = tmp_path / "neutral"
+    cases = _declared_scenario_project(root)
+    _with_sdc(root, "create_clock -name clk -period 10 [get_ports clk]\n"
+                    f"set_output_delay {output_delay} -clock clk [get_ports p]\n")
+    measured = _scenario_icarus_execution(root, cases)
+    assert {k: v["verdict"] for k, v in measured.items()} == {c["name"]: "PASS" for c in cases}, measured

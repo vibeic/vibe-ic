@@ -1732,8 +1732,17 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         unit_s = float(units[-1][0] or 1) * _UNIT_S[units[-1][1]] if units else 1e-9
         arrivals = bench_input_delays('`timescale 1ns/1ps',
             {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
+        # The reset input's latest declared arrival places the between-edge
+        # reset pulse; without one the bench keeps its 1-unit pulse.
+        try:
+            reset_arrival = sdc_constraints.bench_input_timing(
+                text, [ports.get(spec['rst'], spec['rst'])], ports.get(spec['clk'], spec['clk']),
+                period)['input_arrival_ns'] if spec.get('rst') else None
+        except (ValueError, KeyError, IndexError):
+            reset_arrival = None
         return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
                 'input_delays_ns': {name: float(value) for name, value in arrivals.items()},
+                **({'reset_input_arrival_ns': reset_arrival} if reset_arrival is not None else {}),
                 **({'derived': derived} if derived else {})}, ''
 
     declaration = _read_json(declaration_path) or {}
@@ -2168,6 +2177,24 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     rearm = int(framing['transaction_rearm'] == 'clocked_reset')
     reset_cycles = framing['rearm_reset_cycles']
     lsb = framing['bit_order'] == 'LSB'
+    # A between-edge reset pulse must be applicable by a tester that places each
+    # input change at its declared SDC arrival: asserted at the reset input's
+    # declared arrival after a capturing edge and released at the next drive
+    # point (the falling edge), it is half a period minus that arrival wide, and
+    # the arrival must be narrower than that or no usable pulse exists. Without a
+    # declared reset arrival, or when inputs already launch at their arrivals,
+    # the pulse stays one unit after the drive point.
+    reset_arrival = observation.get('reset_input_arrival_ns')
+    if reset_arrival is not None and not arrivals:
+        width = Decimal(str(observation['clock_period_ns'])) / 2 - Decimal(str(reset_arrival))
+        if not 0 < Decimal(str(reset_arrival)) < width:
+            raise ValueError(f'the declared reset arrival {reset_arrival} ns leaves no between-edge reset pulse '
+                             f'wider than it before the falling-edge drive point')
+        pulse_assert = [f"  if(pulse>0 && k+1==pulse) {rst} <= #({_time_literal_ns(reset_arrival)}) 1'b{on};"]
+        pulse_release = f"  if(pulse>0 && k==pulse) {rst}=1'b{off};"
+    else:
+        pulse_assert = []
+        pulse_release = f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end"
     # A 10000-pair plan exceeds native lexer comment-line limits. Keep the
     # exact JSON as short comment chunks; the same reader joins them losslessly.
     encoded_plan = json.dumps(plan, sort_keys=True)
@@ -2239,10 +2266,10 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
                   f' if(reset_first) clear_state({reset_cycles});', f' {par}=av[v];',
                   ' for(k=0;k<N+L;k=k+1) begin',
                   f"  {sin}=(k<N) ? bv[v][{'k' if lsb else 'N-1-k'}] : 0;",
-                  f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end",
+                  pulse_release,
                   f'  @(posedge {clk});', '  pending_observers=pending_observers+1;',
                   f"  fork observe_product(k,gv[v][{'k-L' if lsb else 'N-1-(k-L)'}]); join_none",
-                  f'  @(negedge {clk});', ' end', 'end endtask',
+                  *pulse_assert, f'  @(negedge {clk});', ' end', 'end endtask',
                   'task interrupted(input integer v,input integer position,input integer holds); begin',
                   f' {par}=~av[v];', ' for(a=0;a<position;a=a+1) begin',
                   f"  {sin}=~bv[v][{'a' if lsb else 'N-1-a'}];",
@@ -2261,8 +2288,8 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
                   f' if(reset_first) clear_state({reset_cycles});', f' {par}=av[v];',
                   ' for(k=0;k<N+L;k=k+1) begin',
                   f"  {sin}=(k<N) ? bv[v][{'k' if lsb else 'N-1-k'}] : 0;",
-                  f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end",
-                  f'  @(posedge {clk}); #{sample};', '  if(k>=L) begin',
+                  pulse_release,
+                  f'  @(posedge {clk});', *pulse_assert, f'  #{sample};', '  if(k>=L) begin',
                   f"   if({sout} !== gv[v][{'k-L' if lsb else 'N-1-(k-L)'}]) begin",
                   '    errors=errors+1;', f'    $display("FAIL: {module_name} fixed-window bit=%0d",k-L);',
                   '   end', '   comparisons=comparisons+1;', '  end',
