@@ -64963,6 +64963,18 @@ _RE_RESET_PORT_v1_6_316 = re.compile(
 )
 
 
+def _reset_port_naming_convention(name: str) -> Optional[Dict[str, str]]:
+    """flow/rtl_conventions.json#reset_port_naming for one top port, or None."""
+    try:
+        rule = json.loads((Path(__file__).resolve().parents[1] / "flow/rtl_conventions.json")
+                          .read_text())["reset_port_naming"]
+    except (OSError, ValueError, KeyError):
+        return None
+    if not re.fullmatch(rule["pattern"], name):
+        return None
+    return {"polarity": rule["polarity"]}
+
+
 def _v1_6_316_reset_polarity(name_lc: str) -> str:
     """v1.6.316 — for #215 P3 ORGANIC. Active-low if the port name
     uses 'n' as a polarity marker. Covers the conventional shapes:
@@ -65330,7 +65342,10 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
             # legacy `_RE_RESET_PORT_v1_6_311` (kept above as a
             # historical marker) missed `_ni` entirely.
             declared = declared_resets.get(name_raw)
-            if not declared and not _RE_RESET_PORT_v1_6_316.match(name_lc):
+            # flow/rtl_conventions.json#reset_port_naming: rst_<domain>_n[i].
+            domain_reset = (not declared and not _RE_RESET_PORT_v1_6_316.match(name_lc)
+                            and _reset_port_naming_convention(name_raw))
+            if not declared and not domain_reset and not _RE_RESET_PORT_v1_6_316.match(name_lc):
                 continue
             if name_raw in seen:
                 continue
@@ -65339,14 +65354,16 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
             # correctly resolves `rstn_i` → active_low (was
             # active_high under the v1.6.311 substring heuristic).
             polarity = (declared.get("polarity", "unknown") if declared
+                        else domain_reset["polarity"] if domain_reset
                         else _v1_6_316_reset_polarity(name_lc))
+            rule = "reset_port_naming" if domain_reset else "reset_port_name_polarity"
             resets.append({
                 "name": name_raw,
                 "polarity": polarity,
                 **({"sync": declared.get("sync", "unknown"),
                     "semantic_provenance": declared.get("semantic_provenance", {})}
                    if declared else {"semantic_provenance": {"polarity": {
-                       "kind": "convention", "rule": "reset_port_name_polarity"}}}),
+                       "kind": "convention", "rule": rule}}}),
                 "extraction_strategy":
                     "l9_top_port_reset_derive",
             })

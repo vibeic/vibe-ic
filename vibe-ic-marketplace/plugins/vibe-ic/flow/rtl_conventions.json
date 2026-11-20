@@ -322,5 +322,16 @@
       "binding": "Expressed only at a declared signal: declaration.json instruction_fetch.address (fetch address, checked when instruction_fetch.valid). Without that binding the exclusion stays unexpressed. A declared data_access binding is not used.",
       "vacuity": "Covers: each store encoding of the declared ISA (sw, sh, sb) is fetched and the declared write strobe is then active."
     }
+  },
+  "reset_port_naming": {
+    "authority": "Leader ruling 2026-11-20 (general naming convention; applied only to top ports the documents and the declaration do not already classify).",
+    "rule": "A top input named rst_<domain>_n or rst_<domain>_ni (one or more lower-case alphanumeric name parts between the rst_ prefix and the _n / _ni suffix) is an active-low reset of that domain. The plain rst_ni / rst_n is the primary reset and is matched by the existing reset shape.",
+    "pattern": "^rst(?:_[a-z0-9]+)+_ni?$",
+    "polarity": "active_low",
+    "sources": [
+      "lowRISC Verilog Coding Style Guide (github.com/lowRISC/style-guides, VerilogCodingStyle.md), Naming > Suffixes: \"If the signal is active low `_n` will be the first suffix\"; \"Guidance suffixes are added together and not separated by additional `_` characters (`_ni` not `_n_i`)\"; Basic Template: `input rst_ni`.",
+      "OpenTitan Comportability Specification (doc/contributing/hw/comportability/README.md), Clocking: \"Each dictionary (called a clocking item) defines a clock and reset signal.\" \"Resets within the design are asynchronous active low\"; examples rst_fixed_n, rst_n, rst_lowpower_n."
+    ],
+    "disclosure": "Phase 1 marks each such reset with semantic_provenance polarity {kind: convention, rule: reset_port_naming}; the X-after-reset detail names every reset it held under this convention."
   }
 }

@@ -52,6 +52,25 @@ def documented_reset(project):
     return levels, cycles
 
 
+def convention_resets(project):
+    """Resets Phase 1 took from flow/rtl_conventions.json#reset_port_naming."""
+    from l8_clock_reset_waveform_emit import _records, _scopes
+
+    names = set()
+    for pattern in ("L8*.json", "L9*.json"):
+        for path in sorted((Path(project) / "phase1/generated_docs").glob(pattern)):
+            for scope in _scopes(json.loads(path.read_text())):
+                containers = [scope]
+                if isinstance(scope.get("clock_and_reset_waveform"), dict):
+                    containers.append(scope["clock_and_reset_waveform"])
+                for container in containers:
+                    for row in _records(container, "resets", "reset_domains"):
+                        rule = ((row.get("semantic_provenance") or {}).get("polarity") or {}).get("rule")
+                        if rule == "reset_port_naming" and (row.get("source_pin") or row.get("name")):
+                            names.add(row.get("source_pin") or row.get("name"))
+    return names
+
+
 def payload_strobes(project, outputs):
     """{payload output: (strobe output, active level)} from the interface declaration.
 
@@ -512,6 +531,11 @@ def prove(project, directory, commands, rtl_inputs):
                  + f"; vacuity covers (each store encoding fetched, then the write strobe active, within {COVER_DEPTH} steps): "
                  f"{cover_status}"
                  if "data" in fetch else "") + ".")
+    named = sorted(convention_resets(project) & set(levels))
+    if named:
+        detail += (" Resets held under convention flow/rtl_conventions.json#reset_port_naming "
+                   "(rst_<domain>_n[i], active low): " + ", ".join(named) + ".")
+        row["assumptions"].append("reset_port_naming: " + ", ".join(named) + " are active-low resets by name")
     if outside:
         detail += " OUT OF THIS PROOF SCOPE: " + "; ".join(
             f"{item['name']} ({item['reason']})" for item in row["out_of_scope_resets"]) + "."
