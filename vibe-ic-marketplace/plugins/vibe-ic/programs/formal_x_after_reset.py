@@ -444,6 +444,17 @@ def prove(project, directory, commands, rtl_inputs):
     status = words[0] if words else ""
     failed = unknown_after_reset((proof / "logfile.txt").read_text(errors="replace"), labels, status) \
         if (proof / "logfile.txt").is_file() else []
+    witness = None
+    if status == "FAIL" and failed:
+        # Diagnosis only: name the X sources of the counterexample; never a verdict.
+        from formal_x_witness_replay import REPORT, TESTBENCH, replay
+        try:
+            witness = replay(proof, output, commands, files, top, parameters, inputs, unknown, levels,
+                             2 * cycles if clock else cycles, watch=failed, qualified=qualified)
+        except Exception as exc:  # noqa: BLE001 -- a failed diagnosis leaves the proof row as it is
+            witness = {"replayed": False, "detail": f"witness replay not run: {exc!r}"}
+        if witness:
+            reports += [path for path in (output / REPORT, output / TESTBENCH) if path.is_file()]
     cover_status = None
     if "data" in fetch:
         cover_deck = output / "x_after_reset_cover.sby"
@@ -467,6 +478,10 @@ def prove(project, directory, commands, rtl_inputs):
                status=status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
                native_status=status, deck_path=str(deck), status_file=str(proof / "status"),
                checked_signals=len(labels), unknown_after_reset=failed)
+    if witness:
+        row["witness_replay"] = {key: witness[key] for key in
+                                 ("replayed", "failing_step", "x_outputs", "x_source_candidates", "detail")
+                                 if key in witness}
     row["assumptions"] = [
         f"reset stimulus: {', '.join(f'{name} held at {level}' for name, level in sorted(levels.items()))} "
         f"for {cycles} cycle(s); every flop starts X; afterwards every primary input is free but defined",
@@ -481,6 +496,7 @@ def prove(project, directory, commands, rtl_inputs):
     detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
               + (f"; X after reset: {', '.join(failed)}" if failed else "")
+              + (f"; {witness['detail']}" if witness else "")
               + ("; payload X accepted only while its strobe is known and inactive "
                  "(convention interface_payload_qualification, from the interface declaration): "
                  + ", ".join(f"{name} by {value[0]} (declared active {'high' if value[1] else 'low'})"

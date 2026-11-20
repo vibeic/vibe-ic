@@ -105,6 +105,21 @@ servile #(
 );
 ```
 
+## Misaligned loads and stores (with_c = 0, with_csr = 0)
+
+Upstream SERV supports misaligned loads and stores only with the C extension
+(`doc/servile.rst:44`) and detects and traps them only with `WITH_CSR`
+(`doc/modules.rst:107`, `:350`). Built with neither, a misaligned word store at
+offset 2 or 3 reaches the bus with `o_wb_sel = 1110` while only `4 - offset`
+bytes of rs2 were shifted into `serv_bufreg2`, so the selected lanes below the
+offset are written with stale data-register bytes (unknown after reset; an
+X-after-reset proof FAILs on the store-data port). The catalog ships the local
+erratum `errata/local-mem-if-misaligned-store-no-write.json`: a misaligned
+half/word access selects no byte lane, so such a store writes nothing; aligned
+accesses and byte stores are unchanged. When the documents do not exclude
+misaligned accesses and Zicsr is acceptable, `WITH_CSR = 1` gives the
+upstream-supported behaviour (a misalignment trap before any bus cycle).
+
 ## What Plugin still needs to author
 
 When Plugin selects SERV, it still authors:
