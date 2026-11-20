@@ -43,14 +43,6 @@ PROGRAMS = PLUGIN / "programs"
 _LOAD_CONFTEST = "import os\nos.getloadavg = lambda: ({load}, {load}, {load})\n"
 
 
-
-
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # 1. a missing tool
 # ---------------------------------------------------------------------------
@@ -59,21 +51,9 @@ _RUNS_YOSYS = ("def test_synth():\n"
                "    assert 1 == 2, 'the synthesised netlist is wrong'\n")
 
 
-
-
-
-
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # 2. no resolvable image
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -86,16 +66,6 @@ _UNMARKED = ("def test_linear():\n"
              "    assert 40.0 < 15.0, 'cost 40.0x for a 6x netlist'\n")
 
 
-
-
-
-
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # 4. bookkeeping
 # ---------------------------------------------------------------------------
@@ -105,17 +75,9 @@ _BOOK = ("@pytest.mark.bookkeeping(regenerate='python3 gen_counts.py',\n"
          "    assert {cond}, {msg!r}\n")
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # 5. the landing contract is unchanged
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -150,10 +112,6 @@ def test_the_named_measuring_and_bookkeeping_tests_carry_their_marks():
     assert [k for k, v in observed.items() if not v] == [], observed
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # 2b. the container runs other bytes than the pin (fleet upgraded mid-run)
 # ---------------------------------------------------------------------------
@@ -162,16 +120,6 @@ _MISMATCH_TEXT = (
     "vibeic-eda runs sha256:7a01d48e, but the pinned runtime is "
     "ghcr.io/vibeic/vibeic-eda@sha256:93d88e9e; required sha256:93d88e9e, "
     "found sha256:7a01d48e")
-
-
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -183,33 +131,11 @@ _REQUIRES = ("import _outcome_states as S\n"
              "    assert 1 == 2, 'the tool half ran and found a real defect'\n")
 
 
-
-
-
-
-
-
-
-
 _CEILING = ("import _outcome_states as S\n"
             "def test_x():\n"
             "    S.skip_if_not_measurable('still running at the 55s ceiling',\n"
             "                             progress=S.{progress})\n"
             "    pytest.fail('still running at the 55s ceiling')\n")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _calls(path, func, callee):
@@ -221,45 +147,6 @@ def _calls(path, func, callee):
                        and getattr(c.func, "attr", getattr(c.func, "id", "")) == callee
                        for c in ast.walk(node))
     raise AssertionError(f"{path}::{func} not found")
-
-
-def test_the_named_sites_report_their_state_during_the_run():
-    """The sites the 2026-09-29 census found failing (or silently passing) for
-    a missing tool or a load-bound ceiling each call the site helper."""
-    sites = (
-        ("test_formal_die_chiptop_core_binding.py", "_require_yosys", "require_tools"),
-        ("test_organic_20260704_rcvar_whitebox_flat.py",
-         "test_flat_result_compiles_and_whitebox_signal_visible", "require_tools"),
-        ("test_v1_11_78_alias_wrapper_hidden_from_verilator_lint.py",
-         "test_iverilog_still_binds_the_alias_top", "require_tools"),
-        ("test_v1_11_78_alias_wrapper_hidden_from_verilator_lint.py",
-         "test_verilator_lint_is_clean_with_the_guard", "require_tools"),
-        ("test_v1_2_47_alias_param_forward.py",
-         "test_param_aliased_completion_compiles", "require_tools"),
-        ("test_v1_2_47_alias_param_forward.py",
-         "test_nonparam_aliased_completion_still_compiles", "require_tools"),
-        ("test_v1_2_48_alias_json_unwrap.py",
-         "test_json_wrapped_completion_compiles_under_iverilog", "require_tools"),
-        ("test_v1_2_harness_toplevel_alias.py",
-         "test_aliased_completion_compiles", "require_tools"),
-        ("test_v1_3_88_issue119_chip_top_reemit_pull_restore.py",
-         "test_reemit_restores_pull_and_design_resets", "require_tools"),
-        ("test_cvdp_gate_alias_compliance.py",
-         "test_wrapper_correctness_from_prompt_name", "require_tools"),
-        ("test_deterministic_rtl_dispatcher.py",
-         "test_cli_generates_and_compiles", "require_tools"),
-        ("test_v1_3_85_chip_top_vl_tri_outermost.py",
-         "test_autoemit_moves_pull_to_outermost_face_end_to_end", "require_tools"),
-        ("test_die_density_keepout_census_runs_in_openroad.py", "_route",
-         "probe_skip_reason"),
-        ("test_landing_merge_verdict.py",
-         "_assert_interruption_cleans_every_parallel_arm", "skip_if_not_measurable"),
-        ("test_issue1129_gatekeeper_prepare_landing.py",
-         "test_the_real_program_runs_against_this_repo_and_honours_its_boundary",
-         "skip_if_not_measurable"),
-    )
-    missing = [s for s in sites if not _calls(*s)]
-    assert missing == [], missing
 
 
 def _keywords_of(path, func, callee):

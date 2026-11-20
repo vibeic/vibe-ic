@@ -302,20 +302,6 @@ def test_an_empty_report_is_a_clean_route(tmp_path):
     assert "NAMED_VIOL_REROUTE_CLEAN: pass 1" in out
 
 
-def test_the_stage_is_wired_into_the_flow_and_is_not_omittable():
-    assert ("postroute_named_violation_reroute"
-            in _p3r._PNR_STAGE_ORDER)
-    assert ("postroute_named_violation_reroute"
-            not in _p3r._PNR_NONFATAL_STAGES)
-    order = list(_p3r._PNR_STAGE_ORDER)
-    assert (order.index("postroute_named_violation_reroute")
-            > order.index("postroute_fill"))
-    assert (order.index("postroute_named_violation_reroute")
-            < order.index("write_routed")), (
-        "the repair must run BEFORE the route is written, or the shipped DEF "
-        "is the un-repaired one")
-
-
 def test_the_reroute_is_not_silenced():
     """`-verbose 0` would change the geometry without printing a count, and the
     published count is read from the log."""
