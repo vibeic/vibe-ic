@@ -33,13 +33,16 @@ AREA = ("design__instance__area__stdcell", "design__instance__utilization",
         "design__core__area", "design__die__area")
 
 
-def _first_line(command):
+def tool_version(command):
+    """The first line with any letter or digit that a tool prints for its version flag
+    (ngspice opens with a line of asterisks)."""
     try:
         completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                    text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"command": " ".join(command), "version": None, "reason": f"NOT_MEASURED: {exc}"}
-    lines = [line.strip() for line in (completed.stdout + "\n" + completed.stderr).splitlines() if line.strip()]
+    lines = [line.strip() for line in (completed.stdout + "\n" + completed.stderr).splitlines()
+             if any(char.isalnum() for char in line)]
     if completed.returncode or not lines:
         return {"command": " ".join(command), "version": None,
                 "reason": f"NOT_MEASURED: exit {completed.returncode}" + (f": {lines[0][:200]}" if lines else "")}
@@ -48,7 +51,7 @@ def _first_line(command):
 
 @functools.lru_cache(maxsize=1)
 def tool_versions():
-    return {name: _first_line(command) for name, command in TOOLS.items()}
+    return {name: tool_version(command) for name, command in TOOLS.items()}
 
 
 def plugin_version():

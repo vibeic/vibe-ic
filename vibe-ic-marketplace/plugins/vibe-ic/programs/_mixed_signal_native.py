@@ -34,6 +34,7 @@ INPUT_SCHEMA = "vibeic.mixed_signal.native_inputs.v1"
 METRICS = {"settled_voltage_min_v", "settled_voltage_max_v", "response_mismatches",
            "unknown_samples", "drive_transitions"}
 LIMIT = 8 * 1024**3
+TOOLS = {"ngspice": ["ngspice", "--version"], "iverilog": ["iverilog", "-V"], "vvp": ["vvp", "-V"]}
 
 
 def api():
@@ -297,6 +298,21 @@ def limit_address_space():
     resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
 
 
+def runs_here(container):
+    return container == "host" or Path("/.dockerenv").exists()
+
+
+def tool_versions(container):
+    """What the tools print for their version flag, read by the plugin's one
+    tool-version reader; NOT_MEASURED when they ran in a container."""
+    if not runs_here(container):
+        return {name: {"command": " ".join(command), "version": None,
+                       "reason": "NOT_MEASURED: the tool ran in the EDA container, not on this host"}
+                for name, command in TOOLS.items()}
+    from flow_ppa_record import tool_version
+    return {name: tool_version(command) for name, command in TOOLS.items()}
+
+
 class Engine:
     def __init__(self, project, container):
         self.project, self.container = project, container
@@ -306,7 +322,7 @@ class Engine:
         import _watchdog as wd
         import librelane_contract as lc
         before = time.time_ns()
-        if self.container == "host" or Path("/.dockerenv").exists():
+        if runs_here(self.container):
             def spawn(cmd, **kw):
                 return subprocess.Popen(cmd, start_new_session=True, preexec_fn=limit_address_space, **kw)
             done = wd.completed_process(command, wd.run_host_supervised(
@@ -565,7 +581,7 @@ def produce(project, top, container):
         "PASS" if len(scenarios) == len(rows) and all(s["status"] == "PASS" for s in scenarios) else "NOT_MEASURED")
     common["execution"] = engine.execution
     common["native_root"] = str(root.relative_to(project))
-    common["tool_versions"] = engine.versions
+    common["tool_versions"] = tool_versions(container)
     cosim = {**common, "verdict": verdict, "scenarios": scenarios, "all_scenarios_passed": verdict == "PASS"}
     write_json(project / m3.COSIM, cosim)
     write_json(project / m3.SI, {**common, **si})
