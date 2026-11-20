@@ -1733,9 +1733,11 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         arrivals = bench_input_delays('`timescale 1ns/1ps',
             {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
         # The reset input's latest declared arrival places the between-edge
-        # reset pulse; without one the bench keeps its 1-unit pulse. A chip top
-        # takes it from the chip preparation, which records the very input
-        # delays it wrote to the chip SDC (flow_chip_inputs.core_input_delays_ns).
+        # reset pulse. A derived chip top takes it from the chip preparation,
+        # which records the very input delays it wrote to the chip SDC
+        # (flow_chip_inputs.core_input_delays_ns) with their clock period. The
+        # arrival is used only when the pulse fits between edges at the bench's
+        # own period; otherwise the bench keeps its 1-unit pulse and says why.
         reset_arrival = reset_source = None
         reset_port = ports.get(spec['rst'], spec['rst']) if spec.get('rst') else None
         if reset_port:
@@ -1746,16 +1748,32 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
             except (ValueError, KeyError, IndexError):
                 pass
         preparation = project / 'work/flow/chip/preparation.json'
-        if reset_arrival is None and reset_port and selected != spec['top']:
-            written = ((_read_json(preparation) or {}).get('input_delays_ns') or {}).get(reset_port)
-            if type(written) in (int, float) and math.isfinite(written) and written >= 0:
-                reset_arrival = float(written)
-                reset_source = ('work/flow/chip/preparation.json#/input_delays_ns '
-                                '(the set_input_delay written to work/flow/chip/constraints.sdc)')
+        reset_note = None
+        if reset_arrival is None and reset_port and derived and preparation.is_file():
+            basis = (_read_json(preparation) or {}).get('input_delay_basis') or {}
+            written = (basis.get('input_delays_ns') or {}).get(reset_port)
+            if type(written) in (int, float) and math.isfinite(written):
+                if basis.get('period_ns') == period:
+                    reset_arrival = float(written)
+                    reset_source = ('work/flow/chip/preparation.json#/input_delay_basis (the set_input_delay '
+                                    'written to work/flow/chip/constraints.sdc)')
+                    binding = {**binding, str(preparation.resolve()): hashlib.sha256(preparation.read_bytes()).hexdigest()}
+                else:
+                    reset_note = (f"chip SDC reset arrival {written} ns is at period {basis.get('period_ns')} ns, "
+                                  f"not the bench period {period} ns; the 1-unit pulse is kept")
+        if reset_arrival is not None:
+            if arrivals:
+                reset_note = 'inputs launch at their declared arrivals; the 1-unit pulse is kept'
+            elif not 0 < reset_arrival < period / 2 - reset_arrival:
+                reset_note = (f'the declared reset arrival {reset_arrival} ns ({reset_source}) leaves no '
+                              f'between-edge pulse wider than it before the falling edge; the 1-unit pulse is kept')
+            if reset_note:
+                reset_arrival = None
         return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
                 'input_delays_ns': {name: float(value) for name, value in arrivals.items()},
                 **({'reset_input_arrival_ns': reset_arrival, 'reset_input_arrival_source': reset_source}
                    if reset_arrival is not None else {}),
+                **({'reset_pulse_note': reset_note} if reset_note else {}),
                 **({'derived': derived} if derived else {})}, ''
 
     declaration = _read_json(declaration_path) or {}
@@ -2194,15 +2212,14 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     # input change at its declared SDC arrival: asserted at the reset input's
     # declared arrival after a capturing edge and released at the next drive
     # point (the falling edge), it is half a period minus that arrival wide, and
-    # the arrival must be narrower than that or no usable pulse exists. Without a
-    # declared reset arrival, or when inputs already launch at their arrivals,
-    # the pulse stays one unit after the drive point.
+    # the arrival must be narrower than that. Otherwise (no usable arrival, no
+    # reset scenario, or inputs already launched at their arrivals) the pulse
+    # stays one unit after the drive point, as before.
     reset_arrival = observation.get('reset_input_arrival_ns')
-    if reset_arrival is not None and not arrivals:
-        width = Decimal(str(observation['clock_period_ns'])) / 2 - Decimal(str(reset_arrival))
-        if not 0 < Decimal(str(reset_arrival)) < width:
-            raise ValueError(f'the declared reset arrival {reset_arrival} ns leaves no between-edge reset pulse '
-                             f'wider than it before the falling-edge drive point')
+    phases_scenarios = {p.get('scenario') for p in plan.get('populations') or []} | {plan.get('scenario')}
+    half_period = Decimal(str(observation['clock_period_ns'])) / 2
+    if (reset_arrival is not None and not arrivals and 'reset_situations' in phases_scenarios
+            and 0 < Decimal(str(reset_arrival)) < half_period - Decimal(str(reset_arrival))):
         pulse_assert = [f"  if(pulse>0 && k+1==pulse) {rst} <= #({_time_literal_ns(reset_arrival)}) 1'b{on};"]
         pulse_note = [f"// between-edge reset pulse: asserted {_time_literal_ns(reset_arrival)} ns after the edge, "
                       f"the declared arrival of {rst} from {observation.get('reset_input_arrival_source')}"]

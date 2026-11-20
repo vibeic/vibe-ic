@@ -1111,7 +1111,8 @@ def _io_budget_ns(period: float, delay) -> float:
 
 
 def core_input_delays_ns(project: Path, config: dict, ports: list[dict]) -> dict:
-    """The `set_input_delay` that `_sdc` writes for every non-clock input bit, in ns.
+    """The `set_input_delay` that `_sdc` writes for every non-clock input bit, in ns,
+    with the clock period it is a fraction of: {"clock", "period_ns", "input_delays_ns"}.
 
     Empty when the SDC is the design's own (PNR_SDC_FILE) or there is more than
     one core clock (the delays are then per clock, not one number per input)."""
@@ -1123,8 +1124,9 @@ def core_input_delays_ns(project: Path, config: dict, ports: list[dict]) -> dict
         return {}
     period = float(_clock_periods(project, config).get(clocks[0]) or _required(config, "CLOCK_PERIOD"))
     budget = _io_budget_ns(period, _io_delay_fraction(project, config))
-    return {bit: budget for port in ports for bit in _bits(port)
-            if port["direction"] == "input" and bit not in clocks}
+    return {"clock": clocks[0], "period_ns": period,
+            "input_delays_ns": {bit: budget for port in ports for bit in _bits(port)
+                                if port["direction"] == "input" and bit not in clocks}}
 
 
 def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
@@ -1351,7 +1353,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     report = {"ports": ports, "port_map": {port["name"]: port["name"] for port in ports},
               # The input arrivals written to constraints.sdc, for benches that place
               # stimulus by them (the same computation, not a second reading).
-              "input_delays_ns": core_input_delays_ns(project, sdc_config, ports),
+              "input_delay_basis": core_input_delays_ns(project, sdc_config, ports),
               "pads": chosen, "pad_sides": ordered,
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,

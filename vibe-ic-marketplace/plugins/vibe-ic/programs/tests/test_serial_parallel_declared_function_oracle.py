@@ -945,11 +945,20 @@ def test_between_edge_reset_pulse_is_placed_by_the_declared_reset_arrival(tmp_pa
     assert "  if(pulse>0 && k==pulse) rst=1'b0;" in text
     assert "  if(pulse>0 && k+1==pulse) rst <= #(2) 1'b1;\n  @(negedge clk);" in text
     assert "#1; rst=1'b0; #1;" not in text
-    # An arrival that leaves no pulse wider than itself before the drive point is refused.
-    late = json.loads(json.dumps(plan))
-    late['observation']['reset_input_arrival_ns'] = 2.5
-    with pytest.raises(ValueError, match='no between-edge reset pulse'):
-        aotg.emit_arithmetic_scenario_module('reset_case', late)
+    # An arrival that leaves no pulse wider than itself (or 0) keeps the 1-unit pulse
+    # for every case, with the reason in the observation; nothing is refused.
+    for arrival in ('2.5', '0'):
+        _with_sdc(root, _RESET_ARRIVAL_SDC.replace('-max 2 ', f'-max {arrival} '))
+        for case in cases:
+            other = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', case)
+            assert 'reset_input_arrival_ns' not in other['observation']
+            assert 'leaves no between-edge pulse' in other['observation']['reset_pulse_note']
+            emitted = aotg.emit_arithmetic_scenario_module(case['name'], other)
+            assert "begin rst=1'b1; #1; rst=1'b0; #1; end" in emitted and 'rst <= #(' not in emitted
+    _with_sdc(root, _RESET_ARRIVAL_SDC)
+    # A plan without the reset scenario keeps the 1-unit pulse lines even with an arrival.
+    assert 'rst <= #(' not in aotg.emit_arithmetic_scenario_module(
+        'operand_case', aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0]))
     # The waveform it makes (period 10, edges at 5/15/25, release at the falling edge)
     # survives the declared arrival of 2; the 1-unit pulse after the drive point does not.
     def vcd(changes):

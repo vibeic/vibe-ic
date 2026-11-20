@@ -1993,34 +1993,61 @@ def test_derived_chip_top_contract_runs_the_cases_through_the_wrapper(tmp_path, 
                if c.get("family") == "declared_arithmetic_scenario")
 
 
-def test_chip_top_reset_arrival_is_the_input_delay_written_to_the_chip_sdc(tmp_path, arith_class, monkeypatch):
-    """The derived chip-top bench places its between-edge reset pulse at the input
-    delay chip preparation wrote to the chip SDC: one computation, so they cannot drift."""
+def _chip_sdc_basis(proj, monkeypatch, period=10.0, fraction=20):
     import flow_chip_inputs as fci
-    proj = _mk_project(tmp_path, die=True, chip_top=False)
     ports = [{"name": "clk", "direction": "input", "indexed": False},
              {"name": "rst", "direction": "input", "indexed": False},
              {"name": "x", "direction": "input", "indexed": True, "msb": 7, "lsb": 0},
              {"name": "y", "direction": "input", "indexed": False},
              {"name": "p", "direction": "output", "indexed": False}]
-    config = {"CLOCK_PORT": "clk", "CLOCK_PERIOD": 10, "IO_DELAY_CONSTRAINT": 20}
-    monkeypatch.setattr(fci, "_clock_periods", lambda project, config: {"clk": 10.0})
+    config = {"CLOCK_PORT": "clk", "CLOCK_PERIOD": period, "IO_DELAY_CONSTRAINT": fraction}
+    monkeypatch.setattr(fci, "_clock_periods", lambda project, config: {"clk": period})
     sdc = fci._sdc(proj, config, ports)
     line = next(l for l in sdc.splitlines() if l.startswith("set_input_delay") and "find_port rst]" in l)
     written = float(re.search(r"\{([0-9.eE+-]+) \* 1e-9\}", line)[1])
+    basis = fci.core_input_delays_ns(proj, config, ports)
+    assert fci.core_input_delays_ns(proj, {**config, "PNR_SDC_FILE": "x.sdc"}, ports) == {}
+    return written, basis
+
+
+def _reset_case(proj, basis):
     text, prep = _native_pad_wrapper()
-    prep["input_delays_ns"] = fci.core_input_delays_ns(proj, config, ports)
-    assert prep["input_delays_ns"]["rst"] == written == 2.0
-    assert "clk" not in prep["input_delays_ns"]
+    prep["input_delay_basis"] = basis
     _write_native(proj, text, prep)
     rec = _fsf().generate(proj, "ctr", route="DIE", dispatch=_FakeSim(), model_resolver=_resolver)
     reset = [c for c in rec["cases"] if c["name"] == "reset"]
     assert reset and reset[0]["family"] == "declared_arithmetic_scenario", rec["cases"]
-    observation = reset[0]["observation"]
+    assert all(c["state"] == "passed" for c in rec["cases"] if c.get("family") == "declared_arithmetic_scenario")
+    return reset[0], (proj / reset[0]["tb"]).read_text()
+
+
+def test_chip_top_reset_arrival_is_the_input_delay_written_to_the_chip_sdc(tmp_path, arith_class, monkeypatch):
+    """The derived chip-top bench places its between-edge reset pulse at the input
+    delay chip preparation wrote to the chip SDC: one computation, so they cannot drift."""
+    proj = _mk_project(tmp_path, die=True, chip_top=False)
+    written, basis = _chip_sdc_basis(proj, monkeypatch)
+    assert basis["input_delays_ns"]["rst"] == written == 2.0 and basis["period_ns"] == 10.0
+    assert "clk" not in basis["input_delays_ns"]
+    case, bench = _reset_case(proj, basis)
+    observation = case["observation"]
     assert observation["reset_input_arrival_ns"] == written
     assert "work/flow/chip/preparation.json" in observation["reset_input_arrival_source"]
-    bench = (proj / reset[0]["tb"]).read_text()
+    prep = proj / _fsf().NATIVE_CHIP_PREPARATION_REL
+    assert observation["binding"][str(prep.resolve())] == hashlib.sha256(prep.read_bytes()).hexdigest()
     assert f"rst <= #({written:g}) 1'b1;" in bench
     assert "// between-edge reset pulse: asserted 2 ns after the edge" in bench
-    # Without the recorded delay (a design's own PNR_SDC_FILE), the 1-unit pulse is kept.
-    assert fci.core_input_delays_ns(proj, {**config, "PNR_SDC_FILE": "x.sdc"}, ports) == {}
+
+
+@pytest.mark.parametrize("period,fraction,why", [
+    (10.0, 0, "leaves no between-edge pulse"),      # arrival 0
+    (10.0, 30, "leaves no between-edge pulse"),     # arrival 3 >= T/2 - 3
+    (12.0, 20, "not the bench period"),             # chip SDC period differs from the bench's
+])
+def test_chip_top_reset_arrival_that_does_not_apply_keeps_the_one_unit_pulse(
+        tmp_path, arith_class, monkeypatch, period, fraction, why):
+    proj = _mk_project(tmp_path, die=True, chip_top=False)
+    _, basis = _chip_sdc_basis(proj, monkeypatch, period, fraction)
+    case, bench = _reset_case(proj, basis)
+    assert "reset_input_arrival_ns" not in case["observation"]
+    assert why in case["observation"]["reset_pulse_note"]
+    assert "begin rst=1'b1; #1; rst=1'b0; #1; end" in bench and "rst <= #(" not in bench
