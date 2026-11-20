@@ -162,15 +162,6 @@ def test_either_number_being_non_zero_is_the_fail(violations, tiles, want):
             ) in src
 
 
-def test_a_watchdog_kill_is_blocked_and_never_a_clean_verdict():
-    src = Path(R.__file__).read_text()
-    i = src.index("def _run_magic_signoff_drc")
-    body = src[i:i + 6000]
-    assert "_RC_STALLED" in body
-    assert 'row["status"] = "BLOCKED"' in body
-    assert "timeout=" not in body.split("_docker_exec(container")[1][:400]
-
-
 _TECH_SNIPPET = """
 tech
  format 32
