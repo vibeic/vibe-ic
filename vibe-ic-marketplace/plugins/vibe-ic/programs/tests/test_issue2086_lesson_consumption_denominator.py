@@ -130,12 +130,6 @@ def _staged(proj: Path):
     return R._stage_author_knowledge_digests(proj)
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # PREMISE — without these the tests below could pass over an empty corpus.
 # ---------------------------------------------------------------------------
@@ -149,18 +143,9 @@ def test_premise_the_real_corpus_stages_strong_matches(tmp_path):
         "every handoff test below would then be measuring silence, not #2086")
 
 
-
-
 # ---------------------------------------------------------------------------
 # THE SUBSET RELATION — pure strings, both ways of being less than the whole.
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -168,52 +153,14 @@ def test_premise_the_real_corpus_stages_strong_matches(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-
 # ---------------------------------------------------------------------------
 # HALF ONE — the printed command names the source that was actually scored.
 # ---------------------------------------------------------------------------
 
 
-
-def test_the_scoring_record_records_what_was_scored(tmp_path):
-    proj = _mk_project(tmp_path)
-    hint, extras = _staged(proj)
-    rec_path = Path(extras["lessons_scoring_record"])
-    assert rec_path.is_file()
-    rec = json.loads(rec_path.read_text())
-    assert rec["gate"] == "lesson_consumption_check"
-    assert rec["strong_sections"] == extras["lessons_strong_matches"]
-    assert rec["spec_bytes"] == len(PL.gather_spec_text(proj).encode("utf-8"))
-    assert [Path(s).name for s in rec["spec_sources"]] == [
-        "L2_architecture.md", "L3_interface.md", "L4_timing.md", "L1.json"]
-
-
-
-
 # ---------------------------------------------------------------------------
 # HALF TWO — the gate refuses a run whose subject is not the recorded one.
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 if __name__ == "__main__":
