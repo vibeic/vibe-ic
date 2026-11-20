@@ -7,7 +7,7 @@ import re
 from librelane.steps import Step, StepError, StepException
 from librelane.steps.openroad import IRDropReport
 
-from em_current_density_check import native_limits
+from em_current_density_check import judge_em_corners, native_limits, pdk_em_basis_temperature_c
 from flow_ir_corners import IRDropCorners
 
 
@@ -105,13 +105,15 @@ class EMCorners(IRDropCorners):
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
         from timing_corner_coverage import supply_analysis_corners
+        from timing_corner_coverage import liberty_pvt
+        from flow_power_basis import corner_libraries
         corners = supply_analysis_corners(self.config)
-        for name, reducer, failed in (
-            ("em_violations", sum, lambda value: value > 0),
-            ("em_worst_utilization_pct", max, lambda value: value > 100),
-        ):
-            values = [metrics[f"{name}__corner:{corner}"] for corner in corners
-                      if f"{name}__corner:{corner}" in metrics]
-            if len(values) == len(corners) or any(map(failed, values)):
-                metrics[name] = reducer(values)
+        lefs = self.toolbox.filter_views(self.config, self.config["TECH_LEFS"], timing_corner="nom_")
+        basis = pdk_em_basis_temperature_c(Path(lefs[0]).read_text(), self.config["PDK"]) if len(lefs) == 1 else None
+        temperatures = {}
+        for corner in corners:
+            libraries = [Path(path) for path in corner_libraries(self.config, corner)[:1]]
+            pvt = liberty_pvt(libraries[0]) if libraries and libraries[0].is_file() else None
+            temperatures[corner] = pvt[1] if pvt else None
+        metrics.update(judge_em_corners(metrics, corners, temperatures, basis))
         return views, metrics

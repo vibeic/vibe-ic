@@ -409,3 +409,77 @@ def test_native_cut_area_reaches_the_gate_only_on_the_same_bound_segment(
         assert report["offender_count"] == 1
         assert report["offenders"][0]["layer"] == "cutA"
         assert report["offenders"][0]["cross_section_area_um2"] == pytest.approx(area)
+
+
+def _corner_metrics(**rows):
+    metrics = {}
+    for corner, (violations, utilization) in rows.items():
+        metrics[f"em_violations__corner:{corner}"] = violations
+        metrics[f"em_worst_utilization_pct__corner:{corner}"] = utilization
+    return metrics
+
+
+def test_corners_above_the_pdk_temperature_basis_are_named_not_judged():
+    from em_current_density_check import judge_em_corners
+    metrics = _corner_metrics(tt_025C=(0, 16.5), ss_100C=(0, 14.6), ff_100C=(0, 25.3))
+    out = judge_em_corners(metrics, ["tt_025C", "ss_100C", "ff_100C"],
+                           {"tt_025C": 25.0, "ss_100C": 100.0, "ff_100C": 100.0}, 90.0)
+    assert out["em_pdk_basis_temperature_c"] == 90.0
+    assert out["em_violations"] == 0 and out["em_worst_utilization_pct"] == 16.5
+    assert out["em_above_pdk_basis_temperature_c__corner:ss_100C"] == 100.0
+    assert "em_corners_above_pdk_basis" not in out  # the row's check stays NOT_MEASURED
+
+
+def test_a_violation_above_the_basis_still_counts():
+    from em_current_density_check import judge_em_corners
+    metrics = _corner_metrics(tt_025C=(0, 16.5), ff_100C=(3, 140.0))
+    out = judge_em_corners(metrics, ["tt_025C", "ff_100C"], {"tt_025C": 25.0, "ff_100C": 100.0}, 90.0)
+    assert out["em_violations"] == 3 and out["em_worst_utilization_pct"] == 140.0
+
+
+def test_all_corners_inside_the_basis_are_judged_as_before():
+    from em_current_density_check import judge_em_corners
+    metrics = _corner_metrics(tt_025C=(0, 10.0), ss_125C=(0, 30.0))
+    out = judge_em_corners(metrics, ["tt_025C", "ss_125C"], {"tt_025C": 25.0, "ss_125C": 125.0}, 125.0)
+    assert out["em_corners_above_pdk_basis"] == 0
+    assert out["em_violations"] == 0 and out["em_worst_utilization_pct"] == 30.0
+
+
+def test_unknown_corner_temperature_is_not_judged_and_no_basis_keeps_old_behaviour():
+    from em_current_density_check import judge_em_corners
+    metrics = _corner_metrics(a=(0, 10.0), b=(0, 20.0))
+    out = judge_em_corners(metrics, ["a", "b"], {"a": 25.0, "b": None}, 90.0)
+    assert "em_corners_above_pdk_basis" not in out and out["em_worst_utilization_pct"] == 10.0
+    out = judge_em_corners(metrics, ["a", "b"], {"a": 25.0, "b": None}, None)
+    assert "em_corners_above_pdk_basis" not in out and out["em_worst_utilization_pct"] == 20.0
+
+
+def test_a_pdk_without_a_temperature_basis_leaves_the_basis_check_not_measured():
+    import flow_engine as engine
+    from em_current_density_check import judge_em_corners
+    out = judge_em_corners(_corner_metrics(a=(0, 10.0)), ["a"], {"a": 25.0}, None)
+    assert "em_corners_above_pdk_basis" not in out and "em_pdk_basis_temperature_c" not in out
+    row = next(row for row in json.loads(engine.TABLE.read_text())["steps"]
+               if row["name"] == "candidate_electromigration")
+    observed = engine.measure(row["checks"], out, {}, {"ic": True, "hard_ip": False})
+    basis = next(item for item in observed if item["metric"] == "em_corners_above_pdk_basis")
+    assert basis["status"] == "NOT_MEASURED" and "no temperature basis" in basis["missing"]
+
+
+def test_registry_basis_temperatures_are_the_published_ones():
+    import json as _json
+    registry = _json.loads((Path(__file__).resolve().parents[1] / "pdk_registry.json").read_text())
+    basis = {row["name"]: row["em_current_limits"]["temperature_c"]
+             for row in registry["pdks"] if row.get("em_current_limits")}
+    assert basis == {"sky130A": 90, "gf180mcuD": 125, "ihp-sg13g2": 105}
+
+
+def test_no_judged_corner_leaves_the_row_unaggregated_instead_of_crashing():
+    from em_current_density_check import judge_em_corners
+    out = judge_em_corners(_corner_metrics(ss=(0, 14.6)), ["ss"], {"ss": 100.0}, 90.0)
+    assert "em_violations" not in out and "em_worst_utilization_pct" not in out
+    assert "em_corners_above_pdk_basis" not in out
+    assert out["em_above_pdk_basis_temperature_c__corner:ss"] == 100.0
+    out = judge_em_corners(_corner_metrics(ss=(2, 120.0)), ["ss"], {"ss": 100.0}, 90.0)
+    assert out["em_violations"] == 2 and out["em_worst_utilization_pct"] == 120.0
+    assert judge_em_corners({}, ["ss"], {"ss": None}, 90.0) == {"em_pdk_basis_temperature_c": 90.0}

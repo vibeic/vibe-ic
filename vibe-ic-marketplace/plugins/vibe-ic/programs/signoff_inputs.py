@@ -459,6 +459,12 @@ def missing_declaration_checks(project: Path, row: str, route: str | None) -> tu
                                  **{key: item[key] for key in ("citations", "source", "citation", "condition")
                                     if key in item}})
             continue
+        if entry.get("absent_observation"):
+            # The consumer judges native results against the PDK's own limits; silence is reported.
+            observations.append({"metric": "signoff_input:" + name, "status": "OBSERVED",
+                                 "declaration_status": "NOT_STATED", "value": None,
+                                 "reason": entry["absent_observation"]})
+            continue
         checks.append({"metric": "signoff_input:" + name, "operator": "within_declared_bounds",
                        "limit": None, "when": "always",
                        "source": {"file": "flow/rtl_conventions.json", "pointer": "#/signoff_inputs/inputs/" + name},

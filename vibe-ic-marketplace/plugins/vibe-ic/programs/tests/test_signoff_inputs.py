@@ -209,3 +209,18 @@ def test_a_typed_l20_scan_declaration_states_dft_intent(tmp_path):
     (docs / "L20_DFT_TEST.json").write_text(json.dumps({"scan_required": True, "scan_chains": [{"clock": "clk"}]}))
     item = signoff_inputs.resolve(project, "ic")["inputs"]["dft_intent"]
     assert item["status"] == "STATED" and item["value"] == "scan_required"
+
+
+def test_an_unstated_lifetime_is_reported_not_a_gate_on_the_em_rows(tmp_path):
+    from flow_engine import measure
+
+    project = _project(tmp_path, "# Adder\n")
+    for row in ("candidate_electromigration", "final_electrical_analysis"):
+        checks, observations = signoff_inputs.missing_declaration_checks(project, row, "ic")
+        assert "signoff_input:lifetime_target" not in [check["metric"] for check in checks]
+        life = next(item for item in observations if item["metric"] == "signoff_input:lifetime_target")
+        assert life["declaration_status"] == "NOT_STATED" and "PDK" in life["reason"]
+        assert all(item["status"] != "NOT_MEASURED" or "lifetime" not in item.get("missing", "")
+                   for item in measure(checks, {}, {}, {"always": True}, project))
+    # The resolver itself still records the silence as a question for the IC expert.
+    assert signoff_inputs.resolve(project, "ic")["inputs"]["lifetime_target"]["status"] == "QUESTION"

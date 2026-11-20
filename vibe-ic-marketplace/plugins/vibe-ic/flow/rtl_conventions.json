@@ -198,6 +198,7 @@
           "final_electrical_analysis"
         ],
         "convention": null,
+        "absent_observation": "Lifetime is not stated by the design documents. The electromigration limits are the PDK's published current-density limits at the PDK's stated temperature basis; no lifetime is attributed to them.",
         "question": "How long must the chip work in the field (years, and the duty cycle and temperature over that life)?"
       },
       "power_budget": {

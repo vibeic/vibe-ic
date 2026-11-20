@@ -4499,6 +4499,19 @@
             "note": "Worst utilization percentage parsed from the native current-density report; 100% is the configured PDK J limit."
           },
           "limit_note": "Native current-density utilization of the PDK Jmax, without an added margin."
+        },
+        {
+          "metric": "em_corners_above_pdk_basis",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "ic or hard_ip",
+          "source": {
+            "file": "programs/em_current_density_check.py",
+            "line": 1111,
+            "note": "Corners hotter than the junction temperature at which the PDK publishes its current-density limits (pdk_registry em_current_limits.temperature_c). The PDK publishes no derating, so they are not judged; a violation there still counts, the limit being only lower."
+          },
+          "missing": "Corners above the PDK's electromigration temperature basis are not judged: the PDK publishes no derating above em_pdk_basis_temperature_c; see em_above_pdk_basis_temperature_c__corner:*. Without em_pdk_basis_temperature_c the PDK publishes no temperature basis for its limits, so no corner can be placed inside it."
         }
       ],
       "legacy_id": {
