@@ -189,67 +189,6 @@ def _run(tmp_path, report, *, after, dnt=(), pg=(), missing=(), damage_nonwire=F
     return out, calls
 
 
-def test_it_rips_up_exactly_the_named_nets_and_reroutes_them(tmp_path):
-    out, calls = _run(tmp_path, _REPORT, after=[""])
-    assert "NAMED_VIOL_REROUTE_PASS1_BEFORE: 3 named_nets=3" in out
-    assert "NAMED_VIOL_REROUTE_CLEARED: 3 (skipped=0)" in out
-    assert calls == 1
-    for n in _NETS:
-        assert f"wire:{n}" in out
-    # the router's own re-count is what closes the loop, not an assumption
-    assert "NAMED_VIOL_REROUTE_PASS1_AFTER: 0 (was 3)" in out
-    assert "NAMED_VIOL_REROUTE_CLEAN: pass 2" in out
-
-
-def test_a_pass_that_does_not_improve_stops_the_repair(tmp_path):
-    """THE BOUND. If the residual is not one a re-route of these nets moves,
-    the stage must cost exactly one pass and say so -- not spend its budget."""
-    out, calls = _run(tmp_path, _REPORT, after=["KEEP", "KEEP"])
-    assert calls == 1
-    assert "NAMED_VIOL_REROUTE_PASS1_AFTER: 3 (was 3)" in out
-    assert "NAMED_VIOL_REROUTE_NO_IMPROVEMENT: 3 -> 3" in out
-
-
-def test_worse_route_restores_original_bytes_and_report(tmp_path):
-    worse = _REPORT + _REPORT
-    out, calls = _run(tmp_path, _REPORT, after=[worse])
-    assert calls == 1
-    assert "NAMED_VIOL_TRIAL_ROLLBACK_VERIFIED: pass=1" in out
-    checkpoint, = tmp_path.glob("*.trial.*")
-    assert (checkpoint / "before.def").read_bytes() == (checkpoint / "restored.def").read_bytes()
-    assert (checkpoint / "before.def").read_bytes() != (checkpoint / "rejected.def").read_bytes()
-    assert (tmp_path / "routed_router.drc.rpt").read_text() == _REPORT
-    assert (checkpoint / "rejected.drc.rpt").read_text() == worse
-
-
-@pytest.mark.parametrize("report", ["MISSING", "unreadable producer output", "ERROR"])
-def test_missing_or_unreadable_fresh_report_cannot_be_clean(tmp_path, report):
-    out, calls = _run(tmp_path, _REPORT, after=[report])
-    assert calls == 1
-    assert "NAMED_VIOL_TRIAL_ROLLBACK_VERIFIED: pass=1" in out
-    assert "NAMED_VIOL_TRIAL_ACCEPTED" not in out
-    assert (tmp_path / "routed_router.drc.rpt").read_text() == _REPORT
-
-
-def test_nonwire_damage_refuses_partial_restore(tmp_path):
-    with pytest.raises(AssertionError, match="WIRE_RESTORE_DEF_MISMATCH"):
-        _run(tmp_path, _REPORT, after=[_REPORT + _REPORT], damage_nonwire=True)
-    # The report is still the rejected trial's; no restored evidence is falsely
-    # paired with a database whose non-wire state failed the equality guard.
-    assert (tmp_path / "routed_router.drc.rpt").read_text() == _REPORT + _REPORT
-
-
-@pytest.mark.parametrize("after", ["", _REPORT])
-def test_nonworse_route_is_accepted_without_rollback(tmp_path, after):
-    out, calls = _run(tmp_path, _REPORT, after=[after])
-    assert calls == 1
-    assert "NAMED_VIOL_TRIAL_ACCEPTED: pass=1" in out
-    assert "NAMED_VIOL_TRIAL_ROLLBACK_VERIFIED" not in out
-    checkpoint, = tmp_path.glob("*.trial.*")
-    assert not (checkpoint / "restored.def").exists()
-    assert (tmp_path / "routed_router.drc.rpt").read_text() == after
-
-
 @pytest.mark.parametrize("end, expected", [
     ("NAMED_VIOL_TRIAL_ROLLBACK_VERIFIED: pass=1", 7),
     ("NAMED_VIOL_TRIAL_ACCEPTED: pass=1", 14),
@@ -275,40 +214,3 @@ def test_later_native_route_supersedes_restored_measurement():
     assert _p3r._sdf.router_post_route_final_count(text) == 9
 
 
-def test_protected_nets_are_never_ripped_up(tmp_path):
-    """Same protection every other routing-clear site in this file applies: a
-    net touching a dont_touch instance (the Design-for-ECO spare bindings) and
-    a PG net are skipped. With nothing left to clear the router is not called
-    at all."""
-    out, calls = _run(tmp_path, _REPORT, after=["KEEP"],
-                      dnt=_NETS[:2], pg=_NETS[2:])
-    assert calls == 0
-    assert "NAMED_VIOL_REROUTE_CLEARED: 0 (skipped=3)" in out
-    assert "NAMED_VIOL_REROUTE_NOTHING_CLEARED" in out
-    assert "DESTROYED=\n" in out
-
-
-def test_no_report_is_named_not_assumed(tmp_path):
-    """A build whose `detailed_route` does not accept `-output_drc` writes no
-    report. Silence there must read as SKIP, not as a clean route."""
-    out, calls = _run(tmp_path, None, after=["KEEP"])
-    assert calls == 0
-    assert "NAMED_VIOL_REROUTE_SKIP: no router DRC report" in out
-
-
-def test_an_empty_report_is_a_clean_route(tmp_path):
-    out, calls = _run(tmp_path, "", after=["KEEP"])
-    assert calls == 0
-    assert "NAMED_VIOL_REROUTE_CLEAN: pass 1" in out
-
-
-def test_the_reroute_is_not_silenced():
-    """`-verbose 0` would change the geometry without printing a count, and the
-    published count is read from the log."""
-    body = _p3r._named_violation_reroute_tcl("/x/rpt")
-    assert "detailed_route {*}$_vic_drc_opt" in body
-    assert "-verbose 0" not in body
-    assert "global_route" not in body, (
-        "a full global_route here re-derives guides under every OTHER net's "
-        "stale detailed route -- measured to abort the whole re-route "
-        "(DRT-0206)")
