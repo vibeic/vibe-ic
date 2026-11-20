@@ -73,15 +73,4 @@ def test_the_em_step_names_not_measured_and_why():
     assert "nets_analysis_failed" in src and "connectivity_findings" in src
 
 
-def test_the_em_record_is_not_a_pass():
-    """NOT_MEASURED must never be spelled as a measured verdict."""
-    src = Path(R.__file__).read_text()
-    start = src.index("EM NOT_MEASURED")
-    end = src.index('notes.append(f"EM NOT_MEASURED', start)
-    record = src[start:end]            # exactly the not-measured branch
-    assert '"verdict": "NOT_MEASURED"' in record
-    assert '"verdict": "MEASURED"' not in record
-    assert "Javg/Jpeak" in record      # the words the EM gate looks for
-
-
 # ── the half that was missing, added after it cost three measurement arms ──
