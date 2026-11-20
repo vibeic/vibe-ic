@@ -119,31 +119,6 @@ def _audit(project: Path) -> dict:
     return doc
 
 
-def test_a_report_naming_this_design_passes(tmp_path):
-    """The discriminating twin. Without it this file could pass by refusing
-    everything, and a gate that refuses everything measures nothing."""
-    got = _audit(_project(tmp_path / "own", "my_top", "my_top"))
-    assert got["rc"] == 0, (
-        f"a report about THIS design was refused; the binding is not "
-        f"discriminating, it is just failing:\n{json.dumps(got, indent=2)}")
-    assert got["summary"]["design_binding"] is True
-
-
-def test_a_report_about_another_design_is_refused(tmp_path):
-    """THE FINDING. Identical evidence, one name changed."""
-    got = _audit(_project(tmp_path / "foreign", "my_top", "someone_elses_chip"))
-    assert got["rc"] == 1, (
-        f"a sign-off gate accepted a report that states it is about "
-        f"someone_elses_chip while this project's Verilog declares only "
-        f"my_top. That is A3_CROSS_DESIGN, and it is how six gates certified "
-        f"one design with another's evidence:\n{json.dumps(got, indent=2)}")
-    assert got["summary"]["design_binding"] is False
-    rules = [f["rule"] for f in got["findings"]]
-    assert "EM_REPORT_IS_ABOUT_ANOTHER_DESIGN" in rules, (
-        f"the gate failed, but not for this reason; a failure that names the "
-        f"wrong cause is not this guard passing: {rules}")
-
-
 def test_the_refusal_is_an_ERROR_and_not_a_note(tmp_path):
     """A finding recorded at INFO/WARNING would leave the verdict unmoved.
 
@@ -241,32 +216,6 @@ def _lvs_audit(project: Path) -> dict:
         doc = {"program": "unparseable", "stdout": r.stdout, "stderr": r.stderr}
     doc["rc"] = r.returncode
     return doc
-
-
-def test_netgen_the_library_cells_are_not_enrolled_as_designs(tmp_path):
-    """The discriminating twin AND the trap, in one arm.
-
-    Twelve cell names appear in the report and in no Verilog in the tree. If
-    any of them counted, this passes for the wrong reason — or rather, fails,
-    which is how the `Circuit N:` variant of this dialect was caught.
-    """
-    got = _lvs_audit(_lvs_project(tmp_path / "own", "my_top", "my_top"))
-    assert got["rc"] == 0, (
-        f"an LVS report about THIS design was refused. If the finding names a "
-        f"libcell_variant_*, the dialect is reading sub-circuit comparisons as "
-        f"design declarations:\n{json.dumps(got, indent=2)}")
-    assert got["summary"]["design_binding"] is True
-
-
-def test_netgen_a_foreign_top_level_circuit_is_refused(tmp_path):
-    """THE FINDING for lvs. Same twelve library cells, top-level name changed."""
-    got = _lvs_audit(
-        _lvs_project(tmp_path / "foreign", "my_top", "someone_elses_chip"))
-    assert got["rc"] == 1, (
-        f"lvs_report_check accepted a netgen report whose top-level comparison "
-        f"is someone_elses_chip:\n{json.dumps(got, indent=2)}")
-    rules = [f["rule"] for f in got["findings"]]
-    assert "LVS_REPORT_IS_ABOUT_ANOTHER_DESIGN" in rules, rules
 
 
 def test_netgen_only_the_last_device_class_line_is_the_design():

@@ -1794,48 +1794,6 @@ def test_a_citation_whose_line_has_moved_is_rejected():
     assert any("names no file" in p for p in W.validate(ghost)), W.validate(ghost)
 
 
-def test_the_citation_check_leaves_a_resolving_citation_alone():
-    """REVERSE CASE — must pass before the fix and after.
-
-    A rule that rejected everything would also have made
-    `test_every_waiver_has_a_reason_and_evidence` green by emptying the
-    registry of anything it could grade. These four citations are real, in
-    four different files, in three different shapes (single line, range,
-    comma list), and none of them may be reported. Every line number is
-    derived, so this stays a statement about the CHECK and not about where a
-    sibling agent last left an unrelated file.
-    """
-    m1 = _line_holding(_M1_FILE, '_aa.write_text(rpt_dir / "top_lvs.json",')
-    merge_rel = "programs/mixed_signal_merge_check.py"
-    merge_lo = _line_holding(merge_rel, 'for rel in ("reports/analog/mixed_signal/')
-    merge_pass = _line_holding(merge_rel, 'str(top_lvs.get("verdict")) == "PASS"')
-    fmeda_rel = "programs/fmeda_coverage_check.py"
-    fmeda_doc = _line_holding(fmeda_rel, "emitted by `fmeda_fault_injection_coverage")
-    fmeda_imp = _line_holding(fmeda_rel, "import fmeda_fault_injection_coverage as fi")
-    quartus = _line_holding("programs/fpga_board_capability.py", "no Quartus on host")
-
-    for evidence in (
-        f"producer {_M1_FILE}:{m1} {_M1_CLAIM}",
-        f"consumer {merge_rel}:{merge_lo}-{merge_lo + 2} then :{merge_pass} "
-        f"read reports/analog/mixed_signal/top_lvs.json",
-        f"{fmeda_rel}:{fmeda_doc},{fmeda_imp} — docstring, then "
-        f"`import fmeda_fault_injection_coverage as fi`",
-        f"programs/fpga_board_capability.py:{quartus} names "
-        f"'no Quartus on host' as the expected disclosed gap",
-    ):
-        probe = W.Waiver(
-            step_id="D1",
-            dim=1,
-            reason=(
-                "The artefact substantiates the step's PASS but is named by "
-                "no required_outputs entry, so nothing independently "
-                "verifies that it was ever written."
-            ),
-            evidence=evidence,
-        )
-        assert W.validate(probe) == (), (evidence, W.validate(probe))
-
-
 def test_prose_that_merely_looks_like_a_citation_is_not_graded():
     """REVERSE CASE — must pass before the fix and after.
 

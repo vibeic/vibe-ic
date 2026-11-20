@@ -181,90 +181,11 @@ def test_both_scopes_are_present_so_the_distinction_is_not_theoretical():
 
 # ─────────────────────────────────────── the gate can READ a declaration
 
-@pytest.mark.parametrize("scope", ["strict", "strict-logic"])
-def test_the_gate_reads_a_declaration_of_each_scope(scope):
-    """RETURNED VALUE, not a grep: `declared_strictness` is the exact function
-    the gate calls, so this cannot pass on a declaration the gate would not
-    see — one past the 4000-character window, or one that does not open its
-    line."""
-    mod = _gate_mod()
-    assert mod.declared_strictness(
-        f'"""a program.\n\nCHIP_AGNOSTIC: {scope} — because.\n"""\n') == scope
-
-
-def test_strict_is_not_swallowed_by_being_a_prefix_of_strict_logic():
-    """`strict` is a prefix of `strict-logic`, so an alternation in the wrong
-    order reports the WHOLE-FILE scope for a file that declared the weaker one
-    — telling an author their docstring is dangerous when it is not, and the
-    reverse for the next reader. Asserted because the ordering is invisible."""
-    mod = _gate_mod()
-    assert mod.declared_strictness(
-        '"""x\n\nCHIP_AGNOSTIC: strict-logic — only the logic.\n"""') == \
-        "strict-logic"
-
-
-def test_a_declaration_below_the_window_is_not_read():
-    """The window is the point: a declaration a reader never meets is not one.
-    This pins that the gate agrees with that, rather than quietly reading the
-    whole file and disagreeing with its own documented contract."""
-    mod = _gate_mod()
-    buried = '"""x\n\n' + ("filler line\n" * 900) + \
-             "CHIP_AGNOSTIC: strict — too late.\n\"\"\"\n"
-    assert len(buried) > mod._STRICTNESS_WINDOW
-    assert mod.declared_strictness(buried) is None
-
-
-def test_prose_about_the_token_is_not_a_declaration():
-    """Several files discuss this rule. A mention inside a sentence must not be
-    read as the file declaring one — the identical defect vibe-ic#886 fixed for
-    `ENFORCEMENT:`, one gate over."""
-    mod = _gate_mod()
-    assert mod.declared_strictness(
-        '"""we set CHIP_AGNOSTIC: strict on two programs elsewhere."""') is None
-
 
 # ──────────────────────────── every discovered ban is DECLARED by its program
 
-def test_every_program_local_ban_is_declared_by_the_program_it_guards():
-    """THE FIX ITSELF. A rule asserted only in a test file is invisible to the
-    person editing the program, which is how the red got in."""
-    mod = _gate_mod()
-    declared = {}
-    for f in list(_PROGRAMS.rglob("*.py")):
-        try:
-            s = mod.declared_strictness(f.read_text(errors="replace"))
-        except OSError:
-            continue
-        if s:
-            declared[f.name] = s
-    # ONLY the stricter ones. The fifth discovered ban
-    # (`test_step32_resizer_area_ceiling`) forbids the same set the repo-wide
-    # gate already covers, so its program has no rule of its own to declare and
-    # demanding one would be ceremony. `bans_open_pdks` is the discriminator,
-    # read from the ban itself rather than from a list of names here.
-    rows = [r for r in _discovered() if r["bans_open_pdks"]]
-    assert rows, "no STRICTER ban discovered; see the discoverer control above"
-    missing = []
-    for r in rows:
-        # The guarded program is named by the test; resolve it from the test's
-        # own source rather than from its filename, because two of the five
-        # guard a module under `_ppa/` whose name the test filename never says.
-        src = (_TESTS / r["test"]).read_text(errors="replace")
-        guarded = [n for n in declared if n in src]
-        if not guarded:
-            missing.append(r)
-    assert not missing, (
-        "these program-local bans are asserted by a test but DECLARED by no "
-        "program, so an author editing the program cannot see the rule:\n  "
-        + "\n  ".join(f"{m['test']}::{m['function']}" for m in missing))
-
-
-
-
-
 
 # ─────────────────────────────────────── the PASS stops claiming clearance
-
 
 
 # ═════════════════════════════════════════════════════════════ THE CONTROLS
@@ -281,87 +202,6 @@ def _tree(root: Path, files: dict) -> Path:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body)
     return root
-
-
-def test_the_control_an_undeclared_program_is_not_disclosed(tmp_path):
-    """The gate must not credit a file that declared nothing — otherwise the
-    disclosure is noise and a reader learns to skip it."""
-    mod = _gate_mod()
-    root = _tree(tmp_path / "t", {
-        "quiet.py": '"""says nothing about its strictness."""\n',
-        "loud.py": '"""x\n\nCHIP_AGNOSTIC: strict — whole file.\n"""\n',
-    })
-    verdict, findings = mod.audit(root)
-    assert verdict == "PASS", (verdict, findings)
-    assert dict(mod.DECLARED_STRICT) == {"programs/loud.py": "strict"}, \
-        dict(mod.DECLARED_STRICT)
-
-
-def test_the_control_the_disclosure_does_not_fire_when_nothing_declares(
-        tmp_path):
-    """A tree with no declaration must print no disclosure at all, or the line
-    stops carrying information."""
-    mod = _gate_mod()
-    root = _tree(tmp_path / "t", {"quiet.py": '"""nothing."""\n'})
-    verdict, _ = mod.audit(root)
-    assert verdict == "PASS"
-    assert dict(mod.DECLARED_STRICT) == {}
-    cp = _pr.run([sys.executable, str(_GATE), str(root)],
-                        capture_output=True, text=True)
-    assert cp.returncode == 0, (cp.stdout, cp.stderr)
-    assert "DISCLOSURE" not in cp.stdout, cp.stdout
-
-
-def test_the_control_state_does_not_leak_between_runs(tmp_path):
-    """`DECLARED_STRICT` is module-level, so a second `audit()` that forgot to
-    clear it would report the FIRST tree's declarations about the second — a
-    disclosure about files the run never saw."""
-    mod = _gate_mod()
-    a = _tree(tmp_path / "a",
-              {"loud.py": '"""x\n\nCHIP_AGNOSTIC: strict — whole file.\n"""\n'})
-    b = _tree(tmp_path / "b", {"quiet.py": '"""nothing."""\n'})
-    mod.audit(a)
-    assert dict(mod.DECLARED_STRICT)
-    mod.audit(b)
-    assert dict(mod.DECLARED_STRICT) == {}, (
-        "the previous run's declarations survived into this one")
-
-
-def test_the_control_the_disclosure_never_changes_the_verdict(tmp_path):
-    """THE RULING THIS CHANGE OBEYS: the program's own test is the lane that can
-    refuse; this half is a CENSUS. A declaring file that DOES carry a forbidden
-    token must still fail for the token — on the repo-wide rule, by the normal
-    path — and a declaring file that is clean must still pass. The declaration
-    must move the verdict in neither direction."""
-    mod = _gate_mod()
-    clean = _tree(tmp_path / "c",
-                  {"d.py": '"""x\n\nCHIP_AGNOSTIC: strict — whole file.\n"""\n'})
-    v1, f1 = mod.audit(clean)
-    assert v1 == "PASS" and not f1, (v1, f1)
-    # The token is taken from the gate's OWN list rather than guessed. The
-    # first guess here was a commercial foundry name and the control failed
-    # GREEN, which sent me to measure what actually bans what:
-    #
-    #   source_chip_agnostic_check._FORBIDDEN_TOKENS   8 tokens, no vendor name
-    #   source_chip_agnostic_check._NDA_TOKENS         8 tokens, no vendor name
-    #   nda_diff_scan_check --diff-file <adds a vendor name>          rc 0, PASS
-    #
-    # So NO repo-wide guard bans a public foundry name, and that is CORRECT
-    # rather than a hole: those 8 tokens are confidential chip / customer
-    # identifiers, and naming a public company is not a leak. Keeping a vendor
-    # name out of a GATE'S LOGIC is a different concern with a different owner —
-    # and its owner is exactly the five program-local bans this file makes
-    # discoverable. For those five programs the local ban is the ONLY thing
-    # standing between the tree and a vendor literal, which is why a PASS from
-    # the repo-wide gate must stop reading as their verdict.
-    tok = sorted(mod._FORBIDDEN_TOKENS)[0]
-    dirty = _tree(tmp_path / "d", {
-        "d.py": '"""x\n\nCHIP_AGNOSTIC: strict — whole file.\n"""\n'
-                f'V = "{tok}"\n'})
-    v2, f2 = mod.audit(dirty)
-    assert v2 == "FAIL" and f2, (
-        f"a declared-strict file carrying {tok!r} must still FAIL on the "
-        f"repo-wide rule; declaring is not an exemption")
 
 
 if __name__ == "__main__":

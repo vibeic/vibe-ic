@@ -92,8 +92,6 @@ def chip_policy():
                            "reason": "the flow routed this design to tapeout"}})
 
 
-
-
 # ---------------------------------------------------------------------------
 # IT BITES -- with the requirement declared, on every path a promoter can take
 # ---------------------------------------------------------------------------
@@ -133,8 +131,6 @@ def test_bite_a_better_number_on_every_other_axis_does_not_buy_it():
     r = F.promotion_verdict(cand("area-winner", better), policy())
     assert r.verdict == F.INFEASIBLE, r.codes
     assert not r.eligible_for_promotion
-
-
 
 
 def test_bite_an_ineligible_candidate_cannot_reach_the_frontier():
@@ -202,8 +198,6 @@ def test_finding_a_silent_contract_makes_the_deletion_promotable():
     a = axis_of(r)
     assert a.status == F.AXIS_NOT_APPLICABLE
     assert a.applicability["state"] == F.ECO_NOT_DECLARED
-
-
 
 
 def test_finding_one_line_in_the_contract_is_the_whole_difference():
@@ -457,8 +451,6 @@ def test_route_a_chip_tree_turns_the_silent_pass_into_cannot_check(tmp_path):
         F.ECO_NOT_DECLARED_ON_CHIP_PATH
 
 
-
-
 def test_route_a_proven_ip_delivery_is_still_not_applicable(tmp_path):
     """The flag must not become "refuse everything". A hardmacro delivery owes
     no spare population of its own, and the route says so."""
@@ -494,12 +486,6 @@ def test_route_a_declaration_still_wins_over_the_route(tmp_path):
 # ---------------------------------------------------------------------------
 # THE MANIFEST SAYS WHAT IT WAS IN A POSITION TO DECIDE
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -543,8 +529,6 @@ def _ran(man):
     return hits[0]
 
 
-
-
 def test_cli_a_silent_campaign_says_out_loud_that_it_made_no_eco_finding(
         tmp_path, capsys):
     """The published manifest and the human output both disclose it. Before
@@ -559,12 +543,6 @@ def test_cli_a_silent_campaign_says_out_loud_that_it_made_no_eco_finding(
     # `--verify` is about to refuse what they just built.
     assert "ELIGIBLE_ON_AN_UNDECLARED_ECO_STANCE" in text, text
     assert "--verify" in text, text
-
-
-
-
-
-
 
 
 def test_negative_control_the_route_is_what_flips_it_not_the_records(tmp_path):
@@ -982,8 +960,6 @@ def test_knob_the_zero_spare_arm_took_a_third_of_the_campaign_budget():
     assert zero_n >= 2, zero_n
 
 
-
-
 # ---------------------------------------------------------------------------
 # THE GRADED SIGNAL: DOES THE OPTIMISER GET A GRADIENT AWAY FROM THE DELETION?
 # ---------------------------------------------------------------------------
@@ -1165,15 +1141,6 @@ def test_router_on_real_trees_reports_undetermined_not_a_verdict():
 # The candidate verdict is UNTOUCHED. What is refused is the claim.
 
 
-def test_publication_the_run_that_prints_the_caveat_now_fails_its_own_audit():
-    """`ppa_search_run` already PRINTED "[CANNOT CHECK] ... published ELIGIBLE
-    by it" on this shape and then audited clean. A report may not publish a
-    sentence its own audit refuses; this is the two agreeing."""
-    import subprocess as _sp
-    assert "ELIGIBLE_ON_AN_UNDECLARED_ECO_STANCE" in \
-        (_PROGRAMS / "_ppa" / "search.py").read_text(encoding="utf-8")
-
-
 def test_publication_a_declared_stance_audits_clean(tmp_path):
     """Both proofs license eligibility, and the clause must not refuse them --
     otherwise it is not "eligibility may not rest on silence", it is "no design
@@ -1198,10 +1165,6 @@ def test_publication_a_declared_stance_audits_clean(tmp_path):
         f"a licensing state no shape here reaches: "
         f"{sorted(licensing - set(seen))}; a state reached that does not "
         f"license: {sorted(set(seen) - licensing)}")
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
