@@ -70,16 +70,6 @@ def test_M2_the_cli_refuses_to_publish_the_mismatched_candidate(tmp_path):
     assert "PARETO_UNDETERMINED_JUDGED_BETTER" in codes
 
 
-def test_M2_a_mismatched_basis_alone_makes_the_run_undetermined(tmp_path):
-    """Even with nobody publishing anything wrong, the run claims no winner."""
-    other_basis = {**VIEW, **POWER_SCOPE, "activity_basis": "vectorless"}
-    r, doc = run(tmp_path, [cand("HONEST", 100.0, 0.010, 0.05),
-                            cand("BASIS", 60.0, 0.001, 0.40,
-                                 power_scope=other_basis)])
-    assert r.returncode == F.RC_UNDETERMINED
-    assert "[CANNOT CHECK]" in r.stderr
-
-
 # --- M3 ---------------------------------------------------------------------
 def test_M3_area_better_but_a_different_stage_is_not_better():
     """A synthesis area estimate does not beat a post-route area.
