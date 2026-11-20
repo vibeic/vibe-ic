@@ -90,8 +90,15 @@ def _step_units(unit):
 def witness_inputs(trace, inputs):
     """Per witness step, the value of every top input, plus the inputs that toggle inside a step (clocks)."""
     ids, changes, unit = parse_vcd(trace)
-    top = min((scope for entries in ids.values() for scope, *_ in entries), key=len, default=())
     names = {name for name, _ in inputs}
+    # The proof wrapper's scope: the scope declaring the most top-input names
+    # (SymbiYosys declares its step counter above every scope).
+    counts = {}
+    for entries in ids.values():
+        for scope, name, _, _ in entries:
+            if name in names:
+                counts[scope] = counts.get(scope, 0) + 1
+    top = min(counts, key=lambda scope: (-counts[scope], len(scope))) if counts else ()
     by_name = {name: ident for ident, entries in ids.items()
                for scope, name, _, _ in entries if scope == top and name in names}
     period = _step_units(unit)

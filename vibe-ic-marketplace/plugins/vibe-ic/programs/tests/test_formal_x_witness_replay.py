@@ -9,12 +9,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 WITNESS = """$timescale 1ns $end
+$var integer 32 t smt_step $end
 $scope module wrap $end
 $var wire 1 a clk $end
 $var wire 1 b rst_n $end
 $var wire 4 c d $end
 $scope module dut $end
 $var wire 4 e state $end
+$var wire 1 a clk $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
