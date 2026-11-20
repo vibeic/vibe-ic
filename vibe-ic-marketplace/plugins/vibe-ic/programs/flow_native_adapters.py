@@ -178,6 +178,28 @@ def inputs(project, tool):
     return RTLInputs(files or produced, selected, parameters)
 
 
+def declared_async_input_ports(project) -> dict:
+    """Top ports Phase 1 declared asynchronous, with the declaration's sources.
+
+    Only the structured L9 field counts (``timing_class: asynchronous`` with
+    ``timing_class_sources``); a port name or prose never declares one.
+    """
+    path = Path(project) / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    ports = {}
+    try:
+        body = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        body = {}
+    hierarchy = body.get("fields") if isinstance(body.get("fields"), dict) else {}
+    rows = next((value for value in (body.get("top_ports"), hierarchy.get("top_ports"),
+                                     body.get("ports"), hierarchy.get("ports")) if value), [])
+    for port in rows if isinstance(rows, list) else []:
+        if (isinstance(port, dict) and isinstance(port.get("name"), str)
+                and port.get("timing_class") == "asynchronous" and port.get("timing_class_sources")):
+            ports[port["name"]] = port["timing_class_sources"]
+    return {"file": str(path) if path.is_file() else None, "ports": ports}
+
+
 def cdc(project, directory, tool, commands, *, state=None, config=None):
     import _cdc_netlist as native
     from cdc_async_input_check import is_probable_async_port
@@ -311,8 +333,15 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     # structural verdict here; it is listed, never cleared by a name.
     violations = [r for r in findings if r.get("rule") != "RESET_ROLE_UNRESOLVED"
                   and r.get("severity") not in ("PROOF", "OBSERVED")]
+    declared = declared_async_input_ports(project)
+    complete = bool(crossing.get("traversal_complete") and reset.get("cycle_detection_complete")
+                    and not unresolved)
+    async_inputs = {"declaration": declared["file"], "traversal_complete": complete,
+                    "synchronisers": native.declared_async_input_synchronisers(netlist, declared["ports"])
+                    if complete else []}
     report = directory / "cdc.json"
-    report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset}, indent=2) + "\n")
+    report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
+                                  "async_input_synchronisers": async_inputs}, indent=2) + "\n")
     metrics, reports, native_steps = {}, [graph, report], []
     detail = "Decoded structural CDC/RDC; protocol and MTBF require their own native proof."
     if crossing.get("traversal_complete") and reset.get("cycle_detection_complete") and not unresolved:

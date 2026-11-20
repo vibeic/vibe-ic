@@ -334,5 +334,27 @@
       "OpenTitan Comportability Specification (doc/contributing/hw/comportability/README.md), Clocking: \"Each dictionary (called a clocking item) defines a clock and reset signal.\" \"Resets within the design are asynchronous active low\"; examples rst_fixed_n, rst_n, rst_lowpower_n."
     ],
     "disclosure": "Phase 1 marks each such reset with semantic_provenance polarity {kind: convention, rule: reset_port_naming}; the X-after-reset detail names every reset it held under this convention."
+  },
+  "gls_synchroniser_first_stage": {
+    "authority": "Leader ruling 2026-11-20 (PWM4 IP rows 29/41 on image 0.5.6, option A): a recorded convention of SDF gate-level simulation, not a waiver.",
+    "convention": "In SDF gate-level simulation, the first flop of a two-flop synchroniser that samples an input the design declares asynchronous keeps every timing check running and reported, but a violation does not toggle the cell's notifier: the flop resolves to the sampled value instead of X. Real silicon resolves that metastability inside the synchroniser; the second stage and every other flop keep their notifiers, so a failure to synchronise still shows.",
+    "selection": "Only stage1_cell records of cdc.json async_input_synchronisers written by the implemented_netlist_cdc_and_rdc row when it PASSed with a complete traversal: an L9 top port with timing_class asynchronous and timing_class_sources, sampled directly by a flop whose Q is sampled directly by a second flop of the same clock and edge. A name or an async_reg attribute alone never selects a flop; without the CDC record nothing is exempted.",
+    "mechanism": "vvp -tchk-notifier-off=<list> (vibeic/iverilog fix/sdf-timing-check-limits): the generated list names the first-stage instances; cell models and the SDF are unchanged. A simulator without the option prints no acknowledgement and the replay is the unexempted one.",
+    "source": [
+      {
+        "document": "AMD, Vivado Design Suite User Guide: Logic Simulation (UG900), 'Disabling X Propagation for Synchronous Elements' / 'Using the ASYNC_REG Constraint', https://docs.amd.com/r/2024.1-English/ug900-vivado-logic-simulation/Disabling-X-Propagation-for-Synchronous-Elements",
+        "statement": "When a timing violation occurs on a synchronous element in timing simulation its output goes to X; for registers on asynchronous paths X propagation can be disabled on those synchronous elements (ASYNC_REG)."
+      },
+      {
+        "document": "R. Ginosar, Metastability and Synchronizers: A Tutorial, IEEE Design & Test of Computers 28(5), 2011, https://doi.org/10.1109/MDT.2011.113",
+        "statement": "A synchroniser's first flip-flop may go metastable when sampling an asynchronous input; the following stage gives it time to resolve."
+      }
+    ],
+    "label": "first-stage synchroniser notifier off in SDF GLS (convention)",
+    "consumers": [
+      "candidate_gate_level_simulation",
+      "final_sdf_gate_level_replay"
+    ],
+    "disclosure": "Each Icarus GLS row carries synchroniser_first_stage: the instances with their CDC records, the list file, whether the simulator applied it, the number of checks affected and the timing-check violations observed on the exempted first stages; the row detail states that the convention was applied."
   }
 }

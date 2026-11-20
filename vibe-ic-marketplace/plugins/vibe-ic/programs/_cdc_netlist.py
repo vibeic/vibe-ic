@@ -1320,6 +1320,60 @@ def async_input_findings(nl: Netlist, is_candidate,
     return findings
 
 
+def netlist_instance(cell_name: str) -> str:
+    """The implemented-netlist instance that owns a flattened Liberty flop.
+
+    The implemented row reads each Liberty cell's function and flattens it, so
+    the flop of instance ``_2138_`` is ``$flatten\\_2138_.$auto$...create_ff$N``.
+    Other names are returned unchanged.
+    """
+    if not cell_name.startswith("$flatten"):
+        return cell_name
+    owner = cell_name[len("$flatten"):].lstrip("\\")
+    cut = owner.rfind(".$")
+    return owner[:cut] if cut > 0 else owner
+
+
+def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
+                                       lookup: Optional[_LookupSnapshot] = None) -> List[dict]:
+    """Two-flop synchronisers on input ports the design declares asynchronous.
+
+    `declared` maps a top-level port name to the sources of its structured
+    declaration (L9 ``timing_class: asynchronous``); a name never qualifies a
+    port. A record is a flop that samples the port bit directly (buffers and
+    inverters only) and whose Q is sampled directly by a second flop of the
+    same clock domain and edge. A port bit that reaches a flop through logic,
+    or a flop without a second stage, is not a synchroniser and is not listed.
+    """
+    lookup = lookup or _LookupSnapshot(nl)
+    clock_or_reset = {nl.root(f.clk) for f in nl.flops} | \
+        {nl.root(f.arst) for f in nl.flops if f.arst is not None}
+    records: List[dict] = []
+    for name, (direction, bits) in sorted(nl.ports.items()):
+        if direction not in ("input", "inout") or not declared.get(name):
+            continue
+        for port_index, bit in enumerate(bits):
+            if bit in clock_or_reset:
+                continue
+            for flop, index, direct in _consumers(nl, bit, lookup):
+                if not direct:
+                    continue
+                domain = lookup.domain(flop)
+                stage2 = lookup.sync_stage2_flops(flop, index, domain)
+                if not stage2:
+                    continue
+                records.append({
+                    "port": name, "port_bit_index": port_index, "to_domain": domain,
+                    "stage1_cell": flop.name, "stage1_instance": netlist_instance(flop.name),
+                    "stage1_d_index": index,
+                    "stage1_label": lookup.label(flop),
+                    "stage2_cells": sorted({g.name for g, _lane in stage2}),
+                    "stage2_instances": sorted({netlist_instance(g.name) for g, _lane in stage2}),
+                    "stage2_labels": sorted({lookup.label(g) for g, _lane in stage2}),
+                    "declaration_sources": declared[name]})
+    return records
+
+
 def reset_role_candidates(nl: Netlist) -> List[dict]:
     """Intrinsic pre-adoption census; reviewed roles never erase requests."""
     return [{"state": f.name, "label": f.label, "q": f.q,
