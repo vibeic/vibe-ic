@@ -526,3 +526,25 @@ def test_a_declared_clock_waveform_sets_the_high_time(tmp_path):
     wave.write_text(_CLOCKED)
     sdc.write_text(sdc.read_text().replace("{0 4}", "{0 15}"))
     assert "not one pulse" in ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)["reason"]
+
+
+def test_an_arrival_the_bench_already_applied_is_not_added_twice(tmp_path):
+    """A bench that launches its inputs at their declared arrivals (Step-5
+    observation input_delays_ns) already carries that arrival in its trace."""
+    wave, vec, sdc = tmp_path / "w.vcd", tmp_path / "v.gz", tmp_path / "c.sdc"
+    # The bench drove a 2 ns after each clock edge (5 -> 7, 15 -> 17).
+    wave.write_text(_WAVE.replace("#5000\n1c\n1d\n#7000\n1o\n", "#5000\n1c\n#7000\n1d\n1o\n")
+                         .replace("#15000\n1c\n0d\n#17000\n0o\n", "#15000\n1c\n#17000\n0d\n0o\n"))
+    sdc.write_text(_SDC.format(delay="2"))
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc, launched_ns={"a": 2})
+    assert doc["status"] == "WROTE", doc
+    assert doc["input_arrival"]["ports"]["a"] == {"ns": "2", "trace_units": 2000,
+                                                  "bench_applied_ns": 2, "added_trace_units": 0}
+    # a changes at its declared 2 ns after the edge, not at 4 ns.
+    assert "7000 1_1 1 -" in _rows(vec) and not any(r.startswith("9000 ") for r in _rows(vec))
+    # Without the applied arrival it is added a second time.
+    ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc)
+    assert any(r.startswith("9000 ") for r in _rows(vec))
+    # A bench that applied more than the declared arrival is refused.
+    doc = ATE.write_pattern(wave, "tb/dut", _PORTS, vec, sdc=sdc, launched_ns={"a": 3})
+    assert doc["status"] == "REFUSED" and "exceeds its declared arrival" in doc["reason"]

@@ -396,8 +396,15 @@ def output_strobes(sdc: Path, cols: Dict[str, List[Tuple[str, str, int]]], clock
 
 def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   vec_path: Path, *, sdc: Optional[Path] = None,
-                  sdf_texts: List[str] = ()) -> Dict[str, Any]:
+                  sdf_texts: List[str] = (),
+                  launched_ns: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
+
+    `launched_ns` {port: ns} is the arrival a bench already applied to an input
+    (its Step-5 observation's input_delays_ns): that much of the declared
+    arrival is already in the trace, so only the rest is added. A bench that
+    applied more than the declared arrival, or whose applied arrival is not a
+    whole number of trace units at the declared clock, is refused.
 
     With `sdc`, the rows run at the declared tester clock and the drive columns
     carry the declared input arrivals (see the module docstring); without it
@@ -448,8 +455,24 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
             if units != units.to_integral_value():
                 return {"status": "REFUSED", "reason": (
                     f"the declared arrival of {name!r} is not a whole number of trace time units")}
+            applied = (launched_ns or {}).get(name)
+            entry = {"ns": declared["arrival_ns"][name], "trace_units": int(units)}
+            if applied:
+                if clock.get("waveform_ns"):
+                    return {"status": "REFUSED", "reason": (
+                        f"the bench applied an arrival to {name!r} and the declared clock has a waveform; "
+                        "the applied arrival cannot be mapped onto it")}
+                scaled = (Fraction(Decimal(str(applied)) * _TIMESCALE_S["ns"] / tick)
+                          * clock["declared_period_trace_units"] / clock["bench_period_trace_units"])
+                if scaled.denominator != 1 or scaled > int(units):
+                    return {"status": "REFUSED", "reason": (
+                        f"the bench applied {applied} ns to {name!r}, which is not a whole number of trace "
+                        f"units at the declared clock or exceeds its declared arrival of "
+                        f"{declared['arrival_ns'][name]} ns")}
+                units = int(units) - int(scaled)
+                entry.update(bench_applied_ns=applied, added_trace_units=int(units))
             delays[vid] = int(units)
-            arrival["ports"][name] = {"ns": declared["arrival_ns"][name], "trace_units": int(units)}
+            arrival["ports"][name] = entry
         read = [vid for v in cols.values() for _n, vid, _w in v]
         if any(read.count(vid) > 1 for vid in [*delays, *undeclared]):
             return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
@@ -558,7 +581,9 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
         vec = out_dir / f"{seed}.vec.gz"
-        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts)
+        launched = (case.get("observation") or {}).get("input_delays_ns") or {}
+        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts,
+                            launched_ns=launched if isinstance(launched, dict) else {})
         if doc.get("status") != "WROTE":
             res["not_converted"].append({"case": seed,
                                          "reason": doc.get("reason")})
