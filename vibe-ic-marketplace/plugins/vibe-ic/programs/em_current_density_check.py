@@ -1116,6 +1116,8 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
         values = [metrics[f"{name}__corner:{c}"] for c in judged if f"{name}__corner:{c}" in metrics]
         beyond = [metrics[f"{name}__corner:{c}"] for c in above
                   if f"{name}__corner:{c}" in metrics and failed(metrics[f"{name}__corner:{c}"])]
+        if not values + beyond:
+            continue  # no corner judged and none failing: nothing to aggregate
         if len(values) == len(judged) or any(map(failed, values)) or beyond:
             out[name] = reducer(values + beyond)
     return out

@@ -472,3 +472,14 @@ def test_registry_basis_temperatures_are_the_published_ones():
     basis = {row["name"]: row["em_current_limits"]["temperature_c"]
              for row in registry["pdks"] if row.get("em_current_limits")}
     assert basis == {"sky130A": 90, "gf180mcuD": 125, "ihp-sg13g2": 105}
+
+
+def test_no_judged_corner_leaves_the_row_unaggregated_instead_of_crashing():
+    from em_current_density_check import judge_em_corners
+    out = judge_em_corners(_corner_metrics(ss=(0, 14.6)), ["ss"], {"ss": 100.0}, 90.0)
+    assert "em_violations" not in out and "em_worst_utilization_pct" not in out
+    assert "em_corners_above_pdk_basis" not in out
+    assert out["em_above_pdk_basis_temperature_c__corner:ss"] == 100.0
+    out = judge_em_corners(_corner_metrics(ss=(2, 120.0)), ["ss"], {"ss": 100.0}, 90.0)
+    assert out["em_violations"] == 2 and out["em_worst_utilization_pct"] == 120.0
+    assert judge_em_corners({}, ["ss"], {"ss": None}, 90.0) == {"em_pdk_basis_temperature_c": 90.0}
