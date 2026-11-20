@@ -281,16 +281,13 @@ def test_parse_time_spent_reads_yosys_breakdown():
     assert tdf._parse_time_spent("no timing here") == (0, 0, 0)
 
 
-def test_rightsize_sample_fits_wall_budget():
-    # 20 s/fault, 25 s setup, 1800 s wall, 0.85 safety →
-    # (1800*0.85 - 25)/20 = 75.25 → 75 faults; capped by --max-faults / avail.
-    assert tdf._rightsize_sample(20.0, 25.0, 1800, 400, 99858) == 75
-    assert tdf._rightsize_sample(20.0, 25.0, 1800, 50, 99858) == 50   # --max cap
-    assert tdf._rightsize_sample(20.0, 25.0, 1800, 400, 10) == 10     # availability
-    # never returns 0 — an honest tiny partial beats a fail-safe zero.
-    assert tdf._rightsize_sample(5000.0, 25.0, 1800, 400, 99858) == 1
-    # unknown per-fault cost (probe gave nothing) → fall back to the caps.
-    assert tdf._rightsize_sample(0.0, 25.0, 1800, 400, 99858) == 400
+def test_default_population_is_the_full_fault_list():
+    # vibe-ic#2051 (owner 2026-11-20): the graded population never depends on
+    # host speed; the default is every fault, and a sample is only declared.
+    assert tdf.DEFAULT_MAX_FAULTS == 0
+    assert not hasattr(tdf, "_rightsize_sample")
+    faults = list(range(1000))
+    assert tdf.sample_faults(faults, tdf.DEFAULT_MAX_FAULTS) == (faults, False)
 
 
 def test_spread_order_prefix_is_representative():

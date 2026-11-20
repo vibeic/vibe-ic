@@ -11,11 +11,10 @@ probe and the real batch, which on a large design:
       miter flatten before it emitted the setup marker → yosys exit 124,
       setup_done=False → a false hard ERROR (a timeout, not a coverage number).
 
-The fix makes the wall AND the calibration setup-allowance SCALE with the
-design's OWN measured scale (the scan-flop count the cut exposed), chip/PDK/
-vendor-AGNOSTICally (keyed only on flop count, never on a chip/SKU/library
-literal). These tests pin the scaling helpers, the measured 1272-flop case, and
-the wiring into run_tdf_atpg.
+Since vibe-ic#2051 (owner 2026-11-20) the scaled number is a RECORDED budget
+only: it stops nothing and no longer sizes the graded sample (the default
+population is the full fault list). These tests pin the pure scaling helper,
+which the stuck-at producer still records, and the partial-output salvage.
 """
 from __future__ import annotations
 
@@ -79,69 +78,6 @@ def test_wall_floor_is_honoured_when_caller_raises_timeout():
     # --timeout is the FLOOR: a caller-raised floor is never lowered by scaling.
     assert tdf._scaled_wall_budget(6000, 0) == 6000
     assert tdf._scaled_wall_budget(6000, 100) >= 6000
-
-
-# ── _scaled_setup_allowance ──────────────────────────────────────────────────
-
-def test_setup_allowance_floor_and_growth():
-    assert tdf._scaled_setup_allowance(0) == tdf.SETUP_ALLOWANCE_FLOOR
-    assert tdf._scaled_setup_allowance(-3) == tdf.SETUP_ALLOWANCE_FLOOR
-    # grows with flops
-    assert (tdf._scaled_setup_allowance(2000)
-            > tdf._scaled_setup_allowance(200)
-            > tdf._scaled_setup_allowance(0))
-
-
-def test_setup_allowance_covers_a_large_miter_flatten():
-    # The fixed 60 s allowance was what let a large flatten get SIGTERM'd
-    # (exit 124, setup_done=False). For the measured 1272-flop design the scaled
-    # allowance must clear a realistic large-miter flatten by a wide margin.
-    allow = tdf._scaled_setup_allowance(_MEASURED_SCAN_FLOPS)
-    assert allow > 300
-    assert allow == int(tdf.SETUP_ALLOWANCE_FLOOR
-                        + tdf.SETUP_ALLOWANCE_PER_SCAN_FLOP * _MEASURED_SCAN_FLOPS)
-
-
-# ── behavioural: the scaled wall un-starves the graded sample ────────────────
-
-def test_scaled_wall_grades_more_faults_than_fixed_wall():
-    # measured on subservient×GF180MCU: per-fault SAT ~25 s, setup ~8 s.
-    per_fault, setup = 25.0, 8.0
-    hard_cap, total = 400, 20_000
-    fixed_wall = _OLD_FIXED_WALL
-    scaled_wall = tdf._scaled_wall_budget(_OLD_FIXED_WALL, _MEASURED_SCAN_FLOPS)
-
-    n_fixed = tdf._rightsize_sample(per_fault, setup, fixed_wall, hard_cap, total)
-    n_scaled = tdf._rightsize_sample(per_fault, setup, scaled_wall, hard_cap, total)
-
-    # the fixed wall starved the sample (a small slice); the scaled wall grades
-    # materially more — the whole point of the fix.
-    assert n_fixed < 80          # the old ~57-fault slice regime
-    assert n_scaled >= 2 * n_fixed
-    assert n_scaled <= hard_cap  # still bounded by the disclosed --max-faults
-
-
-def test_small_design_is_unchanged_no_regression():
-    # A small design keeps (essentially) the floor wall and grades its full
-    # affordable sample exactly as before — no behavioural regression.
-    assert tdf._scaled_wall_budget(1800, 40) - 1800 <= tdf.WALL_PER_SCAN_FLOP * 40 + 1
-    per_fault, setup = 2.0, 1.0
-    n = tdf._rightsize_sample(per_fault, setup,
-                              tdf._scaled_wall_budget(1800, 40), 400, 300)
-    assert n == 300  # tiny design → full sample fits well within the wall
-
-
-# ── wiring: run_tdf_atpg must use the scaled wall / setup-allowance ──────────
-
-def test_source_wires_scaled_wall_into_producer():
-    assert "_scaled_wall_budget(timeout, scan_flops)" in _SRC
-    # calibration wall uses the scaled setup-allowance, not a bare fixed 60 s
-    assert "_scaled_setup_allowance(scan_flops)" in _SRC
-    # the real-batch budget is the scaled wall, not the raw --timeout
-    assert "remaining = wall - cal_elapsed" in _SRC
-    # and the old fixed-ceiling forms are gone
-    assert "cal_wall = min(timeout // 3, 60 + cal_n * sat_timeout)" not in _SRC
-    assert "remaining = timeout - cal_elapsed" not in _SRC
 
 
 # ── partial-output SALVAGE on docker wall (the exit-124 ERROR root cause) ─────

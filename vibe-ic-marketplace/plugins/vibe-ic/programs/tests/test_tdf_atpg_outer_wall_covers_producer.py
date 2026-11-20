@@ -104,27 +104,12 @@ def test_the_tdf_dispatch_imposes_no_outer_wall_at_all():
 
 
 def test_the_fault_sample_is_sized_by_the_producer_alone():
-    """WHY REMOVING THE OUTER WALL CANNOT SHRINK WHAT GETS GRADED.
-
-    The coupling is real: the producer's INNER budget sizes its fault sample,
-    measured here on its own pure functions. What the outer wall never was is
-    an INPUT to that sizing -- the dataflow runs one way, from the producer's
-    `WALL_BUDGET_MAX` out to the runner, and the runner's value reaches the
-    producer nowhere. So the two are separable, and this asserts it instead of
-    asserting that they are.
+    """The graded population is never sized from a clock (vibe-ic#2051, owner
+    2026-11-20): no host-speed right-sizing exists in the producer, its default
+    is the full fault list, and the runner hands it no bound.
     """
-    # The coupling, at two values -- if this ever stops holding, the argument
-    # above is about a mechanism that no longer exists.
-    small = tdf._rightsize_sample(0.5, 120.0, 1800, 100000, 50000)
-    large = tdf._rightsize_sample(0.5, 120.0, 7200, 100000, 50000)
-    assert large > small, (small, large)
-
-    # ...and the outer wall is not one of the sizing inputs.
-    import inspect
-    sizing_inputs = set(
-        inspect.signature(tdf._rightsize_sample).parameters) | set(
-        inspect.signature(tdf._scaled_wall_budget).parameters)
-    assert "outer" not in " ".join(sizing_inputs)
+    assert not hasattr(tdf, "_rightsize_sample")
+    assert tdf.DEFAULT_MAX_FAULTS == 0
 
     # The argv is the whole surface between the two, and it carries no bound.
     # Read with `ast`, which cannot see a comment: the first probe written for
