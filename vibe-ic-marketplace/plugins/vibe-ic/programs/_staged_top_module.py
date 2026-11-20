@@ -332,6 +332,22 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
         (report / "error.log").write_text(str(exc))
 
 
+def _wraps(project: Path, wrapper: str, core: str) -> bool:
+    """True when staged RTL module ``wrapper`` instantiates module ``core``."""
+    instance = re.compile(r"(?m)^\s*" + re.escape(core) + r"\s*(?:#\s*\(|[A-Za-z_]\w*\s*\()")
+    rtl = Path(project) / "phase2/stage1/rtl"
+    for path in sorted(rtl.glob("*.sv")) + sorted(rtl.glob("*.v")):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        text = re.sub(r"/\*.*?\*/", " ", re.sub(r"//[^\n]*", "", text), flags=re.S)
+        for body in re.findall(r"(?ms)^\s*module\s+" + re.escape(wrapper) + r"\b(.*?)\bendmodule\b", text):
+            if instance.search(body):
+                return True
+    return False
+
+
 def bind_selected_interface(project: Path, content: dict, *,
                             include_synthesis_handoff: bool = True) -> dict:
     """Bind a delegated, declared reused-IP interface to its selected top.
@@ -374,6 +390,11 @@ def bind_selected_interface(project: Path, content: dict, *,
     if not choice.get("top_module"):
         return not_applicable("current declaration.top_module is missing")
     if choice["top_module"] != top:
+        # A selected wrapper around the documented module (an IC chip top over a
+        # reused IP) is not this module's interface: the first time, publish the
+        # documented L9 unbound. A bound L9 whose top changes is still refused.
+        if not already_bound and top and _wraps(project, choice["top_module"], top):
+            return not_applicable(f"selected top {choice['top_module']!r} wraps the documented {top!r}")
         raise ValueError(f"selected top {choice['top_module']!r} differs from L9 {top!r}")
     selected = _rtl_top_ports(project, top)
     # A pad/implementation consumer can have only the selected synthesis
