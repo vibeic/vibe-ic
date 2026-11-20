@@ -168,6 +168,53 @@ def test_two_rails_with_nominal_values_are_not_a_range(tmp_path):
     assert signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]["status"] == "QUESTION"
 
 
+def test_an_io_rail_sentence_keeps_its_own_range_and_does_not_widen_the_core_range(tmp_path):
+    from timing_corner_coverage import declared_range
+    project = _project(tmp_path, (
+        "# Chip\n\n"
+        "- Operating supply voltage range: the standard-cell core supply runs at minimum 1.60 V, "
+        "typical 1.80 V and maximum 1.95 V.\n"
+        "- Core supply pins by name: the core supply pad net VCCD_PAD and the standard-cell supply rail "
+        "VPWR it feeds run at minimum 1.60 V, typical 1.80 V and maximum 1.95 V.\n"
+        "- IO supply pins by name: the chip's chosen IO supply, the pad-ring IO supply net VDDIO_PAD, "
+        "runs at minimum 3.00 V, typical 3.30 V and maximum 3.60 V.\n"
+        "  Basis: it lies inside the 1.71 V to 5.5 V supply range of the IO cells.\n"
+        "- Operating junction temperature range: -40 °C to 100 °C.\n"))
+    record = signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]
+    assert {item["value"] for item in record["value"]} == {1.6, 1.8, 1.95}
+    assert declared_range(project)["voltage"] == (1.6, 1.95)
+    maxima, _ = signoff_inputs.declared_supply_maxima(
+        project, {"VDDIO_PAD": 3.3, "VCCD_PAD": 1.8, "/VPWR": 1.8})
+    assert maxima == {"VDDIO_PAD": 3.6, "VCCD_PAD": 1.95, "/VPWR": 1.95}
+
+
+def test_one_supply_for_core_and_io_stays_the_operating_range(tmp_path):
+    project = _project(tmp_path, (
+        "# Chip\n\n- Operating supply voltage range: the chip runs from one supply, VDD, for core and IO, "
+        "at minimum 4.50 V, typical 5.00 V and maximum 5.50 V.\n"))
+    record = signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]
+    assert {item["value"] for item in record["value"]} == {4.5, 5.0, 5.5}
+    assert signoff_inputs.declared_supply_maxima(project, {"VDD": 5.0})[0] == {"VDD": 5.5}
+
+
+def test_a_range_sentence_that_mentions_io_in_passing_stays_the_operating_range(tmp_path):
+    from timing_corner_coverage import declared_range
+    project = _project(tmp_path, (
+        "# Chip\n\n"
+        "Operating supply voltage range: VDD runs at minimum 1.50 V and maximum 2.00 V; the I/O pads share VDD.\n\n"
+        "Typical supply voltage: VDD minimum 1.60 V, maximum 1.95 V for the logic.\n\n"
+        "Operating junction temperature range: -40 °C to 100 °C.\n"))
+    assert declared_range(project)["voltage"] == (1.5, 2.0)
+
+
+def test_a_shared_supply_with_the_io_pads_is_still_stated(tmp_path):
+    project = _project(tmp_path, (
+        "# Chip\n\nVDD minimum 1.62 V, maximum 1.98 V, shared by the logic and the I/O pads.\n"))
+    record = signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]
+    assert record["status"] == "STATED"
+    assert {item["value"] for item in record["value"]} == {1.62, 1.98}
+
+
 def test_the_designs_own_signoff_corner_list_is_its_temperature_range(tmp_path):
     project = _project(tmp_path, "# ADC\n\n| Sign-off | multi-corner analog coverage (TT/SS/FF × −40/27/125 °C) |\n")
     item = signoff_inputs.resolve(project, "ic")["inputs"]["operating_temperature_range"]
