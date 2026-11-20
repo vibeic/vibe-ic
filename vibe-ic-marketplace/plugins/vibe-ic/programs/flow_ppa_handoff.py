@@ -54,6 +54,19 @@ def declared_library_texts(source, config, folder):
     return output
 
 
+def powered_script(output):
+    """OpenROAD script: read the final DEF, then write the native views.
+
+    LibreLane's readers that load a database (read_current_odb) end with
+    set_global_vars, which binds ::db, ::block and ::libs; reading a DEF does
+    not. write_views lists the timing-excluded cells from ::libs, so the DEF
+    read must bind them the same way before write_views."""
+    return ("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+            "read_pnr_libs\nread_lefs\nread_def $::env(CURRENT_DEF)\nset_global_vars\n"
+            "read_current_sdc\nwrite_views\n" +
+            f"write_verilog -include_pwr_gnd {{{output}}}\n")
+
+
 def declared_powered_netlist(config, state, toolbox, folder):
     """Use native write_views and its SCL supply connections on the final DEF."""
     from librelane.state import DesignFormat
@@ -63,10 +76,7 @@ def declared_powered_netlist(config, state, toolbox, folder):
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / "declared.pnl.v"
     script = folder / "powered.tcl"
-    script.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
-        "read_pnr_libs\nread_lefs\nread_def $::env(CURRENT_DEF)\n"
-        "read_current_sdc\nwrite_views\n" +
-        f"write_verilog -include_pwr_gnd {{{output}}}\n")
+    script.write_text(powered_script(output))
     step = Step.factory.get("OpenROAD.Floorplan")(config, state)
     step.inputs = list(dict.fromkeys([*step.inputs, DesignFormat.DEF, DesignFormat.SDC]))
     step.get_script_path = lambda: str(script)
