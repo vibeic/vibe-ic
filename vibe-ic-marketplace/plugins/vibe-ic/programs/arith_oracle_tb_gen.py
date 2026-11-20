@@ -1757,7 +1757,6 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
                     reset_arrival = float(written)
                     reset_source = ('work/flow/chip/preparation.json#/input_delay_basis (the set_input_delay '
                                     'written to work/flow/chip/constraints.sdc)')
-                    binding = {**binding, str(preparation.resolve()): hashlib.sha256(preparation.read_bytes()).hexdigest()}
                 else:
                     reset_note = (f"chip SDC reset arrival {written} ns is at period {basis.get('period_ns')} ns, "
                                   f"not the bench period {period} ns; the 1-unit pulse is kept")
@@ -1992,6 +1991,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
              *sorted(_pl.rtl_dir(project).rglob('*.sv'))]
     if spec.get('scan_source'):
         files.append(Path(spec['scan_source']))
+    if str(observation.get('reset_input_arrival_source', '')).startswith('work/flow/chip/preparation.json'):
+        files.append(project / 'work/flow/chip/preparation.json')
     if any(not p.is_file() for p in files):
         defer('current scenario input or DUT file is missing')
         return None

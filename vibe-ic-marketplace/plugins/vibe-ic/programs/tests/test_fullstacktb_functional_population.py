@@ -2033,7 +2033,8 @@ def test_chip_top_reset_arrival_is_the_input_delay_written_to_the_chip_sdc(tmp_p
     assert observation["reset_input_arrival_ns"] == written
     assert "work/flow/chip/preparation.json" in observation["reset_input_arrival_source"]
     prep = proj / _fsf().NATIVE_CHIP_PREPARATION_REL
-    assert observation["binding"][str(prep.resolve())] == hashlib.sha256(prep.read_bytes()).hexdigest()
+    plan = aog._scenario_header(proj / case["tb"])
+    assert plan["binding"][str(prep.resolve())] == hashlib.sha256(prep.read_bytes()).hexdigest()
     assert f"rst <= #({written:g}) 1'b1;" in bench
     assert "// between-edge reset pulse: asserted 2 ns after the edge" in bench
 
