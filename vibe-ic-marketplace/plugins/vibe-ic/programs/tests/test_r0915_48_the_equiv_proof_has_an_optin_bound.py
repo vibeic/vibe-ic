@@ -44,17 +44,18 @@ def _clean_env(monkeypatch):
 @pytest.mark.parametrize("raw", ["", "   ", "0", "-5", "abc", "1.5"])
 def test_only_an_explicit_positive_value_arms_the_bound(monkeypatch, raw):
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raw)
-    assert LR._env_yosys_timeout_default() == 7200, raw
+    assert LR._env_yosys_timeout_default() is None, raw
 
 
 def test_unset_means_unbounded_which_is_the_2026_09_06_behaviour(monkeypatch):
+    """vibe-ic#2051 (owner 2026-11-20, leader ruling 1): no budget unless declared."""
     monkeypatch.delenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raising=False)
-    assert LR._env_yosys_timeout_default() == 7200
+    assert LR._env_yosys_timeout_default() is None
 
 
 def test_the_attempt_admission_budget_is_not_repurposed_as_a_deadline():
-    """Legacy ID: the same remaining budget now admits and bounds one attempt."""
-    assert LR.DEFAULT_YOSYS_TIMEOUT_S == 7200
+    """Legacy ID: a DECLARED budget admits and bounds one attempt; none by default."""
+    assert LR.DEFAULT_YOSYS_TIMEOUT_S is None
     src = (PROG / "lec_run.py").read_text()
     assert "wrap_with_container_timeout(cmd, max(1, int(timeout)))" in src
 

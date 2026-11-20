@@ -97,14 +97,21 @@ DEFAULT_LIBERTY = (
 # runner reads this SAME constant for its outer subprocess budget and inherits
 # the env into the lec_run subprocess, so both stay in lock-step. Byte-identical
 # (7200) when the env var is unset. chip-AGNOSTIC.
-def _env_yosys_timeout_default() -> int:
+#
+# NO DEFAULT CLOCK (owner 2026-11-20, vibe-ic#2051, leader ruling 1). The
+# plugin cannot know the user's machine, so a budget exists only when it is
+# DECLARED (--timeout or VIBEIC_LEC_YOSYS_TIMEOUT_S); undeclared, every frontend
+# runs to completion under stall supervision and the next fallback is chosen by
+# the attempt's OUTCOME (stall / tool error / no miter), never by remaining time.
+# A declared budget keeps the StepBudget behaviour below unchanged.
+def _env_yosys_timeout_default() -> Optional[int]:
     try:
         v = int(os.environ.get("VIBEIC_LEC_YOSYS_TIMEOUT_S", "") or 0)
         if v > 0:
             return v
     except ValueError:
         pass
-    return 7200
+    return None
 
 
 DEFAULT_YOSYS_TIMEOUT_S = _env_yosys_timeout_default()
@@ -4295,9 +4302,10 @@ class StepBudget:
     decides to make.
     """
 
-    def __init__(self, total_s: int, floor_s: int = _MIN_ATTEMPT_BUDGET_S,
+    def __init__(self, total_s: Optional[int], floor_s: int = _MIN_ATTEMPT_BUDGET_S,
                  clock=time.monotonic) -> None:
-        self.total_s = int(total_s)
+        # None = no declared budget: no clock, attempts are stall-supervised.
+        self.total_s = None if total_s is None else int(total_s)
         self.floor_s = int(floor_s)
         self._clock = clock
         self._t0 = clock()
@@ -4306,11 +4314,18 @@ class StepBudget:
     def elapsed_s(self) -> float:
         return self._clock() - self._t0
 
-    def remaining_s(self) -> int:
+    @property
+    def declared(self) -> bool:
+        return self.total_s is not None
+
+    def remaining_s(self) -> Optional[int]:
+        if self.total_s is None:
+            return None
         return int(round(self.total_s - self.elapsed_s()))
 
-    def next_attempt_budget(self) -> int:
+    def next_attempt_budget(self) -> Optional[int]:
         """Seconds the NEXT attempt may run. 0 = the step budget is spent.
+        None = no budget was declared: launch with no clock (stall-supervised).
 
         The FIRST attempt always receives the whole budget. The floor exists to
         refuse a POINTLESS RETRY on a nearly-spent budget; it must never turn a
@@ -4318,6 +4333,8 @@ class StepBudget:
         would convert a tight budget into a step that produces no evidence.
         """
         left = self.remaining_s()
+        if left is None:
+            return None
         if not self.attempts:
             return max(left, 1)
         return left if left >= self.floor_s else 0
@@ -4511,7 +4528,7 @@ def annotate_step_budget(report: Dict, budget: "StepBudget", *,
 
 
 def run_yosys_equiv(container: str, ys_path_in_container: str,
-                    timeout: int = DEFAULT_YOSYS_TIMEOUT_S,
+                    timeout: Optional[int] = DEFAULT_YOSYS_TIMEOUT_S,
                     workdir: Optional[str] = None, *,
                     required_paths: Optional[List[str]] = None,
                     required_dirs: Optional[List[str]] = None,
@@ -4584,10 +4601,16 @@ def run_yosys_equiv(container: str, ys_path_in_container: str,
     # same number inside the container so a CPU-active SAT proof cannot outlive
     # the recorded total budget. Expiry keeps the existing INCONCLUSIVE path;
     # a mismatch already present in the log retains FAIL.
-    if _dw_mod() is not None:
-        cmd = _dw_mod().wrap_with_container_timeout(cmd, max(1, int(timeout)))
-    print(f"[lec_run] equiv proof carries the remaining finite step budget: "
-          f"{max(1, int(timeout))}s", file=sys.stderr)
+    # With NO declared budget (timeout None) there is no clock at all: the
+    # proof is stopped only by the stall supervisor in `_docker`.
+    if timeout is None:
+        print("[lec_run] equiv proof has no declared budget: no clock, "
+              "stall supervision only", file=sys.stderr)
+    else:
+        if _dw_mod() is not None:
+            cmd = _dw_mod().wrap_with_container_timeout(cmd, max(1, int(timeout)))
+        print(f"[lec_run] equiv proof carries the remaining finite step budget: "
+              f"{max(1, int(timeout))}s", file=sys.stderr)
     # BEFORE-sample. Taken even when the attempt goes on to succeed: a probe
     # that only runs on failure cannot produce a delta, and a delta is the only
     # form of this counter that says anything about THIS attempt.
@@ -4673,8 +4696,9 @@ def run_yosys_equiv(container: str, ys_path_in_container: str,
             "\n" + _TIMEOUT_MARKER
             + f" (rc={getattr(r, 'returncode', 0)}: the container-side "
             f"backstop, or an OOM kill -- rc 137 does not distinguish them). "
-            f"No equivalence verdict was reached within this attempt's "
-            f"remaining {timeout}s total step budget.")
+            + (f"No equivalence verdict was reached within this attempt's "
+               f"remaining {timeout}s total step budget." if timeout is not None
+               else "No budget was declared, so this was not a clock."))
     elif launched and getattr(r, "returncode", 0) == _RC_ABORTED:
         # THE RUNG'S OWN EVIDENCE ENDED IT (`rung_projection_abort_probe`): it
         # was deciding points, at a rate that cannot finish inside the step
@@ -5229,9 +5253,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--liberty", default=DEFAULT_LIBERTY,
                     help="Absolute .lib path INSIDE the container")
     ap.add_argument("--timeout", type=int, default=DEFAULT_YOSYS_TIMEOUT_S,
-                    help="One TOTAL LEC step wall-clock budget in seconds, "
-                         "shared by all frontend/define retries "
-                         f"(default {DEFAULT_YOSYS_TIMEOUT_S})")
+                    help="DECLARED total LEC step budget in seconds, shared "
+                         "by all frontend/define retries. Default: none "
+                         "(or VIBEIC_LEC_YOSYS_TIMEOUT_S) -- no clock; each "
+                         "attempt is stopped only by stall supervision")
     ap.add_argument("--max-completed-rungs", type=_positive_completed_rung_cap,
                     default=None,
                     help="OPT-IN: stop only BETWEEN complete, log-attested "
@@ -6073,7 +6098,7 @@ print(json.dumps({'outputs':outputs}))
             # StepBudget deadline, so splitting the ladder across four
             # processes cannot buy it four budgets.
             _attempt_budget = budget.next_attempt_budget()
-            if _attempt_budget <= 0:
+            if _attempt_budget is not None and _attempt_budget <= 0:
                 budget.skipped(frontend, defines,
                                "the step budget was spent before rung "
                                f"{_rung_name} could be launched")
@@ -6091,9 +6116,11 @@ print(json.dumps({'outputs':outputs}))
             _leg_offset = (live_log_path.stat().st_size
                            if live_log_path is not None
                            and live_log_path.is_file() else 0)
+            # Projection against the budget exists only when one is DECLARED.
             _leg_probe = (rung_projection_abort_probe(
                               live_log_path, _leg_offset, budget)
-                          if live_log_path is not None else None)
+                          if live_log_path is not None and budget.declared
+                          else None)
             _leg_launched, _leg_raw = run_yosys_equiv(
                 container, ys_in_container,
                 kill_cause=_kill_cause,
@@ -6352,7 +6379,8 @@ print(json.dumps({'outputs':outputs}))
                 encoding="utf-8")
             _bl_launched, _bl_raw = run_yosys_equiv(
                 container, str(_bl_ys.resolve()),
-                timeout=max(1, budget.next_attempt_budget()),
+                timeout=(None if not budget.declared
+                         else max(1, budget.next_attempt_budget())),
                 workdir=equiv_workdir,
                 required_paths=_execution_inputs(
                     str(_bl_ys.resolve()), extras=[str(_bl_path.resolve())]),

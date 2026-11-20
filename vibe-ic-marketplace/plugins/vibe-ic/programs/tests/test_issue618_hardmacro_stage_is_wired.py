@@ -169,14 +169,15 @@ def test_the_lec_timeout_knob_is_read_from_the_environment(monkeypatch):
     knob that is easy to add and never exercised. Driven, including the
     unchanged default and a value that is not a number."""
     lec = importlib.import_module("lec_run")
-    assert lec._env_yosys_timeout_default() == 7200
+    monkeypatch.delenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raising=False)
+    assert lec._env_yosys_timeout_default() is None   # no clock unless declared
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "900")
     assert lec._env_yosys_timeout_default() == 900
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "not-a-number")
-    assert lec._env_yosys_timeout_default() == 7200, (
+    assert lec._env_yosys_timeout_default() is None, (
         "a malformed budget must fall back, not raise into the step")
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "0")
-    assert lec._env_yosys_timeout_default() == 7200
+    assert lec._env_yosys_timeout_default() is None
 
 
 # ── the no-op promise, which is what makes this safe for every other design ──

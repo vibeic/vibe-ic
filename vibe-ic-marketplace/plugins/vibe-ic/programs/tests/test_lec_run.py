@@ -1403,9 +1403,9 @@ def test_timeout_wording_does_not_leak_into_a_real_mismatch():
 
 
 def test_yosys_budget_is_tunable_and_defaults_above_the_runner_observed_need():
-    # ibex's slang miter exceeded 1800s; the default must leave real headroom
-    # and must be overridable per invocation.
-    assert lec_run.DEFAULT_YOSYS_TIMEOUT_S >= 3600
+    # ibex's slang miter exceeded 1800s. Since vibe-ic#2051 (owner 2026-11-20)
+    # there is no default clock at all; a budget is only ever declared.
+    assert lec_run.DEFAULT_YOSYS_TIMEOUT_S is None
     import inspect
     sig = inspect.signature(lec_run.run_yosys_equiv)
     assert sig.parameters["timeout"].default == lec_run.DEFAULT_YOSYS_TIMEOUT_S
