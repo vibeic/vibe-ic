@@ -11,8 +11,9 @@ import librelane_signoff as signoff
 import test_f15_step23_gates_read_the_tool_arm as fixture
 
 
-@pytest.mark.parametrize('damage', ['none', 'pad_bytes', 'extra_bytes',
-                                    'cell_header', 'cell_absent', 'pad_process'])
+# 'pad_bytes'/'extra_bytes' (auxiliary Liberty bytes edited after the run) are
+# gone: they judged the receipt liberty digest that 7f11aa97f removed on purpose.
+@pytest.mark.parametrize('damage', ['none', 'cell_header', 'cell_absent', 'pad_process'])
 def test_auxiliary_models_do_not_redefine_the_core_pvt_axis(tmp_path, damage):
     project = fixture.gate_inputs(fixture.tool_project(tmp_path))
     folder = project / fixture.STA
@@ -57,9 +58,6 @@ def test_auxiliary_models_do_not_redefine_the_core_pvt_axis(tmp_path, damage):
     config_path.write_text(json.dumps(config))
     receipt_path.write_text(json.dumps(receipt))
     fixture.rebind(project)
-    if damage in ('pad_bytes', 'extra_bytes'):
-        target = pad_host if damage == 'pad_bytes' else stub_host
-        target.write_text(target.read_text() + '// bytes changed after native run\n')
     rc, report = fixture.run_gate('sta_corner_record_completeness_check', project, tmp_path)
     if damage == 'none':
         assert (rc, report['verdict']) == (0, 'PASS'), report

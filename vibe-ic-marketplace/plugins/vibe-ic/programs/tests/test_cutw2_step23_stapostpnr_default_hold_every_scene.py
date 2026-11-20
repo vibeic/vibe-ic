@@ -80,8 +80,5 @@ def test_a_declared_pdk_root_still_binds_the_tool_corners_liberty(tmp_path):
                                 "pdk": doc["derivation"]["pdk"]}))
     rc, out = run_gate("sta_corner_record_completeness_check", project, tmp_path)
     assert (rc, verdict(out)) == (0, "PASS"), out
-    # ...and a liberty whose bytes changed since the run still refuses
-    lib = next(p for p in (tmp_path / "pdk_root").rglob("*.lib"))
-    lib.write_text(lib.read_text() + "\n/* edited */\n")
-    rc, out = run_gate("sta_corner_record_completeness_check", project, tmp_path)
-    assert rc == 1, out
+    # The second half (Liberty bytes edited after the run refuse) checked the
+    # receipt liberty digest that 7f11aa97f removed on purpose; it is gone.
