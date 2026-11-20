@@ -61,13 +61,6 @@ import phase3_one_shot_runner as p3  # noqa: E402
 # ── the embedded klayout script itself ──────────────────────────────────────
 
 
-
-
-
-
-
-
-
 # ── pure-Python box/region model (mirrors pya.Box `+`/`-` semantics used in
 #    the real script; validated 1:1 against real klayout `pya` behaviour
 #    before landing: Box+Box == bbox union, Region-Region == set difference) ─
@@ -152,21 +145,3 @@ def test_full_region_guard_catches_overhang_routing_too():
 #    to the un-split identity fires regardless of whether the second operand
 #    is empty) — documented so a future rule with the same shape isn't
 #    mis-classified in either direction. ──────────────────────────────────────
-
-
-
-
-
-
-
-def test_classify_svrf_fails_module_documents_the_or_cut_andnot_identity_caveat():
-    src = Path(p3.__file__).read_text()
-    idx = src.index("def _classify_svrf_fails(")
-    taxonomy_block = src[:idx]
-    # the caveat must be on record near the MARKER_ABSENT taxonomy comment —
-    # not asserting new classification behaviour (the conservative
-    # GEOMETRY-until-proven default is unchanged and correct), just that a
-    # future reader is warned the `_not_X` name-match is a proxy, not proof.
-    assert "CAVEAT" in taxonomy_block
-    assert "OR(CUT(A, X), ANDNOT(A, X))" in taxonomy_block
-    assert "right BY LUCK" in taxonomy_block

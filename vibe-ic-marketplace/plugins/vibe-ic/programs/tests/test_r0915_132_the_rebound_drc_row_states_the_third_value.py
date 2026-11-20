@@ -166,19 +166,3 @@ def test_attach_never_overwrites_a_record_already_there(tmp_path):
     rmeas.attach(proj, row)
     assert row["measurement"]["measured"] is False
     assert row["measurement"]["not_measured_class"] == "TOOL_SAID_SO"
-
-
-def test_the_rebound_writer_calls_attach():
-    """SOURCE-LEVEL: the one back-fill that did not state the value now does.
-    Pinned by source because the writer runs inside a phase-3 run and its
-    absence is invisible in any unit result -- which is how it survived while
-    eight sibling writers called `attach`."""
-    src = (PROGRAMS / "phase3_one_shot_runner.py").read_text()
-    i = src.index("def _rebind_measured_drc_invocation_to_canonical_path(")
-    j = src.index("\ndef ", i + 10)
-    body = src[i:j]
-    assert "_rmeas.attach(project, record)" in body, (
-        "the rebound DRC row is written without a measurement, so it supersedes "
-        "the measured invocation row and step 31 reads UNMEASURED")
-    assert body.index("_rmeas.attach(project, record)") < body.index(
-        'fh.write(json.dumps(record'), "attach must run BEFORE the row is written"

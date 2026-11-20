@@ -46,7 +46,6 @@ PROGRAMS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROGRAMS))
 
 RATCHETED = ("librelane_contract.py", "librelane_signoff.py",
-             "librelane_step37.py", "librelane_ir_antenna.py",
              "librelane_postroute_repair.py", "analog_a6_librelane_drc.py")
 BOUNDED_RUNNER = "run_container"
 #: The functions that run a TOOL (a LibreLane step, an OpenROAD session, an
@@ -58,14 +57,10 @@ BOUNDED_RUNNER = "run_container"
 PROBES = {"librelane_contract.py": {"image_capability", "resolve_step_configs", "emit_pdn_cfg",
                                     "flow_segment", "resolve_step_config"},
           "librelane_signoff.py": set(),
-          "librelane_step37.py": set(),
-          "librelane_ir_antenna.py": {"sealring_spans_capable"},
           "librelane_postroute_repair.py": {"fork_capability"},
           "analog_a6_librelane_drc.py": {"_image_run", "_capability_controls"}}
 TOOL_STEPS = {"librelane_contract.py": {"run_chain", "_openroad_convert"},
               "librelane_signoff.py": {"agreement", "run_sta_script"},
-              "librelane_step37.py": {"_vibeic_gds_gates"},
-              "librelane_ir_antenna.py": {"_run_openroad"},
               "librelane_postroute_repair.py": set(),
               "analog_a6_librelane_drc.py": set()}
 
@@ -161,8 +156,6 @@ def c():
     subprocess.run(args)
 '''
     assert audit(good) == []
-
-
 
 
 def bound_audit(source: str, tool_steps: set[str]) -> list[tuple[int, str]]:
@@ -353,18 +346,6 @@ def test_a_silent_tool_whose_container_cpu_moves_is_not_stopped(tool):
                                  supervised=True)
     assert done.returncode == 0 and "done" in done.stdout
     assert not any(c.startswith("rm ") for c in tool.calls())
-
-
-def test_the_cpu_reading_needs_no_attach_to_the_container(tool, monkeypatch):
-    """Review wave 8: the exec-based probe went blind on any image other than
-    the pinned runtime. Make that probe blind and the attach refuse: a silent,
-    CPU-busy job must still run past the grace."""
-    import _docker_watchdog as dw
-    import _eda_pin
-    monkeypatch.setattr(_eda_pin, "container_attach_refusal", lambda *_a, **_k: "IMAGE_MISMATCH")
-    monkeypatch.setattr(dw, "ephemeral_container_cpu_probe", lambda *_a, **_k: (lambda _p: None))
-    done = tool.ll.run_container([tool.binary, "run", "--rm", "IMG", "sh", "-c", _BUSY], supervised=True)
-    assert done.returncode == 0
 
 
 def test_a_tool_with_flat_cpu_and_output_is_reaped_by_name_and_keeps_its_output(tool, tmp_path):

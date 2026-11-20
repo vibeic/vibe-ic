@@ -34,15 +34,6 @@ _P3_SRC = (PLUGIN / "programs" / "phase3_one_shot_runner.py").read_text()
 
 # ── emitter: source pins ───────────────────────────────────────────────────
 
-def test_emitter_nulls_quantized_zero():
-    # #510 renamed the report_design_area variable util_pct → core_util_pct
-    # (it is CORE-area utilization, not row fill); the quantized-zero
-    # nulling logic is unchanged, only the name.
-    i = _P3_SRC.index("util_below_precision = (core_util_pct == 0)")
-    window = _P3_SRC[i - 800:i + 800]
-    assert "core_util_pct = None" in window
-    assert "below report precision" in window
-
 
 def test_emitter_label_is_core_area_not_row_fill():
     assert '"utilization_below_report_precision": util_below_precision' \

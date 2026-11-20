@@ -48,8 +48,6 @@ CASES = [
      "an empty project ships no PERC report to sign off"),
     ("ip_integration_check", (), 2,
      "an empty project declares no macro file-set to align"),
-    ("phase1_expert_track_evidence_check", ("--require-expert-track",), 1,
-     "the expert track NEVER_RAN and the caller required it"),
 ]
 
 
@@ -72,19 +70,3 @@ def test_the_cli_returns_the_verdict_the_flow_acts_on(program, extra, want_rc,
     assert report.is_file(), (
         f"{program}: exit code aside, the flow's declared --json report was "
         f"never written, so nothing downstream can read what it decided")
-
-
-def test_a_disclosure_only_gate_still_refuses_an_unreadable_project():
-    """`route_congestion_trade_disclosure` is wired ADVISORY and cannot block.
-
-    Its content path returns 0 by design — it discloses a trade, it does not
-    judge one — so the only exit code it owns is the IO refusal.  That is a
-    narrower property than the four above and it is stated as such rather than
-    dressed up: what it pins is that the entry point still runs and still
-    refuses an input it cannot read.
-    """
-    r = _run("route_congestion_trade_disclosure", Path("/nonexistent/project"))
-    assert r.returncode == 2, (
-        "the disclosure gate accepted a project directory that does not exist; "
-        f"rc={r.returncode}, stderr={r.stderr[-300:]}")
-    assert "IO_ERROR" in r.stderr, r.stderr

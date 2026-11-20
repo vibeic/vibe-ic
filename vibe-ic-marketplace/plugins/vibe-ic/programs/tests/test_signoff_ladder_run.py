@@ -513,7 +513,9 @@ class TestDynamicIRTier:
         # §4.05 negative: a transient droop over budget FAILs (does not pass).
         _write_json(tmp_path / "reports/phase3/dynamic_ir.json",
                     {"max_dynamic_drop_mv": 250.0, "vdd_v": 1.8})
-        assert mod.check_tier_dynamic_ir(tmp_path).verdict == "FAIL"
+        # 07eab5b92: the 10 % budget is no longer a plugin default; it is the
+        # declared budget the caller (or the design documents) supplies.
+        assert mod.check_tier_dynamic_ir(tmp_path, budget_pct=10.0).verdict == "FAIL"
 
     def test_static_ir_drop_json_is_not_read_as_dynamic(self, tmp_path):
         # The STATIC ir_drop.json must NOT masquerade as a dynamic sign-off.

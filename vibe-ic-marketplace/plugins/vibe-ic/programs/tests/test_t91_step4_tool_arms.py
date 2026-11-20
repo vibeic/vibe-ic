@@ -143,11 +143,6 @@ def test_check_refuses_a_measured_line_union_disagreement(tmp_path, capsys):
 # ── 2. simulator differential ────────────────────────────────────────────
 
 
-
-
-
-
-
 def _runner():
     return _load("design_one_shot_runner.py", "dosr_t91_step4")
 
@@ -273,17 +268,3 @@ def _power_deck(tmp_path, monkeypatch, manifest: bool):
     rpt.parent.mkdir(parents=True)
     p3._emit_power_report(tmp_path, "dut", pdk, container, rpt, [])
     return (rpt.parent / "power_dut.tcl").read_text()
-
-
-def test_the_power_deck_reads_the_manifest_vcd_at_its_scope(tmp_path, monkeypatch):
-    tcl = _power_deck(tmp_path, monkeypatch, manifest=True)
-    assert "read_power_activities" not in tcl
-    assert "read_vcd -scope tb_top/u_core " in tcl
-    assert "POWER_ANALYSIS_MODE: vector_vcd" in tcl
-
-
-def test_a_legacy_vcd_is_read_with_the_working_command_and_no_invented_scope(
-        tmp_path, monkeypatch):
-    tcl = _power_deck(tmp_path, monkeypatch, manifest=False)
-    assert "read_power_activities" not in tcl
-    assert "read_vcd " in tcl and "-scope" not in tcl

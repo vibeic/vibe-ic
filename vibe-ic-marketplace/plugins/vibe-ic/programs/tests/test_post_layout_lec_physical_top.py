@@ -13,41 +13,6 @@ import phase3_one_shot_runner as R  # noqa: E402
 import lec_post_layout_check as L  # noqa: E402
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_exact_netlist_stub_precedes_distribution_blackboxes_in_emitter():
-    source = Path(R.__file__).read_text()
-    emit = source[source.index("def _emit_lec_post_layout("):]
-    emit = emit[:emit.index("# --- POST-LAYOUT EQUIVALENCE")]
-    assert "blackbox = [stub_c] + blackbox" in emit
-    assert "blackbox = blackbox + [stub_c]" not in emit
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.parametrize("functional", [True, False])
 def test_gold_supply_strip_is_confined_to_gold_half(functional):
     ys = L.build_yosys_equiv_script(

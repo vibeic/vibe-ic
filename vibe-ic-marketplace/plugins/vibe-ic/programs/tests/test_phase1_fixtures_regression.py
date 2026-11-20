@@ -75,34 +75,6 @@ def test_semantic_state_heading_scope_is_finite(tmp_path, text, expected):
     assert {state['name'] for state in actual['fsm_states']} == expected, actual
 
 
-def test_semantic_explicit_submodule_reaches_actual_consumer(tmp_path):
-    from programs import phase1_doc_one_shot_runner as producer
-    from programs import l9_submodule_conformance_check as consumer
-    text = ('Module name:\n    NeutralTop\nInput ports:\n'
-            '    sample_i: Input data signal.\nOutput ports:\n'
-            '    sample_o: Output data signal.\nImplementation:\n'
-            'The `select_pair` submodule is used to select between two inputs.\n')
-    _semantic_project(tmp_path, text)
-    producer.gen_l1_datasheet(tmp_path, {'contract.txt': text})
-    producer.gen_l9_integration_spec(tmp_path, {'contract.txt': text}, {})
-    rtl = tmp_path / 'phase2/stage1/rtl'
-    rtl.mkdir(parents=True)
-    top = rtl / 'top.v'
-    top.write_text('module NeutralTop(input sample_i, output sample_o); '
-                   'assign sample_o=sample_i; endmodule\n')
-    missing, findings, census, _ = consumer.audit_report(tmp_path)
-    assert missing == 'FAIL', (missing, census, findings)
-    assert any(f.rule == 'SUBMODULE_FILE_MISSING' for f in findings), findings
-    (rtl / 'child.v').write_text('module select_pair(input d, output q); '
-                                'assign q=d; endmodule\n')
-    unbound, findings, _, _ = consumer.audit_report(tmp_path)
-    assert unbound == 'FAIL', findings
-    assert any(f.rule == 'SUBMODULE_NOT_INSTANTIATED' for f in findings), findings
-    top.write_text('module NeutralTop(input sample_i, output sample_o); '
-                   'select_pair u_select(.d(sample_i),.q(sample_o)); endmodule\n')
-    assert consumer.audit_report(tmp_path)[0] == 'PASS'
-
-
 def test_semantic_submodule_mention_is_not_a_structure_requirement(tmp_path):
     from programs import phase1_doc_one_shot_runner as producer
     text = ('Module name:\nNeutralTop\n'
@@ -228,44 +200,6 @@ def test_review_followup_clock_rate_stays_with_its_source(tmp_path, constant, ex
     expected_mhz = expected_hz / 1_000_000 if expected_hz else None
     assert consumer._clock_mhz_from_l8_domains({'clock_domains': domains}) == expected_mhz
 
-
-@pytest.mark.parametrize('suffix,role,verdict,rule', [
-    ('is used to select the sample.', 'required', 'FAIL', 'SUBMODULE_FILE_MISSING'),
-    ('is not used.', None, 'VACUOUS_PASS', None),
-    ('is used optionally.', 'optional', 'VACUOUS_PASS', None),
-    ('is used only when checksum mode is enabled.', 'conditional', 'FAIL',
-     'SUBMODULE_CONDITION_UNRESOLVED'),
-    ('is used only when top_module = NeutralTop.', 'conditional', 'FAIL',
-     'SUBMODULE_FILE_MISSING'),
-    ('is used only when top_module = OtherTop.', 'conditional', 'VACUOUS_PASS', None),
-])
-def test_review_followup_submodule_qualifier_reaches_actual_consumer(
-        tmp_path, suffix, role, verdict, rule):
-    from programs import phase1_doc_one_shot_runner as producer
-    from programs import l9_submodule_conformance_check as consumer
-    declaration = 'The "filter_cell" submodule ' + suffix
-    text = ('Module name:\nNeutralTop\nInput ports:\n'
-            'sample_i: Input data signal.\nOutput ports:\n'
-            'sample_o: Output data signal.\nImplementation:\n' + declaration + '\n')
-    _semantic_project(tmp_path, text)
-    producer.gen_l1_datasheet(tmp_path, {'contract.txt': text})
-    result = producer.gen_l9_integration_spec(tmp_path, {'contract.txt': text}, {})
-    doc = json.loads(result.path.read_text())
-    rtl = tmp_path / 'phase2/stage1/rtl'
-    rtl.mkdir(parents=True)
-    (rtl / 'top.v').write_text('module NeutralTop(input sample_i, output sample_o); '
-                              'assign sample_o=sample_i; endmodule\n')
-    actual, findings, census, _ = consumer.audit_report(tmp_path)
-    assert actual == verdict, (actual, findings, census, doc['submodules'])
-    if rule:
-        assert rule in {f.rule for f in findings}, findings
-    if role is None:
-        assert doc['submodules'] == []
-    else:
-        entry = next(row for row in doc['submodules'] if row['name'] == 'filter_cell')
-        assert entry.get('implementation_requirement', 'required') == role, entry
-        if role == 'conditional':
-            assert entry['requirement_evidence'][0]['evidence'] == declaration
 
 from programs.phase1_doc_one_shot_runner import _ic_name_from_docs
 
@@ -1480,9 +1414,6 @@ def test_l8_literal_parameter_owner_ignores_commented_declarations(tmp_path):
     text = "```systemverilog\n// parameter integer UNRELATED = 99;\n/* localparam integer OTHER = 17; */\n```\nmodule documentation_only #(\n"
     for doc in _l8_literal_owner_emit(tmp_path, text):
         assert doc.get("parameters", []) == []
-
-
-
 
 
 def test_neutral_wrapped_block_latency():

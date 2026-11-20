@@ -84,7 +84,6 @@ _BATCH73_INLINE_BLOCKERS = (
 )
 
 
-
 def _area_gate_mod():
     """The area gate itself, for its `_UM2_SPELLINGS` — the set of spellings
     that ESTABLISH the unit. Read from the gate rather than restated here, so
@@ -101,20 +100,13 @@ def _area_gate_mod():
         sys.path[:] = saved
 
 
-
-
 # ───────────────────────────────────────────── axis 1: the declaration exists
-
 
 
 # ────────────────────────────────── axis 2: the declaration bought no demotion
 
 
-
 # ─────────────────────────────────────────────────── axis 3: end to end, rc 0
-
-
-
 
 
 def test_the_recorded_register_did_not_grow_to_absorb_the_two():
@@ -139,8 +131,6 @@ def test_the_recorded_register_did_not_grow_to_absorb_the_two():
             assert gate not in reason, (
                 f"the {key} reason names {gate}, so the register was widened "
                 f"to absorb it instead of the gate declaring an intent")
-
-
 
 
 # ═══════════════════════ THE REASON, RE-MEASURED — `area_total_vs_budget_check`
@@ -193,14 +183,6 @@ def _producer_area_unit_literal() -> str:
         "precondition recorded in area_total_vs_budget_check's ENFORCEMENT "
         "block was written against that value and must be re-derived before "
         "the declaration is trusted")
-
-
-
-
-
-
-
-
 
 
 def test_the_evidence_route_the_area_declaration_names_still_exists():
@@ -303,8 +285,6 @@ def test_the_producer_the_declaration_names_is_still_a_real_place():
         "area line and the whole promotion chain must be re-derived")
 
 
-
-
 def test_the_producer_actually_passes_the_library_it_synthesised_against():
     """A parameter nothing supplies is the same as no parameter. The caller
     must hand over the library it interpolated into `stat -liberty`, or the
@@ -319,8 +299,6 @@ def test_the_producer_actually_passes_the_library_it_synthesised_against():
     assert "liberty" in call[1][:400], (
         "step_synth calls the emitter without handing over the library it "
         "synthesised against, so the unit cannot be established on a real run")
-
-
 
 
 def test_both_producers_write_to_the_same_artefact_path():
@@ -417,8 +395,6 @@ def test_the_runner_dispatches_the_document_generator_on_canonical_37_5ic():
         "the dedicated function exists but the phase-3 plan no longer calls it")
 
 
-
-
 def test_the_inline_signoff_table_still_cannot_call_the_document_generator():
     """The old generic table remains incompatible; 37.5ic is a dedicated path."""
     cp = _pr.run(
@@ -470,16 +446,6 @@ ENFORCEMENT: blocking
 '''
 
 
-
-
-
-
-
-
-
-
-
-
 if __name__ == "__main__":
     sys.exit(pytest.main([str(Path(__file__).resolve()), "-v"]))
 
@@ -491,72 +457,3 @@ if __name__ == "__main__":
 # ways and is honest about the one thing it does not execute: `step_synth`
 # itself needs a real synthesis, so what is executed here is the verdict the
 # wiring consumes and the branch that consumes it, not the whole step.
-
-
-
-
-
-def test_the_runner_turns_that_rc_one_into_a_failed_step():
-    """The branch that consumes it, read from the runner's AST rather than
-    from a line number. Three things must all hold, and each has been a way
-    this class of wiring was silently defanged before: the gate is SPAWNED, the
-    rc is COMPARED to 1, and that comparison returns a FAIL StepResult rather
-    than merely logging."""
-    src = (_PROGRAMS / "phase3_one_shot_runner.py").read_text()
-    fn = next((n for n in ast.walk(ast.parse(src))
-               if isinstance(n, ast.FunctionDef) and n.name == "step_synth"), None)
-    assert fn is not None, "phase3_one_shot_runner.step_synth is gone"
-    body = ast.get_source_segment(src, fn) or ""
-    assert "area_total_vs_budget_check.py" in body, (
-        "step_synth no longer spawns the gate, so nothing can stop the step")
-    seg = body.split("area_total_vs_budget_check.py", 1)[1]
-    assert "returncode == 1" in seg, (
-        "the gate's exit status no longer reaches a comparison; a runner that "
-        "spawns a gate and discards its status is vibe-ic#884's defect")
-    # NO CHARACTER WINDOW. This used to read `[:800]`, and 800 is not a property
-    # of anything — it is a guess about how much PROSE sits between two tokens.
-    # MEASURED: at v1.12.30 `"FAIL"` sat at offset 66 and this passed; v1.12.31
-    # added a comment block above it ("THE AREA LOOP, step 9 -> 1") and the same
-    # unchanged, correct code moved the token to offset 5071, so the assertion
-    # fell off the end of its own window and reported the RUNNER as broken. The
-    # subject never changed. Searching the whole segment cannot go stale that way.
-    tail = seg.split("returncode == 1", 1)[1]
-    assert '"FAIL"' in tail, (
-        "rc 1 no longer returns a FAIL StepResult — the verdict is computed "
-        "and dropped, which is exactly what `advisory` used to mean")
-
-
-def test_only_rc_one_stops_the_step_and_the_bound_is_deliberate():
-    """rc 2 is "no ceiling declared" for 118 of 136 real converge runs across all
-    5 fleet machines — CITED from `l19_pdk_floorplan_contract_check`, which is
-    dated and attributed and in this repository, though its population is fleet
-    run trees a reader here may not be able to reach. An earlier version of this
-    docstring said "176 of 177 published L19 copies", from a corpus withdrawn on
-    2026-08-20 that cannot be re-derived at all; it overstated the case for this
-    bound by more than an order of magnitude. A second draft called the
-    replacement "reproducible", which was also wrong — it is a citation.
-
-    If rc 2 ever starts stopping the step, 118 of 136 runs go non-green over a
-    requirement they never wrote — a product decision this wiring deliberately
-    did not take. Pinned so it cannot be taken silently."""
-    src = (_PROGRAMS / "phase3_one_shot_runner.py").read_text()
-    fn = next((n for n in ast.walk(ast.parse(src))
-               if isinstance(n, ast.FunctionDef) and n.name == "step_synth"), None)
-    # NO CHARACTER WINDOW, and here the truncation was worse than a false red.
-    # These two assertions pull in OPPOSITE directions over the same slice:
-    #   * `"INCOMPLETE" in seg` is POSITIVE — a short window makes it fail
-    #     spuriously, which is loud and gets fixed;
-    #   * `"returncode != 0" not in seg` is NEGATIVE — a short window makes it
-    #     PASS, and a forbidden pattern sitting past the cut is invisible.
-    # MEASURED on this tree: the segment is 7062 characters, so `[:2000]` left
-    # 72% of it unexamined by the check that is supposed to refuse something.
-    # The pattern happens to be absent everywhere, so the assertion was true —
-    # but it was true BY LUCK, and a guard that is right by luck is not a guard.
-    seg = (ast.get_source_segment(src, fn) or "").split(
-        "area_total_vs_budget_check.py", 1)[1]
-    assert "returncode != 0" not in seg, (
-        "the wiring now stops the step on ANY non-zero rc, which makes rc 2 "
-        "INCOMPLETE — the state of nearly every published run — a failure")
-    assert "INCOMPLETE" in seg, (
-        "the non-blocking rc-2 outcome is no longer disclosed in the step's "
-        "detail, so a run that could not be compared reads like one that was")

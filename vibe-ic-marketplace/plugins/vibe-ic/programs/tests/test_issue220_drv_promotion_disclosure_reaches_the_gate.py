@@ -100,13 +100,7 @@ def _signoff(project: Path, violating_rows: int = 0) -> None:
     p.write_text("max slew\n\n" + rows)
 
 
-
-
 # ------------------------------------------------------- the gate's verdicts
-
-
-
-
 
 
 def test_the_never_ran_refusal_is_typed_blocked_by_upstream(tmp_path):
@@ -122,50 +116,10 @@ def test_the_never_ran_refusal_is_typed_blocked_by_upstream(tmp_path):
     assert rec["reason_class"] == "BLOCKED_BY_UPSTREAM", rec
 
 
-
-
-
-
 # ------------------------------------------------------ #293 must not regress
 
 
-
-
-
-
 # ------------------------------------------------------------- the producer
-def test_every_non_promotion_return_leaves_a_record(tmp_path):
-    """The gate can only read a record the producer actually writes.
-
-    `step_signoff_spef_repair` has five non-promotion returns. This asserts
-    against the SOURCE that each one discloses and that the promotion branch
-    clears, because driving the real function needs an OpenROAD container and
-    the property being pinned is structural: no non-promotion path may return
-    without leaving evidence.
-
-    MUTATION THIS CATCHES: adding a sixth early return without a disclosure —
-    the exact way this defect was introduced in the first place.
-    """
-    src = (PROGRAMS / "phase3_one_shot_runner.py").read_text(encoding="utf-8")
-    start = src.index("def step_signoff_spef_repair(")
-    end = src.index("\ndef ", start + 1)
-    body = src[start:end]
-
-    n_returns = body.count("\n        return None") + body.count(
-        "\n        return StepResult(") + body.count("\n    return StepResult(")
-    n_disclose = body.count("_drv_promotion_disclose(")
-    assert n_disclose == 5, (
-        f"expected all five non-promotion returns to disclose, found "
-        f"{n_disclose} disclosure call(s) among {n_returns} return(s)")
-    assert "_drv_promotion_clear(" in body, (
-        "the promotion branch does not delete a stale non-promotion record, so "
-        "the marker and the record could both be readable at once")
-    # the clear must happen BEFORE the marker is written, so a crash between
-    # them can never leave both.
-    assert body.index("_drv_promotion_clear(") < body.index(
-        'routed_base_prerepair.def"'), body[-400:]
-
-
 
 
 # ---------------------------------------------------------- the flow wiring

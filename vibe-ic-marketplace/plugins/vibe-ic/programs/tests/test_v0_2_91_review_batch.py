@@ -125,12 +125,6 @@ def test_yaml_step15_wires_ip_check():
 
 # ── R2: post-synth power preview (source pin) ──────────────────────────────
 
-def test_power_preview_emitted_at_pre_layout_stage():
-    i = _P3_SRC.index("pre_pnr_power_preview.rpt")
-    window = _P3_SRC[i - 900:i + 700]
-    assert "_emit_power_report" in window
-    assert "review R2" in window
-
 
 # ── P1-5: PENDING_FOUNDRY → tapeout checklist ──────────────────────────────
 

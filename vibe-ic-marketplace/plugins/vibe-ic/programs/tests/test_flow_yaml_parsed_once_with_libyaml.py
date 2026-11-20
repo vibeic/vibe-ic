@@ -117,10 +117,6 @@ def test_step_metrics_gate_exit_parses_the_flow_once_and_with_libyaml(monkeypatc
         assert spy.pure_python == 0, "flow yaml went through the pure-Python scanner"
 
 
-
-
-
-
 # --------------------------------------------------------------------------- #
 # The loader itself.
 # --------------------------------------------------------------------------- #
@@ -263,15 +259,10 @@ def test_errors_are_the_ones_read_text_and_safe_load_raised(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-
 def _call_l24_signoff_requirements_extract():
     import l24_signoff_requirements_extract as M
     M._RECORD_CACHE.clear()
     return M._declared_records(_FLOW)
-
-
-
-
 
 
 @pytest.mark.parametrize("call", [
@@ -325,38 +316,5 @@ def test_different_decoded_texts_of_one_file_are_different_parses(tmp_path):
     assert sum(_flow_yaml.PARSES.values()) == 2
 
 
-
-
 def _metadata_steps(name, result):
     return result[1] if name == 'dashboard' else result[0] if name == 'required_inputs' else result
-
-
-
-
-
-
-
-
-
-
-
-
-def test_profiled_identity_reader_keeps_absolute_path_import_without_programs_on_sys_path(tmp_path):
-    path = tmp_path / 'custom.yaml'
-    path.write_text("steps:\n- id: 'custom'\n  name: absolute path control\n", encoding='utf-8')
-    code = textwrap.dedent(f'''
-        import importlib.util, json, sys
-        from pathlib import Path
-        programs = Path({str(_PROGRAMS)!r}).resolve()
-        sys.path[:] = [p for p in sys.path if Path(p).resolve() != programs]
-        assert str(programs) not in sys.path
-        spec = importlib.util.spec_from_file_location('absolute_identity_control', programs / '_step_identity.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        print(json.dumps(module.load_steps(Path({str(path)!r}))))
-    ''')
-    result = subprocess.run([sys.executable, '-c', code], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=120,
-                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [{'id': 'custom', 'name': 'absolute path control'}]

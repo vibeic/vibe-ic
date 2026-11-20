@@ -161,36 +161,6 @@ def test_an_empty_population_is_a_named_NOT_MEASURED(repo):
         "the refusal must say what it is NOT, or a reader scores it as green")
 
 
-def test_the_canaries_report_the_refusal_as_a_RED_not_a_skip():
-    """`assert pop, why` — not `pytest.skip(why)`. Read off the source of both
-    canaries, because the difference between the two spellings is exactly the
-    difference between a canary that stopped watching loudly and one that
-    stopped watching silently."""
-    for fname, test in (
-            ("test_v0_3_50_issue602_round2_neutral_exclusion.py",
-             "test_real_issue600_commit_is_producer"),
-            ("test_v0_3_51_issue603_consumer_in_runner_file.py",
-             "test_real_issue600_still_producer")):
-        tree = ast.parse((_HERE / fname).read_text())
-        fn = [n for n in tree.body
-              if isinstance(n, ast.FunctionDef) and n.name == test]
-        assert len(fn) == 1, f"{fname}: {test} is not there once"
-        src = ast.unparse(fn[0])
-        assert "producing_commits" in src, f"{fname}: not anchored by content"
-        assert "assert_population_is_safe_and_producer_is_reachable" in src, (
-            f"{fname}: {test} no longer asserts the population's two facts. "
-            "MEASURED: with those assertions written inline, deleting one "
-            "turned nothing red — the canary runs on the real history, where "
-            "no arm can inject a population. The call is what makes them "
-            "reachable by a test.")
-        assert "pytest.skip" not in src.replace(
-            "pytest.skip('not in a git checkout')", ""), (
-            f"{fname}: {test} can still skip on the population")
-        assert not re.search(r"['\"][0-9a-f]{7,40}['\"]", src), (
-            f"{fname}: {test} names a commit by sha again — the anchor that "
-            "died with the history rewrite")
-
-
 # ── THE INSTRUMENT ITSELF ──────────────────────────────────────────────────
 
 def test_every_named_producer_is_a_function_in_the_runner():

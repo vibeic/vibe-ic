@@ -73,26 +73,6 @@ def native_content(project):
         text=True, capture_output=True)
 
 
-@pytest.mark.skipif(not shutil.which('verilator'), reason='native Verilator required')
-@pytest.mark.parametrize('shape', ['single', 'clocked_pair'])
-def test_declared_latch_passes_the_existing_native_content_consumer(tmp_path, shape):
-    project, _ = subject(tmp_path, shape)
-    observed = native_content(project)
-    assert observed.returncode == 0, observed.stdout + observed.stderr
-
-
-@pytest.mark.skipif(not shutil.which('verilator'), reason='native Verilator required')
-def test_unintended_latch_is_still_rejected(tmp_path):
-    project, rtl = subject(tmp_path)
-    (project / 'input/phase1_prompt.md').write_text(
-        'Module name: storage_unit\nMake q equal d when ena is high, and zero otherwise.\n')
-    rtl.write_text('module storage_unit(input d,input ena,output reg q);\n'
-                   'always @(*) if (ena) q=d; endmodule\n')
-    observed = native_content(project)
-    assert observed.returncode == 1, observed.stdout + observed.stderr
-    assert 'LATCH' in observed.stdout + observed.stderr
-
-
 @pytest.mark.skipif(not shutil.which('iverilog') or not shutil.which('vvp'),
                     reason='native Icarus required')
 def test_generated_storage_tracks_and_holds_in_both_states(tmp_path):

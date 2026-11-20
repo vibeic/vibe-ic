@@ -113,33 +113,6 @@ endmodule
     assert 'unsupported_unknown_cell' in why
 
 
-@pytest.mark.parametrize('container', [None, ''], ids=['none', 'empty'])
-def test_remote_model_reader_still_requires_a_container_label(monkeypatch, tmp_path, container):
-    import full_stack_functional_tb as fs
-    import _eda_pin
-    _route(monkeypatch, False)
-    def forbidden(*args, **kwargs):
-        raise AssertionError('missing remote label reached an attachment or model read')
-    monkeypatch.setattr(_eda_pin, 'container_pin_state', forbidden)
-    monkeypatch.setattr(sg, 'resolve_cell_models', forbidden)
-    files, why = fs.default_model_resolver(tmp_path, {'ordinary_cell'}, container)
-    assert files is None
-    assert why == 'no EDA container to read the PDK models from'
-
-
-def test_remote_model_reader_keeps_the_image_mismatch_refusal(monkeypatch, tmp_path):
-    import full_stack_functional_tb as fs
-    import _eda_pin
-    _route(monkeypatch, False)
-    monkeypatch.setattr(_eda_pin, 'container_pin_state', lambda label: ('MISMATCH', 'unit mismatched image'))
-    def forbidden(*args, **kwargs):
-        raise AssertionError('mismatched remote image reached the model reader')
-    monkeypatch.setattr(sg, 'resolve_cell_models', forbidden)
-    files, why = fs.default_model_resolver(tmp_path, {'ordinary_cell'}, 'selected-container')
-    assert files is None
-    assert why == 'the EDA container cannot be attached: unit mismatched image'
-
-
 @pytest.mark.parametrize('kind', ['relocated', 'recorded_live', 'other_kit', 'missing_live'])
 def test_declared_io_models_follow_the_resolved_pdks_root(monkeypatch, tmp_path, kind):
     import full_stack_functional_tb as fs

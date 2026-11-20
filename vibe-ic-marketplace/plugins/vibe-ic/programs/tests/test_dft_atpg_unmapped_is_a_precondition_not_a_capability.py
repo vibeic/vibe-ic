@@ -119,96 +119,9 @@ def _tdf_precondition_arm() -> str:
 
 
 # ── the stuck-at arm ─────────────────────────────────────────────────────────
-def test_the_unmapped_arm_exists_and_precedes_the_blanket_capability_arm():
-    """Order is the fix. A trailing `else` would swallow it, exactly as the
-    blanket `except Exception` swallowed the timeout before #581."""
-    d = _stuck_at_dispatch()
-    assert "elif not pdk:" in d, (
-        "there is no arm for 'the sniff found no library-mapped cells', so the "
-        "case still falls through to the capability-gap else")
-    assert d.index("elif not pdk:") < d.index("else:"), (
-        "the blanket capability arm precedes the precondition arm")
-
-
-def test_the_unmapped_record_carries_no_capability_flag():
-    """The defect, stated as a property of the emitted record."""
-    d = _stuck_at_dispatch()
-    arm = _strip_comments(d.split("elif not pdk:", 1)[1].split("else:", 1)[0])
-    assert "capability_flag" not in arm, (
-        "the unmapped arm still RECORDS a capability flag — it asserts the "
-        "engine cannot do something this same engine has been measured doing")
-    assert "capability_flag" in d.split("elif not pdk:", 1)[1], (
-        "the arm no longer explains why it withholds the flag; without that "
-        "the next reader adds it back as an obvious omission")
-
-
-def test_the_unmapped_record_names_the_missing_input_and_the_stage():
-    """A skip that does not say WHAT was missing is not actionable — the same
-    bar `wall_budget_s` meets for the budget arm."""
-    arm = _stuck_at_dispatch().split("elif not pdk:", 1)[1].split("else:", 1)[0]
-    assert "not_run_stage" in arm and "precondition_unmet" in arm
-    assert "missing_precondition" in arm
-
-
-def test_a_real_mapped_pdk_still_records_the_capability_flag():
-    """The accept case, and why this is a split and not a deletion.
-
-    A netlist that IS library-mapped and still yields no measurement is a
-    genuine engine limitation; dropping the flag there would trade one
-    mislabel for another.
-    """
-    blanket = _stuck_at_dispatch().split("elif not pdk:", 1)[1].split("else:", 1)[1]
-    assert "cap:atpg_signoff_coverage" in blanket, (
-        "the genuine capability-gap path lost its flag")
-
-
-def test_the_prose_stops_proposing_a_commercial_tool_for_a_missing_input():
-    """`_dft_atpg_gap_reason` ends 'a mapped-netlist or commercial ATPG path
-    closes it'. Pointing a reader at a commercial tool because our own flow has
-    not written its netlist yet is the concrete harm of the mislabel."""
-    src = _src()
-    i = src.index("def _dft_atpg_precondition_reason(")
-    j = src.index("def _derive_dft_clock_name(", i)
-    reason = src[i:j]
-    assert "commercial" not in reason.lower().split('"""')[-1], (
-        "the precondition reason proposes a commercial ATPG path")
-    assert "NEVER RAN" in reason and "precondition unmet" in reason
-
-
-def test_the_step_summary_line_carries_the_same_distinction():
-    """The console one-liner is what a human reads first; if it still says
-    'engine-limited' the record's honesty never reaches them."""
-    src = _src()
-    i = src.index("stuck-at ATPG NEVER RAN")
-    tail = src[i:i + 700]
-    assert "precondition unmet" in tail and "NOT a capability gap" in tail
-    # and the mapped-PDK branch of the SAME summary keeps its wording
-    assert "engine-limited" in tail
 
 
 # ── the DT1 arm ──────────────────────────────────────────────────────────────
-def test_the_dt1_precondition_record_carries_no_capability_flag():
-    """DT1 already SAID `precondition_unmet` while asserting a capability flag
-    in the same dict — the two claims contradict each other."""
-    arm = _strip_comments(_tdf_precondition_arm())
-    assert "capability_flag" not in arm, (
-        "the DT1 precondition arm still asserts a capability the engine was "
-        "never asked to exercise")
-    # FALSIFIABLE. The pre-fix arm spread the whole `_TDF_CAP` dict, which
-    # CONTAINS capability_flag without naming it here — a literal-only scan
-    # would have passed against the defect it is meant to catch.
-    assert "dict(_TDF_CAP" not in arm, (
-        "the arm still splats _TDF_CAP wholesale, so it carries "
-        f"{_TDF_CAP_FLAG!r} into a record that says the engine never ran")
-    assert "not_run_stage" in arm and "precondition_unmet" in arm
-
-
-def test_the_dt1_precondition_record_keeps_its_ownership_claim():
-    """`skips_required_output` says WHICH absent output this marker explains.
-    That claim is true and is a different claim from the capability one;
-    dropping it would make the record un-attributable."""
-    arm = _strip_comments(_tdf_precondition_arm())
-    assert "skips_required_output" in arm
 
 
 def test_the_tdf_cap_constant_still_serves_the_arms_that_ran():

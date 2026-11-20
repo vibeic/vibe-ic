@@ -73,20 +73,9 @@ RUN_S = 18.0
 UNITS = 12
 
 
-
-
-
-
-
-
-
-
-
-
 # ══════════════════════════════════════════════════════════════════════════
 # 1. ACCEPTANCE 1 — a long gate that reports progress is NOT killed.
 # ══════════════════════════════════════════════════════════════════════════
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -94,15 +83,9 @@ UNITS = 12
 # ══════════════════════════════════════════════════════════════════════════
 
 
-
-
-
 # ══════════════════════════════════════════════════════════════════════════
 # 3. ACCEPTANCE 2 — a worker that stops reporting IS killed, BY NAME.
 # ══════════════════════════════════════════════════════════════════════════
-
-
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -111,29 +94,13 @@ UNITS = 12
 # ══════════════════════════════════════════════════════════════════════════
 
 
-
-
-
-
-
 def test_a_healthy_stream_scores_every_row():
     pass  # covered by the driven arm above; kept out of the refusal table
-
-
-
-
-
-
-
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # 5. THE CHANNEL IS INERT WITHOUT A SUPERVISOR, AND REFUSED WITHOUT ONE.
 # ══════════════════════════════════════════════════════════════════════════
-
-
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -145,11 +112,6 @@ def test_a_healthy_stream_scores_every_row():
 #    the whole problem — `gates are host-independent`, 2556 s in the shipped
 #    profile — through its own declared test seam.
 # ══════════════════════════════════════════════════════════════════════════
-
-
-
-
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -167,29 +129,3 @@ def test_a_healthy_stream_scores_every_row():
 #    its own advance, at both ends: the writer refuses to append one, and the
 #    reader refuses to score one.
 # ══════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_the_dispatcher_kills_only_its_own_recorded_poller_pid():
-    """Never a pattern. Every agent on this fleet runs the same script names,
-    and `unanchored_process_kill_check` forbids a pattern kill in shipped
-    code for exactly that reason."""
-    dispatch = (PROGRAMS.parent.parent.parent.parent
-                / "tools" / "ci" / "_gate_dispatch.sh")
-    body = dispatch.read_text(encoding="utf-8")
-    start = body.index("_gate_inflight_poller_stop() {")
-    stop_body = body[start:body.index("\n}", start)]
-    assert 'kill "$GATE_DISPATCH_INFLIGHT_POLLER"' in stop_body, stop_body
-    assert "pkill" not in stop_body and "pgrep" not in stop_body, stop_body

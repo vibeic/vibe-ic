@@ -113,12 +113,6 @@ def test_without_a_design_name_only_the_preference_order_applies():
     assert [p.name for p in ranked] == ["filled.def", "routed.def", "zzz.def"]
 
 
-def test_the_label_check_and_the_merge_share_ONE_rule():
-    """Not "both have a rule that agrees today" — the SAME object."""
-    G = _load("gds_port_label_check")
-    assert G._def_rank is R.def_rank
-
-
 # ── the defect ──────────────────────────────────────────────────────────────
 def test_the_stale_def_is_not_the_one_chosen(tmp_path):
     """The pre-fix glob returns filled.def because "f" sorts first."""

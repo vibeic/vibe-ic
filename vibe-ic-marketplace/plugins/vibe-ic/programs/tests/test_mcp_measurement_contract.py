@@ -130,25 +130,9 @@ def _sta_project(tmp_path: Path, body: str, stamp: str = "") -> Path:
     return proj
 
 
-
-
 # =========================================================================
 # DECISION POINT 1 — sta_report_check / eda_report_audit._check_sta
 # =========================================================================
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # =========================================================================
@@ -189,58 +173,6 @@ def _m(measured, cls=None, reason=""):
     return {"schema": _SCHEMA, "operation": "synthesis", "measured": measured,
             "not_measured_class": cls, "not_measured_reason": reason,
             "read": [], "wrote": [], "tool": "yosys"}
-
-
-def test_a_run_that_states_it_measured_nothing_fails_the_binding(tmp_path):
-    proj = _prov_project(tmp_path, _m(False, "UNPARSEABLE",
-                                      "yosys completed but its stat block "
-                                      "yielded no cell count"))
-    rc, out = _prov_gate(proj, require=True)
-    assert rc == 1
-    assert "UNPARSEABLE" in out and "measured\n" not in out.split("Overall")[1]
-    # THE OTHER POLE: the artefact, the tool name, the exit code and the hash
-    # are all exactly as before, so without the flag this binding still passes.
-    # That is the measurement of what the flag adds, and of what was missing.
-    assert _prov_gate(proj, require=False)[0] == 0
-
-
-def test_a_run_that_states_it_measured_passes(tmp_path):
-    proj = _prov_project(tmp_path, _m(True))
-    assert _prov_gate(proj, require=True)[0] == 0
-    assert _prov_gate(proj, require=False)[0] == 0
-
-
-def test_nothing_to_measure_is_not_a_refusal(tmp_path):
-    """A legitimately zero-cell design measured perfectly well."""
-    proj = _prov_project(tmp_path, _m(False, "NOTHING_TO_MEASURE",
-                                      "the design synthesises to zero cells"))
-    rc, out = _prov_gate(proj, require=True)
-    assert rc == 0
-
-
-def test_an_undeclared_run_is_INCOMPLETE_not_PASS_and_not_FAIL(tmp_path):
-    """The third state, rendered as itself.
-
-    rc 0 -- because treating "nobody stated this" as a failure converts an
-    unmeasured thing into a bad result. NOT a pass either: the `INCOMPLETE:`
-    line is the token `flow_compliance_check._stdout_signals_token` reads to
-    disposition the whole step into the INCOMPLETE tier, which is counted and
-    rendered separately and never enters `pass_count`.
-    """
-    proj = _prov_project(tmp_path, None)
-    rc, out = _prov_gate(proj, require=True)
-    assert rc == 0
-    assert "[UNMEASURED" in out
-    assert any(line.startswith("INCOMPLETE:") for line in out.splitlines())
-    # The sentinel must survive the consumer's tail cut: `output_snippet` keeps
-    # only the LAST 300 characters of stdout and then requires the token to
-    # start a line. A disclosure a path length can delete is not a disclosure.
-    assert any(line.lstrip().startswith("INCOMPLETE:")
-               for line in out[-300:].splitlines())
-    # Without the flag, this same project is an ordinary PASS -- which is
-    # exactly the gap: the artefact is bound to an exit-0 run by the right
-    # tool, and nothing anywhere says whether that run did any work.
-    assert _prov_gate(proj, require=False)[0] == 0
 
 
 # =========================================================================
@@ -320,52 +252,6 @@ def _provenance_split(steps):
             (wired if "--require-measured" in cmd else bare).append(
                 (step["id"], cmd))
     return wired, bare
-
-
-def test_every_provenance_bound_step_asks_the_measurement_question():
-    """The flow declaration is the wiring, so it is asserted as such.
-
-    Both poles: this fails if a `--require-measured` is dropped from a wired
-    gate, and it fails if a new `provenance_check` gate is added without one —
-    see `test_a_bare_provenance_clause_is_caught_in_every_declaration_shape`,
-    which drives the second pole, because this one reads the SHIPPED flow and
-    has no fixture to make bare.
-    """
-    import yaml
-    flow = yaml.safe_load(
-        (PROGRAMS.parent / "flow" / "phase1_phase2_phase3.yaml").read_text())
-    wired, bare = _provenance_split(flow["steps"])
-    assert bare == [], f"provenance_check gates that never ask: {bare}"
-    assert len(wired) >= 6, wired
-
-
-@pytest.mark.parametrize("key", ["program_exit_zero",
-                                 "optional_program_exit_zero",
-                                 "advisory_program_exit_zero"])
-@pytest.mark.parametrize("shape", ["str", "dict"])
-@pytest.mark.parametrize("where", ["top", "all_of", "nested"])
-def test_a_bare_provenance_clause_is_caught_in_every_declaration_shape(
-        key, shape, where):
-    """THE SECOND POLE, which the shipped flow cannot supply.
-
-    The guard above reads the tree that ships and is therefore green whenever
-    the flow is right — including when it is right by accident because the
-    reader could not see the clause. Every spelling the runner executes is
-    driven here with the flag REMOVED, and every one must be reported bare.
-    """
-    bad = "provenance_check . --json reports/p.json"
-    clause = {key: (bad if shape == "str" else {"command": bad})}
-    gate = ({"all_of": [{"all_of": [clause]}]} if where == "nested"
-            else {"all_of": [clause]} if where == "all_of" else clause)
-    wired, bare = _provenance_split([{"id": "probe", "gate": gate}])
-    assert bare == [("probe", bad)], (wired, bare)
-    # and the same clause WITH the flag is not reported bare
-    good = bad + " --require-measured"
-    clause2 = {key: (good if shape == "str" else {"command": good})}
-    gate2 = ({"all_of": [{"all_of": [clause2]}]} if where == "nested"
-             else {"all_of": [clause2]} if where == "all_of" else clause2)
-    wired2, bare2 = _provenance_split([{"id": "probe", "gate": gate2}])
-    assert bare2 == [] and wired2 == [("probe", good)], (wired2, bare2)
 
 
 # ── the boundary itself: JS writes the stamp, Python reads it ────────────

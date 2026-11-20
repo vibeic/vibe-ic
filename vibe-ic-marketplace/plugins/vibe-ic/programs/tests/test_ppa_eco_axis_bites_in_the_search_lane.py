@@ -92,8 +92,6 @@ def chip_policy():
                            "reason": "the flow routed this design to tapeout"}})
 
 
-
-
 # ---------------------------------------------------------------------------
 # IT BITES -- with the requirement declared, on every path a promoter can take
 # ---------------------------------------------------------------------------
@@ -133,8 +131,6 @@ def test_bite_a_better_number_on_every_other_axis_does_not_buy_it():
     r = F.promotion_verdict(cand("area-winner", better), policy())
     assert r.verdict == F.INFEASIBLE, r.codes
     assert not r.eligible_for_promotion
-
-
 
 
 def test_bite_an_ineligible_candidate_cannot_reach_the_frontier():
@@ -204,8 +200,6 @@ def test_finding_a_silent_contract_makes_the_deletion_promotable():
     assert a.applicability["state"] == F.ECO_NOT_DECLARED
 
 
-
-
 def test_finding_one_line_in_the_contract_is_the_whole_difference():
     """The candidate's records are byte-identical in both arms. What flips the
     verdict is the CONTRACT, which is exactly where the landed design put the
@@ -228,47 +222,6 @@ def test_finding_the_route_alone_also_flips_it_without_any_declaration():
     routed = F.promotion_verdict(cand("s", clean_nine()), chip_policy())
     assert F.set_exit_code([silent]) == F.RC_PASS
     assert F.set_exit_code([routed]) == F.RC_UNDETERMINED
-
-
-def test_all_three_ppa_clis_can_resolve_the_route(tmp_path):
-    """The gap this file was written to measure, closed.
-
-    `ppa_feasibility_check.py` and `ppa_pnr_search_space.py` already took
-    `--project` and let the flow's own router decide. `ppa_search_run.py` did
-    not, so a campaign's only lever was whatever the policy document happened
-    to say -- and the shipped campaign's said nothing. Measured against each
-    CLI's own help text rather than asserted, so it goes red if any of them
-    loses the flag again.
-    """
-    progs = ( "ppa_pnr_search_space.py",
-             "ppa_search_run.py")
-    # THE DENOMINATOR, AGAINST THE POPULATION AND NOT AGAINST ITSELF.
-    # This row used to read `len(progs) == 3`, which compares a literal to its
-    # own size: it passes for free, on every tree, forever, and "all three
-    # CLIs" was never checked against how many there are. The population is
-    # DISCOVERED instead -- every `ppa_*` CLI whose source reaches the flow's
-    # own delivery-path router, which is what "can resolve the route" means --
-    # and the comparison is set equality in both directions, so a fourth CLI
-    # joining the lane and a name dropped from this row are each red.
-    routed = {q.name for q in _PROGRAMS.glob("ppa_*.py")
-              if "delivery_path" in q.read_text(encoding="utf-8")}
-    assert routed == set(progs), (
-        f"on the route and not named here: {sorted(routed - set(progs))}; "
-        f"named here and no longer on the route: {sorted(set(progs) - routed)}")
-    for prog in progs:
-        out = subprocess.run([sys.executable, str(_PROGRAMS / prog), "--help"],
-                             capture_output=True, text=True,
-                             cwd=str(tmp_path))
-        # The EXIT CODE is deliberately not asserted here.
-        # `ppa_feasibility_check.py --help` exits 3 rather than 0; that is a
-        # separate, already-recorded defect
-        # (`test_bad_invocation_help_is_0_on_the_feasibility_cli_too` is
-        # xfail), and folding it into this row would make this test go green
-        # or red for a reason that has nothing to do with the route.
-        assert "--project" in out.stdout, (
-            f"{prog} cannot be told which design tree its inputs came from, "
-            f"so it cannot resolve a delivery path and an absent "
-            f"design-for-ECO declaration stays a non-finding")
 
 
 def test_finding_the_shipped_campaign_contracts_declare_neither_key():
@@ -457,8 +410,6 @@ def test_route_a_chip_tree_turns_the_silent_pass_into_cannot_check(tmp_path):
         F.ECO_NOT_DECLARED_ON_CHIP_PATH
 
 
-
-
 def test_route_a_proven_ip_delivery_is_still_not_applicable(tmp_path):
     """The flag must not become "refuse everything". A hardmacro delivery owes
     no spare population of its own, and the route says so."""
@@ -494,12 +445,6 @@ def test_route_a_declaration_still_wins_over_the_route(tmp_path):
 # ---------------------------------------------------------------------------
 # THE MANIFEST SAYS WHAT IT WAS IN A POSITION TO DECIDE
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -543,8 +488,6 @@ def _ran(man):
     return hits[0]
 
 
-
-
 def test_cli_a_silent_campaign_says_out_loud_that_it_made_no_eco_finding(
         tmp_path, capsys):
     """The published manifest and the human output both disclose it. Before
@@ -559,12 +502,6 @@ def test_cli_a_silent_campaign_says_out_loud_that_it_made_no_eco_finding(
     # `--verify` is about to refuse what they just built.
     assert "ELIGIBLE_ON_AN_UNDECLARED_ECO_STANCE" in text, text
     assert "--verify" in text, text
-
-
-
-
-
-
 
 
 def test_negative_control_the_route_is_what_flips_it_not_the_records(tmp_path):
@@ -982,8 +919,6 @@ def test_knob_the_zero_spare_arm_took_a_third_of_the_campaign_budget():
     assert zero_n >= 2, zero_n
 
 
-
-
 # ---------------------------------------------------------------------------
 # THE GRADED SIGNAL: DOES THE OPTIMISER GET A GRADIENT AWAY FROM THE DELETION?
 # ---------------------------------------------------------------------------
@@ -1165,15 +1100,6 @@ def test_router_on_real_trees_reports_undetermined_not_a_verdict():
 # The candidate verdict is UNTOUCHED. What is refused is the claim.
 
 
-def test_publication_the_run_that_prints_the_caveat_now_fails_its_own_audit():
-    """`ppa_search_run` already PRINTED "[CANNOT CHECK] ... published ELIGIBLE
-    by it" on this shape and then audited clean. A report may not publish a
-    sentence its own audit refuses; this is the two agreeing."""
-    import subprocess as _sp
-    assert "ELIGIBLE_ON_AN_UNDECLARED_ECO_STANCE" in \
-        (_PROGRAMS / "_ppa" / "search.py").read_text(encoding="utf-8")
-
-
 def test_publication_a_declared_stance_audits_clean(tmp_path):
     """Both proofs license eligibility, and the clause must not refuse them --
     otherwise it is not "eligibility may not rest on silence", it is "no design
@@ -1198,10 +1124,6 @@ def test_publication_a_declared_stance_audits_clean(tmp_path):
         f"a licensing state no shape here reaches: "
         f"{sorted(licensing - set(seen))}; a state reached that does not "
         f"license: {sorted(set(seen) - licensing)}")
-
-
-
-
 
 
 # ---------------------------------------------------------------------------

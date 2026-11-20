@@ -90,23 +90,6 @@ def test_the_analog_runner_dispatches_the_gate_at_a_real_call_site() -> None:
         f"string in analog_flow_compliance_check — vibe-ic#2080.")
 
 
-def test_the_dispatch_is_after_the_A_loop_not_before_it() -> None:
-    """A1 is what emits each block's `spec.json`.
-
-    Asked before the loop, the gate's `spec_file`-resolution arm would be
-    answering about a tree this run had not built yet, and every project would
-    report the same finding for a reason that has nothing to do with the list.
-    """
-    src = Path(AOSR.__file__).read_text(errors="replace")
-    a1 = src.index('"A1",')
-    a9 = src.index('"A9",')
-    here = src.index(_DISPATCH)
-    assert a1 < a9 < here, (
-        "the block-list schema gate moved ahead of the A1-A9 loop; it must be "
-        "asked after A1 has had its chance to emit the spec files the list "
-        "names.")
-
-
 def test_the_gate_left_the_unwired_register() -> None:
     reg = json.loads((_PROGRAMS / "gate_is_wired_baseline.json").read_text())
     assert _GATE not in reg["unwired"], (

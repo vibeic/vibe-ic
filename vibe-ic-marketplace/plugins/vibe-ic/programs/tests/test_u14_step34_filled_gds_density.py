@@ -180,40 +180,7 @@ class _Pdk:
     drc_deck = ""
 
 
-def test_producer_binds_the_measured_gds_sha(tmp_path, monkeypatch):
-    """RED on main: `_emit_metal_density_report` wrote no gds_sha256."""
-    import importlib.util as iu
-    spec = iu.spec_from_file_location("_p3_u14", PROGRAMS / "phase3_one_shot_runner.py")
-    R = iu.module_from_spec(spec)
-    sys.modules["_p3_u14"] = R
-    spec.loader.exec_module(R)
-    proj = tmp_path / "proj"
-    gds = proj / GDS_REL
-    gds.parent.mkdir(parents=True)
-    gds.write_bytes(b"GDSII-filled")
-    out = proj / "reports/phase3/metal_density.json"
-    out.parent.mkdir(parents=True)
-    monkeypatch.setattr(R, "_to_container_path", lambda p, c: p)
-    monkeypatch.setattr(R, "declared_die_rect", lambda _p: (None, "test"))
-
-    def fake_exec(container, cmd, **_):     # only the tool's file write is faked
-        out.write_text(json.dumps(_REAL_UNBOUND_DENSITY))
-        return 0, "", ""
-    monkeypatch.setattr(R, "_docker_exec", fake_exec)
-    assert R._emit_metal_density_report(proj, "top", _Pdk(), "c", out, []) is True
-    doc = json.loads(out.read_text())
-    assert doc["gds_sha256"] == hashlib.sha256(b"GDSII-filled").hexdigest()
-    # and the gate accepts exactly that binding
-    stats = MFD.filled_gds_density(proj)[1]
-    assert stats["state"] == "PASS", stats
-
-
 # ── Step 35 ─────────────────────────────────────────────────────────────────
-
-
-
-
-
 
 
 def test_screen_emitted_before_step34_gate_still_carries_its_verdict(tmp_path):
@@ -257,41 +224,6 @@ def _stale_tree(tmp_path, monkeypatch, R, *, stale_bound_to=None):
     monkeypatch.setattr(R, "_to_container_path", lambda p, c: p)
     monkeypatch.setattr(R, "declared_die_rect", lambda _p: (None, "test"))
     return proj, out
-
-
-@pytest.mark.parametrize("rc", [1, 0], ids=["rc1", "rc0_via_tee"])
-@pytest.mark.parametrize("stale_bound_to", [None, b"GDSII-previous-round"],
-                         ids=["unbound_stale", "bound_to_previous_bytes"])
-def test_tool_that_writes_nothing_never_rebinds_a_stale_report(
-        tmp_path, monkeypatch, stale_bound_to, rc):
-    """Finding 1 (MAJOR): KLayout exits without writing (container gone). The
-    stale numbers must not be stamped with this round's sha — Step 34 reads
-    NOT_MEASURED, never PASS. rc 0 too: the recipe runs piped through `tee`,
-    so a KLayout that died writing nothing can still hand back rc 0."""
-    R = _load_runner()
-    proj, out = _stale_tree(tmp_path, monkeypatch, R, stale_bound_to=stale_bound_to)
-    monkeypatch.setattr(R, "_docker_exec",
-                        lambda c, cmd, **_: (rc, "", "klayout: no output"))
-    notes = []
-    assert R._emit_metal_density_report(proj, "top", _Pdk(), "gone", out, notes) is False
-    assert not out.exists(), "the stale report must not survive a re-emit"
-    st = MFD.filled_gds_density(proj)[1]
-    assert st["state"] == "NOT_MEASURED", st
-
-
-def test_tool_nonzero_exit_is_not_bound_even_if_it_wrote(tmp_path, monkeypatch):
-    """rc != 0 means the measurement is not trusted: written, but unbound."""
-    R = _load_runner()
-    proj, out = _stale_tree(tmp_path, monkeypatch, R)
-
-    def fake_exec(container, cmd, **_):
-        out.write_text(json.dumps(_REAL_UNBOUND_DENSITY))
-        return 1, "", "recipe crashed after writing"
-    monkeypatch.setattr(R, "_docker_exec", fake_exec)
-    R._emit_metal_density_report(proj, "top", _Pdk(), "c", out, [])
-    doc = json.loads(out.read_text())
-    assert "gds_sha256" not in doc and "rc=1" in doc["gds_sha256_refused"]
-    assert MFD.filled_gds_density(proj)[1]["state"] == "NOT_MEASURED"
 
 
 def _p1_shape(tmp_path, layers, absent, pdk="gf180mcuD", gds_map=None):

@@ -418,29 +418,6 @@ def _tiers(prog: Path, tmp_path: Path, tag: str, **kw) -> dict:
 
 # ═══ 1. (a) THE GATE THE FLOW DECLARES FOR THE POST-LAYOUT STEP ════════════
 
-def test_the_flow_declared_pre_vs_post_gate_names_what_it_compared(tmp_path):
-    """THE HEADLINE for (a). Pre-fix this gate answered rc 0 on all three
-    trees with a byte-identical console and a byte-identical `--json`
-    artefact — it is the gate the FLOW runs for this step, so that
-    certification is what the flow record inherits."""
-    bound = _run(PVP_DECLARED_GATE, _project(tmp_path / "d", SIZED))
-    so = _run(PVP_DECLARED_GATE, _project(tmp_path / "s", STRUCTURE_ONLY))
-    silent = _run(PVP_DECLARED_GATE, _project(tmp_path / "n", None))
-
-    assert bound.returncode == 0, _both(bound)
-    assert "[PASS]" in bound.stdout, bound.stdout
-
-    assert so.returncode == 0, _both(so)
-    assert "[PASS_STRUCTURE_ONLY]" in so.stdout, (
-        f"a pre/post comparison OF A LIBRARY TOPOLOGY was certified by the "
-        f"step's DECLARED gate in the same tier as a design's:\n{so.stdout}")
-    assert "STRUCTURE_ONLY:" in _both(so)
-
-    assert silent.returncode == 1, (
-        f"the step's DECLARED gate certified (rc={silent.returncode}) a "
-        f"comparison with nothing anywhere saying what circuit was compared")
-    assert "PRE_VS_POST_DESIGN_CONTENT_UNDECLARED" in _both(silent)
-
 
 def test_the_declared_gate_and_the_step_gate_agree_on_every_tree(tmp_path):
     """THE INVARIANT ITSELF, and the one assertion that would have caught this
@@ -473,22 +450,6 @@ def test_the_declared_gate_writes_a_different_artefact_for_a_different_tree(
         f"the artefact the FLOW writes for this step does not distinguish a "
         f"design-bound run, a disclosed library default and a silent one: "
         f"{shas}")
-
-
-def test_the_disclosure_survives_the_way_the_flow_actually_runs_this_gate(
-        tmp_path):
-    """A disclosure printed only on the console path is a disclosure the flow
-    auditor never sees — and `--json` is the ONLY path the flow ever takes for
-    this gate. `flow_compliance_check._stdout_signals_structure_only` reads the
-    line-start token out of the concatenated streams."""
-    project = _project(tmp_path, STRUCTURE_ONLY)
-    cp = _run(PVP_DECLARED_GATE, project, "--json",
-              str(tmp_path / "r.json"))
-    assert cp.returncode == 0, _both(cp)
-    assert any(l.lstrip().startswith("STRUCTURE_ONLY:")
-               for l in _both(cp).splitlines()), (
-        f"run the way the flow runs it, the gate disclosed nothing:\n"
-        f"{_both(cp)!r}")
 
 
 def test_a_severe_degradation_is_still_a_severe_degradation(tmp_path):

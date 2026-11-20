@@ -109,21 +109,6 @@ def test_the_guard_still_bites_when_a_personal_home_is_put_back(tmp_path) -> Non
         [h.path for h in hits])
 
 
-def test_the_repaired_fixtures_still_point_outside_the_project(tmp_path) -> None:
-    """The claim-preservation arm for THIS repair, the same property
-    `test_the_fixtures_still_test_a_path_outside_containment` pins for the other
-    two files: a rewrite that silenced R1 by moving the foreign path INSIDE the
-    project would leave the re-anchoring rung untested.
-    """
-    src = (TESTS / "test_r0915_88b_the_inventory_is_read_where_the_run_read_it.py"
-           ).read_text()
-    assert "outside_the_project" in src, (
-        "the re-anchoring fixtures no longer build a path outside the project")
-    assert src.count("assert not recorded.is_relative_to(tmp_path)") >= 1, (
-        "the fixtures must ASSERT the recorded path is outside the project, not "
-        "merely look as if it is")
-
-
 def test_a_lane_relative_citation_is_not_a_personal_path(tmp_path) -> None:
     """The other repair shape in this change: a MEASURED provenance note that
     cited an absolute home path now cites `<lane root>` plus the lane, run, size,

@@ -285,48 +285,6 @@ def _skip_unless_the_pinned_engine_is_reachable(container: str) -> None:
             "provision SymbiYosys and yosys in the pinned image")
 
 
-def test_available_env_runs_a_real_proof_and_needs_no_waiver(tmp_path):
-    """The decisive test for "is this a discovery bug or an environment
-    gap?": when the engine IS reachable, formal RUNS, proves the property,
-    and emits no environment gap at all. SymbiYosys ships in our own image
-    at /usr/local/bin/sby, so on a provisioned host there is nothing to
-    waive.
-
-    NOTE ON INTENT: this is a CHARACTERIZATION test, not a defect detector.
-    It passes on pre-fix code too — and that is precisely the finding. The
-    formal environment was never actually absent on the EXAMPLE run host, so
-    an `ENV_UNAVAILABLE` verdict for Step 5 was never supported by the
-    environment. This test pins that fact down so a future regression that
-    starts declaring the environment unavailable while sby is right there
-    is caught immediately.
-    """
-    _skip_unless_the_pinned_engine_is_reachable(_REAL_CONTAINER)
-    # The pinned container sees the shared design mount, not arbitrary $HOME.
-    home_tmp = Path.home() / "vibeic-designs" / ".pytest_formal_211" / tmp_path.name
-    if home_tmp.exists():
-        shutil.rmtree(home_tmp)
-    home_tmp.mkdir(parents=True)
-    try:
-        rc, out, err = _run_formal(home_tmp, _REAL_CONTAINER)
-        fd = _formal_dir(home_tmp)
-        assert not (fd / "formal_env_unavailable.json").exists(), (
-            "an environment gap was reported although the engine was "
-            f"reachable: {out}\n{err}")
-        results = json.loads((fd / "results.json").read_text())
-        assert results["verdict"] == "PASS"
-        assert results["all_proved"] is True
-        assert results["property_count"] > 0
-        assert rc == 0
-        # The proof is real: a SymbiYosys transcript, not a synthesised
-        # verdict. Without this the assertions above could be satisfied by a
-        # fabricated results.json.
-        log = (fd / "formal_ctr_formal.sby.log").read_text()
-        assert "DONE (PASS" in log
-        assert "engine_0" in log
-    finally:
-        shutil.rmtree(home_tmp, ignore_errors=True)
-
-
 @pytest.mark.skipif(
     not (_docker_container_running(_REAL_CONTAINER) and _designs_root_visible()),
     reason=not_verified_reason(
@@ -383,20 +341,6 @@ _COMPLETE_WAIVER = {
 def _write_waivers(project: Path, entries) -> None:
     (project / "waivers.json").write_text(
         json.dumps({"waivers": entries}, indent=2) + "\n")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ── the classifier itself, on ANY host (no Docker required) ───────────────

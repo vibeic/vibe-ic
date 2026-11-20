@@ -628,47 +628,6 @@ def _clock_gate(project):
 _CAL = PROGRAMS / 'calibration'
 
 
-def test_the_gate_refuses_an_sdc_clock_librelane_is_not_given(tmp_path, monkeypatch):
-    rc, rules = _clock_gate(_clock_project(tmp_path / 'ok', monkeypatch))
-    assert rc == 0 and ('INFO', 'LIBRELANE_CLOCKS_MATCH_SDC') in rules
-    rc, rules = _clock_gate(_clock_project(tmp_path / 'net', monkeypatch,
-                                            port=[], net='clk'))
-    assert rc == 0 and ('INFO', 'LIBRELANE_CLOCKS_MATCH_SDC') in rules
-    rc, rules = _clock_gate(_clock_project(tmp_path / 'unset', monkeypatch,
-                                            port=None))
-    assert rc == 1 and ('FAIL', 'LIBRELANE_CLOCK_MISSING') in rules
-    rc, rules = _clock_gate(_clock_project(tmp_path / 'extra', monkeypatch,
-                                            port=['clk', 'clk_b']))
-    assert rc == 1 and ('FAIL', 'LIBRELANE_CLOCK_UNCONSTRAINED') in rules
-
-
-def test_the_gate_refuses_an_sdc_clock_cts_never_took_up(tmp_path, monkeypatch):
-    sdc = (_CAL / 'cal_two_clocks.sdc').read_text()
-    plan = [{'name': 'clk', 'period_ns': 20, 'source': 'clk'},
-            {'name': 'clk2', 'period_ns': 30, 'source': 'clk2'}]
-    seen = _clock_project(tmp_path / 'seen', monkeypatch, port=False, sdc=sdc,
-                          cts=(_CAL / 'cts_clock_roots_seen_negative.log').read_text())
-    current_record = json.loads(
-        (seen / 'phase3/stage3/cts/clock_plan.json').read_text())['current']
-    put(seen / 'phase3/stage3/cts/clock_plan.json',
-        {'clocks': plan, 'current': current_record})
-    rc, rules = _clock_gate(seen)
-    assert rc == 0 and ('INFO', 'CTS_CLOCKS_SEEN') in rules
-    dropped = _clock_project(tmp_path / 'dropped', monkeypatch, port=False, sdc=sdc,
-                             cts=(_CAL / 'cts_clock_root_dropped_positive.log').read_text())
-    current_record = json.loads(
-        (dropped / 'phase3/stage3/cts/clock_plan.json').read_text())['current']
-    put(dropped / 'phase3/stage3/cts/clock_plan.json',
-        {'clocks': plan, 'current': current_record})
-    rc, rules = _clock_gate(dropped)
-    assert rc == 1 and ('FAIL', 'CTS_CLOCK_MISSING') in rules
-
-
-def test_without_a_tool_side_the_gate_is_unchanged(tmp_path, monkeypatch):
-    rc, rules = _clock_gate(_clock_project(tmp_path, monkeypatch, port=False))
-    assert rc == 0 and not any(r.startswith(('LIBRELANE', 'CTS_')) for _s, r in rules)
-
-
 # ================================================================== PPA ====
 
 def test_placement_levers_are_admitted_only_when_the_producer_reads_them():

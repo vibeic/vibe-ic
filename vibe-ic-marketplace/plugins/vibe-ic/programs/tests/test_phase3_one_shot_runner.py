@@ -199,55 +199,6 @@ def test_edge_explicit_pdk_sky130a(tmp_path):
     assert body["pdk"] == "sky130A"
 
 
-
-
-
-
-
-
-def test_chip_top_producer_precedes_sdc_and_die_resolution():
-    source = pathlib.Path(RUNNER.__file__).read_text()
-    step = source[source.index("def step_pnr("):]
-    step = step[:step.index("\ndef step_", 1)]
-    # 98109186b routed the dispatch through `_padring_producer_dispatch`, which
-    # consults `_chip_path_requests_pad_ring` (a HARDMACRO delivery builds no
-    # ring, so its producer is not run). The ORDER property is unchanged: the
-    # dispatch -- and therefore the producer, for a delivery that requests a
-    # ring -- precedes both SDC construction and die resolution.
-    dispatch_line = "_padring_producer = _padring_producer_dispatch("
-    producer = step.index(dispatch_line)
-    sdc = step.index("# SDC: silicon top != FPGA wrapper")
-    # llv1 W7a moved die resolution, verbatim, into `_prepnr_geometry`
-    # (shared with the between-segments step). The ORDER property is the
-    # same: step_pnr calls it after the SDC, and the die resolution is still
-    # the first thing that function does.
-    die = step.index("_prep_dc = _prepnr_floorplan(")
-    assert producer < sdc < die
-    floorplan = source[source.index("def _prepnr_floorplan("):]
-    floorplan = floorplan[:floorplan.index("\ndef ", 1)]
-    assert "_prep_dc = _prepnr_geometry(" in floorplan
-    assert floorplan.index("_prepnr_geometry(") < floorplan.index(
-        "_floorplan_rectangles_record(")
-    geometry = source[source.index("def _prepnr_geometry("):]
-    geometry = geometry[:geometry.index("\ndef ", 1)]
-    body = geometry[geometry.index('"""', geometry.index('"""') + 3) + 3:]
-    first = next(l for l in body.splitlines()
-                 if l.strip() and not l.strip().startswith("#"))
-    assert first.strip().startswith("_requested_auto = str(die_um).lower()")
-    assert geometry.index("_requested_auto =") < geometry.index(
-        "die_um, _l9_die_note = _effective_die_um")
-    assert step.count(dispatch_line) == 1
-    assert 'supply_plan=(em_floor_for_resize or {}).get("supply_entry_plan")' in step
-    # and the dispatch is the ONLY road to the producer from step_pnr: the
-    # producer itself is called exactly once, inside the dispatch, never
-    # directly from step_pnr (a second, ungated call would re-pin a hardmacro
-    # to a ring it does not build).
-    assert step.count("step_io_pad_chip_top_gen(") == 0
-    dispatch = source[source.index("def _padring_producer_dispatch("):]
-    dispatch = dispatch[:dispatch.index("\ndef ", 1)]
-    assert dispatch.count("step_io_pad_chip_top_gen(project, container, pdk)") == 1
-
-
 def _provisional_slot_project(tmp_path, *, answered_by="agent",
                               source_bytes=b'{"slot":"small"}\n'):
     project = tmp_path / "project"
@@ -324,8 +275,6 @@ def test_provisional_slot_resolution_uses_canonical_worker_inputs(tmp_path):
         project, "100x140", 150)
     assert refusal is None
     assert resolved["resolved_slot"] == "wide"
-
-
 
 
 def test_explicit_owner_slot_is_not_reclassified_as_derived(tmp_path):

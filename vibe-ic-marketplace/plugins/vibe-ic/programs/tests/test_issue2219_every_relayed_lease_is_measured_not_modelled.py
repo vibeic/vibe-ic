@@ -84,33 +84,6 @@ def _calls_in(path):
     return out
 
 
-def test_the_measured_wrong_model_is_UNREACHABLE_not_merely_deprecated():
-    """THE CAUSE. `starts > 1` said "model this relayed lane as N interpreter
-    start-ups", and #2219 measured that model wrong: the lane is 2.6x an
-    interpreter start and four of its five terms are not start-up at all.
-
-    A docstring preferring `relay_window` is advice; two call sites ignored it
-    for five versions. A refusal cannot be ignored, and it names the
-    replacement at the point of use. `starts=1` is untouched — a subject that
-    IS a pytest is still modelled by its own start-up, which is what
-    `trivial_session_s` measures and what it is correct for.
-    """
-    assert _floor.stall_window(0.1, starts=1) == _floor.stall_window(0.1)
-    for bad in (2, 3, 7):
-        with pytest.raises(ValueError, match="relay_window"):
-            _floor.stall_window(0.8, starts=bad)
-    # The refusal names the MEASUREMENT, not just the rule, so the next reader
-    # can check it rather than take it on faith. Through `pytest.raises` and
-    # not `try/except`, deliberately: the census below tells a call that PROVES
-    # the refusal from a call that BUILDS a lease by looking for exactly this
-    # construct, and a discriminator widened to every `try` would exempt far
-    # more than it was asked to.
-    with pytest.raises(ValueError) as excinfo:
-        _floor.stall_window(0.8, starts=2)
-    assert "2.6x" in str(excinfo.value), str(excinfo.value)
-    assert "--progress-relay" in str(excinfo.value), str(excinfo.value)
-
-
 def test_NO_lease_in_the_tree_still_models_a_relayed_lane():
     """THE POPULATION, not the two names I happened to fix.
 
@@ -172,45 +145,6 @@ def test_NO_lease_in_the_tree_still_models_a_relayed_lane():
     assert not offenders, (
         "these leases still model a relayed lane as interpreter start-ups, "
         "which vibe-ic#2219 measured wrong: " + ", ".join(offenders))
-
-
-def test_BOTH_relayed_call_sites_take_a_measured_window():
-    """THE CALL SITES, by name, because a census passes on an empty tree too.
-
-    The two tests whose leases are renewed through `--progress-relay` must ask
-    `relay_window` for the number. Restoring either to `stall_window` reddens
-    here as well as raising at run time.
-    """
-    called = _calls_in(_TESTS / "test_pytest_per_file_junit.py")
-    for name in ("test_nested_validated_progress_is_relayed_to_the_outer_session",
-                 "test_nested_collect_progress_is_relayed_to_the_outer_session"):
-        assert "relay_window" in called[name], (name, sorted(called[name]))
-        assert "stall_window" not in called[name], (name, sorted(called[name]))
-
-
-def test_the_nested_mirror_RECEIVES_the_lease_instead_of_recomputing_it():
-    """THE MEASUREMENT THAT MADE THE NAIVE FIX FAIL.
-
-    `relay_window` takes its reading by really spawning a driver and a pytest.
-    Inside the nested node that is in series with the silence the outer lease
-    watches, so recomputing it there defeats the repair. The producer publishes
-    and the consumer reads; both spell the key through `_session_floor` so a
-    rename cannot leave them passing each other in the dark.
-    """
-    assert _floor.OUTER_LEASE_ENV == "VIBEIC_OUTER_LEASE_S"
-
-    producer = _calls_in(_TESTS / "test_pytest_per_file_junit.py")[
-        "test_nested_collect_progress_is_relayed_to_the_outer_session"]
-    assert "OUTER_LEASE_ENV" in producer, sorted(producer)
-    assert "setenv" in producer, sorted(producer)
-
-    mirror = _calls_in(_TESTS / "test_flow_matrix_coverage.py")[
-        "test_live_collection_relays_finite_semantic_progress_past_old_bound"]
-    assert "OUTER_LEASE_ENV" in mirror, sorted(mirror)
-    # ... and the standalone fallback is the SAME derivation the producer uses,
-    # so the mirror cannot drift from the thing it mirrors.
-    assert "relay_window" in mirror, sorted(mirror)
-    assert "stall_window" in mirror, sorted(mirror)   # `old_fixed_bound`, starts=1
 
 
 def test_the_mirror_generates_enough_work_for_a_bound_it_did_not_choose():

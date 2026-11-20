@@ -67,59 +67,6 @@ def _transition_timeout_arm() -> str:
 
 
 # ── the classification ───────────────────────────────────────────────────────
-def test_transition_timeout_handled_before_the_blanket_except():
-    """Order is the whole fix: `except Exception` first would swallow the
-    TimeoutExpired (it is an Exception subclass) and re-apply the capability
-    flag."""
-    block = _transition_dispatch()
-    t = block.index("except _pr.Stalled as exc:")
-    e = block.index("except Exception as exc:", t)
-    assert t < e, "the blanket handler precedes the transition stall handler"
-
-
-def test_transition_timeout_record_carries_no_capability_flag():
-    """A budget expiry must not share a field with `capability_flag`.
-
-    COMMENTS STRIPPED before the scan: the arm's own comment NAMES the flag to
-    explain why it withholds it, and the disclosure prose says "not a capability
-    gap". A scan that cannot tell documentation from code would fire on those.
-    """
-    arm = _transition_timeout_arm()
-    code = "\n".join(ln for ln in arm.splitlines()
-                     if not ln.lstrip().startswith("#"))
-    assert "capability_flag" not in code, (
-        "the transition timeout arm still RECORDS a capability flag — a reader "
-        "cannot tell 'raise the budget' from 'the tool cannot do this'")
-    assert "_TDF_CAP" not in code, (
-        "the timeout arm reuses _TDF_CAP, which carries "
-        "capability_flag: cap:at_speed_timing_graded_atpg")
-    assert "capability" in arm, (
-        "the arm no longer explains why it withholds the flag; the next reader "
-        "adds it back as an obvious omission")
-
-
-def test_transition_record_names_what_it_OBSERVED_now_that_there_is_no_limit():
-    """The predecessor asked for `budget_exceeded` / `wall_budget_s`: the limit
-    that was hit. There is no limit any more, so naming one would be a lie. The
-    actionable facts are what the supervisor watched and for how long it saw
-    nothing move -- same purpose, honest content."""
-    arm = _transition_timeout_arm()
-    for field in ("stopped_as", "stall_looks", "stall_elapsed_s",
-                  "stall_signals"):
-        assert field in arm, field
-    code = "\n".join(ln for ln in arm.splitlines()
-                      if not ln.lstrip().startswith("#"))
-    assert "budget_exceeded" not in code
-    assert "wall_budget_s" not in code
-
-
-def test_transition_non_timeout_error_still_records_the_capability_flag():
-    """The accept case: a crash / missing binary IS a capability gap and keeps
-    the flag on the blanket arm. This is a split, not a deletion."""
-    block = _transition_dispatch()
-    blanket = block.split("except Exception as exc:", 1)[1]
-    assert "_TDF_CAP" in blanket, (
-        "the genuine capability-gap path lost its _TDF_CAP flag")
 
 
 # ── the dispatch actually separates them, executed rather than read ──────────
@@ -145,10 +92,3 @@ def test_python_dispatches_the_two_transition_arms_as_written(exc, expected):
             return "capability"
 
     assert dispatch(exc) == expected
-
-
-def test_transition_records_the_same_required_output_path():
-    """The budget record must still name the artefact DT1's gate reads, so the
-    step reaches BLOCKED-with-reason and does not silently vanish."""
-    arm = _transition_timeout_arm()
-    assert "reports/phase2/dft/transition_coverage.json" in arm

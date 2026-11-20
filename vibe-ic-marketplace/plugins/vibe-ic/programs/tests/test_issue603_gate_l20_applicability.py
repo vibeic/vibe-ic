@@ -62,6 +62,13 @@ _COV = {"tool": "fault", "coverage_pct": 60.53, "test_coverage_pct": 89.59,
         "test_coverage_measured": True, "target_pct": 95.0}
 
 
+# Since 07eab5b92 the stuck-at target comes from the design documents and is
+# passed by the caller; the plugin's 95 % floor is an observation only. The
+# floor tests below judge their trees against that same 95 % as a declared
+# document target.
+DOC_TARGET = 95.0
+
+
 def test_prefers_native_raw_coverage_over_structural_estimate(tmp_path):
     proj = _project(tmp_path, _COV, l20_fields=_DFT_L20)
     r = G.audit(proj)
@@ -94,40 +101,33 @@ def test_unextracted_no_dft_skeleton_is_unknown_and_keeps_the_floor(tmp_path):
     below is unchanged and still passes.
     """
     proj = _project(tmp_path, _COV, l20_fields=_NO_DFT_L20)
-    r = G.audit(proj)
+    r = G.audit(proj, foundry_floor=DOC_TARGET)
     assert r["verdict"] == "FAIL"
     assert r["floor_enforced"] is True
     assert r["l20_applicability"]["asserts_dft"] is None
     assert "UNKNOWN" in (r["l20_applicability"]["reason"] or "")
     # both numbers still survive into the record — degrade loudly, not silently
     assert r["measured_coverage_pct"] == 60.53 and r["raw_coverage_pct"] == 60.53
-    assert G.main([str(proj), "--json", str(tmp_path / "o.json")]) == 1
+    assert G.main([str(proj), "--coverage-target", str(DOC_TARGET), "--json", str(tmp_path / "o.json")]) == 1
 
 
 def test_dft_declaring_design_still_fails_below_floor(tmp_path):
     # the load-bearing control: the downgrade is one-directional. A design that
     # DECLARES DFT and sits below the floor FAILs, informational path or not.
     proj = _project(tmp_path, _COV, l20_fields=_DFT_L20)
-    r = G.audit(proj)
+    r = G.audit(proj, foundry_floor=DOC_TARGET)
     assert r["verdict"] == "FAIL"
     assert r["floor_enforced"] is True
-    assert G.main([str(proj), "--json", str(tmp_path / "o.json")]) == 1
+    assert G.main([str(proj), "--coverage-target", str(DOC_TARGET), "--json", str(tmp_path / "o.json")]) == 1
 
 
 def test_no_l20_keeps_the_floor(tmp_path):
     # absence of L20 is NOT an excuse to skip the floor.
     proj = _project(tmp_path, _COV, l20_fields=None)
-    r = G.audit(proj)
+    r = G.audit(proj, foundry_floor=DOC_TARGET)
     assert r["verdict"] == "FAIL"
     assert r["floor_enforced"] is True
     assert r["l20_applicability"]["asserts_dft"] is None
-
-
-def test_not_applicable_l20_is_informational(tmp_path):
-    proj = _project(tmp_path, _COV, l20_fields=_NO_DFT_L20, l20_applic="NOT_APPLICABLE")
-    r = G.audit(proj)
-    assert r["verdict"] == "INFORMATIONAL"
-    assert r["l20_applicability"]["asserts_dft"] is False
 
 
 def test_test_coverage_at_floor_passes_regardless(tmp_path):

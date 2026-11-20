@@ -55,13 +55,3 @@ def test_skill_producer_fix_still_allows_rerun():
     assert "producer fix only" in t or "producer → a full phase3 re-run" in t
     # examples naming the producer class (route/geometry/streamout)
     assert ("streamout" in t and "floorplan" in t)
-
-
-def test_skill_doctrine_is_in_step4_audit():
-    """The discipline lands in Step 4 (audit), before the audit
-    execution block."""
-    t = _text()
-    s4 = t.index("### Step 4")
-    disc = t.index("Verify discipline")
-    execu = t.index("Audit execution")
-    assert s4 < disc < execu

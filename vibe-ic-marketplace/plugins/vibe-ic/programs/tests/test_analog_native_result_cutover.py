@@ -178,7 +178,9 @@ def test_post_layout_original_ten_percent_limit(circuit, post, expected):
     (directory / "pre_vs_post.json").write_text(json.dumps({
         "pre": {"gain": 100}, "post": {"gain": post},
         "_provenance": {"layout_sha256": "older", "record": "old-record.json"}}))
-    assert resim._check_block(project, "cell", resim.DEFAULT_MAX_DELTA_PCT)[0] == expected
+    # 07eab5b92 made DEFAULT_MAX_DELTA_PCT None (plugin defaults are observations);
+    # the ten-percent limit is now a declared limit the caller passes.
+    assert resim._check_block(project, "cell", 10.0)[0] == expected
 
 
 @pytest.mark.skipif(shutil.which("klayout") is None, reason="requires native KLayout")

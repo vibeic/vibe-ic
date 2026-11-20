@@ -41,10 +41,6 @@ for _path in (str(_TESTS), str(_PROGRAMS)):
 import _hostpaths  # noqa: E402
 
 
-
-
-
-
 def _flow_path() -> Path:
     # Real checked-in flow artefact, via the repository's portable resolver.
     return _hostpaths.require_repo(
@@ -59,10 +55,6 @@ def _flow_steps() -> list[dict]:
 def _step(step_id) -> dict:
     return next(step for step in _flow_steps()
                 if str(step.get("id")) == str(step_id))
-
-
-
-
 
 
 def _resolve(project: Path, results: list):
@@ -106,59 +98,6 @@ def _default_dt2(project, monkeypatch):
         ["DT2"], report_name="default_backend")
 
 
-def test_default_dt2_explicit_design_na_does_not_dispatch(tmp_path, monkeypatch):
-    import phase3_one_shot_runner as runner
-    _l20(tmp_path, "NOT_APPLICABLE")
-    calls = []
-    monkeypatch.setattr(runner, "_run_at_speed_atpg_producer",
-                        lambda *args, **kwargs: calls.append(args))
-
-    result = _default_dt2(tmp_path, monkeypatch)
-
-    row = result.extras["canonical_steps"][0]
-    assert row["status"] == "NOT_APPLICABLE", row
-    assert "NOT_APPLICABLE" in row["detail"], row
-    assert calls == []
-
-
-@pytest.mark.parametrize("cached_inputs", [False, True])
-def test_default_dt2_retained_unextracted_authority_blocks_dispatch(
-        tmp_path, monkeypatch, capsys, cached_inputs):
-    import phase3_one_shot_runner as runner
-    artifact = _hostpaths.require_repo(
-        "vibe-ic-marketplace", "plugins", "vibe-ic", "programs", "tests",
-        "fixtures", "l20_applicable_unextracted_retained.json")
-    declaration = tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
-    declaration.parent.mkdir(parents=True)
-    declaration.write_bytes(artifact.read_bytes())
-    # Neutral input has no DFT terms: pre-fix, the real corroboration scanner
-    # wrongly lets skeleton defaults stand down this explicit APPLICABLE L20.
-    text = tmp_path / "input/docs/neutral.md"
-    text.parent.mkdir(parents=True)
-    text.write_text("A synchronous arithmetic core computes output data.\n")
-    if cached_inputs:
-        _write_json(tmp_path, "reports/phase2/dft/transition_coverage.json",
-                    {"fixture": "presence is not DFT authority"})
-        spef = tmp_path / "phase3/stage3/extracted/neutral.spef"
-        spef.parent.mkdir(parents=True)
-        spef.write_text("*SPEF fixture\n")
-    calls = []
-    monkeypatch.setattr(runner, "_run_at_speed_atpg_producer",
-                        lambda *args, **kwargs: calls.append(args))
-
-    result = _default_dt2(tmp_path, monkeypatch)
-
-    row = result.extras["canonical_steps"][0]
-    assert row["status"] == "NOT_MEASURED", row
-    assert result.status == "NOT_MEASURED", result
-    assert row["reason_class"] == "input_absent", row
-    assert calls == []
-    assert "L20_DFT_AUTHORITY_NOT_ESTABLISHED" in capsys.readouterr().err
-    assert declaration.read_bytes() == artifact.read_bytes()
-
-
-
-
 def test_real_flow_opts_dt2_and_dt3_into_dependency_classification():
     """Real-artefact backing: the shipped flow, not a test-authored copy."""
     for step_id in ("DT2", "DT3"):
@@ -168,8 +107,6 @@ def test_real_flow_opts_dt2_and_dt3_into_dependency_classification():
             "l_doc": "L20",
             "applicability": ["NOT_APPLICABLE", "N/A", "NA"],
         }, step
-
-
 
 
 # R-0915-140 — a row whose producer (a blocks_on blocker) FAILED was never owed

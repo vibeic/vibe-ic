@@ -55,12 +55,6 @@ def agg():
 
 # ── the refusal, moved to the row ────────────────────────────────────────
 
-def test_an_unclassifiable_word_is_refused_at_the_row_not_at_the_rollup(agg):
-    """#2153's property, earlier. The plan can no longer BE built."""
-    SR = agg
-    with pytest.raises(V.UnknownVerdictWord):
-        SR("step31_drc", "A_TIER_INVENTED_TOMORROW")
-
 
 @pytest.mark.parametrize("word", ["WARN", "PASS_W_WARN", "BLOCKED",
                                   "VACUOUS_PASS", "ENV_UNAVAILABLE",

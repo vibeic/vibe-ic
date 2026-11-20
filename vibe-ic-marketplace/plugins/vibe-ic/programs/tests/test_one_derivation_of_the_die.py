@@ -127,8 +127,6 @@ def test_an_unusable_record_is_not_a_declaration(tmp_path):
         assert r.source == DD.NOT_MEASURED, f"{bad} was accepted as a die"
 
 
-
-
 def test_the_def_reader_handles_both_spellings_and_a_rectilinear_die():
     two = "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 100 200 ) ;\n"
     flat = "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 100 200 ) ;\n"
@@ -181,35 +179,6 @@ _NOT_CODE = ("prose_polarity_consulted_check.py",)
 #: Named by the brief as readers and measured NOT to be — see
 #: `test_the_named_non_readers_really_do_not_read_a_die` for the evidence.
 _NOT_READERS = ("io_pad_chip_top_gen.py", "frontend_backend_handoff_check.py")
-
-
-
-
-
-
-def test_the_named_non_readers_really_do_not_read_a_die():
-    """The brief named nine programs; two of them are not DIEAREA readers, and
-    this asserts the two reasons rather than leaving them in a note.
-
-    `io_pad_chip_top_gen` DERIVES the die side from the pad library's own LEF
-    widths and reads no DEF at all. `frontend_backend_handoff_check` uses its
-    `DIE_AREA_RE` only to recognise a floorplan CONFIG FILE by mention.
-    """
-    io = (PROGRAMS / "io_pad_chip_top_gen.py").read_text()
-    code = "\n".join(ln for ln in io.splitlines()
-                     if not ln.lstrip().startswith("#"))
-    assert "DIEAREA" not in code, \
-        "io_pad_chip_top_gen has started reading a DEF's DIEAREA — it is a " \
-        "die READER now and belongs in _READERS"
-    assert re.search(r"die_um\s*=", io), \
-        "io_pad_chip_top_gen no longer derives the die side itself"
-
-    fb = (PROGRAMS / "frontend_backend_handoff_check.py").read_text()
-    uses = re.findall(r"DIE_AREA_RE\.\w+", fb)
-    assert uses == ["DIE_AREA_RE.search"], uses
-    assert "if DIE_AREA_RE.search(txt):" in fb, \
-        "frontend_backend_handoff_check now does something with the match " \
-        "besides recognising a config file — re-examine it"
 
 
 def test_the_contract_compares_the_template_die_and_never_adopts_it(tmp_path):

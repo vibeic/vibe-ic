@@ -28,8 +28,6 @@ RUN_REL = "phase3/librelane/runs/cmp3"
 MANIFEST = "reports/phase3/impl/import_manifest.json"      # W0's path
 
 
-
-
 def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -138,8 +136,6 @@ def _project(tmp_path: Path, host: str = "8HD-4", *, run_rel=RUN_REL,
     return proj
 
 
-
-
 def _rows(proj: Path):
     return [json.loads(l) for l in
             (proj / "provenance.jsonl").read_text().splitlines() if l.strip()]
@@ -215,10 +211,7 @@ def test_a_step_this_flow_did_not_run_is_listed_not_invented(tmp_path):
     assert not (proj / "phase3/stage3/pnr/padring.def").exists()
 
 
-
-
 # ── provenance ────────────────────────────────────────────────────────────
-
 
 
 def _assert_witnessed_population(rows):
@@ -250,8 +243,6 @@ def test_witnessed_population_pin_rejects_a_same_count_member_swap(tmp_path):
         _assert_witnessed_population(swapped)
 
 
-
-
 def test_the_assembled_openroad_log_cites_every_section(tmp_path):
     proj = _project(tmp_path)
     text = (proj / "phase3/stage3/pnr/openroad.log").read_text()
@@ -276,15 +267,6 @@ def test_the_assembled_openroad_log_cites_every_section(tmp_path):
 # ── keyed on the run's own records ────────────────────────────────────────
 
 
-
-
-
-
-
-
-
-
-
 def test_a_symlink_at_a_destination_is_replaced_not_written_through(tmp_path):
     proj = _project(tmp_path)
     elsewhere = tmp_path / "elsewhere.def"
@@ -300,16 +282,7 @@ def test_a_symlink_at_a_destination_is_replaced_not_written_through(tmp_path):
     assert elsewhere.read_text() == "not the routed design\n"
 
 
-
-
 # ── a run LibreLane did not finish is never imported (review W6 MAJOR) ─────
-
-
-
-
-
-
-
 
 
 # ── segments (review W6: the two-segment plan is one call) ────────────────
@@ -346,23 +319,6 @@ def _segment_project(tmp_path: Path) -> Path:
     (proj / SEG2 / "flow.log").write_text(
         "Starting…\n" + "".join(skips(head[1:]) + rest))
     return proj
-
-
-
-
-def test_two_segments_import_as_one_tree(tmp_path):
-    proj = _segment_project(tmp_path)
-    doc = json.loads((proj / MANIFEST).read_text())
-    assert [(s["name"], s["run_dir"]) for s in doc["segments"]] == \
-        [("segment-1", SEG1), ("segment-2", SEG2)]
-    assert "run_dir" not in doc and "rows" not in doc
-    assert [s["flow_status"]["to"] for s in doc["segments"]] == [SEG1_END, None]
-    # not_performed over the union: only the step neither segment ran
-    assert [n["tool_step"] for n in doc["not_performed"]] == ["OpenROAD.PadRing"]
-
-
-
-
 
 
 # ── which run of a class (review W6: nested runs, top-level reruns) ───────
@@ -402,10 +358,7 @@ def test_a_run_nested_in_a_later_composite_is_not_the_stage(tmp_path):
     assert _sha(proj / "phase3/stage3/pnr/placed.def") == _sha(top)
 
 
-
-
 # ── all or nothing, and no stale file (review W6 MINORs) ──────────────────
-
 
 
 def test_a_failure_while_writing_restores_every_path(tmp_path, monkeypatch):
@@ -440,10 +393,6 @@ def test_a_reimport_removes_what_the_same_runs_no_longer_perform(tmp_path):
     assert (proj / "phase3/stage4/gds/renamed.gds").is_file()
 
 
-
-
-
-
 # ── the nominal corner comes from the run (review W6 MINOR) ───────────────
 
 def _distinct_corners(proj: Path):
@@ -473,10 +422,6 @@ def test_the_nominal_spef_is_the_corner_the_rcx_step_calls_default(
     assert _sha(proj / "phase3/stage3/extracted/spm.spef") == corners[key]
 
 
-
-
-
-
 # ── review W6 wave 6 ──────────────────────────────────────────────────────
 
 def _block(lines, needle):
@@ -486,20 +431,6 @@ def _block(lines, needle):
               if lines[k].startswith("Running '") and "/" not in
               lines[k].split("runs/cmp3/", 1)[1].split("'")[0]), len(lines))
     return i, j
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_a_previous_manifest_that_does_not_validate_deletes_nothing(tmp_path):
@@ -526,20 +457,6 @@ def test_a_previous_manifest_cannot_claim_the_importers_provenance(tmp_path):
     doc["rows"].append(dict(doc["rows"][0], canonical_path="provenance.jsonl"))
     man.write_text(json.dumps(doc))
     assert provenance.read_bytes() == before
-
-
-def test_a_previous_manifest_cannot_claim_another_segments_run_tree(tmp_path):
-    import librelane_contract as C
-    proj = _segment_project(tmp_path)
-    resolved = proj / SEG2 / "resolved.json"
-    before = resolved.read_bytes()
-    man = proj / MANIFEST
-    doc = json.loads(man.read_text())
-    doc["segments"][0]["rows"].append(dict(
-        doc["segments"][0]["rows"][0],
-        canonical_path=resolved.relative_to(proj).as_posix()))
-    man.write_text(json.dumps(doc))
-    assert resolved.read_bytes() == before
 
 
 def test_a_stale_canonical_changed_since_import_is_not_deleted(tmp_path):

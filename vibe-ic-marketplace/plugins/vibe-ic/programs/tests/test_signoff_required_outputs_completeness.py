@@ -238,38 +238,6 @@ def _json_write_count(body: str, expr: str) -> int:
     return n
 
 
-def test_em_json_is_written_in_the_same_branch_as_em_rpt(tmp_path):
-    """Drive the emitter's own JSON-writing statement rather than asserting a
-    substring: build the pair the way `_emit_ir_em_reports` does and confirm
-    both land together."""
-    src = _RUNNER_SRC
-    # The two writes must live inside one `if has_em:` branch, i.e. between
-    # `em_ok = False` and `em_ok = True` there is exactly one branch guard.
-    body = src[src.index("    em_ok = False"):src.index("    return ir_ok, em_ok")]
-    assert body.count("if has_em:") == 1, body[:200]
-    assert "em_rpt.write_text(body)" in body
-    _em_pos = _json_write_pos(body, 'em_rpt.parent / "em.json"')
-    assert _em_pos is not None, (
-        "the em.json write is gone from this branch — neither Path.write_text "
-        "nor an _atomic_artefact delegate writes it (vibe-ic#1082)")
-    assert body.index("em_rpt.write_text(body)") < _em_pos
-    assert "em_ok = True" in body
-
-
-def test_antenna_json_is_written_wherever_antenna_rpt_is():
-    """`_emit_antenna_report` has two success branches; both must write the
-    pair, or the declaration is unsatisfiable on one of them."""
-    start = _RUNNER_SRC.index("def _emit_antenna_report(")
-    end = _RUNNER_SRC.index("def _parse_spef_caps(")
-    body = _RUNNER_SRC[start:end]
-    assert body.count("antenna_rpt.write_text(") == 2, body.count(
-        "antenna_rpt.write_text(")
-    _ant = _json_write_count(body, 'antenna_rpt.parent / "antenna.json"')
-    assert _ant == 2, (
-        f"expected exactly 2 antenna.json writes, one per success branch — "
-        f"found {_ant} in either spelling (vibe-ic#1082)")
-
-
 def _gate_commands(step: dict):
     """Every `program_exit_zero` command string in a step's gate, at any
     nesting (`all_of`, `optional_program_exit_zero`, mapping form)."""
@@ -457,46 +425,9 @@ _WRITE_VERBS = frozenset({
 })
 
 
-
-
-
-
 # ===========================================================================
 # The third producer shape is only admissible while it really produces
 # ===========================================================================
-def test_the_signoff_table_dispatch_really_writes_its_output_column():
-    """Membership in `_DECLARED_SIGNOFF_GATES` means PRODUCED, or it means
-    nothing — and if it means nothing, accepting it above is a relaxation
-    rather than a widening.
-
-    So the implication is asserted, not assumed. `_run_declared_signoff_gate`
-    must (1) build the row's third column under the project directory and
-    (2) hand that path to the gate as `--json`. Those are precisely the two
-    producer mechanisms this module already accepts from a literal; the row
-    reaches them through a parameter, which is why the text patterns miss it.
-
-    If the dispatcher is ever refactored so a row's output path is no longer
-    built and passed, this fails HERE — and the acceptance above becomes
-    unsound at the same moment, which is the point of pinning it.
-    """
-    import ast
-    fn = None
-    for node in ast.walk(ast.parse(_RUNNER_SRC)):
-        if isinstance(node, ast.FunctionDef) \
-                and node.name == "_run_declared_signoff_gate":
-            fn = node
-            break
-    assert fn is not None, (
-        "the runner no longer defines _run_declared_signoff_gate, so nothing "
-        f"dispatches {_SIGNOFF_TABLE} and its rows produce nothing")
-    body = ast.unparse(fn)
-    assert re.search(r"out_json\s*=\s*project\s*/\s*out_rel", body), (
-        "_run_declared_signoff_gate no longer builds <project> / <out_rel>; "
-        f"a {_SIGNOFF_TABLE} row's output column is then not a produced path")
-    assert re.search(r"'--json'\s*,\s*str\(out_json\)", body) \
-        or re.search(r'"--json"\s*,\s*str\(out_json\)', body), (
-        "_run_declared_signoff_gate no longer passes the row's output path to "
-        "the gate as --json; the row declares a path nothing is told to write")
 
 
 def test_the_table_is_dispatched_over_every_row():

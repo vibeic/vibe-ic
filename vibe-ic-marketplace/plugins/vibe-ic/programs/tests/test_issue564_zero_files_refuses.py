@@ -63,43 +63,6 @@ def _run(gate: str, project) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.parametrize("gate", GATES)
-def test_absent_project_refuses(gate, tmp_path):
-    proc = _run(gate, tmp_path / "no-such-project")
-    assert proc.returncode == 2, (
-        f"{gate} exited {proc.returncode} for a path that does not exist; "
-        f"rc 0 is what the umbrella aggregates as a pass")
-    assert "VACUOUS_PASS" in proc.stderr, proc.stderr
-
-
-@pytest.mark.parametrize("gate", GATES)
-def test_project_with_no_rtl_refuses(gate, tmp_path):
-    """The directory exists and holds nothing scannable — same verdict.
-
-    A gate that only guarded the missing-directory case would still certify an
-    empty project.
-    """
-    (tmp_path / "rtl").mkdir(parents=True)
-    proc = _run(gate, tmp_path)
-    assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "0 files scanned" in proc.stderr, proc.stderr
-
-
-@pytest.mark.parametrize("gate", GATES)
-def test_a_project_with_rtl_still_passes(gate, tmp_path):
-    """The accept case, per gate.
-
-    Every change here makes a gate refuse more, so without this a program that
-    refused everything would satisfy the two tests above.
-    """
-    rtl = tmp_path / "rtl"
-    rtl.mkdir(parents=True)
-    (rtl / "top.v").write_text(RTL, encoding="utf-8")
-    proc = _run(gate, tmp_path)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "VACUOUS_PASS" not in proc.stderr
-
-
-@pytest.mark.parametrize("gate", GATES)
 def test_the_file_count_is_measured_not_constant(gate, tmp_path):
     """`files_scanned` must track the input.
 

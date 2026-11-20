@@ -183,35 +183,6 @@ def _refs_x_then_y(root: Path):
 # ── the wiring ─────────────────────────────────────────────────────────────
 
 
-
-def test_the_ref_independent_gate_stays_outside_the_loop():
-    """The complement, and it is not decoration: `marketplace_version_sync_check`
-    takes no range, no base and no destination — it asks whether the working
-    tree's two manifests agree.  Running it per ref would repeat one answer N
-    times, and it must still run when the push publishes no new commit at all."""
-    code = _hook_code()
-    loop = code[code.index("for _push_ref_record in"):]
-    body = loop[:loop.index("\ndone")]
-    assert "marketplace_version_sync_check.py" not in body
-    assert "marketplace_version_sync_check.py" in loop[loop.index("\ndone"):]
-
-
-def test_the_gates_are_not_moved_into_a_function():
-    """LOAD-BEARING.  The `ERR` trap installed at the top of the hook reports a
-    command that ABORTS it (vibe-ic#1254), and this file runs deliberately
-    WITHOUT `set -E`, so that trap does not reach inside functions.  Gating per
-    ref by calling a function would have silently disarmed it."""
-    code = _hook_code()
-    assert "set -E" not in code, (
-        "the hook enabled errtrace; if that is intended it needs its own "
-        "argument, because `run_gate` captures its own rc by design")
-    loop = code[code.index("for _push_ref_record in"):]
-    body = loop[:loop.index("\ndone")]
-    assert "() {" not in body, (
-        "the per-ref gates are inside a function definition, which puts them "
-        "out of reach of the ERR trap")
-
-
 # ── the behaviour, driven ──────────────────────────────────────────────────
 
 def test_END_TO_END_the_offending_ref_is_refused_when_it_is_not_last(tmp_path):

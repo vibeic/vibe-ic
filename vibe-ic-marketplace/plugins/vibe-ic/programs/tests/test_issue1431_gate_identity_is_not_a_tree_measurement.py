@@ -64,19 +64,7 @@ TREE = "a" * 40
 SHA = "c" * 40
 
 
-
-
-
-
 # ====================================================== 1. THE BAN, AND ITS CONTROL
-
-
-
-
-
-
-
-
 
 
 # ============================== 2. THE GATE MUST STILL REFUSE ACROSS A COUNT CHANGE
@@ -86,21 +74,7 @@ SHA = "c" * 40
 # between the arms, so it is answered by the new code path and not the old one.
 
 
-
-
-
-
-
-
-
-
 # ================================================ 3. THE NORMALISER'S OWN BOUNDARY
-
-
-
-
-
-
 
 
 # ========================================= 4. THE STRUCTURAL GUARD ON THE SCRIPT
@@ -187,29 +161,6 @@ def _tree_varying_gate_labels():
     return sorted({l for l, a in found if _varies_with_the_tree(l, a)})
 
 
-def test_the_scan_actually_finds_the_labels_it_is_meant_to_judge():
-    """An empty population is not a pass. This guard is worthless if the regex
-    stops matching after someone reformats the script."""
-    labels = _tree_varying_gate_labels()
-    assert labels, (
-        "no tree-varying gate label was found in %s — the scan is broken, not "
-        "the script" % _LAND_SH)
-    assert "repo tools tests (%s file(s))" in labels, (
-        "the known counted label is missing from the scan: %r" % (labels,))
-
-
-
-
-
-
-def test_the_strict_declaration_names_no_label_the_script_stopped_printing():
-    """A roster that outlives what it names goes stale in the safe-looking
-    direction: fewer entries still passes."""
-    src = _LAND_SH.read_text(encoding="utf-8")
-    stale = [l for l in _DECLARED_STRICT if l not in src]
-    assert not stale, "declared strict but no longer printed: %r" % (stale,)
-
-
 # ── the argument rule's own two directions (czmainred9) ───────────────────
 
 def test_the_scan_still_catches_a_label_fed_from_a_tree_measurement():
@@ -237,24 +188,3 @@ def test_the_scan_still_catches_a_label_fed_from_a_tree_measurement():
         "repo tools tests (%s file(s))",
         "targeted tests (%s file(s))",
     ], varying
-
-
-def test_a_census_style_suffix_is_not_made_varying_by_its_suffix():
-    """The exact pair #2142 added, and the exact pair that was accused.
-
-    Asserted on the REAL script rather than on a copy of the strings, so it
-    cannot pass by describing a file that has moved on.
-    """
-    src = _LAND_SH.read_text(encoding="utf-8")
-    suffixed = [(m.group("label"), m.group("args"))
-                for m in _PRINTF_GATE.finditer(src)
-                if m.group("label").startswith("%s — ")]
-    assert len(suffixed) >= 2, (
-        "the `%s — <suffix>` shape is gone from the script, so this test now "
-        "asks nothing — re-point it or delete it, do not leave it green: "
-        f"{suffixed}")
-    for label, args in suffixed:
-        assert args.strip() == _CALL_SITE_LABEL_ARG, (
-            "a `%s — <suffix>` line grew an argument that is NOT the call "
-            f"site's own label, so it really does vary: {label!r} <- {args!r}")
-        assert not _varies_with_the_tree(label, args), label

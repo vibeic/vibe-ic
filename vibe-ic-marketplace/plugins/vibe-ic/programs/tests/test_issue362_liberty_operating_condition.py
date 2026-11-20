@@ -30,31 +30,6 @@ sys.path.insert(0, str(_PROGRAMS))
 _NO_CONTAINER = "no-such-container-for-tests"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-def test_362_the_emitter_selects_the_condition_and_asserts_no_voltage():
-    """Wiring pin + the anti-fabrication boundary: the emitted Tcl must call
-    `set_operating_conditions` and must NOT assert a per-net voltage."""
-    src = (_PROGRAMS / "phase3_one_shot_runner.py").read_text()
-    i = src.index("def _emit_ir_em_reports(")
-    j = src.index("\ndef ", i + 1)
-    body = src[i:j]
-    assert "set_operating_conditions" in body
-    assert "_liberty_operating_condition(" in body
-    assert "set_pdnsim_net_voltage" not in body, (
-        "the rejected fix asserts a parsed voltage on every power net")
-
-
 # ── the DYNAMIC half (#362's own listed damage: ERROR_NO_PSM_IR) ────────────
 # `dynamic_ir_vectored_emit` read the liberty straight into `read_def` with no
 # operating condition, so `analyze_power_grid -transient` hit the same

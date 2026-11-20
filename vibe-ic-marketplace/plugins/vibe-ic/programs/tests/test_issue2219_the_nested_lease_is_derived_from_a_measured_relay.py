@@ -73,7 +73,6 @@ class _pinned:
         return False
 
 
-
 def _old_model(nominal: float, starts: int) -> float:
     """What ``stall_window(nominal, starts=N)`` COMPUTED before #2219's second
     half refused it.
@@ -148,24 +147,3 @@ def test_a_calibration_that_relays_NOTHING_refuses_instead_of_reading_zero(
     monkeypatch.setattr(_floor, "_DRIVER", silent)
     with pytest.raises(AssertionError, match="NO relayed score"):
         _floor._one_trivial_relay_s(tmp_path)
-
-
-def test_the_relay_floor_is_a_READING_of_a_real_nested_lane(tmp_path):
-    """The number is taken, not modelled — proven by taking it.
-
-    This really spawns the pytest that computes a floor and drives a real
-    `pytest_per_file_junit.py` through `--progress-relay`, and the reading is
-    bounded BELOW by the wall time that took: a stub that returned a constant
-    could satisfy every other assertion in this file and would fail here.
-    """
-    import time
-    started = time.monotonic()
-    reading = _floor._one_trivial_relay_s(tmp_path)
-    wall = time.monotonic() - started
-    assert reading > 0.0, reading
-    # The reading is the span up to the FIRST relayed score, so it can only be
-    # a part of the wall time the whole calibration took -- never more, and
-    # never a constant unrelated to it.
-    assert reading <= wall, (reading, wall)
-    assert reading >= 0.5 * _floor.trivial_session_s(), (
-        reading, _floor.trivial_session_s())

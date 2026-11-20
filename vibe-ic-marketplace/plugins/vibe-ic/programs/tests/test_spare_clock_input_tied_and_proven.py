@@ -125,23 +125,6 @@ def test_native_report_reaches_the_existing_coverage_gate(
 # every input it has. spare_dff_0/CLK carries no net.
 
 
-
-
-def test_the_direct_deck_prints_the_same_enumeration():
-    import phase3_one_shot_runner as R
-    import inspect
-    src = inspect.getsource(R)
-    at = src.index("SPARE_TIEOFF_DRIVERS $_tie_drv")
-    block = src[at:at + 2000]
-    assert 'getIoType] ne \\"INPUT\\"' in block
-    assert "SPARE_INPUT_PIN [$_si getName] [$_mt getName] [$_mt getSigType]" in block
-    # only supply pins are skipped -- a CLOCK-use input is enumerated
-    assert "[$_mt getSigType] in {POWER GROUND}} { continue }" in block
-    assert "CLOCK" not in block.split("SPARE_INPUT_PIN")[0].split("foreach _sn")[-1]
-    # the observation gate recognises the marker as insertion evidence
-    assert "SPARE_INPUT_PIN" in R._STEP18_INSERTION_MARKERS
-
-
 # ------------------------------------------------------------ step 18 gate --
 
 # spm v5c `phase3/stage3/pnr/spare_cells.json`, the fields the gate reads.

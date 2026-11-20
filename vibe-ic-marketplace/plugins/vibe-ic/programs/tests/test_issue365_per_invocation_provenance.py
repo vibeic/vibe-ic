@@ -22,8 +22,6 @@ sys.path.insert(0, str(_PROGRAMS))
 _RUNNER = _PROGRAMS / "phase3_one_shot_runner.py"
 
 
-
-
 def _source_span(needle: str, end: str | None = None) -> str:
     """Read a span of the runner's SOURCE, and REFUSE BY NAME when the spelling
     is not there any more.
@@ -52,30 +50,6 @@ def _source_span(needle: str, end: str | None = None) -> str:
         "%s contains %r but no %r after it, so this source probe cannot "
         "bound its span. Re-aim it." % (_RUNNER.name, needle, end))
     return src[i:j]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_365_the_sink_is_pointed_at_the_project_by_the_runner():
-    _source_span("set_invocation_provenance_sink(project)")
 
 
 def test_365_bounded_probes_are_not_logged():

@@ -79,9 +79,11 @@ def producer(project: Path, monkeypatch, half='drc', counts=None, inherited=None
         [(step, configs[step], state) for step in steps if step not in missing],
         mounts=[(tree, '/pdk/procx')], lane=f'31-{half}', pdk_root='/pdk')
     record = project / pv.RECORD_REL.format(half=half)
-    scope = {'gds_sha256': pv.digest(gds), 'def_sha256': 'unused-neutral-scope'}
+    # The producer's scope names its views by path (76a62264a); it no longer
+    # carries content digests.
+    scope = {'gds': str(gds), 'def': 'unused-neutral-scope'}
     if half == 'lvs':
-        scope.update(magic_ext_use_gds=True, extracted_gds_sha256=pv.digest(gds))
+        scope.update(magic_ext_use_gds=True)
     pv.judge_pv(folders, tuple(steps), record, scope=scope)
     return {'gds': gds, 'folders': folders, 'record': record, 'deck': deck,
             'configs': configs, 'state': state, 'tree': tree}

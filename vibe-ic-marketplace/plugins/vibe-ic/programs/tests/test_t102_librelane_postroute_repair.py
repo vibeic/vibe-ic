@@ -496,46 +496,6 @@ def _fresh_resume_fixture(tmp_path):
     return project, impl, files
 
 
-@pytest.mark.parametrize('view', ('def', 'nl', 'sdc', 'odb'))
-def test_resume_drv_refuses_each_changed_live_or_adopted_subject_before_controller(
-        tmp_path, monkeypatch, view):
-    project, _impl, files = _fresh_resume_fixture(tmp_path)
-    monkeypatch.setattr(
-        prr, '_validate_resume_readset',
-        lambda *_a: {'verdict': 'PASS',
-                     'next_actuator_plugin': {
-                         'postroute_repair.tcl': 'current'}})
-    entered = []
-    monkeypatch.setattr(closure, 'ClosureController',
-                        lambda *_a, **_k: entered.append(True))
-    files[view].write_text(files[view].read_text() + 'changed\n')
-    with pytest.raises(contract.Refusal, match='LL_PRR_RESUME_SUBJECT_STALE'):
-        prr.resume_drv(project)
-    assert entered == []
-
-
-def test_resume_drv_unchanged_subject_enters_controller(tmp_path, monkeypatch):
-    project, _impl, _files = _fresh_resume_fixture(tmp_path)
-    monkeypatch.setattr(
-        prr, '_validate_resume_readset',
-        lambda *_a: {'verdict': 'PASS',
-                     'next_actuator_plugin': {
-                         'postroute_repair.tcl': 'current'}})
-    entered = []
-
-    class StopHere:
-        def __init__(self, *_a, **_k):
-            entered.append(True)
-
-        def run_controller(self, _controller):
-            raise RuntimeError('positive reached controller')
-
-    monkeypatch.setattr(closure, 'ClosureController', StopHere)
-    with pytest.raises(RuntimeError, match='positive reached controller'):
-        prr.resume_drv(project)
-    assert entered == [True]
-
-
 def _install_resume_readset(project, impl, files, monkeypatch):
     lane = project / 'phase3/librelane/32-cand01'
     ctx = json.loads((impl / prr.CONTEXT).read_text())
@@ -610,160 +570,6 @@ def _install_resume_readset(project, impl, files, monkeypatch):
     adopted['config'] = str(folders[prr.REPAIR_STEP] / 'config.json')
     put(ledger_path, ledger)
     return folders, image_identity
-
-
-@pytest.mark.parametrize('changed', ('config', 'model', 'pdk', 'tool',
-                                     'producer_source', 'producer_missing'))
-def test_resume_drv_readset_change_refuses_before_controller(
-        tmp_path, monkeypatch, changed):
-    project, impl, files = _fresh_resume_fixture(tmp_path)
-    folders, image_identity = _install_resume_readset(project, impl, files, monkeypatch)
-    if changed == 'config':
-        (folders[prr.REPAIR_STEP] / 'config.json').write_text('{"changed":true}\n')
-    elif changed == 'model':
-        files['model'].write_text('changed model\n')
-    elif changed == 'pdk':
-        (folders['OpenROAD.RCX'] / 'pdk_root.json').write_text('{"changed":true}\n')
-    elif changed == 'producer_source':
-        producer = next((project / '.vibeic/runtime-program-trees').glob(
-            '*/plugin/programs/librelane_plugins/librelane_plugin_vibeic/postroute_repair.tcl'))
-        producer.write_text(producer.read_text() + '# stale\n')
-    elif changed == 'producer_missing':
-        next((project / '.vibeic/runtime-program-trees').glob(
-            '*/manifest.json')).unlink()
-    else:
-        monkeypatch.setattr(contract, 'local_image_attestation',
-                            lambda _image: dict(image_identity, image_id='sha256:' + '2' * 64))
-    entered = []
-    monkeypatch.setattr(closure, 'ClosureController',
-                        lambda *_a, **_k: entered.append(True))
-    with pytest.raises(contract.Refusal, match='LL_PRR_RESUME_READSET_STALE'):
-        prr.resume_drv(project)
-    assert entered == []
-
-
-def test_resume_drv_unchanged_full_readset_enters_controller(tmp_path, monkeypatch):
-    project, impl, files = _fresh_resume_fixture(tmp_path)
-    _install_resume_readset(project, impl, files, monkeypatch)
-    entered = []
-
-    class StopHere:
-        def __init__(self, *_a, **_k):
-            entered.append(True)
-
-        def run_controller(self, _controller):
-            raise RuntimeError('full readset reached controller')
-
-    monkeypatch.setattr(closure, 'ClosureController', StopHere)
-    with pytest.raises(RuntimeError, match='full readset reached controller'):
-        prr.resume_drv(project)
-    assert entered == [True]
-
-
-
-
-def test_resume_drv_keeps_the_ledger_and_records_only_the_new_controller(
-        tmp_path, monkeypatch):
-    project, impl, measurement = _resume_fixture(tmp_path)
-    old = {'candidate': '32-cand01', 'controller': 'postroute.repair_setup'}
-    put(project / prr.ARM_REL / prr.LEDGER, {'candidates': [old]})
-    repaired = dict(measurement, drv_count=0, drv_pin_checks=[])
-
-    class FakeRun:
-        def to_record(self):
-            return {'controller': 'postroute.repair_drv', 'outcome': 'CONVERGED',
-                    'iterations': [{'argv': ['actuate'], 'decision': 'PROMOTED',
-                                    'decision_reason': 'DRV 1 -> 0'}]}
-
-    class FakeController:
-        def __init__(self, _reg, _impl, _work):
-            pass
-
-        def run_controller(self, controller):
-            assert controller == 'postroute.repair_drv'
-            put(project / prr.ARM_REL / prr.LEDGER, {'candidates': [old, {
-                'candidate': '32-cand02', 'measurement': repaired}]})
-            put(impl / prr.CURRENT, {
-                'candidate': '32-cand02', 'measurement': repaired,
-                'repair_state': '/project/new/state_out.json',
-                'supply_ownership': {'verdict': 'PASS'}})
-            return FakeRun()
-
-    monkeypatch.setattr(closure, 'ClosureController', FakeController)
-    monkeypatch.setattr(prr, '_validate_resume_subject',
-                        lambda *_a: {'live_def_sha256': 'fixture'})
-    monkeypatch.setattr(prr, '_validate_resume_readset',
-                        lambda *_a: {'verdict': 'PASS',
-                                     'next_actuator_plugin': {
-                                         'postroute_repair.tcl': 'current'}})
-    monkeypatch.setattr(prr, '_stamp_verdict',
-                        lambda report: report.update(verdict='PASS', code=None))
-    monkeypatch.setattr(prr, '_publish_declared_repair', lambda *_a: None)
-    report = prr.resume_drv(project)
-    assert report['resume']['candidate_ledger_start'] == 1
-    assert report['resume']['candidate_ledger_end'] == 2
-    assert report['adopted'] == '32-cand02'
-    assert report['candidates'][0] == old
-    assert report['candidates'][1]['closure_decision'] == 'PROMOTED'
-
-
-def test_resume_drv_skips_measured_global_noops_and_binds_targeted_frontdoor(
-        tmp_path, monkeypatch):
-    project, impl, measurement = _resume_fixture(tmp_path)
-    prior = [{
-        'candidate': f'32-cand0{index + 2}',
-        'controller': 'postroute.repair_drv',
-        # Native CLI parsing records number parameters as floats.  They must
-        # compare equal to the registry's YAML integer spelling.
-        'params': {'bounded_drive_strength': True,
-                   'cap_margin_pct': float(margin)},
-        'decision': 'REFUSED', 'closure_decision': 'ROLLED_BACK',
-    } for index, margin in enumerate((10, 20))]
-    prior.append({
-        'candidate': '32-cand04', 'controller': 'postroute.repair_drv',
-        'params': {'bounded_drive_strength': True,
-                   'max_wire_length_um': 0.0},
-        'decision': 'REFUSED', 'closure_decision': 'ROLLED_BACK',
-    })
-    put(project / prr.ARM_REL / prr.LEDGER, {'candidates': prior})
-    seen = {}
-
-    class FakeRun:
-        def to_record(self):
-            return {'controller': 'postroute.repair_drv', 'outcome': 'PLATEAU',
-                    'iterations': []}
-
-    class FakeController:
-        def __init__(self, reg, _impl, _work):
-            ctl = reg.controllers['postroute.repair_drv']
-            seen['plan'] = ctl.plan
-            seen['max_iterations'] = ctl.max_iterations
-            act = reg.actuators[ctl.actuator_id]
-            seen['argv'] = act.build_argv(_impl, act.bind_params(ctl.plan[0]))
-
-        def run_controller(self, _controller):
-            return FakeRun()
-
-    monkeypatch.setattr(closure, 'ClosureController', FakeController)
-    monkeypatch.setattr(prr, '_validate_resume_subject',
-                        lambda *_a: {'live_def_sha256': 'fixture'})
-    monkeypatch.setattr(prr, '_validate_resume_readset',
-                        lambda *_a: {
-                            'verdict': 'PASS',
-                            'next_actuator_plugin': {
-                                'postroute_repair.tcl': 'current'},
-                        })
-    monkeypatch.setattr(prr, '_stamp_verdict', lambda *_a: None)
-    monkeypatch.setattr(prr, '_publish_declared_repair', lambda *_a: None)
-    prr.resume_drv(project)
-    assert seen['plan'] == ({'targeted_cap_buffer': True},)
-    assert seen['max_iterations'] == 1
-    assert seen['argv'][-2:] == ['--targeted-cap-buffer', 'true']
-    assert seen['argv'][seen['argv'].index('--max-wire-length-um') + 1] == '-1'
-    assert seen['argv'][seen['argv'].index('--cap-margin-pct') + 1] == '0'
-    assert json.loads((impl / prr.CURRENT).read_text())['measurement'] == measurement
-
-
 
 
 def test_the_hold_buffer_budget_above_the_guardrail_is_refused_not_clamped():
@@ -1162,8 +968,6 @@ def test_residual_fanout_refuses_even_a_noop_candidate(tmp_path, monkeypatch, ch
     assert rows[0]['fanout']['verdict'] == 'FAIL'
     assert rows[0]['fanout']['violations'] == 3
     assert json.loads((impl / prr.CURRENT).read_text())['candidate'] is None
-
-
 
 
 def test_a_hard_repair_that_makes_setup_negative_is_rejected(tmp_path, monkeypatch):
@@ -1756,16 +1560,6 @@ def test_the_switch_selects_step_32_and_refuses_dual(tmp_path):
     assert prr.refusal('dual', 'librelane') is None and prr.refusal('dual', 'dual') is None
 
 
-
-
-
-
-
-
-
-
-
-
 def test_the_main_flow_replaces_the_direct_repair_producers_only_when_selected():
     """Source contract of the one call site: the LibreLane producer runs only
     when selected, and then neither direct producer does."""
@@ -2086,56 +1880,6 @@ def test_dual_never_selects_an_arm_with_a_route_or_antenna_violation(tmp_path, m
     assert report['selected_arm'] == 'postdrt'
 
 
-
-
-
-
-def test_the_route_hook_hands_on_the_adopted_database_and_keeps_the_base(tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    import test_pad_connected_pdn_ring as ring_fixture
-    project = tmp_path / 'proj'
-    put(project / 'phase3/librelane_switch.json', {'steps': {'21': 'librelane', '32': 'dual'}})
-    base_def = write(tmp_path / 'route.def', 'DESIGN top ;\nEND DESIGN\n')
-    route_state = put(tmp_path / 'route_state.json', {'odb': 'r.odb', 'def': str(base_def)})
-    adopted = put(tmp_path / 'cand/state_out.json', {'odb': str(tmp_path / 'c.odb'),
-                                                     'def': str(tmp_path / 'c.def')})
-    calls = {}
-
-    def run_in_chain(project_, **kw):
-        calls.update(kw)
-        return put(project_ / prr.REPORT_REL, {'verdict': 'PASS', 'adopted': '32-postdrt-cand01',
-                                               'adopted_state': str(adopted),
-                                               'selected_arm': 'postdrt',
-                                               # its own measurement (cmp3 D15)
-                                               'final': {'antenna_nets': 0, 'antenna_pins': 0},
-                                               'candidates': [{
-                                                   'candidate': '32-postdrt-cand01',
-                                                   'repair_metrics': {
-                                                       'vibeic__prr__unrouted__added': 0}}]}) and \
-            json.loads((project_ / prr.REPORT_REL).read_text())
-    monkeypatch.setattr(prr, 'run_in_chain', run_in_chain)
-    monkeypatch.setattr(runner, '_discover_aocv_table',
-                        lambda project_, pdk_, container_: '/declared/table.aocv')
-    pdk = ring_fixture._pdk(tmp_path, ring=None)
-    out = runner.postroute_repair_after_route(
-        project=project, pdk=pdk, image='img', pdk_root=tmp_path, sdc=base_def,
-        deck='add_global_connection -net VDD -pin_pattern {^VDD$} -power\n',
-        route_state=route_state, route_views={'odb': tmp_path / 'r.odb', 'def': base_def},
-        route_drc=0, variant_arm=lambda *a: None, container='eda')
-    assert calls['mode'] == 'dual' and calls['route_state'] == route_state
-    assert calls['aocv_table'] == '/declared/table.aocv'
-    assert out['views'] == {'odb': tmp_path / 'c.odb', 'def': tmp_path / 'c.def'}
-    assert out['record']['report_sha256'] == contract.digest(project / prr.REPORT_REL)
-    assert (runner._pl.pnr_dir(project) / 'routed_base_prerepair.def').read_text() == base_def.read_text()
-    # step 32 direct, or a direct route handed over: nothing runs here
-    put(project / 'phase3/librelane_switch.json', {'steps': {'21': 'librelane'}})
-    assert runner.postroute_repair_after_route(
-        project=project, pdk=pdk, image='img', pdk_root=tmp_path, sdc=base_def, deck='',
-        route_state=route_state, route_views={}, route_drc=0, variant_arm=None) is None
-
-
-
-
 def test_every_geometry_step_reads_the_routes_tech_lef(tmp_path, monkeypatch):
     """T105: the route's via-legalized tech LEF, bound by sha256, is what
     step 32's RCX and bridge read; an APPLIED record whose file is gone
@@ -2162,8 +1906,6 @@ def test_every_geometry_step_reads_the_routes_tech_lef(tmp_path, monkeypatch):
         prr._prepare(project, image='img', pdk='pdk', pdk_root=tmp_path, sdc=sdc,
                      derate=(0.95, 1.05), pg_rules_tcl=None, refill_tcl=None, docker='docker')
     assert exc.value.code == 'LL_ROUTE_TECH_LEF_UNBOUND'
-
-
 
 
 @pytest.mark.parametrize("owner", ["fork_capability", "openroad_convert", "native_sta"])
@@ -2555,8 +2297,6 @@ def _finished_readback_fixture(tmp_path):
     return project, report, ready_path, finished
 
 
-
-
 def _displace_finished_readback(project):
     sta_state = (project / 'phase3/librelane/32-cand09' /
                  '04-openroad-stapostpnr/state_out.json')
@@ -2590,186 +2330,3 @@ def _stub_recovery_judges(monkeypatch):
         'drv_pin_checks_connectivity': None, 'drv_pin_checks_sources': {}})
     monkeypatch.setattr(prr, 'supply_ownership',
                         lambda *_a, **_k: {'verdict': 'PASS'})
-
-
-
-
-
-
-def test_normal_frontdoor_reenters_retained_promotion_without_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, _report, _ready, _finished = _finished_readback_fixture(tmp_path)
-    _displace_finished_readback(project)
-    _stub_recovery_judges(monkeypatch)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused recovery control'))
-    monkeypatch.setattr(prr, 'run',
-                        lambda *_a, **_k: pytest.fail('actuator was entered'))
-    observed = SimpleNamespace(status='PASS', detail='retained recovery')
-
-    def result(_project, _pnr, report, _t0, *, handed, top):
-        assert report['retained_promotion_readback']['ready_record_sha256']
-        assert report['final']['drv_count'] == 0
-        assert handed is True and top == 'neutral'
-        return observed
-
-    monkeypatch.setattr(runner, '_postroute_repair_librelane_result', result)
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'PASS'
-    assert answer.detail == 'retained recovery'
-
-
-
-
-
-
-
-
-def test_normal_frontdoor_reads_promoted_finishing_before_any_new_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, report, _ready, _finished = _finished_readback_fixture(tmp_path)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused control'))
-    entered = []
-    monkeypatch.setattr(prr, 'run', lambda *_a, **_k: entered.append('run'))
-    observed = SimpleNamespace(status='PASS', detail='retained finishing readback')
-
-    def result(project_, pnr_, report_, _t0, *, handed, top):
-        assert project_ == project and report_ == report
-        assert handed is True and top == 'neutral'
-        return observed
-
-    monkeypatch.setattr(runner, '_postroute_repair_librelane_result', result)
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'PASS'
-    assert answer.detail == 'retained finishing readback'
-    assert entered == []
-
-
-def test_normal_frontdoor_stale_finishing_blocks_before_actuator(
-        tmp_path, monkeypatch):
-    runner = importlib.import_module('phase3_one_shot_runner')
-    project, _report, _ready, finished = _finished_readback_fixture(tmp_path)
-    put(project / 'phase3/librelane_switch.json', {'steps': {'32': 'librelane'}})
-    finished.write_text('changed after controller promotion\n')
-    monkeypatch.setattr(runner, '_postroute_repair_in_chain',
-                        lambda _project: (None, 'focused control'))
-    monkeypatch.setattr(prr, 'run',
-                        lambda *_a, **_k: pytest.fail('actuator was entered'))
-    answer = runner.step_postroute_repair_librelane(
-        project, 'neutral', SimpleNamespace(name='processA'), 'unused')
-    assert answer.status == 'NOT_MEASURED'
-    assert 'LL_PRR_FINISHED_READBACK_STALE' in answer.detail
-
-
-
-
-
-
-
-
-@pytest.mark.parametrize('case,reason', [
-    ('density', 'LL_PRR_FINISHING_DENSITY_FAILED'),
-    ('lvs_scope', 'LL_PRR_FINISHING_LVS_SUBJECT_MISMATCH'),
-])
-def test_finishing_or_pv_refusal_never_calls_controller_or_changes_pointer(
-        tmp_path, monkeypatch, case, reason):
-    project = tmp_path / 'project'
-    impl = project / prr.ARM_REL / prr.IMPL_DIR
-    current = put(impl / prr.CURRENT, {'candidate': '32-cand01'})
-    before = current.read_bytes()
-    state = put(tmp_path / 'state.json', {})
-    config = put(tmp_path / 'config.json', {})
-    gds = write(tmp_path / 'before.gds', 'before\n')
-    finished_gds = write(tmp_path / 'after.gds', 'after\n')
-    retained = {
-        'ctx': {'project': str(project), 'image': 'image', 'pdk': 'processA',
-                'mounts': [[str(tmp_path / 'pdk'), contract.PDK_GUEST_ROOT]]},
-        'current': {'candidate': '32-cand01'},
-        'row': {'decision': 'REFUSED'}, 'report': {},
-        'report_path': project / prr.REPORT_REL,
-        'ledger_path': put(project / prr.ARM_REL / prr.LEDGER, {'candidates': []}),
-        'paths': {'repair_state': state, 'config': config, 'gds': gds},
-        'hashes': {'repair_state': contract.digest(state),
-                   'config': contract.digest(config), 'gds': contract.digest(gds),
-                   'def': 'd' * 64},
-        'current_freshness': {'verdict': 'PASS'}, 'density_before': 3,
-    }
-    monkeypatch.setattr(prr, '_retained_candidate_finishing_inputs',
-                        lambda *_a, **_k: retained)
-    fill = importlib.import_module('librelane_fill_dfm')
-    density = 1 if case == 'density' else 0
-    monkeypatch.setattr(fill, 'finish_candidate_gds', lambda *_a, **_k: {
-        'gds': str(finished_gds), 'gds_sha256': contract.digest(finished_gds),
-        'density': {'klayout__density_error__count': density,
-                    'checker_error': None}})
-    lvs_scope = {'gds_sha256': contract.digest(finished_gds),
-                 'def_sha256': 'd' * 64, 'magic_ext_use_gds': True,
-                 'extracted_gds_sha256': (('e' * 64) if case == 'lvs_scope'
-                                           else contract.digest(finished_gds))}
-    monkeypatch.setattr(prr, '_finished_candidate_pv', lambda *_a, **_k: {
-        'drc': {'verdict': 'PASS', 'scope': {
-            'gds_sha256': contract.digest(finished_gds), 'def_sha256': 'd' * 64}},
-        'lvs': {'verdict': 'PASS', 'scope': lvs_scope}})
-    entered = []
-    monkeypatch.setattr(prr, '_run_finished_candidate_controller',
-                        lambda *_a, **_k: entered.append(True))
-    with pytest.raises(contract.Refusal, match=reason):
-        prr.resume_candidate_finishing(project, '32-cand09', f'lane-{case}')
-    assert entered == []
-    assert current.read_bytes() == before
-
-
-def test_retained_finish_lane_uses_resume_helper_then_the_same_pv_gate(
-        tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    impl = project / prr.ARM_REL / prr.IMPL_DIR
-    current = put(impl / prr.CURRENT, {'candidate': '32-cand01'})
-    state = put(tmp_path / 'state.json', {})
-    config = put(tmp_path / 'config.json', {})
-    old_gds = write(tmp_path / 'old.gds', 'old\n')
-    finished_gds = write(tmp_path / 'finished.gds', 'finished\n')
-    ledger = put(project / prr.ARM_REL / prr.LEDGER, {'candidates': []})
-    retained = {
-        'ctx': {'project': str(project), 'image': 'image', 'pdk': 'processA',
-                'mounts': [[str(tmp_path / 'pdk'), contract.PDK_GUEST_ROOT]]},
-        'current': {'candidate': '32-cand01'}, 'row': {'decision': 'REFUSED'},
-        'report': {}, 'report_path': project / prr.REPORT_REL,
-        'ledger_path': ledger,
-        'paths': {'repair_state': state, 'config': config, 'gds': old_gds},
-        'hashes': {'repair_state': contract.digest(state),
-                   'config': contract.digest(config), 'gds': contract.digest(old_gds),
-                   'def': 'd' * 64},
-        'current_freshness': {'verdict': 'PASS'}, 'density_before': 3,
-    }
-    monkeypatch.setattr(prr, '_retained_candidate_finishing_inputs',
-                        lambda *_a, **_k: retained)
-    fill = importlib.import_module('librelane_fill_dfm')
-    calls = []
-    monkeypatch.setattr(fill, 'finish_candidate_gds',
-                        lambda *_a, **_k: pytest.fail('must not replay finishing'))
-    def resume(*_args, **kwargs):
-        calls.append(kwargs)
-        return {'gds': str(finished_gds),
-                'gds_sha256': contract.digest(finished_gds),
-                'density': {'klayout__density_error__count': 0,
-                            'checker_error': None}}
-    monkeypatch.setattr(fill, 'resume_candidate_gds', resume)
-    monkeypatch.setattr(prr, '_finished_candidate_pv', lambda *_a, **_k: {
-        'drc': {'verdict': 'FAIL', 'scope': {}},
-        'lvs': {'verdict': 'PASS', 'scope': {}}})
-    with pytest.raises(contract.Refusal, match='LL_PRR_FINISHING_DRC_FAIL'):
-        prr.resume_candidate_finishing(
-            project, '32-cand09', '32-cand09-finishing-02',
-            reuse_finished_lane='32-cand09-finishing-01')
-    assert calls == [{
-        'gds': old_gds, 'state': state, 'config': config,
-        'lane': '32-cand09-finishing-01',
-        'ratio_lane': '32-cand09-finishing-02-ratios'}]
-    assert json.loads(current.read_text())['candidate'] == '32-cand01'

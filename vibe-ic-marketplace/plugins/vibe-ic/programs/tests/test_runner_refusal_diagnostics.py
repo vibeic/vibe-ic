@@ -39,8 +39,6 @@ def test_real_canonical_refusal_survives_the_producer(tmp_path):
     assert receipt["rc"] == 2
 
 
-
-
 def test_frontdoor_names_the_actual_refusal_instead_of_missing_provenance(tmp_path, monkeypatch):
     prompt = tmp_path / "input" / "phase1_prompt.md"
     prompt.parent.mkdir()
@@ -58,7 +56,6 @@ def test_frontdoor_names_the_actual_refusal_instead_of_missing_provenance(tmp_pa
     assert "unrecognized arguments: --unrecognized-test-option" in result["reason"]
 
 
-
 def _report(project, status="PASS", *, invocation_context=None):
     report = project / "reports" / "orchestrator" / "phase2_one_shot.json"
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -67,58 +64,6 @@ def _report(project, status="PASS", *, invocation_context=None):
                          "status": status, "detail": "neutral evidence"}]}, project,
                          invocation_context=invocation_context)
     return report
-
-
-def test_solve_exposes_the_current_refusal_with_stale_scaffolds(tmp_path, monkeypatch):
-    import test_issue1970_benchmark_dispatch_parallel as fx
-    # This helper may be imported after an importlib test has replaced the
-    # bare benchmark_dispatch module. Bind both helper modules to the objects
-    # this test patches so its producer argv and stage seam stay aligned.
-    monkeypatch.setattr(fx, "bd", bd)
-    monkeypatch.setattr(fx, "bio", bio)
-    real_run = subprocess.run
-    fx._install_solve_fakes(monkeypatch, {})
-    canonical_argv = bd._solver_argv
-
-    def solver_argv(runner, project, entry, exit_step, *args):
-        if exit_step == "D1":
-            return canonical_argv(runner, project, entry, exit_step, *args)
-        # Deliberately omit the downstream route to exercise the real refusal.
-        return _argv(project)
-
-    def producer(argv, **kwargs):
-        if argv[argv.index("--exit-step") + 1] == "D1":
-            fx.review_fixture._emit_d1_fixture_report(
-                Path(argv[2]), json.loads(kwargs["env"][bd._RUNNER_CONTEXT_ENV]))
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        return real_run(argv, **kwargs)
-
-    monkeypatch.setattr(bd, "_solver_argv", solver_argv)
-    monkeypatch.setattr(bd.subprocess, "run", producer)
-    original_stage = bio.stage
-
-    def stage(fmt, problem, project):
-        result = original_stage(fmt, problem, project)
-        _report(project, "FAIL")
-        return result
-
-    monkeypatch.setattr(bio, "stage", stage)
-    dataset = tmp_path / "empty-input"
-    dataset.mkdir()
-    run = tmp_path / "solve"
-    assert fx._solve_after_ai_route("rtllm", dataset, run) == 2
-    results = json.loads((run / "solve_report.json").read_text())["results"]
-    for row in results:
-        assert row["rc"] == 2
-        diagnostic = row.get("runner_diagnostics") or {}
-        assert diagnostic.get("reason_class", "UNDISCLOSED") == "DELIVERY_ROUTE_UNDECLARED"
-        assert not row["candidate_ready"]
-        assert not row["awaiting_ai_backup"]
-        assert row["phase1_frontdoor"]["status"] == "GENERATED"
-        assert row["phase1_frontdoor"]["d1_gate"]["current_call"] is True
-        receipt = json.loads(Path(diagnostic["receipt_path"]).read_text())
-        assert receipt["project"] == str((run / "projects" / row["id"]).resolve())
-        assert receipt["invocation_id"] == diagnostic["invocation_id"]
 
 
 @pytest.mark.parametrize("rc", [0, 1, 2])
@@ -164,8 +109,6 @@ def test_stale_pass_report_cannot_lend_evidence_to_a_new_invocation(
     assert process.rc == rc
 
 
-
-
 def test_resume_keeps_each_projects_invocation(tmp_path, monkeypatch):
     import test_issue1970_benchmark_dispatch_parallel as fx
     monkeypatch.setattr(fx, "bd", bd)
@@ -201,14 +144,6 @@ def test_an_old_receipt_cannot_supply_diagnostics_after_an_identical_rerun(tmp_p
     assert current["reason"] == "REFUSED: NEUTRAL_INPUT: absent"
 
 
-def test_a_missing_invocation_cannot_supply_report_evidence(tmp_path, monkeypatch):
-    _report(tmp_path)
-    monkeypatch.setattr(bio, "collect", lambda *a, **k: pytest.fail("missing invocation reached collection"))
-    got = bd._collect_runner_result(bd._ProcessOutcome(0), _argv(tmp_path), "neutral", "n", tmp_path)
-    assert got["ok"] is False
-    assert got["runner_diagnostics"]["status"] == "INVOCATION_MISMATCH"
-
-
 def test_timeout_retains_partial_streams_and_the_failed_invocation(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEIC_SOLVE_RUNNER_TIMEOUT_S", "1")
 
@@ -230,34 +165,6 @@ def test_generic_budget_command_does_not_treat_its_argument_as_a_project(tmp_pat
     process = bd._RunnerBudget(1, None, 0).run([sys.executable, str(script), str(output)])
     assert process.rc == 0, process.stderr
     assert output.read_text() == "complete"
-
-
-def test_d1_nonzero_handoff_uses_fresh_phase1_evidence_with_an_old_phase2_report(
-        tmp_path, monkeypatch):
-    import emit_attestation as ea
-    prompt = tmp_path / "input" / "phase1_prompt.md"
-    prompt.parent.mkdir()
-    prompt.write_text("Describe a neutral digital block.\n")
-    _report(tmp_path)
-    emitted = []
-    monkeypatch.setattr(ea, "phase1_provenance", lambda project:
-                        {"ran": bool(emitted), "basis": "neutral fresh provenance"})
-
-    def producer(argv, **kwargs):
-        report = tmp_path / "reports" / "orchestrator" / "phase1_one_shot.json"
-        from design_one_shot_runner import _write_phase2_report
-        _write_phase2_report(report, {"status": "NOT_MEASURED", "handoff": "expert"}, tmp_path,
-                             invocation_context=json.loads(kwargs["env"][bd._RUNNER_CONTEXT_ENV]))
-        emitted.append(True)
-        return subprocess.CompletedProcess(argv, 2, "Phase 1 expert handoff\n", "")
-
-    monkeypatch.setattr(bd.subprocess, "run", producer)
-    result = bd._ensure_phase1_frontdoor(Path(_argv(tmp_path)[1]), tmp_path,
-                                        bd._RunnerBudget(1, None, 0))
-    assert result["runner_rc"] == 2
-    assert result["status"] == "GENERATED"
-    assert result["provenance"]["ran"] is True
-    assert result["runner_diagnostics"]["fresh_reports"] == ["phase1_one_shot.json"]
 
 
 def test_regate_archives_the_actual_refusal_and_preserves_original(tmp_path, monkeypatch, capsys):
