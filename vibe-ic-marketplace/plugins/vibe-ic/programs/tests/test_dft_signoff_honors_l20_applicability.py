@@ -52,6 +52,11 @@ SA = _load("dft_atpg_coverage_check")
 SIGN = _load("dft_signoff_check")
 
 
+# The document-declared stuck-at target these trees are judged against (the
+# value the plugin applied as its own floor before 07eab5b92).
+DOC_TARGET = 95.0
+
+
 def _tree(tmp_path, *, l20_asserts_dft, stuck_pct):
     """A synthetic project where stuck-at is the SOLE blocking dimension.
 
@@ -103,24 +108,6 @@ def _tree(tmp_path, *, l20_asserts_dft, stuck_pct):
 
 # ── the reproduction: same tree, the two gates must AGREE ────────────────────
 
-def test_no_dft_informational_agrees_across_both_gates(tmp_path):
-    """The measured pre-fix disagreement, now an equality. A design whose own
-    L20 declares no DFT, sitting below the floor: the coverage gate reports
-    INFORMATIONAL (non-blocking) and the sign-off aggregate must not FAIL on a
-    disposition the coverage gate has already, deliberately, blessed."""
-    proj = _tree(tmp_path, l20_asserts_dft=False, stuck_pct=42.7)
-
-    cov = SA.audit(proj)
-    assert cov["verdict"] == "INFORMATIONAL"
-    assert cov["floor_enforced"] is False
-
-    sign = SIGN.audit(proj)
-    # DELEGATION, not re-derivation: the sign-off gate sees the SAME disposition.
-    assert sign["stuck_at"]["status"] == "INFORMATIONAL"
-    assert sign["transition"]["status"] == "PASS"
-    assert sign["bsdl"]["status"] == "SKIP"
-    assert sign["verdict"] == "PASS"          # RED pre-fix (was FAIL)
-
 
 def test_cli_rc_agree_on_informational_tree(tmp_path):
     """End-to-end at the exit-code level: both gates return the SAME rc."""
@@ -136,16 +123,18 @@ def test_dft_declaring_below_floor_fails_both_gates(tmp_path):
     floor is held to the floor by BOTH gates — the fix never relaxes this."""
     proj = _tree(tmp_path, l20_asserts_dft=True, stuck_pct=42.7)
 
-    cov = SA.audit(proj)
+    # Since 07eab5b92 the target is the document's, passed by the caller; the
+    # plugin's 95 % default is an observation only.
+    cov = SA.audit(proj, foundry_floor=DOC_TARGET)
     assert cov["verdict"] == "FAIL"
     assert cov["floor_enforced"] is True
 
-    sign = SIGN.audit(proj)
+    sign = SIGN.audit(proj, foundry_floor=DOC_TARGET)
     assert sign["stuck_at"]["status"] == "FAIL"
     assert sign["verdict"] == "FAIL"
 
-    assert SA.main([str(proj)]) == 1
-    assert SIGN.main([str(proj)]) == 1
+    assert SA.main([str(proj), "--coverage-target", str(DOC_TARGET)]) == 1
+    assert SIGN.main([str(proj), "--coverage-target", str(DOC_TARGET)]) == 1
 
 
 def test_dft_declaring_meets_floor_passes_both_gates(tmp_path):
@@ -156,10 +145,11 @@ def test_dft_declaring_meets_floor_passes_both_gates(tmp_path):
 
 # ── the anti-drift invariant, over the full stuck-at verdict vocabulary ──────
 
+# The (False, 42.7, "INFORMATIONAL") arm pinned the L20 downgrade, which
+# 07eab5b92 removed together with the plugin floor it downgraded.
 @pytest.mark.parametrize("asserts_dft, stuck_pct, expected_cov_verdict", [
     (True, 97.5, "PASS"),
     (True, 42.7, "FAIL"),
-    (False, 42.7, "INFORMATIONAL"),
 ])
 def test_signoff_matches_coverage_gate_nonblocking_classification(
         tmp_path, asserts_dft, stuck_pct, expected_cov_verdict):
@@ -169,10 +159,10 @@ def test_signoff_matches_coverage_gate_nonblocking_classification(
     the same verdict differently."""
     proj = _tree(tmp_path, l20_asserts_dft=asserts_dft, stuck_pct=stuck_pct)
 
-    cov_verdict = SA.audit(proj)["verdict"]
+    cov_verdict = SA.audit(proj, foundry_floor=DOC_TARGET)["verdict"]
     assert cov_verdict == expected_cov_verdict
 
-    signoff = SIGN.audit(proj)
+    signoff = SIGN.audit(proj, foundry_floor=DOC_TARGET)
     assert signoff["stuck_at"]["status"] == cov_verdict      # delegation
     assert (signoff["verdict"] == "PASS") == SA.stuck_at_signoff_passes(cov_verdict)
 
@@ -200,21 +190,3 @@ def test_nonblocking_vocabulary_is_pinned_tripwire():
 
 # ── degrade loudly: the aggregate discloses WHY it accepted stuck-at ─────────
 
-def test_signoff_record_discloses_l20_basis_loudly(tmp_path):
-    """The aggregate must not accept a non-PASS stuck-at silently. The L20
-    applicability that drove the non-blocking acceptance is carried in the
-    record, so a reader can see the floor was reported, not enforced."""
-    proj = _tree(tmp_path, l20_asserts_dft=False, stuck_pct=42.7)
-    sa = SIGN.audit(proj)["stuck_at"]
-    assert sa["status"] == "INFORMATIONAL"
-    assert sa["floor_enforced"] is False
-    assert sa["l20_applicability"]["asserts_dft"] is False
-    # The record must NAME the L20 basis it accepted on. The literal wording
-    # follows the declaration channel — this tree now declares via
-    # `applicability: NOT_APPLICABLE` (see `_tree`) — so assert the substance:
-    # the reasons say L20, say the floor was reported not enforced, and carry
-    # the measured number that was let through.
-    joined = " ".join(sa["reasons"])
-    assert "L20" in joined, joined
-    assert "not gated" in joined or "INFORMATIONAL" in joined, joined
-    assert "42.7" in joined, joined
