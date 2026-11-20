@@ -450,7 +450,7 @@ def prove(project, directory, commands, rtl_inputs):
         from formal_x_witness_replay import REPORT, TESTBENCH, replay
         try:
             witness = replay(proof, output, commands, files, top, parameters, inputs, unknown, levels,
-                             2 * cycles if clock else cycles)
+                             2 * cycles if clock else cycles, watch=failed, qualified=qualified)
         except Exception as exc:  # noqa: BLE001 -- a failed diagnosis leaves the proof row as it is
             witness = {"replayed": False, "detail": f"witness replay not run: {exc!r}"}
         if witness:

@@ -162,3 +162,41 @@ def test_native_passing_proof_has_no_replay(tmp_path):
     row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
     assert row["status"] == "PASS", row
     assert "witness_replay" not in row
+
+
+QUALIFIED = """$timescale 1ps $end
+$scope module vibeic_witness_replay_tb $end
+$scope module dut $end
+$var wire 8 ! wd [7:0] $end
+$var wire 1 " we $end
+$var wire 4 # wa [3:0] $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+bx !
+0"
+bx #
+#10000
+b0 #
+#20000
+1"
+#30000
+b0 !
+0"
+#40000
+"""
+
+
+def test_x_payload_counts_only_where_its_proof_assertion_rejects_it(tmp_path):
+    from formal_x_witness_replay import x_sources
+
+    dump = tmp_path / "replay.vcd"
+    dump.write_text(QUALIFIED)
+    # wd is X from the start but its strobe we is known low until step 2; wa is X only at step 0 (reset).
+    failing, x_out, _ = x_sources(dump, [("wd", 8), ("we", 1), ("wa", 4)], 1, watch=["wd"],
+                                  qualified={"wd": ("we", True)})
+    assert failing == 2 and x_out == {"wd": "7:0"}
+    # Unqualified, the same payload fails at the first released step.
+    failing, x_out, _ = x_sources(dump, [("wd", 8), ("we", 1), ("wa", 4)], 1, watch=["wd"])
+    assert failing == 1 and x_out == {"wd": "7:0"}

@@ -167,11 +167,14 @@ def _ranges(bits):
     return ",".join(f"{r[-1]}:{r[0]}" if len(r) > 1 else str(r[0]) for r in reversed(out))
 
 
-def x_sources(dump, outputs, release):
+def x_sources(dump, outputs, release, watch=None, qualified=None):
     """(failing step, X output bits there, register bits X at every step from `release` to it).
 
-    The failing step is the first step from `release` at which a checked output
-    has an X bit (a witness can run past the violation); without one, the last."""
+    The failing step is the first step from `release` at which a watched output
+    (default: every output) has an X bit that its proof assertion rejects: a
+    payload in `qualified` ({payload: (strobe, active level)}) may be X while its
+    strobe is known and inactive. A witness can run past the violation; without
+    one, the failing step is the last step."""
     ids, changes, unit = parse_vcd(dump)
     if not changes:
         return None, {}, {}
@@ -181,10 +184,24 @@ def x_sources(dump, outputs, release):
     samples = {step: at(changes, step * period + period // 2 - 1) for step in range(last + 1)}
     root = min((scope for entries in ids.values() for scope, *_ in entries), key=len)
     output_names = {name for name, _ in outputs}
+    watched = set(watch) & output_names if watch else output_names
+    qualified = qualified or {}
     ports = [(ident, name, width) for ident, entries in ids.items() for scope, name, width, _ in entries
-             if scope == root and name.partition("[")[0] in output_names]
+             if scope == root and name.partition("[")[0] in watched]
+    strobes = {name.partition("[")[0]: ident for ident, entries in ids.items()
+               for scope, name, _, _ in entries if scope == root}
+
+    def violates(step, ident, name, width):
+        if not _bits(name, width, samples[step].get(ident)):
+            return False
+        strobe = qualified.get(name.partition("[")[0])
+        if strobe is None or strobe[0] not in strobes:
+            return True
+        value = samples[step].get(strobes[strobe[0]], "x")
+        return value not in ("0", "1") or int(value) == int(bool(strobe[1]))
+
     failing = next((step for step in range(min(release, last), last + 1)
-                    if any(_bits(name, width, samples[step].get(ident)) for ident, name, width in ports)), last)
+                    if any(violates(step, *port) for port in ports)), last)
     x_out = {}
     for ident, name, width in ports:
         bits = _bits(name, width, samples[failing].get(ident))
@@ -201,7 +218,8 @@ def x_sources(dump, outputs, release):
     return failing, x_out, dict(sorted(candidates.items()))
 
 
-def replay(proof, directory, commands, files, top, parameters, inputs, outputs, levels, reset_steps):
+def replay(proof, directory, commands, files, top, parameters, inputs, outputs, levels, reset_steps,
+           watch=None, qualified=None):
     """Run the replay for the first failing witness under `proof`; returns the report dict (or None)."""
     traces = sorted(path for path in Path(proof).glob("engine_*/trace.vcd"))
     if not traces:
@@ -230,7 +248,7 @@ def replay(proof, directory, commands, files, top, parameters, inputs, outputs, 
             report["detail"] = "witness replay not run: Icarus Verilog " + (
                 "is unavailable" if built is None else "could not build or run the testbench")
         else:
-            failing, x_out, candidates = x_sources(dump, outputs, reset_steps)
+            failing, x_out, candidates = x_sources(dump, outputs, reset_steps, watch, qualified)
             report.update(replayed=True, failing_step=failing, x_outputs=x_out, x_source_candidates=candidates)
             shown = "; ".join(f"{name}[{bits}]" for name, bits in list(candidates.items())[:12])
             report["detail"] = (
