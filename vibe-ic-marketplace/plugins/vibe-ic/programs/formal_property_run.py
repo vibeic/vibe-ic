@@ -1253,8 +1253,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
 
 def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) -> dict:
     """Compare selected and final parameter facts emitted by native Yosys."""
-    def read(path):
-        modules, current = {}, None
+    def read(path, scopes=None):
+        modules, current, attributes = {}, None, {}
         for line in path.read_text().splitlines():
             if line.startswith("module "):
                 current = line.split()[1].removeprefix("\\")
@@ -1265,6 +1265,17 @@ def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) ->
                 match = re.fullmatch(r"  parameter (?:(signed|real) )?(\S+) (.*)", line)
                 if match:
                     modules[current][match[2].removeprefix("\\")] = (match[1] or "", match[3])
+                attribute = re.fullmatch(r"  attribute \\(\S+) (.*)", line)
+                if attribute:
+                    attributes[attribute[1]] = attribute[2]
+                    continue
+                # `flatten` leaves one native $scopeinfo cell per flattened instance,
+                # naming the module it came from and whether that module was derived
+                # from parameter overrides.
+                if scopes is not None and re.fullmatch(r"  cell \$scopeinfo \S+", line) \
+                        and attributes.get("cell_module_not_derived") == "1":
+                    scopes.add(attributes.get("module", "").strip('"'))
+                attributes = {}
         return modules
 
     model = output / "model/parameter_values.il"
@@ -1280,11 +1291,17 @@ def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) ->
             elif top in modules and not modules[top] and "_slang_" in path.name:
                 expected[top] = dict.fromkeys(parameters)
                 realized[top] = list(parameters)
-    actual = read(model) if model.is_file() else {}
+    flattened = set()
+    actual = read(model, flattened) if model.is_file() else {}
     observed = {top: {name: actual.get(top, {}).get(name) for name in parameters}
                 for top, parameters in requested.items()}
+    # A top whose parameters the frontend realized carries no parameter facts in
+    # either model. When a harness flattened it, the final model still names it in
+    # an underived $scopeinfo cell; that is the same module, never re-derived.
+    present = {top for top in requested
+               if top in actual or (top in realized and top in flattened)}
     return {"matched": (bool(expected) and set(expected) == set(requested)
-                        and all(top in actual for top in requested) and expected == observed),
+                        and present == set(requested) and expected == observed),
             "expected": expected, "observed": observed, "realized_parameters": realized,
             "model": str(model), "references": list(map(str, references))}
 
