@@ -18,6 +18,10 @@ errata:
   # Local correction, upstream unchanged (no upstream commit to fetch):
   # errata/local-rf-ram-if-write-strobe-reset.json resets the write-strobe
   # control flops of rtl/serv_rf_ram_if.v (wtrig0_r, wen1_r) in our copy.
+  # errata/local-mem-if-misaligned-store-no-write.json clears every byte-lane
+  # select of a misaligned half/word access in rtl/serv_mem_if.v, so a
+  # misaligned store writes nothing (upstream: unsupported and untrapped
+  # without C and Zicsr).
 authors:
   - "Olof Kindgren <olof.kindgren@gmail.com>"
 description: >

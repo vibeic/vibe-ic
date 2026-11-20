@@ -814,3 +814,23 @@ or remove a target from the original obligation set. Read the native terminal
 status, exact cover IDs and complete witness output. A reached cover is feasibility
 evidence; an induction trace is not an initialized counterexample, and neither
 establishes a whole-design safety proof.
+
+## Captured rule — name the X source of an X-after-reset counterexample by replay
+
+The xprop witness (`engine_*/trace.vcd`) carries the counterexample's input
+values, but its internal values are only the binary half of the xprop
+encoding, so it cannot show which state is unknown. On a FAIL,
+`programs/formal_x_witness_replay.py` (called from `formal_x_after_reset.prove`)
+replays those inputs on the original RTL in 4-state Icarus simulation, holding
+the proof's reset steps. It records `x_after_reset/witness_replay.json` and the
+row's `witness_replay`: the X output bits at the failing step, and the register
+bits that stayed X at every step since reset release (the X-source candidates).
+Read the candidates against the fetched or applied stimulus before you choose a
+fix. On a bit-serial CPU this showed a misaligned word store writing data-register
+lanes that had never been shifted in. Resetting those lanes did not remove the
+X, because the decode state is unknown before the first instruction. The fix
+belonged to the access itself (no lane selected for a misaligned store).
+
+Simulation settles an X-valued branch condition on one side. A replay that does
+not reproduce the X is not evidence that the design is clean, and the replay
+never changes the proof status. A fix is judged only by rerunning the proof.

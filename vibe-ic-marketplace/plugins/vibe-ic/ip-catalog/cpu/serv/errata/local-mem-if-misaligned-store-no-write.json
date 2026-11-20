@@ -1,0 +1,21 @@
+{
+  "schema": "vibeic.reused_ip_erratum.v1",
+  "kind": "local_correction",
+  "ip": "serv",
+  "pinned_version": "1.4.0",
+  "upstream": "github.com/olofk/serv",
+  "pinned_commit": "7d9cde4e6ca4f4c84d7512a752a4c187537dd373",
+  "file": "rtl/serv_mem_if.v",
+  "sha256_before": "a4fbd74579447710ed43e81dd80b4ea9415da0a3425a447f29446f9bd7a9aa6f",
+  "sha256_after": "d42519ea2fc87491f3228992024e8b45a21a7a9e31792f88a1ea8394b94e4dcc",
+  "upstream_unchanged": "Upstream rtl/serv_mem_if.v at the pinned commit (sha256 a4fbd74579447710ed43e81dd80b4ea9415da0a3425a447f29446f9bd7a9aa6f, identical to the reused copy) selects byte lanes from the address offset alone; misalignment is detected only when built WITH_CSR (o_misalign = WITH_CSR & ...). Upstream documents misaligned loads and stores as supported only with the C extension (doc/servile.rst:44) and detected and trapped only with WITH_CSR (doc/modules.rst:107, :350). No upstream change exists.",
+  "erratum": "misaligned half/word access selects no byte lane",
+  "edits": [
+    {
+      "before": "   assign o_wb_sel[3] = (i_lsb == 2'b11) | i_word | (i_half & i_lsb[1]);\n   assign o_wb_sel[2] = (i_lsb == 2'b10) | i_word;\n   assign o_wb_sel[1] = (i_lsb == 2'b01) | i_word | (i_half & !i_lsb[1]);\n",
+      "after": "   // Disclosed erratum (vibe-ic local correction; upstream unchanged):\n   // a misaligned half/word access selects no byte lane, so a misaligned\n   // store writes nothing instead of stale data-register bytes.\n   wire misaligned = (i_lsb[0] & (i_word | i_half)) | (i_lsb[1] & i_word);\n   assign o_wb_sel[3] = ((i_lsb == 2'b11) | i_word | (i_half & i_lsb[1])) & !misaligned;\n   assign o_wb_sel[2] = ((i_lsb == 2'b10) | i_word) & !misaligned;\n   assign o_wb_sel[1] = ((i_lsb == 2'b01) | i_word | (i_half & !i_lsb[1])) & !misaligned;\n"
+    }
+  ],
+  "reason": "Built without C and without Zicsr, a misaligned word store (address offset 2 or 3) proceeds to the bus with o_wb_sel = 1110 while serv_bufreg2 has shifted in only (4 - offset) bytes of rs2; the selected lanes below the offset carry the stale data-register bytes (after reset: unknown). The shared SRAM then writes those bytes under an active write strobe: memory corruption on an operation upstream leaves unsupported and untrapped. Native evidence: Yosys xprop + SymbiYosys X-after-reset proof, abc pdr counterexample at frame 44 (fetch sw x0,128(x21) with offset 2; o_sram_wdata unknown while o_sram_wen = 1), replayed in 4-state simulation to locate dlo[15:8]. Resetting the data register does not remove it (decode state is unknown before the first instruction, so the register can be reloaded). The correction clears every byte-lane select of a misaligned half/word access, so such a store writes nothing; aligned sb/sh/sw and byte stores at any offset select exactly the upstream lanes (o_rd and o_misalign are untouched). Loads are unaffected: the shared-SRAM adapter reads all four lanes regardless of the select.",
+  "owner_ruling": "Leader ruling 2026-11-20: the found problem is fixed in the IP design as a disclosed local erratum (hardening); the benchmark keeps WITH_CSR=0 as declared and no proof assumption is added. Precedent: errata/local-rf-ram-if-write-strobe-reset.json."
+}
