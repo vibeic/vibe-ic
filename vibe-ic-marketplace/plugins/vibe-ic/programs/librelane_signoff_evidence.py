@@ -136,12 +136,13 @@ def count_row(project: Path, folder: Path, step: str, key: str,
             _require(config.get('MAGIC_EXT_USE_GDS') is True
                      and config.get('MAGIC_EXT_ABSTRACT') is False,
                      'LL_EXTRACTION_NOT_SHIPPED_GDS')
-        state = _read(source)
-        metrics = _member(state, 'metrics')
-        native_metrics = folder / 'metrics.json'
-        if native_metrics.is_file():
-            produced = _read(native_metrics)
-            metrics = produced.get('metrics', produced)
+        # Only what this step measured counts (librelane_pv_signoff.produced_metrics):
+        # its own metrics.json, a value it changed, or an unchanged value its own
+        # native report confirms. A value LibreLane carried forward is not one.
+        metrics = pv.produced_metrics(folder)
+        if key not in metrics and key in _member(_read(source), 'metrics'):
+            raise ValueError(f'{key} was carried in from an earlier state, not measured by {step} '
+                             '(no native report of its own)')
         value = metrics.get(key)
         _require(type(value) is int and value >= 0, 'LL_COUNT_NOT_TYPED_NONNEGATIVE')
         _require(any(key in kinds.get(step, ()) for kinds in COUNTS.values())

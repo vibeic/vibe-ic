@@ -131,6 +131,14 @@ def _own_report(step: str | None, folder: Path) -> dict[str, bool] | None:
             if isinstance(counts, dict) and all(type(v) is int for v in counts.values()):
                 return {'klayout__drc_error__count': sum(counts.values()) == 0}
             return None
+        if step == 'KLayout.Density' and (reports / 'density.klayout.json').is_file():
+            total = json.loads((reports / 'density.klayout.json').read_text()).get('total')
+            return {'klayout__density_error__count': total == 0} if type(total) is int else None
+        if step and step.startswith('OpenROAD.') and (folder / 'or_metrics_out.json').is_file():
+            # OpenROAD's own metrics file for this step (e.g. CheckAntennas).
+            counts = json.loads((folder / 'or_metrics_out.json').read_text())
+            return {key: value == 0 for key, value in counts.items()
+                    if type(value) is int} if isinstance(counts, dict) else None
         if step == 'Magic.SpiceExtraction' and (folder / 'feedback.txt').is_file():
             text = (folder / 'feedback.txt').read_text(errors='replace')
             return {'magic__illegal_overlap__count': 'illegal overlap' not in text.lower()}
