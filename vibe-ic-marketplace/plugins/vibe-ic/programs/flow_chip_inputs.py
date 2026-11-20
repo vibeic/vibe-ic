@@ -1098,6 +1098,35 @@ def _tap_sdc(project: Path, config: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _io_delay_fraction(project: Path, config: dict):
+    """The declared I/O delay, percent of the clock period: L19 io_delay, else IO_DELAY_CONSTRAINT."""
+    path = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    document = json.loads(path.read_text()) if path.is_file() else {}
+    delay = document.get("constraints", {}).get("io_delay", {}).get("default_fraction_percent")
+    return _required(config, "IO_DELAY_CONSTRAINT") if delay is None else delay
+
+
+def _io_budget_ns(period: float, delay) -> float:
+    return period * float(delay) / 100
+
+
+def core_input_delays_ns(project: Path, config: dict, ports: list[dict]) -> dict:
+    """The `set_input_delay` that `_sdc` writes for every non-clock input bit, in ns.
+
+    Empty when the SDC is the design's own (PNR_SDC_FILE) or there is more than
+    one core clock (the delays are then per clock, not one number per input)."""
+    if config.get("PNR_SDC_FILE"):
+        return {}
+    clocks = _required(config, "CLOCK_PORT")
+    clocks = [clocks] if isinstance(clocks, str) else clocks
+    if len(clocks) != 1:
+        return {}
+    period = float(_clock_periods(project, config).get(clocks[0]) or _required(config, "CLOCK_PERIOD"))
+    budget = _io_budget_ns(period, _io_delay_fraction(project, config))
+    return {bit: budget for port in ports for bit in _bits(port)
+            if port["direction"] == "input" and bit not in clocks}
+
+
 def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
     def collection(names):
@@ -1119,11 +1148,7 @@ def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] |
         text = text.replace("[all_inputs]", collection(inputs))
         text = text.replace("[all_inputs -no_clocks]", collection([name for name in inputs if name not in clocks]))
         return text.replace("[all_outputs]", collection(outputs))
-    path = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
-    document = json.loads(path.read_text()) if path.is_file() else {}
-    delay = document.get("constraints", {}).get("io_delay", {}).get("default_fraction_percent")
-    if delay is None:
-        delay = _required(config, "IO_DELAY_CONSTRAINT")
+    delay = _io_delay_fraction(project, config)
     clocks = _required(config, "CLOCK_PORT")
     if isinstance(clocks, str):
         clocks = [clocks]
@@ -1133,7 +1158,7 @@ def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] |
     lines = []
     for index, clock in enumerate(clocks):
         period = float(periods.get(clock) or _required(config, "CLOCK_PERIOD"))
-        budget = period * float(delay) / 100
+        budget = _io_budget_ns(period, delay)
         lines.append(f"create_clock -name core_clock_{index} -period [sta::time_sta_ui [expr {{{period:g} * 1e-9}}]] {collection([clock])}")
         for key, command in (("CLOCK_UNCERTAINTY_CONSTRAINT", "set_clock_uncertainty"),
                              ("CLOCK_TRANSITION_CONSTRAINT", "set_clock_transition")):
@@ -1324,6 +1349,9 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     result.update({"PAD_" + full: ordered[side] for side, full in SIDES.items()})
     tool_seconds = sum(run["tool_seconds"] for run in runs)
     report = {"ports": ports, "port_map": {port["name"]: port["name"] for port in ports},
+              # The input arrivals written to constraints.sdc, for benches that place
+              # stimulus by them (the same computation, not a second reading).
+              "input_delays_ns": core_input_delays_ns(project, sdc_config, ports),
               "pads": chosen, "pad_sides": ordered,
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,

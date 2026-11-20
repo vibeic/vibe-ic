@@ -1733,16 +1733,29 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         arrivals = bench_input_delays('`timescale 1ns/1ps',
             {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
         # The reset input's latest declared arrival places the between-edge
-        # reset pulse; without one the bench keeps its 1-unit pulse.
-        try:
-            reset_arrival = sdc_constraints.bench_input_timing(
-                text, [ports.get(spec['rst'], spec['rst'])], ports.get(spec['clk'], spec['clk']),
-                period)['input_arrival_ns'] if spec.get('rst') else None
-        except (ValueError, KeyError, IndexError):
-            reset_arrival = None
+        # reset pulse; without one the bench keeps its 1-unit pulse. A chip top
+        # takes it from the chip preparation, which records the very input
+        # delays it wrote to the chip SDC (flow_chip_inputs.core_input_delays_ns).
+        reset_arrival = reset_source = None
+        reset_port = ports.get(spec['rst'], spec['rst']) if spec.get('rst') else None
+        if reset_port:
+            try:
+                reset_arrival = sdc_constraints.bench_input_timing(
+                    text, [reset_port], ports.get(spec['clk'], spec['clk']), period)['input_arrival_ns']
+                reset_source = 'bench SDC set_input_delay -max'
+            except (ValueError, KeyError, IndexError):
+                pass
+        preparation = project / 'work/flow/chip/preparation.json'
+        if reset_arrival is None and reset_port and selected != spec['top']:
+            written = ((_read_json(preparation) or {}).get('input_delays_ns') or {}).get(reset_port)
+            if type(written) in (int, float) and math.isfinite(written) and written >= 0:
+                reset_arrival = float(written)
+                reset_source = ('work/flow/chip/preparation.json#/input_delays_ns '
+                                '(the set_input_delay written to work/flow/chip/constraints.sdc)')
         return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
                 'input_delays_ns': {name: float(value) for name, value in arrivals.items()},
-                **({'reset_input_arrival_ns': reset_arrival} if reset_arrival is not None else {}),
+                **({'reset_input_arrival_ns': reset_arrival, 'reset_input_arrival_source': reset_source}
+                   if reset_arrival is not None else {}),
                 **({'derived': derived} if derived else {})}, ''
 
     declaration = _read_json(declaration_path) or {}
@@ -2191,9 +2204,11 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
             raise ValueError(f'the declared reset arrival {reset_arrival} ns leaves no between-edge reset pulse '
                              f'wider than it before the falling-edge drive point')
         pulse_assert = [f"  if(pulse>0 && k+1==pulse) {rst} <= #({_time_literal_ns(reset_arrival)}) 1'b{on};"]
+        pulse_note = [f"// between-edge reset pulse: asserted {_time_literal_ns(reset_arrival)} ns after the edge, "
+                      f"the declared arrival of {rst} from {observation.get('reset_input_arrival_source')}"]
         pulse_release = f"  if(pulse>0 && k==pulse) {rst}=1'b{off};"
     else:
-        pulse_assert = []
+        pulse_assert, pulse_note = [], []
         pulse_release = f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end"
     # A 10000-pair plan exceeds native lexer comment-line limits. Keep the
     # exact JSON as short comment chunks; the same reader joins them losslessly.
@@ -2201,7 +2216,7 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     headers = ([ARITHMETIC_SCENARIO_HEADER + encoded_plan[i:i+2048]
                 for i in range(0, len(encoded_plan), 2048)] if random_vectors or len(encoded_plan) > 2048
                else [ARITHMETIC_SCENARIO_HEADER + encoded_plan])
-    lines = ['`timescale 1ns/1ps', *headers,
+    lines = ['`timescale 1ns/1ps', *headers, *pulse_note,
              f'module {module_name};', f'localparam integer N={n}, NV={len(pairs)}, L={latency};']
     pad_nets = {p['name']: '_pad_' + p['name'] for p in spec['ports']
                 if p['dir'] == 'input' and (p['name'] in (inout_ports or set())

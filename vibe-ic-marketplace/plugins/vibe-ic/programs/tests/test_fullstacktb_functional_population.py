@@ -1991,3 +1991,36 @@ def test_derived_chip_top_contract_runs_the_cases_through_the_wrapper(tmp_path, 
     assert rec["verdict"] == "NOT_MEASURED"
     assert all(c["state"] == "no_oracle" and "core port p" in c["reason"] for c in rec["cases"]
                if c.get("family") == "declared_arithmetic_scenario")
+
+
+def test_chip_top_reset_arrival_is_the_input_delay_written_to_the_chip_sdc(tmp_path, arith_class, monkeypatch):
+    """The derived chip-top bench places its between-edge reset pulse at the input
+    delay chip preparation wrote to the chip SDC: one computation, so they cannot drift."""
+    import flow_chip_inputs as fci
+    proj = _mk_project(tmp_path, die=True, chip_top=False)
+    ports = [{"name": "clk", "direction": "input", "indexed": False},
+             {"name": "rst", "direction": "input", "indexed": False},
+             {"name": "x", "direction": "input", "indexed": True, "msb": 7, "lsb": 0},
+             {"name": "y", "direction": "input", "indexed": False},
+             {"name": "p", "direction": "output", "indexed": False}]
+    config = {"CLOCK_PORT": "clk", "CLOCK_PERIOD": 10, "IO_DELAY_CONSTRAINT": 20}
+    monkeypatch.setattr(fci, "_clock_periods", lambda project, config: {"clk": 10.0})
+    sdc = fci._sdc(proj, config, ports)
+    line = next(l for l in sdc.splitlines() if l.startswith("set_input_delay") and "find_port rst]" in l)
+    written = float(re.search(r"\{([0-9.eE+-]+) \* 1e-9\}", line)[1])
+    text, prep = _native_pad_wrapper()
+    prep["input_delays_ns"] = fci.core_input_delays_ns(proj, config, ports)
+    assert prep["input_delays_ns"]["rst"] == written == 2.0
+    assert "clk" not in prep["input_delays_ns"]
+    _write_native(proj, text, prep)
+    rec = _fsf().generate(proj, "ctr", route="DIE", dispatch=_FakeSim(), model_resolver=_resolver)
+    reset = [c for c in rec["cases"] if c["name"] == "reset"]
+    assert reset and reset[0]["family"] == "declared_arithmetic_scenario", rec["cases"]
+    observation = reset[0]["observation"]
+    assert observation["reset_input_arrival_ns"] == written
+    assert "work/flow/chip/preparation.json" in observation["reset_input_arrival_source"]
+    bench = (proj / reset[0]["tb"]).read_text()
+    assert f"rst <= #({written:g}) 1'b1;" in bench
+    assert "// between-edge reset pulse: asserted 2 ns after the edge" in bench
+    # Without the recorded delay (a design's own PNR_SDC_FILE), the 1-unit pulse is kept.
+    assert fci.core_input_delays_ns(proj, {**config, "PNR_SDC_FILE": "x.sdc"}, ports) == {}
