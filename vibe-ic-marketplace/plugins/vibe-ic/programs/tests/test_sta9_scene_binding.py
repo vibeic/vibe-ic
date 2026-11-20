@@ -34,7 +34,7 @@ def test_sta_record_binds_liberty_header_and_spef_bytes(tmp_path):
     assert len(report['corners']) == 9
     for row in report['corners']:
         assert row['measurement_status'] == 'MEASURED'
-        assert row['spef_sha256'] and row['liberties'][0]['sha256']
+        assert row['spef'] and row['liberties'][0]['sha256']
         assert row['liberties'][0]['header_pvt']['nom_voltage'] == row['voltage_v']
 
 
