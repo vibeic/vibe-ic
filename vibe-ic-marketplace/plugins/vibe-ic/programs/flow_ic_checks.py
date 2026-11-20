@@ -315,6 +315,7 @@ class GlitchNoise(Step):
         import glitch_noise as glitch
 
         started = time.monotonic()
+        decks = container_cpus(thread_budget=False)  # one single-threaded ngspice per deck
         root = Path(self.step_dir).resolve()
         spefs = state_in.get(DesignFormat.SPEF)
         if not isinstance(spefs, dict) or not spefs:
@@ -360,7 +361,7 @@ class GlitchNoise(Step):
                 if key not in characterized:
                     folder = root / "pdk_dc" / str(len(characterized))
                     measure = glitch.characterizer(libraries, cells, tech, self.config["VDD_PIN"],
-                                                   self.config["GND_PIN"], folder, deck_run, container_cpus())
+                                                   self.config["GND_PIN"], folder, deck_run, decks)
                     characterized[key] = {}
 
                     def characterization(receivers, drivers, measure=measure, cache=characterized[key]):
@@ -378,7 +379,7 @@ class GlitchNoise(Step):
             try:
                 spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
                                                             characterization, slews, pads=corner_pads,
-                                                            design=design, workers=container_cpus(),
+                                                            design=design, workers=decks,
                                                             deck_run=deck_run)
             except RuntimeError as exc:
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
@@ -392,7 +393,7 @@ class GlitchNoise(Step):
             report["tier2"] = glitch.settle(
                 pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
                 ground=self.config["GND_PIN"], folder=root / "tier2",
-                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=container_cpus())
+                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)
         else:
             extra["no_cell_spice"] = len(pending)
         for corner, spef, cases, libraries, key, _, slews in analysed:

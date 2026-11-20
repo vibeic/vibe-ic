@@ -1581,13 +1581,17 @@ def fsm_encfile_beside_netlist(gate_netlist: str) -> Optional[str]:
     return str(cand) if cand.is_file() and cand.stat().st_size > 0 else None
 
 
-def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
+def fsm_signal_names(encfile: Optional[str], *,
+                     selectable: bool = True) -> Optional[List[str]]:
     """Read the whole FSM names that must survive wire splitting (#2209).
 
     Unknown syntax/names retain the old, unsplit recipe. None is distinct
     from an observed empty encoding file, which declares no recoded FSMs.
     Only literal selection-safe identifiers are accepted: guessing a glob
     for an escaped name could split precisely the state we must preserve.
+    A caller that never selects by these names (EQY re-encodes the gold FSMs
+    and splits every wire) passes selectable=False: a generate-block index
+    such as `gen_fsm[0].state_q` is then still a recoded FSM, not unknown.
     """
     if not encfile:
         return None
@@ -1603,7 +1607,7 @@ def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
             continue
         if words[0] == ".fsm" and len(words) == 3:
             name = words[2].removeprefix("\\")
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.$]*", name):
+            if selectable and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.$]*", name):
                 return None
             names.add(name)
             have_fsm = True

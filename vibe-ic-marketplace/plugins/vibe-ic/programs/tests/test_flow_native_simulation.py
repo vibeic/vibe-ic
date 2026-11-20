@@ -868,3 +868,5 @@ def test_container_cpus_is_the_affinity_capped_by_the_cgroup_quota(monkeypatch, 
     assert adapters.container_cpus() == expected
     monkeypatch.setenv('_OPENLANE_MAX_CORES', '1')
     assert adapters.container_cpus() == 1
+    # Side-by-side single-threaded processes use the whole grant, not the tool-thread budget.
+    assert adapters.container_cpus(thread_budget=False) == expected

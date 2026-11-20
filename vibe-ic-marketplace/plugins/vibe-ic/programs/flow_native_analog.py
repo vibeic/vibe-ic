@@ -381,6 +381,7 @@ def _branch(name, project, directory, options, run):
 
 def execute(project, directory, tool, commands, *, state=None, config=None, route=None):
     import analog_native_flow as native
+    from flow_native_adapters import container_cpus
     from analog_one_shot_runner import _effective_analog_pdk, _pdk_contradiction
 
     project, directory = Path(project).resolve(), Path(directory).resolve()
@@ -393,7 +394,10 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     options = {"container": "", "image": "", "transport": "HOST", "config": {},
                "features": features, "previous_results": _previous_results(project),
                "pdk": str((config or {}).get("PDK") or _effective_analog_pdk(SimpleNamespace(pdk=""), project)),
-               "cpus": 8, "workers": 1,
+               # Independent native points run side by side on the job's whole CPU grant;
+               # the CPU budget never drops below the former fixed 8 a method's threads may need.
+               "cpus": max(8, container_cpus(thread_budget=False)),
+               "workers": container_cpus(thread_budget=False),
                "attempt_dir": str(directory), "active_blocks": [],
                "state": state, "native_config": config or {}, "route": route or {}}
     run = command_bridge(commands, project)
