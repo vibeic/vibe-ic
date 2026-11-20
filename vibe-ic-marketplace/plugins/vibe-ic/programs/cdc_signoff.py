@@ -791,16 +791,27 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     obligations, declarations, lines = protocol_properties(nl, metadata, graph)
     formal_dir = Path(formal_dir)
     deck = formal_dir / PROTOCOL_DECK
+    ports = graph["modules"][top]["ports"]
+    # Declared environment contracts (design input): each valid one is one cited
+    # assume of this harness; a refused declaration leaves every obligation unproved.
+    import environment_contracts
+    refusal, contracts = None, []
+    try:
+        contracts = environment_contracts.load(project, ports)
+    except environment_contracts.Refusal as exc:
+        refusal = f"declared environment contract refused: {exc}"
     for item in obligations:
+        if refusal:
+            item["refused"] = refusal
         if not item.get("refused"):
             item["native_assertion"] = {"deck": deck.relative_to(project).as_posix(), "task": "cdc_prove",
                                         "name": "cdc_protocol." + item["property"]}
     (formal_dir / PROTOCOL_OBLIGATIONS).write_text(json.dumps(
-        {"source": "structural crossings decoded by _cdc_netlist on the RTL", "obligations": obligations},
+        {"source": "structural crossings decoded by _cdc_netlist on the RTL", "obligations": obligations,
+         "environment_contracts": contracts, **({"environment_contract_refusal": refusal} if refusal else {})},
         indent=2) + "\n")
-    if not lines:
+    if not lines or refusal:
         return None
-    ports = graph["modules"][top]["ports"]
     # The DUT is read exactly as step 20 read it (same frontend, parameters and
     # read order), so the observed net names are the decoded crossing's names.
     reads = []
@@ -819,6 +830,8 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
                 + ", ".join(f".{name}({name})" for name in ports) + ");")
     body += declarations
     body += ["    reg cdc_past_valid = 1'b0;", "    always @($global_clock) cdc_past_valid <= 1'b1;"]
+    for contract in contracts:
+        body += environment_contracts.assume_lines(contract)
     body += lines
     body += ["endmodule", "`default_nettype wire", ""]
     harness = formal_dir / PROTOCOL_HARNESS

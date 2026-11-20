@@ -1250,6 +1250,19 @@ def formal(project, directory, tool, commands):
             for key, result in controls.items()) + ".")
     accounting = account(project, accounted, controls)
     accounting["clock_models"] = clock_models
+    try:
+        declared = json.loads((project / "phase2/stage1/formal/cdc_protocol_obligations.json").read_text())
+    except (OSError, ValueError):
+        declared = {}
+    if declared.get("environment_contracts") or declared.get("environment_contract_refusal"):
+        import environment_contracts
+        accounting["environment_contracts"] = declared.get("environment_contracts") or []
+        if declared.get("environment_contract_refusal"):
+            accounting["environment_contract_refusal"] = declared["environment_contract_refusal"]
+            scope.append("CDC protocol proof not formed: " + declared["environment_contract_refusal"] + ".")
+        else:
+            scope.append("Assumed declared environment contracts (input/verification/environment_contracts.json): "
+                         + "; ".join(map(environment_contracts.describe, accounting["environment_contracts"])) + ".")
     accounting_report = directory / "formal_accounting.json"
     accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")
     metrics.update(accounting_metrics(accounting))
