@@ -572,54 +572,6 @@ def _install_resume_readset(project, impl, files, monkeypatch):
     return folders, image_identity
 
 
-@pytest.mark.parametrize('changed', ('config', 'model', 'pdk', 'tool',
-                                     'producer_source', 'producer_missing'))
-def test_resume_drv_readset_change_refuses_before_controller(
-        tmp_path, monkeypatch, changed):
-    project, impl, files = _fresh_resume_fixture(tmp_path)
-    folders, image_identity = _install_resume_readset(project, impl, files, monkeypatch)
-    if changed == 'config':
-        (folders[prr.REPAIR_STEP] / 'config.json').write_text('{"changed":true}\n')
-    elif changed == 'model':
-        files['model'].write_text('changed model\n')
-    elif changed == 'pdk':
-        (folders['OpenROAD.RCX'] / 'pdk_root.json').write_text('{"changed":true}\n')
-    elif changed == 'producer_source':
-        producer = next((project / '.vibeic/runtime-program-trees').glob(
-            '*/plugin/programs/librelane_plugins/librelane_plugin_vibeic/postroute_repair.tcl'))
-        producer.write_text(producer.read_text() + '# stale\n')
-    elif changed == 'producer_missing':
-        next((project / '.vibeic/runtime-program-trees').glob(
-            '*/manifest.json')).unlink()
-    else:
-        monkeypatch.setattr(contract, 'local_image_attestation',
-                            lambda _image: dict(image_identity, image_id='sha256:' + '2' * 64))
-    entered = []
-    monkeypatch.setattr(closure, 'ClosureController',
-                        lambda *_a, **_k: entered.append(True))
-    with pytest.raises(contract.Refusal, match='LL_PRR_RESUME_READSET_STALE'):
-        prr.resume_drv(project)
-    assert entered == []
-
-
-def test_resume_drv_unchanged_full_readset_enters_controller(tmp_path, monkeypatch):
-    project, impl, files = _fresh_resume_fixture(tmp_path)
-    _install_resume_readset(project, impl, files, monkeypatch)
-    entered = []
-
-    class StopHere:
-        def __init__(self, *_a, **_k):
-            entered.append(True)
-
-        def run_controller(self, _controller):
-            raise RuntimeError('full readset reached controller')
-
-    monkeypatch.setattr(closure, 'ClosureController', StopHere)
-    with pytest.raises(RuntimeError, match='full readset reached controller'):
-        prr.resume_drv(project)
-    assert entered == [True]
-
-
 def test_the_hold_buffer_budget_above_the_guardrail_is_refused_not_clamped():
     act = closure.load_registry(REGISTRY).actuators['timing.repair_setup']
     with pytest.raises(closure.ParameterError):

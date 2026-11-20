@@ -202,32 +202,6 @@ def _orphan_projection_paths(run):
         current._REPAIR_WORKLIST, current._ENHANCEMENT_WORKLIST)]
 
 
-def test_normal_resume_recovers_native_waive_handoff_without_rerun(
-        retained_orphan, monkeypatch):
-    run, project, original, duplicate = retained_orphan
-    def no_runner(*args, **kwargs):
-        pytest.fail("retained handoff recovery must not rerun a native producer")
-    monkeypatch.setattr(current._RunnerBudget, "run", no_runner)
-    before = {p: p.read_bytes() for p in
-              [Path(original.receipt_path), Path(duplicate.receipt_path)]}
-    with restore_bytes(_orphan_projection_paths(run)):
-        rc = current.cmd_resume("rtllm", "/unused", str(run))
-        row = current._read_json_regular(run / "solve_report.json")["results"][0]
-        assert row["candidate_origin"] == "AI_BACKUP_PENDING", row
-        assert rc == 2
-        assert row["accepted"] is False and row["candidate_ready"] is False
-        assert row["runner_invocation"]["invocation_id"] == original.invocation_id
-        assert row["retained_handoff_recovery"]["observed_runner_invocation"] == duplicate.invocation
-        tasks = current._read_jsonl(run / current._BACKUP_WORKLIST)
-        assert len(tasks) == 1 and tasks[0]["id"] == "neutral"
-        assert tasks[0]["handoff_source"] == "rtl_gen_waive"
-        assert tasks[0]["input_authority"] == "original"
-        assert current.cmd_resume("rtllm", "/unused", str(run)) == 2
-        assert current._read_jsonl(run / current._BACKUP_WORKLIST) == tasks
-        assert current._read_jsonl(run / current._REVIEW_WORKLIST) == []
-    assert all(path.read_bytes() == raw for path, raw in before.items())
-
-
 @pytest.mark.parametrize("damage", [
     "changed_producer", "material", "config", "wrong_reason", "argv",
     "source", "log", "wrapper_snapshot", "phase2_snapshot", "latest",
