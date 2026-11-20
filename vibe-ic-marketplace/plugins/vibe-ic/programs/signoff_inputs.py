@@ -49,14 +49,15 @@ _NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\
 # A stated range names its limits: minimum/maximum, a span or a tolerance.
 _RANGE = r"\b(?:min(?:imum)?|max(?:imum)?|range|tolerance|between)\b|±|\+/-|\d\s*%|\d\s*V?\s*(?:to|–|—|\.\.)\s*\d"
 _NEGATION = r"\b(?:no|not|without|none)\b|不(?:需|要求|指定)|無"
-# A sentence about the IO supplies only (it names IO and not the core) declares those rails by
-# name for the per-rail maximum; it is not the chip's operating supply range.
-_IO = r"\bI/?O\b"
+# A statement of an IO supply (and not of the core) declares those rails by name for the
+# per-rail maximum; it is not the chip's operating supply range. A sentence that only mentions
+# I/O in passing ("the I/O pads share VDD") stays an operating-range sentence.
+_IO_SUPPLY = r"\bI/?O\s+suppl(?:y|ies)\b"
 _CORE = r"\bcore\b"
 
 
 def _io_only(text: str) -> bool:
-    return bool(re.search(_IO, text)) and not re.search(_CORE, text, re.I)
+    return bool(re.search(_IO_SUPPLY, text, re.I)) and not re.search(_CORE, text, re.I)
 
 
 def table() -> dict:
