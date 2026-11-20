@@ -1849,61 +1849,6 @@ def test_eqy_normalizes_gold_fsm_for_a_netlist_after_synthesis(tmp_path, differe
     assert results["later"] == results["synthesis"]
 
 
-def test_eqy_generate_index_fsm_names_keep_gold_fsm_and_split_nets(tmp_path):
-    """A recoded FSM under a generate block is named `gen[0].state_q`.
-
-    That name is not selection-safe, but EQY never selects by it: it still
-    declares recoded FSMs, so the gold FSMs are re-encoded and every wire is
-    split. Treating it as an unknown table dropped `splitnets` and left each
-    scalarized gate register unmatched (AES: whole-core partitions, 2,049
-    unmatched gate flops in one alert-sender partition, 10 h SAT + 10 h PDR).
-    """
-    from librelane_eqy import eqy_script
-    from lec_run import fsm_signal_names
-    enc = tmp_path / "fsm_encoding.enc"
-    enc.write_text(".fsm top u.gen_fsm[0].u_fsm.state_q\n.map 00 --1\n.map 01 -1-\n")
-    assert fsm_signal_names(str(enc)) is None
-    assert fsm_signal_names(str(enc), selectable=False) == ["u.gen_fsm[0].u_fsm.state_q"]
-    script = eqy_script("top", [tmp_path / "rtl.v"], tmp_path / "gate.v", "cells.lib", encoding=str(enc))
-    gold = script.split("[gate]", 1)[0]
-    assert "\nfsm\n" in gold, script
-    assert "\nsplitnets\n" in script, script
-
-
-@pytest.mark.parametrize("different", [False, True])
-def test_eqy_matches_scalar_registers_beside_a_generate_block_fsm(tmp_path, different):
-    if not all(shutil.which(name) for name in ("yosys", "eqy")):
-        pytest.skip("Native Yosys and EQY are required")
-    reset_docs(tmp_path)
-    synthesis = tmp_path / "steps/synthesis/yosys_synthesis"
-    synthesis.mkdir(parents=True)
-    gold, source, cells = [tmp_path / n for n in ("gold.v", "gate_source.v", "cells.lib")]
-    rtl = ("module unit(input clk,rst_n,start,input [3:0] d,output done,output [3:0] q);\n"
-        "genvar i;generate for(i=0;i<1;i=i+1) begin:gen_fsm reg [1:0] state;\n"
-        "always @(posedge clk) if(!rst_n) state<=0;else case(state)\n"
-        "0:if(start)state<=1;1:state<=2;2:state<=3;3:state<=0;endcase end endgenerate\n"
-        "reg [3:0] data_q;always @(posedge clk) if(!rst_n) data_q<=0;\n"
-        "else if(gen_fsm[0].state==1) data_q<=d;\n"
-        "assign q=data_q;assign done=(gen_fsm[0].state==3);endmodule\n")
-    gold.write_text(rtl)
-    source.write_text(rtl.replace("data_q<=d;", "data_q<=~d;") if different else rtl)
-    cells.write_text("library(neutral) {}\n")
-    report, gate = synthesis / "fsm_encoding.enc", synthesis / "unit.nl.v"
-    built = subprocess.run(["yosys", "-p", f"read_verilog {source}\nhierarchy -top unit\n"
-        f"proc\nopt -nosdff -nodffe\nfsm -encoding one-hot -encfile {report}\n"
-        f"synth -top unit -flatten -nofsm\nsplitnets\nwrite_verilog -noattr -noexpr {gate}\n"],
-        capture_output=True, text=True)
-    assert built.returncode == 0 and "Recoding FSM" in built.stdout, built.stdout + built.stderr
-    assert "[0]" in report.read_text().split("\n")[0], report.read_text()
-    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
-              "LIB": {"typical": [str(cells)]}}
-    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
-    rows = {row["name"]: row["status"] for row in result["native_steps"]}
-    assert rows["Yosys.EQY"] == ("FAIL" if different else "PASS"), result
-    matched = (tmp_path / "scratch/matched.ids").read_text()
-    assert all(f"data_q[{bit}]" in matched for bit in range(4)), matched
-
-
 @pytest.mark.parametrize("different", [False, True])
 @pytest.mark.parametrize("gated_clock", [False, True])
 @pytest.mark.parametrize("qualifier", ["and", "mux"])

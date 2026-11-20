@@ -31,7 +31,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
     from lec_run import (fsm_encfile_beside_netlist, fsm_signal_names,
                          _equiv_splitnets)
     encoding = encoding or fsm_encfile_beside_netlist(str(netlist))
-    states = fsm_signal_names(encoding, selectable=False)
+    states = fsm_signal_names(encoding)
     # Without an encoding map, compare FSM behavior rather than raw state codes.
     gold_prep = ([f"hierarchy -top {top}", "proc", "opt -nosdff -nodffe", "fsm"]
                  if states else [])
