@@ -884,7 +884,8 @@ def formal(project, directory, tool, commands):
         import cdc_signoff
         formal_dir = project / "phase2/stage1/formal"
         formal_dir.mkdir(parents=True, exist_ok=True)
-        protocol = cdc_signoff.protocol_deck(project, formal_dir, files, top, parameters, directory)
+        protocol = cdc_signoff.protocol_deck(project, formal_dir, files, top, parameters, directory,
+                                                route_target=tool.get("route_target"))
         if protocol is not None:
             paths.append(protocol)
         paths += [path for path in kept if path not in paths]
@@ -1250,6 +1251,19 @@ def formal(project, directory, tool, commands):
             for key, result in controls.items()) + ".")
     accounting = account(project, accounted, controls)
     accounting["clock_models"] = clock_models
+    try:
+        declared = json.loads((project / "phase2/stage1/formal/cdc_protocol_obligations.json").read_text())
+    except (OSError, ValueError):
+        declared = {}
+    if declared.get("environment_contracts") or declared.get("environment_contract_refusal"):
+        import environment_contracts
+        accounting["environment_contracts"] = declared.get("environment_contracts") or []
+        if declared.get("environment_contract_refusal"):
+            accounting["environment_contract_refusal"] = declared["environment_contract_refusal"]
+            scope.append("CDC protocol proof not formed: " + declared["environment_contract_refusal"] + ".")
+        else:
+            scope.append("Assumed declared environment contracts (input/verification[/<route>]/environment_contracts.json): "
+                         + "; ".join(map(environment_contracts.describe, accounting["environment_contracts"])) + ".")
     accounting_report = directory / "formal_accounting.json"
     accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")
     metrics.update(accounting_metrics(accounting))
@@ -1552,7 +1566,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return final_patterns(project, work, state=state, config=config)
     if tool.get("adapter") in {"security_requirements", "implemented_security"}:
         from flow_security import requirements
-        return requirements(project, work, tool)
+        return requirements(project, work, tool, route)
     if tool.get("adapter") == "safety_injection":
         from flow_safety import injection
         return injection(project, work, tool)
@@ -1702,6 +1716,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             from _container_exec import no_container_route
             if not no_container_route():
                 return _simulation_in_runtime(project, work, tool)
+        if tool.get("adapter") == "formal":
+            from flow_security import route_target
+            tool = {**tool, "route_target": route_target(route)}
         return adapter(project, work, tool, commands)
     except (OSError, ValueError, KeyError) as exc:
         return commands.result(detail=str(exc))
