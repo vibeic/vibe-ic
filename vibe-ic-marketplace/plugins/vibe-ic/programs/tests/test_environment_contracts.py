@@ -95,8 +95,10 @@ def test_native_cdc_handshake_under_declared_contract(tmp_path, declared, stage,
     import cdc_signoff
     from flow_native_adapters import Commands, formal
 
+    # The ack's own domain reset only: the cited text has no exception for the other domain's reset
+    # (an ack during a staggered release, with the source still in reset, refutes the handshake).
     contract = {"kind": "req_ack_no_ack_without_req", "req": "req_o", "ack": "ack_i", "clock": "clk_b",
-                "resets": ["rst_a_ni", "rst_b_ni"], "source": [{"file": "input/docs/if.md", "line": 3}]}
+                "resets": ["rst_b_ni"], "source": [{"file": "input/docs/if.md", "line": 3}]}
     proj = project(tmp_path, contract if declared else None)
     rtl = proj / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)

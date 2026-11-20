@@ -17,8 +17,11 @@ wrapper and an IP hard macro expose different top ports).
                   "source": [{"file": "input/...", "line": N}, ...]}]}
 
 Kind req_ack_no_ack_without_req: the acknowledge is sampled only while the
-request is outstanding. At every rising edge of `clock` with every reset
-released in the previous step, the sampled `ack` implies the sampled `req`.
+request is outstanding. At every rising edge of `clock` with every listed reset
+released in the previous step, the sampled `ack` implies the sampled `req`. List
+only the resets the cited text exempts (normally the ack domain's own reset, which
+holds the receiving logic so the ack has no effect); a reset the text does not
+exempt must not be listed, since it would weaken the stated contract.
 Nothing about latency or data.
 """
 
