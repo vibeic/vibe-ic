@@ -42,8 +42,9 @@ def test_write_views_cell_lists_after_a_def_read_in_openroad(tmp_path, bind, ok)
     script.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\nread_lefs\n"
                       "read_def $::env(CURRENT_DEF)\n" + ("set_global_vars\n" if bind else "") +
                       "puts \"EXCLUDED [llength [get_timing_excluded_cells]]\"\nexit 0\n")
+    (tmp_path / "env.tcl").write_text("")  # io.tcl sources the step's variable file first
     env = dict(os.environ, SCRIPTS_DIR=str(_scripts_dir()), TECH_LEF=str(tlef), CELL_LEFS=str(lef),
-               CURRENT_DEF=str(tmp_path / "t.def"))
+               CURRENT_DEF=str(tmp_path / "t.def"), _TCL_ENV_IN=str(tmp_path / "env.tcl"))
     done = subprocess.run(["openroad", "-exit", "-no_init", str(script)], cwd=tmp_path, env=env,
                           capture_output=True, text=True)
     text = done.stdout + done.stderr
