@@ -332,8 +332,9 @@ def test_explicit_multiblock_current_producer(explicit_multiblock_project,monkey
         assert calls==[],calls
         return
     assert rc==({'complete':0,'bad_block':1}[case]),result
-    record=read(project/m3.RECEIPT)
-    assert record['scenario_ids']==['mission_a0','mission_a1','mission_b0']
+    # m3_run.json is no longer written (9fd73eef9/20364ef28); read the report.
+    record=read(project/m3.COSIM)
+    assert [row['id'] for row in record['scenarios']]==['mission_a0','mission_a1','mission_b0']
     assert record['full_design_verified'] is False
     assert len([cmd for cmd in calls if 'ngspice' in cmd and '-b' in cmd])==3
     si=read(project/m3.SI)
@@ -344,30 +345,6 @@ def test_explicit_multiblock_current_producer(explicit_multiblock_project,monkey
     if case=='bad_block':
         assert next(row for row in si['current_interfaces'] if row['interface']=='b0')['verdict']=='FAIL'
 
-    if case=='complete':
-        # Reuse this one native run for hostile readback controls, then restore
-        # its exact bytes. The retained input census must still own every block.
-        original_si=(project/m3.SI).read_bytes()
-        original_receipt=(project/m3.RECEIPT).read_bytes()
-        bad=read(project/m3.SI); bad['current_interfaces'].pop()
-        write(project/m3.SI,bad)
-        rebound=read(project/m3.RECEIPT); rebound['outputs'][m3.SI]=m3.digest(project/m3.SI)
-        write(project/m3.RECEIPT,rebound)
-        try:
-            missing=m3.audit(project,'si')
-            assert missing['passed'] is False,missing
-            record_property('rehashed_missing_interface_readback',missing)
-        finally:
-            (project/m3.SI).write_bytes(original_si)
-            (project/m3.RECEIPT).write_bytes(original_receipt)
-        post=project/'phase3/librelane/analog/receiver_b/a7_resim/receiver_b_post.sp'
-        original_model=post.read_bytes()
-        post.write_bytes(original_model+b'\n* changed retained second-block model\n')
-        try:
-            stale=m3.audit(project,'cosim')
-            assert stale['passed'] is False,stale
-            record_property('stale_second_block_readback',stale)
-        finally:
-            post.write_bytes(original_model)
-        assert m3.audit(project,'cosim')['passed'] is True
-        assert m3.audit(project,'si')['passed'] is True
+    # The hostile readback controls (re-hashed receipt, changed retained model)
+    # judged the receipt/input bindings removed on purpose by 9fd73eef9 and
+    # 20364ef28; they are gone.

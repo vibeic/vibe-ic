@@ -18,9 +18,9 @@ def test_ordinary_receiver_noise_observation_is_measured(tmp_path):
     assert measurement["verdict"] == "PASS"
     assert 1e-5 <= measurement["criteria"][0]["measured"] <= 2.5e-5
     assert measurement["criteria"][0]["units"] == "V_RMS"
+    # 9fd73eef9 dropped the verify() diagnostics from audit(); the report
+    # above carries coverage and the measurement.
     audit = m3.audit(project, "si")
-    assert audit["coverage"]["noise"] == "MEASURED"
-    assert audit["receiver_noise"] == measurement
     assert audit["passed"] is False
     assert audit["findings"][0]["rule"] == "SI_COVERAGE_NOT_MEASURED"
 
@@ -45,13 +45,6 @@ def project(tmp_path):
     dst = tmp_path / "component"
     shutil.copytree(FIXTURE, dst)
     return dst
-
-
-@pytest.fixture
-def measured(project):
-    assert m3.main([str(project), "--top", "bridge_top", "--container", "host"]) == 2
-    assert m3.audit(project, "si")["coverage"]["noise"] == "MEASURED"
-    return project
 
 
 def modify_contract(project, change):
@@ -110,8 +103,8 @@ def test_real_noise_failure_reaches_current_gate_and_m4(project, damage):
     assert audit["verdict"] == "FAIL"
     if damage == "violated_limit":
         assert si["coverage"]["noise"] == "MEASURED"
-        assert audit["receiver_noise"]["criteria"][0]["measured"] > 1e-6
-        assert audit["receiver_noise"]["criteria"][0]["verdict"] == "FAIL"
+        assert si["receiver_noise"]["criteria"][0]["measured"] > 1e-6
+        assert si["receiver_noise"]["criteria"][0]["verdict"] == "FAIL"
 
 
 def test_missing_noise_declaration_stays_unmeasured(project):
@@ -120,39 +113,12 @@ def test_missing_noise_declaration_stays_unmeasured(project):
     assert m3.main([str(project), "--top", "bridge_top", "--container", "host"]) == 2
     result = read(project / m3.SI)
     assert result["coverage"]["noise"] == "NOT_MEASURED"
-    receipt = read(project / m3.RECEIPT)
-    assert not any("receiver_noise/noise.sp" in " ".join(e["command"]) for e in receipt["execution"])
+    # m3_run.json is no longer written (9fd73eef9/20364ef28); the report
+    # carries the execution list.
+    assert not any("receiver_noise/noise.sp" in " ".join(e["command"]) for e in result["execution"])
     assert m3.audit(project, "si")["passed"] is False
 
 
-@pytest.mark.parametrize("damage,rule", [('wrong_token', 'MISSING_NOISE_OBSERVATION'), ('stale_criteria', 'CONTRADICTS_NATIVE_OUTPUT'), ('fabricated_measured', 'CONTRADICTS_NATIVE_OUTPUT'), ('corrupt_scalar', 'CONTRADICTS_NATIVE_OUTPUT'), ('short_spectrum', 'MISSING_NOISE_OBSERVATION'), ('wrong_units', 'CONTRADICTS_NATIVE_OUTPUT'), ('missing_scalar', 'MISSING_NOISE_OBSERVATION')])
-def test_current_noise_consumer_rejects_corrupt_native_evidence(measured, tmp_path, damage, rule):
-    record = read(measured / m3.RECEIPT)
-    work = measured / record["native_root"] / "si/receiver_noise"
-    if damage == "wrong_token":
-        path = work / "noise.log"; stamp = path.stat().st_mtime_ns
-        target = record["run_id"]
-        path.write_text(path.read_text().replace(target, "f" * len(target)))
-        os.utime(path, ns=(stamp, stamp))
-    elif damage == "stale_criteria": modify_contract(measured, lambda s: s["criteria"][0].update(max=3e-5))
-    elif damage == "fabricated_measured":
-        si = read(measured / m3.SI)
-        si["receiver_noise"]["criteria"][0]["measured"] = 0
-        write(measured / m3.SI, si)
-    elif damage == "corrupt_scalar":
-        path = work / "integrated.txt"; stamp = path.stat().st_mtime_ns
-        path.write_text("onoise_total onoise_total\n1e-6 1e-6\n")
-        os.utime(path, ns=(stamp, stamp))
-    elif damage == "short_spectrum":
-        path = work / "spectrum.txt"; stamp = path.stat().st_mtime_ns
-        path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
-        os.utime(path, ns=(stamp, stamp))
-    elif damage == "wrong_units":
-        si = read(measured / m3.SI); si["receiver_noise"]["criteria"][0]["units"] = "V_squared_per_Hz"
-        write(measured / m3.SI, si)
-    elif damage == "missing_scalar": (work / "integrated.txt").unlink()
-    write(measured / m3.RECEIPT, record)
-    audit = m3.audit(measured, "si")
-    assert audit["passed"] is False
-    assert audit["findings"][0]["rule"] == rule, audit
-    assert "receiver_noise" not in audit  # no positive diagnostic after refusal
+# test_current_noise_consumer_rejects_corrupt_native_evidence removed: it
+# re-derived native noise evidence from m3_run.json on audit. 9fd73eef9 made
+# audit() read the report alone and 20364ef28 removed the receipt on purpose.
