@@ -1508,7 +1508,16 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 context.update(config=chain.config, elapsed=context["elapsed"] + time.perf_counter() - beginning)
                 publish(context, native)
 
-    for row in [*selected, *replayed_aggregates]:
+    import glitch_repair_loop as glitch_loop
+    glitch_loop.begin(project, [row["name"] for row in selected])
+    names = [row["name"] for row in selected]
+    repair_rows = (names[names.index(glitch_loop.PRODUCER):names.index(glitch_loop.CHECK) + 1]
+                   if {glitch_loop.PRODUCER, glitch_loop.CHECK} <= set(names) else [])
+    queue = [*selected, *replayed_aggregates]
+    position = 0
+    while position < len(queue):
+        row = queue[position]
+        position += 1
         ready_reports()
         beginning = time.perf_counter()
         try:
@@ -1591,6 +1600,18 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         if refresh_author and results[row["name"]]["status"] != "PASS":
             print(native.detail, flush=True)
             return write_summary()
+        if row["name"] == glitch_loop.CHECK and repair_rows:
+            # The check named victims to repair (or an adopted design to regenerate): re-run
+            # the producer from its own routed input and every selected row up to the check.
+            producer_input = next((step_root / item["name"] for item in reversed(
+                table["steps"][:positions[glitch_loop.PRODUCER] - 1])
+                if (step_root / item["name"] / "state_out.json").is_file()), None)
+            if producer_input is not None and glitch_loop.after_check(project, results, repair_rows):
+                position = next(i for i, item in enumerate(queue) if item["name"] == glitch_loop.PRODUCER)
+                for name in repair_rows:
+                    results.pop(name, None)
+                deferred[:] = [context for context in deferred if context["row"]["name"] not in repair_rows]
+                restore_directory = producer_input
     ready_reports()
     return write_summary()
 

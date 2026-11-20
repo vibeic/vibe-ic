@@ -3207,7 +3207,8 @@
         "kind": "librelane",
         "imports": [
           "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
-          "librelane_plugins.librelane_plugin_vibeic.redundant_vias"
+          "librelane_plugins.librelane_plugin_vibeic.redundant_vias",
+          "librelane_plugins.librelane_plugin_vibeic.glitch_repair"
         ],
         "steps": [
           "Vibeic.RCXBeforeRepair",
@@ -3224,6 +3225,11 @@
           "Vibeic.DetailedRoutingAfterRuleRepair",
           "Vibeic.FillInsertionAfterRuleRepair",
           "Vibeic.RCXAfterRuleRepair",
+          "Vibeic.GlitchVictimRepair",
+          "Vibeic.GlobalRoutingAfterGlitchRepair",
+          "Vibeic.DetailedRoutingAfterGlitchRepair",
+          "Vibeic.FillInsertionAfterGlitchRepair",
+          "Vibeic.RCXAfterGlitchRepair",
           "Vibeic.RedundantVias",
           "Vibeic.RCXAfterRedundantVias",
           "OpenROAD.STAPostPNR"
@@ -3254,6 +3260,15 @@
               "Vibeic.DetailedRoutingAfterRuleRepair",
               "Vibeic.FillInsertionAfterRuleRepair",
               "Vibeic.RCXAfterRuleRepair"
+            ]
+          },
+          {
+            "metric": "vibeic__glitch_repair__changed",
+            "steps": [
+              "Vibeic.GlobalRoutingAfterGlitchRepair",
+              "Vibeic.DetailedRoutingAfterGlitchRepair",
+              "Vibeic.FillInsertionAfterGlitchRepair",
+              "Vibeic.RCXAfterGlitchRepair"
             ]
           }
         ],
