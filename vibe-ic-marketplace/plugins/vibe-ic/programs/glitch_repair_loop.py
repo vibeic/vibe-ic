@@ -84,7 +84,10 @@ def _checks(result: dict) -> dict:
 
 def measure(project: Path, results: dict, rows: list[str], request: dict) -> dict | None:
     """One pass of the loop as the flow measured it; None without the check's report."""
-    reports = sorted((project / "steps" / CHECK).rglob("glitch_noise.json"))
+    # The row's own report list: during a run its native folder is the execution's temporary
+    # one (relocated under reports/native only when the run ends), never steps/<row>.
+    reports = [Path(path) for path in (results.get(CHECK) or {}).get("reports") or []
+               if Path(path).name == "glitch_noise.json" and Path(path).is_file()]
     if not reports:
         return None
     report = _read(reports[-1])

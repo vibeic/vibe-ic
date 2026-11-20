@@ -23,14 +23,17 @@ def report(cases, unresolved=None):
 
 
 def results(project, cases, *, middle="PASS", setup="PASS", netlist="a", unresolved=None):
-    folder = project / "steps" / loop.CHECK / "vibeic_glitchnoise"
+    # Outside steps/: during a run the row's native folder is the execution's temporary one.
+    folder = project / "native_tmp" / loop.CHECK / "vibeic_glitchnoise"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "glitch_noise.json").write_text(json.dumps(report(cases, unresolved)))
     return {loop.PRODUCER: {"status": "PASS", "power_netlist_sha256": netlist,
                             "native_metrics": {loop.CHANGED: 1}},
             "routed_candidate_physical_checks": {"status": middle, "metrics": [
                 {"metric": "route__drc_errors", "status": middle}]},
-            loop.CHECK: {"status": "FAIL" if cases else "PASS", "metrics": [
+            loop.CHECK: {"status": "FAIL" if cases else "PASS",
+                         "reports": [str(folder / "command_1.log"), str(folder / "glitch_noise.json")],
+                         "metrics": [
                 {"metric": "vyges__timing__setup__ws", "status": setup},
                 {"metric": loop.GLITCH_METRIC, "status": "FAIL" if cases else "PASS"}]}}
 
@@ -164,8 +167,8 @@ request = project / "work/flow/glitch_repair_request.json"
 rank = (json.loads(request.read_text())["victims"] if request.is_file() else {}).get("_0903_", 0)
 cases = [] if rank else [{"net": "_0903_", "simulated_v": 1.454951, "margin_v": 1.4025}]
 (step / "glitch_noise.json").write_text(json.dumps({"corners": {"c": {"violation_list": cases}},
-                                                    "verdict": {"unresolved_by_reason": {}}}))
-(step / "metrics.json").write_text(json.dumps({"errors": len(cases)}))
+                                                    "verdict": {"unresolved_by_reason": {}},
+                                                    "metrics": {"errors": len(cases)}}))
 """
 
 
@@ -187,7 +190,8 @@ def test_engine_repairs_remeasures_and_adopts_only_what_got_no_worse(tmp_path, m
                          "import pathlib,sys; pathlib.Path(sys.argv[1], 'state_out.json').write_text('{}')")
     rows = [routing, script_row(tmp_path, loop.PRODUCER, PRODUCER_SCRIPT),
             script_row(tmp_path, "routed_candidate_physical_checks", MIDDLE_SCRIPT, str(int(breaks))),
-            script_row(tmp_path, loop.CHECK, CHECK_SCRIPT), script_row(tmp_path, "later",
+            {**(check := script_row(tmp_path, loop.CHECK, CHECK_SCRIPT)),
+             "tool": {**check["tool"], "report": "glitch_noise.json"}}, script_row(tmp_path, "later",
                                                                   "import json,pathlib,sys; pathlib.Path(sys.argv[1], 'metrics.json').write_text(json.dumps({'errors': 0}))")]
     route = {"entry_step": rows[0]["name"], "verify_through": rows[-1]["name"],
              "delivery_target": "rtl", "input_contract": "original"}
