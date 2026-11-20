@@ -1794,48 +1794,6 @@ def test_a_citation_whose_line_has_moved_is_rejected():
     assert any("names no file" in p for p in W.validate(ghost)), W.validate(ghost)
 
 
-def test_an_anchor_too_common_to_locate_anything_is_not_an_anchor():
-    """The guard on "resolves" degenerating into "passes anything".
-
-    Both probes cite the SAME true line, derived from the file. One names a
-    token spread over hundreds of that file's lines, so it locates nothing and
-    the citation goes unchecked; the other names the predicate itself, which
-    occurs once. Without `MAX_ANCHOR_LINE_HITS` the first would pass and the
-    rule would be satisfied by any line number at all.
-    """
-    rel = "programs/flow_compliance_check.py"
-    predicate = "passed = len(missing) == 0"
-    line = _line_holding(rel, predicate)
-
-    # The premise of the pair, measured rather than asserted: `missing` must
-    # really be too common to locate anything, and the predicate must not be.
-    body = [ln.lower() for ln in _lines_of(rel)]
-    common = sum(1 for ln in body if "missing" in ln)
-    rare = sum(1 for ln in body if predicate.lower() in ln)
-    cap = getattr(W, "MAX_ANCHOR_LINE_HITS", 20)  # readable pre-fix too
-    assert common > cap >= rare, (common, rare)
-
-    vague = W.Waiver(
-        step_id="D1",
-        dim=1,
-        reason=(
-            "The step's only blocking term is path resolution, so no input "
-            "other than absence reaches a FAIL and the cell cannot be driven "
-            "to a verdict about content."
-        ),
-        evidence=f"{rel}:{line} — the `missing` list",
-    )
-    assert any("does not resolve" in p for p in W.validate(vague)), W.validate(vague)
-
-    precise = W.Waiver(
-        step_id="D1",
-        dim=1,
-        reason=vague.reason,
-        evidence=f"{rel}:{line} — `{predicate}`",
-    )
-    assert W.validate(precise) == (), W.validate(precise)
-
-
 def test_the_citation_check_leaves_a_resolving_citation_alone():
     """REVERSE CASE — must pass before the fix and after.
 

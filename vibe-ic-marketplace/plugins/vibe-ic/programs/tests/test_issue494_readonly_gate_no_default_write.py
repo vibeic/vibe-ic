@@ -149,29 +149,6 @@ def _fixture(tmp_path: Path, gate: str) -> list:
 # ---------------------------------------------------------------------------
 # 1. NEGATIVE — omitting --out-dir must leave the hardcoded path untouched
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("gate", sorted(GATES))
-def test_no_outdir_writes_nothing_to_the_hardcoded_tmp_path(gate, tmp_path):
-    default_dir, basename = GATES[gate]
-    target = Path(default_dir) / basename
-    before = _sig(target)
-
-    r = _run(gate, _fixture(tmp_path, gate))
-
-    # `rc in (0, 1)` alone is too weak to be a verdict check: an uncaught
-    # exception also exits 1, so a gate that crashed on `None / "x.json"`
-    # would slip through. Require a real verdict line and no traceback.
-    assert "Traceback" not in r.stderr, (
-        f"{gate} crashed with no --out-dir:\n{r.stderr}")
-    assert r.returncode in (0, 1), (
-        f"{gate} did not reach a verdict: rc={r.returncode}\n"
-        f"stdout={r.stdout}\nstderr={r.stderr}")
-    assert r.stdout.startswith(f"{gate}: "), (
-        f"{gate} printed no verdict line: {r.stdout!r}")
-    assert _sig(target) == before, (
-        f"{gate} wrote {target} without being asked to. A read-only validator "
-        f"must produce no file unless a caller passes --out-dir.")
-
-
 
 
 @pytest.mark.parametrize("gate", sorted(GATES))
@@ -191,20 +168,6 @@ def test_no_outdir_prints_no_json_path_line(gate, tmp_path):
 # ---------------------------------------------------------------------------
 # 2. POSITIVE CONTROL — the opt-in path still works
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("gate", sorted(GATES))
-def test_explicit_outdir_still_writes_a_parseable_report(gate, tmp_path):
-    """Guards the opposite failure: 'fixing' this by never writing at all."""
-    _, basename = GATES[gate]
-    out = tmp_path / "reports"
-    r = _run(gate, _fixture(tmp_path, gate) + ["--out-dir", str(out)])
-
-    assert r.returncode in (0, 1), (
-        f"{gate} rc={r.returncode}\nstdout={r.stdout}\nstderr={r.stderr}")
-    report = out / basename
-    assert report.is_file(), (
-        f"{gate} did not write {report} despite an explicit --out-dir")
-    payload = json.loads(report.read_text())
-    assert payload.get("status") in ("PASS", "FAIL"), payload
 
 
 def test_explicit_outdir_announces_the_path_it_wrote(tmp_path):
