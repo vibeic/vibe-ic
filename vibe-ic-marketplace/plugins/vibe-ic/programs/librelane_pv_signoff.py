@@ -116,13 +116,21 @@ def _step_of(folder: Path) -> str | None:
 
 
 def produced_metrics(folder: Path) -> dict[str, Any]:
-    """Read the native metrics emitted by this step, including zero counts."""
+    """The metrics THIS step wrote, including zero counts: its own
+    metrics.json, else the keys of its state_out that are absent from (or
+    changed against) its state_in.  LibreLane carries earlier steps' metrics
+    forward in State, so without state_in nothing is credited to the step."""
     metrics = folder / 'metrics.json'
     if metrics.is_file():
         doc = _load(metrics)
         return doc.get('metrics', doc)
-    state = folder / 'state_out.json'
-    return (_load(state).get('metrics') or {}) if state.is_file() else {}
+    out, before_path = folder / 'state_out.json', folder / 'state_in.json'
+    if not (out.is_file() and before_path.is_file()):
+        return {}
+    after = _load(out).get('metrics') or {}
+    before = _load(before_path).get('metrics') or {}
+    return {key: value for key, value in after.items()
+            if key not in before or before[key] != value}
 
 
 def judge_pv(folders: list[Path], required: tuple[str, ...], output: Path, *,
@@ -154,6 +162,12 @@ def judge_pv(folders: list[Path], required: tuple[str, ...], output: Path, *,
                 out = folder / 'state_out.json'
                 if not out.is_file():
                     row['reason'] = f'{step} left no state_out.json'
+                elif not (folder / 'state_in.json').is_file():
+                    row['reason'] = (f'{step} left no state_in.json, so what it '
+                                     'wrote cannot be told from what it carried')
+                elif key in (_load(out).get('metrics') or {}):
+                    row['reason'] = (f'{key} was carried in from an earlier state, '
+                                     f'not measured by {step}')
                 else:
                     row['reason'] = f'{step} ran and did not write {key}'
             else:
