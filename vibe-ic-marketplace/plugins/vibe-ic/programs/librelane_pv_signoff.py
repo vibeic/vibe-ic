@@ -8,6 +8,7 @@ Magic and KLayout DRC remain independent required measurements.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -115,22 +116,49 @@ def _step_of(folder: Path) -> str | None:
     return None
 
 
+def _own_report(step: str | None, folder: Path) -> dict[str, bool] | None:
+    """What the step's own native report in its folder says, per metric key:
+    True when clean (zero), False when not.  None when the folder holds no
+    report this step writes for its counts (or none is read for this step)."""
+    reports = folder / 'reports'
+    try:
+        if step == 'Magic.DRC' and (reports / 'drc.magic.rpt').is_file():
+            found = re.findall(r'(?m)^\[INFO\] COUNT: (\d+)\s*$',
+                               (reports / 'drc.magic.rpt').read_text(errors='replace'))
+            return {'magic__drc_error__count': int(found[-1]) == 0} if found else None
+        if step == 'KLayout.DRC' and (reports / 'drc.klayout.json').is_file():
+            counts = json.loads((reports / 'drc.klayout.json').read_text())
+            if isinstance(counts, dict) and all(type(v) is int for v in counts.values()):
+                return {'klayout__drc_error__count': sum(counts.values()) == 0}
+            return None
+        if step == 'Magic.SpiceExtraction' and (folder / 'feedback.txt').is_file():
+            text = (folder / 'feedback.txt').read_text(errors='replace')
+            return {'magic__illegal_overlap__count': 'illegal overlap' not in text.lower()}
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def produced_metrics(folder: Path) -> dict[str, Any]:
-    """The metrics THIS step wrote, including zero counts: its own
-    metrics.json, else the keys of its state_out that are absent from (or
-    changed against) its state_in.  LibreLane carries earlier steps' metrics
-    forward in State, so without state_in nothing is credited to the step."""
+    """The metrics THIS step measured, including zero counts, in order of
+    evidence: (i) its own metrics.json; else a key in its state_out that is
+    absent from (or changed against) its state_in; (ii) a key whose value it
+    carried unchanged counts only when the step's own native report in the
+    folder says the same (clean or not).  (iii) Anything else was carried
+    from an earlier step, so it is not this step's measurement."""
     metrics = folder / 'metrics.json'
     if metrics.is_file():
         doc = _load(metrics)
         return doc.get('metrics', doc)
     out, before_path = folder / 'state_out.json', folder / 'state_in.json'
-    if not (out.is_file() and before_path.is_file()):
+    if not out.is_file():
         return {}
     after = _load(out).get('metrics') or {}
-    before = _load(before_path).get('metrics') or {}
+    before = _load(before_path).get('metrics') or {} if before_path.is_file() else None
+    own = _own_report(_step_of(folder), folder) or {}
     return {key: value for key, value in after.items()
-            if key not in before or before[key] != value}
+            if (before is not None and (key not in before or before[key] != value))
+            or (key in own and type(value) is int and own[key] == (value == CLEAN))}
 
 
 def judge_pv(folders: list[Path], required: tuple[str, ...], output: Path, *,
@@ -162,12 +190,16 @@ def judge_pv(folders: list[Path], required: tuple[str, ...], output: Path, *,
                 out = folder / 'state_out.json'
                 if not out.is_file():
                     row['reason'] = f'{step} left no state_out.json'
+                elif key in (_load(out).get('metrics') or {}) and \
+                        key in (_own_report(step, folder) or {}):
+                    row['reason'] = (f'{key} in state_out disagrees with the native '
+                                     f'report {step} wrote in {folder}')
                 elif not (folder / 'state_in.json').is_file():
-                    row['reason'] = (f'{step} left no state_in.json, so what it '
-                                     'wrote cannot be told from what it carried')
+                    row['reason'] = (f'{step} left no state_in.json and no native report '
+                                     'of its own, so what it wrote cannot be told from what it carried')
                 elif key in (_load(out).get('metrics') or {}):
                     row['reason'] = (f'{key} was carried in from an earlier state, '
-                                     f'not measured by {step}')
+                                     f'not measured by {step} (no native report of its own)')
                 else:
                     row['reason'] = f'{step} ran and did not write {key}'
             else:

@@ -90,6 +90,24 @@ def test_a_folder_without_state_in_credits_nothing(tmp_path):
     assert "state_in.json" in record["metrics"]["magic__drc_error__count"]["reason"]
 
 
+@pytest.mark.parametrize("feedback,expect", [("", "PASS"), (None, "NOT_MEASURED"),
+                                              ("Illegal overlap (types do not connect)\n",
+                                               "NOT_MEASURED")])
+def test_a_same_value_counts_only_with_the_steps_own_report(tmp_path, feedback, expect):
+    # A re-run extraction that finds the same 0 an earlier extraction left in
+    # State: its own feedback.txt decides, never the equality of values.
+    carried = {"magic__illegal_overlap__count": 0}
+    folder = _folder(tmp_path, "01-magic-spiceextraction", "Magic.SpiceExtraction",
+                     carried, dict(carried))
+    if feedback is not None:
+        (folder / "feedback.txt").write_text(feedback)
+    record = pv.judge_pv([folder], ("Magic.SpiceExtraction",), tmp_path / "r.json")
+    assert record["verdict"] == expect, record
+    if expect == "NOT_MEASURED":
+        assert ("carried in" if feedback is None else "disagrees") in \
+            record["metrics"]["magic__illegal_overlap__count"]["reason"]
+
+
 @pytest.mark.parametrize("value,status", [(3, "FAIL"), (True, "INVALID"), (-1, "INVALID"),
                                           ("0", "INVALID")])
 def test_a_nonzero_or_non_count_fails(tmp_path, value, status):
