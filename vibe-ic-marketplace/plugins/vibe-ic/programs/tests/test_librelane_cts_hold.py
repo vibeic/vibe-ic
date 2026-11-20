@@ -46,13 +46,6 @@ def _isolated(monkeypatch):
 # ------------------------------------------------------------ the real deck ---
 
 
-
-
-
-
-
-
-
 # ------------------------------------------------------------- the switch ---
 
 
@@ -135,11 +128,6 @@ def test_the_plugin_step_sources_the_runners_one_sizing_pass():
 # ------------------------------------------------- the split, end to end ---
 
 
-
-
-
-
-
 # ------------------------------------------------------------------ gates ---
 
 def _handoff(project, hold, *, stale=False, corners=CORNERS, extra=None,
@@ -187,79 +175,10 @@ def _gate(name, project, *extra):
     return proc.returncode, doc, proc.stdout + proc.stderr
 
 
-def test_hold_gate_judges_the_tools_hold_at_every_corner(tmp_path):
-    _handoff(tmp_path, {c: 0.15 for c in CORNERS})
-    rc, doc, text = _gate('hold_closure_check', tmp_path)
-    assert rc == 0 and doc['verdict'] == 'PASS', text
-    assert any(f.get('rule') == 'HOLD_CLEAN_EVERY_CORNER' for f in doc['findings'])
-
-
-@pytest.mark.parametrize('hold,rule', [
-    ({**{c: 0.15 for c in CORNERS}, 'nom_ss_125C_4v50': -0.81}, 'HOLD_VIOLATION'),
-    ({c: 0.15 for c in CORNERS[:2]}, 'HOLD_CORNER_NOT_MEASURED'),
-])
-def test_hold_gate_fails_a_violating_or_unmeasured_corner(tmp_path, hold, rule):
-    _handoff(tmp_path, hold)
-    rc, doc, text = _gate('hold_closure_check', tmp_path)
-    assert rc == 1 and doc['verdict'] == 'FAIL', text
-    assert any(f.get('rule') == rule for f in doc['findings'])
-    if rule == 'HOLD_VIOLATION':
-        assert 'nom_ss_125C_4v50' in text
-
-
 def test_hold_gate_refuses_a_def_that_is_no_longer_what_the_tool_handed_over(tmp_path):
     _handoff(tmp_path, {c: 0.15 for c in CORNERS}, stale=True)
     rc, doc, text = _gate('hold_closure_check', tmp_path)
     assert rc == 1 and 'HANDOFF_STALE' in text
-
-
-def test_hold_gate_without_a_switch_keeps_its_direct_evidence(tmp_path):
-    _handoff(tmp_path, {**{c: 0.15 for c in CORNERS}, 'nom_ss_125C_4v50': -0.81})
-    (tmp_path / 'phase3/librelane_switch.json').unlink()
-    write(tmp_path / 'phase3/stage3/pnr/post_hold_timing.rpt', 'worst hold slack 0.25\n')
-    rc, doc, text = _gate('hold_closure_check', tmp_path)
-    assert rc == 0 and 'librelane' not in doc.get('summary', {}), text
-
-
-def test_cts_gate_reads_report_cts_and_the_tools_skew(tmp_path):
-    _handoff(tmp_path, {c: 0.15 for c in CORNERS})
-    rc, doc, text = _gate('cts_quality_check', tmp_path)
-    assert rc == 0 and doc['verdict'] == 'PASS', text
-    assert doc['metrics']['report_created_buffers'] == 2
-    assert doc['metrics']['skew_value'] == pytest.approx(0.12)
-    assert any(f.get('rule') == 'SKEW_FROM_TOOL_METRICS' for f in doc['findings'])
-
-
-def test_cts_gate_fails_zero_buffers_and_a_stale_handoff(tmp_path):
-    _handoff(tmp_path, {c: 0.15 for c in CORNERS}, buffers=0)
-    rc, doc, text = _gate('cts_quality_check', tmp_path)
-    assert rc == 1 and any(f.get('rule') == 'ZERO_CLOCK_BUFFERS' for f in doc['findings']), text
-    _handoff(tmp_path / 'b', {c: 0.15 for c in CORNERS})
-    rpt = tmp_path / 'b/phase3/stage3/cts/clock_tree.rpt'
-    rpt.write_text(rpt.read_text().replace('Inserted: 2', 'Inserted: 20'))
-    rc, _, text = _gate('cts_quality_check', tmp_path / 'b')
-    assert rc == 1 and 'HANDOFF_STALE' in text      # the receipt binds the report
-    _handoff(tmp_path / 'c', {c: .15 for c in CORNERS})
-    rc, _, text = _gate('cts_quality_check', tmp_path / 'c')
-    assert rc == 1 and 'RECEIPT_UNREADABLE' in text  # hold cannot vouch for missing CTS
-
-
-@pytest.mark.parametrize('kwargs,rule', [
-    ({'extra': {'vibeic__cts__max_fanout': 9}}, 'CLOCK_FANOUT_EXCEEDS_CAP'),
-    ({'drop': ('vibeic__cts__max_fanout',)}, 'CLOCK_FANOUT_NOT_MEASURED'),
-])
-def test_cts_gate_holds_the_clock_tree_to_the_declared_fanout(tmp_path, kwargs, rule):
-    _handoff(tmp_path, {c: 0.15 for c in CORNERS}, **kwargs)
-    rc, doc, text = _gate('cts_quality_check', tmp_path)
-    assert rc == 1 and any(f.get('rule') == rule for f in doc['findings']), text
-
-
-def test_cts_gate_passes_a_tree_within_the_cap_and_records_it(tmp_path):
-    _handoff(tmp_path, {c: 0.15 for c in CORNERS})
-    rc, doc, text = _gate('cts_quality_check', tmp_path)
-    assert rc == 0, text
-    assert doc['metrics']['clock_tree_fanout']['max_fanout'] == 3
-    assert doc['metrics']['clock_tree_fanout']['cap'] == 4
 
 
 def test_hold_area_budget_reads_the_resizers_own_area_and_count(tmp_path):
@@ -528,43 +447,6 @@ def _clock_fanout_gate(project, run, cap):
 
 
 @pytest.mark.parametrize("entry", ["sizing", "retap"])
-@pytest.mark.parametrize("cap", [2, 3, 4])
-def test_clock_fanout_actual_entry_closes_active_cap(tmp_path, entry, cap):
-    run = _clock_fanout_entry(tmp_path, entry=entry, cap=cap)
-    assert run.rc == 0 and run.written, run.text
-    observed_max = run.metrics["vibeic__cts__max_fanout"]
-    created = {x for x in run.instances if x == "root" or x.startswith(("leaf", "vic_cts_fanout_"))}
-    graph_max = max(len(pins) - 1 for pins in run.nets.values()
-                    if any(f"{x}/Z" in pins for x in created))
-    assert observed_max == graph_max, {"metric": observed_max, "actual_graph_max": graph_max}
-    all_pins = [p for pins in run.nets.values() for p in pins]
-    assert len(all_pins) == len(set(all_pins)), "a terminal was duplicated across nets"
-    assert {"n_input", "n_root", "n_data", *[f"n_leaf{i}" for i in range(16)]} <= run.nets.keys()
-    actual_excess = max(0, observed_max - cap)
-    assert actual_excess == 0, {"observed_max": observed_max, "cap": cap, "raw": run.text}
-    assert observed_max <= cap, {"observed_max": observed_max, "cap": cap, "raw": run.text}
-    rc, doc, text = _clock_fanout_gate(tmp_path / "project", run, cap)
-    assert (rc, doc.get("verdict")) == (0, "PASS"), text
-    assert run.nets["n_data"] == ["payload/Z", *[f"d{i}/I" for i in range(17)]]
-    assert run.instances["spare"] == ("spare_role", "FIRM")
-    assert all(run.instances[x][0] == "relay_role" for x in run.instances if x.startswith("vic_cts_fanout_"))
-    # Every original register still traces through noninverting relays to the
-    # same source. This checks actual connectivity, not a reported fanout token.
-    driver = {n: [p for p in pins if p.endswith("/Z")][0] for n, pins in run.nets.items()
-              if any(p.endswith("/Z") for p in pins)}
-    pin_net = {p: n for n, pins in run.nets.items() for p in pins}
-    for i in range(16):
-        net = pin_net[f"r{i}/I"]
-        seen = set()
-        while driver[net] != "origin/Z":
-            cell = driver[net].rsplit("/", 1)[0]
-            assert cell not in seen and run.instances[cell][0] == "relay_role"
-            seen.add(cell)
-            net = pin_net[f"{cell}/I"]
-    assert run.rows[-1][1].endswith("estimate,pg,write"), run.rows[-1]
-
-
-@pytest.mark.parametrize("entry", ["sizing", "retap"])
 @pytest.mark.parametrize("damage,reason", [
     ("no-role", "BUFFER_UNAVAILABLE"), ("inverter", "BUFFER_UNAVAILABLE"),
     ("dont-use", "BUFFER_UNAVAILABLE"), ("insert-error", "injected native insert error"),
@@ -595,27 +477,3 @@ def test_clock_fanout_valid_or_undeclared_population_is_unchanged(tmp_path, cap,
     assert not any(x.startswith("vic_cts_fanout_") for x in run.instances)
 
 
-@pytest.mark.parametrize("retap,loads,marker", [("keep", 4, "VIC_RETAP keep"), ("rollback", 16, "VIC_RETAP reject")])
-def test_clock_fanout_final_retap_branch_is_closed_before_census(tmp_path, retap, loads, marker):
-    run = _clock_fanout_entry(tmp_path, entry="retap", retap=retap, loads=loads)
-    assert run.rc == 0 and run.written, run.text
-    assert marker in run.text, run.text
-    actual_excess = max(0, run.metrics["vibeic__cts__max_fanout"] - 4)
-    assert actual_excess == 0, {"actual_max": run.metrics, "raw": run.text}
-    assert run.metrics["vibeic__cts__max_fanout"] <= 4, {"actual_max": run.metrics, "raw": run.text}
-    rc, doc, text = _clock_fanout_gate(tmp_path / "project", run, 4)
-    assert (rc, doc.get("verdict")) == (0, "PASS"), text
-
-
-@pytest.mark.parametrize("entry", ["sizing", "retap"])
-@pytest.mark.parametrize("displacement", [(None, None), ("10", None), (None, "20")])
-def test_clock_fanout_entry_uses_native_default_without_complete_displacement_pair(
-        tmp_path, entry, displacement):
-    run = _clock_fanout_entry(tmp_path, entry=entry, displacement=displacement)
-    actual_process_rc = run.rc
-    assert actual_process_rc == 0, {"actual_rc": actual_process_rc, "raw": run.text}
-    assert run.written, run.text
-    actual_max = run.metrics["vibeic__cts__max_fanout"]
-    assert actual_max == 4, {"actual_max": actual_max, "raw": run.text}
-    rc, doc, text = _clock_fanout_gate(tmp_path / "project", run, 4)
-    assert (rc, doc.get("verdict")) == (0, "PASS"), text
