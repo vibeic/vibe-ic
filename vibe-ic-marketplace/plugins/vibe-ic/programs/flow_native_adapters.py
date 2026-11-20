@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
@@ -54,14 +55,17 @@ class Commands:
     def run(self, argv, cwd=None, *, input_text=None, container=None):
         """Run a native tool to completion, however long it legitimately takes.
 
-        No clock (owner 2026-11-20, vibe-ic#2051): the tool is supervised by
-        forward progress only (`_progress_run`: output, CPU, I/O of its process
-        tree; with ``container`` also the work inside that container, which a
-        `docker exec` client cannot see). A tool that shows none of them for the
+        No clock (owner 2026-11-20, vibe-ic#2051): both streams are copied live
+        into the command log (as before) while `_watchdog.supervise` watches
+        forward progress only -- output bytes, CPU and I/O of the tool's process
+        tree, and with ``container`` the work inside that container, which a
+        `docker exec` client cannot see. A tool that shows none of them for the
         stall grace is stopped and `_progress_run.Stalled` propagates, so the
         row is NOT_MEASURED naming the stall, never PASS or FAIL.
         """
-        from _progress_run import Stalled, run as progress_run
+        import threading
+        import _progress_run as _pr
+        import _watchdog as _wd
         started = time.perf_counter()
         argv = list(map(str, argv))
         if Path(argv[0]).name == "sby":
@@ -70,42 +74,82 @@ class Commands:
             if not any(arg in ("-j", "--jobs") or arg.startswith("-j") for arg in argv[1:]):
                 argv[1:1] = ["-j", str(container_cpus())]
         log = self.directory / f"command_{len(self.records) + 1}.log"
-        errors = log.with_suffix(".stderr")
-        probe = None
+        input_stream = tempfile.TemporaryFile() if input_text is not None else None
+        signals = {"output": True, "cpu": True, "io": True}
+        inside = None
         if container:
             from _container_exec import container_tree_probe
-            probe = container_tree_probe(container)
+            inside = container_tree_probe(container)(signals)
+        looks = _pr.DEFAULT_STALL_LOOKS
+        poll_s = max(min(_pr._poll_interval(),
+                         (_pr.outer_stall_window_s() or 0) * _pr._INNER_SHARE / looks
+                         or _pr._poll_interval()),
+                     _pr.spawn_floor_s() * 2.0)
+        written = [0]
         try:
-            completed = progress_run(argv, cwd=cwd or self.directory, input=input_text,
-                                     start_new_session=True, transcript_paths=(log, errors),
-                                     progress_probe=probe)
+            if input_stream is not None:
+                input_stream.write(input_text.encode())
+                input_stream.seek(0)
+            with log.open("wb") as output:
+                with subprocess.Popen(argv, cwd=cwd or self.directory, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, stdin=input_stream,
+                                      text=True, start_new_session=True) as process:
+                    captured = {process.stdout: bytearray(), process.stderr: bytearray()}
+
+                    def copy():
+                        with selectors.DefaultSelector() as selector:
+                            for pipe in captured:
+                                selector.register(pipe, selectors.EVENT_READ)
+                            while selector.get_map():
+                                for key, _ in selector.select():
+                                    chunk = os.read(key.fd, 65536)
+                                    if not chunk:
+                                        selector.unregister(key.fileobj)
+                                        continue
+                                    captured[key.fileobj].extend(chunk)
+                                    written[0] += len(chunk)
+                                    output.write(chunk)
+                                    output.flush()
+
+                    reader = threading.Thread(target=copy, daemon=True)
+                    reader.start()
+
+                    def cpu():
+                        values = [_wd.host_tree_progress(process.pid),
+                                  inside(process) if inside else None]
+                        values = [v for v in values if v is not None]
+                        return sum(values) if values else None
+
+                    meter = _wd.ProgressMeter(size_fn=lambda: written[0], cpu_fn=cpu)
+                    t0 = time.monotonic()
+                    outcome, code = _wd.supervise(
+                        process, meter.sample, _wd._default_kill, poll_s=poll_s,
+                        stall_grace_s=looks * poll_s, hard_ceiling_s=_pr.HARD_CEILING_S)
+                    reader.join()
+                    streams = [data.decode(pipe.encoding)
+                               .replace("\r\n", "\n").replace("\r", "\n")
+                               for pipe, data in captured.items()]
+                    if outcome != "natural":
+                        seconds = time.perf_counter() - started
+                        self.seconds += seconds
+                        failure = _pr.Stalled(argv, looks, poll_s, time.monotonic() - t0,
+                                              signals, *streams)
+                        self.records.append({"command": argv, "exit_code": None,
+                                             "status": "NOT_MEASURED", "stalled": str(failure),
+                                             "log": str(log), "seconds": seconds})
+                        raise failure
+                    completed = subprocess.CompletedProcess(argv, process.wait(), *streams)
         except FileNotFoundError:
             log.unlink(missing_ok=True)
-            errors.unlink(missing_ok=True)
             return None
-        except Stalled as exc:
-            seconds = time.perf_counter() - started
-            self.seconds += seconds
-            self.records.append({"command": argv, "exit_code": None, "status": "NOT_MEASURED",
-                                 "stalled": str(exc), "log": str(log), "seconds": seconds})
-            self._fold(log, errors)
-            raise
-        streams = self._fold(log, errors)
-        completed = subprocess.CompletedProcess(argv, completed.returncode, *streams)
+        finally:
+            if input_stream is not None:
+                input_stream.close()
         seconds = time.perf_counter() - started
         self.seconds += seconds
         self.records.append({"command": argv, "exit_code": completed.returncode,
                              "log": str(log), "seconds": seconds})
         return completed
-
-    @staticmethod
-    def _fold(log, errors):
-        """Both streams, decoded; the log keeps stdout followed by stderr."""
-        raw = [path.read_bytes() if path.is_file() else b"" for path in (log, errors)]
-        log.write_bytes(raw[0] + raw[1])
-        errors.unlink(missing_ok=True)
-        return [data.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                for data in raw]
 
     def result(self, metrics=None, reports=(), detail=""):
         failed = next((r["exit_code"] for r in self.records if r["exit_code"]), 0)
