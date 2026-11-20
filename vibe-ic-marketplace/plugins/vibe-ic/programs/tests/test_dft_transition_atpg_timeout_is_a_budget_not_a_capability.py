@@ -92,5 +92,3 @@ def test_python_dispatches_the_two_transition_arms_as_written(exc, expected):
             return "capability"
 
     assert dispatch(exc) == expected
-
-

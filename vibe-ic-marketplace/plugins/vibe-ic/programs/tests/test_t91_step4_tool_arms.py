@@ -268,5 +268,3 @@ def _power_deck(tmp_path, monkeypatch, manifest: bool):
     rpt.parent.mkdir(parents=True)
     p3._emit_power_report(tmp_path, "dut", pdk, container, rpt, [])
     return (rpt.parent / "power_dut.tcl").read_text()
-
-

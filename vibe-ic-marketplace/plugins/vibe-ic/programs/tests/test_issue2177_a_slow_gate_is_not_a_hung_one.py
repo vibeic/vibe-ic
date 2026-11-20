@@ -129,5 +129,3 @@ def test_a_healthy_stream_scores_every_row():
 #    its own advance, at both ends: the writer refuses to append one, and the
 #    reader refuses to score one.
 # ══════════════════════════════════════════════════════════════════════════
-
-

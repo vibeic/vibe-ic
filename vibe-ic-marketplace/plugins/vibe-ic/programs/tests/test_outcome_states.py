@@ -158,5 +158,3 @@ def _keywords_of(path, func, callee):
                     if isinstance(c, ast.Call)
                     and getattr(c.func, "attr", getattr(c.func, "id", "")) == callee]
     raise AssertionError(f"{path}::{func} not found")
-
-

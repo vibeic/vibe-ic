@@ -66,5 +66,3 @@ def test_plain_object_exact_snapshot_passes_and_extra_path_refuses(tmp_path):
     refused = _run(source, snapshot, sha)
     assert refused.returncode == 2
     assert "path set differs" in refused.stderr
-
-

@@ -475,5 +475,3 @@ def test_clock_fanout_valid_or_undeclared_population_is_unchanged(tmp_path, cap,
     assert run.rc == 0 and run.written, run.text
     assert run.metrics["vibeic__cts__max_fanout"] == loads
     assert not any(x.startswith("vic_cts_fanout_") for x in run.instances)
-
-

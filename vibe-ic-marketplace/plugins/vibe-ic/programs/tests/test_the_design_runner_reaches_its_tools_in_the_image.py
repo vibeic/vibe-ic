@@ -246,5 +246,3 @@ def test_in_the_image_every_path_is_reachable(monkeypatch, cex):
     d._CONTAINER_MOUNTS_CACHE.clear()
     assert d._path_in_container("/anywhere/at/all.v", "C") is True
     assert d._container_mounts("C") == []
-
-

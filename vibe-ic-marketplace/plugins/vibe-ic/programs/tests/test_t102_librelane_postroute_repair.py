@@ -2330,5 +2330,3 @@ def _stub_recovery_judges(monkeypatch):
         'drv_pin_checks_connectivity': None, 'drv_pin_checks_sources': {}})
     monkeypatch.setattr(prr, 'supply_ownership',
                         lambda *_a, **_k: {'verdict': 'PASS'})
-
-

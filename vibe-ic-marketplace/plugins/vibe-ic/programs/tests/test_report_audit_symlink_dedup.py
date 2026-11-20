@@ -603,5 +603,3 @@ def test_the_sta_name_filter_is_passed_into_discover_not_applied_after():
     assert 'drc' in tokens, (
         f"the alias basename used by the order test below carries 'drc', which "
         f"must be one of the tokens _check_sta excludes (got {tokens})")
-
-

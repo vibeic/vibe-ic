@@ -59,5 +59,3 @@ def _project(tmp_path, *, with_layers):
         (d / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps(
             {"doc_class": "L19_CONSTRAINTS_PDK", "pdk": "gf180mcuD"}))
     return p
-
-

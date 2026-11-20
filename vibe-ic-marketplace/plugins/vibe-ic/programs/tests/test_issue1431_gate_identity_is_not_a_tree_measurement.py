@@ -188,5 +188,3 @@ def test_the_scan_still_catches_a_label_fed_from_a_tree_measurement():
         "repo tools tests (%s file(s))",
         "targeted tests (%s file(s))",
     ], varying
-
-

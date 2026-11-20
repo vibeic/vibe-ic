@@ -55,5 +55,3 @@ def test_multicorner_extract_recipe_loops_corners():
     assert "extract_parasitics -ext_model_file" in window
     assert "write_spef" in window
     assert "define_process_corner" in window
-
-

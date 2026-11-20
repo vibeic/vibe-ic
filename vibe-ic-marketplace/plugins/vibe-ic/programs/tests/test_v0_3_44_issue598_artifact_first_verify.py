@@ -55,5 +55,3 @@ def test_skill_producer_fix_still_allows_rerun():
     assert "producer fix only" in t or "producer → a full phase3 re-run" in t
     # examples naming the producer class (route/geometry/streamout)
     assert ("streamout" in t and "floorplan" in t)
-
-

@@ -96,5 +96,3 @@ def test_runner_calls_the_helper_in_the_cache_guard():
 # trusts a cache when RTL CONTENT changed but its mtime is equal or OLDER
 # (cp -p, a timestamp-preserving restore, an older-revision checkout). Both
 # cases were reproduced then and are pinned CAUGHT now.
-
-

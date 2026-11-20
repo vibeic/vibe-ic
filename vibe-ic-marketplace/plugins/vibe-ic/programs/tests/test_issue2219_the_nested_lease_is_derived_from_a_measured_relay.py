@@ -147,5 +147,3 @@ def test_a_calibration_that_relays_NOTHING_refuses_instead_of_reading_zero(
     monkeypatch.setattr(_floor, "_DRIVER", silent)
     with pytest.raises(AssertionError, match="NO relayed score"):
         _floor._one_trivial_relay_s(tmp_path)
-
-

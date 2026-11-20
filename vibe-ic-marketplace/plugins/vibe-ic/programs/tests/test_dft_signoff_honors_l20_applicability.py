@@ -189,4 +189,3 @@ def test_nonblocking_vocabulary_is_pinned_tripwire():
 
 
 # ── degrade loudly: the aggregate discloses WHY it accepted stuck-at ─────────
-

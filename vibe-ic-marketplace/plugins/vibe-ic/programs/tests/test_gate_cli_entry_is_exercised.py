@@ -70,5 +70,3 @@ def test_the_cli_returns_the_verdict_the_flow_acts_on(program, extra, want_rc,
     assert report.is_file(), (
         f"{program}: exit code aside, the flow's declared --json report was "
         f"never written, so nothing downstream can read what it decided")
-
-

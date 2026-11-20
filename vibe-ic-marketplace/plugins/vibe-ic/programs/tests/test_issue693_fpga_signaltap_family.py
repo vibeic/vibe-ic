@@ -195,5 +195,3 @@ _NO_INPUT_ARGV = {
     "signaltap_recompile_sequence_check": [],
     "signaltap_stp_completeness_check": [],
 }
-
-

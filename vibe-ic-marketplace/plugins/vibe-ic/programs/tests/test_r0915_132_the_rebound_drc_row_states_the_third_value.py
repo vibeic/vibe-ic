@@ -166,5 +166,3 @@ def test_attach_never_overwrites_a_record_already_there(tmp_path):
     rmeas.attach(proj, row)
     assert row["measurement"]["measured"] is False
     assert row["measurement"]["not_measured_class"] == "TOOL_SAID_SO"
-
-

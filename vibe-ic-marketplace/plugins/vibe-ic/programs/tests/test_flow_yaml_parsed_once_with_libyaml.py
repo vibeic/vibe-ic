@@ -318,5 +318,3 @@ def test_different_decoded_texts_of_one_file_are_different_parses(tmp_path):
 
 def _metadata_steps(name, result):
     return result[1] if name == 'dashboard' else result[0] if name == 'required_inputs' else result
-
-

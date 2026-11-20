@@ -219,5 +219,3 @@ def test_rebinding_clears_the_text_cache(tmp_path):
     finally:
         R.ROOT, R.PLUGIN, R.PROGRAMS = before
         R._TEXT_CACHE.clear()
-
-

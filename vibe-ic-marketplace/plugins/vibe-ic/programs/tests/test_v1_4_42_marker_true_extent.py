@@ -145,5 +145,3 @@ def test_full_region_guard_catches_overhang_routing_too():
 #    to the un-split identity fires regardless of whether the second operand
 #    is empty) — documented so a future rule with the same shape isn't
 #    mis-classified in either direction. ──────────────────────────────────────
-
-

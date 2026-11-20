@@ -457,5 +457,3 @@ if __name__ == "__main__":
 # ways and is honest about the one thing it does not execute: `step_synth`
 # itself needs a real synthesis, so what is executed here is the verdict the
 # wiring consumes and the branch that consumes it, not the whole step.
-
-

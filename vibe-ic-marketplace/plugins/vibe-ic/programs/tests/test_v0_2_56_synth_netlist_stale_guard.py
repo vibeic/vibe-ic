@@ -71,5 +71,3 @@ def test_cli_exit_code_on_stale(tmp_path):
     rtl = _write(tmp_path / "top.v", _RTL, now)
     rc = snc.main(["--netlist", str(nl), "--rtl", str(rtl)])
     assert rc == 1
-
-

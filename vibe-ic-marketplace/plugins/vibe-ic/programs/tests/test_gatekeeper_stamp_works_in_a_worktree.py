@@ -86,5 +86,3 @@ def test_a_worktree_gets_its_own_stamp_not_a_shared_one():
     if own == common:
         return                      # main checkout: they coincide, by design
     assert "worktrees" in own.as_posix(), own
-
-

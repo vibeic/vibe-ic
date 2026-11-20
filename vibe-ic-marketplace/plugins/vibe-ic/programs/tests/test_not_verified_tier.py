@@ -251,5 +251,3 @@ def test_the_declared_sites_are_not_seen_as_undeclared():
         "the converted file no longer routes through the tier; the eleven "
         "sites of vibe-ic#1128 have drifted back")
     assert not any(f == converted.name for f, _ln, _r in _undeclared_infra_skips())
-
-
