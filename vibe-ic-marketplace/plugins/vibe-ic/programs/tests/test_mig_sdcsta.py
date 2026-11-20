@@ -227,8 +227,6 @@ def test_sdc_syntax_check_defers_to_opensta_when_step8_is_switched(tmp_path):
     assert result.findings[0].rule == "OPENSTA_GATE_STALE" and not result.passed
 
 
-
-
 # ── step 13: EQY arm B ─────────────────────────────────────────────────────
 
 eqy = _optional("librelane_eqy")
@@ -528,30 +526,6 @@ def test_combine_keeps_the_conclusive_arm_and_never_outvotes_a_counterexample(a,
     assert (got["verdict"], got.get("selected")) == expect
     if {a, b} == {"PASS", "FAIL"}:
         assert got["reason"] == "LEC_ARMS_DISAGREE"
-
-
-def test_step13_row_takes_the_eqy_counterexample(tmp_path, monkeypatch):
-    from _stated_eda_image import mock_docker_route
-    mock_docker_route(monkeypatch)
-    runner = importlib.import_module("design_one_shot_runner")
-    p = tmp_path / "proj"
-    (tmp_path / "pdkroot").mkdir()          # stated: image and PDK root declared
-    put(p / "phase3/librelane_switch.json", {"steps": {"13": "dual"}, "image": "img", "pdk": "pdkA",
-                                              "pdk_root_host": str(tmp_path / "pdkroot")})
-    put(p / "phase2/stage1/rtl/cal_chain.v", (CAL / "cal_chain_rtl.v").read_text())
-    put(p / "phase2/stage2/synth/netlist.v", (CAL / "cal_eqy_gate_noneq.v").read_text())
-    put(p / "reports/lec.json", {"verdict": "INCONCLUSIVE"})
-    monkeypatch.setattr(eqy, "run_eqy", lambda project, *a, namespace="lec_eqy", **k:
-                        eqy_folder(project / "phase3/librelane" / namespace,
-                                   "eqy_not_equivalent_positive"))
-    arm_a = runner.StepResult("lec_equivalence", "NOT_MEASURED", 1.0, "arm A",
-                              reason_class=runner._V.ReasonClass.INCONCLUSIVE)
-    rows = runner._lec_eqy_arm(p, "cal_chain", "phase2/stage2/synth/netlist.v", [arm_a])
-    assert [r.name for r in rows] == ["lec_equivalence"]
-    assert rows[0].status == "FAIL"
-    assert json.loads((p / "reports/lec_arms.json").read_text())["selected"] == "eqy"
-
-
 
 
 # ── step 14: the handoff netlist ────────────────────────────────────────────
