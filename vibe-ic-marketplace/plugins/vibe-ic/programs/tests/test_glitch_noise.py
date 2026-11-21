@@ -273,6 +273,22 @@ def test_a_load_cell_without_output_or_state_is_not_a_receiver():
     assert counts["non_receiver_pins"] == 2 and counts["nets_without_receiver"] == 1
 
 
+def test_a_net_whose_bound_was_contradicted_is_never_passed_on_a_bound_alone():
+    def case(net, reason, verdict="PASS", exceeded=None):
+        return {"net": net, "reason": reason, "verdict": verdict, "bound_exceeded": exceeded}
+    # Corner A simulated net "n" and found a receiver above its bound within its margin;
+    # corner B passed the same net on the RC bound, another net on the linear bound.
+    corner_a = [case("n", "simulated", exceeded=["u/A"])]
+    corner_b = [case("n", "bound"), case("m", "linear_bound"), case("k", "simulated")]
+    spot = {"rows": [{"net": "m", "bounds": False}, {"net": "z", "bounds": True}]}
+    nets = glitch.contradicted_nets([corner_a, corner_b], spot)
+    assert nets == {"n", "m"}
+    reopened = glitch.reopen_bound_passes(corner_b, nets)
+    assert [c["net"] for c in reopened] == ["n", "m"]
+    assert all(c["verdict"] == "NOT_MEASURED" and c["reason"] == "pending" for c in reopened)
+    assert glitch.reopen_bound_passes(corner_a, nets) == []  # already decided by simulation
+
+
 def test_no_driver_arc_falls_back_to_the_capacitive_divider(tmp_path):
     libs = [library(tmp_path)]
     text = SPEF.replace("*I *3:Y O *D INV", "*I *3:Y O *D NAND2")

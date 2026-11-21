@@ -908,8 +908,30 @@ def summary(cases, voltage):
             "peak_max_v": ranked[0]["peak_v"] if ranked else 0.0,
             "peak_max_ratio": (ranked[0]["peak_v"] / voltage) if ranked and voltage else None,
             "worst": [_brief(c) for c in ranked[:20]],
-            "violation_list": [{**_brief(c), "failing_receivers": c.get("failing_receivers")}
+            "violation_list": [{**_brief(c), "failing_receivers": c.get("failing_receivers"),
+                                "aggressor_nets": [a["net"] for a in c["aggressors"]]}
                                for c in sequential + [c for c in failures if c not in sequential]]}
+
+
+BOUND_PASSES = ("bound", "linear_bound")
+
+
+def contradicted_nets(case_groups, correlation=None):
+    """Nets whose bound a simulation contradicted: a tier-2 receiver above its bound (or window
+    bound) while within its margin, or a spot-check deck above the bound."""
+    nets = {c["net"] for cases in case_groups for c in cases if c.get("bound_exceeded")}
+    nets |= {r["net"] for r in (correlation or {}).get("rows", []) if r.get("bounds") is False}
+    return nets
+
+
+def reopen_bound_passes(cases, nets):
+    """Fail closed: a case of a net whose bound was contradicted is never passed on a bound
+    alone. Its bound passes become pending for simulation; returns those cases."""
+    reopened = [c for c in cases if c["net"] in nets and c.get("verdict") == "PASS" and c.get("reason") in BOUND_PASSES]
+    for case in reopened:
+        _set(case, "NOT_MEASURED", "pending", "the net's bound was contradicted by a simulation: decided by simulation")
+        case["reopened_bound_pass"] = True
+    return reopened
 
 
 def _brief(case):
@@ -2502,6 +2524,25 @@ def main(argv=None):
                                                 args.power, args.ground, out / "spice", subprocess_runner,
                                                 count=args.samples, extra=args.extra_net, slews=slews,
                                                 workers=args.workers, seconds=args.seconds)
+    done = set()
+    while args.cell_spice and args.tech_dir:
+        nets = contradicted_nets([cases], report.get("spice_correlation")) - done
+        reopened = reopen_bound_passes(cases, nets)
+        done |= nets
+        if not reopened:
+            break
+        settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
+               tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
+               run=subprocess_runner, seconds=args.seconds, workers=args.workers)
+        first = result
+        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
+        for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
+            if key in first:
+                result[key] = first[key]
+        result["bound_exceeded_list"] = [{**_brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
+                                         for c in cases if c.get("bound_exceeded")]
+        report.update(result)
+    report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
                          "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}
