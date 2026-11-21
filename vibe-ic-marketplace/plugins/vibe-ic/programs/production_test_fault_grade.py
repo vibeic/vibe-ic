@@ -750,7 +750,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if binding["dut_module"] != top:
             raise ValueError("The grading top does not match the declared DUT binding")
         pad_inputs = binding["input_ports"]
-    branches, unmodeled, delay_ps = {}, [], None
+    branches, unmodeled = {}, []
     if model == "transition":
         from native_stil_readback import _time
         if not logic:

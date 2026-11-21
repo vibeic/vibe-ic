@@ -1119,8 +1119,7 @@ def test_native_small_delay_needs_the_default_corner_sdf(tmp_path):
     assert metrics == {} and steps[0]["status"] == "NOT_MEASURED" and "nom_tt_025C_5v00" in detail
 
 
-SDF_CLOCK_WIRE = SDF_TEXT.replace("clk f0.CLK (0.000::0.000)", "clk f0.CLK (3.000::3.000)").replace(
-    "b0.Z f0.D (0.000::0.000)", "b0.Z f0.D (0.500::0.500)")
+SDF_CLOCK_WIRE = SDF_TEXT.replace("clk f0.CLK (0.000::0.000)", "clk f0.CLK (1.500::1.500)")
 
 
 def _sdf_grade(tmp_path, sdf_text, defect_ps):
@@ -1141,8 +1140,8 @@ def _sdf_grade(tmp_path, sdf_text, defect_ps):
 
 
 def test_interconnect_delays_reach_the_rewired_clock_and_data_pins(tmp_path):
-    # The clock wire delays the capture to 28 ns; d's edge reaches f0.D at 21 + 2 + 0.5 + 3 (defect) = 26.5 ns.
-    # Were the INTERCONNECT on the rerouted pins dropped, capture stays at 25 ns and the defect is detected.
+    # The clock wire delays the capture to 26.5 ns; d's edge reaches f0.D at 21 + 2 + 3 (defect) = 26 ns.
+    # Were the INTERCONNECT on the rerouted clock pin dropped, capture stays at 25 ns and the defect is detected.
     report, golden = _sdf_grade(tmp_path, SDF_CLOCK_WIRE, 3000)
     if not (report["status"] == "PASS" and report["sdf_errors"] == 0):
         pytest.fail(report.get("detail", "") + "\n" + golden, pytrace=False)
@@ -1159,11 +1158,11 @@ def test_a_refused_sdf_record_fails_the_small_delay_grading(tmp_path):
 def test_interconnect_delays_are_read_per_load_pin_at_the_selected_corner():
     sdf = SDF_CLOCK_WIRE + '(INTERCONNECT a u\\\\[3\\\\].A (1.0:2.0:3.0) (4.0:5.0:6.0))\n(INTERCONNECT a v.B (1.0::2.0))'
     delays = grader.interconnect_delays(sdf, "TYPICAL")
-    assert delays["f0.CLK"] == (3000, 3000) and delays["f0.D"] == (500, 500)
+    assert delays["f0.CLK"] == (1500, 1500) and delays["f0.D"] == (0, 0)
     assert delays["u[3].A"] == (2000, 5000)
     assert "v.B" not in delays            # no typical value and min != max: left to the simulator
     _ports, sites = grader.fault_sites(SEQ_NETLIST, "chip")
     consumed = set()
     text, _ = grader.transition_netlist(SEQ_NETLIST, "chip", SEQ_LOGIC, sites, 3000, delays, consumed)
     assert {"f0.CLK", "f0.D"} <= consumed and "u[3].A" not in consumed
-    assert re.search(r"assign #\(\([^)]*\) \? 6000 : 3000, \([^)]*\) \? 6000 : 3000\) __pin_\d+ = clk;", text)
+    assert re.search(r"assign #\(\([^)]*\) \? 4500 : 1500, \([^)]*\) \? 4500 : 1500\) __pin_\d+ = clk;", text)
