@@ -125,6 +125,26 @@ def branch_netlist(netlist_text, top, logic):
 _INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\s+(\S+)\s+(\S+)\s+((?:\([^()]*\)\s*){1,3})\)")
 
 
+def fill_sdf_triples(sdf_text, mtm):
+    """OpenSTA writes one corner's SDF as `(min::max)`, with the typical slot empty; Icarus then
+    applies nothing at TYPICAL. Fill the empty slot when the given values agree; a triple whose
+    selected slot is empty and whose other values differ cannot be read at `mtm` (raises)."""
+    pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
+
+    def fill(match):
+        parts = [part.strip() for part in match[1].split(":")]
+        if parts[pick]:
+            return match[0]
+        given = {part for part in parts if part}
+        if not given:
+            return match[0]                      # `()`: no delay given, as written
+        if len({float(part) for part in given}) != 1:
+            raise ValueError(f"SDF triple {match[0]} has no {mtm} value")
+        value = given.pop()
+        return f"({value}:{value}:{value})"
+    return re.sub(r"\(([^()]*:[^()]*:[^()]*)\)", fill, sdf_text)
+
+
 def interconnect_delays(sdf_text, mtm):
     """The SDF's INTERCONNECT records as {load pin: (rise ps, fall ps)} at `mtm`. A record whose
     triple has no value at `mtm` (OpenSTA writes `(min::max)`) takes the other values only when
@@ -787,8 +807,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         source = native_sdf.inject_sdf_annotation(source, "production_fault_grade_tb", "dut", "", runtime=True)
         flags = native_sdf._IVERILOG_FLAGS.split()
         text_sdf = Path(sdf["path"]).read_text()
-        bound = native_sdf.bind_sdf_model_scopes(sdf_rest if model == "transition" else text_sdf,
-                                                 {str(path): Path(path).read_text() for path in models})
+        try:
+            filled = fill_sdf_triples(sdf_rest if model == "transition" else text_sdf, sdf["mtm"])
+        except ValueError as exc:
+            return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
+        bound = native_sdf.bind_sdf_model_scopes(filled, {str(path): Path(path).read_text() for path in models})
         sdf_file = Path(sdf["path"])
         if bound != text_sdf:
             sdf_file = directory / Path(sdf["path"]).name

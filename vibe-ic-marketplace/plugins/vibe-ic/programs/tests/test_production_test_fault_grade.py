@@ -1173,3 +1173,9 @@ def test_cell_iopath_delays_reach_the_grading_bench(tmp_path):
     report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(2.0::2.0) (2.0::2.0)", "(6.0::6.0) (6.0::6.0)"), 1000)
     if report["status"] != "FAIL" or "fault-free replay does not match" not in report.get("detail", ""):
         pytest.fail(f"{report.get('status')}: {report.get('detail')}\n{golden}", pytrace=False)
+
+
+def test_an_empty_typical_slot_takes_the_agreeing_corner_values():
+    assert grader.fill_sdf_triples("(IOPATH I Z (6.0::6.0) ())", "TYPICAL") == "(IOPATH I Z (6.0:6.0:6.0) ())"
+    with pytest.raises(ValueError):
+        grader.fill_sdf_triples("(IOPATH I Z (1.0::2.0))", "TYPICAL")
