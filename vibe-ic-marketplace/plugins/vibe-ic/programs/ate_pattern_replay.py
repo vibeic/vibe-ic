@@ -106,7 +106,7 @@ module {MODULE};
   reg [{max(nd, 1) - 1}:0] dv; reg [{max(nb, 1) - 1}:0] bv; reg [{max(ne, 1) - 1}:0] ev;
   assign bw = BD;
   {dut_module} dut({", ".join(connections)});
-  integer fd, rc, t, i, checks, mism, shown; reg [7:0] k; real w;
+  integer fd, rc, i, checks, mism, shown; reg [63:0] t; reg [7:0] k; real w;
   initial begin
     checks = 0; mism = 0; shown = 0; BD = {{{max(nb, 1)}{{1'bz}}}};
     fd = $fopen("{events_path}", "r");
@@ -129,6 +129,26 @@ module {MODULE};
   end
 endmodule
 '''
+
+
+def tie_non_column_inputs(bench: str, top: str, netlist_text: str, values) -> tuple:
+    """Tie each netlist top input that is no pattern column to its declared
+    functional value (L20 test_mode, as the gate-level replay does) (pure).
+
+    Returns (bench, inputs left without a declared value); a caller must not
+    replay with any of those floating."""
+    import sdf_gate_sim as native
+    from _specrtl_common import parse_rtl_ports
+
+    if isinstance(values, dict) and values:
+        bench = native.connect_missing_functional_inputs(bench, top, "dut", netlist_text, values)
+    instance = next((m for m in native._INSTANCE_STMT_RE.finditer(bench) if m[1] == top and m[2] == "dut"), None)
+    if instance is None:
+        raise ValueError(f"the replay bench has no `{top} dut(` instance")
+    connected = {name.lstrip("\\") for name in re.findall(r"\.\s*(\\\S+|[A-Za-z_][\w$]*)\s*\(", instance[3])}
+    floating = [port.name for port in parse_rtl_ports(netlist_text, top)[1] or []
+                if port.direction == "input" and port.name.lstrip("\\") not in connected]
+    return bench, floating
 
 
 def _shipped_patterns(project: Path, directory: Path, state: dict, config: dict, route):
@@ -197,6 +217,10 @@ def run(project, directory, *, state, config, route=None) -> dict:
         return out
     from _specrtl_common import parse_rtl_ports
     ports = {port.name for port in parse_rtl_ports(text, top)[1] or []}
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    _, document = load_l_doc(project, "L20")
+    mode = (l_doc_fields(document) if isinstance(document, dict) else {}).get("test_mode")
+    functional_values = mode.get("functional_values") if isinstance(mode, dict) else None
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound = {}
@@ -228,8 +252,14 @@ def run(project, directory, *, state, config, route=None) -> dict:
         bench = work / "replay_tb.v"
         try:
             text_bench = replay_bench(header, events, top, ports)
+            text_bench, floating = tie_non_column_inputs(text_bench, top, text, functional_values)
         except ValueError as exc:
             rows.append({"case": case, "status": "NOT_MEASURED", "detail": str(exc)})
+            continue
+        if floating:
+            rows.append({"case": case, "status": "NOT_MEASURED",
+                         "detail": f"final netlist input(s) {floating} are no pattern column and have no "
+                                   "declared L20 test_mode functional value, so they would float"})
             continue
         bench.write_text(native.inject_sdf_annotation(text_bench, MODULE, "dut", "", runtime=True))
         commands = Commands(work)

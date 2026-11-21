@@ -77,3 +77,34 @@ def test_shipped_mismatches_add_to_the_good_machine_errors_and_never_relax_them(
     # No declared seed: the row is unchanged.
     none = {"status": "NONE", "metrics": {}, "native_steps": [], "reports": [], "detail": ""}
     assert _final(monkeypatch, none, errors=2)["metrics"] == {"final_pattern_good_machine_errors": 2}
+
+
+def test_event_times_past_2_to_the_31_half_units_are_read_as_64_bit(tmp_path):
+    # SPM IC: every corner mismatched from 1,073,736,000 ps, where a 32-bit
+    # half-unit time wraps. Times are held in 64 bits.
+    vec = _vec(tmp_path, ["0 0_00 x -", "1100000000 1_01 1 -"])
+    applies = [e for e in R.replay_events({**HEADER, "output_strobe": None}, vec) if e[2] == "A"]
+    assert applies[-1][0] == 2_200_000_000 > 2 ** 31
+    text = R.replay_bench(HEADER, tmp_path / "events.txt", "chip")
+    assert "reg [63:0] t;" in text
+    assert not __import__("re").search(r"integer[^;]*\bt\b", text)
+
+
+NETLIST = """module chip (clk, a, y, scan_en, scan_in);
+  input clk; input [1:0] a; output y; input scan_en; input scan_in;
+endmodule
+"""
+
+
+def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_not_measured(tmp_path):
+    # SPM-DFT: scan enable / scan in are no pattern column; left floating every
+    # compare read X. They are tied as the gate-level replay ties them (L20).
+    bench = R.replay_bench(HEADER, tmp_path / "events.txt", "chip", {"clk", "a", "y", "scan_en", "scan_in"})
+    tied, floating = R.tie_non_column_inputs(bench, "chip", NETLIST, {"scan_en": 0, "scan_in": 0})
+    assert floating == []
+    assert ".scan_en(flow_functional_" in tied and ".scan_in(flow_functional_" in tied
+    assert "= 1'b0;" in tied
+    # An input with no declared value is reported, never left floating silently.
+    partial, floating = R.tie_non_column_inputs(bench, "chip", NETLIST, {"scan_en": 0})
+    assert floating == ["scan_in"]
+    assert R.tie_non_column_inputs(bench, "chip", NETLIST, None)[1] == ["scan_en", "scan_in"]
