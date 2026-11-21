@@ -1154,3 +1154,16 @@ def test_a_refused_sdf_record_fails_the_small_delay_grading(tmp_path):
     report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(INTERCONNECT d b0.I", "(INTERCONNECT d nowhere.I"), 3000)
     assert report["status"] == "FAIL" and report["sdf_errors"] >= 1, (report.get("detail"), golden)
     assert "classes" not in report and report["sdf_error_lines"]
+
+
+def test_interconnect_delays_are_read_per_load_pin_at_the_selected_corner():
+    sdf = SDF_CLOCK_WIRE + '(INTERCONNECT a u\\\\[3\\\\].A (1.0:2.0:3.0) (4.0:5.0:6.0))\n(INTERCONNECT a v.B (1.0::2.0))'
+    delays = grader.interconnect_delays(sdf, "TYPICAL")
+    assert delays["f0.CLK"] == (3000, 3000) and delays["f0.D"] == (500, 500)
+    assert delays["u[3].A"] == (2000, 5000)
+    assert "v.B" not in delays            # no typical value and min != max: left to the simulator
+    _ports, sites = grader.fault_sites(SEQ_NETLIST, "chip")
+    consumed = set()
+    text, _ = grader.transition_netlist(SEQ_NETLIST, "chip", SEQ_LOGIC, sites, 3000, delays, consumed)
+    assert {"f0.CLK", "f0.D"} <= consumed and "u[3].A" not in consumed
+    assert re.search(r"assign #\(\([^)]*\) \? 6000 : 3000, \([^)]*\) \? 6000 : 3000\) __pin_\d+ = clk;", text)
