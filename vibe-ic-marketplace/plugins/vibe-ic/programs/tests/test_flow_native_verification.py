@@ -2283,16 +2283,16 @@ def test_original_klayout_xor_invocation(tmp_path, different):
     assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
 
 
-def gls_fixture(project, *, different=False, annotated=True, cocotb=False):
+def gls_fixture(project, *, different=False, annotated=True, cocotb=False, iopath="(1:1:1)", wire="(0.5:0.5:0.5)"):
     project.mkdir(parents=True, exist_ok=True)
     netlist, model, sdf = [project / name for name in ("netlist.v", "model.v", "timing.sdf")]
     operation = "~a" if different else "a"
     model.write_text("`timescale 1ns/1ps\nmodule delay_cell(input a, output y);\n"
                      f"assign y={operation}; specify (a=>y)=(1,1); endspecify endmodule\n")
     netlist.write_text("module unit(input a, output y);\ndelay_cell gate(.a(a),.y(y));\nendmodule\n")
-    delays = "(DELAY (ABSOLUTE (IOPATH a y (1:1:1) (1:1:1))))" if annotated else ""
+    delays = f"(DELAY (ABSOLUTE (IOPATH a y {iopath} {iopath})))" if annotated else ""
     connection = ('(CELL (CELLTYPE "unit") (INSTANCE) (DELAY (ABSOLUTE '
-                  '(INTERCONNECT a gate/a (0.5:0.5:0.5)))))\n') if annotated else ""
+                  f'(INTERCONNECT a gate/a {wire}))))\n') if annotated else ""
     sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns)\n'
                    + connection + f'(CELL (CELLTYPE "delay_cell") (INSTANCE gate) {delays}))\n')
     benches = project / "phase2/stage1/sim"
@@ -3723,7 +3723,7 @@ def test_gls_simulates_each_macro_instance_from_its_own_netlist(tmp_path):
 
 
 @pytest.mark.parametrize("annotation,expected", [
-    ("applied", "PASS"), ("missing", "NOT_MEASURED"), ("error", "FAIL")])
+    ("applied", "PASS"), ("missing", "NOT_MEASURED"), ("zero", "NOT_MEASURED"), ("error", "FAIL")])
 def test_hierarchical_gls_reads_the_simulator_annotation_result(tmp_path, monkeypatch, annotation, expected):
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
@@ -3744,8 +3744,10 @@ def test_hierarchical_gls_reads_the_simulator_annotation_result(tmp_path, monkey
             output = ""
             if argv[0] == "vvp":
                 output = "ORACLE_TB_DONE pass=1/1\n"
-                if annotation != "missing":
-                    output += "SDF INFO: Putting delay on gate.a\n"
+                if annotation == "zero":
+                    output += "SDF INFO: x.sdf:1: Putting delay: 0.000000 for index 0\n"
+                elif annotation != "missing":
+                    output += "SDF INFO: x.sdf:1: Putting delay: 0.054000 for index 0\n"
                 if annotation == "error":
                     output += "SDF ERROR: annotation could not bind gate.a\n"
             log = self.directory / f"command_{len(self.records) + 1}.log"
@@ -3903,3 +3905,30 @@ endmodule'''))
     result = gls(project, directory, {}, Commands(directory), state=state, config=config)
     assert result['native_steps'][0]['status'] == 'FAIL', result
     assert 'connector' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']
+
+
+@pytest.mark.parametrize("iopath,wire,expected", [
+    # OpenSTA's single-corner form leaves the typical slot empty. Read at TYPICAL as written,
+    # Icarus applies no delay; the 6 ns cell delay must reach the bench and fail its 5 ns check.
+    ("(6::6)", "(0.5::0.5)", "FAIL"),
+    ("(1::1)", "(0.5::0.5)", "PASS"),
+    # Every delay zero: a zero-delay simulation is not SDF-annotated evidence.
+    ("(0:0:0)", "(0:0:0)", "NOT_MEASURED"),
+    # Disagreeing min/max with no typical value: no delay is invented for a nom corner.
+    ("(1::2)", "(0.5::0.5)", "NOT_MEASURED"),
+])
+def test_gls_nom_corner_simulates_the_sdf_delays_not_zero(tmp_path, iopath, wire, expected):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, iopath=iopath, wire=wire)
+    result = gls(project, directory, {"simulator": "icarus"}, Commands(directory), state=state, config=config)
+    row = result["native_steps"][0]
+    assert row["status"] == expected, result
+    if expected == "PASS":
+        assert row["sdf_nonzero_delays_applied"] > 0, row
+    if iopath == "(0:0:0)":
+        assert row["ran"] and "zero-delay" in row["detail"], row
+    if iopath == "(1::2)":
+        assert not row["ran"] and "cannot be read at TYPICAL" in row["detail"], row

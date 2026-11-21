@@ -1374,11 +1374,17 @@ def gls(project, directory, tool, commands, *, state, config):
     signal_netlist, signal_text, physical = Path(simulated), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
+    unreadable_sdfs = {}
     if arm.owns_timing:
         bound_sdfs = {}
         for corner, path in sdfs.items():
             source = Path(path).read_text()
             bound = native.bind_sdf_model_scopes(source, model_sources)
+            if native.corner_mtm(corner):
+                try:
+                    bound = native.fill_sdf_triples(bound, native.corner_mtm(corner))
+                except ValueError as exc:
+                    unreadable_sdfs[corner] = str(exc)
             if bound != source:
                 output = directory / "sdf" / corner / Path(path).name
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -1447,7 +1453,7 @@ def gls(project, directory, tool, commands, *, state, config):
         return future.result()
 
     def prepare_case(corner, sdf, bench, index):
-        mtm_spec = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
+        mtm_spec = native.corner_mtm(corner)
         work = directory / ("corner_" + str(index + 1))
         work.mkdir(parents=True, exist_ok=True)
         row = {"corner": corner, "testbench": str(bench), "status": "NOT_MEASURED",
@@ -1456,6 +1462,9 @@ def gls(project, directory, tool, commands, *, state, config):
         reports = []
         if mtm_spec is None:
             row["detail"] = f"Native SDF delay selection is unknown for corner {corner!r}."
+            return lambda: (row, reports, commands)
+        if corner in unreadable_sdfs:
+            row["detail"] = f"The corner's SDF cannot be read at {mtm_spec}: {unreadable_sdfs[corner]}."
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         clock_trace = None
@@ -1947,10 +1956,13 @@ def gls(project, directory, tool, commands, *, state, config):
             if severity_errors:
                 failures = max(failures or 0, severity_errors)
             applied = len(native._SDF_APPLIED_RE.findall(transcript))
+            nonzero = native.sdf_nonzero_delays(transcript)
             errors = len(native._SDF_ERROR_RE.findall(transcript))
             status = ("FAIL" if completed.returncode or errors or failures else
-                      "PASS" if (applied or not arm.owns_timing) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
-            detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else "")
+                      "PASS" if (nonzero or not arm.owns_timing) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
+            detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else
+                      "Icarus applied only zero SDF delays (a zero-delay simulation). "
+                      if not nonzero and arm.owns_timing else "")
             if clock_unmeasured:
                 detail += ("The Python suite has no supported setting for every native SDC clock. "
                            if bench.suffix == ".py" else
@@ -1995,7 +2007,7 @@ def gls(project, directory, tool, commands, *, state, config):
             if not arm.owns_timing:
                 row["simulation_mode"] = "zero_delay"
             else:
-                row.update(sdf_delays_applied=applied, sdf_errors=errors)
+                row.update(sdf_delays_applied=applied, sdf_nonzero_delays_applied=nonzero, sdf_errors=errors)
             row["commands"] = [{"tool": Path(record["command"][0]).name,
                                 "seconds": round(record["seconds"], 3)}
                                for record in commands.records]
