@@ -769,6 +769,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             # Only the records an assignment took leave the SDF; the simulator applies or refuses the rest.
             sdf_rest = _INTERCONNECT_RE.sub(lambda m: "" if m[2].replace("\\", "") in consumed else m[0],
                                             Path(sdf["path"]).read_text())
+            # A CELL left with no record is not valid SDF: drop the emptied block and cell.
+            sdf_rest = re.sub(r"\(\s*DELAY\s*\(\s*ABSOLUTE\s*\)\s*\)", "", sdf_rest)
+            sdf_rest = re.sub(r"\(\s*CELL\s*\(\s*CELLTYPE\s+\"[^\"]*\"\s*\)\s*\(\s*INSTANCE[^()]*\)\s*\)", "", sdf_rest)
             folded = len(consumed)
         netlist = directory / "transition_netlist.v"
         netlist.write_text(delayed)
