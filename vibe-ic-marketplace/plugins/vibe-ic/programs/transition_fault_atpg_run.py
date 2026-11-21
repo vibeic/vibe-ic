@@ -1768,6 +1768,8 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
     model_directory = _native_model_directory(project, tdf_dir)
     model_ports = _loc_model_ports(prim_in, prim_out, pairs)
     model_ports["capture_controls"] = dict(capture_controls or {})
+    # The cut these models' ports come from: a replay must read the same one.
+    model_ports["cut_netlist"] = str(cut_rel)
 
     base["sat_solver"] = "native default"
 

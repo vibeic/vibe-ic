@@ -423,3 +423,30 @@ module functional_logic(inout RAIL,RETURN); endmodule
         assert not (tmp_path / "patterns/pattern_replay.json").exists()
     finally:
         assert all(path.read_bytes() == contents for path, contents in before.items())
+
+
+def test_two_pattern_replay_reads_the_cut_its_models_were_generated_on(tmp_path, monkeypatch):
+    # Row 35 generates transition models on its own cut before the flow writes the canonical one:
+    # the replay refused with "needs the native cut-state port identities" (spm-dft v1.46.60).
+    import atpg_pattern_replay as replay
+    import transition_fault_atpg_run as tdf
+    metadata = {"format": "yosys_wavejson", "models": [{"path": "m.json"}]}
+    with pytest.raises(StepException, match="cut-state port identities"):
+        replay._two_pattern_vectors(tmp_path, None, metadata)
+    recorded = tmp_path / "reports/native/row/transition/atpg/cut_netlist.v"
+    recorded.parent.mkdir(parents=True)
+    recorded.write_text("RECORDED CUT")
+    read = []
+
+    def parse(text):
+        read.append(text)
+        raise RuntimeError("cut read")
+    monkeypatch.setattr(tdf, "parse_cut_ports", parse)
+    with pytest.raises(RuntimeError, match="cut read"):
+        replay._two_pattern_vectors(tmp_path, None, {**metadata, "cut_netlist": str(recorded.relative_to(tmp_path))})
+    assert read == ["RECORDED CUT"]
+    for bad in ("../outside/cut_netlist.v", str(recorded), 7):
+        with pytest.raises(StepException, match="unusable native cut view"):
+            replay._two_pattern_vectors(tmp_path, None, {**metadata, "cut_netlist": bad})
+    with pytest.raises(StepException, match="cut-state port identities"):
+        replay._two_pattern_vectors(tmp_path, None, {**metadata, "cut_netlist": "reports/missing/cut_netlist.v"})
