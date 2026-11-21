@@ -76,8 +76,12 @@ def replay_events(header: dict, vectors: Path) -> list:
     return events
 
 
-def replay_bench(header: dict, events_path: Path, dut_module: str) -> str:
-    """The Icarus replay bench of one pattern; the DUT instance is `dut` (pure)."""
+def replay_bench(header: dict, events_path: Path, dut_module: str, dut_ports=None) -> str:
+    """The Icarus replay bench of one pattern; the DUT instance is `dut` (pure).
+
+    With `dut_ports`, a bidirectional column the DUT does not have (a supply pin of
+    the RTL chip top that the final netlist carries no port for) is left
+    unconnected; a missing drive or expect column raises ValueError."""
     cols = header["columns"]
     drive, expect, bidir = (cols.get(k) or [] for k in ("drive", "expect", "bidir"))
     nd, ne, nb = (sum(c["width"] for c in cs) for cs in (drive, expect, bidir))
@@ -91,6 +95,10 @@ def replay_bench(header: dict, events_path: Path, dut_module: str) -> str:
             hi = offset[tag] - 1
             lo = offset[tag] - c["width"]
             offset[tag] = lo
+            if dut_ports is not None and c["name"] not in dut_ports:
+                if tag != "B":
+                    raise ValueError(f"the final netlist top has no port {c['name']!r} for a pattern column")
+                continue
             connections.append(f'.{c["name"]}({"bw" if tag == "B" else tag}[{hi}:{lo}])')
     return f'''`timescale {unit}/1{_NEXT[match[2]]}
 module {MODULE};
@@ -187,6 +195,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
         out.update(status="NOT_MEASURED", detail=f"Shipped ATE patterns not replayed: cell models incomplete "
                    f"(unresolved={unresolved[:8]}, clashes={closure['clashes'][:4]}).")
         return out
+    from _specrtl_common import parse_rtl_ports
+    ports = {port.name for port in parse_rtl_ports(text, top)[1] or []}
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound = {}
@@ -216,8 +226,12 @@ def run(project, directory, *, state, config, route=None) -> dict:
             for event in replay_events(header, project / header["vectors_file"]["path"]):
                 stream.write(f"{event[2]} {event[0]} " + " ".join(event[3:]) + "\n")
         bench = work / "replay_tb.v"
-        bench.write_text(native.inject_sdf_annotation(replay_bench(header, events, top), MODULE, "dut",
-                                                      "", runtime=True))
+        try:
+            text_bench = replay_bench(header, events, top, ports)
+        except ValueError as exc:
+            rows.append({"case": case, "status": "NOT_MEASURED", "detail": str(exc)})
+            continue
+        bench.write_text(native.inject_sdf_annotation(text_bench, MODULE, "dut", "", runtime=True))
         commands = Commands(work)
         built = commands.run(["iverilog", *native._IVERILOG_FLAGS.split(), "-s", MODULE, "-o",
                               work / "replay.vvp", bench, *models], cwd=work)

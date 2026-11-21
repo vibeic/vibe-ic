@@ -45,6 +45,14 @@ def test_the_bench_drives_the_netlist_top_by_its_columns(tmp_path):
     assert text.startswith("`timescale 1ps/1fs\nmodule vibeic_ate_replay;")
     assert "chip dut(.clk(D[2:2]), .a(D[1:0]), .y(E[0:0]));" in text
     assert "REPLAY_RESULT checks=%0d mismatches=%0d" in text
+    # A supply column the final netlist has no port for is left unconnected;
+    # a missing functional column is refused.
+    supplied = {**HEADER, "columns": {**HEADER["columns"], "bidir": [{"name": "VDD", "width": 1}]}}
+    text = R.replay_bench(supplied, tmp_path / "events.txt", "chip", {"clk", "a", "y"})
+    assert "chip dut(.clk(D[2:2]), .a(D[1:0]), .y(E[0:0]));" in text
+    import pytest
+    with pytest.raises(ValueError, match="no port 'a'"):
+        R.replay_bench(HEADER, tmp_path / "events.txt", "chip", {"clk", "y"})
 
 
 def _final(monkeypatch, shipped, errors=0):
