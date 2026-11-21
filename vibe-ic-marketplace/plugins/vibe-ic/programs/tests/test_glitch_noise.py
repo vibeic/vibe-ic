@@ -705,6 +705,7 @@ def test_unmodelled_aggressor_driver_is_an_ideal_source_with_its_edge(tmp_path):
     text, _, drivers = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", {"dff": ports["dff"], "inv": ports["inv"]},
                                    t_switch=6e-9, shifts={})
     assert "Xadrv0" in text
+    assert glitch.stepped_aggressors(case, parsed, libs, ports) == set()  # the window bound steps what the deck steps
     del ports["inv"]  # the aggressor's (and victim's) cell has no subcircuit
     assert "victim driver INV/Y" in glitch.deck_gap(case, parsed, libs, ports)
     ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ports["dff"]}
@@ -712,6 +713,7 @@ def test_unmodelled_aggressor_driver_is_an_ideal_source_with_its_edge(tmp_path):
     agg_spef["nets"]["aggr"]["driver"]["cell"] = "PADIN"
     text, _, _ = glitch.deck(case, agg_spef, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
     assert "VA0 asrc_0 0 EXP(0.0 5" in text and "Xadrv0" not in text and "R_aggr" not in text
+    assert glitch.stepped_aggressors(case, agg_spef, libs, ports) == {"aggr"}
 
 
 def test_linear_rc_bound_tier(tmp_path):
