@@ -770,8 +770,10 @@ The routed signal-integrity row runs the glitch-noise program
 (`glitch_noise.py`); read its result, do not redo it. Each quiet victim is
 judged at every receiver against that receiver's noise margin (the documents'
 margin, else the Liberty noise groups, else the PDK cell's DC transfer curve):
-1. the RC bound passes a victim that stays within margin even with every
-   aggressor at its steepest slope;
+1. the charge-sharing bound (sum over aggressors of swing x the largest
+   Cc / C at any victim node) passes a victim that stays within margin for
+   any aggressor edge; an RC value from OpenSTA slopes is not a bound alone
+   (a deck's near-step aggressor exceeded it 2.95x on Subservient IC);
 2. otherwise a PDK-cell ngspice deck with every aggressor aligned decides;
 3. only where that all-aligned deck fails a receiver, each aggressor is
    placed inside its own OpenSTA arrival window (same corner, every clock
