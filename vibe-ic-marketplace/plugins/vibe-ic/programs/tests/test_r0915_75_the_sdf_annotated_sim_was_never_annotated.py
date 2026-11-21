@@ -221,12 +221,13 @@ def test_one_nonzero_delay_among_zeros_is_annotated():
     assert SG.sdf_annotation_census(_ZERO * 3 + _APPLIED)["annotated"] is True
 
 
-def test_opensta_single_corner_triples_are_filled_for_every_slot():
+def test_opensta_single_corner_triples_are_filled_at_typical():
     text = "(IOPATH I Z (6.0::6.0) (0.1::0.1)) (INTERCONNECT a b.I (0.000::0.000))"
-    for mtm in ("MINIMUM", "TYPICAL", "MAXIMUM"):
-        filled = SG.fill_sdf_triples(text, mtm)
-        assert "(6.0:6.0:6.0)" in filled and "(0.1:0.1:0.1)" in filled
-        assert "(0.000:0.000:0.000)" in filled and "::" not in filled
+    filled = SG.fill_sdf_triples(text, "TYPICAL")
+    assert "(6.0:6.0:6.0)" in filled and "(0.1:0.1:0.1)" in filled
+    assert "(0.000:0.000:0.000)" in filled and "::" not in filled
+    # MINIMUM and MAXIMUM read their own explicit slot; nothing to fill.
+    assert SG.fill_sdf_triples(text, "MINIMUM") == SG.fill_sdf_triples(text, "MAXIMUM") == text
 
 
 def test_explicit_slot_is_kept_and_full_triples_are_untouched():
@@ -262,3 +263,12 @@ def test_tool_arm_corner_with_only_zero_delays_is_not_annotated(tmp_path):
     corner = SG.judge_tool_arm(folder, {"cases": [{"id": "functional"}]})["corners"]["nom_tt"]
     assert corner["delays_applied"] == 5 and corner["nonzero_delays_applied"] == 0
     assert "SDF_NOT_ANNOTATED" in corner["reasons"] and corner["verdict"] != "PASS"
+
+
+def test_opensta_header_strings_are_left_alone():
+    header = ('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (VOLTAGE 1.800::1.800)\n'
+              ' (PROCESS "1.000::1.000") (TEMPERATURE 25.000::25.000) (TIMESCALE 1ns)\n'
+              ' (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (0.2::0.2) (0.3::0.3))))))\n')
+    filled = SG.fill_sdf_triples(header, "TYPICAL")
+    assert '(PROCESS "1.000::1.000")' in filled
+    assert "(IOPATH I Z (0.2:0.2:0.2) (0.3:0.3:0.3))" in filled

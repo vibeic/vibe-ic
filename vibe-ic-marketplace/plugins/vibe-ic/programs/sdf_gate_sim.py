@@ -859,7 +859,11 @@ def fill_sdf_triples(sdf_text, mtm):
             raise ValueError(f"SDF triple {match[0]} has no {mtm} value")
         value = given.pop()
         return f"({value}:{value}:{value})"
-    return re.sub(r"\(([^()]*:[^()]*:[^()]*)\)", fill, sdf_text)
+    number = r"\s*(?:-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)?\s*"
+    # Numeric triples only: OpenSTA's header `(PROCESS "1.000::1.000")` is a quoted string.
+    return re.sub(rf"\(({number}:{number}:{number})\)", fill, sdf_text)
+
+
 _SDF_MODPATH_FAIL_RE = re.compile(
     r"^SDF ERROR:.*Unable to match ModPath", re.M)
 #: Every record the simulator refused, of any kind (an unmatched ModPath, an
