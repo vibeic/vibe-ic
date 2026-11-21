@@ -286,6 +286,10 @@ def run(project, directory, tool, commands, *, state, config):
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
         + ' Failure counts cover completed runs only.')
+    import gls_synchronizer_convention as first_stage
+    relieved, disclosed = first_stage.row_disclosure(rows)
+    combined['metrics'].update(relieved)
+    combined['detail'] = disclosed + combined['detail']
     combined.update(ran=any(row['ran'] for row in rows),
                     exit_code=next((result.get('exit_code') for result in results if result.get('exit_code')), 0),
                     native_steps=rows)

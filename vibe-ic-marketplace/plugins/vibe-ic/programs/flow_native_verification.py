@@ -1890,9 +1890,24 @@ def gls(project, directory, tool, commands, *, state, config):
                 reports.append(injected)
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])
+                first_stages, first_stage_list = {}, None
+                if arm.owns_timing and not compiled_simulator and instance:
+                    import gls_synchronizer_convention as first_stage
+                    first_stages = first_stage.qualified_first_stages(project)
+                    if first_stages["records"]:
+                        first_stages = first_stage.bind(first_stages, signal_text, Path(signal_netlist))
+                    if first_stages["records"]:
+                        first_stage_list = work / "synchroniser_first_stages.txt"
+                        first_stages["names"] = first_stage.write_list(
+                            first_stages["records"], module[1], instance, first_stage_list)
+                        reports.append(first_stage_list)
+                        invocation.append(first_stage.OPTION + str(first_stage_list))
                 completed = (commands.run(invocation, cwd=work)
                              if built is not None and not built.returncode else built)
                 transcript = completed.stdout + completed.stderr if completed is not None else ""
+                if first_stages:
+                    row["synchroniser_first_stage"] = first_stage.observe(
+                        transcript, first_stages, first_stages.get("names", []), first_stage_list)
                 verdict = native.parse_l10_case_stdout(transcript)
                 passed, total = verdict["passed"], verdict["total"]
                 failures = total - passed if verdict["verdict"] else None
@@ -1944,10 +1959,29 @@ def gls(project, directory, tool, commands, *, state, config):
                 detail += row["clock_observation"]["detail"] + " "
             if failures is None:
                 detail += "No native self-check or complete JUnit functional verdict was produced. "
+            convention = row.get("synchroniser_first_stage") or {}
+            if convention.get("applied"):
+                detail += (f"Convention {convention['label']} ({convention['convention']}) applied: D-pin "
+                           f"$setup/$hold notifiers off on {convention['instances_applied']} CDC-qualified "
+                           f"first-stage synchroniser flop(s) ({convention['first_stage_violations']} "
+                           "timing-check violation(s) observed there). ")
+            if compiled_simulator:
+                timing = "Compiled functional replay; SDF is checked by the separate Icarus arm."
+            elif "TIMINGCHECK not supported" in transcript:
+                timing = "This Icarus does not execute SDF timing checks; setup/hold remain STA checks."
+            elif errors:
+                timing = (f"Icarus executes timing checks, but {errors} SDF annotation error(s) leave "
+                          "some checks without their SDF limit.")
+            else:
+                annotated = len(re.findall(r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
+                                           transcript, re.M))
+                unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit", transcript)
+                timing = ((f"Icarus annotated {annotated} timing-check limit(s) from the SDF"
+                           + (" (checks without an SDF limit disabled: "
+                              + ", ".join(f"{n} ${k}" for n, k in unsupplied) + ")" if unsupplied else "") + ".")
+                          if annotated else "Icarus SDF timing replay; the annotator reported no timing-check limit.")
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
-                       passed=passed, failures=failures,
-                       detail=detail + ("Compiled functional replay; SDF is checked by the separate Icarus arm."
-                           if compiled_simulator else "Icarus does not implement SDF timing checks; setup/hold remain STA checks."))
+                       passed=passed, failures=failures, detail=detail + timing)
             if activity := row.get("activity"):
                 from sim_activity_dump import MANIFEST, write_json, vcd_scopes, completion_record
                 activity["status"] = status
@@ -2017,6 +2051,11 @@ def gls(project, directory, tool, commands, *, state, config):
          if incomplete else "The full existing suite is replayed. ")
         + "No timing annotation means NOT_MEASURED.")
     result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
+    if not compiled_simulator:
+        import gls_synchronizer_convention as first_stage
+        relieved, disclosed = first_stage.row_disclosure(rows)
+        result["metrics"].update(relieved)
+        result["detail"] = disclosed + result["detail"]
     if compiled_simulator:
         result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
     return result

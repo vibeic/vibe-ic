@@ -334,5 +334,27 @@
       "OpenTitan Comportability Specification (doc/contributing/hw/comportability/README.md), Clocking: \"Each dictionary (called a clocking item) defines a clock and reset signal.\" \"Resets within the design are asynchronous active low\"; examples rst_fixed_n, rst_n, rst_lowpower_n."
     ],
     "disclosure": "Phase 1 marks each such reset with semantic_provenance polarity {kind: convention, rule: reset_port_naming}; the X-after-reset detail names every reset it held under this convention."
+  },
+  "gls_synchroniser_first_stage": {
+    "authority": "Leader ruling 2026-11-20 (PWM4 IP rows 29/41 on image 0.5.6, option A): a recorded convention of SDF gate-level simulation, not a waiver.",
+    "convention": "In SDF gate-level simulation, the D-pin $setup/$hold checks of the first flop of a two-flop synchroniser that samples an input the design declares asynchronous keep running and are reported, but a violation does not toggle the cell's notifier, so the flop takes the newly sampled value instead of X. Its reset recovery/removal and clock width/period checks, the second stage and every other flop keep their notifiers, so a reset violation or a failure to synchronise still shows. Deviation from the cited practice, disclosed: Vivado's ASYNC_REG retains the register's previous value on a violation, while this implementation takes the new value; both replace X with a 0/1 value the second stage must tolerate, and neither models the metastable resolution time, so the simulated value may not match silicon (UG900).",
+    "selection": "Only async_input_synchronisers records of cdc.json written by the implemented_netlist_cdc_and_rdc row when it PASSed with a complete traversal: an L9 top port with timing_class asynchronous and timing_class_sources, captured with no logic between by exactly one flop in the destination domain, whose Q has exactly one raw sink in the netlist (following buffers only): the D of one second-stage flop of the same clock and edge, directly or through that flop's own hold/reset mux data arm. Any other sink (logic, a synchronous-reset select, a gated clock, a memory or black-box pin, an output port) rejects the candidate. Declared ports also feed the CDC unsynchronised-input check, so a declared input captured through logic or without a second stage FAILs that row. Each record is re-checked in the simulated netlist: the relieved pin is the single pin of the instance whose net reaches the declared port through single-input cells, and the instance's output reaches only the recorded second-stage instance; otherwise it is not relieved. Bus ports are never relieved (the binding is by port name and fails closed on bit-selected nets). A name or an async_reg attribute alone never selects a flop; without the CDC record nothing is relieved.",
+    "mechanism": "vvp -tchk-notifier-off=<list> (vibeic/iverilog fix/sdf-timing-check-limits): each list line is 'instance data_pin'; only that instance's $setup/$hold checks on that data pin are relieved. Cell models and the SDF are unchanged. A simulator without the option prints no acknowledgement and the replay is the unexempted one.",
+    "source": [
+      {
+        "document": "AMD, Vivado Design Suite User Guide: Logic Simulation (UG900), 'Disabling X Propagation for Synchronous Elements', https://docs.amd.com/r/2024.1-English/ug900-vivado-logic-simulation/Disabling-X-Propagation-for-Synchronous-Elements",
+        "statement": "When a timing violation occurs on a register in timing simulation its output goes to X; X propagation can be disabled for registers on asynchronous paths with the ASYNC_REG property. When X propagation is disabled, the previous value is retained at the output of the register. Use it only if you cannot otherwise avoid timing violations; it might yield simulation results that do not match the silicon behavior."
+      },
+      {
+        "document": "R. Ginosar, Metastability and Synchronizers: A Tutorial, IEEE Design & Test of Computers 28(5), 2011, https://doi.org/10.1109/MDT.2011.113",
+        "statement": "Background only: the first flip-flop of a synchroniser sampling an asynchronous input may go metastable; the following stage gives it time to resolve."
+      }
+    ],
+    "label": "first-stage synchroniser D-pin notifier off in SDF GLS (convention)",
+    "consumers": [
+      "candidate_gate_level_simulation",
+      "final_sdf_gate_level_replay"
+    ],
+    "disclosure": "Each Icarus GLS run carries synchroniser_first_stage (instances, data pins, CDC records, the CDC and simulated netlist paths, list file, whether applied, checks affected, violations observed on the relieved pins, unbound records). The row detail names the convention, the relieved flops and the cdc.json, and native_metrics carry synchroniser_first_stage_relieved_flops and synchroniser_first_stage_violations."
   }
 }

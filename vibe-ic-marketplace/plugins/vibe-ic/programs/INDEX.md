@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 735
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 735)
+- **Total programs (excluding helpers / shims):** 736
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 736)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 734 |
+| `any` | 735 |
 
 ## Alphabetical listing
 
@@ -354,6 +354,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `gf_synth` | any | — | Emit input-specified finite-field multiplication structures, or return None. |
 | `glitch_noise` | any | — | Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty. |
 | `glitch_repair_loop` | any | — | Closed loop from the glitch check back into post-route repair. |
+| `gls_synchronizer_convention` | any | — | First-stage synchroniser flops in SDF gate-level simulation (convention). |
 | `gls_workload` | any | — | gls_workload |
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
 | `gshare_predictor_synth` | any | — | Emit a gshare predictor from explicit indexing and state-update facts. |
@@ -787,7 +788,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (734 programs)
+### `any` (735 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1117,6 +1118,7 @@ _(no programs in this group)_
 - `gf_synth` — Emit input-specified finite-field multiplication structures, or return None.
 - `glitch_noise` — Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 - `glitch_repair_loop` — Closed loop from the glitch check back into post-route repair.
+- `gls_synchronizer_convention` — First-stage synchroniser flops in SDF gate-level simulation (convention).
 - `gls_workload` — gls_workload
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
 - `gshare_predictor_synth` — Emit a gshare predictor from explicit indexing and state-update facts.

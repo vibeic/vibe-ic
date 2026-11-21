@@ -1320,6 +1320,129 @@ def async_input_findings(nl: Netlist, is_candidate,
     return findings
 
 
+def netlist_instance(cell_name: str) -> str:
+    """The implemented-netlist instance that owns a flattened Liberty flop.
+
+    The implemented row reads each Liberty cell's function and flattens it, so
+    the flop of instance ``_2138_`` is ``$flatten\\_2138_.$auto$...create_ff$N``.
+    Other names are returned unchanged.
+    """
+    if not cell_name.startswith("$flatten"):
+        return cell_name
+    owner = cell_name[len("$flatten"):].lstrip("\\")
+    cut = owner.rfind(".$")
+    return owner[:cut] if cut > 0 else owner
+
+
+def _raw_sinks(nl: Netlist, bit, limit: int = 64) -> List[Tuple[str, str]]:
+    """Every (cell, input pin) reading `bit`, following $buf/$pos only; an
+    output port reading it is ("<port>", name)."""
+    sinks: List[Tuple[str, str]] = []
+    frontier, seen = [bit], {bit}
+    while frontier and limit:
+        limit -= 1
+        current = frontier.pop()
+        for name, (direction, bits) in nl.ports.items():
+            if direction in ("output", "inout") and current in bits:
+                sinks.append(("<port>", name))
+        for cell_name, cell in nl.cells.items():
+            directions = cell.get("port_directions", {})
+            for pin, bits in cell.get("connections", {}).items():
+                if current not in bits or directions.get(pin, "output" if pin in _OUTPUT_PORTS else "input") != "input":
+                    continue
+                if cell["type"] in ("$buf", "$pos", "$_BUF_"):
+                    for out in cell["connections"].get("Y", []):
+                        if out not in seen:
+                            seen.add(out)
+                            frontier.append(out)
+                else:
+                    sinks.append((cell_name, pin))
+    return sinks
+
+
+def _only_feeds_d_of(nl: Netlist, bit, flop: Flop) -> bool:
+    """`bit` has exactly one raw sink: `flop`'s D, directly or through the data
+    arm of a mux whose output in turn feeds only that D."""
+    sinks = _raw_sinks(nl, bit)
+    if len(sinks) != 1:
+        return False
+    cell_name, pin = sinks[0]
+    if cell_name == flop.name:
+        return pin == "D"
+    cell = nl.cells.get(cell_name, {})
+    if cell.get("type") in ("$mux", "$_MUX_") and pin in ("A", "B") and len(cell["connections"].get("Y", [])) == 1:
+        return _only_feeds_d_of(nl, cell["connections"]["Y"][0], flop)
+    return False
+
+
+def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
+                                       lookup: Optional[_LookupSnapshot] = None,
+                                       rejected: Optional[List[dict]] = None) -> List[dict]:
+    """Two-flop synchronisers on input ports the design declares asynchronous.
+
+    `declared` maps a top-level port name to the sources of its structured
+    declaration (L9 ``timing_class: asynchronous``); a name never qualifies a
+    port. A record is a first-stage flop whose D samples the port bit with no
+    logic between (``direct_source``: buffers, and a mux arm that is a constant
+    or the flop's own Q) and whose Q has exactly one raw sink in the netlist
+    (following $buf/$pos only): the D of one second-stage flop of the same
+    clock domain and edge, directly or through that flop's own hold/reset mux
+    data arm. Any other sink (logic, a reset select, a gated clock, a memory
+    or black-box pin, an output port) rejects the candidate. A port bit captured by more
+    than one first stage in a domain (divergent synchronisation) yields no
+    record. Candidates that fail are appended to `rejected` with the reason.
+    """
+    lookup = lookup or _LookupSnapshot(nl)
+    clock_or_reset = {nl.root(f.clk) for f in nl.flops} | \
+        {nl.root(f.arst) for f in nl.flops if f.arst is not None}
+    outputs = [b for _n, (d, bits) in nl.ports.items() if d in ("output", "inout") for b in bits]
+    output_q = lookup.cone(outputs)[0] if outputs else set()
+    rejected = rejected if rejected is not None else []
+    records: List[dict] = []
+    for name, (direction, bits) in sorted(nl.ports.items()):
+        if direction not in ("input", "inout") or not declared.get(name):
+            continue
+        for port_index, bit in enumerate(bits):
+            if bit in clock_or_reset:
+                continue
+            by_domain: Dict[str, List[Tuple[Flop, int]]] = {}
+            for flop, index, direct in _consumers(nl, bit, lookup):
+                if direct:
+                    by_domain.setdefault(lookup.domain(flop), []).append((flop, index))
+            for domain, captures in sorted(by_domain.items()):
+                where = {"port": name, "port_bit_index": port_index, "to_domain": domain,
+                         "stage1_labels": [lookup.label(f) for f, _i in captures]}
+                if len(captures) != 1:
+                    rejected.append({**where, "reason": "the port bit is captured by more than one flop in the domain"})
+                    continue
+                flop, index = captures[0]
+                q_bit = flop.q[index]
+                stage2 = lookup.sync_stage2_flops(flop, index, domain)
+                readers = _consumers(nl, q_bit, lookup)
+                reason = ("no second-stage flop" if not stage2 else
+                          "the first stage has a sink other than one second-stage D" if (
+                              len(stage2) != 1 or not _only_feeds_d_of(nl, q_bit, stage2[0][0])) else
+                          "the first stage feeds more than one flop or logic" if (
+                              len(stage2) != 1 or len(readers) != 1 or not readers[0][2]
+                              or readers[0][0] is not stage2[0][0]) else
+                          "the first stage drives a clock or reset" if q_bit in {
+                              nl.root(f.clk) for f in nl.flops} | {
+                              nl.root(f.arst) for f in nl.flops if f.arst is not None} else
+                          "the first stage reaches an output port" if q_bit in output_q else None)
+                if reason:
+                    rejected.append({**where, "stage1_cell": flop.name, "reason": reason})
+                    continue
+                second = stage2[0][0]
+                records.append({
+                    "port": name, "port_bit_index": port_index, "to_domain": domain,
+                    "stage1_cell": flop.name, "stage1_instance": netlist_instance(flop.name),
+                    "stage1_d_index": index, "stage1_label": lookup.label(flop),
+                    "stage2_cells": [second.name], "stage2_instances": [netlist_instance(second.name)],
+                    "stage2_labels": [lookup.label(second)],
+                    "declaration_sources": declared[name]})
+    return records
+
+
 def reset_role_candidates(nl: Netlist) -> List[dict]:
     """Intrinsic pre-adoption census; reviewed roles never erase requests."""
     return [{"state": f.name, "label": f.label, "q": f.q,
