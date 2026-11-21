@@ -515,7 +515,7 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config):
+def small_delay(project, directory, *, config, state=None):
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
@@ -545,12 +545,75 @@ def small_delay(project, directory, *, config):
     metrics["sdd_model_scope"] = "plugin estimate only; margin/slack is not native fault coverage"
     missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
                or code == 0 and not _coverage_number(data.get("sdd_slack_weighted_coverage_pct")))
-    status = "NOT_MEASURED" if missing or code == 0 else "FAIL"
-    return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],
+    # The estimate step reports its own run; native SDD coverage is the Icarus step's.
+    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
+    estimate = "Plugin margin/slack estimate (diagnostic only). " + "; ".join(data.get("reasons", []))
+    steps = [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}]
+    origin = ("declared sdd_margin_ns" if margin is not None else
+              "declared sdd_margin_fraction x clock period" if fraction is not None else
+              f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
+    native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
+                                                              margin_ns=float(data.get("margin_ns") or 0))
+    native["sdd_native_small_delay_source"] = origin
+    native_detail = f"Small-delay size {data.get('margin_ns')} ns from the {origin}. " + native_detail
+    metrics.update(native)
+    if "sdd_graded_fault_coverage" not in native:
+        # No native coverage number: the row cannot pass on the estimate.
+        native_steps = native_steps or [{"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None,
+                                         "status": "NOT_MEASURED", "detail": native_detail}]
+        native_steps = [{**item, "status": "NOT_MEASURED"} if item["status"] == "PASS" else item
+                        for item in native_steps]
+    failed = status == "FAIL" or any(item["status"] == "FAIL" for item in native_steps)
+    return {"ran": True, "exit_code": 1 if failed else 0, "metrics": metrics,
+            "reports": [str(source), str(report), *map(str, Path(directory).rglob("production_test_grade.json"))],
             "tool_seconds": time.perf_counter() - started,
-            "native_steps": [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}],
-            "detail": "Plugin margin/slack estimate only; native SDD fault coverage NOT_MEASURED. "
-                      + "; ".join(data.get("reasons", []))}
+            "native_steps": [*steps, *native_steps],
+            "detail": native_detail + " " + estimate}
+
+
+def _native_small_delay(project, directory, *, state, config, margin_ns):
+    """Native SDD fault coverage: transition patterns generated on this implementation, written as
+    the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
+    delay of the disclosed margin at every transition fault site of the chip pins."""
+    corner = config.get("DEFAULT_CORNER")
+    sdfs = state.get("sdf") if isinstance(state.get("sdf"), dict) else {}
+    mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
+    step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    if not state.get("nl") or corner not in sdfs or not Path(str(sdfs[corner])).is_file() or mtm is None or margin_ns <= 0:
+        step["detail"] = (f"Native SDD fault simulation needs the implementation netlist, the default corner's "
+                          f"({corner}) SDF and a positive small-delay margin; margin {margin_ns} ns, "
+                          f"SDF corners {sorted(sdfs)}.")
+        return {}, [step], step["detail"]
+    from librelane.steps import StepException
+
+    folder = Path(directory) / "transition"
+    try:
+        (folder / "atpg").mkdir(parents=True)
+        generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False)
+        failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
+        report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
+        if failed or report.get("verdict") != "PASS":
+            raise StepException(f"transition ATPG on this implementation: verdict {report.get('verdict')}")
+        serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
+                                                   model="transition", report=report)
+        expanded = [path for path in sorted(folder.rglob("native_stil_expanded.json"))
+                    if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
+        if serial_steps or len(expanded) != 1:
+            raise StepException("serial transition STIL not produced and read back: " + serial_detail)
+    except (StepException, OSError, ValueError, KeyError) as exc:
+        step["detail"] = f"Native SDD fault simulation has no tester pattern set: {exc}"
+        return {}, [step], step["detail"]
+    chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", [])
+             for cell in item.get("cells", [])]
+    graded, steps, detail = _grade_production_set(
+        expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
+        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm})
+    steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
+    metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
+    if _coverage_number(metrics.get("sdd_native_coverage_lower")):
+        metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
+    return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
+                            + detail.replace("Production transition set", "transition set"))
 
 
 def _stuck_at_stil_export(project, directory, *, state, config):
@@ -915,7 +978,7 @@ def _production_test_grading(project, directory, *, state, config):
 
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
-                          model="stuck_at"):
+                          model="stuck_at", delay_ps=None, sdf=None):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -945,7 +1008,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     logic = grader.liberty_logic(libraries)
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
-                          jobs=jobs, logic=logic, fresh=fresh, model=model)
+                          jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf)
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
@@ -1076,7 +1139,8 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
     report["structural_classes"] = left
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     step.update(ran=True, exit_code=0, status="PASS")
-    delay_ns = report["gross_delay_ps"] / 1000
+    gross = "gross_delay_ps" in report
+    delay_ns = report["gross_delay_ps" if gross else "small_delay_ps"] / 1000
     metrics = {"production_test_transition_faults": report["faults"],
                "production_test_transition_detected": report["detected"],
                "production_test_transition_possibly_detected": report["possibly_detected"],
@@ -1084,11 +1148,12 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
                "production_test_transition_fault_coverage": report["fault_coverage_pct"],
                "production_test_transition_undetectable_in_design": design,
                "production_test_transition_not_classified": not_proven,
-               "production_test_transition_gross_delay_ns": delay_ns,
+               "production_test_transition_" + ("gross" if gross else "small") + "_delay_ns": delay_ns,
                "production_test_transition_coverage_lower": lower,
                "production_test_transition_coverage_upper": upper}
     detail = (f"Production transition set graded at the chip pins: {report['detected']} of {report['faults']} "
-              f"slow-to-rise/slow-to-fall faults (gross delay {delay_ns} ns) detected "
+              f"slow-to-rise/slow-to-fall faults ({'gross' if gross else 'small'} delay {delay_ns} ns"
+              + (f", SDF {report['sdf']['mtm']} delays" if report.get("sdf") else "") + ") detected "
               f"({report['possibly_detected']} possibly); undetectable in the design {design}; "
               f"sites without a delay element {len(report['not_modeled_sites'])} (their faults not credited); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %.")

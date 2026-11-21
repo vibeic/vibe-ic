@@ -1033,3 +1033,162 @@ def test_a_transition_target_is_judged_on_the_transition_bounds(tmp_path, monkey
     failed = flow_atpg.declared_production_test_checks(tmp_path, metrics={
         "production_test_transition_grading_failed": 1})
     assert failed[0]["limit"] is None and "did not complete" in failed[0]["missing"]
+
+
+SDF_MODELS = """`timescale 1ns/1ps
+module BUF(input I, output Z); buf (Z, I); specify (I => Z) = (0.01, 0.01); endspecify endmodule
+module DFF(input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
+"""
+
+SDF_TEXT = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER .) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE
+   (INTERCONNECT clk f0.CLK (0.000::0.000)) (INTERCONNECT d b0.I (0.000::0.000))
+   (INTERCONNECT b0.Z f0.D (0.000::0.000)) (INTERCONNECT f0.Q b1.I (0.000::0.000)))))
+ (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0::2.0) (2.0::2.0)))))
+)
+"""
+
+
+@pytest.mark.parametrize("defect_ps,detected", [(3000, True), (1000, False)])
+def test_small_delay_faults_are_graded_against_the_sdf_slack(tmp_path, defect_ps, detected):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SDF_MODELS)
+    (tmp_path / "chip.v").write_text(SEQ_NETLIST)
+    (tmp_path / "chip.sdf").write_text(SDF_TEXT)
+    native = {"signals": [{"name": '"clk"', "role": "In"}, {"name": '"d"', "role": "In"}, {"name": '"q"', "role": "Out"}],
+              "cycles": [_seq_cycle("0", "L"), _seq_cycle("0", "L"), _seq_cycle("1", "H"), _seq_cycle("1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
+                          sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
+    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()
+    if not (report["status"] == "PASS" and report["sdf_delays_applied"] > 0):
+        pytest.fail(report.get("detail", "") + "\n" + "\n".join(l for l in golden.splitlines() if "SDF" in l)[:4000],
+                    pytrace=False)
+    assert report["sdf_errors"] == 0
+    # d rises at 21 ns, b0 adds 2 ns of SDF delay, the capture edge is at 25 ns: 2 ns of slack.
+    assert report["small_delay_ps"] == defect_ps
+    assert ("b0.I str" in report["classes"]["detected"]) is detected
+
+
+def test_row_35_passes_on_native_small_delay_coverage_and_keeps_the_estimate(tmp_path, monkeypatch):
+    import sdd_atpg_run as producer
+    source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("{}")
+    monkeypatch.setattr(producer, "run_sdd_atpg", lambda project, args, extra: (0, {
+        "verdict": "PASS", "sdd_slack_weighted_coverage_pct": 11.6, "margin_ns": 2.4}))
+    seen = {}
+
+    def native(project, directory, *, state, config, margin_ns):
+        seen["margin_ns"] = margin_ns
+        return ({"sdd_native_coverage_lower": 12.5, "sdd_graded_fault_coverage": 12.5},
+                [{"name": "Icarus.SmallDelayFaultGrade", "ran": True, "exit_code": 0, "status": "PASS"}], "graded.")
+    monkeypatch.setattr(flow_atpg, "_native_small_delay", native)
+    directory = tmp_path / "sdd"
+    directory.mkdir()
+    result = flow_atpg.small_delay(tmp_path, directory, config={"CLOCK_PORT": "clk", "DESIGN_NAME": "unit"},
+                                   state={"nl": "x"})
+    assert seen["margin_ns"] == 2.4 and result["metrics"]["sdd_graded_fault_coverage"] == 12.5
+    assert result["metrics"]["sdd_slack_weighted_coverage_pct"] == 11.6
+    assert [step["status"] for step in result["native_steps"]] == ["PASS", "PASS"] and result["exit_code"] == 0
+
+
+def test_row_35_without_a_native_coverage_number_stays_not_measured(tmp_path, monkeypatch):
+    import sdd_atpg_run as producer
+    source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("{}")
+    monkeypatch.setattr(producer, "run_sdd_atpg", lambda project, args, extra: (0, {
+        "verdict": "PASS", "sdd_slack_weighted_coverage_pct": 11.6, "margin_ns": 2.4}))
+    monkeypatch.setattr(flow_atpg, "_native_small_delay", lambda *a, **k: (
+        {}, [{"name": "Icarus.SmallDelayFaultGrade", "ran": True, "exit_code": 0, "status": "PASS"}], "x"))
+    directory = tmp_path / "sdd"
+    directory.mkdir()
+    result = flow_atpg.small_delay(tmp_path, directory, config={"CLOCK_PORT": "clk", "DESIGN_NAME": "unit"})
+    assert "sdd_graded_fault_coverage" not in result["metrics"]
+    assert result["native_steps"][-1]["status"] == "NOT_MEASURED"
+
+
+def test_native_small_delay_needs_the_default_corner_sdf(tmp_path):
+    metrics, steps, detail = flow_atpg._native_small_delay(
+        tmp_path, tmp_path, state={"nl": str(tmp_path / "x.v"), "sdf": {"max_ss": str(tmp_path / "a.sdf")}},
+        config={"DEFAULT_CORNER": "nom_tt_025C_5v00"}, margin_ns=2.4)
+    assert metrics == {} and steps[0]["status"] == "NOT_MEASURED" and "nom_tt_025C_5v00" in detail
+
+
+SDF_CLOCK_WIRE = SDF_TEXT.replace("clk f0.CLK (0.000::0.000)", "clk f0.CLK (1.500::1.500)")
+
+
+def _sdf_grade(tmp_path, sdf_text, defect_ps):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SDF_MODELS)
+    (tmp_path / "chip.v").write_text(SEQ_NETLIST)
+    (tmp_path / "chip.sdf").write_text(sdf_text)
+    native = {"signals": [{"name": '"clk"', "role": "In"}, {"name": '"d"', "role": "In"}, {"name": '"q"', "role": "Out"}],
+              "cycles": [_seq_cycle("0", "L"), _seq_cycle("0", "L"), _seq_cycle("1", "H"), _seq_cycle("1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
+                          sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
+    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()
+    return report, "\n".join(line for line in golden.splitlines() if "SDF" in line)[:4000]
+
+
+def test_interconnect_delays_reach_the_rewired_clock_and_data_pins(tmp_path):
+    # The clock wire delays the capture to 26.5 ns; d's edge reaches f0.D at 21 + 2 + 3 (defect) = 26 ns.
+    # Were the INTERCONNECT on the rerouted clock pin dropped, capture stays at 25 ns and the defect is detected.
+    report, golden = _sdf_grade(tmp_path, SDF_CLOCK_WIRE, 3000)
+    if not (report["status"] == "PASS" and report["sdf_errors"] == 0):
+        pytest.fail(report.get("detail", "") + "\n" + golden, pytrace=False)
+    assert report["sdf_delays_applied"] >= 3, golden
+    assert "b0.I str" not in report["classes"]["detected"]
+
+
+def test_a_refused_sdf_record_fails_the_small_delay_grading(tmp_path):
+    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(INTERCONNECT d b0.I", "(INTERCONNECT d nowhere.I"), 3000)
+    assert report["status"] == "FAIL" and report["sdf_errors"] >= 1, (report.get("detail"), golden)
+    assert "classes" not in report and report["sdf_error_lines"]
+
+
+def test_interconnect_delays_are_read_per_load_pin_at_the_selected_corner():
+    sdf = SDF_CLOCK_WIRE + '(INTERCONNECT a u\\\\[3\\\\].A (1.0:2.0:3.0) (4.0:5.0:6.0))\n(INTERCONNECT a v.B (1.0::2.0))'
+    delays = grader.interconnect_delays(sdf, "TYPICAL")
+    assert delays["f0.CLK"] == (1500, 1500) and delays["f0.D"] == (0, 0)
+    assert delays["u[3].A"] == (2000, 5000)
+    assert "v.B" not in delays            # no typical value and min != max: left to the simulator
+    _ports, sites = grader.fault_sites(SEQ_NETLIST, "chip")
+    consumed = set()
+    text, _ = grader.transition_netlist(SEQ_NETLIST, "chip", SEQ_LOGIC, sites, 3000, delays, consumed)
+    assert {"f0.CLK", "f0.D"} <= consumed and "u[3].A" not in consumed
+    assert re.search(r"assign #\(\([^)]*\) \? 4500 : 1500, \([^)]*\) \? 4500 : 1500\) __pin_\d+ = clk;", text)
+
+
+def test_cell_iopath_delays_reach_the_grading_bench(tmp_path):
+    # A 6 ns buffer puts d's rise (21 ns) after the 25 ns capture: the fault-free replay itself must miss it.
+    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(2.0::2.0) (2.0::2.0)", "(6.0::6.0) (6.0::6.0)"), 1000)
+    if report["status"] != "FAIL" or "fault-free replay does not match" not in report.get("detail", ""):
+        pytest.fail(f"{report.get('status')}: {report.get('detail')}\n{golden}", pytrace=False)
+
+
+def test_an_empty_typical_slot_takes_the_agreeing_corner_values():
+    assert grader.fill_sdf_triples("(IOPATH I Z (6.0::6.0) ())", "TYPICAL") == "(IOPATH I Z (6.0:6.0:6.0) ())"
+    with pytest.raises(ValueError):
+        grader.fill_sdf_triples("(IOPATH I Z (1.0::2.0))", "TYPICAL")
+
+
+@pytest.mark.parametrize("header,expected", [("(TIMESCALE 1ps)", (2, 5)), ("(TIMESCALE 100ps)", (200, 500)),
+                                             ("(TIMESCALE 10 ns)", (20000, 50000)), ("", (2000, 5000))])
+def test_interconnect_delays_follow_the_sdf_timescale(header, expected):
+    sdf = f'(DELAYFILE (SDFVERSION "3.0") {header} (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE ' \
+          '(INTERCONNECT a u.A (2.0::2.0) (5.0::5.0))))))'
+    assert grader.interconnect_delays(sdf, "TYPICAL")["u.A"] == expected
+
+
+def test_an_unreadable_sdf_timescale_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="TIMESCALE"):
+        grader.interconnect_delays('(DELAYFILE (TIMESCALE 3 furlongs))', "TYPICAL")

@@ -122,7 +122,71 @@ def branch_netlist(netlist_text, top, logic):
     return text, branches
 
 
-def transition_netlist(netlist_text, top, logic, sites, delay_ps):
+_INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\s+(\S+)\s+(\S+)\s+((?:\([^()]*\)\s*){1,3})\)")
+
+
+def fill_sdf_triples(sdf_text, mtm):
+    """OpenSTA writes one corner's SDF as `(min::max)`, with the typical slot empty; Icarus then
+    applies nothing at TYPICAL. Fill the empty slot when the given values agree; a triple whose
+    selected slot is empty and whose other values differ cannot be read at `mtm` (raises)."""
+    pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
+
+    def fill(match):
+        parts = [part.strip() for part in match[1].split(":")]
+        if parts[pick]:
+            return match[0]
+        given = {part for part in parts if part}
+        if not given:
+            return match[0]                      # `()`: no delay given, as written
+        if len({float(part) for part in given}) != 1:
+            raise ValueError(f"SDF triple {match[0]} has no {mtm} value")
+        value = given.pop()
+        return f"({value}:{value}:{value})"
+    return re.sub(r"\(([^()]*:[^()]*:[^()]*)\)", fill, sdf_text)
+
+
+def interconnect_delays(sdf_text, mtm):
+    """The SDF's INTERCONNECT records as {load pin: (rise ps, fall ps)} at `mtm`. A record whose
+    triple has no value at `mtm` (OpenSTA writes `(min::max)`) takes the other values only when
+    they agree; otherwise it is left out (and stays for the simulator to decide). Load names use
+    the SDF's `.` divider, unescaped. Values are scaled by the header's TIMESCALE (1 ns when
+    absent, as the SDF standard says); a TIMESCALE that cannot be read raises ValueError."""
+    pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
+    delays = {}
+    header = re.search(r"\(\s*TIMESCALE\s+([^()]*)\)", sdf_text)
+    unit = re.fullmatch(r"\s*(1|10|100)(?:\.0*)?\s*(s|ms|us|ns|ps|fs)\s*", header[1]) if header else None
+    if header and not unit:
+        raise ValueError(f"SDF TIMESCALE {header[1].strip()!r} is not understood")
+    scale_ps = (int(unit[1]) * {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}[unit[2]]
+                if unit else 1e3)
+
+    def value(triple):
+        parts = [part.strip() for part in triple.strip()[1:-1].split(":")]
+        if len(parts) == 1:
+            parts *= 3
+        if len(parts) != 3:
+            raise ValueError(triple)
+        if parts[pick]:
+            return float(parts[pick])
+        given = {float(part) for part in parts if part}
+        if len(given) != 1:
+            raise ValueError(triple)
+        return given.pop()
+
+    def fold(match):
+        try:
+            triples = re.findall(r"\([^()]*\)", match[3])
+            rise = value(triples[0])
+            fall = value(triples[1]) if len(triples) > 1 else rise
+        except (ValueError, IndexError):
+            return match[0]
+        delays[match[2].replace("\\", "")] = (round(rise * scale_ps), round(fall * scale_ps))
+        return ""
+    _INTERCONNECT_RE.sub(fold, sdf_text)
+    return delays
+
+
+def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None):
     """The netlist with a gross-delay element at every transition fault site.
 
     Transition fault 2k is slow-to-rise at sites[k], 2k+1 slow-to-fall. Every
@@ -135,6 +199,9 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps):
     assignment, so the tester pin sees the delay. A site is modeled only when
     every reader of its net goes through these assignments; every other site is
     returned as unmodeled and must not be credited either way.
+    `wire_delays` {load pin or output port: (rise ps, fall ps)} (the SDF's INTERCONNECT, which
+    Icarus cannot attach once the pin is on its own wire) become the base delays of the
+    assignment feeding that pin or port; each one used is added to `consumed`.
     Returns (text, unmodeled sites).
     """
     import sdf_gate_sim as native
@@ -184,14 +251,23 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps):
     index = {site: number for number, site in enumerate(sites)}
     assigns = []
 
-    def delayed(target, source, faulted):
+    wire_delays = wire_delays or {}
+
+    def delayed(target, source, faulted, load):
         numbers = [index[site] for site in faulted if site in index and site in modeled]
         source = source + " " if source.startswith("\\") else source
-        if not numbers:
+        key = load.replace("\\", "").replace(" ", "")
+        base_rise, base_fall = wire_delays.get(key, (0, 0))
+        if key in wire_delays and consumed is not None:
+            consumed.add(key)
+        if not numbers and not (base_rise or base_fall):
             return f"assign {target} = {source};"
+        if not numbers:
+            return f"assign #({base_rise}, {base_fall}) {target} = {source};"
         rise = " || ".join(f"__tf_fault == {2 * number}" for number in numbers)
         fall = " || ".join(f"__tf_fault == {2 * number + 1}" for number in numbers)
-        return f"assign #(({rise}) ? {delay_ps} : 0, ({fall}) ? {delay_ps} : 0) {target} = {source};"
+        return (f"assign #(({rise}) ? {base_rise + delay_ps} : {base_rise}, "
+                f"({fall}) ? {base_fall + delay_ps} : {base_fall}) {target} = {source};")
 
     def stems(net):
         if net in ported:
@@ -213,11 +289,11 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps):
                 if net not in ported:
                     return connection[0]
                 wire = f"__drv_{len(assigns)}"
-                assigns.append((wire, delayed(net, wire, [site, net])))
+                assigns.append((wire, delayed(net, wire, [site, net], net)))
             else:
                 wire = f"__pin_{len(assigns)}"
                 modeled.add(site)
-                assigns.append((wire, delayed(wire, net, [site, *stems(net)])))
+                assigns.append((wire, delayed(wire, net, [site, *stems(net)], site)))
             return f".{connection[1]}({wire})"
         return statement[0][:statement.start(3) - statement.start(0)] + native._CONN_RE.sub(
             one, statement[3]) + statement[0][statement.end(3) - statement.start(0):]
@@ -674,7 +750,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False, model="stuck_at"):
+          fresh=False, model="stuck_at", delay_ps=None, sdf=None):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -682,7 +758,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     `model="transition"`: the slow-to-rise and slow-to-fall faults of the same
     sites, each a gross delay of one and a half of the program's longest tester
     cycle, so a transition launched by one capture pulse reaches no capture by
-    the next (`transition_netlist`). Needs `logic`."""
+    the next (`transition_netlist`). Needs `logic`.
+
+    `delay_ps` replaces that gross delay by a small delay defect of this size,
+    and `sdf` ({"path", "mtm"}) runs the bench with the cells' SDF delays
+    (`-gspecify -ginterconnect`), so a small delay fails a compare only where
+    the path through the site has less slack than the defect at the tester's
+    timing: native small-delay-defect fault simulation."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
@@ -695,16 +777,32 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if binding["dut_module"] != top:
             raise ValueError("The grading top does not match the declared DUT binding")
         pad_inputs = binding["input_ports"]
-    branches, unmodeled, delay_ps = {}, [], None
+    branches, unmodeled = {}, []
     if model == "transition":
         from native_stil_readback import _time
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
-        delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+        gross = delay_ps is None
+        if gross:
+            delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
         # Without a scan load to fix the state, a warm-up run would launch transitions at the
         # program's start that a tester at power-up never applies: grade from time zero.
         fresh = fresh or not native.get("scan_chains")
-        delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps)
+        wire_delays, consumed, sdf_rest = {}, set(), None
+        if sdf:
+            try:
+                wire_delays = interconnect_delays(Path(sdf["path"]).read_text(), sdf["mtm"])
+            except ValueError as exc:
+                return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
+        delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps, wire_delays, consumed)
+        if sdf:
+            # Only the records an assignment took leave the SDF; the simulator applies or refuses the rest.
+            sdf_rest = _INTERCONNECT_RE.sub(lambda m: "" if m[2].replace("\\", "") in consumed else m[0],
+                                            Path(sdf["path"]).read_text())
+            # A CELL left with no record is not valid SDF: drop the emptied block and cell.
+            sdf_rest = re.sub(r"\(\s*DELAY\s*\(\s*ABSOLUTE\s*\)\s*\)", "", sdf_rest)
+            sdf_rest = re.sub(r"\(\s*CELL\s*\(\s*CELLTYPE\s+\"[^\"]*\"\s*\)\s*\(\s*INSTANCE[^()]*\)\s*\)", "", sdf_rest)
+            folded = len(consumed)
         netlist = directory / "transition_netlist.v"
         netlist.write_text(delayed)
     elif logic:
@@ -713,12 +811,28 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         netlist.write_text(branched)
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
                           pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model)
+    flags, plusargs = ["-g2012"], []
+    if sdf:
+        import sdf_gate_sim as native_sdf
+        source = native_sdf.inject_sdf_annotation(source, "production_fault_grade_tb", "dut", "", runtime=True)
+        flags = native_sdf._IVERILOG_FLAGS.split()
+        text_sdf = Path(sdf["path"]).read_text()
+        try:
+            filled = fill_sdf_triples(sdf_rest if model == "transition" else text_sdf, sdf["mtm"])
+        except ValueError as exc:
+            return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
+        bound = native_sdf.bind_sdf_model_scopes(filled, {str(path): Path(path).read_text() for path in models})
+        sdf_file = Path(sdf["path"])
+        if bound != text_sdf:
+            sdf_file = directory / Path(sdf["path"]).name
+            sdf_file.write_text(bound)
+        plusargs = ["-sdf-info", f"+FLOW_SDF={sdf_file}", f"+FLOW_SDF_MTM={sdf['mtm']}"]
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
     finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
     finish = re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)")
     binary = directory / "grade.vvp"
-    built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
+    built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
     (directory / "compile.log").write_text(built.stdout + built.stderr)
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
@@ -726,7 +840,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "input_pin_branches": len(branches),
               "compile_exit": built.returncode, "model": model}
     if model == "transition":
-        report.update(gross_delay_ps=delay_ps, not_modeled_sites=unmodeled)
+        report.update({"gross_delay_ps" if gross else "small_delay_ps": delay_ps}, not_modeled_sites=unmodeled)
+    if sdf:
+        report["sdf"] = {"path": str(sdf["path"]), "mtm": sdf["mtm"], "annotated": str(sdf_file)}
+        if model == "transition":
+            report["sdf_interconnects_on_pin_wires"] = folded
     if built.returncode:
         report["status"] = "FAIL"
         report["detail"] = "The grading bench did not compile; see compile.log."
@@ -750,8 +868,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     def run(span):
         first, last = span
         for attempt in (1, 2):
-            process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
-                                     capture_output=True, text=True)
+            process = subprocess.run([vvp, "-n", str(binary), *plusargs[:1], f"+FIRST={first}", f"+LAST={last}",
+                                      *plusargs[1:]], capture_output=True, text=True)
             (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
             if process.returncode >= 0:
                 break
@@ -761,6 +879,20 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
 
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
+    if sdf:
+        # As the STIL timed replay: any refused SDF record fails the grading; a partly annotated
+        # run (a clock arc left at zero) would credit small delays silicon does not fail.
+        import sdf_gate_sim as native_sdf
+        report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
+        report["sdf_errors"] = len(native_sdf._SDF_ERROR_RE.findall(log))
+        if report["sdf_errors"]:
+            report.update(status="FAIL", detail=f"Icarus refused {report['sdf_errors']} SDF records; no fault is graded.",
+                          sdf_error_lines=[line for line in log.splitlines() if line.startswith("SDF ERROR:")][:20])
+            return report
+        report["sdf_delays_applied"] += report.get("sdf_interconnects_on_pin_wires", 0)
+        if not report["sdf_delays_applied"]:
+            report.update(status="NOT_MEASURED", detail="Icarus reported no applied SDF delay; no fault is graded.")
+            return report
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
