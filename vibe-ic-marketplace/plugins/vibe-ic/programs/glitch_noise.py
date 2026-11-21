@@ -8,10 +8,10 @@ with a receiver is core and must be resolved. A net driven from an input port is
 driver its constraints declare (set_driving_cell, set_drive); undeclared, it is unresolved. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
     input_voltage group (VIL, VDD - VIH), else the PDK cell's DC transfer curve (convention);
-  * tier 1, the RC bound: the victim's extracted resistor network held at the driver node by
-    the PDK cell's holding resistance, each coupling injecting Cc x its aggressor's steepest
-    slope; the resistive solution bounds the bump at every node whatever the ground
-    capacitance (rc_bound). Within every receiver's margin passes;
+  * tier 1, the bound (rc_bound): the charge-sharing bound, sum over aggressors of swing x the
+    largest Cc / C of any victim node, which holds for any aggressor edge, alignment and
+    holding driver (charge_sharing_bound), never below the resistive and linear RC values
+    from the aggressors' OpenSTA slopes. Within every receiver's margin passes;
   * tier 2, ngspice: the PDK cells and the full SPEF RC and coupling, aggressors aligned; each
     receiver's simulated bump against its margin. Where that all-aligned deck fails a receiver,
     the aggressors are constrained by their OpenSTA switching windows (window_bound): the
@@ -54,8 +54,14 @@ ASSUMPTIONS = [
     "is a full-swing step applied straight to its coupling capacitors (no monotone edge gives more).",
     "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
     "(its input past the margin).",
-    "The RC bound ignores all ground and receiver capacitance (it only lowers the bump), so it holds for "
-    "any distribution of that capacitance along the extracted resistors.",
+    "Tier-1 bound: an aggressor switching alone lifts each victim node at most by the capacitive divider "
+    "Cc / C at that node (C = every SPEF capacitor there; pin and device capacitance left out), and the "
+    "largest node voltage of a network of capacitors, resistors and a driver conducting toward its rail "
+    "cannot rise after it; so the bump is at most the sum over aggressors of swing x the largest such "
+    "divider, for any edge, alignment and holding resistance. An aggressor moves monotonically by its "
+    "rail-to-rail swing (its driver's own Miller kick before the edge is not added). The resistive and "
+    "linear RC values from OpenSTA slopes only raise it (a deck switches an unmodelled aggressor as a "
+    "near step, steeper than its OpenSTA edge).",
 ]
 HOLD_STATES = ("low", "high")
 #: Tier-2 wall time per victim (seconds). None = no clock (vibe-ic#2051): every deck runs until
@@ -563,7 +569,63 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
 
 
 def rc_bound(case, entry, holding_ohm, swing):
-    """Upper bound of the coupled bump at every victim node of the extracted RC network.
+    """Tier-1 bound of the coupled bump at every victim node: the larger of the charge-sharing
+    bound (charge_sharing_bound), which holds for any aggressor edge and any holding driver,
+    and the resistive value (resistive_bound). The resistive value alone is not a bound: it
+    takes each aggressor's slope from its OpenSTA edge, while the tier-2 deck switches an
+    aggressor it cannot model as a near step, and on Subservient IC that deck exceeded it up to
+    2.95x (_0051_, max_ss_100C: 0.052 V against 0.155 V). It is kept in the maximum so that no
+    verdict moves toward PASS. Returns {"nodes": {node: V}, "driver_v": V, ...} or {"error": reason}."""
+    resistive = resistive_bound(case, entry, holding_ohm, swing)
+    if resistive.get("error") is not None:
+        return resistive
+    shared = charge_sharing_bound(case, entry, swing)
+    nodes = {n: max(v, shared) for n, v in resistive["nodes"].items()}
+    return {**resistive, "nodes": nodes, "driver_v": max(resistive["driver_v"], shared),
+            "resistive_v": resistive["nodes"], "charge_sharing_v": shared,
+            "capped": resistive.get("capped", False) or shared >= swing}
+
+
+def charge_sharing_bound(case, entry, swing):
+    """Upper bound of the bump at every node of the victim for ANY aggressor edges and alignment.
+
+    Superposition on the victim network, each aggressor j alone (every other coupling is then a
+    capacitor to a constant node): its response to a unit step at t0 is h_j(t - t0) per node. At
+    the step's instant the resistors carry no impulse, so node k jumps by the capacitive divider
+    Cc_jk / C_k, C_k being every capacitor at node k (ground and all couplings in the SPEF; pin
+    and device capacitance are left out, they only lower it). After it the victim is a network
+    of capacitors to constant nodes, resistors, and a driver that conducts toward its rail
+    (current a monotone function of the node voltage, linear or not): the largest node voltage
+    cannot rise (maximum principle), so 0 <= h_j <= max_k Cc_jk / C_k at every node and time.
+    A monotone edge of swing S is a positive combination of delayed steps of total weight S, so
+    aggressor j adds at most S_j max_k Cc_jk / C_k whenever it switches, and the bump is at most
+    sum_j S_j max_k Cc_jk / C_k (a lumped net: Cc_total / C_total x S). This needs no holding
+    resistance, aggressor slope or timing window. Assumed: an aggressor moves monotonically by
+    its rail-to-rail swing (its driver's own Miller kick before the edge is not added), and a
+    receiver stays below its switching point (its Miller feedback is left out, as in tier 2)."""
+    lumped = not entry["res"]
+    caps, coupled = {}, {}
+    for node, cap in entry.get("caps", []):
+        key = None if lumped else node
+        caps[key] = caps.get(key, 0.0) + max(cap, 0.0)
+    for own, _, other_net, cc in entry.get("pairs", []):
+        if cc <= 0:
+            continue
+        key = None if lumped else own
+        caps[key] = caps.get(key, 0.0) + cc
+        coupled.setdefault(other_net, {})
+        coupled[other_net][key] = coupled[other_net].get(key, 0.0) + cc
+    total = 0.0
+    for agg in case["aggressors"]:
+        per_node = coupled.get(agg["net"], {})
+        if per_node:
+            total += agg["swing_v"] * max(cc / caps[k] for k, cc in per_node.items())
+    return min(total, swing)
+
+
+def resistive_bound(case, entry, holding_ohm, swing):
+    """The coupled bump at every victim node of the extracted RC network from the aggressors'
+    OpenSTA slopes (not a bound when an aggressor edge is steeper; rc_bound).
 
     The victim is its SPEF resistor network, held to its rail at the driver node through the
     holding resistance; every aggressor coupling injects Cc x (its edge's steepest slope) at its
@@ -571,7 +633,8 @@ def rc_bound(case, entry, holding_ohm, swing):
     monotonically to the resistive solution G^-1 I (the network's derivative obeys a Metzler
     system), and a finite edge injects that current for a limited time only, so G^-1 I bounds
     the bump at every node whatever the ground capacitance and wherever it sits (Devgan's noise
-    metric, generalised to non-tree networks). The aggressor swing bounds it as well. Returns
+    metric, generalised to non-tree networks), provided no aggressor edge is steeper than its
+    stated slope. The aggressor swing bounds it as well. Returns
     {"nodes": {node: V}, "driver_v": V} or {"error": reason}."""
     injections = {}
     for own, _, other_net, cc in entry.get("pairs", []):
@@ -855,7 +918,10 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
                     if None in found:
                         peaks = None
                         break
-                    peaks[node] = LINEAR_ALLOWANCE * sum(max(v, 0.0) for v in found)
+                    # The deck takes each aggressor's OpenSTA edge, so like the resistive value it
+                    # bounds nothing alone; the charge-sharing bound under it is the proof (rc_bound).
+                    peaks[node] = max(LINEAR_ALLOWANCE * sum(max(v, 0.0) for v in found),
+                                      case["rc_bound"].get("charge_sharing_v", 0.0))
                 if peaks is None:
                     continue
                 root = spef["nets"][case["net"]]["driver"]["node"]

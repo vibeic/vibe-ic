@@ -78,7 +78,7 @@ SPEF = """*SPEF "ieee 1481-1999"
 *I *6:CLK I *D DFF
 *CAP
 1 *3:Y 0.001
-2 *1:1 0.002
+2 *1:1 0.012
 3 *4:A 0.001
 4 *1:1 *2:1 0.004
 *RES
@@ -593,7 +593,7 @@ def test_remote_capacitance_behind_a_resistor_cannot_pass_by_bound(tmp_path):
     path = tmp_path / "remote.spef"
     path.write_text(SPEF.replace("""*CAP
 1 *3:Y 0.001
-2 *1:1 0.002
+2 *1:1 0.012
 3 *4:A 0.001
 4 *1:1 *2:1 0.004
 *RES
@@ -715,7 +715,10 @@ def test_unmodelled_aggressor_driver_is_an_ideal_source_with_its_edge(tmp_path):
 
 
 def test_linear_rc_bound_tier(tmp_path):
-    libs = [library(tmp_path, vil=0.01, vih=4.99)]
+    # Margin 1.5 V: the charge-sharing bound (5 V x 4 / 16 fF = 1.25 V) is within it, the
+    # resistive value through 1 Mohm is not, and the linear deck (1 mV per aggressor) cannot
+    # go below the charge-sharing bound.
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
     parsed = glitch.read_spef(spef(tmp_path))
 
     def ngspice(argv, cwd):
@@ -724,11 +727,13 @@ def test_linear_rc_bound_tier(tmp_path):
 
     def runner(argv, cwd):
         return ngspice(argv, cwd) if argv[0] == "ngspice" or "ngspice" in argv else engine(argv, cwd)
-    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, runner, tmp_path / "run", pdk_holding(100.0))
+    _, cases, result = glitch.analyze_corner(spef(tmp_path), libs, runner, tmp_path / "run", pdk_holding(1e6))
     victim = [c for c in cases if c["net"] == "victim"]
+    assert all(c["rc_bound"]["resistive_v"]["u_rcv:A"] > 1.5 for c in victim)
     assert {c["reason"] for c in victim} == {"linear_bound"} and result["safe_by_linear_bound"] == len(victim)
+    assert all(c["linear_bound"]["nodes"]["u_rcv:A"] == pytest.approx(1.25) for c in victim)
     text, probes, stop = glitch.linear_deck(victim[:1], parsed)
-    assert "RHc0a0_ c0a0_n_u_drv_Y 0 100" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
+    assert "RHc0a0_ c0a0_n_u_drv_Y 0 1000000" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
     assert stop > 1e-9 and set(probes[0]) == {"u_drv:Y", "u_rcv:A", "u_ff:CLK"}
 
 
@@ -824,3 +829,52 @@ def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
     assert [name for name, _ in decks] == ["aligned.sp"]
     assert "tran 2p 2.2e-08" in decks[0][1] and re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 6e-09 ", decks[0][1])
     assert moved["receiver_max_v"] == pytest.approx(0.3)
+
+
+def _measured_0051(step_ramp_s=None):
+    """Subservient IC, max_ss_100C, victim _0051_ held low by nor2_1 (gn40-sub-ic-force7):
+    holding 5389.5 ohm, 1.111 fF of coupling to 5 aggressors, 3.927 fF in all, swing 1.6 V,
+    a resistive value of 0.0525 V; the tier-2 deck gave 0.155 V at _1198_/D (margin 0.7515 V)."""
+    total, coupling, ohm, swing = 3.9267933e-15, 1.1113343e-15, 5389.538620442177, 1.6
+    tau = coupling * swing / (0.05248261355109899 / ohm)  # the OpenSTA edge giving that value
+    nets = [f"a{k}" for k in range(5)]
+    entry = {"res": [], "caps": [("v:1", total - coupling)], "driver": {"node": "v:1"},
+             "pairs": [("v:1", f"{n}:1", n, coupling / 5) for n in nets]}
+    case = {"sinks": [{"node": "v:1"}],
+            "aggressors": [{"net": n, "cc_f": coupling / 5, "swing_v": swing, "ramp_s": tau} for n in nets]}
+    return case, entry, ohm, swing, tau, total
+
+
+def test_resistive_value_under_predicts_an_aggressor_the_deck_switches_as_a_step():
+    case, entry, ohm, swing, tau, total = _measured_0051()
+    resistive = glitch.resistive_bound(case, entry, ohm, swing)["nodes"]["v:1"]
+    assert resistive == pytest.approx(0.05248, rel=1e-3)
+    # The deck's measured bump on _0051_ (0.155 V) is above it, and so is the lumped victim with
+    # one of the five aggressors switched as the deck's near step (1 ps) instead of its edge.
+    assert 0.155 > resistive
+    taus = [tau] * 4 + [1e-12]
+    cc, v, peak, t, dt = entry["pairs"][0][3], 0.0, 0.0, 0.0, 1e-14
+    while t < 3e-9:
+        injected = sum(cc * swing / k * math.exp(-t / k) for k in taus)
+        v += dt * (injected - v / ohm) / total
+        peak, t = max(peak, v), t + dt
+    assert peak > 1.5 * resistive
+
+
+def test_tier1_bound_holds_for_any_edge_and_never_drops_below_the_resistive_value():
+    case, entry, ohm, swing, _, total = _measured_0051()
+    bound = glitch.rc_bound(case, entry, ohm, swing)
+    shared = 1.1113343e-15 / total * swing
+    assert bound["charge_sharing_v"] == pytest.approx(shared)
+    assert bound["nodes"]["v:1"] == pytest.approx(shared) and bound["driver_v"] == pytest.approx(shared)
+    assert bound["nodes"]["v:1"] >= 0.155  # the simulated bump of _0051_
+    assert bound["nodes"]["v:1"] >= glitch.resistive_bound(case, entry, ohm, swing)["nodes"]["v:1"]
+    # Every aggressor a step, every one at the worst instant: the lumped victim stays below it.
+    v = shared  # all charge shared at once, the holding driver only discharges it afterwards
+    assert v <= bound["nodes"]["v:1"] * (1 + 1e-12)
+    # A distributed victim: the divider of the node an aggressor couples to, not the net's average.
+    entry = {"res": [("v:1", "v:2", 500.0)], "caps": [("v:1", 9e-15), ("v:2", 1e-16)], "driver": {"node": "v:1"},
+             "pairs": [("v:2", "a0:1", "a0", 1e-15)]}
+    case = {"sinks": [{"node": "v:2"}], "aggressors": [{"net": "a0", "cc_f": 1e-15, "swing_v": 1.6, "ramp_s": 1e-9}]}
+    assert glitch.charge_sharing_bound(case, entry, 1.6) == pytest.approx(1.6 * 1e-15 / 1.1e-15)
+    assert glitch.rc_bound(case, entry, 1000.0, 1.6)["nodes"]["v:2"] == pytest.approx(1.6 * 1e-15 / 1.1e-15)
