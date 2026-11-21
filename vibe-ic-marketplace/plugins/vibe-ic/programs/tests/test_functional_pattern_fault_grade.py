@@ -423,3 +423,15 @@ def test_a_flop_with_a_second_set_reset_pin_is_not_released_at_its_first_edge():
                                     "asynchronous_inputs": {"RN", "SETN"}}}
     two = _seq("BUF ob (.I(n), .Z(q));", "DFFRS f0 (.CLK(ck), .D(d), .RN(a), .SETN(a), .Q(n));")
     assert grader.reset_held_flops(two, "chip", ["f0.RN sa1", "f0.SETN sa1"], logic) == {}
+
+
+def test_receiver_pads_declared_as_inputs_are_input_pins_of_the_program(tmp_path):
+    pads = [{**port, "direction": "inout"} if port["direction"] == "input" else port for port in PORTS]
+    with pytest.raises(ValueError, match="bidirectional"):
+        grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], pads, SDC, {"clk": 10e-9})
+    with pytest.raises(ValueError, match="bidirectional"):
+        grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)],
+                                  grader.logical_ports(pads, {"clk": 1, "rst": 1}), SDC, {"clk": 10e-9})
+    trace = [_vcd(tmp_path / "b.vcd.gz", STIMULUS)]
+    assert grader.functional_program(trace, grader.logical_ports(pads, {"clk": 1, "rst": 1, "d": 2}),
+                                     SDC, {"clk": 10e-9}) == grader.functional_program(trace, PORTS, SDC, {"clk": 10e-9})
