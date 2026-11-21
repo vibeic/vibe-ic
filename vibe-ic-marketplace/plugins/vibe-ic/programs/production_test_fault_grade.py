@@ -701,6 +701,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
         delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+        # Without a scan load to fix the state, a warm-up run would launch transitions at the
+        # program's start that a tester at power-up never applies: grade from time zero.
+        fresh = fresh or not native.get("scan_chains")
         delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps)
         netlist = directory / "transition_netlist.v"
         netlist.write_text(delayed)

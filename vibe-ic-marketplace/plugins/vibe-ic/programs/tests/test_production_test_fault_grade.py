@@ -948,7 +948,7 @@ SEQ_LOGIC = {"BUF": {"outputs": {"Z"}}, "DFF": {"outputs": {"Q"}}}
 
 def _seq_cycle(d, q):
     return {"period": "'10ns'", "pins": [_pin("clk", "P", ("U", "'5ns'"), ("D", "'7ns'")),
-                                         _pin("d", d, ("U" if d == "1" else "D", "'0ns'")), _pin("q", q, (q, "'9ns'"))]}
+                                         _pin("d", d, ("U" if d == "1" else "D", "'1ns'")), _pin("q", q, (q, "'9ns'"))]}
 
 
 def test_transition_faults_grade_in_icarus_by_their_launch_and_capture(tmp_path):
@@ -967,7 +967,9 @@ def test_transition_faults_grade_in_icarus_by_their_launch_and_capture(tmp_path)
     assert report["status"] == "PASS" and report["fault_free"]["mismatches"] == 0, (report, logs)
     assert report["gross_delay_ps"] == 15000 and report["not_modeled_sites"] == []
     detected = set(report["classes"]["detected"])
-    # The only data transition is d rising before the third capture: every slow-to-rise on its path fails it.
+    # From time zero (no scan state to load), the only data transition is d rising before the third
+    # capture: every slow-to-rise on its path fails it; nothing falls, so no slow-to-fall is detected.
+    assert report["fresh_replay"] is True
     assert {"d str", "b0.I str", "b0.Z str", "f0.D str"} <= detected
     assert not {"d stf", "b0.I stf", "f0.D stf"} & detected
 
