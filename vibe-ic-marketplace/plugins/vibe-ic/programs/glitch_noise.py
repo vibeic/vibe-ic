@@ -260,6 +260,8 @@ def read_liberty(path):
                 cell["state"].setdefault("_names", []).append(names)
             if child.id in ("statetable",):
                 cell["state"]["_unsupported"] = child.id
+            if child.id in ("bus", "bundle", "memory"):  # pins this reader does not parse
+                cell["unparsed_groups"] = sorted({*cell.get("unparsed_groups", []), child.id})
             if child.id != "pin":
                 continue
             attrs = _attrs(child)
@@ -446,12 +448,17 @@ def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
             driver["declared"] = "set_drive"
 
 
-def logic_receiver(cell):
+def logic_receiver(cell, pin_name=None):
     """A Liberty cell an input glitch can upset: it has an output or inout pin, or stored state
     (ff, latch, statetable). A cell with neither (an antenna diode, say) is a load on the net but
-    not a receiver: there is no output or state for a bump to change, so it needs no margin."""
-    return bool(cell["state"]) or any((pin.get("direction") or "") in ("output", "inout")
-                                      for pin in cell["pins"].values())
+    not a receiver: there is no output or state for a bump to change, so it needs no margin.
+    Fail closed: only a cell whose Liberty was read in full is ever excluded (no bus, bundle or
+    memory group, every pin with a direction, and the connected pin among the parsed pins)."""
+    if cell.get("unparsed_groups") or any(not pin.get("direction") for pin in cell["pins"].values()):
+        return True
+    if pin_name is not None and pin_name not in cell["pins"]:
+        return True
+    return bool(cell["state"]) or any(pin["direction"] in ("output", "inout") for pin in cell["pins"].values())
 
 
 def logic_loads(entry, libs):
@@ -459,7 +466,7 @@ def logic_loads(entry, libs):
     out = []
     for sink in entry["sinks"]:
         _, cell = _cell(libs, sink["cell"])
-        out.append((sink, cell is None or logic_receiver(cell)))
+        out.append((sink, cell is None or logic_receiver(cell, sink["pin"])))
     return out
 
 
@@ -1348,7 +1355,10 @@ def _decide(case, result):
         _set(case, "NOT_MEASURED", "deck_incomplete",
              f"the deck measured no bump at receiver {missing[0]['inst']}/{missing[0]['pin']}")
         return
-    level = result.get("receivers_level_v") or measured  # a result without levels (a test stub) carries the bump
+    level = result.get("receivers_level_v")
+    if level is None or any(f"{r['inst']}/{r['pin']}" not in level for r in case["receivers"]):
+        _set(case, "NOT_MEASURED", "deck_incomplete", "the deck gave no absolute receiver level (quiet level plus bump)")
+        return
     failing = [r for r in case["receivers"] if level[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
     # The bound decides only receivers it keeps within their margin (input below its unity-gain
     # point, output quiet); a receiver the deck drives past its margin switches, and its own
@@ -2186,7 +2196,9 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
     window deck, reusing the all-aligned probe's shifts."""
     if aligned.get("receiver_max_v") is None:
         return aligned
-    measured = aligned.get("receivers_level_v") or aligned["receivers_v"]
+    measured = aligned.get("receivers_level_v")
+    if measured is None:  # _decide leaves the case NOT_MEASURED
+        return aligned
     if not any(measured.get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
                for r in case["receivers"] if r.get("margin_v") is not None):
         return aligned

@@ -123,7 +123,7 @@ def test_without_usable_windows_there_is_no_plan(slews, reason):
 
 
 def _aligned(volts):
-    return {"receiver_max_v": volts, "receivers_v": {"u_r/A": volts}, "shifts": {"a": -1e-12}}
+    return {"receiver_max_v": volts, "receivers_v": {"u_r/A": volts}, "receivers_level_v": {"u_r/A": volts}, "shifts": {"a": -1e-12}}
 
 
 def test_window_deck_decides_only_an_all_aligned_failure_and_carries_the_bound():
@@ -134,7 +134,7 @@ def test_window_deck_decides_only_an_all_aligned_failure_and_carries_the_bound()
 
     def simulate(offsets, shifts):
         calls.append((offsets, shifts))
-        return {"receiver_max_v": 0.55, "receivers_v": {"u_r/A": 0.55}}
+        return {"receiver_max_v": 0.55, "receivers_v": {"u_r/A": 0.55}, "receivers_level_v": {"u_r/A": 0.55}}
     passing = _aligned(0.9)
     assert glitch.window_resolve(case, passing, simulate, _spef("a", "b"), slews,
                                  waveforms=lambda p: waves) is passing and not calls
@@ -147,7 +147,7 @@ def test_window_deck_decides_only_an_all_aligned_failure_and_carries_the_bound()
     glitch._decide(case, result)
     assert case["verdict"] == "PASS" and case["bound_exceeded"] == []
     # a window deck above the window bound while within the margin contradicts it
-    contradicted = {**result, "receivers_v": {"u_r/A": 0.8}, "receiver_max_v": 0.8}
+    contradicted = {**result, "receivers_v": {"u_r/A": 0.8}, "receivers_level_v": {"u_r/A": 0.8}, "receiver_max_v": 0.8}
     glitch._decide(case, contradicted)
     assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["u_r/A"]
 
@@ -383,7 +383,7 @@ def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets
     assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 2  # only DE=1 with CLK=0 (SX 0/1) was simulated
     case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": margins[("eflop", "D", "low")],
                            "bound_v": None, "state_changing_input": False}]}
-    glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}})
+    glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}, "receivers_level_v": {"u/D": 0.3}})
     assert case["verdict"] == "FAIL"
 
 
@@ -419,7 +419,7 @@ def test_negative_control_the_only_valid_phase_curve_with_a_low_margin_still_fai
     assert low == pytest.approx(0.2875, abs=0.02)
     case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": low, "bound_v": None,
                            "state_changing_input": False}]}
-    glitch._decide(case, {"receiver_max_v": 0.4, "receivers_v": {"u/D": 0.4}})
+    glitch._decide(case, {"receiver_max_v": 0.4, "receivers_v": {"u/D": 0.4}, "receivers_level_v": {"u/D": 0.4}})
     assert case["verdict"] == "FAIL"
 
 
@@ -490,7 +490,7 @@ def _rv_char(cell, ports, curve, pin="D"):
 def _rv_fails(margin, bump):
     case = {"receivers": [{"cell": "c", "inst": "u", "pin": "D", "margin_v": margin, "bound_v": None,
                            "state_changing_input": False}]}
-    glitch._decide(case, {"receiver_max_v": bump, "receivers_v": {"u/D": bump}})
+    glitch._decide(case, {"receiver_max_v": bump, "receivers_v": {"u/D": bump}, "receivers_level_v": {"u/D": bump}})
     return case["verdict"] == "FAIL"
 
 
@@ -588,7 +588,7 @@ def test_every_pending_victim_is_judged_whatever_the_run_length():
     # many more victims than workers and a budget already spent: none is dropped as not_reached
     victims = [_victim(f"v{i}") for i in range(9)]
     stats = glitch.resolve([(v, None) for v in victims], 0, lambda case, _: {
-        "receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}}, 2)
+        "receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}, "receivers_level_v": {"u_r/A": 0.2}}, 2)
     assert stats["not_reached"] == 0 and stats["simulated_decks"] == 9
     assert {v["verdict"] for v in victims} == {"PASS"}
 
@@ -609,7 +609,7 @@ def test_each_victim_has_its_own_budget_not_a_shared_deadline(monkeypatch, tmp_p
         process = args[8](["ngspice", "-b", "deck.sp"], tmp_path)  # run
         assert process.returncode == 0, "the victim's decks were stopped before they started"
         now[0] += 1000
-        return {"receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}}
+        return {"receiver_max_v": 0.2, "receivers_v": {"u_r/A": 0.2}, "receivers_level_v": {"u_r/A": 0.2}}
     monkeypatch.setattr(glitch, "simulate_case", simulate_case)
     victims = [_victim("v1"), _victim("v2"), _victim("v3")]
     stats = glitch.settle([(v, ("corner", {"nets": {}}, [{"voltage": 5.0}], {})) for v in victims], cell_sources=[], tech_dir="t",
