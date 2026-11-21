@@ -171,6 +171,33 @@ def test_only_the_fault_that_holds_the_cone_clock_is_upgraded():
     assert set(found) == {"f0.CLK sa1"}
 
 
+FRAME_SDC = SDC + "set_input_delay 2 -clock clk [get_ports {rst d}]\n"
+PLAN = [{"pin": "q", "kind": "VOH", "statement": '"q" "VOH"', "drive": 1},
+        {"pin": "q", "kind": "VOL", "statement": '"q" "VOL"', "drive": 0},
+        {"pin": "rst", "kind": "IIL", "statement": '"rst" "IIL"', "level": 0}]
+
+
+def test_pad_parametric_plan_becomes_clocked_frames_without_a_chain(tmp_path):
+    data, facts = grader.functional_parametric_frames([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], PORTS, FRAME_SDC,
+                                                      {"clk": 10e-9}, PLAN)
+    lines = data.splitlines()
+    assert lines[:4] == ["10ns", "2ns", "8ns", 'C\t"clk"\t0ns\t5ns']
+    assert "S" not in [line.split("\t")[0] for line in lines]
+    frames = [line for line in lines if line.startswith("F\t")]
+    # q is low after the first rising edge (frame 1) and high after the second (frame 2); VOL/VOH follow them.
+    assert lines.index('M\t"q" "VOL"') == lines.index(frames[1]) + 1
+    assert lines.index('M\t"q" "VOH"') == lines.index(frames[2]) + 1
+    assert frames[-1].startswith("F\t0") and lines[-1] == 'M\t"rst" "IIL"'
+    assert facts["parametric_measurements"] == 3 and not facts["parametric_unproduced"]
+
+
+def test_inputs_off_the_declared_arrival_write_no_frames(tmp_path):
+    with pytest.raises(ValueError, match="declared input arrival"):
+        grader.functional_parametric_frames([_vcd(tmp_path / "a.vcd.gz", STIMULUS)],
+                                            PORTS, SDC + "set_input_delay 3 -clock clk [get_ports {rst d}]\n",
+                                            {"clk": 10e-9}, PLAN)
+
+
 def _two_inputs(body, ports="input a;\n  input b;", faults=("x.I sa0", "g.A1 sa0")):
     netlist = f"module chip (a, b, e, d, clk, q);\n  {ports}\n  input e;\n  input d;\n  input clk;\n  output q;\n{body}\nendmodule\n"
     return grader.clock_blocked_detections(netlist, "chip", list(faults), SEQ_LOGIC, _program([0, 1]))
@@ -226,3 +253,78 @@ def test_liberty_facts_name_clocks_latches_bidirectional_and_enable_pins(tmp_pat
     assert logic["lat"]["latch"] is True and logic["lat"]["clock_inputs"] == set()
     assert logic["bi"]["inouts"] == {"PAD"} and logic["bi"]["three_state_inputs"] == {"OE"}
     assert logic["bi"]["sequential"] is False
+
+
+def test_an_output_value_first_reached_in_a_later_bench_takes_the_benches_in_order(tmp_path):
+    low_only = [(1, "00"), (0, "00"), (0, "10")]
+    traces = [_vcd(tmp_path / "a.vcd.gz", low_only), _vcd(tmp_path / "b.vcd.gz", STIMULUS)]
+    data, facts = grader.functional_parametric_frames(traces, PORTS, FRAME_SDC, {"clk": 10e-9}, PLAN)
+    frames = [line for line in data.splitlines() if line.startswith("F\t")]
+    assert not facts["parametric_unproduced"]
+    # the first bench never drives q high: VOH follows a frame of the second bench
+    assert data.index('M\t"q" "VOH"') > data.index(frames[len(low_only) + 1])
+
+
+def test_a_held_clock_freezes_exactly_the_flops_it_clocks():
+    two = _seq("AND2 og (.A1(n), .A2(m), .Z(q));\n  DFF f1 (.CLK(ck), .D(a), .Q(m));")
+    assert grader.held_clock_flops(two, "chip", CLOCK_FAULTS, SEQ_LOGIC) == {
+        "clk sa0": [["f0", "Q"], ["f1", "Q"]], "cb.I sa1": [["f0", "Q"], ["f1", "Q"]],
+        "cb.Z sa0": [["f0", "Q"], ["f1", "Q"]], "f0.CLK sa1": [["f0", "Q"]]}
+    # a set/reset can move the flop; a fault on a data pin or on the flop's own output freezes nothing
+    reset = _seq("BUF ob (.I(n), .Z(q));", "DFFR f0 (.CLK(ck), .D(d), .RN(a), .Q(n));")
+    assert grader.held_clock_flops(reset, "chip", ["clk sa0"], SEQ_LOGIC) == {}
+    assert grader.held_clock_flops(two, "chip", ["d sa0", "f0.D sa1", "og.A1 sa0"], SEQ_LOGIC) == {}
+    # a clock gated by a data input is not held: the gate output reads two pins
+    gated = ("module chip (clk, d, a, q);\n  input clk;\n  input d;\n  input a;\n  output q;\n"
+             "  AND2 cg (.A1(clk), .A2(a), .Z(ck));\n  DFF f0 (.CLK(ck), .D(d), .Q(q));\nendmodule\n")
+    assert grader.held_clock_flops(gated, "chip", ["clk sa1"], SEQ_LOGIC) == {}
+
+
+def _power_up(tmp_path, stimulus, frozen):
+    tmp_path.mkdir()
+    (tmp_path / "cells.v").write_text(MODELS)
+    (tmp_path / "chip.v").write_text(NETLIST)
+    program, _ = grader.functional_program([_vcd(tmp_path / "a.vcd.gz", stimulus)], PORTS, SDC, {"clk": 10e-9})
+    expanded = tmp_path / "program.json"
+    expanded.write_text(json.dumps(program))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], expanded, tmp_path / "work",
+                          jobs=2, logic=LOGIC, fresh=True)
+    return grader.power_up_state_detections(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], expanded,
+                                            tmp_path / "power_up", frozen, report, logic=LOGIC, jobs=2)
+
+
+def test_a_frozen_flop_is_detected_only_when_every_power_up_value_mismatches_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    frozen = {"f0.CLK sa0": [["f0", "Q"]], "clk sa1": [["f0", "Q"]]}
+    upgraded, refused = _power_up(tmp_path / "both", STIMULUS, frozen)
+    # q is strobed at 0 and at 1: a frozen f0 mismatches whichever value it powered up with
+    assert set(upgraded) == set(frozen) and not refused
+    assert upgraded["f0.CLK sa0"] == {"flops": ["f0.Q"], "states": 2}
+    # q is only ever strobed at 0: a flop that powered up at 0 is never seen
+    upgraded, refused = _power_up(tmp_path / "low", [(1, "00"), (0, "00"), (0, "01"), (0, "10")], frozen)
+    assert upgraded == {} and refused == {fault: "state 0: no hard mismatch" for fault in frozen}
+
+
+
+def test_a_frozen_output_that_clocks_another_flop_is_not_enumerated():
+    # reviewer counterexample: forcing f0.Q at time zero would be an edge that clocks f1 (buffered) and f2 (inverted)
+    logic = {**SEQ_LOGIC, "INV": {"outputs": {"ZN"}, "reads": {"ZN": {"I"}}, "inouts": set()},
+             "OR2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set()}}
+    derived = ("module chip (clk, d, a, q);\n  input clk; input d; input a; output q;\n"
+               "  BUF cb (.I(clk), .Z(ck));\n  DFF f0 (.CLK(ck), .D(d), .Q(n));\n  BUF b1 (.I(n), .Z(c1));\n"
+               "  INV i2 (.I(n), .ZN(c2));\n  TIEH t (.Z(one));\n  DFF f1 (.CLK(c1), .D(one), .Q(m1));\n"
+               "  DFF f2 (.CLK(c2), .D(one), .Q(m2));\n  OR2 o (.A1(m1), .A2(m2), .Z(q));\nendmodule\n")
+    assert grader.held_clock_flops(derived, "chip", ["clk sa0", "f0.CLK sa1"], logic) == {}
+    # the same frozen output feeding only data pins is still enumerated
+    data = derived.replace(".CLK(c1)", ".CLK(ck)").replace(".CLK(c2)", ".CLK(ck)")
+    assert grader.held_clock_flops(data, "chip", ["f0.CLK sa1"], logic) == {"f0.CLK sa1": [["f0", "Q"]]}
+
+
+def test_more_frozen_outputs_than_the_search_size_are_recorded_and_never_simulated(tmp_path):
+    many = [[f"f{index}", "Q"] for index in range(grader.POWER_UP_FLOPS_ENUMERATED + 1)]
+    upgraded, refused = grader.power_up_state_detections(
+        tmp_path / "missing.v", "chip", [], tmp_path / "missing.json", tmp_path / "work", {"clk sa0": many}, {},
+        logic=LOGIC, iverilog="/nonexistent/iverilog", vvp="/nonexistent/vvp")
+    assert upgraded == {} and set(refused) == {"clk sa0"}
+    assert "more than 10 are not enumerated" in refused["clk sa0"] and not (tmp_path / "work").exists()

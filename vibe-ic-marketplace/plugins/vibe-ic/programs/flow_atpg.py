@@ -721,6 +721,13 @@ def _pad_parametric_detections(directory, pads, results, *, state, config, untes
     expanded = directory / "native_stuck_at_serial_readback/native_stil_expanded.json"
     if not stuck or not stuck[0].get("measured") or not expanded.is_file():
         return "Pad parametric faults not graded: the stuck-at STIL was not read back.", None
+    return _grade_pad_faults(directory, pads, expanded, state=state, config=config, untested=untested)
+
+
+def _grade_pad_faults(directory, pads, expanded, *, state, config, untested=None):
+    """Grade the pad faults on the PDK pad cells against the statements a read-back STIL carries."""
+    import pad_parametric
+
     try:
         grading = pad_parametric.grade_cells(directory / "pad_parametric", pads, config)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -843,8 +850,11 @@ def _functional_pattern_replay(project, directory, *, state, config):
             step["detail"] = f"Functional pattern set not converted to a tester program: {exc}"
             graded, steps, detail = {}, [step], step["detail"]
         else:
+            parametric_detail, parametric_steps, parametric_file = _functional_pad_parametric(
+                work, traces, ports, sdc, clocks, state=state, config=config)
             graded, steps, detail = _grade_production_set(expanded, work, state=state, config=config,
-                                                          chain=[], fresh=True)
+                                                          chain=[], fresh=True, parametric_file=parametric_file)
+            steps, detail = [*parametric_steps, *steps], parametric_detail + " " + detail
             detail = (f"Functional tester program: {len(traces)} benches at corner {traced}, "
                       f"{facts['strobes']} output strobes at the SDC deadline after each {facts['clock']} rise "
                       f"({facts['masked_strobes']} not compared: output X/Z or changing at the strobe). " + detail)
@@ -854,6 +864,79 @@ def _functional_pattern_replay(project, directory, *, state, config):
     result["detail"] = ("No scan: the functional suite is the production pattern set. " + result["detail"]
                         + " " + detail)
     return result
+
+
+def _functional_pad_parametric(work, traces, ports, sdc, clocks, *, state, config):
+    """No scan: the scan route's pad parametric plan, written as clocked tester frames
+    (`openstil-write --frames`), read back natively, replayed fault-free on the final
+    netlist, and graded on the PDK pad cells exactly as the scan route grades it.
+    Returns (detail, native steps, detections file or None)."""
+    import shutil
+    import pad_parametric
+    import production_test_fault_grade as grader
+    from flow_native_adapters import Commands
+
+    netlist_text = Path(str(state["nl"])).read_text()
+    pads = pad_parametric.chip_pads(netlist_text, config)
+    if not pads:
+        return "No pad cell with PDK parametric data: no pad parametric section.", [], None
+    try:
+        untested = pad_parametric.untested_pads(netlist_text, config)
+    except OSError:
+        untested = {}
+    folder = work / "pad_parametric_frames"
+    folder.mkdir(parents=True, exist_ok=True)
+    step = {"name": "OpenSTIL.PadParametricFrames", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    try:
+        data, facts = grader.functional_parametric_frames(traces, ports, sdc.read_text(), clocks,
+                                                          pad_parametric.measurement_plan(pads))
+    except (OSError, ValueError) as exc:
+        step["detail"] = f"Pad parametric frames not written: {exc}"
+        return step["detail"], [step], None
+    source, stil, expanded = folder / "pad_parametric.data", folder / "pad_parametric.stil", folder / "native_stil_expanded.json"
+    source.write_text(data)
+    writer, reader = shutil.which("openstil-write"), shutil.which("openstil-read")
+    commands = Commands(folder)
+    written = commands.run([writer, "--frames", "--input", source, "--output", stil]) if writer else None
+    read = (commands.run([reader, "--expand", "--input", stil, "--output", expanded])
+            if reader and written is not None and not written.returncode and stil.is_file() else None)
+    if read is None or read.returncode or not expanded.is_file():
+        step["detail"] = "Pad parametric frames not written or not read back natively (openstil-write --frames / openstil-read --expand); see the command logs."
+        return step["detail"], [step], None
+    back = pad_parametric.measured_statements(json.loads(expanded.read_text()))
+    if len(back) != len(set(facts["parametric_statements"])):
+        step.update(ran=True, exit_code=1, status="FAIL",
+                    detail=f"{len(facts['parametric_statements'])} parametric statements written, {len(back)} read back.")
+        return step["detail"], [step], None
+    from flow_native_verification import hierarchy_netlist
+    import sdf_gate_sim as native
+    netlist = Path(str(state["nl"]))
+    simulated, _ = hierarchy_netlist(folder, netlist, netlist_text, config)
+    declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS") for path in config.get(key) or []]
+    used = native.netlist_used_cells(simulated.read_text())
+    closure = native.verilog_model_closure(declared, used)
+    stubs = native.missing_empty_cell_stubs(simulated.read_text(), used,
+                                            "\n".join(Path(path).read_text() for path in closure["files"]))
+    stub_file = folder / "physical_cells.v"
+    stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    replay = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
+                          folder / "replay", golden_only=True)
+    free = replay.get("fault_free") or {}
+    if replay.get("status") != "PASS" or free.get("mismatches") or not free.get("checks"):
+        step.update(ran=True, exit_code=1 if replay.get("status") == "FAIL" else None,
+                    status="FAIL" if replay.get("status") == "FAIL" else "NOT_MEASURED",
+                    detail="Pad parametric frames did not replay fault-free on the final netlist: "
+                           + (replay.get("detail") or json.dumps(free)))
+        return step["detail"], [step], None
+    detail, grading_step = _grade_pad_faults(folder, pads, expanded, state=state, config=config, untested=untested)
+    step.update(ran=True, exit_code=0, status="PASS",
+                detail=(f"Pad parametric frames: {facts['frames']} functional frames, "
+                        f"{facts['parametric_measurements']} measurements written and {len(back)} read back"
+                        + (f"; not produced: {facts['parametric_unproduced']}" if facts["parametric_unproduced"] else "")
+                        + f"; fault-free replay {free['checks']} compares, 0 mismatches."))
+    detections = folder / "pad_parametric_detections.json"
+    return step["detail"] + " " + detail, [step, *([grading_step] if grading_step else [])], (
+        detections if detections.is_file() else None)
 
 
 def _native_pattern_manifest(project, directory, *, state, config):
@@ -1031,6 +1114,20 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
                                                            len(report["classes"]["possibly_detected"]))
         report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
+        # A flip-flop whose clock the fault holds keeps its power-up value: grade every such value.
+        frozen = grader.held_clock_flops(simulated.read_text(), config["DESIGN_NAME"],
+                                         report["classes"]["possibly_detected"], logic)
+        upgraded, refused = grader.power_up_state_detections(
+            simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work / "power_up", frozen,
+            report, logic=logic, jobs=jobs)
+        report["power_up_state_detections"], report["power_up_state_not_upgraded"] = upgraded, refused
+        report["power_up_state_over_search_size"] = sorted(
+            fault for fault, flops in frozen.items() if len(flops) > grader.POWER_UP_FLOPS_ENUMERATED)
+        report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
+        report["classes"]["detected"] += sorted(upgraded)
+        report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
+                                                           len(report["classes"]["possibly_detected"]))
+        report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
@@ -1074,6 +1171,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                **({"production_test_clock_blocked_detected": len(report["clock_blocked_detections"])}
                   if "clock_blocked_detections" in report else {}),
+               **({"production_test_power_up_state_detected": len(report["power_up_state_detections"])}
+                  if "power_up_state_detections" in report else {}),
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
@@ -1089,6 +1188,11 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               f"faults detected ({report['possibly_detected']} possibly"
               + (f"; {len(report['clock_blocked_detections'])} of the detected by a constant response under a held "
                  "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
+              + (f"; {len(report['power_up_state_detections'])} of the detected under every power-up value of the "
+                 "flip-flops their held clock freezes" if report.get("power_up_state_detections") else "")
+              + (f"; {len(report['power_up_state_over_search_size'])} of the possibly detected freeze more than "
+                 f"{grader.POWER_UP_FLOPS_ENUMERATED} flip-flop outputs, so their power-up values were not enumerated"
+                 if report.get("power_up_state_over_search_size") else "")
               + f"); undetectable in the design {design}; "
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
