@@ -339,27 +339,32 @@ def instrument_checks(text, report_name):
         if end is None:
             continue
         body_end = _consume_stmt(code, end)
-        body = text[end:body_end]
         if match[1] == 'if' and re.search(r'\b(?:if\s*\(|initial\b|always\b)', code[end:body_end]):
             continue
+        branch = re.match(r'\s*else\b', code[body_end:])
+        if match[1] == 'if' and branch:
+            else_end = _consume_stmt(code, body_end + branch.end())
+            if not re.search(r'\b(?:if\s*\(|initial\b|always\b)', code[body_end:else_end]):
+                body_end = else_end  # A verdict printed on the else branch belongs to this guard.
+        body = text[end:body_end]
         failure = match[1] == 'assert' or bool(re.search(
             r'\$(?:fatal|error)\b|\$(?:display|write)\s*\(\s*"[^"\n]*\bFAIL\b', body, re.I))
         increments = {m[1] for m in re.finditer(
             r"\b([A-Za-z_]\w*)\s*(?:\+\+|\+=\s*1\b|=\s*\1\s*\+\s*1\b)", code[end:body_end])}
-        zero_summary = re.fullmatch(
-            r"!?\s*([A-Za-z_]\w*)\s*(?:(?:[!=]==?|[<>]=?)\s*(?:0|\d+'[sS]?[bBdDhHoO]0+))?",
+        summary = re.fullmatch(
+            r"!?\s*([A-Za-z_]\w*)\s*(?:(?:[!=]==?|[<>]=?)\s*(?:\d+|\d*'[sS]?[bBdDhHoO][0-9a-fA-F_]+))?",
             code[opening + 1:end - 1].strip().strip('()').strip())
         guards.append((match, opening, end, failure, increments,
-                       zero_summary[1] if zero_summary else None))
+                       summary[1] if summary else None))
     incremented = {name for _, _, _, _, names, _ in guards for name in names}
     failure_counters = {name for _, _, _, failure, names, _ in guards if failure for name in names}
     failure_counters.update(name for _, _, _, failure, _, name in guards
                             if failure and name in incremented)
-    for match, opening, end, failure, increments, zero_summary in guards:
+    for match, opening, end, failure, increments, summary in guards:
         if not failure and not increments & failure_counters:
             continue
-        if zero_summary in failure_counters:
-            continue  # A failure-count summary is not another completed comparison.
+        if summary in failure_counters:
+            continue  # A count summary is not another completed comparison.
         sites.append({'line': text.count('\n', 0, match.start()) + 1, 'kind': match[1]})
         edits.append((opening + 1, end - 1))
     for a, b in reversed(edits):

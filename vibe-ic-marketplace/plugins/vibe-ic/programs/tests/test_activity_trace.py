@@ -357,3 +357,33 @@ def test_generated_arithmetic_cocotb_reports_executed_comparisons(tmp_path, monk
     assert "PROFESSIONAL_TB PASS 4/4" in completed.stdout
     assert report.is_file(), "the generated bench did not write a comparison record"
     assert json.loads(report.read_text()) == {"completed_checks": 4}
+
+
+def test_pass_counter_bench_reports_its_checks():
+    """A bench that counts passed checks and prints FAIL on the else branch of the
+    summary observes each counted check, not the summary."""
+    from sim_activity_dump import instrument_checks
+    bench = ('module tb; integer npass, cycles; reg ok, seen;\n'
+             'initial begin npass = 0; cycles = 0;\n'
+             '  if (en) cycles = cycles + 1;\n'
+             '  if (ok) npass = npass + 1;\n'
+             '  if (seen === 1\'b1) npass = npass + 1;\n'
+             '  if (npass == 2) $display("PASS");\n'
+             '  else $display("[TB] FAIL - %0d of 2", npass);\n'
+             'end\nendmodule\n')
+    text, sites = instrument_checks(bench, 'report.json')
+    assert [site['line'] for site in sites] == [4, 5]
+    assert text.count('vibeic_activity_check(!(!(') == 2
+
+
+def test_else_if_chain_and_unreported_pass_counter_stay_unobserved():
+    from sim_activity_dump import instrument_checks
+    bench = ('module tb; integer npass;\n'
+             'initial begin npass = 0;\n'
+             '  if (ok) npass = npass + 1;\n'
+             '  if (npass == 1) $display("PASS"); else if (x) $display("FAIL");\n'
+             '  if (npass == 1) $display("done"); else $display("not done");\n'
+             'end\nendmodule\n')
+    # The else-if guard is its own failure check, as before; neither summary
+    # makes npass a counted check.
+    assert instrument_checks(bench, 'report.json')[1] == [{'line': 4, 'kind': 'if'}]
