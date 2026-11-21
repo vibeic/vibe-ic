@@ -18,7 +18,10 @@ implemented-netlist CDC row wrote in its cdc.json `async_input_synchronisers`
 flop in the domain, whose Q feeds only the D of one second-stage flop), from a
 CDC row that PASSed with a complete traversal. Each record is bound to the
 simulated netlist structurally: the listed pin is the one pin of that instance
-whose net reaches the declared port through single-input cells. Without that
+whose net reaches the declared port through single-input cells, and exactly one
+other pin reaches only the recorded second-stage instance. Bus ports never bind
+(the record names the port, the simulated net names a bit), so they are never
+relieved. Without that
 evidence nothing is exempted. A simulator without the option prints no
 acknowledgement; the run is then exactly the unexempted run and is reported so.
 """
@@ -127,6 +130,54 @@ def data_pin(netlist_text: str, instance: str, port: str, depth: int = 8) -> Opt
     return found[0] if len(found) == 1 else None
 
 
+def _signal_nets(conns: Dict[str, str]) -> set:
+    return {n for n in conns.values() if n not in _SUPPLIES and not re.fullmatch(r"\d*'[bh][01xz]+|[01]", n)}
+
+
+def feeds_only(netlist_text: str, instance: str, data: str, stage2: str) -> bool:
+    """Exactly one non-data pin of `instance` reaches, through single-input
+    cells, exactly one other instance: `stage2` (the first stage's Q feeds only
+    the second stage in the simulated netlist)."""
+    cells = _instances(netlist_text)
+    pins = cells.get(instance)
+    if not pins or stage2 not in cells:
+        return False
+    by_net: Dict[str, List[str]] = {}
+    for name, conns in cells.items():
+        for net in set(conns.values()):
+            by_net.setdefault(net, []).append(name)
+
+    inputs = {_plain(name) for decl in re.findall(r"\binput\b\s*(?:wire\s*)?(?:\[[^\]]*\]\s*)?([^;]+);", netlist_text)
+              for name in decl.split(",")}
+
+    def terminals(net: str) -> set:
+        """Instances reached through single-input cells; None if an input port is reached."""
+        seen_nets, seen_cells, found, frontier = {net}, {instance}, set(), [net]
+        while frontier:
+            current = frontier.pop()
+            if current in inputs:
+                return None
+            for name in by_net.get(current, ()):
+                if name in seen_cells:
+                    continue
+                seen_cells.add(name)
+                signals = _signal_nets(cells[name])
+                if len(signals) == 2 and current in signals:
+                    other = next(iter(signals - {current}))
+                    if other not in seen_nets:
+                        seen_nets.add(other)
+                        frontier.append(other)
+                else:
+                    found.add(name)
+        return found
+
+    # The output (Q) is the one non-data pin whose net reaches no input port:
+    # clock and reset pins trace back to their ports. It must reach only stage 2.
+    driven = {pin: terminals(net) for pin, net in pins.items() if pin != data and net not in _SUPPLIES}
+    outputs = [found for found in driven.values() if found is not None]
+    return len(outputs) == 1 and outputs[0] == {stage2}
+
+
 def instance_path(tb_module: str, dut_instance: str, cell: str) -> str:
     leaf = cell if _SIMPLE.fullmatch(cell) else "\\" + cell + " "
     return f"{tb_module}.{dut_instance.lstrip(chr(92)).strip()}.{leaf}"
@@ -138,6 +189,9 @@ def bind(selection: Dict[str, object], netlist_text: str, netlist_path: Optional
     for record in selection.get("records", []):
         cell = record.get("stage1_instance") or record["stage1_cell"]
         pin = data_pin(netlist_text, cell, record["port"])
+        stage2 = (record.get("stage2_instances") or record["stage2_cells"])[0]
+        if pin and not feeds_only(netlist_text, cell, pin, stage2):
+            pin = None  # the simulated netlist does not show the recorded single second stage
         (bound if pin else unbound).append({**record, "gls_instance": cell, "gls_data_pin": pin})
     return {**selection, "records": bound, "unbound": unbound,
             "gls_netlist": str(netlist_path) if netlist_path else None,

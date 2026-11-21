@@ -1334,6 +1334,47 @@ def netlist_instance(cell_name: str) -> str:
     return owner[:cut] if cut > 0 else owner
 
 
+def _raw_sinks(nl: Netlist, bit, limit: int = 64) -> List[Tuple[str, str]]:
+    """Every (cell, input pin) reading `bit`, following $buf/$pos only; an
+    output port reading it is ("<port>", name)."""
+    sinks: List[Tuple[str, str]] = []
+    frontier, seen = [bit], {bit}
+    while frontier and limit:
+        limit -= 1
+        current = frontier.pop()
+        for name, (direction, bits) in nl.ports.items():
+            if direction in ("output", "inout") and current in bits:
+                sinks.append(("<port>", name))
+        for cell_name, cell in nl.cells.items():
+            directions = cell.get("port_directions", {})
+            for pin, bits in cell.get("connections", {}).items():
+                if current not in bits or directions.get(pin, "output" if pin in _OUTPUT_PORTS else "input") != "input":
+                    continue
+                if cell["type"] in ("$buf", "$pos", "$_BUF_"):
+                    for out in cell["connections"].get("Y", []):
+                        if out not in seen:
+                            seen.add(out)
+                            frontier.append(out)
+                else:
+                    sinks.append((cell_name, pin))
+    return sinks
+
+
+def _only_feeds_d_of(nl: Netlist, bit, flop: Flop) -> bool:
+    """`bit` has exactly one raw sink: `flop`'s D, directly or through the data
+    arm of a mux whose output in turn feeds only that D."""
+    sinks = _raw_sinks(nl, bit)
+    if len(sinks) != 1:
+        return False
+    cell_name, pin = sinks[0]
+    if cell_name == flop.name:
+        return pin == "D"
+    cell = nl.cells.get(cell_name, {})
+    if cell.get("type") in ("$mux", "$_MUX_") and pin in ("A", "B") and len(cell["connections"].get("Y", [])) == 1:
+        return _only_feeds_d_of(nl, cell["connections"]["Y"][0], flop)
+    return False
+
+
 def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
                                        lookup: Optional[_LookupSnapshot] = None,
                                        rejected: Optional[List[dict]] = None) -> List[dict]:
@@ -1343,9 +1384,11 @@ def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
     declaration (L9 ``timing_class: asynchronous``); a name never qualifies a
     port. A record is a first-stage flop whose D samples the port bit with no
     logic between (``direct_source``: buffers, and a mux arm that is a constant
-    or the flop's own Q) and whose Q has exactly one consumer: the D of one
-    second-stage flop of the same clock domain and edge, with no other logic,
-    flop, clock, reset or output port reading it. A port bit captured by more
+    or the flop's own Q) and whose Q has exactly one raw sink in the netlist
+    (following $buf/$pos only): the D of one second-stage flop of the same
+    clock domain and edge, directly or through that flop's own hold/reset mux
+    data arm. Any other sink (logic, a reset select, a gated clock, a memory
+    or black-box pin, an output port) rejects the candidate. A port bit captured by more
     than one first stage in a domain (divergent synchronisation) yields no
     record. Candidates that fail are appended to `rejected` with the reason.
     """
@@ -1377,6 +1420,8 @@ def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
                 stage2 = lookup.sync_stage2_flops(flop, index, domain)
                 readers = _consumers(nl, q_bit, lookup)
                 reason = ("no second-stage flop" if not stage2 else
+                          "the first stage has a sink other than one second-stage D" if (
+                              len(stage2) != 1 or not _only_feeds_d_of(nl, q_bit, stage2[0][0])) else
                           "the first stage feeds more than one flop or logic" if (
                               len(stage2) != 1 or len(readers) != 1 or not readers[0][2]
                               or readers[0][0] is not stage2[0][0]) else

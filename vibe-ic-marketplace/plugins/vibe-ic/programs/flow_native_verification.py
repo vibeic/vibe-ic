@@ -1973,10 +1973,13 @@ def gls(project, directory, tool, commands, *, state, config):
                 timing = (f"Icarus executes timing checks, but {errors} SDF annotation error(s) leave "
                           "some checks without their SDF limit.")
             else:
+                annotated = len(re.findall(r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
+                                           transcript, re.M))
                 unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit", transcript)
-                timing = ("Icarus executes timing checks with the SDF's limits"
-                          + (" (checks without an SDF limit disabled: "
-                             + ", ".join(f"{n} ${k}" for n, k in unsupplied) + ")" if unsupplied else "") + ".")
+                timing = ((f"Icarus annotated {annotated} timing-check limit(s) from the SDF"
+                           + (" (checks without an SDF limit disabled: "
+                              + ", ".join(f"{n} ${k}" for n, k in unsupplied) + ")" if unsupplied else "") + ".")
+                          if annotated else "Icarus SDF timing replay; the annotator reported no timing-check limit.")
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
                        passed=passed, failures=failures, detail=detail + timing)
             if activity := row.get("activity"):

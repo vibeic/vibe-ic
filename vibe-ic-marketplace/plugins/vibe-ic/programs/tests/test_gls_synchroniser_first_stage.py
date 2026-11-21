@@ -12,13 +12,20 @@ SOURCES = [{"file": "phase1/input/docs/design_description.md", "line": 15}]
 CLK, RST = 1, 2
 
 
-def ff(name, d, q, label=None):
-    return cdc.Flop(name, "$adff", CLK, 1, [d], [q], arst=RST, label=label or name)
+def ff(name, d, q, label=None, clk=CLK, srst=None):
+    return cdc.Flop(name, "$adff", clk, 1, [d], [q], arst=RST, srst=srst, label=label or name)
 
 
 def netlist(flops, ports, cells=None, drivers=None):
+    """Flops are also netlist cells, as load() produces them."""
     base = {"clk": ("input", [CLK]), "rst_n": ("input", [RST])}
-    return cdc.Netlist("top", {**base, **ports}, cells or {}, {}, drivers or {}, flops)
+    cells = dict(cells or {})
+    drivers = dict(drivers or {})
+    for f in flops:
+        cells[f.name] = {"type": "$adff", "connections": {"CLK": [f.clk], "ARST": [RST], "D": f.d, "Q": f.q},
+                         "port_directions": {"CLK": "input", "ARST": "input", "D": "input", "Q": "output"}}
+        drivers.update({bit: (f.name, "Q") for bit in f.q})
+    return cdc.Netlist("top", {**base, **ports}, cells, {}, drivers, flops)
 
 
 def xor(name, a, b, y):
@@ -58,14 +65,14 @@ def test_m1_first_stage_feeding_other_logic_is_rejected():
                  {"a": ("input", [10]), "b": ("input", [40])}, cells, {41: ("x", "Y")})
     rejected = []
     assert records(nl, {"a": SOURCES}, rejected) == []
-    assert rejected[0]["reason"] == "the first stage feeds more than one flop or logic"
+    assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
 
 
 def test_m1_first_stage_feeding_two_second_stages_is_rejected():
     nl = netlist([ff("s1", 10, 30), ff("s2a", 30, 31), ff("s2b", 30, 32)], {"a": ("input", [10])})
     rejected = []
     assert records(nl, {"a": SOURCES}, rejected) == []
-    assert rejected[0]["reason"] == "the first stage feeds more than one flop or logic"
+    assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
 
 
 def test_m1_one_port_bit_captured_by_two_first_stages_is_rejected():
@@ -81,6 +88,28 @@ def test_m1_first_stage_reaching_an_output_port_is_rejected():
     rejected = []
     assert records(nl, {"a": SOURCES}, rejected) == []
     assert rejected and rejected[0]["stage1_cell"] == "s1"
+
+
+def test_r1_first_stage_used_as_a_synchronous_reset_select_is_rejected():
+    # s1 <= a; s2 <= s1; if (s1) cnt <= 0; else cnt <= b;  -- the srst select is not in any data cone
+    mux = {"m": {"type": "$mux", "connections": {"A": [50], "B": ["0"], "S": [30], "Y": [51]},
+                 "port_directions": {"A": "input", "B": "input", "S": "input", "Y": "output"}}}
+    nl = netlist([ff("s1", 10, 30), ff("s2", 30, 31), ff("cnt", 51, 52, srst=30)],
+                 {"a": ("input", [10]), "b": ("input", [50])}, mux, {51: ("m", "Y")})
+    rejected = []
+    assert records(nl, {"a": SOURCES}, rejected) == []
+    assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
+
+
+def test_r1_first_stage_gating_a_clock_is_rejected():
+    # assign gclk = clk & s1;  -- a clock reached through logic
+    gate = {"g": {"type": "$and", "connections": {"A": [30], "B": [CLK], "Y": [60]},
+                  "port_directions": {"A": "input", "B": "input", "Y": "output"}}}
+    nl = netlist([ff("s1", 10, 30), ff("s2", 30, 31), ff("gf", 61, 62, clk=60)],
+                 {"a": ("input", [10]), "d": ("input", [61])}, gate, {60: ("g", "Y")})
+    rejected = []
+    assert records(nl, {"a": SOURCES}, rejected) == []
+    assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
 
 
 def test_flattened_liberty_flop_maps_to_its_netlist_instance():
@@ -140,6 +169,13 @@ def test_a_record_that_does_not_bind_to_the_simulated_netlist_is_not_exempted(tm
     _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [{**RECORD, "port": "spi_mosi"}]})
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
     assert selection["records"] == [] and selection["unbound"] and "bound" in selection["reason"]
+
+
+def test_r1_bind_rejects_a_first_stage_that_fans_out_in_the_simulated_netlist(tmp_path):
+    _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
+    fanned = GATES.replace("endmodule", " gf180mcu_fd_sc_mcu7t5v0__and2_2 extra (.A1(\\sclk_sync[0] ), .A2(net2), .Z(o2));\nendmodule")
+    selection = convention.bind(convention.qualified_first_stages(tmp_path), fanned, None)
+    assert selection["records"] == [] and selection["unbound"][0]["gls_data_pin"] is None
 
 
 def test_observation_and_row_disclosure(tmp_path):
