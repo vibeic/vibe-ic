@@ -674,7 +674,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False, model="stuck_at"):
+          fresh=False, model="stuck_at", delay_ps=None, sdf=None):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -682,7 +682,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     `model="transition"`: the slow-to-rise and slow-to-fall faults of the same
     sites, each a gross delay of one and a half of the program's longest tester
     cycle, so a transition launched by one capture pulse reaches no capture by
-    the next (`transition_netlist`). Needs `logic`."""
+    the next (`transition_netlist`). Needs `logic`.
+
+    `delay_ps` replaces that gross delay by a small delay defect of this size,
+    and `sdf` ({"path", "mtm"}) runs the bench with the cells' SDF delays
+    (`-gspecify -ginterconnect`), so a small delay fails a compare only where
+    the path through the site has less slack than the defect at the tester's
+    timing: native small-delay-defect fault simulation."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
@@ -700,7 +706,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         from native_stil_readback import _time
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
-        delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+        gross = delay_ps is None
+        if gross:
+            delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
         # Without a scan load to fix the state, a warm-up run would launch transitions at the
         # program's start that a tester at power-up never applies: grade from time zero.
         fresh = fresh or not native.get("scan_chains")
@@ -713,12 +721,24 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         netlist.write_text(branched)
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
                           pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model)
+    flags, plusargs = ["-g2012"], []
+    if sdf:
+        import sdf_gate_sim as native_sdf
+        source = native_sdf.inject_sdf_annotation(source, "production_fault_grade_tb", "dut", "", runtime=True)
+        flags = native_sdf._IVERILOG_FLAGS.split()
+        text_sdf = Path(sdf["path"]).read_text()
+        bound = native_sdf.bind_sdf_model_scopes(text_sdf, {str(path): Path(path).read_text() for path in models})
+        sdf_file = Path(sdf["path"])
+        if bound != text_sdf:
+            sdf_file = directory / Path(sdf["path"]).name
+            sdf_file.write_text(bound)
+        plusargs = ["-sdf-info", f"+FLOW_SDF={sdf_file}", f"+FLOW_SDF_MTM={sdf['mtm']}"]
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
     finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
     finish = re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)")
     binary = directory / "grade.vvp"
-    built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
+    built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
     (directory / "compile.log").write_text(built.stdout + built.stderr)
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
@@ -726,7 +746,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "input_pin_branches": len(branches),
               "compile_exit": built.returncode, "model": model}
     if model == "transition":
-        report.update(gross_delay_ps=delay_ps, not_modeled_sites=unmodeled)
+        report.update({"gross_delay_ps" if gross else "small_delay_ps": delay_ps}, not_modeled_sites=unmodeled)
+    if sdf:
+        report["sdf"] = {"path": str(sdf["path"]), "mtm": sdf["mtm"]}
     if built.returncode:
         report["status"] = "FAIL"
         report["detail"] = "The grading bench did not compile; see compile.log."
@@ -750,8 +772,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     def run(span):
         first, last = span
         for attempt in (1, 2):
-            process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
-                                     capture_output=True, text=True)
+            process = subprocess.run([vvp, "-n", str(binary), *plusargs[:1], f"+FIRST={first}", f"+LAST={last}",
+                                      *plusargs[1:]], capture_output=True, text=True)
             (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
             if process.returncode >= 0:
                 break
@@ -770,6 +792,12 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
+    if sdf:
+        import sdf_gate_sim as native_sdf
+        report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
+        if not report["sdf_delays_applied"]:
+            report.update(status="NOT_MEASURED", detail="Icarus reported no applied SDF delay; no fault is graded.")
+            return report
     if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."

@@ -1033,3 +1033,81 @@ def test_a_transition_target_is_judged_on_the_transition_bounds(tmp_path, monkey
     failed = flow_atpg.declared_production_test_checks(tmp_path, metrics={
         "production_test_transition_grading_failed": 1})
     assert failed[0]["limit"] is None and "did not complete" in failed[0]["missing"]
+
+
+SDF_MODELS = """`timescale 1ns/1ps
+module BUF(input I, output Z); buf (Z, I); specify (I => Z) = (0, 0); endspecify endmodule
+module DFF(input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
+"""
+
+SDF_TEXT = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (TIMESCALE 1ns)
+ (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0:2.0:2.0) (2.0:2.0:2.0)))))
+)
+"""
+
+
+@pytest.mark.parametrize("defect_ps,detected", [(3000, True), (1000, False)])
+def test_small_delay_faults_are_graded_against_the_sdf_slack(tmp_path, defect_ps, detected):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SDF_MODELS)
+    (tmp_path / "chip.v").write_text(SEQ_NETLIST)
+    (tmp_path / "chip.sdf").write_text(SDF_TEXT)
+    native = {"signals": [{"name": '"clk"', "role": "In"}, {"name": '"d"', "role": "In"}, {"name": '"q"', "role": "Out"}],
+              "cycles": [_seq_cycle("0", "L"), _seq_cycle("0", "L"), _seq_cycle("1", "H"), _seq_cycle("1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
+                          sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
+    logs = {path.name: path.read_text()[-2000:] for path in (tmp_path / "work").glob("*.log")}
+    assert report["status"] == "PASS" and report["sdf_delays_applied"] > 0, (report, logs)
+    # d rises at 21 ns, b0 adds 2 ns of SDF delay, the capture edge is at 25 ns: 2 ns of slack.
+    assert report["small_delay_ps"] == defect_ps
+    assert ("b0.I str" in report["classes"]["detected"]) is detected
+
+
+def test_row_35_passes_on_native_small_delay_coverage_and_keeps_the_estimate(tmp_path, monkeypatch):
+    import sdd_atpg_run as producer
+    source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("{}")
+    monkeypatch.setattr(producer, "run_sdd_atpg", lambda project, args, extra: (0, {
+        "verdict": "PASS", "sdd_slack_weighted_coverage_pct": 11.6, "margin_ns": 2.4}))
+    seen = {}
+
+    def native(project, directory, *, state, config, margin_ns):
+        seen["margin_ns"] = margin_ns
+        return ({"sdd_native_coverage_lower": 12.5, "sdd_graded_fault_coverage": 12.5},
+                [{"name": "Icarus.SmallDelayFaultGrade", "ran": True, "exit_code": 0, "status": "PASS"}], "graded.")
+    monkeypatch.setattr(flow_atpg, "_native_small_delay", native)
+    directory = tmp_path / "sdd"
+    directory.mkdir()
+    result = flow_atpg.small_delay(tmp_path, directory, config={"CLOCK_PORT": "clk", "DESIGN_NAME": "unit"},
+                                   state={"nl": "x"})
+    assert seen["margin_ns"] == 2.4 and result["metrics"]["sdd_graded_fault_coverage"] == 12.5
+    assert result["metrics"]["sdd_slack_weighted_coverage_pct"] == 11.6
+    assert [step["status"] for step in result["native_steps"]] == ["PASS", "PASS"] and result["exit_code"] == 0
+
+
+def test_row_35_without_a_native_coverage_number_stays_not_measured(tmp_path, monkeypatch):
+    import sdd_atpg_run as producer
+    source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("{}")
+    monkeypatch.setattr(producer, "run_sdd_atpg", lambda project, args, extra: (0, {
+        "verdict": "PASS", "sdd_slack_weighted_coverage_pct": 11.6, "margin_ns": 2.4}))
+    monkeypatch.setattr(flow_atpg, "_native_small_delay", lambda *a, **k: (
+        {}, [{"name": "Icarus.SmallDelayFaultGrade", "ran": True, "exit_code": 0, "status": "PASS"}], "x"))
+    directory = tmp_path / "sdd"
+    directory.mkdir()
+    result = flow_atpg.small_delay(tmp_path, directory, config={"CLOCK_PORT": "clk", "DESIGN_NAME": "unit"})
+    assert "sdd_graded_fault_coverage" not in result["metrics"]
+    assert result["native_steps"][-1]["status"] == "NOT_MEASURED"
+
+
+def test_native_small_delay_needs_the_default_corner_sdf(tmp_path):
+    metrics, steps, detail = flow_atpg._native_small_delay(
+        tmp_path, tmp_path, state={"nl": str(tmp_path / "x.v"), "sdf": {"max_ss": str(tmp_path / "a.sdf")}},
+        config={"DEFAULT_CORNER": "nom_tt_025C_5v00"}, margin_ns=2.4)
+    assert metrics == {} and steps[0]["status"] == "NOT_MEASURED" and "nom_tt_025C_5v00" in detail
