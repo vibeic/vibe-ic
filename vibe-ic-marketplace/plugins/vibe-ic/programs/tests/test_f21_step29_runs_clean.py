@@ -382,10 +382,16 @@ def _tool_step(tmp_path, transcript, compile_log):
     return step, manifest
 
 
+#: The calibration SDF carries only zero delays, so its transcript is a zero-delay run. The two
+#: tests below are about refused-record classes; they add one applied non-zero delay so the
+#: corner is annotated. The calibration as recorded is judged in the test after them.
+_NONZERO = 'SDF INFO: cal_sdf_class.sdf:30: Putting delay: 0.054000 for index 0\n'
+
+
 def test_a_corner_whose_every_refused_record_is_explained_passes():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        step, manifest = _tool_step(Path(d), (CAL / 'cal_sdf_class_negative.log').read_text(),
+        step, manifest = _tool_step(Path(d), _NONZERO + (CAL / 'cal_sdf_class_negative.log').read_text(),
                                     (CAL / 'cal_sdf_class_negative.compile.log').read_text())
         judged = sgs.judge_tool_arm(step, manifest)
     assert judged['verdict'] == 'PASS', judged['corners']
@@ -404,8 +410,16 @@ def test_a_corner_with_an_unexplained_record_fails(tmp_path):
     assert judged['corners']['max_ss']['sdf_errors_unexplained'] == 16
 
 
-def test_the_evidence_names_every_class_its_owner_and_its_fork(tmp_path):
+def test_a_calibration_corner_with_only_zero_delays_is_not_annotated(tmp_path):
     step, manifest = _tool_step(tmp_path, (CAL / 'cal_sdf_class_negative.log').read_text(),
+                                (CAL / 'cal_sdf_class_negative.compile.log').read_text())
+    judged = sgs.judge_tool_arm(step, manifest)
+    assert judged['verdict'] == 'FAIL'
+    assert judged['corners']['nom_tt']['reasons'] == ['SDF_NOT_ANNOTATED']
+
+
+def test_the_evidence_names_every_class_its_owner_and_its_fork(tmp_path):
+    step, manifest = _tool_step(tmp_path, _NONZERO + (CAL / 'cal_sdf_class_negative.log').read_text(),
                                 (CAL / 'cal_sdf_class_negative.compile.log').read_text())
     sim = tmp_path / 'sim'
     sgs.write_tool_arm_results(sim, sgs.judge_tool_arm(step, manifest), 'chip_top')

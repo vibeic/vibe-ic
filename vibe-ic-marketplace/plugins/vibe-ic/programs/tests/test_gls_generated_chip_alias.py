@@ -72,7 +72,7 @@ module pad_out(input A,inout PAD);assign PAD=A;endmodule
                    '(CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE '
                    '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0)))))\n'
                    '(CELL (CELLTYPE "pad_in") (INSTANCE clock_pad) '
-                   '(DELAY (ABSOLUTE (IOPATH PAD Y (0:0:0) (0:0:0))))))\n')
+                   '(DELAY (ABSOLUTE (IOPATH PAD Y (0.1:0.1:0.1) (0.1:0.1:0.1))))))\n')
     if unobserved_output:
         sdf.write_text(sdf.read_text().replace(
             '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0))',
