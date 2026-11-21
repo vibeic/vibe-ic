@@ -108,3 +108,12 @@ A smallest fix enters the plugin or a skill only if it is also general and no-ch
 it holds for any design meeting the same condition, names no benchmark, problem, design or testbench, and takes
 nothing from a testbench, reference answer, scorer or score. A design-specific fix belongs in that design, not in
 the product.
+
+## Captured rule — a new measurement needs proof it cannot over-credit
+
+Every new or changed measurement lands with a negative test: an input where the
+credited quantity must not be credited (fault masked, no edge, partial SDF
+annotation, refused record) and the program refuses it. A test that needs a
+simulator runs in the EDA image; a test skipped on the host because the tool is
+absent is not proof. Read the tool's error records too: accepting a run because
+some delay or value was applied, while errors were ignored, over-credits.

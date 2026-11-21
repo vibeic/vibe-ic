@@ -185,3 +185,18 @@ limit. Preserve an explicit budget and its comparison semantics. When no target
 is declared, retain the observation without creating a new pass band; when a
 required measurement is missing, retain that unmeasured obligation. Do not turn
 either case into a design PASS merely because the report reader exited zero.
+
+## Captured rule — EM limits carry their temperature
+
+A current-density limit is stated at a temperature. A corner hotter than that
+basis is never compared to it silently: use the documents' EM temperature and
+activation energy, else the recorded derating convention
+(`flow/rtl_conventions.json` `electromigration_temperature_derating`), else
+report that corner NOT_MEASURED. Report the basis result beside the derated one.
+
+## Captured rule — a tool refusing its input is NOT_MEASURED
+
+When the analysis tool refuses an input it should accept (for example a
+negative instance power from the activity annotation), the quantity it was asked
+for was not computed: the row is NOT_MEASURED with the refusal named, never PASS
+and never a design FAIL. Fix the tool (fork) or the input producer, then re-run.
