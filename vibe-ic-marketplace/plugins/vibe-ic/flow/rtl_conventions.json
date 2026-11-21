@@ -365,12 +365,12 @@
       "this_convention_for_the_pdk_metal_system",
       "not_measured"
     ],
-    "convention": "When the PDK states Jmax at a reference junction temperature T0 and publishes no temperature derating, a corner hotter than T0 is judged against the Black's-equation limit at equal lifetime, J(T) = Jmax(T0) * exp(-(Ea / (n k)) * (1/T0 - 1/T)), temperatures in kelvin, with current exponent n = 1 (the most conservative form) and the conservative upper activation energy of the metal system from the open literature. A metal system with no row here leaves the hot corner NOT_MEASURED.",
+    "convention": "When the PDK states Jmax at a reference junction temperature T0 and publishes no temperature derating, a corner hotter than T0 is judged against the Black's-equation limit at equal lifetime, J(T) = Jmax(T0) * exp(-(Ea / (n k)) * (1/T0 - 1/T)), temperatures in kelvin, with current exponent n = 1 (the most conservative form) and a conservative activation energy for the metal system, above the typical published range. A metal system with no row here leaves the hot corner NOT_MEASURED.",
     "metal_systems": {
       "aluminium": {
         "activation_energy_ev": 1.0,
         "current_exponent": 1,
-        "note": "Al / Al-Cu interconnect. 1.0 eV is the leader ruling's conservative upper activation energy for this metal system (a larger Ea gives a lower derated limit); it is a convention, not foundry data. 90 C -> 100 C: factor 0.425."
+        "note": "Al / Al-Cu interconnect. 1.0 eV is above the typical range for Al / Al-Cu interconnect (JEDEC JEP122 lists roughly 0.5 to 0.9 eV); it is chosen as a conservative convention (a larger Ea gives a lower derated limit), not foundry data. Higher values are reported for bamboo-grain or lattice-diffusion cases (about 1.1 to 1.4 eV; 1.2 eV would give 0.358 and 1.4 eV 0.302 at 90 C -> 100 C). 90 C -> 100 C at 1.0 eV: factor 0.425."
       }
     },
     "source": [
@@ -383,7 +383,7 @@
         "statement": "Black's-equation model with the current-density exponent and the activation energy of the metal system; the values are the user's, not the foundry's."
       }
     ],
-    "label": "electromigration limit derated above the PDK's Jmax temperature by Black's equation (convention, n = 1, upper Ea of the metal system)",
+    "label": "electromigration limit derated above the PDK's Jmax temperature by Black's equation (convention, n = 1, conservative Ea of the metal system)",
     "consumers": [
       "candidate_electromigration"
     ],
