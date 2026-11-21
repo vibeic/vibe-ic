@@ -702,7 +702,7 @@ def functional_parametric_frames(traces, ports, sdc_text, clocks_s, plan):
                     continue
                 if bit not in "01" or (time - late) not in set(starts):
                     raise ValueError(f"Input {name} changes at {time} ns, not at the declared input arrival of a clock cycle.")
-    
+
         def value(name, time, before=False):
             items = history.get(name, [])
             times = [t for t, _ in items]
