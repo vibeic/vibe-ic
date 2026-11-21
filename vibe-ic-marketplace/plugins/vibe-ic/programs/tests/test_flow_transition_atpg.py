@@ -276,5 +276,5 @@ def test_models_carry_the_row_cut_from_a_native_work_directory_outside_the_proje
         raise RuntimeError("cut read")
     monkeypatch.setattr(tdf, "parse_cut_ports", parse)
     with pytest.raises(RuntimeError, match="cut read"):
-        replay._two_pattern_vectors(project, None, {**models, "missing_models": []})
+        replay._two_pattern_vectors(project, None, {**models, "models": [{"path": "m.json"}], "missing_models": []})
     assert read == ["ROW CUT\n"]
