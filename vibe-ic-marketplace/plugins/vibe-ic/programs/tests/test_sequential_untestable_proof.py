@@ -119,3 +119,22 @@ def test_a_test_set_that_starts_without_reset_proves_nothing_about_reset_pins(tm
     report = prover.run(tmp_path / "top.v", "top", [str(tmp_path / "mini.lib")], _program(tmp_path, 1), "clk",
                         ["r1.RN sa1"], ["g1.Y sa1"], tmp_path / "w")
     assert "r1.RN sa1" not in report["untestable"]
+
+
+# The second output z (declared on the same line as y, which the netlist text reader does not
+# see) is the only place g2's fault shows. A miter comparing y alone would "prove" g2.Y sa0.
+HIDDEN = NETLIST.replace(" output y;", " output y; output z;").replace(
+    " AND2 g1 (.A(q1), .B(q0), .Y(y));", " AND2 g1 (.A(q1), .B(q0), .Y(y));\n AND2 g2 (.A(d), .B(d), .Y(z));").replace(
+    "module top (clk, rst_n, d, en, y);", "module top (clk, rst_n, d, en, y, z);")
+
+
+@needs_tools
+def test_an_output_the_text_reader_misses_refuses_the_run(tmp_path):
+    import production_test_fault_grade as grader
+    assert "z" not in [p["name"] for p in grader.top_ports(HIDDEN, "top")[0]]
+    (tmp_path / "mini.lib").write_text(LIB)
+    (tmp_path / "top.v").write_text(HIDDEN)
+    report = prover.run(tmp_path / "top.v", "top", [str(tmp_path / "mini.lib")], _program(tmp_path, 0), "clk",
+                        ["g2.Y sa0", "r1.RN sa1"], ["g1.Y sa1", "y sa0"], tmp_path / "w")
+    assert report["status"] == "NOT_MEASURED" and "g2.Y sa0" not in report["untestable"]
+    assert report["untestable"] == []

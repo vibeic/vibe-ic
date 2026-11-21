@@ -236,6 +236,22 @@ def main(argv=None):
     return 0
 
 
+def yosys_ports(netlist, top, liberties, work, yosys="yosys"):
+    """{port: (direction, bit count)} of `top` as Yosys elaborates it -- the authority for what the
+    miter compares, so a port a text reader misses can never drop an observed output."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    script = "".join(f"read_liberty -lib {lib}\n" for lib in liberties) + (
+        f"read_verilog {Path(netlist).resolve()}\nhierarchy -top {top}\nselect -module {top}\n"
+        f"write_json -selected ports.json\n")
+    (work / "ports.ys").write_text(script)
+    built = subprocess.run([yosys, "-q", "-l", "ports.log", "ports.ys"], cwd=work, capture_output=True, text=True)
+    if built.returncode:
+        raise ValueError("Yosys could not read the netlist ports; see ports.log")
+    module = json.loads((work / "ports.json").read_text())["modules"][top]
+    return {name: (port["direction"], len(port["bits"])) for name, port in module["ports"].items()}
+
+
 def run(netlist, top, liberties, program, clock, faults, controls, work, *, jobs=1, logic=None):
     """Prove each fault; return {"status", "untestable": [...], "results": [...], ...}."""
     import production_test_fault_grade as grader
@@ -247,6 +263,16 @@ def run(netlist, top, liberties, program, clock, faults, controls, work, *, jobs
               for p in ports if p["direction"] == "input"]
     outputs = [(p["name"], "" if p["left"] is None else f"[{p['left']}:{p['right']}]")
                for p in ports if p["direction"] == "output"]
+    parsed = {p["name"]: (p["direction"], 1 if p["left"] is None else abs(p["left"] - p["right"]) + 1)
+              for p in ports}
+    try:
+        elaborated = yosys_ports(netlist, top, liberties, Path(work) / "ports")
+    except (ValueError, OSError, KeyError) as exc:
+        return {"status": "NOT_MEASURED", "untestable": [], "results": [], "detail": str(exc)}
+    if parsed != elaborated:
+        return {"status": "NOT_MEASURED", "untestable": [], "results": [],
+                "detail": "The netlist reader's ports differ from Yosys's elaboration of the top module "
+                          f"({sorted(set(parsed.items()) ^ set(elaborated.items()))}); nothing is proven."}
     if any(p["direction"] == "inout" for p in ports) or clock not in dict(inputs):
         return {"status": "NOT_MEASURED", "untestable": [], "results": [],
                 "detail": "Only a single-clock chip with input and output ports is modelled."}
