@@ -1040,8 +1040,11 @@ module BUF(input I, output Z); buf (Z, I); specify (I => Z) = (0, 0); endspecify
 module DFF(input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
 """
 
-SDF_TEXT = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (TIMESCALE 1ns)
- (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0:2.0:2.0) (2.0:2.0:2.0)))))
+SDF_TEXT = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER .) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE
+   (INTERCONNECT clk f0.CLK (0.000::0.000)) (INTERCONNECT d b0.I (0.000::0.000))
+   (INTERCONNECT b0.Z f0.D (0.000::0.000)) (INTERCONNECT f0.Q b1.I (0.000::0.000)))))
+ (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0::2.0) (2.0::2.0)))))
 )
 """
 
@@ -1116,12 +1119,8 @@ def test_native_small_delay_needs_the_default_corner_sdf(tmp_path):
     assert metrics == {} and steps[0]["status"] == "NOT_MEASURED" and "nom_tt_025C_5v00" in detail
 
 
-SDF_CLOCK_WIRE = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (TIMESCALE 1ns)
- (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE (INTERCONNECT clk f0/CLK (3.0:3.0:3.0) (3.0:3.0:3.0))
-   (INTERCONNECT b0/Z f0/D (0.5:0.5:0.5) (0.5:0.5:0.5)))))
- (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0:2.0:2.0) (2.0:2.0:2.0)))))
-)
-"""
+SDF_CLOCK_WIRE = SDF_TEXT.replace("clk f0.CLK (0.000::0.000)", "clk f0.CLK (3.000::3.000)").replace(
+    "b0.Z f0.D (0.000::0.000)", "b0.Z f0.D (0.500::0.500)")
 
 
 def _sdf_grade(tmp_path, sdf_text, defect_ps):
@@ -1152,6 +1151,6 @@ def test_interconnect_delays_reach_the_rewired_clock_and_data_pins(tmp_path):
 
 
 def test_a_refused_sdf_record_fails_the_small_delay_grading(tmp_path):
-    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("IOPATH I Z", "IOPATH A Z"), 3000)
+    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(INTERCONNECT d b0.I", "(INTERCONNECT d nowhere.I"), 3000)
     assert report["status"] == "FAIL" and report["sdf_errors"] >= 1, (report.get("detail"), golden)
     assert "classes" not in report and report["sdf_error_lines"]
