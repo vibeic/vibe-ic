@@ -1036,7 +1036,7 @@ def test_a_transition_target_is_judged_on_the_transition_bounds(tmp_path, monkey
 
 
 SDF_MODELS = """`timescale 1ns/1ps
-module BUF(input I, output Z); buf (Z, I); specify (I => Z) = (0, 0); endspecify endmodule
+module BUF(input I, output Z); buf (Z, I); specify (I => Z) = (0.01, 0.01); endspecify endmodule
 module DFF(input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
 """
 
