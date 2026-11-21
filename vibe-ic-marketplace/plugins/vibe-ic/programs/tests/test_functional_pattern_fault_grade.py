@@ -305,3 +305,26 @@ def test_a_frozen_flop_is_detected_only_when_every_power_up_value_mismatches_in_
     upgraded, refused = _power_up(tmp_path / "low", [(1, "00"), (0, "00"), (0, "01"), (0, "10")], frozen)
     assert upgraded == {} and refused == {fault: "state 0: no hard mismatch" for fault in frozen}
 
+
+
+def test_a_frozen_output_that_clocks_another_flop_is_not_enumerated():
+    # reviewer counterexample: forcing f0.Q at time zero would be an edge that clocks f1 (buffered) and f2 (inverted)
+    logic = {**SEQ_LOGIC, "INV": {"outputs": {"ZN"}, "reads": {"ZN": {"I"}}, "inouts": set()},
+             "OR2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set()}}
+    derived = ("module chip (clk, d, a, q);\n  input clk; input d; input a; output q;\n"
+               "  BUF cb (.I(clk), .Z(ck));\n  DFF f0 (.CLK(ck), .D(d), .Q(n));\n  BUF b1 (.I(n), .Z(c1));\n"
+               "  INV i2 (.I(n), .ZN(c2));\n  TIEH t (.Z(one));\n  DFF f1 (.CLK(c1), .D(one), .Q(m1));\n"
+               "  DFF f2 (.CLK(c2), .D(one), .Q(m2));\n  OR2 o (.A1(m1), .A2(m2), .Z(q));\nendmodule\n")
+    assert grader.held_clock_flops(derived, "chip", ["clk sa0", "f0.CLK sa1"], logic) == {}
+    # the same frozen output feeding only data pins is still enumerated
+    data = derived.replace(".CLK(c1)", ".CLK(ck)").replace(".CLK(c2)", ".CLK(ck)")
+    assert grader.held_clock_flops(data, "chip", ["f0.CLK sa1"], logic) == {"f0.CLK sa1": [["f0", "Q"]]}
+
+
+def test_more_frozen_outputs_than_the_search_size_are_recorded_and_never_simulated(tmp_path):
+    many = [[f"f{index}", "Q"] for index in range(grader.POWER_UP_FLOPS_ENUMERATED + 1)]
+    upgraded, refused = grader.power_up_state_detections(
+        tmp_path / "missing.v", "chip", [], tmp_path / "missing.json", tmp_path / "work", {"clk sa0": many}, {},
+        logic=LOGIC, iverilog="/nonexistent/iverilog", vvp="/nonexistent/vvp")
+    assert upgraded == {} and set(refused) == {"clk sa0"}
+    assert "more than 10 are not enumerated" in refused["clk sa0"] and not (tmp_path / "work").exists()

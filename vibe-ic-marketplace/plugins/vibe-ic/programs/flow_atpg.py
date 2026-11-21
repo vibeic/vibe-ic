@@ -1121,6 +1121,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
             simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work / "power_up", frozen,
             report, logic=logic, jobs=jobs)
         report["power_up_state_detections"], report["power_up_state_not_upgraded"] = upgraded, refused
+        report["power_up_state_over_search_size"] = sorted(
+            fault for fault, flops in frozen.items() if len(flops) > grader.POWER_UP_FLOPS_ENUMERATED)
         report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
         report["classes"]["detected"] += sorted(upgraded)
         report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
@@ -1188,6 +1190,9 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                  "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
               + (f"; {len(report['power_up_state_detections'])} of the detected under every power-up value of the "
                  "flip-flops their held clock freezes" if report.get("power_up_state_detections") else "")
+              + (f"; {len(report['power_up_state_over_search_size'])} of the possibly detected freeze more than "
+                 f"{grader.POWER_UP_FLOPS_ENUMERATED} flip-flop outputs, so their power-up values were not enumerated"
+                 if report.get("power_up_state_over_search_size") else "")
               + f"); undetectable in the design {design}; "
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "

@@ -1542,9 +1542,36 @@ def held_clock_flops(netlist_text, top, faults, logic):
                 frozen = None
                 break
             frozen += [[name, out] for out in outputs]
-        if frozen:
+        if frozen and not _clocks_reached(cells, logic, {name for name, _ in frozen},
+                                          {cells[name][1][out] for name, out in frozen}):
             found[fault] = frozen
     return found
+
+
+def _clocks_reached(cells, logic, frozen, nets):
+    """Whether `nets` reach, through combinational cells, a clock pin of a sequential cell not in `frozen`.
+
+    Forcing a frozen output at time zero is an edge in simulation; a flop it clocks (a derived clock) would
+    capture in simulation while on silicon it keeps its own unknown power-up value."""
+    nets, stack = set(nets), list(nets)
+    while stack:
+        net = stack.pop()
+        for name, (cell, pins) in cells.items():
+            info = logic.get(cell)
+            read = [pin for pin, wire in pins.items() if wire == net and pin not in (info or {}).get("outputs", ())]
+            if not read:
+                continue
+            if info is None:
+                return True
+            if info.get("sequential"):
+                if name not in frozen and set(read) & set(info.get("clock_inputs") or ()):
+                    return True
+                continue
+            for out in info.get("outputs", ()):
+                if pins.get(out) and pins[out] not in nets:
+                    nets.add(pins[out])
+                    stack.append(pins[out])
+    return False
 
 
 def power_up_state_detections(netlist, top, models, expanded, directory, frozen, report, *, logic, jobs=1,
@@ -1560,6 +1587,10 @@ def power_up_state_detections(netlist, top, models, expanded, directory, frozen,
     POWER_UP_FLOPS_ENUMERATED frozen flip-flop outputs is not enumerated.
     Returns ({fault: {"flops": [...], "states": n}}, {fault: reason}).
     """
+    skipped = {fault: f"{len(flops)} frozen flip-flop outputs (more than {POWER_UP_FLOPS_ENUMERATED} are not enumerated)"
+               for fault, flops in frozen.items() if len(flops) > POWER_UP_FLOPS_ENUMERATED}
+    if len(skipped) == len(frozen):
+        return {}, skipped
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
@@ -1570,8 +1601,6 @@ def power_up_state_detections(netlist, top, models, expanded, directory, frozen,
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches, netlist_text=text,
                           fresh=True)
     numbers = {f"{site} sa{polarity}": 2 * index + polarity for index, site in enumerate(sites) for polarity in (0, 1)}
-    skipped = {fault: f"{len(flops)} frozen flip-flop outputs (more than {POWER_UP_FLOPS_ENUMERATED} are not enumerated)"
-               for fault, flops in frozen.items() if len(flops) > POWER_UP_FLOPS_ENUMERATED}
     todo = {fault: flops for fault, flops in frozen.items() if fault in numbers and fault not in skipped}
     if not todo:
         return {}, skipped
