@@ -254,8 +254,12 @@ close $means
                     "model": "OpenSTA Liberty power per VCD time window"}
 
 
+NEGATIVE_POWER_REFUSAL = re.compile(
+    r"\[ERROR PSM-0183\] Instance power must be finite, non-negative, and within the float range: (-\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\.")
+
+
 def run_psm_subprocess(step, run, cmd, *args, **kwargs):
-    """Keep the known absent PSM option unmeasured before exception wrapping."""
+    """Keep known PSM capability limits of older images unmeasured before exception wrapping."""
     from subprocess import CalledProcessError
     from librelane.steps import StepException
 
@@ -268,10 +272,20 @@ def run_psm_subprocess(step, run, cmd, *args, **kwargs):
         log = Path(log_path)
         if not log.is_file():
             return
-        errors = [line.strip() for line in log.read_text().splitlines()
+        text = log.read_text()
+        errors = [line.strip() for line in text.splitlines()
                   if line.startswith("[ERROR ")]
         if errors and errors[-1] == "[ERROR STA-0562] analyze_power_grid -instance_current_file is not a known keyword or flag.":
             raise StepException(f"NOT_MEASURED: {errors[-1]}")
+        refused = errors and NEGATIVE_POWER_REFUSAL.fullmatch(errors[-1])
+        if refused:
+            # OpenSTA's instance_power is negative when a cell's Liberty internal
+            # energy is; upstream PSM and vibeic/OpenROAD e470397cb8 accept that
+            # value unchanged, as getInstancePower already does without an override.
+            instance = re.search(r"set_pdnsim_inst_power -inst (\S+) -power " + re.escape(refused[1]), text)
+            raise StepException(
+                f"NOT_MEASURED: {errors[-1]} This OpenROAD PSM refuses the negative instance power "
+                f"OpenSTA reports{f' for {instance[1]}' if instance else ''}; PSM fork e470397cb8 accepts it.")
 
     try:
         outcome = run(cmd, *args, **kwargs)
