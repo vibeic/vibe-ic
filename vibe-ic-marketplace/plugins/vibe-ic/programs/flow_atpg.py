@@ -549,8 +549,13 @@ def small_delay(project, directory, *, config, state=None):
     status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     estimate = "Plugin margin/slack estimate (diagnostic only). " + "; ".join(data.get("reasons", []))
     steps = [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}]
+    origin = ("declared sdd_margin_ns" if margin is not None else
+              "declared sdd_margin_fraction x clock period" if fraction is not None else
+              f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
                                                               margin_ns=float(data.get("margin_ns") or 0))
+    native["sdd_native_small_delay_source"] = origin
+    native_detail = f"Small-delay size {data.get('margin_ns')} ns from the {origin}. " + native_detail
     metrics.update(native)
     if "sdd_graded_fault_coverage" not in native:
         # No native coverage number: the row cannot pass on the estimate.

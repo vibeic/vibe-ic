@@ -1060,8 +1060,9 @@ def test_small_delay_faults_are_graded_against_the_sdf_slack(tmp_path, defect_ps
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
                           tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
                           sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
-    logs = {path.name: path.read_text()[-2000:] for path in (tmp_path / "work").glob("*.log")}
-    assert report["status"] == "PASS" and report["sdf_delays_applied"] > 0, (report, logs)
+    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()[-1500:]
+    assert report["status"] == "PASS" and report["sdf_delays_applied"] > 0, (report.get("detail"), golden)
+    assert report["sdf_errors"] == 0
     # d rises at 21 ns, b0 adds 2 ns of SDF delay, the capture edge is at 25 ns: 2 ns of slack.
     assert report["small_delay_ps"] == defect_ps
     assert ("b0.I str" in report["classes"]["detected"]) is detected
@@ -1111,3 +1112,42 @@ def test_native_small_delay_needs_the_default_corner_sdf(tmp_path):
         tmp_path, tmp_path, state={"nl": str(tmp_path / "x.v"), "sdf": {"max_ss": str(tmp_path / "a.sdf")}},
         config={"DEFAULT_CORNER": "nom_tt_025C_5v00"}, margin_ns=2.4)
     assert metrics == {} and steps[0]["status"] == "NOT_MEASURED" and "nom_tt_025C_5v00" in detail
+
+
+SDF_CLOCK_WIRE = """(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (TIMESCALE 1ns)
+ (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE (INTERCONNECT clk f0/CLK (3.0:3.0:3.0) (3.0:3.0:3.0))
+   (INTERCONNECT b0/Z f0/D (0.5:0.5:0.5) (0.5:0.5:0.5)))))
+ (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (2.0:2.0:2.0) (2.0:2.0:2.0)))))
+)
+"""
+
+
+def _sdf_grade(tmp_path, sdf_text, defect_ps):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SDF_MODELS)
+    (tmp_path / "chip.v").write_text(SEQ_NETLIST)
+    (tmp_path / "chip.sdf").write_text(sdf_text)
+    native = {"signals": [{"name": '"clk"', "role": "In"}, {"name": '"d"', "role": "In"}, {"name": '"q"', "role": "Out"}],
+              "cycles": [_seq_cycle("0", "L"), _seq_cycle("0", "L"), _seq_cycle("1", "H"), _seq_cycle("1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
+                          sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
+    return report, (tmp_path / "work/vvp_-1_-1.log").read_text()[-1500:]
+
+
+def test_interconnect_delays_reach_the_rewired_clock_and_data_pins(tmp_path):
+    # The clock wire delays the capture to 28 ns; d's edge reaches f0.D at 21 + 2 + 0.5 + 3 (defect) = 26.5 ns.
+    # Were the INTERCONNECT on the rerouted pins dropped, capture stays at 25 ns and the defect is detected.
+    report, golden = _sdf_grade(tmp_path, SDF_CLOCK_WIRE, 3000)
+    assert report["status"] == "PASS" and report["sdf_errors"] == 0, (report.get("detail"), golden)
+    assert report["sdf_delays_applied"] >= 3, golden
+    assert "b0.I str" not in report["classes"]["detected"]
+
+
+def test_a_refused_sdf_record_fails_the_small_delay_grading(tmp_path):
+    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("IOPATH I Z", "IOPATH A Z"), 3000)
+    assert report["status"] == "FAIL" and report["sdf_errors"] >= 1, (report.get("detail"), golden)
+    assert "classes" not in report and report["sdf_error_lines"]

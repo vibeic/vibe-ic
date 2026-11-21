@@ -783,6 +783,19 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
 
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
+    if sdf:
+        # As the STIL timed replay: any refused SDF record fails the grading; a partly annotated
+        # run (a clock arc left at zero) would credit small delays silicon does not fail.
+        import sdf_gate_sim as native_sdf
+        report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
+        report["sdf_errors"] = len(native_sdf._SDF_ERROR_RE.findall(log))
+        if report["sdf_errors"]:
+            report.update(status="FAIL", detail=f"Icarus refused {report['sdf_errors']} SDF records; no fault is graded.",
+                          sdf_error_lines=[line for line in log.splitlines() if line.startswith("SDF ERROR:")][:20])
+            return report
+        if not report["sdf_delays_applied"]:
+            report.update(status="NOT_MEASURED", detail="Icarus reported no applied SDF delay; no fault is graded.")
+            return report
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
@@ -792,12 +805,6 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
-    if sdf:
-        import sdf_gate_sim as native_sdf
-        report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
-        if not report["sdf_delays_applied"]:
-            report.update(status="NOT_MEASURED", detail="Icarus reported no applied SDF delay; no fault is graded.")
-            return report
     if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
