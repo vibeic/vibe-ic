@@ -116,3 +116,113 @@ def test_a_suite_whose_trace_disagrees_with_the_netlist_grades_nothing_in_icarus
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json",
                           tmp_path / "work", jobs=2, logic=LOGIC, fresh=True)
     assert report["status"] == "FAIL" and "classes" not in report
+
+
+_FF = {"sequential": True, "latch": False, "clock_inputs": {"CLK"}, "inouts": set()}
+SEQ_LOGIC = {"BUF": {"outputs": {"Z"}, "reads": {"Z": {"I"}}, "inouts": set()},
+             "AND2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set()},
+             "TIEH": {"outputs": {"Z"}, "reads": {"Z": set()}, "constant_outputs": {"Z": 1}, "inouts": set()},
+             "DFF": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D"}}, **_FF},
+             "DFFR": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D", "RN"}}, **_FF, "asynchronous_inputs": {"RN"}},
+             # bidirectional pad: Y = IE & PAD, PAD = A when OE
+             "BI": {"outputs": {"PAD", "Y"}, "reads": {"PAD": {"A", "OE"}, "Y": {"IE"}}, "inouts": {"PAD"},
+                    "three_state_inputs": {"OE"}},
+             "LAT": {"outputs": {"Q"}, "reads": {"Q": {"E", "D"}}, "sequential": True, "latch": True,
+                     "clock_inputs": set(), "inouts": set()},
+             "ICG": {"outputs": {"Q"}, "reads": {"Q": {"E", "CLK"}}, "sequential": True, "latch": False,
+                     "statetable": True, "clock_inputs": set(), "inouts": set()},
+             "MACRO": {"outputs": {"Q"}, "reads": {"Q": set()}, "inouts": set()}}
+
+
+def _seq(out_logic, flop="DFF f0 (.CLK(ck), .D(d), .Q(n));"):
+    return ("module chip (clk, d, a, q);\n  input clk;\n  input d;\n  input a;\n  output q;\n"
+            f"  BUF cb (.I(clk), .Z(ck));\n  {flop}\n  {out_logic}\nendmodule\n")
+
+
+def _program(values):
+    events = [{"event": "H" if value else "L", "time": f"{10 * (index + 1)}ns"} for index, value in enumerate(values)]
+    return {"signals": [{"name": '"q"', "role": "Out"}],
+            "cycles": [{"period": "100ns", "pins": [{"name": '"q"', "events": events}]}]}
+
+
+CLOCK_FAULTS = ["clk sa0", "cb.I sa1", "cb.Z sa0", "f0.CLK sa1"]
+
+
+def test_a_held_clock_against_both_strobed_values_is_a_certain_mismatch():
+    netlist = _seq("BUF ob (.I(n), .Z(q));")
+    found = grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program([0, 1, 1]))
+    assert set(found) == set(CLOCK_FAULTS)
+    assert found["f0.CLK sa1"] == {"pin": "q", "strobes": [[10000, 0], [20000, 1]]}
+
+
+@pytest.mark.parametrize("netlist,values", [
+    (_seq("AND2 og (.A1(n), .A2(a), .Z(q));"), [0, 1]),                     # a toggling input reaches q
+    (_seq("BUF ob (.I(n), .Z(q));"), [1, 1]),                               # q is only compared at 1
+    (_seq("BUF ob (.I(n), .Z(q));", "DFFR f0 (.CLK(ck), .D(d), .RN(a), .Q(n));"), [0, 1]),   # a reset can move it
+])
+def test_a_faulty_value_that_could_vary_stays_possibly_detected(netlist, values):
+    assert grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program(values)) == {}
+
+
+def test_only_the_fault_that_holds_the_cone_clock_is_upgraded():
+    # f0 is clocked by input a: faults on the clk tree do not hold it; its own stuck clock pin does.
+    netlist = _seq("BUF ob (.I(n), .Z(q));", "DFF f0 (.CLK(a), .D(d), .Q(n));")
+    found = grader.clock_blocked_detections(netlist, "chip", CLOCK_FAULTS, SEQ_LOGIC, _program([0, 1]))
+    assert set(found) == {"f0.CLK sa1"}
+
+
+def _two_inputs(body, ports="input a;\n  input b;", faults=("x.I sa0", "g.A1 sa0")):
+    netlist = f"module chip (a, b, e, d, clk, q);\n  {ports}\n  input e;\n  input d;\n  input clk;\n  output q;\n{body}\nendmodule\n"
+    return grader.clock_blocked_detections(netlist, "chip", list(faults), SEQ_LOGIC, _program([0, 1]))
+
+
+@pytest.mark.parametrize("ports,body,faults", [
+    # a bidirectional input pad reads its PAD: q follows the chip inputs behind it
+    ("inout a;\n  inout b;", "  TIEH t (.Z(one));\n  BI pa (.PAD(a), .IE(one), .Y(ya));\n"
+     "  BI pb (.PAD(b), .IE(one), .Y(yb));\n  AND2 g (.A1(ya), .A2(yb), .Z(q));\n  BUF x (.I(zz), .Z(zzz));",
+     ("x.I sa0", "g.A1 sa0")),
+    # a latch whose enable is held active is transparent
+    ("input a;\n  input b;", "  LAT l (.E(e), .D(d), .Q(n));\n  BUF o (.I(n), .Z(q));", ("e sa1", "l.E sa1")),
+    # a clock gate (statetable) in the cone has no edge-triggered clock to hold
+    ("input a;\n  input b;", "  ICG c (.E(e), .CLK(clk), .Q(q));", ("clk sa0", "c.CLK sa0")),
+    # an output whose read pins are unknown is not a constant
+    ("input a;\n  input b;", "  MACRO m (.Q(n));\n  BUF o (.I(n), .Z(q));", ("clk sa0",)),
+    # a flop with no identified clock pin
+    ("input a;\n  input b;", "  LAT l (.E(e), .D(d), .Q(n));\n  BUF o (.I(n), .Z(q));", ("e sa0",)),
+    # the fault can disable the output driver: P floats, it does not hold a level
+    ("input a;\n  input b;", "  TIEH t (.Z(one));\n  DFF f0 (.CLK(clk), .D(d), .Q(n));\n"
+     "  BI po (.A(n), .OE(oe), .IE(one), .PAD(q), .Y(yq));\n  BUF eb (.I(clk), .Z(oe));", ("clk sa0",)),
+    # a multiply driven net
+    ("input a;\n  input b;", "  TIEH t (.Z(one));\n  DFF f0 (.CLK(clk), .D(d), .Q(q));\n  BUF o2 (.I(a), .Z(q));",
+     ("clk sa0",)),
+])
+def test_review_counterexamples_stay_possibly_detected(ports, body, faults):
+    assert _two_inputs(body, ports, faults) == {}
+
+
+def test_a_held_clock_behind_an_enabled_bidirectional_driver_is_detected():
+    found = _two_inputs("  TIEH t (.Z(one));\n  DFF f0 (.CLK(clk), .D(d), .Q(n));\n"
+                        "  BI po (.A(n), .OE(one), .IE(one), .PAD(q), .Y(yq));", faults=("clk sa0", "f0.CLK sa1"))
+    assert set(found) == {"clk sa0", "f0.CLK sa1"}
+
+
+LIBERTY = """library (toy) {
+  cell (dff) { ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; }
+    pin (CLK) { direction : input; } pin (D) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+  cell (lat) { latch (IQ, IQN) { enable : "E"; data_in : "D"; }
+    pin (E) { direction : input; } pin (D) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+  cell (bi) { pin (A) { direction : input; } pin (OE) { direction : input; } pin (IE) { direction : input; }
+    pin (PAD) { direction : inout; function : "A"; three_state : "!OE"; }
+    pin (Y) { direction : output; function : "(IE * PAD)"; } }
+}
+"""
+
+
+def test_liberty_facts_name_clocks_latches_bidirectional_and_enable_pins(tmp_path):
+    pytest.importorskip("libparse")
+    (tmp_path / "toy.lib").write_text(LIBERTY)
+    logic = grader.liberty_logic([tmp_path / "toy.lib"])
+    assert logic["dff"]["sequential"] and logic["dff"]["latch"] is False and logic["dff"]["clock_inputs"] == {"CLK"}
+    assert logic["lat"]["latch"] is True and logic["lat"]["clock_inputs"] == set()
+    assert logic["bi"]["inouts"] == {"PAD"} and logic["bi"]["three_state_inputs"] == {"OE"}
+    assert logic["bi"]["sequential"] is False
