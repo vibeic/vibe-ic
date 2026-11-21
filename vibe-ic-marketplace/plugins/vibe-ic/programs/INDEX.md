@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 736
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 736)
+- **Total programs (excluding helpers / shims):** 737
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 737)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 735 |
+| `any` | 736 |
 
 ## Alphabetical listing
 
@@ -630,6 +630,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
 | `semantic_spec_floor_check` | any | — | SEMANTIC dataset-defect floor detection. |
 | `sent_protocol_synth` | any | — | Single Edge Nibble Transmission (SENT) protocol synth helper. |
+| `sequential_untestable_proof` | any | — | Sequential untestability proof of single stuck-at faults for a test set without scan. |
 | `sequential_waveform_synth` | any | — | Complete multi-bit relations and unambiguous storage connections from waveforms. |
 | `serdes_decode_synth` | any | — | a DETERMINISTIC solver for two ATOMIC CVDP "code generation" families the shipped solvers MISS: |
 | `serdes_width_synth` | any | — | Serial receive words from explicit sample validity, timing, reset and bit order. |
@@ -788,7 +789,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (735 programs)
+### `any` (736 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1394,6 +1395,7 @@ _(no programs in this group)_
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
 - `semantic_spec_floor_check` — SEMANTIC dataset-defect floor detection.
 - `sent_protocol_synth` — Single Edge Nibble Transmission (SENT) protocol synth helper.
+- `sequential_untestable_proof` — Sequential untestability proof of single stuck-at faults for a test set without scan.
 - `sequential_waveform_synth` — Complete multi-bit relations and unambiguous storage connections from waveforms.
 - `serdes_decode_synth` — a DETERMINISTIC solver for two ATOMIC CVDP "code generation" families the shipped solvers MISS:
 - `serdes_width_synth` — Serial receive words from explicit sample validity, timing, reset and bit order.
