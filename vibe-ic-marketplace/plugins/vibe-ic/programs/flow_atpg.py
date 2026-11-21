@@ -1114,6 +1114,18 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
                                                            len(report["classes"]["possibly_detected"]))
         report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
+        # A flip-flop whose clock the fault holds keeps its power-up value: grade every such value.
+        frozen = grader.held_clock_flops(simulated.read_text(), config["DESIGN_NAME"],
+                                         report["classes"]["possibly_detected"], logic)
+        upgraded, refused = grader.power_up_state_detections(
+            simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work / "power_up", frozen,
+            report, logic=logic, jobs=jobs)
+        report["power_up_state_detections"], report["power_up_state_not_upgraded"] = upgraded, refused
+        report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
+        report["classes"]["detected"] += sorted(upgraded)
+        report["detected"], report["possibly_detected"] = (len(report["classes"]["detected"]),
+                                                           len(report["classes"]["possibly_detected"]))
+        report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
@@ -1157,6 +1169,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                **({"production_test_clock_blocked_detected": len(report["clock_blocked_detections"])}
                   if "clock_blocked_detections" in report else {}),
+               **({"production_test_power_up_state_detected": len(report["power_up_state_detections"])}
+                  if "power_up_state_detections" in report else {}),
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
@@ -1172,6 +1186,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               f"faults detected ({report['possibly_detected']} possibly"
               + (f"; {len(report['clock_blocked_detections'])} of the detected by a constant response under a held "
                  "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
+              + (f"; {len(report['power_up_state_detections'])} of the detected under every power-up value of the "
+                 "flip-flops their held clock freezes" if report.get("power_up_state_detections") else "")
               + f"); undetectable in the design {design}; "
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "

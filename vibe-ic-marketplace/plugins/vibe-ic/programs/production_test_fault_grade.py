@@ -1348,6 +1348,73 @@ def _strobes(native):
     return {name: sorted(items) for name, items in found.items()}
 
 
+def _cell_graph(netlist_text, top, logic):
+    """(ports, {instance: (cell, {pin: net})}, {net: [(instance, output pin)]}, assigned nets, tie nets)."""
+    import sdf_gate_sim as native_netlist
+
+    ports, body = top_ports(netlist_text, top)
+    cells, drivers = {}, {}
+    for statement in native_netlist._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name = statement[2].lstrip("\\").strip()
+        pins = {pin.lstrip("\\"): net.strip() for pin, net in native_netlist._CONN_RE.findall(statement[3])}
+        cells[name] = (statement[1], pins)
+        for pin, net in pins.items():
+            if pin in logic.get(statement[1], {}).get("outputs", ()):
+                drivers.setdefault(net, []).append((name, pin))
+    assigned = set(re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=", body))
+    tied = {pins[pin] for cell, pins in cells.values()
+            for pin in logic.get(cell, {}).get("constant_outputs", {}) if pin in pins}
+    return ports, cells, drivers, assigned, tied
+
+
+def _sources(logic, cell, pins, out):
+    """Pins an output depends on, or None when they cannot be identified."""
+    info = logic.get(cell)
+    if info is None or "inouts" not in info:   # facts without the bidirectional pins are not enough
+        return None
+    read = (info.get("reads") or {}).get(out)
+    read = set(pins) - set(info.get("outputs", ())) if read is None else set(read)
+    read |= set(info.get("inouts", ())) - {out}
+    return read if read or out in info.get("constant_outputs", {}) else None
+
+
+def _held_by_fault(fault, cells, drivers, tied, logic):
+    """(fault net, nets held constant by the fault, instance pins held by a pin fault).
+
+    A held input of a cell whose output reads only that pin holds the output."""
+    site, _ = fault.rsplit(" sa", 1)
+    instance, _, pin = site.rpartition(".")
+    constant, blocked_pins = set(tied), set()
+    if instance in cells and pin in cells[instance][1]:
+        cell, pins = cells[instance]
+        fault_net = pins[pin]
+        if pin in logic.get(cell, {}).get("outputs", ()):
+            constant.add(fault_net)
+        else:
+            blocked_pins.add((instance, pin))
+    else:
+        fault_net = site
+        constant.add(site)
+    changed = True
+    while changed:
+        changed = False
+        for name, (cell, pins) in cells.items():
+            info = logic.get(cell, {})
+            for out in info.get("outputs", ()):
+                if out not in pins or pins[out] in constant or len(drivers.get(pins[out], [])) != 1:
+                    continue
+                read = _sources(logic, cell, pins, out)
+                if read is None or len(read) != 1:
+                    continue
+                (source,) = read
+                if source in pins and (pins[source] in constant or (name, source) in blocked_pins):
+                    constant.add(pins[out])
+                    changed = True
+    return fault_net, constant, blocked_pins
+
+
 def clock_blocked_detections(netlist_text, top, faults, logic, native):
     """Possibly-detected faults whose faulty response at a strobed pin is provably a constant.
 
@@ -1365,38 +1432,13 @@ def clock_blocked_detections(netlist_text, top, faults, logic, native):
     and 1, so one of those two strobes mismatches whatever that constant is.
     Anything else is not upgraded. Returns {fault: {"pin", "strobes": [[ps, 0], [ps, 1]]}}.
     """
-    import sdf_gate_sim as native_netlist
-
-    ports, body = top_ports(netlist_text, top)
+    ports, cells, drivers, assigned, tied = _cell_graph(netlist_text, top, logic)
     inputs = {port["name"] for port in ports if port["direction"] != "output"}
     inputs |= {f"{port['name']}[{bit}]" for port in ports if port["direction"] != "output" and port["left"] is not None
                for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
-    cells, drivers, loads = {}, {}, {}
-    for statement in native_netlist._INSTANCE_STMT_RE.finditer(body):
-        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
-            continue
-        name = statement[2].lstrip("\\").strip()
-        pins = {pin.lstrip("\\"): net.strip() for pin, net in native_netlist._CONN_RE.findall(statement[3])}
-        cells[name] = (statement[1], pins)
-        info = logic.get(statement[1], {})
-        for pin, net in pins.items():
-            if pin in info.get("outputs", ()):
-                drivers.setdefault(net, []).append((name, pin))
-            else:
-                loads.setdefault(net, []).append((name, pin))
-    assigned = set(re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=", body))
-    tied = {pins[pin] for cell, pins in cells.values()
-            for pin in logic.get(cell, {}).get("constant_outputs", {}) if pin in pins}
 
     def sources(cell, pins, out):
-        """Pins an output depends on, or None when they cannot be identified."""
-        info = logic.get(cell)
-        if info is None or "inouts" not in info:   # facts without the bidirectional pins are not enough
-            return None
-        read = (info.get("reads") or {}).get(out)
-        read = set(pins) - set(info.get("outputs", ())) if read is None else set(read)
-        read |= set(info.get("inouts", ())) - {out}
-        return read if read or out in info.get("constant_outputs", {}) else None
+        return _sources(logic, cell, pins, out)
     strobes = {pin: items for pin, items in _strobes(native).items()
                if {value for _, value in items} == {0, 1}}
 
@@ -1419,34 +1461,7 @@ def clock_blocked_detections(netlist_text, top, faults, logic, native):
         return seen
     found = {}
     for fault in faults:
-        site, _ = fault.rsplit(" sa", 1)
-        instance, _, pin = site.rpartition(".")
-        constant, blocked_pins = set(tied), set()
-        if instance in cells and pin in cells[instance][1]:
-            cell, pins = cells[instance]
-            fault_net = pins[pin]
-            if pin in logic.get(cell, {}).get("outputs", ()):
-                constant.add(fault_net)
-            else:
-                blocked_pins.add((instance, pin))
-        else:
-            fault_net = site
-            constant.add(site)
-        changed = True
-        while changed:   # a held input of a cell whose output reads only that pin holds the output
-            changed = False
-            for name, (cell, pins) in cells.items():
-                info = logic.get(cell, {})
-                for out in info.get("outputs", ()):
-                    if out not in pins or pins[out] in constant or len(drivers.get(pins[out], [])) != 1:
-                        continue
-                    read = sources(cell, pins, out)
-                    if read is None or len(read) != 1:
-                        continue
-                    (source,) = read
-                    if source in pins and (pins[source] in constant or (name, source) in blocked_pins):
-                        constant.add(pins[out])
-                        changed = True
+        fault_net, constant, blocked_pins = _held_by_fault(fault, cells, drivers, tied, logic)
 
         def held(name, pin):
             return (name, pin) in blocked_pins or cells[name][1].get(pin) in constant
@@ -1493,6 +1508,130 @@ def clock_blocked_detections(netlist_text, top, faults, logic, native):
                 found[fault] = {"pin": pin_name, "strobes": [[int(first[0][0]), 0], [int(first[1][0]), 1]]}
                 break
     return found
+
+
+POWER_UP_FLOPS_ENUMERATED = 10   # search size: 2**10 power-up states per fault; larger sets stay possibly detected
+
+
+def held_clock_flops(netlist_text, top, faults, logic):
+    """{fault: [[instance, output pin], ...]} of the flip-flops the fault freezes at their power-up value.
+
+    A flip-flop is frozen when it is edge-triggered (no latch, statetable or
+    set/reset), every clock pin is held constant by the fault (as in
+    clock_blocked_detections), and each output it has drives its net alone.
+    A fault on a frozen flip-flop's output net, and a fault that freezes
+    nothing, are left out. Any other cell keeps its simulated value.
+    """
+    _, cells, drivers, assigned, tied = _cell_graph(netlist_text, top, logic)
+    found = {}
+    for fault in faults:
+        fault_net, constant, blocked_pins = _held_by_fault(fault, cells, drivers, tied, logic)
+        frozen = []
+        for name, (cell, pins) in sorted(cells.items()):
+            info = logic.get(cell, {})
+            clocks = info.get("clock_inputs") or set()
+            if (not info.get("sequential") or not clocks or info.get("latch") is not False or info.get("statetable")
+                    or info.get("asynchronous_inputs") or info.get("inouts")
+                    or not all((name, clock) in blocked_pins or pins.get(clock) in constant for clock in clocks)):
+                continue
+            outputs = [out for out in sorted(info.get("outputs", ())) if pins.get(out)]
+            if not outputs or any(pins[out] in assigned or len(drivers.get(pins[out], [])) != 1 for out in outputs):
+                frozen = None
+                break
+            if fault_net in {pins[out] for out in outputs}:
+                frozen = None
+                break
+            frozen += [[name, out] for out in outputs]
+        if frozen:
+            found[fault] = frozen
+    return found
+
+
+def power_up_state_detections(netlist, top, models, expanded, directory, frozen, report, *, logic, jobs=1,
+                              iverilog="iverilog", vvp="vvp"):
+    """Possibly-detected faults that are detected whatever power-up value their frozen flip-flops hold.
+
+    A flip-flop whose clock the fault holds never changes after power-up, so
+    in the faulty device it is one unknown constant. The fresh time-zero
+    replay of `grade` is run again with the fault forced and each frozen
+    flip-flop output forced to one assignment, for every assignment of 0/1
+    (every other cell starts unknown as before). A fault is upgraded only when
+    every assignment ends in a hard compare mismatch; a fault with more than
+    POWER_UP_FLOPS_ENUMERATED frozen flip-flop outputs is not enumerated.
+    Returns ({fault: {"flops": [...], "states": n}}, {fault: reason}).
+    """
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    native = json.loads(Path(expanded).read_text())
+    text = Path(netlist).read_text()
+    ports, sites = fault_sites(text, top)
+    branched, branches = branch_netlist(text, top, logic)
+    (directory / "branched_netlist.v").write_text(branched)
+    source, facts = bench(native, top, ports, sites, directory / "events.hex", branches, netlist_text=text,
+                          fresh=True)
+    numbers = {f"{site} sa{polarity}": 2 * index + polarity for index, site in enumerate(sites) for polarity in (0, 1)}
+    skipped = {fault: f"{len(flops)} frozen flip-flop outputs (more than {POWER_UP_FLOPS_ENUMERATED} are not enumerated)"
+               for fault, flops in frozen.items() if len(flops) > POWER_UP_FLOPS_ENUMERATED}
+    todo = {fault: flops for fault, flops in frozen.items() if fault in numbers and fault not in skipped}
+    if not todo:
+        return {}, skipped
+    task = ["task powerup(input integer f, input integer s); case (f)"]
+    for fault, flops in todo.items():
+        task.append(f"{numbers[fault]}: begin " + " ".join(
+            f"if (s[{bit}]) force {ref} = 1'b1; else force {ref} = 1'b0;"
+            for bit, ref in enumerate(_reference(f"{name}.{pin}", ports) for name, pin in flops)) + " end")
+    task.append("default: ; endcase endtask")
+    lines = source.split("\n")
+    lines[lines.index("initial begin"):lines.index("initial begin")] = task
+    hook = lines.index("if (fault >= 0) inject(fault);")
+    lines.insert(hook + 1, 'if (fault >= 0 && $value$plusargs("STATE=%d", state)) powerup(fault, state);')
+    tb = directory / "power_up_tb.v"
+    tb.write_text("\n".join(lines))
+    finish = re.compile(re.escape(f"{tb}:{lines.index('$finish;') + 1}") + r": \$finish called at [0-9]+ \([^()]+\)")
+    binary = directory / "power_up.vvp"
+    built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb", str(tb),
+                            str(directory / "branched_netlist.v"), *map(str, models)], capture_output=True, text=True)
+    (directory / "compile.log").write_text(built.stdout + built.stderr)
+    if built.returncode:
+        return {}, {**skipped, **{fault: "the power-up bench did not compile" for fault in todo}}
+    golden_checks = str((report.get("fault_free") or {}).get("checks"))
+
+    def run(fault, state):
+        number = numbers[fault]
+        span = (number, number) if state is not None else (-1, -1)
+        argv = [vvp, "-n", str(binary), f"+FIRST={span[0]}", f"+LAST={span[1]}"]
+        process = subprocess.run(argv + ([f"+STATE={state}"] if state is not None else []), capture_output=True,
+                                 text=True)
+        (directory / f"vvp_{span[0]}_{state}.log").write_text(process.stdout + process.stderr)
+        records = _completed_vvp_records(process, span, finish)
+        return records[0] if len(records) == 1 else None
+
+    golden = run(next(iter(todo)), None)
+    if not golden or golden[5] != golden_checks or golden[6] != "0":
+        return {}, {**skipped, **{fault: "the power-up bench's fault-free replay differs from the graded one"
+                                  for fault in todo}}
+
+    def enumerate_states(fault):
+        for state in range(2 ** len(todo[fault])):
+            record = run(fault, state)
+            if record is None:
+                return f"state {state}: invalid or incomplete Icarus output"
+            _, hard, _, _, row, checks, misses = record
+            if hard != "1":
+                return f"state {state}: no hard mismatch" if checks == golden_checks else f"state {state}: short replay"
+            if misses == "0" or not 1 <= int(row) <= facts["rows"] or int(checks) > int(golden_checks):
+                return f"state {state}: inconsistent detection record"
+        return None
+
+    upgraded, refused = {}, dict(skipped)
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for fault, reason in zip(todo, pool.map(enumerate_states, todo)):
+            if reason is None:
+                upgraded[fault] = {"flops": [f"{name}.{pin}" for name, pin in todo[fault]],
+                                   "states": 2 ** len(todo[fault])}
+            else:
+                refused[fault] = reason
+    return upgraded, refused
 
 
 PAD_PARAMETRIC_FILE = "pad_parametric_detections.json"

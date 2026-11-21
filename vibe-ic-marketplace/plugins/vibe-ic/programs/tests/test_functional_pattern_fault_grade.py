@@ -263,3 +263,45 @@ def test_an_output_value_first_reached_in_a_later_bench_takes_the_benches_in_ord
     assert not facts["parametric_unproduced"]
     # the first bench never drives q high: VOH follows a frame of the second bench
     assert data.index('M\t"q" "VOH"') > data.index(frames[len(low_only) + 1])
+
+
+def test_a_held_clock_freezes_exactly_the_flops_it_clocks():
+    two = _seq("AND2 og (.A1(n), .A2(m), .Z(q));\n  DFF f1 (.CLK(ck), .D(a), .Q(m));")
+    assert grader.held_clock_flops(two, "chip", CLOCK_FAULTS, SEQ_LOGIC) == {
+        "clk sa0": [["f0", "Q"], ["f1", "Q"]], "cb.I sa1": [["f0", "Q"], ["f1", "Q"]],
+        "cb.Z sa0": [["f0", "Q"], ["f1", "Q"]], "f0.CLK sa1": [["f0", "Q"]]}
+    # a set/reset can move the flop; a fault on a data pin or on the flop's own output freezes nothing
+    reset = _seq("BUF ob (.I(n), .Z(q));", "DFFR f0 (.CLK(ck), .D(d), .RN(a), .Q(n));")
+    assert grader.held_clock_flops(reset, "chip", ["clk sa0"], SEQ_LOGIC) == {}
+    assert grader.held_clock_flops(two, "chip", ["d sa0", "f0.D sa1", "og.A1 sa0"], SEQ_LOGIC) == {}
+    # a clock gated by a data input is not held: the gate output reads two pins
+    gated = ("module chip (clk, d, a, q);\n  input clk;\n  input d;\n  input a;\n  output q;\n"
+             "  AND2 cg (.A1(clk), .A2(a), .Z(ck));\n  DFF f0 (.CLK(ck), .D(d), .Q(q));\nendmodule\n")
+    assert grader.held_clock_flops(gated, "chip", ["clk sa1"], SEQ_LOGIC) == {}
+
+
+def _power_up(tmp_path, stimulus, frozen):
+    tmp_path.mkdir()
+    (tmp_path / "cells.v").write_text(MODELS)
+    (tmp_path / "chip.v").write_text(NETLIST)
+    program, _ = grader.functional_program([_vcd(tmp_path / "a.vcd.gz", stimulus)], PORTS, SDC, {"clk": 10e-9})
+    expanded = tmp_path / "program.json"
+    expanded.write_text(json.dumps(program))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], expanded, tmp_path / "work",
+                          jobs=2, logic=LOGIC, fresh=True)
+    return grader.power_up_state_detections(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], expanded,
+                                            tmp_path / "power_up", frozen, report, logic=LOGIC, jobs=2)
+
+
+def test_a_frozen_flop_is_detected_only_when_every_power_up_value_mismatches_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    frozen = {"f0.CLK sa0": [["f0", "Q"]], "clk sa1": [["f0", "Q"]]}
+    upgraded, refused = _power_up(tmp_path / "both", STIMULUS, frozen)
+    # q is strobed at 0 and at 1: a frozen f0 mismatches whichever value it powered up with
+    assert set(upgraded) == set(frozen) and not refused
+    assert upgraded["f0.CLK sa0"] == {"flops": ["f0.Q"], "states": 2}
+    # q is only ever strobed at 0: a flop that powered up at 0 is never seen
+    upgraded, refused = _power_up(tmp_path / "low", [(1, "00"), (0, "00"), (0, "01"), (0, "10")], frozen)
+    assert upgraded == {} and refused == {fault: "state 0: no hard mismatch" for fault in frozen}
+
