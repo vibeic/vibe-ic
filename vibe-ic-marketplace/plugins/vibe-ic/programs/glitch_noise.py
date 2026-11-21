@@ -7,7 +7,7 @@ Scope first: a net whose driver or receiver is an IO pad cell is observed; every
 with a receiver is core and must be resolved. A net driven from an input port is held by the
 driver its constraints declare (set_driving_cell, set_drive); undeclared, it is unresolved. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
-    input_voltage / output_voltage groups, else the PDK cell's DC transfer curve (convention);
+    input_voltage group (VIL, VDD - VIH), else the PDK cell's DC transfer curve (convention);
   * tier 1, the RC bound: the victim's extracted resistor network held at the driver node by
     the PDK cell's holding resistance, each coupling injecting Cc x its aggressor's steepest
     slope; the resistive solution bounds the bump at every node whatever the ground
@@ -260,6 +260,8 @@ def read_liberty(path):
                 cell["state"].setdefault("_names", []).append(names)
             if child.id in ("statetable",):
                 cell["state"]["_unsupported"] = child.id
+            if child.id in ("bus", "bundle", "memory"):  # pins this reader does not parse
+                cell["unparsed_groups"] = sorted({*cell.get("unparsed_groups", []), child.id})
             if child.id != "pin":
                 continue
             attrs = _attrs(child)
@@ -334,15 +336,17 @@ def edge_tau_s(lib, pin, direction, load_f):
     return measured / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-def library_margin(lib, receiver_pin, driver_pin, state):
-    """VIL - VOL (low victim) or VOH - VIH (high victim) from the library's own groups."""
+def library_margin(lib, receiver_pin, state):
+    """The receiver's own input level from the library's input_voltage group: VIL (low victim)
+    or VDD - VIH (high victim). The victim sits at the rail its PDK driver holds and every bump
+    is measured from that rail, so this is the quantity the PDK-curve convention gives (its
+    unity-gain VIL, VDD - VIH). The driver's output_voltage VOL/VOH is not subtracted: VIL - VOL
+    is the budget of a driver sitting at its worst stated output level, which the analysis does
+    not assume (it models the driver)."""
     inputs = lib["levels"]["input_voltage"].get(receiver_pin.get("input_voltage") or "default")
-    outputs = lib["levels"]["output_voltage"].get(
-        (driver_pin or {}).get("output_voltage") or "default")
-    if not inputs or not outputs:
+    if not inputs:
         return None
-    margin = (inputs.get("vil", 0) - outputs.get("vol", 0) if state == "low"
-              else outputs.get("voh", 0) - inputs.get("vih", 0))
+    margin = inputs.get("vil", 0) if state == "low" else lib["voltage"] - inputs.get("vih", lib["voltage"])
     return margin if margin > 0 else None
 
 
@@ -444,6 +448,42 @@ def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
             driver["declared"] = "set_drive"
 
 
+def logic_receiver(cell, pin_name=None):
+    """A Liberty cell an input glitch can upset: it has an output or inout pin, or stored state
+    (ff, latch, statetable). A cell with neither (an antenna diode, say) is a load on the net but
+    not a receiver: there is no output or state for a bump to change, so it needs no margin.
+    Fail closed: only a cell whose Liberty was read in full is ever excluded (no bus, bundle or
+    memory group, every pin with a direction, and the connected pin among the parsed pins)."""
+    if cell.get("unparsed_groups") or any(not pin.get("direction") for pin in cell["pins"].values()):
+        return True
+    if pin_name is not None and pin_name not in cell["pins"]:
+        return True
+    return bool(cell["state"]) or any(pin["direction"] in ("output", "inout") for pin in cell["pins"].values())
+
+
+def logic_loads(entry, libs):
+    """The net's sinks with whether each is a receiver: an unknown cell counts as one."""
+    out = []
+    for sink in entry["sinks"]:
+        _, cell = _cell(libs, sink["cell"])
+        out.append((sink, cell is None or logic_receiver(cell, sink["pin"])))
+    return out
+
+
+def non_receiver_loads(spef, libs, pads=frozenset()):
+    """Per corner: core sink pins on cells that are not receivers (logic_receiver), and the core
+    nets whose only loads are such pins (no receiver: not victims)."""
+    pins, nets = 0, 0
+    for entry in spef["nets"].values():
+        if net_scope(entry, pads) != "core":
+            continue
+        loads = logic_loads(entry, libs)
+        pins += sum(not receiver for _, receiver in loads)
+        nets += not any(receiver for _, receiver in loads)
+    return {"non_receiver_pins": pins, "nets_without_receiver": nets,
+            "rule": "a load cell with no output/inout pin and no ff/latch/statetable (Liberty) is not a receiver"}
+
+
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
@@ -458,13 +498,16 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
         scope = net_scope(entry, pads)
         if scope == "no_receiver" or (scope != "core" and not entry["coupling_f"]):
             continue
+        loads = logic_loads(entry, libs)
+        if scope == "core" and not any(receiver for _, receiver in loads):
+            continue  # only non-receiver loads (non_receiver_loads counts these nets)
         sinks = []
         pin_cap = 0.0
-        for sink in entry["sinks"]:
+        for sink, receiver in loads:
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
             pin_cap += pin["capacitance_f"] if pin else 0.0
-            sinks.append({**sink, "known": pin is not None})
+            sinks.append({**sink, "known": pin is not None, "receiver": receiver})
         driver = entry["driver"] or {}
         dlib, dcell = _cell(libs, driver.get("cell"))
         dpin = dcell["pins"].get(driver.get("pin")) if dcell else None
@@ -650,6 +693,8 @@ def state_changing(cell, pin_name):
 
 
 DESIGN_LABEL = "noise margin stated by the design documents"
+MARGIN_QUANTITY = ("simulated receiver voltage (its quiet level plus the bump) as a distance from the held rail, "
+                   "against the receiver's threshold from that rail: VIL for a low victim, VDD - VIH for a high one")
 
 
 def judge(cases, libs, margins=None, design=None):
@@ -662,17 +707,15 @@ def judge(cases, libs, margins=None, design=None):
     pending for simulation (resolve())."""
     reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
     for case in cases:
-        dlib, dcell = _cell(libs, case["driver"])
-        dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
         receivers = []
-        for sink in case["sinks"]:
+        for sink in (s for s in case["sinks"] if s.get("receiver", True)):
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
             margin, basis = None, None
             if design and design.get(case["state"]) is not None:
                 margin, basis = design[case["state"]], DESIGN_LABEL
             if margin is None and pin:
-                margin = library_margin(lib, pin, dpin, case["state"])
+                margin = library_margin(lib, pin, case["state"])
                 basis = "liberty" if margin is not None else None
             if margin is None and margins is not None:
                 found = margins.get((sink["cell"], sink["pin"], case["state"]))
@@ -835,8 +878,15 @@ def summary(cases, voltage):
     sequential = [c for c in failures if any(r["state_changing_input"] for r in c.get("failing_receivers", []))]
     unresolved = [c for c in core if c["verdict"] == "NOT_MEASURED"]
     simulated = [c for c in cases if (c.get("simulation") or {}).get("receiver_max_v") is not None]
+    def level(c):
+        return c["simulation"].get("receiver_level_max_v", c["simulation"]["receiver_max_v"])
     worst = max((c for c in simulated if c["margin_v"] is not None),
-                key=lambda c: c["simulation"]["receiver_max_v"] - c["margin_v"], default=None)
+                key=lambda c: level(c) - c["margin_v"], default=None)
+    bases = {}
+    for case in core:
+        for receiver in case.get("receivers", []):
+            key = receiver.get("margin_basis") or "none"
+            bases[key] = bases.get(key, 0) + 1
     reasons = {}
     for case in unresolved:
         reasons[case["reason"]] = reasons.get(case["reason"], 0) + 1
@@ -856,14 +906,39 @@ def summary(cases, voltage):
             "unresolved_list": [_brief(c) for c in unresolved[:50]],
             "worst_simulated": None if worst is None else {
                 "net": worst["net"], "state": worst["state"], "bound_v": worst["bound_v"],
-                "simulated_receiver_v": worst["simulation"]["receiver_max_v"], "margin_v": worst["margin_v"],
+                "simulated_receiver_v": worst["simulation"]["receiver_max_v"],
+                "simulated_receiver_level_v": level(worst), "margin_v": worst["margin_v"],
                 "margin_basis": worst["margin_basis"], "verdict": worst["verdict"]},
+            "margin_quantity": MARGIN_QUANTITY, "receiver_margin_bases": bases,
             "violations": len(failures),
             "state_changing_violations": len(sequential),
             "peak_max_v": ranked[0]["peak_v"] if ranked else 0.0,
             "peak_max_ratio": (ranked[0]["peak_v"] / voltage) if ranked and voltage else None,
             "worst": [_brief(c) for c in ranked[:20]],
-            "violation_list": [_brief(c) for c in sequential + [c for c in failures if c not in sequential]]}
+            "violation_list": [{**_brief(c), "failing_receivers": c.get("failing_receivers"),
+                                "aggressor_nets": [a["net"] for a in c["aggressors"]]}
+                               for c in sequential + [c for c in failures if c not in sequential]]}
+
+
+BOUND_PASSES = ("bound", "linear_bound")
+
+
+def contradicted_nets(case_groups, correlation=None):
+    """Nets whose bound a simulation contradicted: a tier-2 receiver above its bound (or window
+    bound) while within its margin, or a spot-check deck above the bound."""
+    nets = {c["net"] for cases in case_groups for c in cases if c.get("bound_exceeded")}
+    nets |= {r["net"] for r in (correlation or {}).get("rows", []) if r.get("bounds") is False}
+    return nets
+
+
+def reopen_bound_passes(cases, nets):
+    """Fail closed: a case of a net whose bound was contradicted is never passed on a bound
+    alone. Its bound passes become pending for simulation; returns those cases."""
+    reopened = [c for c in cases if c["net"] in nets and c.get("verdict") == "PASS" and c.get("reason") in BOUND_PASSES]
+    for case in reopened:
+        _set(case, "NOT_MEASURED", "pending", "the net's bound was contradicted by a simulation: decided by simulation")
+        case["reopened_bound_pass"] = True
+    return reopened
 
 
 def _brief(case):
@@ -1280,19 +1355,35 @@ def _decide(case, result):
         _set(case, "NOT_MEASURED", "deck_incomplete",
              f"the deck measured no bump at receiver {missing[0]['inst']}/{missing[0]['pin']}")
         return
-    failing = [r for r in case["receivers"] if measured[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
+    level = result.get("receivers_level_v")
+    if level is None or any(f"{r['inst']}/{r['pin']}" not in level for r in case["receivers"]):
+        _set(case, "NOT_MEASURED", "deck_incomplete", "the deck gave no absolute receiver level (quiet level plus bump)")
+        return
+    failing = [r for r in case["receivers"] if level[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
     # The bound decides only receivers it keeps within their margin (input below its unity-gain
     # point, output quiet); a receiver the deck drives past its margin switches, and its own
     # Miller feedback, which the bound leaves out, adds to the bump. A contradiction is a
     # simulated bump above the bound at a receiver still within its margin.
     window = result.get("window_bound_v") or {}  # the window bound (window_resolve) is checked the same way
     case["bound_exceeded"] = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
-                              if any(b is not None and b * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"] <= r["margin_v"]
+                              if level[f"{r['inst']}/{r['pin']}"] <= r["margin_v"] and
+                              any(b is not None and b * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"]
                                      for b in (r["bound_v"], window.get(f"{r['inst']}/{r['pin']}")))]
-    _set(case, "FAIL" if failing else "PASS", "simulated", "simulated bump against every receiver's margin")
+    case["bound_exceeded_detail"] = [
+        {"receiver": key, "bound_v": r["bound_v"], "window_bound_v": window.get(key),
+         "simulated_bump_v": measured[key], "simulated_level_v": level[key], "margin_v": r["margin_v"]}
+        for r in case["receivers"] for key in [f"{r['inst']}/{r['pin']}"] if key in case["bound_exceeded"]]
+    _set(case, "FAIL" if failing else "PASS", "simulated", MARGIN_QUANTITY)
     case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
                                   "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
+                                  "simulated_level_v": level[f"{r['inst']}/{r['pin']}"],
                                   "state_changing_input": r["state_changing_input"]} for r in failing]
+
+
+def rail_distance(series, state, vdd):
+    """How far a receiver's simulated voltage gets from the rail its victim is held at: the highest
+    voltage of a low victim, VDD minus the lowest of a high one (the quiet level plus the bump)."""
+    return max([0.0, *((vdd - v) if state == "high" else v for v in series)])
 
 
 def read_wrdata(path, columns):
@@ -1398,15 +1489,22 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
             return {"error": "no settled window"}
         base = settled[-1][:len(watch)]
         peaks = [0.0] * len(watch)
-        for t, values in rows:
-            if t < t_switch - 1e-9:
-                continue
+        # The receiver's absolute voltage, as its distance from the held rail: the simulated quiet
+        # level plus the bump (highest voltage of a low victim, VDD minus the lowest of a high one).
+        # Margins (VIL, VDD - VIH) are distances from that rail, so they are judged on this; the
+        # bump alone (`peaks`, from the node's own quiet level) is what the bounds are checked on.
+        window_rows = [values for t, values in rows if t >= t_switch - 1e-9]
+        for values in window_rows:
             peaks = [max(peaks[i], abs(values[i] - base[i])) for i in range(len(watch))]
+        levels = [rail_distance([values[i] for values in window_rows], case["state"], vdd) for i in range(len(watch))]
         spread = (max(crossing.values()) - min(crossing.values())) if crossing else None
         victim = spef["nets"][case["net"]]
         receivers = {f"{s['inst']}/{s['pin']}": peaks[watch.index(_node(s["node"]))]
                      for s in victim["sinks"] if _node(s["node"]) in watch}
-        measured = {"simulated_v": max(peaks), "receivers_v": receivers,
+        receiver_levels = {f"{s['inst']}/{s['pin']}": levels[watch.index(_node(s["node"]))]
+                           for s in victim["sinks"] if _node(s["node"]) in watch}
+        measured = {"simulated_v": max(peaks), "receivers_v": receivers, "receivers_level_v": receiver_levels,
+                    "receiver_level_max_v": max(receiver_levels.values(), default=None),
                     "receiver_max_v": max(receivers.values(), default=None),
                     "held_v": max(base) if case["state"] == "high" else min(base),
                     "aggressor_edge_spread_s": spread, "shifts": shifts, "aggressor_crossings_s": crossing}
@@ -1802,10 +1900,10 @@ def needs(spef, libs, pads=frozenset()):
         dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
         if dpin is not None:
             drivers.add((case["driver"], case["driver_pin"], case["state"]))
-        for sink in case["sinks"]:
+        for sink in (s for s in case["sinks"] if s.get("receiver", True)):
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
-            if pin is not None and library_margin(lib, pin, dpin, case["state"]) is None:
+            if pin is not None and library_margin(lib, pin, case["state"]) is None:
                 receivers.add((sink["cell"], sink["pin"]))
     return receivers, drivers
 
@@ -2098,7 +2196,9 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
     window deck, reusing the all-aligned probe's shifts."""
     if aligned.get("receiver_max_v") is None:
         return aligned
-    measured = aligned["receivers_v"]
+    measured = aligned.get("receivers_level_v")
+    if measured is None:  # _decide leaves the case NOT_MEASURED
+        return aligned
     if not any(measured.get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
                for r in case["receivers"] if r.get("margin_v") is not None):
         return aligned
@@ -2153,6 +2253,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     result = summary(cases, voltage)
     result["linear"] = linear
     result["annotation"] = annotation_gaps(spef, slews, pads)
+    result["non_receiver_loads"] = non_receiver_loads(spef, libs, pads)
     if detail is not None:
         result["characterization"] = detail
     result["aggressor_edges"] = {basis: sum(a["ramp_basis"] == basis for c in cases for a in c["aggressors"])
@@ -2423,16 +2524,37 @@ def main(argv=None):
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
                        seconds=args.seconds, workers=args.workers)
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
-        for key in ("characterization", "aggressor_edges", "annotation", "zero_couplings", "linear"):
+        for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
+                           "zero_couplings", "linear"):
             if key in first:
                 result[key] = first[key]
-    result["bound_exceeded_list"] = [_brief(c) for c in cases if c.get("bound_exceeded")]
+    result["bound_exceeded_list"] = [{**_brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
+                                     for c in cases if c.get("bound_exceeded")]
     report = {"assumptions": ASSUMPTIONS, "spef": args.spef, "libraries": paths, **result}
     if args.cell_spice and args.tech_dir:
         report["spice_correlation"] = correlate(spef, cases, libs, args.cell_spice, args.tech_dir,
                                                 args.power, args.ground, out / "spice", subprocess_runner,
                                                 count=args.samples, extra=args.extra_net, slews=slews,
                                                 workers=args.workers, seconds=args.seconds)
+    done = set()
+    while args.cell_spice and args.tech_dir:
+        nets = contradicted_nets([cases], report.get("spice_correlation")) - done
+        reopened = reopen_bound_passes(cases, nets)
+        done |= nets
+        if not reopened:
+            break
+        settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
+               tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
+               run=subprocess_runner, seconds=args.seconds, workers=args.workers)
+        first = result
+        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
+        for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
+            if key in first:
+                result[key] = first[key]
+        result["bound_exceeded_list"] = [{**_brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
+                                         for c in cases if c.get("bound_exceeded")]
+        report.update(result)
+    report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
                          "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}

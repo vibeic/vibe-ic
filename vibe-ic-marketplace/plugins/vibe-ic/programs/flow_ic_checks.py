@@ -406,12 +406,30 @@ class GlitchNoise(Step):
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1
+        # Fail closed: every case of a net whose bound a simulation contradicted (here or in any
+        # other corner, or in the spot check) is decided by simulation, never by a bound alone.
+        checked, rounds = set(), 0
+        while cells and tech.is_dir():
+            nets = glitch.contradicted_nets([a[2] for a in analysed], report.get("spice_correlation")) - checked
+            checked |= nets
+            reopened = [(case, (key, spef, libraries, slews))
+                        for corner, spef, cases, libraries, key, _, slews in analysed
+                        for case in glitch.reopen_bound_passes(cases, nets)]
+            if not reopened:
+                break
+            rounds += 1
+            report.setdefault("tier2_reopened", []).append({"nets": sorted(nets), **glitch.settle(
+                reopened, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
+                ground=self.config["GND_PIN"], folder=root / f"tier2_reopen_{rounds}",
+                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)})
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
-            for name in ("characterization", "aggressor_edges", "annotation", "zero_couplings", "linear"):
+            for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
+                                 "zero_couplings", "linear"):
                 if name in first:
                     result[name] = first[name]
-            result["bound_exceeded_list"] = [glitch._brief(c) for c in cases if c.get("bound_exceeded")]
+            result["bound_exceeded_list"] = [{**glitch._brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
+                                             for c in cases if c.get("bound_exceeded")]
             report["corners"][corner] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
             metrics[f"glitch__peak__max_v__corner:{corner}"] = result["peak_max_v"]
         corners = list(report["corners"].values())

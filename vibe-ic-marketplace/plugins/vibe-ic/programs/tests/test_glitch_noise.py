@@ -200,7 +200,7 @@ def test_library_margin_judges_and_seeded_aggressor_fails(tmp_path):
     assert {c["net"] for c in pending} == {"victim"}
     glitch.resolve([(c, None) for c in pending], 10, lambda case, _: {
         "simulated_v": 2.0, "receiver_max_v": 2.0,
-        "receivers_v": {"u_rcv/A": 1.0, "u_ff/CLK": 2.0}})
+        "receivers_v": {"u_rcv/A": 1.0, "u_ff/CLK": 2.0}, "receivers_level_v": {"u_rcv/A": 1.0, "u_ff/CLK": 2.0}})
     result = glitch.summary(cases, 5)
     assert result["violations"] == len(pending) and result["simulated"] == len(pending)
     worst = result["violation_list"][0]
@@ -208,6 +208,121 @@ def test_library_margin_judges_and_seeded_aggressor_fails(tmp_path):
     # The flop clock receiver makes the failure a state-changing one, listed first.
     assert result["state_changing_violations"] >= 1
     assert all(r["cell"] == "DFF" for c in pending for r in c["failing_receivers"])
+
+
+def test_library_margin_is_the_receivers_input_level_from_the_held_rail():
+    # A library stating driver output levels inside the rails (VOL 0.5, VOH 4.5): the victim is
+    # held at the rail by its modelled driver, so the margin is VIL / VDD - VIH, not VIL - VOL.
+    lib = {"voltage": 5.0, "levels": {"input_voltage": {"G": {"vil": 1.5, "vih": 3.5}},
+                                       "output_voltage": {"G": {"vol": 0.5, "voh": 4.5}}}}
+    pin = {"input_voltage": "G"}
+    assert glitch.library_margin(lib, pin, "low") == pytest.approx(1.5)
+    assert glitch.library_margin(lib, pin, "high") == pytest.approx(1.5)
+    # Rail-to-rail levels (vil 0, vih VDD) state no margin; neither does a pin without a group.
+    rails = {"voltage": 5.0, "levels": {"input_voltage": {"default": {"vil": 0.0, "vih": 5.0}},
+                                         "output_voltage": {}}}
+    assert glitch.library_margin(rails, {}, "low") is None
+    assert glitch.library_margin(rails, {}, "high") is None
+    assert glitch.library_margin({"voltage": 5.0, "levels": {"input_voltage": {}, "output_voltage": {}}},
+                                 {}, "low") is None
+
+
+def _judged_by_waveform(series, state, margin, vdd=1.95):
+    level = glitch.rail_distance(series, state, vdd)
+    quiet = series[0]
+    bump = max(abs(v - quiet) for v in series)
+    case = {"receivers": [{"cell": "X", "inst": "u", "pin": "A", "node": "n", "margin_v": margin,
+                           "bound_v": None, "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": bump, "receivers_v": {"u/A": bump},
+                          "receivers_level_v": {"u/A": level}, "receiver_level_max_v": level})
+    return level, case["verdict"]
+
+
+def test_simulated_receiver_is_judged_on_its_absolute_level_against_the_liberty_threshold():
+    # Liberty levels of the sky130 ff_n40C_1v95 kind: VIL 0.39, VIH 1.56 at VDD 1.95 -> 0.39 from each rail.
+    lib = {"voltage": 1.95, "levels": {"input_voltage": {"G": {"vil": 0.39, "vih": 1.56}},
+                                        "output_voltage": {"G": {"vol": 0.195, "voh": 1.755}}}}
+    low, high = (glitch.library_margin(lib, {"input_voltage": "G"}, s) for s in ("low", "high"))
+    assert low == pytest.approx(0.39) and high == pytest.approx(0.39)
+    # Low victim, quiet at 0.05 V: a bump to 0.30 V stays below VIL; a bump to 0.45 V crosses it.
+    assert _judged_by_waveform([0.05, 0.12, 0.30, 0.10, 0.05], "low", low) == (pytest.approx(0.30), "PASS")
+    assert _judged_by_waveform([0.05, 0.20, 0.45, 0.10, 0.05], "low", low) == (pytest.approx(0.45), "FAIL")
+    # The quiet level counts: 0.05 + a 0.37 V bump reaches 0.42 V > VIL although the bump alone is < 0.39.
+    assert _judged_by_waveform([0.05, 0.42, 0.05], "low", low) == (pytest.approx(0.42), "FAIL")
+    # High victim, quiet at 1.90 V: a dip to 1.65 V stays above VIH (0.30 from VDD); a dip to 1.50 V does not.
+    assert _judged_by_waveform([1.90, 1.80, 1.65, 1.90], "high", high) == (pytest.approx(0.30), "PASS")
+    assert _judged_by_waveform([1.90, 1.70, 1.50, 1.90], "high", high) == (pytest.approx(0.45), "FAIL")
+
+
+def test_a_load_cell_without_output_or_state_is_not_a_receiver():
+    pin = lambda d: {"direction": d, "function": None}  # noqa: E731
+    diode = {"pins": {"DIODE": pin("input")}, "state": {}}
+    inv = {"pins": {"A": pin("input"), "Y": {"direction": "output", "function": "!A"}}, "state": {}}
+    flop = {"pins": {"D": pin("input"), "CLK": pin("input")}, "state": {"IQ": {"kind": "ff"}}}
+    assert not glitch.logic_receiver(diode)
+    assert glitch.logic_receiver(inv) and glitch.logic_receiver(flop)
+    libs = [{"cells": {"DIODE": diode, "INV": inv}}]
+    sink = lambda c, i: {"node": f"{i}:A", "inst": i, "cell": c, "pin": "DIODE" if c == "DIODE" else "A"}  # noqa: E731
+    spef = {"nets": {"mixed": {"driver": {"cell": "INV"}, "sinks": [sink("DIODE", "d1"), sink("INV", "u1")]},
+                     "diode_only": {"driver": {"cell": "INV"}, "sinks": [sink("DIODE", "d2")]},
+                     "unknown": {"driver": {"cell": "INV"}, "sinks": [sink("MYSTERY", "m1")]}}}
+    assert [r for _, r in glitch.logic_loads(spef["nets"]["mixed"], libs)] == [False, True]
+    # An unknown cell stays a receiver (its case needs a margin, else NOT_MEASURED).
+    assert [r for _, r in glitch.logic_loads(spef["nets"]["unknown"], libs)] == [True]
+    counts = glitch.non_receiver_loads(spef, libs)
+    assert counts["non_receiver_pins"] == 2 and counts["nets_without_receiver"] == 1
+
+
+def test_a_net_whose_bound_was_contradicted_is_never_passed_on_a_bound_alone():
+    def case(net, reason, verdict="PASS", exceeded=None):
+        return {"net": net, "reason": reason, "verdict": verdict, "bound_exceeded": exceeded}
+    # Corner A simulated net "n" and found a receiver above its bound within its margin;
+    # corner B passed the same net on the RC bound, another net on the linear bound.
+    corner_a = [case("n", "simulated", exceeded=["u/A"])]
+    corner_b = [case("n", "bound"), case("m", "linear_bound"), case("k", "simulated")]
+    spot = {"rows": [{"net": "m", "bounds": False}, {"net": "z", "bounds": True}]}
+    nets = glitch.contradicted_nets([corner_a, corner_b], spot)
+    assert nets == {"n", "m"}
+    reopened = glitch.reopen_bound_passes(corner_b, nets)
+    assert [c["net"] for c in reopened] == ["n", "m"]
+    assert all(c["verdict"] == "NOT_MEASURED" and c["reason"] == "pending" for c in reopened)
+    assert glitch.reopen_bound_passes(corner_a, nets) == []  # already decided by simulation
+
+
+def test_a_cell_not_read_in_full_stays_a_receiver():
+    # A macro whose outputs sit in a bus group (an SRAM): the reader parses only its scalar inputs,
+    # so it must not be taken for an output-less load.
+    sram = {"pins": {"clk0": {"direction": "input"}, "csb0": {"direction": "input"}}, "state": {},
+            "unparsed_groups": ["bus"]}
+    assert glitch.logic_receiver(sram) and glitch.logic_receiver(sram, "clk0")
+    assert glitch.logic_receiver(sram, "addr0[3]")
+    # A pin without a declared direction, or a connected pin the Liberty does not list: kept.
+    assert glitch.logic_receiver({"pins": {"A": {"direction": None}}, "state": {}}, "A")
+    diode = {"pins": {"DIODE": {"direction": "input"}}, "state": {}}
+    assert not glitch.logic_receiver(diode, "DIODE") and glitch.logic_receiver(diode, "X")
+
+
+def test_read_liberty_marks_bus_groups_as_unparsed(tmp_path):
+    path = tmp_path / "macro.lib"
+    path.write_text("""library (m) {
+  nom_voltage : 1.8 ;
+  type (b4) { base_type : array ; data_type : bit ; bit_width : 4 ; bit_from : 3 ; bit_to : 0 ; }
+  cell (MACRO) {
+    pin (clk) { direction : input ; capacitance : 0.01 ; }
+    bus (dout) { bus_type : b4 ; direction : output ; }
+  }
+}
+""")
+    cell = glitch.read_liberty(path)["cells"]["MACRO"]
+    assert cell["unparsed_groups"] == ["bus"]
+    assert glitch.logic_receiver(cell, "clk")
+
+
+def test_a_deck_result_without_receiver_levels_is_not_measured():
+    case = {"receivers": [{"cell": "X", "inst": "u", "pin": "A", "node": "n", "margin_v": 0.39,
+                           "bound_v": None, "state_changing_input": False}]}
+    glitch._decide(case, {"receiver_max_v": 0.1, "receivers_v": {"u/A": 0.1}})
+    assert case["verdict"] == "NOT_MEASURED" and case["reason"] == "deck_incomplete"
 
 
 def test_no_driver_arc_falls_back_to_the_capacitive_divider(tmp_path):
@@ -361,7 +476,7 @@ def test_bound_below_margin_passes_and_simulation_decides_the_rest(tmp_path):
     cases = [dict(c, bound_v=2.0, verdict="NOT_MEASURED", reason="pending") for c in cases if c["net"] == "victim"]
     first, second = cases[0], cases[1]
     stats = glitch.resolve([(first, None)], 60, lambda case, _: {
-        "simulated_v": 0.4, "receiver_max_v": 0.4, "receivers_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}}, 4)
+        "simulated_v": 0.4, "receiver_max_v": 0.4, "receivers_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}, "receivers_level_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}}, 4)
     assert first["verdict"] == "PASS" and first["reason"] == "simulated" and stats["workers"] == 4
     # a victim's budget never keeps it from being judged; an incomplete deck stays NOT_MEASURED
     stats = glitch.resolve([(second, None)], 0, lambda case, _: {})
@@ -683,9 +798,9 @@ def test_tier2_deck_aligns_ideal_aggressor_edges_in_one_pass(tmp_path):
 def test_a_contradiction_counts_only_where_the_receiver_stays_within_its_margin():
     case = {"receivers": [{"cell": "INV", "inst": "a", "pin": "A", "margin_v": 1.0, "bound_v": 0.5,
                            "state_changing_input": False}]}
-    glitch._decide(case, {"receiver_max_v": 3.0, "receivers_v": {"a/A": 3.0}})
+    glitch._decide(case, {"receiver_max_v": 3.0, "receivers_v": {"a/A": 3.0}, "receivers_level_v": {"a/A": 3.0}})
     assert case["verdict"] == "FAIL" and case["bound_exceeded"] == []  # switched: Miller is outside the bound
-    glitch._decide(case, {"receiver_max_v": 0.8, "receivers_v": {"a/A": 0.8}})
+    glitch._decide(case, {"receiver_max_v": 0.8, "receivers_v": {"a/A": 0.8}, "receivers_level_v": {"a/A": 0.8}})
     assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["a/A"]
 
 
