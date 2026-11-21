@@ -1335,7 +1335,7 @@ def _modelled(driver, libs, ports, target, *, toggle):
 def stepped_aggressors(case, spef, libs, ports):
     """The aggressors deck() cannot drive by their PDK cell: it switches them as a near step."""
     target = 1 if case["state"] == "low" else 0
-    return {a["net"] for a in case["aggressors"]
+    return {a["net"] for a in case.get("aggressors", ())
             if not _modelled(spef["nets"][a["net"]]["driver"], libs, ports, target, toggle=True)}
 
 
