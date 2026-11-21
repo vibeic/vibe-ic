@@ -1179,3 +1179,16 @@ def test_an_empty_typical_slot_takes_the_agreeing_corner_values():
     assert grader.fill_sdf_triples("(IOPATH I Z (6.0::6.0) ())", "TYPICAL") == "(IOPATH I Z (6.0:6.0:6.0) ())"
     with pytest.raises(ValueError):
         grader.fill_sdf_triples("(IOPATH I Z (1.0::2.0))", "TYPICAL")
+
+
+@pytest.mark.parametrize("header,expected", [("(TIMESCALE 1ps)", (2, 5)), ("(TIMESCALE 100ps)", (200, 500)),
+                                             ("(TIMESCALE 10 ns)", (20000, 50000)), ("", (2000, 5000))])
+def test_interconnect_delays_follow_the_sdf_timescale(header, expected):
+    sdf = f'(DELAYFILE (SDFVERSION "3.0") {header} (CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE ' \
+          '(INTERCONNECT a u.A (2.0::2.0) (5.0::5.0))))))'
+    assert grader.interconnect_delays(sdf, "TYPICAL")["u.A"] == expected
+
+
+def test_an_unreadable_sdf_timescale_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="TIMESCALE"):
+        grader.interconnect_delays('(DELAYFILE (TIMESCALE 3 furlongs))', "TYPICAL")

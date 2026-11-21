@@ -149,9 +149,16 @@ def interconnect_delays(sdf_text, mtm):
     """The SDF's INTERCONNECT records as {load pin: (rise ps, fall ps)} at `mtm`. A record whose
     triple has no value at `mtm` (OpenSTA writes `(min::max)`) takes the other values only when
     they agree; otherwise it is left out (and stays for the simulator to decide). Load names use
-    the SDF's `.` divider, unescaped."""
+    the SDF's `.` divider, unescaped. Values are scaled by the header's TIMESCALE (1 ns when
+    absent, as the SDF standard says); a TIMESCALE that cannot be read raises ValueError."""
     pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
     delays = {}
+    header = re.search(r"\(\s*TIMESCALE\s+([^()]*)\)", sdf_text)
+    unit = re.fullmatch(r"\s*(1|10|100)(?:\.0*)?\s*(s|ms|us|ns|ps|fs)\s*", header[1]) if header else None
+    if header and not unit:
+        raise ValueError(f"SDF TIMESCALE {header[1].strip()!r} is not understood")
+    scale_ps = (int(unit[1]) * {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}[unit[2]]
+                if unit else 1e3)
 
     def value(triple):
         parts = [part.strip() for part in triple.strip()[1:-1].split(":")]
@@ -173,7 +180,7 @@ def interconnect_delays(sdf_text, mtm):
             fall = value(triples[1]) if len(triples) > 1 else rise
         except (ValueError, IndexError):
             return match[0]
-        delays[match[2].replace("\\", "")] = (round(rise * 1000), round(fall * 1000))
+        delays[match[2].replace("\\", "")] = (round(rise * scale_ps), round(fall * scale_ps))
         return ""
     _INTERCONNECT_RE.sub(fold, sdf_text)
     return delays
@@ -783,7 +790,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         fresh = fresh or not native.get("scan_chains")
         wire_delays, consumed, sdf_rest = {}, set(), None
         if sdf:
-            wire_delays = interconnect_delays(Path(sdf["path"]).read_text(), sdf["mtm"])
+            try:
+                wire_delays = interconnect_delays(Path(sdf["path"]).read_text(), sdf["mtm"])
+            except ValueError as exc:
+                return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
         delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps, wire_delays, consumed)
         if sdf:
             # Only the records an assignment took leave the SDF; the simulator applies or refuses the rest.
