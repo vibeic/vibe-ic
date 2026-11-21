@@ -93,10 +93,11 @@ def unproven(report: dict) -> tuple[set, bool]:
     return nets, complete
 
 
-#: Margins the repair may chase: one measured on the receiving PDK cell (its DC transfer curve)
-#: or stated by the design. A library's generic input/output voltage group is not a measurement
-#: of this receiver; upsizing drivers against it is not a repair.
-REPAIRABLE_MARGINS = (glitch.CONVENTION_LABEL, glitch.DESIGN_LABEL)
+#: Margins the repair may chase: every basis judge() decides a core case on -- the design's
+#: stated margin, the receiver pin's own Liberty input_voltage level (VIL, or VDD - VIH, judged on
+#: the receiver's absolute level from the held rail), or the receiving PDK cell's DC transfer
+#: curve. A failing victim on any other basis is not one the repair may chase.
+REPAIRABLE_MARGINS = (glitch.DESIGN_LABEL, "liberty", glitch.CONVENTION_LABEL)
 
 
 def unrepairable(report: dict) -> dict:
@@ -198,7 +199,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         ledger["adopted"] = number
         if now["unrepairable"]:
             now["decision"] = ("baseline; not repaired: failing victims judged against a margin that "
-                               f"is not measured on the receiving cell {now['unrepairable']}")
+                               f"is not one judge() decides on {now['unrepairable']}")
             _explain(project, results, now["decision"])
         elif now["excess_v"]:
             rewind = True
