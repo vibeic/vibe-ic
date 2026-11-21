@@ -186,6 +186,40 @@ def _extend(val: str, width: int) -> str:
     return fill * (width - len(val)) + val
 
 
+CONVENTION = "flow/rtl_conventions.json#scan_data_input_low"
+
+
+class UndrivenInput(ValueError):
+    """A chip input the bench leaves undriven ('z') with no declared level."""
+
+    def __init__(self, port: str, at: int):
+        super().__init__(f"input {port!r} is undriven ('z') at trace time {at} and has no declared L20 test_mode "
+                         f"functional value; a functional pattern never ships 'z' on a chip input")
+        self.port = port
+
+
+def undriven_input_levels(project: Path) -> Dict[str, Dict[str, Any]]:
+    """{port: {"level": 0|1, "basis": ...}} for chip inputs a functional bench
+    may leave undriven: the L20 test_mode functional_values first, then each
+    L20 scan chain's scan_in at 0 by the recorded IC convention (scan data
+    inputs are driven low while scan enable is inactive). Any other input has
+    no level, and a pattern that leaves it 'z' is refused."""
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    _, document = load_l_doc(Path(project), "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    mode = fields.get("test_mode") if isinstance(fields.get("test_mode"), dict) else {}
+    levels: Dict[str, Dict[str, Any]] = {}
+    for chain in fields.get("scan_chains") or []:
+        name = chain.get("scan_in") if isinstance(chain, dict) else None
+        if isinstance(name, str) and name:
+            levels[name] = {"level": 0, "basis": f"convention {CONVENTION}"}
+    for name, value in (mode.get("functional_values") or {}).items():
+        if type(value) is int and value in (0, 1):
+            levels[str(name)] = {"level": value, "basis": "L20 test_mode.functional_values"}
+    return levels
+
+
 def columns_for(names: Dict[str, Tuple[str, int]], scope: str,
                 ports: List[Dict[str, str]]
                 ) -> Tuple[Optional[Dict[str, List[Tuple[str, str, int]]]], str]:
@@ -218,7 +252,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 delays: Optional[Dict[str, int]] = None,
                 undeclared: Optional[Dict[str, str]] = None,
                 timemap: Optional[Callable[[int], Fraction]] = None,
-                edges: Optional[List[int]] = None) -> Iterator[str]:
+                edges: Optional[List[int]] = None,
+                ties: Optional[Dict[str, Dict[str, Any]]] = None) -> Iterator[str]:
     """One text row per timestamp at which a PORT changed:
     `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
     joined by `_` (MSB first, `-` for an empty column).
@@ -229,7 +264,12 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     or of a delayed id while its previous change is still in flight, raises
     ValueError. Each trace timestamp is first mapped by `timemap` (the delays
     are added after); ValueError when that is not a whole number, or when a
-    delayed change would reach the next of the mapped rising clock `edges`."""
+    delayed change would reach the next of the mapped rising clock `edges`.
+
+    A drive column whose value carries 'z' (the bench does not drive it) ships
+    its `ties` {port: {"level"}} level instead, counted in that entry's "rows";
+    without a level, UndrivenInput: a functional pattern never ships 'z' on a
+    chip input."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
     timemap = timemap or Fraction
@@ -240,11 +280,24 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     order = 0
     first = True
 
+    ties = ties if ties is not None else {}
+
+    def drive(name: str, value: str, t: int) -> str:
+        if "z" not in value:
+            return value
+        tie = ties.get(name)
+        if tie is None:
+            raise UndrivenInput(name, t)
+        tie["rows"] = tie.get("rows", 0) + 1
+        return value.replace("z", str(tie["level"]))
+
     def row(t: int) -> str:
         parts = [str(t)]
         for kind in ("drive", "expect", "bidir"):
-            parts.append("_".join(_extend(state.get(vid, "x"), w)
-                                  for _n, vid, w in cols[kind]) or "-")
+            parts.append("_".join(
+                drive(n, _extend(state.get(vid, "x"), w), t) if kind == "drive"
+                else _extend(state.get(vid, "x"), w)
+                for n, vid, w in cols[kind]) or "-")
         return " ".join(parts) + "\n"
 
     def apply(vid: str, val: str, into: Dict[str, str]) -> None:
@@ -397,7 +450,8 @@ def output_strobes(sdc: Path, cols: Dict[str, List[Tuple[str, str, int]]], clock
 def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   vec_path: Path, *, sdc: Optional[Path] = None,
                   sdf_texts: List[str] = (),
-                  launched_ns: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  launched_ns: Optional[Dict[str, Any]] = None,
+                  undriven_levels: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
 
     `launched_ns` {port: ns} is the arrival a bench already applied to an input
@@ -409,6 +463,11 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
     With `sdc`, the rows run at the declared tester clock and the drive columns
     carry the declared input arrivals (see the module docstring); without it
     the rows are the trace's own timestamps.
+
+    `undriven_levels` (undriven_input_levels) gives the level an input the bench
+    leaves 'z' ships at; such an input without a level refuses the pattern with
+    the pin named ("undriven_input"). The header's "undriven_inputs" records
+    each level used, its basis and the rows it filled.
 
     gzip with mtime 0 so the same trace always gives the same bytes (and the
     same sha256)."""
@@ -477,13 +536,17 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         if any(read.count(vid) > 1 for vid in [*delays, *undeclared]):
             return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
     n = 0
+    ties = {name: dict(level) for name, level in (undriven_levels or {}).items()}
     try:
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges):
+                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties):
                     gz.write(row.encode())
                     n += 1
+    except UndrivenInput as exc:
+        vec_path.unlink(missing_ok=True)
+        return {"status": "REFUSED", "reason": str(exc), "undriven_input": exc.port}
     except ValueError as exc:
         vec_path.unlink(missing_ok=True)
         return {"status": "REFUSED", "reason": str(exc)}
@@ -507,6 +570,8 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                     "timestamp in the zero-delay simulation; 'x' masks the "
                     "compare")),
         "vector_count": n,
+        **({"undriven_inputs": {k: v for k, v in ties.items() if v.get("rows")}}
+           if any(v.get("rows") for v in ties.values()) else {}),
     }
 
 
@@ -549,6 +614,7 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
     by_name = {str(c.get("name")): c for c in rec.get("cases") or []
                if isinstance(c, dict)}
     ports = rec.get("dut_ports")
+    levels = undriven_input_levels(project)
     for seed in seeds:
         case = by_name.get(seed)
         if case is None:
@@ -583,10 +649,12 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
         vec = out_dir / f"{seed}.vec.gz"
         launched = (case.get("observation") or {}).get("input_delays_ns") or {}
         doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts,
-                            launched_ns=launched if isinstance(launched, dict) else {})
+                            launched_ns=launched if isinstance(launched, dict) else {},
+                            undriven_levels=levels)
         if doc.get("status") != "WROTE":
-            res["not_converted"].append({"case": seed,
-                                         "reason": doc.get("reason")})
+            res["not_converted"].append({"case": seed, "reason": doc.get("reason"),
+                                         **({"undriven_input": doc["undriven_input"]}
+                                            if doc.get("undriven_input") else {})})
             continue
         doc.pop("status", None)
         doc["case"] = seed

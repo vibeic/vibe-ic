@@ -194,6 +194,11 @@ def run(project, directory, *, state, config, route=None) -> dict:
         out.update(status="NOT_MEASURED", detail=f"Shipped ATE patterns not replayed: {why}.")
         return out
     out["metrics"]["shipped_patterns_not_converted"] = len(ate["not_converted"])
+    undriven = [r for r in ate["not_converted"] if r.get("undriven_input")]
+    if undriven:
+        out.update(status="NOT_MEASURED", detail="Shipped ATE patterns not replayed: a functional pattern would "
+                   "ship 'z' on a chip input (" + "; ".join(f"{r['case']}: {r['reason']}" for r in undriven) + ").")
+        return out
     if not ate["patterns"]:
         out.update(status="NOT_MEASURED", detail="Shipped ATE patterns not replayed: none was converted ("
                    + "; ".join(f"{r['case']}: {r['reason']}" for r in ate["not_converted"]) + ").")
