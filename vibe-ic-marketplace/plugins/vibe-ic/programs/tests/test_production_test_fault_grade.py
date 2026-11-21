@@ -1060,8 +1060,10 @@ def test_small_delay_faults_are_graded_against_the_sdf_slack(tmp_path, defect_ps
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
                           tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
                           sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
-    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()[-1500:]
-    assert report["status"] == "PASS" and report["sdf_delays_applied"] > 0, (report.get("detail"), golden)
+    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()
+    if not (report["status"] == "PASS" and report["sdf_delays_applied"] > 0):
+        pytest.fail(report.get("detail", "") + "\n" + "\n".join(l for l in golden.splitlines() if "SDF" in l)[:4000],
+                    pytrace=False)
     assert report["sdf_errors"] == 0
     # d rises at 21 ns, b0 adds 2 ns of SDF delay, the capture edge is at 25 ns: 2 ns of slack.
     assert report["small_delay_ps"] == defect_ps
@@ -1135,14 +1137,16 @@ def _sdf_grade(tmp_path, sdf_text, defect_ps):
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
                           tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition", delay_ps=defect_ps,
                           sdf={"path": tmp_path / "chip.sdf", "mtm": "TYPICAL"})
-    return report, (tmp_path / "work/vvp_-1_-1.log").read_text()[-1500:]
+    golden = (tmp_path / "work/vvp_-1_-1.log").read_text()
+    return report, "\n".join(line for line in golden.splitlines() if "SDF" in line)[:4000]
 
 
 def test_interconnect_delays_reach_the_rewired_clock_and_data_pins(tmp_path):
     # The clock wire delays the capture to 28 ns; d's edge reaches f0.D at 21 + 2 + 0.5 + 3 (defect) = 26.5 ns.
     # Were the INTERCONNECT on the rerouted pins dropped, capture stays at 25 ns and the defect is detected.
     report, golden = _sdf_grade(tmp_path, SDF_CLOCK_WIRE, 3000)
-    assert report["status"] == "PASS" and report["sdf_errors"] == 0, (report.get("detail"), golden)
+    if not (report["status"] == "PASS" and report["sdf_errors"] == 0):
+        pytest.fail(report.get("detail", "") + "\n" + golden, pytrace=False)
     assert report["sdf_delays_applied"] >= 3, golden
     assert "b0.I str" not in report["classes"]["detected"]
 
