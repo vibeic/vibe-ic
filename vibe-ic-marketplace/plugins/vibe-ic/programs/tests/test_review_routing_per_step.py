@@ -93,6 +93,20 @@ def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
      "Skill: a zero-delay test-pattern replay applies the declared input arrival"),
     ("dft_architecture_and_insertion", "agents/ic-expert-agent.md",
      "Skill: an attached MBIST is not measured memory-fault coverage"),
+    ("final_test_patterns_and_test_activity", "agents/ic-expert-agent.md",
+     "Skill: without scan, the functional suite is the production pattern set"),
+    ("final_test_pattern_replay", "agents/ic-expert-agent.md",
+     "Skill: an all-X tester replay is first a question about the shipped vectors"),
+    ("final_sdf_gate_level_replay", "skills/phase3-backend-verify/SKILL.md",
+     "Captured rule — confirm the SDF actually delayed the gates"),
+    ("candidate_electromigration", "skills/ir-drop-triage/SKILL.md",
+     "Captured rule — EM limits carry their temperature"),
+    ("candidate_ir_drop", "skills/ir-drop-triage/SKILL.md",
+     "Captured rule — a tool refusing its input is NOT_MEASURED"),
+    ("candidate_signal_integrity", "skills/sta-review/SKILL.md",
+     "Captured rule — glitch margins and repairs use the receiver's own levels"),
+    ("functional_simulation_and_coverage", "skills/testbench-gen/SKILL.md",
+     "Captured rule — a pass counter counts only where a failure reads it"),
 ])
 def test_captured_step_lessons_reach_the_step_review(tmp_path, name, skill, heading):
     result = finished(tmp_path, name)

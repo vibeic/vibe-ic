@@ -712,3 +712,12 @@ the implementation configuration variables. Plain stock-flow construction
 can reject valid routed-sizing inputs before a native view is produced.
 Preserve the supplied values and native validation; do not strip keys or
 accept unregistered options to make preparation proceed.
+
+## Captured rule — confirm the SDF actually delayed the gates
+
+A clean SDF log is not proof of delay. An OpenSTA single-corner SDF writes
+`(min::max)` with the typical slot empty; Icarus at the TYPICAL selection then
+applies no cell delay and logs every interconnect as `Putting delay: 0`, so the
+run is zero-delay. Select the slot that holds the corner's values (or fill typical
+when min equals max) and confirm non-zero annotated delays in the native log or
+a probed IOPATH before crediting any SDF result.

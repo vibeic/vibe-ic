@@ -380,3 +380,10 @@ Retain useful input-required relational checks with their narrower scope. A cont
 that breaks the required relation must reach a native comparison failure.
 Procedure completion and a successful round trip alone do not close an unmet
 independent-conformance obligation.
+
+## Captured rule — a pass counter counts only where a failure reads it
+
+A bench that counts passing comparisons proves those checks only when the
+failing verdict (error exit, FAIL marker or final count test) reads that counter.
+Make every counted comparison able to fail the run; a comparison that only
+increments a counter nobody reads is not a check and is not credited.

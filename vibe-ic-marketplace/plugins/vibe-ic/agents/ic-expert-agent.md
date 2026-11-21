@@ -3604,6 +3604,25 @@ requests nothing; scan or TAP combined with MBIST is NOT_MEASURED. Coverage is
 claimed only from a March run on the real macro model; a simulation fixture
 with injected faults shows the mechanism, not the chip.
 
+### Skill: without scan, the functional suite is the production pattern set
+
+On a chip with no scan, the functional benches converted to tester patterns are
+what production runs, so stuck-at coverage is graded on that program. A fault on
+a clock path freezes flops: grade it by enumerating their power-up states, not by
+calling it undetectable. Pad parametric measurements (input leakage, output
+levels) are tester patterns and count toward pad faults. Before arguing a fault
+untestable, add functional patterns that exercise it; untestable is claimed only
+from an engine proof, otherwise the fault stays undetected.
+
+### Skill: an all-X tester replay is first a question about the shipped vectors
+
+Before blaming the replay harness for X, read what the shipped vector file drives
+on the suspect pins: a `z` on a test-control input floats it. A functional
+pattern never ships `z` on an input; drive the declared functional value of each
+test-control pin (L20, e.g. the test-mode level) and hold scan-in low where none
+is declared, recording that as a convention. A missing declaration is returned
+to the document author, not guessed silently.
+
 ## Captured rule
 
 Before RTL authoring, an unspecified top name need not stop UPF preparation:

@@ -801,3 +801,12 @@ stopped ngspice with "timestep too small" (delta 2.5e-24 s) under Gear, Trap,
 KLU and an explicit MINBREAK; coincident or 1 fs apart, the same deck completes
 with the same bump. That is the representation of the time, not a tolerance:
 never loosen reltol, abstol or the minimum step to get past it.
+
+## Captured rule — glitch margins and repairs use the receiver's own levels
+
+A slope-based RC estimate is an observation, not a bound; only the charge-sharing
+bound or a deck can pass a victim. A Liberty-stated margin is the receiver's own
+input level: VIL for a low victim, VDD - VIH for a high one (not VIL - VOL of a
+driver). The repair loop acts on every victim the judge fails on any basis it
+decides with, Liberty included; a basis the judge cannot use stops the loop with
+its reason on the row.
