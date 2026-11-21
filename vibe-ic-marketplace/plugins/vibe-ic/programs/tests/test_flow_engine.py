@@ -642,7 +642,8 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
              {"vyges__timing__setup__ws": 0, "vyges__timing__hold__ws": 0,
               "glitch__margin_violation__count": 0}),
             ("candidate_electromigration", ["VibeIC.EMCorners"],
-             {"em_violations": 0, "em_worst_utilization_pct": 100, "em_corners_above_pdk_basis": 0}),
+             {"em_violations": 0, "em_worst_utilization_pct": 100, "em_corners_above_pdk_basis": 0,
+              "em_derated_worst_utilization_pct": 100}),
         ):
             row = next(row for row in selected if row["name"] == name)
             assert engine.choose_tool(row["tool"], features)["steps"] == native_steps
@@ -791,9 +792,10 @@ def test_unconditional_native_limits_need_no_materialized_feature(materialized_a
     if materialized_always:
         features['always'] = True
     observed = engine.measure(row['checks'],
-        {'em_violations': 1, 'em_worst_utilization_pct': 101, 'em_corners_above_pdk_basis': 0}, {}, features)
-    assert [item['status'] for item in observed] == ['FAIL', 'FAIL', 'PASS']
-    assert [item['limit'] for item in observed] == [0, 100, 0]
+        {'em_violations': 1, 'em_worst_utilization_pct': 101, 'em_corners_above_pdk_basis': 0,
+         'em_derated_worst_utilization_pct': 101}, {}, features)
+    assert [item['status'] for item in observed] == ['FAIL', 'FAIL', 'PASS', 'FAIL']
+    assert [item['limit'] for item in observed] == [0, 100, 0, 100]
 
 
 def test_em_corners_above_the_pdk_basis_leave_the_row_not_measured_with_the_reason():
@@ -801,7 +803,8 @@ def test_em_corners_above_the_pdk_basis_leave_the_row_not_measured_with_the_reas
                if row['name'] == 'candidate_electromigration')
     observed = engine.measure(row['checks'], {'em_violations': 0, 'em_worst_utilization_pct': 25.35},
                               {}, {'ic': True, 'hard_ip': False})
-    assert [item['status'] for item in observed] == ['PASS', 'PASS', 'NOT_MEASURED']
+    # No derating law for the hot corner: neither the basis check nor the derated result is measured.
+    assert [item['status'] for item in observed] == ['PASS', 'PASS', 'NOT_MEASURED', 'NOT_MEASURED']
     assert 'temperature basis' in observed[2]['missing']
     assert engine.evaluate(engine.ToolResult(True, 0), observed) == 'NOT_MEASURED'
 

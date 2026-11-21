@@ -4523,10 +4523,24 @@
           "when": "ic or hard_ip",
           "source": {
             "file": "programs/em_current_density_check.py",
-            "line": 1111,
-            "note": "Corners hotter than the junction temperature at which the PDK publishes its current-density limits (pdk_registry em_current_limits.temperature_c). The PDK publishes no derating, so they are not judged; a violation there still counts, the limit being only lower."
+            "line": 1171,
+            "note": "Corners hotter than the junction temperature at which the PDK publishes its current-density limits (pdk_registry em_current_limits.temperature_c) that have no derating law: neither stated by the design documents (em_activation_energy_ev) nor in the convention table for the PDK's metal system (flow/rtl_conventions.json#electromigration_temperature_derating). A violation there still counts, the limit being only lower."
           },
-          "missing": "Corners above the PDK's electromigration temperature basis are not judged: the PDK publishes no derating above em_pdk_basis_temperature_c; see em_above_pdk_basis_temperature_c__corner:*. Without em_pdk_basis_temperature_c the PDK publishes no temperature basis for its limits, so no corner can be placed inside it."
+          "missing": "Corners above the PDK's electromigration temperature basis are not judged: the PDK publishes no derating above em_pdk_basis_temperature_c and no derating law applies (design statement or metal-system convention); see em_above_pdk_basis_temperature_c__corner:*. Without em_pdk_basis_temperature_c the PDK publishes no temperature basis for its limits, so no corner can be placed inside it."
+        },
+        {
+          "metric": "em_derated_worst_utilization_pct",
+          "operator": "<=",
+          "limit": 100,
+          "unit": "%",
+          "when": "ic or hard_ip",
+          "source": {
+            "file": "programs/em_current_density_check.py",
+            "line": 1202,
+            "note": "Worst utilization of every corner against its limit at its own temperature: the PDK Jmax at or below the PDK's temperature basis; above it, Jmax derated by Black's equation at equal lifetime with the design-stated law, else the convention for the PDK's metal system (flow/rtl_conventions.json#electromigration_temperature_derating: n = 1, Ea 1.0 eV for aluminium; a convention, not foundry data). Per corner: em_derating_factor__corner:*, em_derated_worst_utilization_pct__corner:*."
+          },
+          "limit_note": "100% of the temperature-derated limit, without an added margin. The PDK-basis result stays in em_violations and em_worst_utilization_pct.",
+          "missing": "No derated result: a corner above the PDK's temperature basis has no derating law or no temperature, or a corner has no native utilization."
         }
       ],
       "legacy_id": {

@@ -483,3 +483,74 @@ def test_no_judged_corner_leaves_the_row_unaggregated_instead_of_crashing():
     out = judge_em_corners(_corner_metrics(ss=(2, 120.0)), ["ss"], {"ss": 100.0}, 90.0)
     assert out["em_violations"] == 2 and out["em_worst_utilization_pct"] == 120.0
     assert judge_em_corners({}, ["ss"], {"ss": None}, 90.0) == {"em_pdk_basis_temperature_c": 90.0}
+
+
+ALUMINIUM = {"activation_energy_ev": 1.0, "current_exponent": 1.0}
+
+
+def test_black_derating_from_90_to_100_c_is_about_0_42():
+    from em_current_density_check import em_derating_factor
+    assert em_derating_factor(90.0, 100.0, ALUMINIUM) == pytest.approx(0.425, abs=0.001)
+    assert em_derating_factor(90.0, 90.0, ALUMINIUM) == 1.0
+
+
+def test_hot_corners_are_judged_against_the_derated_limit_and_both_results_are_reported():
+    from em_current_density_check import judge_em_corners
+    metrics = _corner_metrics(tt_025C=(0, 16.5), ss_100C=(0, 14.6), ff_100C=(0, 25.3))
+    out = judge_em_corners(metrics, ["tt_025C", "ss_100C", "ff_100C"],
+                           {"tt_025C": 25.0, "ss_100C": 100.0, "ff_100C": 100.0}, 90.0, ALUMINIUM)
+    assert out["em_corners_above_pdk_basis"] == 0
+    assert out["em_violations"] == 0 and out["em_worst_utilization_pct"] == 16.5  # PDK basis
+    factor = out["em_derating_factor__corner:ff_100C"]
+    assert out["em_derated_worst_utilization_pct__corner:ff_100C"] == pytest.approx(25.3 / factor)
+    assert out["em_derated_worst_utilization_pct"] == pytest.approx(25.3 / factor)
+    assert out["em_derating_activation_energy_ev"] == 1.0 and out["em_derating_current_exponent"] == 1.0
+
+
+def test_a_current_between_the_derated_and_the_pdk_limit_fails_at_the_hot_corner():
+    import flow_engine as engine
+    from em_current_density_check import judge_em_corners
+    # 60 % of Jmax(90 C): no PDK-basis violation, but above the 100 C derated limit (~42.5 %).
+    out = judge_em_corners(_corner_metrics(tt_025C=(0, 10.0), ff_100C=(0, 60.0)), ["tt_025C", "ff_100C"],
+                           {"tt_025C": 25.0, "ff_100C": 100.0}, 90.0, ALUMINIUM)
+    assert out["em_violations"] == 0 and out["em_derated_worst_utilization_pct"] > 100
+    row = next(row for row in json.loads(engine.TABLE.read_text())["steps"]
+               if row["name"] == "candidate_electromigration")
+    observed = {item["metric"]: item for item in engine.measure(row["checks"], out, {}, {"ic": True, "hard_ip": False})}
+    assert observed["em_derated_worst_utilization_pct"]["status"] == "FAIL"
+    assert observed["em_corners_above_pdk_basis"]["status"] == "PASS"
+
+
+def test_an_unknown_metal_system_stays_not_measured(monkeypatch):
+    import em_current_density_check as em
+    assert em.em_temperature_derating("sky130A")["activation_energy_ev"] == 1.0
+    assert em.em_temperature_derating("gf180mcuD") is None  # registry names no metal system
+    assert em.em_temperature_derating("no_such_pdk") is None
+    out = em.judge_em_corners(_corner_metrics(tt_025C=(0, 10.0), ff_100C=(0, 20.0)), ["tt_025C", "ff_100C"],
+                              {"tt_025C": 25.0, "ff_100C": 100.0}, 90.0, None)
+    assert "em_corners_above_pdk_basis" not in out and "em_derated_worst_utilization_pct" not in out
+
+
+def test_the_design_statements_win_and_an_unusable_one_fails_closed():
+    import em_current_density_check as em
+    law = em.em_temperature_derating("sky130A", {"em_activation_energy_ev": 0.7, "em_current_exponent": 2})
+    assert law["activation_energy_ev"] == 0.7 and law["current_exponent"] == 2.0
+    assert "design" in law["label"]
+    assert em.em_temperature_derating("sky130A", {"em_activation_energy_ev": {"conflicting_bounds": [0.7, 0.9]}}) is None
+    assert em.em_temperature_derating("sky130A", {"em_activation_energy_ev": -1}) is None
+    metrics = _corner_metrics(tt_025C=(0, 10.0), ff_100C=(0, 60.0))
+    out = em.judge_em_corners(metrics, ["tt_025C", "ff_100C"], {"tt_025C": 25.0, "ff_100C": 100.0}, 90.0,
+                              None, design_temperature=85.0)
+    # The design's EM junction temperature is inside the PDK basis: no corner needs a derating.
+    assert out["em_design_temperature_c"] == 85.0 and out["em_corners_above_pdk_basis"] == 0
+    assert out["em_derated_worst_utilization_pct"] == 60.0
+
+
+def test_the_sky130_metal_system_matches_its_al_flow_cut_sizes():
+    import json as _json
+    from pathlib import Path as _Path
+    registry = _json.loads((_Path(__file__).resolve().parents[1] / "pdk_registry.json").read_text())
+    rule = next(row for row in registry["pdks"] if row["name"] == "sky130A")["em_current_limits"]
+    assert rule["metal_system"] == "aluminium"
+    # periphery rules flagged AL: via.1a 0.150, via2.1a 0.200, via3.1 0.200 um
+    assert [rule["layers"][n]["cut_size_um"][0] for n in ("via", "via2", "via3")] == [0.15, 0.20, 0.20]

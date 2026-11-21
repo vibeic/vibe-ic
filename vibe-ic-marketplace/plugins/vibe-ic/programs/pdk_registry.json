@@ -22,6 +22,8 @@
           "section": "LAYER mcon, via, via2, via3, via4: DCCURRENTDENSITY AVERAGE, stated by the foundry as mA per via, Iavg_max at Tj = 90 C"
         },
         "temperature_c": 90,
+        "metal_system": "aluminium",
+        "metal_system_source": "https://skywater-pdk.readthedocs.io/en/main/rules/periphery.html: the cut sizes below are the rules flagged AL ('Rules applicable only to Al BE flows'): via.1a 0.150, via2.1a 0.200, via3.1 0.200 um (the Cu flow's via.11/via2.11/via3.11 are 0.180/0.210/0.210 um).",
         "direction": "unidirectional",
         "layers": {
           "mcon": {"kind": "cut", "jmax_mA_per_cut": 0.36, "cut_size_um": [0.17, 0.17]},
