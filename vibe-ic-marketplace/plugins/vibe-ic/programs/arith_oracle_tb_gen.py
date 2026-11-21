@@ -1732,8 +1732,47 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         unit_s = float(units[-1][0] or 1) * _UNIT_S[units[-1][1]] if units else 1e-9
         arrivals = bench_input_delays('`timescale 1ns/1ps',
             {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
+        # The reset input's latest declared arrival places the between-edge
+        # reset pulse. A derived chip top takes it from the chip preparation,
+        # which records the very input delays it wrote to the chip SDC
+        # (flow_chip_inputs.core_input_delays_ns) with their clock period. The
+        # arrival is used only when the pulse fits between edges at the bench's
+        # own period; otherwise the bench keeps its 1-unit pulse and says why.
+        reset_arrival = reset_source = None
+        reset_port = ports.get(spec['rst'], spec['rst']) if spec.get('rst') else None
+        if reset_port:
+            try:
+                reset_arrival = sdc_constraints.bench_input_timing(
+                    text, [reset_port], ports.get(spec['clk'], spec['clk']), period)['input_arrival_ns']
+                reset_source = 'bench SDC set_input_delay -max'
+            except (ValueError, KeyError, IndexError):
+                pass
+        preparation = project / 'work/flow/chip/preparation.json'
+        reset_note = None
+        if reset_arrival is None and reset_port and derived and preparation.is_file():
+            basis = (_read_json(preparation) or {}).get('input_delay_basis') or {}
+            written = (basis.get('input_delays_ns') or {}).get(reset_port)
+            if type(written) in (int, float) and math.isfinite(written):
+                if basis.get('period_ns') == period:
+                    reset_arrival = float(written)
+                    reset_source = ('work/flow/chip/preparation.json#/input_delay_basis (the set_input_delay '
+                                    'written to work/flow/chip/constraints.sdc)')
+                else:
+                    reset_note = (f"chip SDC reset arrival {written} ns is at period {basis.get('period_ns')} ns, "
+                                  f"not the bench period {period} ns; the 1-unit pulse is kept")
+        if reset_arrival is not None:
+            if arrivals:
+                reset_note = 'inputs launch at their declared arrivals; the 1-unit pulse is kept'
+            elif not 0 < reset_arrival < period / 2 - reset_arrival:
+                reset_note = (f'the declared reset arrival {reset_arrival} ns ({reset_source}) leaves no '
+                              f'between-edge pulse wider than it before the falling edge; the 1-unit pulse is kept')
+            if reset_note:
+                reset_arrival = None
         return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
                 'input_delays_ns': {name: float(value) for name, value in arrivals.items()},
+                **({'reset_input_arrival_ns': reset_arrival, 'reset_input_arrival_source': reset_source}
+                   if reset_arrival is not None else {}),
+                **({'reset_pulse_note': reset_note} if reset_note else {}),
                 **({'derived': derived} if derived else {})}, ''
 
     declaration = _read_json(declaration_path) or {}
@@ -1952,6 +1991,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
              *sorted(_pl.rtl_dir(project).rglob('*.sv'))]
     if spec.get('scan_source'):
         files.append(Path(spec['scan_source']))
+    if str(observation.get('reset_input_arrival_source', '')).startswith('work/flow/chip/preparation.json'):
+        files.append(project / 'work/flow/chip/preparation.json')
     if any(not p.is_file() for p in files):
         defer('current scenario input or DUT file is missing')
         return None
@@ -2168,13 +2209,32 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     rearm = int(framing['transaction_rearm'] == 'clocked_reset')
     reset_cycles = framing['rearm_reset_cycles']
     lsb = framing['bit_order'] == 'LSB'
+    # A between-edge reset pulse must be applicable by a tester that places each
+    # input change at its declared SDC arrival: asserted at the reset input's
+    # declared arrival after a capturing edge and released at the next drive
+    # point (the falling edge), it is half a period minus that arrival wide, and
+    # the arrival must be narrower than that. Otherwise (no usable arrival, no
+    # reset scenario, or inputs already launched at their arrivals) the pulse
+    # stays one unit after the drive point, as before.
+    reset_arrival = observation.get('reset_input_arrival_ns')
+    phases_scenarios = {p.get('scenario') for p in plan.get('populations') or []} | {plan.get('scenario')}
+    half_period = Decimal(str(observation['clock_period_ns'])) / 2
+    if (reset_arrival is not None and not arrivals and 'reset_situations' in phases_scenarios
+            and 0 < Decimal(str(reset_arrival)) < half_period - Decimal(str(reset_arrival))):
+        pulse_assert = [f"  if(pulse>0 && k+1==pulse) {rst} <= #({_time_literal_ns(reset_arrival)}) 1'b{on};"]
+        pulse_note = [f"// between-edge reset pulse: asserted {_time_literal_ns(reset_arrival)} ns after the edge, "
+                      f"the declared arrival of {rst} from {observation.get('reset_input_arrival_source')}"]
+        pulse_release = f"  if(pulse>0 && k==pulse) {rst}=1'b{off};"
+    else:
+        pulse_assert, pulse_note = [], []
+        pulse_release = f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end"
     # A 10000-pair plan exceeds native lexer comment-line limits. Keep the
     # exact JSON as short comment chunks; the same reader joins them losslessly.
     encoded_plan = json.dumps(plan, sort_keys=True)
     headers = ([ARITHMETIC_SCENARIO_HEADER + encoded_plan[i:i+2048]
                 for i in range(0, len(encoded_plan), 2048)] if random_vectors or len(encoded_plan) > 2048
                else [ARITHMETIC_SCENARIO_HEADER + encoded_plan])
-    lines = ['`timescale 1ns/1ps', *headers,
+    lines = ['`timescale 1ns/1ps', *headers, *pulse_note,
              f'module {module_name};', f'localparam integer N={n}, NV={len(pairs)}, L={latency};']
     pad_nets = {p['name']: '_pad_' + p['name'] for p in spec['ports']
                 if p['dir'] == 'input' and (p['name'] in (inout_ports or set())
@@ -2239,10 +2299,10 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
                   f' if(reset_first) clear_state({reset_cycles});', f' {par}=av[v];',
                   ' for(k=0;k<N+L;k=k+1) begin',
                   f"  {sin}=(k<N) ? bv[v][{'k' if lsb else 'N-1-k'}] : 0;",
-                  f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end",
+                  pulse_release,
                   f'  @(posedge {clk});', '  pending_observers=pending_observers+1;',
                   f"  fork observe_product(k,gv[v][{'k-L' if lsb else 'N-1-(k-L)'}]); join_none",
-                  f'  @(negedge {clk});', ' end', 'end endtask',
+                  *pulse_assert, f'  @(negedge {clk});', ' end', 'end endtask',
                   'task interrupted(input integer v,input integer position,input integer holds); begin',
                   f' {par}=~av[v];', ' for(a=0;a<position;a=a+1) begin',
                   f"  {sin}=~bv[v][{'a' if lsb else 'N-1-a'}];",
@@ -2261,8 +2321,8 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
                   f' if(reset_first) clear_state({reset_cycles});', f' {par}=av[v];',
                   ' for(k=0;k<N+L;k=k+1) begin',
                   f"  {sin}=(k<N) ? bv[v][{'k' if lsb else 'N-1-k'}] : 0;",
-                  f"  if(pulse>0 && k==pulse) begin {rst}=1'b{on}; #1; {rst}=1'b{off}; #1; end",
-                  f'  @(posedge {clk}); #{sample};', '  if(k>=L) begin',
+                  pulse_release,
+                  f'  @(posedge {clk});', *pulse_assert, f'  #{sample};', '  if(k>=L) begin',
                   f"   if({sout} !== gv[v][{'k-L' if lsb else 'N-1-(k-L)'}]) begin",
                   '    errors=errors+1;', f'    $display("FAIL: {module_name} fixed-window bit=%0d",k-L);',
                   '   end', '   comparisons=comparisons+1;', '  end',
