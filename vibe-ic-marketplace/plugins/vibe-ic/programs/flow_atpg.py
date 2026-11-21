@@ -837,8 +837,9 @@ def _functional_pattern_replay(project, directory, *, state, config):
         try:
             netlist_text = Path(str(state["nl"])).read_text()
             ports, _ = grader.top_ports(netlist_text, config["DESIGN_NAME"])
-            ports = grader.logical_ports(ports, native.declared_dut_binding(
-                Path(project), None, netlist_text).get("input_ports") or {})
+            if any(port["direction"] == "inout" for port in ports):
+                ports = grader.logical_ports(ports, native.declared_dut_binding(
+                    Path(project), None, netlist_text).get("input_ports") or {})
             if not traces[0].get("sdc"):
                 raise ValueError("the replay has no declared SDC tester timing")
             sdc = Path(traces[0]["sdc"])
