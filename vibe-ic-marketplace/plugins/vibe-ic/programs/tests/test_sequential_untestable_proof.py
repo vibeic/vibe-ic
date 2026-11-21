@@ -29,7 +29,11 @@ LIB = r"""library (mini) {
 # q0 <= d, q1 <= q0 & en, y = q1 & q0. The reset pin of q1 is redundant: while reset is held
 # y is 0 through q0, and after one reset clock q1's D (q0 & en) is 0 because q0 was reset.
 NETLIST = """module top (clk, rst_n, d, en, y);
- input clk; input rst_n; input d; input en; output y;
+ input clk;
+ input rst_n;
+ input d;
+ input en;
+ output y;
  wire q0, q1, a;
  DFFR r0 (.D(d), .CLK(clk), .RN(rst_n), .Q(q0));
  AND2 g0 (.A(q0), .B(en), .Y(a));
