@@ -1166,3 +1166,10 @@ def test_interconnect_delays_are_read_per_load_pin_at_the_selected_corner():
     text, _ = grader.transition_netlist(SEQ_NETLIST, "chip", SEQ_LOGIC, sites, 3000, delays, consumed)
     assert {"f0.CLK", "f0.D"} <= consumed and "u[3].A" not in consumed
     assert re.search(r"assign #\(\([^)]*\) \? 4500 : 1500, \([^)]*\) \? 4500 : 1500\) __pin_\d+ = clk;", text)
+
+
+def test_cell_iopath_delays_reach_the_grading_bench(tmp_path):
+    # A 6 ns buffer puts d's rise (21 ns) after the 25 ns capture: the fault-free replay itself must miss it.
+    report, golden = _sdf_grade(tmp_path, SDF_TEXT.replace("(2.0::2.0) (2.0::2.0)", "(6.0::6.0) (6.0::6.0)"), 1000)
+    if report["status"] != "FAIL" or "fault-free replay does not match" not in report.get("detail", ""):
+        pytest.fail(f"{report.get('status')}: {report.get('detail')}\n{golden}", pytrace=False)
