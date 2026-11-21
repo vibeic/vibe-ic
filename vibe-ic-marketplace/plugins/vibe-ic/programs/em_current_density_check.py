@@ -1090,24 +1090,84 @@ def pdk_em_basis_temperature_c(lef_text: str, pdk_name: Optional[str]) -> Option
     return float(authority["temperature_c"]) if authority else None
 
 
+_BOLTZMANN_EV_PER_K = 8.617333262e-5
+_CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
+EM_DERATING_CONVENTION = "electromigration_temperature_derating"
+
+
+def _positive(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0 and not isinstance(value, bool) else None
+
+
+def em_temperature_derating(pdk_name: Optional[str], design: Optional[Dict[str, Any]] = None
+                            ) -> Optional[Dict[str, Any]]:
+    """Black's-equation law for corners hotter than the PDK's Jmax temperature.
+
+    A law stated by the design documents (``em_activation_energy_ev``, optional
+    ``em_current_exponent``) wins; otherwise the convention table's entry for the selected
+    PDK's metal system (pdk_registry em_current_limits.metal_system). None (fail closed): an
+    unusable design statement, or a metal system the table does not name."""
+    design = design or {}
+    if design.get("em_activation_energy_ev") is not None:
+        energy = _positive(design["em_activation_energy_ev"])
+        exponent = _positive(design.get("em_current_exponent", 1))
+        if energy is None or exponent is None:
+            return None
+        return {"activation_energy_ev": energy, "current_exponent": exponent,
+                "label": "electromigration derating stated by the design documents"}
+    registry = json.loads(_PDK_REGISTRY.read_text())
+    selected = next((row for row in registry.get("pdks", []) if row.get("name") == pdk_name), {})
+    system = (selected.get("em_current_limits") or {}).get("metal_system")
+    convention = json.loads(_CONVENTIONS.read_text()).get(EM_DERATING_CONVENTION) or {}
+    row = (convention.get("metal_systems") or {}).get(system) if system else None
+    if not isinstance(row, dict):
+        return None
+    energy, exponent = _positive(row.get("activation_energy_ev")), _positive(row.get("current_exponent"))
+    if energy is None or exponent is None:
+        return None
+    return {"activation_energy_ev": energy, "current_exponent": exponent, "metal_system": system,
+            "label": convention.get("label")}
+
+
+def em_derating_factor(basis_c: float, temperature_c: float, law: Dict[str, Any]) -> float:
+    """J(T) / Jmax(T0) at equal Black's-equation lifetime: exp(-(Ea / (n k)) (1/T0 - 1/T))."""
+    t0, t = basis_c + 273.15, temperature_c + 273.15
+    return math.exp(-(law["activation_energy_ev"] / (law["current_exponent"] * _BOLTZMANN_EV_PER_K))
+                    * (1.0 / t0 - 1.0 / t))
+
+
 def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
-                     temperatures: Dict[str, Optional[float]], basis: Optional[float]) -> Dict[str, Any]:
+                     temperatures: Dict[str, Optional[float]], basis: Optional[float],
+                     derating: Optional[Dict[str, Any]] = None,
+                     design_temperature: Optional[float] = None) -> Dict[str, Any]:
     """Row metrics from per-corner native results, judged at the PDK's temperature basis.
 
-    A corner hotter than ``basis`` (or of unknown temperature) is not judged: the PDK publishes
-    no derating. It is named with its temperature, and ``em_corners_above_pdk_basis`` = 0 is
-    written only when the PDK states a basis and no corner is above it; with no basis it is
-    left missing (the PDK publishes no temperature for its limits). A violation at such a corner still counts,
-    the limit there being only lower."""
+    ``em_violations`` and ``em_worst_utilization_pct`` stay the PDK-basis result: a corner hotter
+    than ``basis`` (or of unknown temperature) is left out of them, except that a violation there
+    still counts, the limit being only lower. A hotter corner is judged instead against the
+    ``derating`` law (design-stated, else the convention for the PDK's metal system):
+    ``em_derated_worst_utilization_pct`` is every corner's worst utilization over its limit at
+    its own temperature (the PDK's below the basis). ``em_corners_above_pdk_basis`` counts the
+    hotter corners with no law or no temperature; it is written (as 0) only when the PDK states a
+    basis and none is left, so the row stays NOT_MEASURED otherwise. ``design_temperature`` (the
+    design's stated EM junction temperature) replaces every corner's Liberty temperature."""
+    out: Dict[str, Any] = {}
+    if design_temperature is not None:
+        temperatures = {corner: design_temperature for corner in corners}
+        out["em_design_temperature_c"] = design_temperature
     above = [c for c in corners if basis is not None and (temperatures.get(c) is None or temperatures[c] > basis)]
     judged = [c for c in corners if c not in above]
-    out: Dict[str, Any] = {}
+    unjudged = [c for c in above if derating is None or temperatures.get(c) is None]
     if basis is not None:
         out["em_pdk_basis_temperature_c"] = basis
     for corner in above:
         if temperatures.get(corner) is not None:
             out[f"em_above_pdk_basis_temperature_c__corner:{corner}"] = temperatures[corner]
-    if basis is not None and not above:
+    if basis is not None and not unjudged:
         out["em_corners_above_pdk_basis"] = 0
     for name, reducer, failed in (
         ("em_violations", sum, lambda value: value > 0),
@@ -1120,6 +1180,26 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
             continue  # no corner judged and none failing: nothing to aggregate
         if len(values) == len(judged) or any(map(failed, values)) or beyond:
             out[name] = reducer(values + beyond)
+    if above and derating is not None:
+        out["em_derating_activation_energy_ev"] = derating["activation_energy_ev"]
+        out["em_derating_current_exponent"] = derating["current_exponent"]
+    if derating is not None or not above:
+        derated = []
+        for corner in corners:
+            utilization = metrics.get(f"em_worst_utilization_pct__corner:{corner}")
+            factor = 1.0
+            if corner in above:
+                if temperatures.get(corner) is None:
+                    continue
+                factor = em_derating_factor(basis, temperatures[corner], derating)
+                out[f"em_derating_factor__corner:{corner}"] = factor
+            if utilization is not None:
+                value = utilization / factor
+                if corner in above:
+                    out[f"em_derated_worst_utilization_pct__corner:{corner}"] = value
+                derated.append(value)
+        if derated and (len(derated) == len(corners) or any(value > 100 for value in derated)):
+            out["em_derated_worst_utilization_pct"] = max(derated)
     return out
 
 

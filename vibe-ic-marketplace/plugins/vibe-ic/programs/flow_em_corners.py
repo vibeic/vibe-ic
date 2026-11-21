@@ -7,7 +7,8 @@ import re
 from librelane.steps import Step, StepError, StepException
 from librelane.steps.openroad import IRDropReport
 
-from em_current_density_check import judge_em_corners, native_limits, pdk_em_basis_temperature_c
+from em_current_density_check import (em_temperature_derating, judge_em_corners, native_limits,
+                                      pdk_em_basis_temperature_c)
 from flow_ir_corners import IRDropCorners
 
 
@@ -115,5 +116,31 @@ class EMCorners(IRDropCorners):
             libraries = [Path(path) for path in corner_libraries(self.config, corner)[:1]]
             pvt = liberty_pvt(libraries[0]) if libraries and libraries[0].is_file() else None
             temperatures[corner] = pvt[1] if pvt else None
-        metrics.update(judge_em_corners(metrics, corners, temperatures, basis))
+        design = design_em_statements(self.config.get("DESIGN_DIR"))
+        stated = design.get("em_temperature_c")
+        design_temperature = None
+        if stated is not None:
+            try:
+                design_temperature = float(stated)
+            except (TypeError, ValueError):
+                design_temperature = None
+            if design_temperature is None or not math.isfinite(design_temperature) or isinstance(stated, bool):
+                # An unusable statement places no corner: every corner is left unjudged.
+                temperatures, design_temperature = {corner: None for corner in corners}, None
+        derating = em_temperature_derating(self.config["PDK"], design)
+        metrics.update(judge_em_corners(metrics, corners, temperatures, basis, derating, design_temperature))
         return views, metrics
+
+
+def design_em_statements(design_dir) -> dict:
+    """The design documents' own EM temperature (`em_temperature_c`) and derating law
+    (`em_activation_energy_ev`, `em_current_exponent`); each wins over the PDK and the convention."""
+    if not design_dir:
+        return {}
+    from flow_engine import document_value
+    found = {}
+    for name in ("em_temperature_c", "em_activation_energy_ev", "em_current_exponent"):
+        value = document_value(Path(str(design_dir)), {"metric": name})
+        if value is not None:
+            found[name] = value
+    return found

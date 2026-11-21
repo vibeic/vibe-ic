@@ -356,5 +356,37 @@
       "final_sdf_gate_level_replay"
     ],
     "disclosure": "Each Icarus GLS run carries synchroniser_first_stage (instances, data pins, CDC records, the CDC and simulated netlist paths, list file, whether applied, checks affected, violations observed on the relieved pins, unbound records). The row detail names the convention, the relieved flops and the cdc.json, and native_metrics carry synchroniser_first_stage_relieved_flops and synchroniser_first_stage_violations."
+  },
+  "electromigration_temperature_derating": {
+    "authority": "Leader ruling 2026-11-21 (Subservient row candidate_electromigration): an IC-expert convention, disclosed; not a threshold change and not foundry data.",
+    "precedence": [
+      "design_documents_em_temperature_c_and_em_activation_energy_ev",
+      "pdk_jmax_at_its_stated_temperature",
+      "this_convention_for_the_pdk_metal_system",
+      "not_measured"
+    ],
+    "convention": "When the PDK states Jmax at a reference junction temperature T0 and publishes no temperature derating, a corner hotter than T0 is judged against the Black's-equation limit at equal lifetime, J(T) = Jmax(T0) * exp(-(Ea / (n k)) * (1/T0 - 1/T)), temperatures in kelvin, with current exponent n = 1 (the most conservative form) and the conservative upper activation energy of the metal system from the open literature. A metal system with no row here leaves the hot corner NOT_MEASURED.",
+    "metal_systems": {
+      "aluminium": {
+        "activation_energy_ev": 1.0,
+        "current_exponent": 1,
+        "note": "Al / Al-Cu interconnect. 1.0 eV is the leader ruling's conservative upper activation energy for this metal system (a larger Ea gives a lower derated limit); it is a convention, not foundry data. 90 C -> 100 C: factor 0.425."
+      }
+    },
+    "source": [
+      {
+        "document": "J. R. Black, \"Electromigration - A brief survey and some recent results\", IEEE Trans. Electron Devices ED-16(4), 338-347, 1969",
+        "statement": "MTTF = A J^-n exp(Ea / kT); equal MTTF gives J(T)/J(T0) = exp(-(Ea/(n k))(1/T0 - 1/T))."
+      },
+      {
+        "document": "JEDEC JEP122, Failure Mechanisms and Models for Semiconductor Devices, electromigration section",
+        "statement": "Black's-equation model with the current-density exponent and the activation energy of the metal system; the values are the user's, not the foundry's."
+      }
+    ],
+    "label": "electromigration limit derated above the PDK's Jmax temperature by Black's equation (convention, n = 1, upper Ea of the metal system)",
+    "consumers": [
+      "candidate_electromigration"
+    ],
+    "disclosure": "The row reports the PDK-basis result (em_violations, em_worst_utilization_pct) and the derated one (em_derated_worst_utilization_pct, per corner em_derating_factor__corner:* and em_derated_worst_utilization_pct__corner:*), with the activation energy and exponent used."
   }
 }
