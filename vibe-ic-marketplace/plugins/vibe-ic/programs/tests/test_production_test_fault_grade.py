@@ -1,5 +1,6 @@
 """Production test-set fault grading: fault universe, bench wrapping, structural classes, coverage bounds."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -901,3 +902,132 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
     assert report["fault_free"] == {"exit": 0, "checks": checks, "mismatches": 0}
     assert report["status"] == "NOT_MEASURED" and report["ungraded_faults"] > 0
     assert not ({"classes", "detected", "undetected", "fault_coverage_pct"} & report.keys())
+
+
+def test_transition_netlist_puts_a_selectable_delay_on_every_reader_of_a_site():
+    _ports, sites = grader.fault_sites(NETLIST, "chip")
+    text, unmodeled = grader.transition_netlist(NETLIST, "chip", LOGIC, sites, 36000)
+    number = {site: index for index, site in enumerate(sites)}
+    assert "integer __tf_fault = -1;" in text and text.startswith("`timescale 1ps/1ps")
+    # A branch is delayed for its own pin and for the stem that drives it (driving pin, input port).
+    branch = re.search(r"assign #\(\(([^)]*)\) \? 36000 : 0, \(([^)]*)\) \? 36000 : 0\) (__pin_\d+) = ai;\n",
+                       text.split(".A1(")[0] + text[text.index("assign"):])
+    rise = {int(n) for n in re.findall(r"== (\d+)", branch[1])}
+    assert {2 * number["g0.A1"], 2 * number["pa.Y"]} <= rise or {2 * number["f0.D"], 2 * number["pa.Y"]} <= rise
+    # The tester sees an output port's delay: its driver feeds the port through one delayed assignment.
+    assert re.search(r"\.Z\(__drv_\d+\)", text) and re.search(r"assign #\([^;]*\) y = __drv_\d+;", text)
+    assert "g0.Z" not in unmodeled and "y" not in unmodeled and "a" not in unmodeled and "g0.A1" not in unmodeled
+
+
+def test_a_site_read_outside_the_delay_elements_is_unmodeled():
+    netlist = NETLIST.replace("  FILL fill0 ();", "  MYSTERY m0 (.A(ai));\n  assign extra = t1;")
+    _ports, sites = grader.fault_sites(netlist, "chip")
+    _text, unmodeled = grader.transition_netlist(netlist, "chip", LOGIC, sites, 1000)
+    assert "pa.Y" in unmodeled and "bt.Z" in unmodeled      # read by an unknown cell / an assignment
+    assert "g0.A1" not in unmodeled and "m0.A" in unmodeled
+
+
+SEQ_MODELS = """`timescale 1ns/1ps
+module BUF(input I, output Z); assign Z = I; endmodule
+module DFF(input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
+"""
+
+SEQ_NETLIST = """module chip (clk, d, q);
+  input clk;
+  input d;
+  output q;
+  wire n, qi;
+  BUF b0 (.I(d), .Z(n));
+  DFF f0 (.D(n), .CLK(clk), .Q(qi));
+  BUF b1 (.I(qi), .Z(q));
+endmodule
+"""
+
+SEQ_LOGIC = {"BUF": {"outputs": {"Z"}}, "DFF": {"outputs": {"Q"}}}
+
+
+def _seq_cycle(d, q):
+    return {"period": "'10ns'", "pins": [_pin("clk", "P", ("U", "'5ns'"), ("D", "'7ns'")),
+                                         _pin("d", d, ("U" if d == "1" else "D", "'0ns'")), _pin("q", q, (q, "'9ns'"))]}
+
+
+def test_transition_faults_grade_in_icarus_by_their_launch_and_capture(tmp_path):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SEQ_MODELS)
+    (tmp_path / "chip.v").write_text(SEQ_NETLIST)
+    native = {"signals": [{"name": '"clk"', "role": "In"}, {"name": '"d"', "role": "In"}, {"name": '"q"', "role": "Out"}],
+              "cycles": [_seq_cycle("0", "L"), _seq_cycle("0", "L"), _seq_cycle("1", "H"), _seq_cycle("1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=SEQ_LOGIC, model="transition")
+    assert report["compile_exit"] == 0, (tmp_path / "work/compile.log").read_text()
+    logs = {path.name: path.read_text()[-2000:] for path in (tmp_path / "work").glob("vvp_*.log")}
+    assert report["status"] == "PASS" and report["fault_free"]["mismatches"] == 0, (report, logs)
+    assert report["gross_delay_ps"] == 15000 and report["not_modeled_sites"] == []
+    detected = set(report["classes"]["detected"])
+    # The only data transition is d rising before the third capture: every slow-to-rise on its path fails it.
+    assert {"d str", "b0.I str", "b0.Z str", "f0.D str"} <= detected
+    assert not {"d stf", "b0.I stf", "f0.D stf"} & detected
+
+
+def _transition_project(tmp_path, monkeypatch, classes, stuck):
+    import flow_native_verification
+    import sdf_gate_sim
+    serial = tmp_path / "replay/run/transition/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "transition", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    total = sum(map(len, classes.values()))
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": total, "detected": len(classes["detected"]),
+        "possibly_detected": len(classes["possibly_detected"]), "fault_coverage_pct": 0.0, "gross_delay_ps": 36000,
+        "not_modeled_sites": sorted({f.rsplit(" ", 1)[0] for f in classes["not_modeled"]}), "classes": classes,
+        "model": kwargs.get("model")})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        fault: stuck.get(fault) for fault in faults})
+    return flow_atpg._production_test_grading(tmp_path, tmp_path / "replay", state={"nl": str(netlist)},
+                                              config={"DESIGN_NAME": "chip"})
+
+
+def test_transition_bounds_take_untestable_sites_out_and_keep_unmodeled_ones_in(tmp_path, monkeypatch):
+    classes = {"detected": ["g.A str", "g.A stf", "h.Z str"], "possibly_detected": [],
+               "undetected": ["h.Z stf", "t.ZN str", "t.ZN stf", "u.I str"], "not_modeled": ["m.A str", "m.A stf"]}
+    metrics, steps, detail = _transition_project(tmp_path, monkeypatch, classes,
+                                                 {"t.ZN sa0": "tied", "u.I sa1": "unobservable",
+                                                  "u.I sa0": "unobservable"})
+    assert steps[0]["name"] == "Icarus.ProductionTestFaultGrade (transition)" and steps[0]["status"] == "PASS"
+    assert metrics["production_test_transition_undetectable_in_design"] == 3     # t.ZN both, u.I str
+    assert metrics["production_test_transition_not_classified"] == 3            # h.Z stf, m.A str/stf
+    assert metrics["production_test_transition_coverage_lower"] == pytest.approx(100 * 3 / 6)
+    assert metrics["production_test_transition_coverage_upper"] == pytest.approx(100 * 3 / 3)
+    assert metrics["production_test_transition_not_modeled"] == 2 and "gross delay 36.0 ns" in detail
+
+
+def test_a_detected_untestable_transition_fault_is_not_measured(tmp_path, monkeypatch):
+    classes = {"detected": ["t.ZN str"], "possibly_detected": [], "undetected": [], "not_modeled": []}
+    metrics, steps, _ = _transition_project(tmp_path, monkeypatch, classes, {"t.ZN sa1": "tied"})
+    assert steps[0]["status"] == "NOT_MEASURED" and metrics == {"production_test_transition_contradictions": 1}
+
+
+def test_a_transition_target_is_judged_on_the_transition_bounds(tmp_path, monkeypatch):
+    path = tmp_path / "phase1/generated_docs/L24_SIGNOFF.json"
+    path.parent.mkdir(parents=True)
+    targets = {model: {"declaration": "EXPLICIT_NONE"} for model in ("stuck_at", "path_delay", "small_delay")}
+    targets["transition"] = {"declaration": "STATED", "value": 80}
+    path.write_text(json.dumps({"fields": {"fault_coverage_targets": targets}}))
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
+    checks = flow_atpg.declared_production_test_checks(tmp_path, metrics={
+        "production_test_transition_coverage_lower": 85.0, "production_test_transition_coverage_upper": 90.0})
+    assert [(c["metric"], c["limit"]) for c in checks] == [("production_test_transition_coverage_lower", {"min": 80})]
+    failed = flow_atpg.declared_production_test_checks(tmp_path, metrics={
+        "production_test_transition_grading_failed": 1})
+    assert failed[0]["limit"] is None and "did not complete" in failed[0]["missing"]

@@ -122,6 +122,115 @@ def branch_netlist(netlist_text, top, logic):
     return text, branches
 
 
+def transition_netlist(netlist_text, top, logic, sites, delay_ps):
+    """The netlist with a gross-delay element at every transition fault site.
+
+    Transition fault 2k is slow-to-rise at sites[k], 2k+1 slow-to-fall. Every
+    instance input pin is on its own branch wire, as in `branch_netlist`, driven
+    by a continuous assignment whose rise and fall delays are zero unless the
+    bench selects (`__tf_fault`) a fault there: then that edge arrives
+    `delay_ps` later (inertial, as a slow node filters a shorter pulse). A stem
+    (an output pin or a port bit) delays every branch of its net. An output
+    port bit is driven from its single driving pin through one more such
+    assignment, so the tester pin sees the delay. A site is modeled only when
+    every reader of its net goes through these assignments; every other site is
+    returned as unmodeled and must not be credited either way.
+    Returns (text, unmodeled sites).
+    """
+    import sdf_gate_sim as native
+
+    match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b[^;]*;(.*?)\bendmodule\b", netlist_text, re.S)
+    if not match:
+        raise ValueError(f"Top module {top} not found in the netlist")
+    ports, body = top_ports(netlist_text, top)
+    bits = {}
+    for port in ports:
+        names = ([port["name"]] if port["left"] is None else
+                 [f"{port['name']}[{bit}]" for bit in range(min(port["left"], port["right"]),
+                                                            max(port["left"], port["right"]) + 1)])
+        bits.update((name, port["direction"]) for name in names)
+    keywords = ("module", "input", "output", "inout", "wire", "assign", "reg")
+    drivers, opaque = {}, []   # net -> driving output pins; connection texts not read through a branch
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in keywords:
+            continue
+        info, instance = logic.get(statement[1]), statement[2].lstrip("\\").strip()
+        for pin, net in native._CONN_RE.findall(statement[3]):
+            pin, net = pin.lstrip("\\"), net.strip()
+            if not net:
+                continue
+            if info is not None and pin in info.get("outputs", ()) and "{" not in net and "," not in net:
+                drivers.setdefault(net, []).append(f"{instance}.{pin}")
+            elif info is None or pin in info.get("outputs", ()) or "{" in net or "," in net:
+                opaque.append(net)
+    opaque += re.findall(r"\bassign\b([^;]*);", body)
+
+    # Every name an opaque connection or an assignment mentions (a whole bus covers its bits).
+    mentioned = {re.sub(r"\s+", "", token).lstrip("\\") for text in opaque
+                 for token in re.findall(r"\\\S+|[A-Za-z_][\w$]*(?:\s*\[\s*\d+\s*\])?", text)}
+
+    def read_elsewhere(net):
+        net = re.sub(r"\s+", "", net).lstrip("\\")
+        return net in mentioned or re.sub(r"\[\d+\]$", "", net) in mentioned
+
+    ported = {net for net, direction in bits.items() if direction == "output" and len(drivers.get(net, [])) == 1}
+    modeled = set()
+    for net, direction in bits.items():
+        if net in ported or (direction == "input" and net not in drivers and not read_elsewhere(net)):
+            modeled.add(net)
+    for net, pins in drivers.items():
+        if net in ported or (len(pins) == 1 and bits.get(net) is None and not read_elsewhere(net)):
+            modeled.update(pins)
+    index = {site: number for number, site in enumerate(sites)}
+    assigns = []
+
+    def delayed(target, source, faulted):
+        numbers = [index[site] for site in faulted if site in index and site in modeled]
+        source = source + " " if source.startswith("\\") else source
+        if not numbers:
+            return f"assign {target} = {source};"
+        rise = " || ".join(f"__tf_fault == {2 * number}" for number in numbers)
+        fall = " || ".join(f"__tf_fault == {2 * number + 1}" for number in numbers)
+        return f"assign #(({rise}) ? {delay_ps} : 0, ({fall}) ? {delay_ps} : 0) {target} = {source};"
+
+    def stems(net):
+        if net in ported:
+            return []   # already delayed where the port is driven
+        return [*drivers.get(net, [])[:1], *([net] if bits.get(net) == "input" else [])]
+
+    def rewire(statement):
+        cell, instance = statement[1], statement[2].lstrip("\\").strip()
+        info = logic.get(cell)
+        if info is None or cell in keywords:
+            return statement[0]
+
+        def one(connection):
+            pin, net = connection[1].lstrip("\\"), connection[2].strip()
+            if not net or "{" in net or "," in net:
+                return connection[0]
+            site = f"{instance}.{pin}"
+            if pin in info.get("outputs", ()):
+                if net not in ported:
+                    return connection[0]
+                wire = f"__drv_{len(assigns)}"
+                assigns.append((wire, delayed(net, wire, [site, net])))
+            else:
+                wire = f"__pin_{len(assigns)}"
+                modeled.add(site)
+                assigns.append((wire, delayed(wire, net, [site, *stems(net)])))
+            return f".{connection[1]}({wire})"
+        return statement[0][:statement.start(3) - statement.start(0)] + native._CONN_RE.sub(
+            one, statement[3]) + statement[0][statement.end(3) - statement.start(0):]
+
+    body = native._INSTANCE_STMT_RE.sub(rewire, body)
+    declarations = ["integer __tf_fault = -1;", *(f"wire {wire};" for wire, _ in assigns)]
+    # The delays are in picoseconds; the files compiled after this one keep the bench's units.
+    text = ("`timescale 1ps/1ps\n" + netlist_text[:match.start(1)] + "\n" + "\n".join(declarations) + "\n"
+            + body + "\n".join(assign for _, assign in assigns) + "\n" + netlist_text[match.end(1):]
+            + "\n`timescale 1ns/1ps\n")
+    return text, [site for site in sites if site not in modeled]
+
+
 def _reference(site, ports, branches=None):
     if branches and site in branches:
         return "dut." + branches[site]
@@ -183,7 +292,7 @@ def scan_preload_cycles(native, value, compare=False):
 
 
 def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=None, netlist_text=None,
-          fresh=False):
+          fresh=False, model="stuck_at"):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
@@ -192,6 +301,8 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     (state a tester can establish through the chain). Each pass records whether
     a compare saw the opposite value (hard) or only X/Z (soft). With `fresh`
     (and for bridged pads) each fault is one simulation from time zero instead.
+    A `transition` fault is selected in the netlist of `transition_netlist`
+    instead of forced.
     """
     from bisect import bisect_left
     from decimal import Decimal
@@ -287,13 +398,18 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
             f'walk(0, {r0}, fault >= 0);',
             '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_hard, hit_soft, first, checks, errors);',
         ]
-    tasks = ["task inject(input integer f); case (f)"]
-    for number, site in enumerate(sites):
-        for polarity in (0, 1):
-            tasks.append(f"{2 * number + polarity}: force {_reference(site, ports, branches)} = 1'b{polarity};")
-    tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
-    tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports, branches)};" for number, site in enumerate(sites)]
-    tasks += ["default: ; endcase endtask", *task]
+    if model == "transition":
+        tasks = ["task inject(input integer f); dut.__tf_fault = f; endtask",
+                 "task remove(input integer f); dut.__tf_fault = -1; endtask", *task]
+    else:
+        tasks = ["task inject(input integer f); case (f)"]
+        for number, site in enumerate(sites):
+            for polarity in (0, 1):
+                tasks.append(f"{2 * number + polarity}: force {_reference(site, ports, branches)} = 1'b{polarity};")
+        tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
+        tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports, branches)};"
+                  for number, site in enumerate(sites)]
+        tasks += ["default: ; endcase endtask", *task]
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
@@ -558,10 +674,15 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False):
+          fresh=False, model="stuck_at"):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
-    device starts unknown, as at power-up, exactly as the fault-free replay)."""
+    device starts unknown, as at power-up, exactly as the fault-free replay).
+
+    `model="transition"`: the slow-to-rise and slow-to-fall faults of the same
+    sites, each a gross delay of one and a half of the program's longest tester
+    cycle, so a transition launched by one capture pulse reaches no capture by
+    the next (`transition_netlist`). Needs `logic`."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
@@ -574,13 +695,21 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if binding["dut_module"] != top:
             raise ValueError("The grading top does not match the declared DUT binding")
         pad_inputs = binding["input_ports"]
-    branches = {}
-    if logic:
+    branches, unmodeled, delay_ps = {}, [], None
+    if model == "transition":
+        from native_stil_readback import _time
+        if not logic:
+            raise ValueError("Transition grading needs the cells' Liberty logic")
+        delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+        delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps)
+        netlist = directory / "transition_netlist.v"
+        netlist.write_text(delayed)
+    elif logic:
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
-                          pad_inputs=pad_inputs, netlist_text=text, fresh=fresh)
+                          pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
     finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
@@ -592,7 +721,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
               "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
               "input_pin_branches": len(branches),
-              "compile_exit": built.returncode}
+              "compile_exit": built.returncode, "model": model}
+    if model == "transition":
+        report.update(gross_delay_ps=delay_ps, not_modeled_sites=unmodeled)
     if built.returncode:
         report["status"] = "FAIL"
         report["detail"] = "The grading bench did not compile; see compile.log."
@@ -671,13 +802,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                       vvp_exits=exits, vvp_crashes=crashes, ungraded_faults=len(missing))
         return report
     classes = {"detected": [], "possibly_detected": [], "undetected": []}
+    if model == "transition":
+        classes["not_modeled"] = []
     first_time, state_dependent = {}, []
+    suffix = ("str", "stf") if model == "transition" else ("sa0", "sa1")
     for fault in range(total):
         if fault not in results:
             continue
         hard0, hard1, soft, row = results[fault]
-        name = f"{sites[fault // 2]} sa{fault % 2}"
-        if hard0 == hard1 == 1:
+        name = f"{sites[fault // 2]} {suffix[fault % 2]}"
+        if sites[fault // 2] in unmodeled:
+            classes["not_modeled"].append(name)   # simulated fault-free: no verdict either way
+        elif hard0 == hard1 == 1:
             classes["detected"].append(name)
             first_time[name] = facts["times_ps"][row - 1]
         elif hard0 or hard1 or soft:
@@ -694,7 +830,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
         "fault_coverage_pct": 100.0 * detected / total if total else None,
-        "fault_coverage_definition": "detected / all stuck-at faults of the pin fault universe",
+        "fault_coverage_definition": ("detected / all transition (slow-to-rise, slow-to-fall) faults of the pin fault "
+                                      "universe" if model == "transition" else
+                                      "detected / all stuck-at faults of the pin fault universe"),
         "test_coverage_pct": None,
         "test_coverage_reason": "No fault of this universe has a tool proof of untestability here.",
         "first_detection_time_ps": first_time,

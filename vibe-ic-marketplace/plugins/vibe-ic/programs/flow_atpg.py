@@ -882,26 +882,40 @@ def _native_pattern_manifest(project, directory, *, state, config):
 
 def _production_test_grading(project, directory, *, state, config):
     """Fault-grade the serial stuck-at STIL (chain test and capture patterns
-    together) at the chip pins, and classify what it leaves undetected.
+    together) at the chip pins, and classify what it leaves undetected; the
+    serial transition STIL likewise on the transition faults of the same pins.
 
     Set VIBEIC_SECOND_FAULT_SIMULATOR=xezim to request the additional, costly
     comparison. It is an observation and never changes the first verdict.
     """
     import production_test_fault_grade as grader
 
-    expanded = [path for path in sorted(directory.rglob("native_stil_expanded.json"))
-                if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model") == "stuck_at"
+    def serial(model):
+        return [path for path in sorted(directory.rglob("native_stil_expanded.json"))
+                if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model") == model
                 and json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
-    if len(expanded) != 1 or not Path(str(state.get("nl") or "")).is_file():
-        # Nothing to grade; a declared target then reads as NOT_MEASURED through its missing metric.
-        return {}, [], ""
-    chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", []) for cell in item.get("cells", [])]
-    return _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
-                                 config=config, chain=chain,
-                                 parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
+
+    # Nothing to grade; a declared target then reads as NOT_MEASURED through its missing metric.
+    metrics, steps, detail = {}, [], ""
+    if not Path(str(state.get("nl") or "")).is_file():
+        return metrics, steps, detail
+    for model in ("stuck_at", "transition"):
+        expanded = serial(model)
+        if len(expanded) != 1:
+            continue
+        chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", [])
+                 for cell in item.get("cells", [])]
+        graded = _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
+                                       config=config, chain=chain, model=model,
+                                       parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
+        metrics.update(graded[0])
+        steps += graded[1]
+        detail = (detail + " " + graded[2]).strip()
+    return metrics, steps, detail
 
 
-def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None):
+def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
+                          model="stuck_at"):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -910,7 +924,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     from flow_native_verification import hierarchy_netlist
 
     started = time.monotonic()
-    step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    step = {"name": "Icarus.ProductionTestFaultGrade" + (" (transition)" if model == "transition" else ""),
+            "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     netlist = Path(str(state.get("nl") or ""))
     jobs = container_cpus() if fresh else os.cpu_count() or 1
     try:
@@ -930,13 +945,18 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     logic = grader.liberty_logic(libraries)
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
-                          jobs=jobs, logic=logic, fresh=fresh)
+                          jobs=jobs, logic=logic, fresh=fresh, model=model)
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
-                    detail="Production test grading did not complete: " + (report.get("detail") or "no reason recorded."))
+                    detail=f"Production {model} test grading did not complete: "
+                           + (report.get("detail") or "no reason recorded."))
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
-        return {"production_test_grading_failed": 1}, [step], step["detail"]
+        prefix = "production_test_" + ("" if model == "stuck_at" else model + "_")
+        return {prefix + "grading_failed": 1}, [step], step["detail"]
+    if model == "transition":
+        return _transition_coverage(report, simulated.read_text(), work, step, top=config["DESIGN_NAME"],
+                                    logic=logic, chain=chain)
     if not chain and report["classes"]["possibly_detected"]:
         # No scan state: a fault that holds every clock of a strobed pin's cone is a certain mismatch.
         upgraded = grader.clock_blocked_detections(simulated.read_text(), config["DESIGN_NAME"],
@@ -1024,6 +1044,57 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     return metrics, [step], detail
 
 
+def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain):
+    """Transition coverage bounds of a graded production set. A site's transition
+    faults are undetectable in the design when one of its stuck-at faults is
+    tied (the net never changes) or both are unobservable, by the stuck-at rule."""
+    import production_test_fault_grade as grader
+
+    classes = report["classes"]
+    every = [fault for name in ("detected", "possibly_detected", "undetected", "not_modeled") for fault in classes[name]]
+    sites = sorted({fault.rsplit(" ", 1)[0] for fault in every})
+    stuck = grader.structural_classes(netlist_text, top, [f"{site} sa{value}" for site in sites for value in (0, 1)],
+                                      logic, chain)
+
+    def verdict(fault):
+        found = {stuck[fault.rsplit(" ", 1)[0] + suffix] for suffix in (" sa0", " sa1")}
+        return "tied" if "tied" in found else "unobservable" if "unobservable" in found else None
+
+    contradictions = [fault for fault in classes["detected"] if verdict(fault)]
+    if contradictions:
+        report["contradictions"] = contradictions
+        (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+        step.update(ran=True, exit_code=None, status="NOT_MEASURED",
+                    detail=f"{len(contradictions)} transition faults are detected but classified undetectable in "
+                           f"the design: {', '.join(contradictions[:10])}.")
+        return {"production_test_transition_contradictions": len(contradictions)}, [step], step["detail"]
+    left = {fault: verdict(fault) for name in ("possibly_detected", "undetected", "not_modeled")
+            for fault in classes[name]}
+    design = sum(1 for value in left.values() if value)
+    not_proven = sum(1 for value in left.values() if value is None)
+    lower, upper = grader.coverage_bounds(report["faults"], report["detected"], design, not_proven)
+    report["structural_classes"] = left
+    (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+    step.update(ran=True, exit_code=0, status="PASS")
+    delay_ns = report["gross_delay_ps"] / 1000
+    metrics = {"production_test_transition_faults": report["faults"],
+               "production_test_transition_detected": report["detected"],
+               "production_test_transition_possibly_detected": report["possibly_detected"],
+               "production_test_transition_not_modeled": len(classes["not_modeled"]),
+               "production_test_transition_fault_coverage": report["fault_coverage_pct"],
+               "production_test_transition_undetectable_in_design": design,
+               "production_test_transition_not_classified": not_proven,
+               "production_test_transition_gross_delay_ns": delay_ns,
+               "production_test_transition_coverage_lower": lower,
+               "production_test_transition_coverage_upper": upper}
+    detail = (f"Production transition set graded at the chip pins: {report['detected']} of {report['faults']} "
+              f"slow-to-rise/slow-to-fall faults (gross delay {delay_ns} ns) detected "
+              f"({report['possibly_detected']} possibly); undetectable in the design {design}; "
+              f"sites without a delay element {len(report['not_modeled_sites'])} (their faults not credited); "
+              f"not classified {not_proven}; test coverage {lower} to {upper} %.")
+    return metrics, [step], detail
+
+
 def _ungraded_reason(metrics, project=None):
     """Why the declared stuck-at target has no production test coverage to judge."""
     if metrics.get("production_test_grading_failed"):
@@ -1063,6 +1134,9 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
                             "fault_model": model}}
         if not (_coverage_number(lower) and _coverage_number(upper)):
             check.update(limit=None, missing=_ungraded_reason(metrics, project) if model == "stuck_at"
+                         else f"Production {model} pattern fault grading did not complete; see the "
+                              f"Icarus.ProductionTestFaultGrade ({model}) step." if metrics.get(prefix + "grading_failed")
+                              or metrics.get(prefix + "contradictions")
                          else f"Production {model} pattern fault grading is missing.")
         elif upper < target:
             check["metric"] = high_key
