@@ -148,16 +148,24 @@ def test_a_truncated_unresolved_list_cannot_prove_a_victim_left(tmp_path):
     assert ledger(tmp_path)["adopted"] == 0
 
 
-def test_victims_on_a_library_voltage_group_margin_are_not_repaired(tmp_path):
+def test_victims_on_an_unknown_margin_basis_are_not_repaired(tmp_path):
     folder = tmp_path / "steps" / loop.CHECK
     folder.mkdir(parents=True)
-    rows = results(tmp_path, [("n1", 0.40)], basis="liberty")
+    rows = results(tmp_path, [("n1", 0.40)], basis="unstated")
     (folder / "result.json").write_text(json.dumps(rows[loop.CHECK]))
     assert loop.after_check(tmp_path, rows, ROWS) is False
     assert not (tmp_path / loop.REQUEST_REL).exists()
-    assert ledger(tmp_path)["passes"][0]["unrepairable"] == {"n1": "liberty"}
+    assert ledger(tmp_path)["passes"][0]["unrepairable"] == {"n1": "unstated"}
     detail = json.loads((folder / "result.json").read_text())["detail"]
     assert "Glitch repair: baseline; not repaired" in detail and rows[loop.CHECK]["status"] == "FAIL"
+
+
+def test_victims_on_the_receiver_liberty_level_are_repaired(tmp_path):
+    # The receiver pin's Liberty input_voltage level outranks the PDK curve in judge(); a victim
+    # that fails it is a real residual violation and goes to the repair like any other.
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 0.40)], basis="liberty"), ROWS) is True
+    assert request(tmp_path) == {"victims": {"n1": 1}}
+    assert ledger(tmp_path)["passes"][0]["unrepairable"] == {}
 
 
 def test_an_exhausted_rank_keeps_the_strongest_master():
