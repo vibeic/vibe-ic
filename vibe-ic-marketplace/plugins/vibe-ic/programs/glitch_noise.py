@@ -52,7 +52,8 @@ ASSUMPTIONS = [
     "load), as an exponential edge whose steepest slope is swing / time constant. The tier-2 deck drives "
     "each aggressor by its real PDK driver cell and wire; an aggressor without a PDK subcircuit (an IO pad) "
     "is a full-swing step applied straight to its coupling capacitors (no monotone edge gives more); the "
-    "window bound then counts that aggressor by its charge-sharing term, which holds for any edge, at every instant.",
+    "window bound then counts that aggressor by its charge-sharing term, which on the linear network holds for any "
+    "edge, at every instant; the deck that decides is still placed by the aggressors' own linear responses.",
     "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
     "(its input past the margin).",
     "Tier-1 bound: an aggressor switching alone lifts each victim node at most by the capacitive divider "
@@ -2196,8 +2197,10 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
     worst instant and receiver, and for the native deck each aggressor's arrival offset that
     realises that maximum (its edge's 50 % point relative to the instant). An aggressor in
     `stepped` is one the deck switches as a near step (no PDK cell to drive it), not by the
-    OpenSTA edge of the linear network: it adds its charge-sharing term (charge_sharing_terms),
-    which holds for any edge and time, at every instant (never below its linear peak)."""
+    OpenSTA edge of the linear network: the bound adds its charge-sharing term (charge_sharing_terms),
+    which on the linear network holds for any edge and time, at every instant (never below its linear
+    peak). The deck's receiver, instant and offsets are still chosen from every aggressor's own
+    windowed linear response (the stepped set does not move the deck that decides)."""
     found, why = _window_spans(case, spef, slews)
     if found is None:
         return None, why
