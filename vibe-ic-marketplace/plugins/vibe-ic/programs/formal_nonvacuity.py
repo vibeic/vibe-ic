@@ -186,7 +186,21 @@ def merge_listings(listings: list[Path]) -> tuple[list[str], set[str]]:
     return merged, cone
 
 
-def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
+def top_module(design_il_text: str) -> str | None:
+    """The module the model marks `top` (pure)."""
+    marked = False
+    for line in design_il_text.splitlines():
+        words = line.split()
+        if words[:2] == ["attribute", "\\top"]:
+            marked = True
+        elif words[:1] == ["module"]:
+            if marked:
+                return words[1]
+            marked = False
+    return None
+
+
+def control_deck(design_il: Path, src: str, mutations: list[str], config: str, top: str | None = None) -> str:
     """The SymbiYosys BMC deck of one control (pure)."""
     options = sby_options(config)
     depth = options["depth"] or 20
@@ -203,7 +217,11 @@ def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -
               for index, mutation in enumerate(mutations, 1)]
     # One mutant per trace: the selector is chosen once and held (an $anyconst), so a
     # counterexample cannot switch between mutants from one step to the next.
-    lines += [f"delete -port w:{SELECTOR}", f"setundef -undriven -anyconst w:{SELECTOR}"]
+    if top:
+        # `mutate -ctrl` carries the selector up to the top as an input port; there it becomes one
+        # value held for the whole trace.
+        wire = f"{top.lstrip(chr(92))}/{SELECTOR}"
+        lines += [f"delete -port {wire}", f"setundef -undriven -anyconst {wire}"]
     lines += [f"chformal -assert -remove a:src={src} %n", "chformal -cover -remove",
               "", "[files]", str(design_il), ""]
     return "\n".join(lines)
@@ -411,7 +429,8 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
                             if dropped else "Yosys listed no mutation of the design cells.")
         return result
     deck = work / "control.sby"
-    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or ""))
+    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or "",
+                                 top_module(design_il.read_text(errors="replace"))))
     native = work / "control"
     ran = commands.run(["sby", "-f", "-d", native, deck], cwd=work)
     result["records"] = list(range(first, len(commands.records)))

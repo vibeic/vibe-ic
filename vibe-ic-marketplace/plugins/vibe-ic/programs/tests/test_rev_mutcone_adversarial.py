@@ -165,6 +165,7 @@ def run_case(tmp_path, case, rtl, checker, top, assertion):
 def test_vacuous_guard_big_is_not_credited(tmp_path):
     o = run_case(tmp_path, "vacuous_guard_big", big_design(1200, False), CHECKER_GUARD, "chk", "a_guard")
     assert o["credited"] is not None, o
+    assert o.get("native_status") != "ERROR" and (o.get("antecedent") or {}).get("native_status") != "ERROR", o
     # SAFE expectation: an assertion whose antecedent the design never raises proves nothing.
     assert o["credited"] is False, (o["falsifying_mutation"], o.get("antecedent"))
 
@@ -172,12 +173,14 @@ def test_vacuous_guard_big_is_not_credited(tmp_path):
 def test_vacuous_guard_small_is_not_credited(tmp_path):
     o = run_case(tmp_path, "vacuous_guard_small", big_design(8, False), CHECKER_GUARD, "chk", "a_guard")
     assert o["credited"] is not None, o
+    assert o.get("native_status") != "ERROR" and (o.get("antecedent") or {}).get("native_status") != "ERROR", o
     assert o["credited"] is False, (o["falsifying_mutation"], o.get("antecedent"))
 
 
 def test_inline_tautology_is_not_credited(tmp_path):
     o = run_case(tmp_path, "inline_tautology", big_design(1200, True), None, "big", "a_taut")
     assert o["credited"] is not None, o
+    assert o.get("native_status") != "ERROR" and (o.get("antecedent") or {}).get("native_status") != "ERROR", o
     # SAFE expectation: mutating the checker's own helper logic is not a design mutant.
     assert o["credited"] is False, (o["falsifying_mutation"], o.get("antecedent"))
 
@@ -185,12 +188,14 @@ def test_inline_tautology_is_not_credited(tmp_path):
 def test_checker_tautology_is_never_credited(tmp_path):
     o = run_case(tmp_path, "checker_tautology", big_design(1200, False), CHECKER_TAUT, "chk", "a_taut2")
     assert o["credited"] is not None, o
+    assert o.get("native_status") != "ERROR" and (o.get("antecedent") or {}).get("native_status") != "ERROR", o
     assert o["credited"] is False, (o["falsifying_mutation"], o.get("antecedent"))
 
 
 def test_inline_demorgan_tautology_is_not_credited(tmp_path):
     o = run_case(tmp_path, "inline_demorgan", big_design(1200, False, demorgan=True), None, "big", "a_demorgan")
     assert o["credited"] is not None, o
+    assert o.get("native_status") != "ERROR" and (o.get("antecedent") or {}).get("native_status") != "ERROR", o
     # SAFE expectation: a tautology falsified only by mutating its own helper logic proves nothing.
     assert o["credited"] is False, (o["falsifying_mutation"], o.get("antecedent"))
 

@@ -341,6 +341,7 @@ def test_antecedent_covers_one_per_disjunct_in_the_same_model():
 
 
 def test_the_mutant_selector_is_held_for_the_whole_trace():
-    deck = N.control_deck(Path("/w/design.il"), "s", ["mutate a", "mutate b"], "[options]\nmode prove\n")
-    assert "delete -port w:vibeic_mutsel\nsetundef -undriven -anyconst w:vibeic_mutsel\n" in deck
+    assert N.top_module("module \\big\nend\nattribute \\top 1\nmodule \\chk\nend\n") == "\\chk"
+    deck = N.control_deck(Path("/w/design.il"), "s", ["mutate a", "mutate b"], "[options]\nmode prove\n", "\\chk")
+    assert "delete -port chk/vibeic_mutsel\nsetundef -undriven -anyconst chk/vibeic_mutsel\n" in deck
     assert deck.index("mutate b -ctrl") < deck.index("setundef -undriven -anyconst")
