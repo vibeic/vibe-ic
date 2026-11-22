@@ -8,8 +8,19 @@ The others are external. Without a declared order they may ramp in any order,
 so every proper, non-empty subset of them being on is a reachable intermediate
 state. A power sequence the design input declares (L21 `power_sequence`, with
 its evidence) limits the states to the prefixes of its power-up and
-power-down orders, and may state that the board drives the chip inputs only
-once every supply is up.
+power-down orders, and may state how the board treats the chip inputs during
+every intermediate state (`chip_inputs_driven`), on power-up and on
+power-down alike: "undriven_while_any_supply_off" leaves them undriven (an
+input of a powered cell then floats), "held_low_while_any_supply_off" holds
+them at 0 V, which neither floats an input nor back-powers a rail. Any other
+value, or none, means the board may drive them in every state.
+
+A pad's supplies are the declared supply pins its own netlist connects: L9
+declares a SPICE view for each pad master (macros.<master>.spice), and a
+supply pin that no element inside that subckt touches is not a supply of the
+pad. A pad netlist that is not declared, cannot be read, has no element (a
+black-box view) or connects none of the supply pins of a pad with signal pins
+leaves the count NOT_MEASURED. A block keeps every declared supply pin.
 
 In each state every signal net of the declared connectivity (L9 instances and
 pads, with port directions) is checked, both ways:
@@ -24,7 +35,8 @@ sentence). Silence in a library is not tolerance, and a declared isolation
 strategy is not yet checked against an isolation cell, so it clears nothing.
 A state with any uncleared crossing is illegal. The count is NOT_MEASURED when
 there is no intermediate state, when an instance signal pin has no declared
-direction, or when a cell's supply is not a declared power domain.
+direction, when a cell's supply is not a declared power domain, or when a pad
+netlist cannot be read.
 
 Exit 0 writes a measured count, 2 writes NOT_MEASURED with its reason.
 """
@@ -34,6 +46,7 @@ import argparse
 import fnmatch
 import itertools
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -127,7 +140,32 @@ def _tolerant(cell, tables):
     return None
 
 
-def analyse(l9, l21, tables=None):
+def _netlist_pins(path, master):
+    """(subckt ports, ports an element inside touches, element count), or None.
+
+    SPICE names are case-insensitive, so ports and node words are lower-cased; a global
+    `pin!` counts as touching `pin`."""
+    try:
+        text = re.sub(r"\n[ \t]*\+", " ", Path(path).read_text(errors="ignore"))
+    except OSError:
+        return None
+    ports, used, inside, elements = None, set(), False, 0
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("*"):
+            continue
+        head = words[0].lower()
+        if head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
+            ports, inside = [word.lower() for word in words[2:] if "=" not in word], True
+        elif inside and head == ".ends":
+            break
+        elif inside and not head.startswith("."):
+            elements += 1
+            used.update(word.lower().removesuffix("!") for word in words[1:] if "=" not in word)
+    return (ports, used & set(ports), elements) if ports is not None else None
+
+
+def analyse(l9, l21, tables=None, project=None):
     tables = libraries() if tables is None else tables
     domains = [row for row in (l21.get("power_domains") or l9.get("power_domains") or []) if isinstance(row, dict)]
     supplies = list(dict.fromkeys(str(_net(row)) for row in domains if _net(row)))
@@ -163,10 +201,39 @@ def analyse(l9, l21, tables=None):
     if not states:
         return {"status": "NOT_MEASURED", "supplies": supplies, "external": external,
                 "reason": "no intermediate supply state to analyse (fewer than two external supplies)"}
-    board_driven_in_ramp = sequence.get("chip_inputs_driven") != "after_power_up"
+    inputs = sequence.get("chip_inputs_driven")
+    board_driven_in_ramp = inputs not in ("undriven_while_any_supply_off", "held_low_while_any_supply_off")
+    held_low = inputs == "held_low_while_any_supply_off"  # driven, at 0 V: neither floating nor back-powering
     supply_pins = {cell["name"]: {pin: net for pin, net in cell["connections"].items()
                                   if net in supplies and cell["directions"].get(pin) != "output"}
                    for cell in cells}
+    # A supply pin the cell's own declared netlist never connects inside is not a supply of that cell.
+    views, unread, unconnected = l9.get("macros") or {}, [], {}
+    for cell in cells:
+        if cell["kind"] != "pad":
+            continue  # a block keeps every declared supply pin (its netlist may not exist yet; stricter)
+        spice = (views.get(cell["master"]) or {}).get("spice") if isinstance(views.get(cell["master"]), dict) else None
+        if not spice:
+            unread.append(f"{cell['name']} ({cell['master']}: no declared SPICE view)")
+            continue
+        found = _netlist_pins(Path(project or ".") / spice, cell["master"])
+        if found is None or not {pin.lower() for pin in cell["connections"]} <= set(found[0]):
+            unread.append(f"{cell['name']} ({cell['master']}: {spice})")
+            continue
+        if not found[2]:
+            unread.append(f"{cell['name']} ({cell['master']}: {spice} has no element, a black-box view)")
+            continue
+        dropped = sorted(pin for pin in supply_pins[cell["name"]] if pin.lower() not in found[1])
+        signals = [pin for pin, net in cell["connections"].items() if net not in supplies and net not in grounds]
+        if signals and dropped and len(dropped) == len(supply_pins[cell["name"]]):
+            unread.append(f"{cell['name']} ({cell['master']}: {spice} connects none of its supply pins)")
+            continue
+        if dropped:
+            unconnected[cell["master"]] = dropped
+            supply_pins[cell["name"]] = {pin: net for pin, net in supply_pins[cell["name"]].items() if pin.lower() in found[1]}
+    if unread:
+        return {"status": "NOT_MEASURED", "reason": "declared cell netlist cannot be read or does not declare the "
+                "connected pins: " + ", ".join(unread)}
     ties = {str(net): str(target) for net, target in (l9.get("ties") or {}).items()}
 
     def alias(net):  # a tied output alias is the same electrical net as its target
@@ -204,7 +271,7 @@ def analyse(l9, l21, tables=None):
                     crossings.append({"kind": "back_power", "net": net, "into": f"{cell['name']}.{pin}",
                                       "off_rails": off, "driven_by": live,
                                       "cleared_by": _tolerant(cell, tables)})
-            if not live:
+            if not live and not (held_low and from_board):
                 for cell, pin in pins:
                     if powered[cell["name"]] and cell["directions"].get(pin) == "input":
                         crossings.append({"kind": "floating_input", "net": net, "into": f"{cell['name']}.{pin}",
@@ -216,6 +283,7 @@ def analyse(l9, l21, tables=None):
     return {"status": "MEASURED", "illegal_power_states": sum(row["illegal"] for row in analysed),
             "states_analysed": len(analysed), "supplies": supplies, "external": external, "derived": derived,
             "declared_power_sequence": sequence or None, "states": analysed,
+            "supply_pins_not_connected_in_netlist": unconnected,
             "off_power_tolerance_sources": [{"library": table["library"], "source": table.get("source")}
                                             for table in tables],
             "scope": "intermediate supply states of every power-up/power-down order the design allows; "
@@ -227,7 +295,7 @@ def main(argv=None):
     parser.add_argument("project", type=Path)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args(argv)
-    report = {"program": "power_sequencing_states", **analyse(*design_inputs(args.project))}
+    report = {"program": "power_sequencing_states", **analyse(*design_inputs(args.project), project=args.project)}
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: report.get(key) for key in ("status", "illegal_power_states", "states_analysed", "reason")}))

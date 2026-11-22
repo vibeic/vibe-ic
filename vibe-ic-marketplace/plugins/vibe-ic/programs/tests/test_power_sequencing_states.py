@@ -1,11 +1,19 @@
 """Supply sequencing states: unprotected domain crossings counted from the declared connectivity."""
 import json
+import tempfile
+from pathlib import Path
 
 import flow_engine as engine
 import flow_native_adapters as adapters
 import power_sequencing_states as seq
 
 SILENT = {"library": "padlib", "off_power_tolerant": [], "source": {"statement": "no off-power tolerance stated"}}
+
+
+# A pad whose netlist connects both its core (vdd) and IO (iovdd) supplies.
+BOTH_RAILS = ".subckt PADA pad padres vdd vss iovdd iovss\nXL pad vdd iovdd vss LEVEL\nXD pad iovdd iovss DIODE\n.ends\n"
+VIEWS = Path(tempfile.mkdtemp(prefix="pseq-views-"))
+(VIEWS / "pads.spice").write_text(BOTH_RAILS)
 
 
 def adc_like():
@@ -20,7 +28,8 @@ def adc_like():
             {"name": "pad_out1", "master": "PADA",
              "connections": {"vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "out1", "padres": "out1"}},
             {"name": "pad_in1", "master": "PADA",
-             "connections": {"vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "in1", "padres": "in1"}}]}
+             "connections": {"vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "in1", "padres": "in1"}}],
+          "macros": {"PADA": {"spice": str(VIEWS / "pads.spice")}}}
     l21 = {"power_domains": [{"name": "c", "power_net": "core", "ground_net": "vss"},
                              {"name": "i", "power_net": "iovdd", "ground_net": "vss"},
                              {"name": "l", "power_net": "vldo", "ground_net": "vss"}]}
@@ -124,7 +133,7 @@ def test_a_declared_order_removes_the_states_it_excludes():
     assert report["states"][0]["on"] == ["iovdd", "vldo"]
     # the board still drives in1 into the core-off modulator in that state
     assert report["illegal_power_states"] == 1
-    l21["power_sequence"]["chip_inputs_driven"] = "after_power_up"
+    l21["power_sequence"]["chip_inputs_driven"] = "undriven_while_any_supply_off"
     report = seq.analyse(l9, l21, [SILENT])
     # iovdd first, inputs only after power-up: nothing drives into the core-off cells in that state
     assert report["illegal_power_states"] == 0
@@ -171,7 +180,87 @@ def test_row_fails_on_unprotected_crossings(tmp_path):
 def test_row_passes_only_when_no_reachable_state_has_a_crossing(tmp_path):
     l9, l21 = adc_like()
     l21["power_sequence"] = {"power_up_order": ["iovdd", "core"], "power_down_order": ["core", "iovdd"],
-                             "chip_inputs_driven": "after_power_up"}
+                             "chip_inputs_driven": "undriven_while_any_supply_off"}
     native, status = _row_result(tmp_path, l9, l21)
     assert native.metrics["illegal_power_states"] == 0
     assert status == "PASS"
+
+
+PAD_NETLIST = """.subckt PADA pad padres vdd vss iovdd iovss
+XI0 iovdd iovss pad CLAMP
+XI2 pad iovdd iovss DIODE
+XR0 vss sub! ptap1 R=22.579
+.ends
+"""
+
+
+def test_a_pad_supply_pin_its_netlist_never_connects_is_not_a_supply(tmp_path):
+    (tmp_path / "pads.spice").write_text(PAD_NETLIST)
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["supply_pins_not_connected_in_netlist"] == {"PADA": ["vdd"]}
+    io_only = report["states"][1]
+    # pads now depend on iovdd only: no crossing INTO a pad when only core is off
+    assert not [row for row in io_only["unprotected_crossings"] if row["into"].startswith("pad_")]
+    # the core-off block is still back-powered by the board
+    assert "mod1.vin" in {row["into"] for row in io_only["unprotected_crossings"]}
+
+
+def test_a_declared_netlist_that_cannot_be_read_is_not_measured(tmp_path):
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "missing.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["status"] == "NOT_MEASURED" and "pad_out1" in report["reason"]
+    (tmp_path / "other.spice").write_text(".subckt PADA pad vdd\nR1 pad vdd 1\n.ends\n")
+    l9["macros"] = {"PADA": {"spice": "other.spice"}}
+    assert seq.analyse(l9, l21, [SILENT], project=tmp_path)["status"] == "NOT_MEASURED"  # pins not declared
+
+
+def test_inputs_held_low_neither_float_nor_back_power(tmp_path):
+    (tmp_path / "pads.spice").write_text(PAD_NETLIST)
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    l9["instances"][0]["connections"]["vdd"] = "vldo"  # the block on the regulated supply
+    l21["power_sequence"] = {"power_up_order": ["iovdd", "core"], "power_down_order": ["core", "iovdd"],
+                             "chip_inputs_driven": "held_low_while_any_supply_off"}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["states_analysed"] == 1 and report["states"][0]["on"] == ["iovdd", "vldo"]
+    assert report["illegal_power_states"] == 0
+    l21["power_sequence"]["chip_inputs_driven"] = "undriven_while_any_supply_off"
+    floating = seq.analyse(l9, l21, [SILENT], project=tmp_path)["states"][0]["unprotected_crossings"]
+    assert {row["kind"] for row in floating} == {"floating_input"}  # undriven is not held low
+
+
+def test_a_black_box_pad_view_does_not_drop_every_supply(tmp_path):
+    (tmp_path / "pads.spice").write_text(".subckt PADA pad padres vdd vss iovdd iovss\n.ends\n")
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["status"] == "NOT_MEASURED" and "black-box" in report["reason"]
+
+
+def test_a_pad_view_that_connects_none_of_its_supplies_is_not_measured(tmp_path):
+    (tmp_path / "pads.spice").write_text(".subckt PADA pad padres vdd vss iovdd iovss\nR1 pad padres 10\n.ends\n")
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["status"] == "NOT_MEASURED" and "connects none" in report["reason"]
+
+
+def test_a_global_supply_name_in_the_pad_netlist_counts_as_connected(tmp_path):
+    (tmp_path / "pads.spice").write_text(".subckt PADA pad padres vdd vss iovdd iovss\nD1 pad iovdd! DIO\n.ends\n")
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["supply_pins_not_connected_in_netlist"] == {"PADA": ["vdd"]}
+
+
+def test_review_r2_case_of_a_supply_name_in_the_body_does_not_drop_it(tmp_path):
+    """SPICE node names are case-insensitive: a body that writes IOVDD ties the port iovdd."""
+    (tmp_path / "pads.spice").write_text(
+        ".subckt PADA pad padres vdd vss iovdd iovss\nD1 pad IOVDD DIO\nD2 vdd pad DIO\n.ends\n")
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["status"] == "NOT_MEASURED" or not report["supply_pins_not_connected_in_netlist"], report

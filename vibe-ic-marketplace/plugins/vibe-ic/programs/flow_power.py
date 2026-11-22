@@ -24,7 +24,7 @@ def intent(project, directory, tool):
     process = commands.run([*arguments, "--json", report])
     import power_sequencing_states as sequencing
     states_report = directory / "power_sequencing_states.json"
-    states = {"program": "power_sequencing_states", **sequencing.analyse(*sequencing.design_inputs(project))}
+    states = {"program": "power_sequencing_states", **sequencing.analyse(*sequencing.design_inputs(project), project=project)}
     states_report.write_text(__import__("json").dumps(states, indent=2) + "\n")
     measured = states["status"] == "MEASURED"
     detail = (f"Supply sequencing: {states['illegal_power_states']} of {states['states_analysed']} intermediate "
