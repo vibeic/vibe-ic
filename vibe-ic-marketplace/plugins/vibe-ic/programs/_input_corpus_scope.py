@@ -85,7 +85,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: Marker (a): the file that DEFINES a Claude-Code plugin checkout.
 PLUGIN_MANIFEST_REL = os.path.join(".claude-plugin", "plugin.json")
@@ -226,6 +226,37 @@ def staged_pdk_root(rel_or_abs: str) -> Optional[str]:
             and segments[1].startswith(STAGED_PDK_PREFIX)):
         return "/".join(segments[:2])
     return None
+
+
+def input_files_outside_staged_pdk(input_root: Path) -> Tuple[List[Path], List[str]]:
+    """Every file under a project's ``input/`` except a staged process kit.
+
+    A process kit staged under ``input/`` is not design input. Its boundary is
+    the flow's own convention, a directory ``input/pdk*`` (`staged_pdk_root`),
+    never a PDK or vendor name. Such a kit can hold tens of thousands of files,
+    so it is not descended into at all. Returns the sorted files and the names
+    of the kit directories left out, so a caller can state the exclusion.
+
+    The walk is otherwise the one ``Path.rglob("*")`` makes: symbolic links to
+    directories are not followed, regular files and links to files are kept.
+    ``os.walk`` lists a link to a directory among the directories, so a kit
+    staged as a link is left out the same way. A FILE directly under
+    ``input/`` is never a kit, whatever its name."""
+    root = Path(input_root)
+    files: List[Path] = []
+    excluded: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        if here == root:
+            kept = []
+            for name in sorted(dirnames):
+                if staged_pdk_root(f"{STAGED_PDK_PARENT}/{name}"):
+                    excluded.append(name)
+                else:
+                    kept.append(name)
+            dirnames[:] = kept
+        files.extend(here / name for name in filenames)
+    return sorted(q for q in files if q.is_file()), excluded
 
 
 def scope_record(project: Path,

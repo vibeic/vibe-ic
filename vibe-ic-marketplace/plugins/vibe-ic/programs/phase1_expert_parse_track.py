@@ -324,6 +324,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+import _input_corpus_scope as _ics  # noqa: E402
 import _path_layout as _pl  # noqa: E402
 # Module level for `SUBAGENT_TYPE` alone — the name of the agent the
 # `awaiting` block has to hand a reader. `ai_subtrack` keeps its own
@@ -867,11 +868,12 @@ def input_text_report(project: Path) -> Dict[str, Any]:
                 "files_read": [], "files_skipped": [],
                 "unsupported_suffixes": {}, "truncated": False,
                 "design_documents": [], "truncation": None,
+                "excluded_staged_pdk": [],
                 "input_root": str(root)}
     # Priority decides which files survive the budget, never their output
     # order (#98). Both the retained reading and its binding keep sorted order.
     design = _design_document_files(project)
-    files = [q for q in sorted(root.rglob("*")) if q.is_file()]
+    files, excluded_pdk = _ics.input_files_outside_staged_pdk(root)
     position = {str(q.relative_to(root)): i for i, q in enumerate(files)}
     files = [q for q in files if q in design] + [q for q in files if q not in design]
     n_files = len(files)
@@ -1019,6 +1021,7 @@ def input_text_report(project: Path) -> Dict[str, Any]:
             "files_read": read, "files_skipped": skipped,
             "unsupported_suffixes": unsupported, "truncated": truncated,
             "design_documents": design_read, "truncation": truncation,
+            "excluded_staged_pdk": excluded_pdk,
             "input_root": str(root)}
 
 
@@ -4437,6 +4440,7 @@ def evaluate(project: Path) -> Dict[str, Any]:
             "truncated": input_report["truncated"],
             "design_documents": input_report["design_documents"],
             "truncation": input_report["truncation"],
+            "excluded_staged_pdk": input_report["excluded_staged_pdk"],
         },
         # WHICH classes the expert DB was allowed to offer, and why. Without
         # this a reader sees a list of db_classes with no way to tell whether

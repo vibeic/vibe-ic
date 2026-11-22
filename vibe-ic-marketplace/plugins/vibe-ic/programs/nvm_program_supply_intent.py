@@ -106,6 +106,8 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+import _input_corpus_scope as _ics  # noqa: E402
+
 # ── shared with #309: ONE LEF grammar, ONE rail-name matcher ────────────────
 # Importing rather than restating is deliberate. #309 shipped with a matcher
 # bug (it split rail names on the underscore, so `AVDD_REF` yielded the token
@@ -302,21 +304,26 @@ def input_rtl_files(project: Path) -> List[Path]:
     its programming-supply pin, by design, still classified `external_pin`
     with zero gaps, because that pin's OWN name appeared in the macro's own
     ``module NAME(...)`` port list one directory below).
+
+    The same holds for every staged process kit, not only `pdk_local`: the
+    flow's staged-PDK convention is a directory `input/pdk*`
+    (`_input_corpus_scope.staged_pdk_root`), and a kit staged at `input/pdk/`
+    ships cell and macro Verilog models of its own. No such directory is
+    read here (`_input_corpus_scope.input_files_outside_staged_pdk`).
     """
     root = project / "input"
     if not root.is_dir():
         return []
     out: List[Path] = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in (".v", ".sv"):
+    files, _kits = _ics.input_files_outside_staged_pdk(root)
+    for p in files:
+        if p.suffix.lower() not in (".v", ".sv"):
             continue
         try:
             rel = p.relative_to(root)
         except ValueError:
             continue
         if _is_oracle_parts(rel.parts) or _is_tb_file(p):
-            continue
-        if rel.parts and rel.parts[0] == "pdk_local":
             continue
         out.append(p)
     return out
