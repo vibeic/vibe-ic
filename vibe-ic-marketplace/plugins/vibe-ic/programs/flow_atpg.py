@@ -853,7 +853,8 @@ def _functional_pattern_replay(project, directory, *, state, config):
             parametric_detail, parametric_steps, parametric_file = _functional_pad_parametric(
                 work, traces, ports, sdc, clocks, state=state, config=config)
             graded, steps, detail = _grade_production_set(expanded, work, state=state, config=config,
-                                                          chain=[], fresh=True, parametric_file=parametric_file)
+                                                          chain=[], fresh=True, parametric_file=parametric_file,
+                                                          clock=facts["clock"])
             steps, detail = [*parametric_steps, *steps], parametric_detail + " " + detail
             detail = (f"Functional tester program: {len(traces)} benches at corner {traced}, "
                       f"{facts['strobes']} output strobes at the SDC deadline after each {facts['clock']} rise "
@@ -1061,7 +1062,7 @@ def _production_test_grading(project, directory, *, state, config):
 
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
-                          model="stuck_at", delay_ps=None, sdf=None):
+                          model="stuck_at", delay_ps=None, sdf=None, clock=None):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -1117,10 +1118,17 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         # A flip-flop whose clock the fault holds keeps its power-up value: grade every such value.
         frozen = grader.held_clock_flops(simulated.read_text(), config["DESIGN_NAME"],
                                          report["classes"]["possibly_detected"], logic)
+        # A fault on a set/reset pin can keep its flip-flop out of reset: its power-up value, until the
+        # first clock edge captures from it, is enumerated the same way.
+        held = {fault: flops for fault, flops in grader.reset_held_flops(
+            simulated.read_text(), config["DESIGN_NAME"], report["classes"]["possibly_detected"], logic).items()
+            if fault not in frozen}
+        frozen = {**frozen, **held}
         upgraded, refused = grader.power_up_state_detections(
             simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work / "power_up", frozen,
             report, logic=logic, jobs=jobs)
         report["power_up_state_detections"], report["power_up_state_not_upgraded"] = upgraded, refused
+        report["power_up_reset_held_upgraded"] = sorted(fault for fault in upgraded if fault in held)
         report["power_up_state_over_search_size"] = sorted(
             fault for fault, flops in frozen.items() if len(flops) > grader.POWER_UP_FLOPS_ENUMERATED)
         report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
@@ -1145,7 +1153,24 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                            f"but classified undetectable in the design: {', '.join(contradictions[:10])}.")
         return {"production_test_contradictions": len(contradictions)}, [step], step["detail"]
     classes = {fault: every_class[fault] for fault in left}
-    design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable"))
+    proof = None
+    if clock and not chain and model == "stuck_at":
+        # No scan: what the patterns leave unclassified is asked of a sequential model checker.
+        # Only a completed proof excludes a fault; undecided stays unclassified.
+        import sequential_untestable_proof as prover
+        todo = [fault for fault, verdict in classes.items() if verdict is None and fault not in covered]
+        try:
+            proof = prover.run(simulated, config["DESIGN_NAME"], list(libraries), expanded, clock, todo,
+                               prover.controls(report), work / "untestable_proof", jobs=jobs, logic=logic)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            proof = {"status": "NOT_MEASURED", "untestable": [], "undecided": todo,
+                     "detail": f"the proof could not run: {type(exc).__name__}: {exc}"}
+        report["sequential_untestable_proof"] = {key: proof.get(key) for key in (
+            "status", "engine", "detail", "held_first_cycle", "controls", "untestable", "undecided", "testable")}
+        if proof["status"] == "PASS":
+            for fault in proof["untestable"]:
+                classes[fault] = "sequentially_untestable"
+    design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable", "sequentially_untestable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for fault, verdict in classes.items() if verdict is None and fault not in covered)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
@@ -1177,6 +1202,9 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
                "production_test_not_classified": not_proven,
+               **({"production_test_proven_untestable": len(proof.get("untestable") or ()),
+                   "production_test_proof_undecided": len(proof.get("undecided") or ())}
+                  if proof and proof.get("status") == "PASS" else {}),
                "production_test_needs_pad_parametric_test": len(parametric),
                "production_test_pad_parametric_covered": len(covered),
                "production_test_pad_parametric_remaining": len(set(parametric) - set(covered)),
@@ -1189,7 +1217,10 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               + (f"; {len(report['clock_blocked_detections'])} of the detected by a constant response under a held "
                  "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
               + (f"; {len(report['power_up_state_detections'])} of the detected under every power-up value of the "
-                 "flip-flops their held clock freezes" if report.get("power_up_state_detections") else "")
+                 "flip-flops their held clock freezes" + (
+                     f" ({len(report['power_up_reset_held_upgraded'])} of them flip-flops the fault keeps out of "
+                     "reset until their first clock edge)" if report.get("power_up_reset_held_upgraded") else "")
+                 if report.get("power_up_state_detections") else "")
               + (f"; {len(report['power_up_state_over_search_size'])} of the possibly detected freeze more than "
                  f"{grader.POWER_UP_FLOPS_ENUMERATED} flip-flop outputs, so their power-up values were not enumerated"
                  if report.get("power_up_state_over_search_size") else "")
@@ -1198,6 +1229,13 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %."
+              + (f" Of the undetectable in the design, {len(proof['untestable'])} are proven untestable by a "
+                 f"sequential proof ({proof['engine']}: fault-free and faulty netlist from the test set's first "
+                 f"reset {proof['held_first_cycle']}, inputs free, every observed output compared; "
+                 f"{len(proof['controls'])} detected control faults came back testable); "
+                 f"{len(proof['undecided'])} undecided stay not classified."
+                 if proof and proof.get("status") == "PASS" else
+                 f" Sequential untestability proof not used: {proof.get('detail')}" if proof else "")
               + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
                  + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
                              for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
