@@ -1008,7 +1008,8 @@ def test_candidate_with_a_correct_citation_is_accepted(tmp_path):
     cite = row["citation"]
     assert (cite["document"], cite["line"], cite["quote"]) == (
         "frontend.md", _line_of(_PLAIN, "| Supply |"), "3 V")
-    assert cite["path"] == "input/docs/frontend.md" and len(cite["sha256"]) == 64
+    assert cite["path"] == "input/docs/frontend.md"
+    assert sorted(cite) == ["document", "line", "path", "quote"]
     report = body["_provenance"]["ai_candidates"]
     assert report["accepted"] == ["vin"] and report["rejected"] == []
     assert body["extraction_strategy"].endswith("_and_validated_candidates")
@@ -2269,8 +2270,8 @@ def test_a_header_unit_reaches_spec_json(tmp_path):
 
 # ── the same document gives the same L5 text in every process ───────────────
 def test_the_rows_of_a_range_column_are_written_in_one_order():
-    """The L5 document is hashed by what binds to it; its text must not
-    depend on the interpreter's hash seed."""
+    """The same document gives the same L5 text in every process, whatever
+    the interpreter's string-hash seed (set iteration order)."""
     import os
     import subprocess
     code = (

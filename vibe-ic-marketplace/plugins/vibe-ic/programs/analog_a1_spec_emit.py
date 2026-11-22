@@ -379,14 +379,14 @@ def _missing_quantities(btype, specs):
 
 
 def _spec_candidates(project):
-    """(candidates, {path, sha256}) from the hand-off's candidate file;
+    """(candidates, {path}) from the hand-off's candidate file;
     ([], None) when the skill has proposed nothing."""
     path = Path(project) / CANDIDATES_REL
     if path.is_symlink() or not path.is_file():
         return [], None
     body = _read_json(path)
     rows = body.get("candidates") if isinstance(body, dict) else None
-    file = {"path": CANDIDATES_REL, "sha256": _sha256(path)}
+    file = {"path": CANDIDATES_REL}
     if not isinstance(rows, list):
         return [], {**file, "unreadable": "not a JSON object with a `candidates` list"}
     return rows, file
@@ -512,8 +512,8 @@ def _validate_candidate(project, cand, btype, spec, others, specs):
         "proposed_name": cand.get("name"),
         "bound_via": "analog_real_corner_sweep.normalize_spec_label",
         "validated_by": PRODUCER,
-        "citation": {"document": key, "path": str(source.relative_to(project)),
-                     "sha256": _sha256(source), "line": line, "quote": quote}})
+        "citation": {"document": key, "path": str(source.relative_to(project)), "line": line,
+                     "quote": quote}})
     return row, ""
 
 
