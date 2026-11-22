@@ -2,7 +2,8 @@
 
 Every flip-flop starts unknown (X). The documented resets are held at their
 active level for the documented number of cycles; afterwards every input is
-free but defined. SymbiYosys then proves that no primary output is X on any
+free but defined. An undriven net is X too (setundef -undriven -undef): nothing
+in silicon defines it. SymbiYosys then proves that no primary output is X on any
 cycle after release. The verdict is SBY's own status.
 
 A declared interface payload (address/data) may be X only in a cycle where its
@@ -335,7 +336,7 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     script.write_text(frontend + f"\nprep -top {top} -flatten\n"
         "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
         f"write_json {primary}\nmemory_map\nexpose -dff\n" + ("clk2fflogic\n" if clock_lowered else "")
-        + "async2sync\nxprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
+        + "async2sync\nsetundef -undriven -undef\nxprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
         f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
     elaborated = commands.run(["yosys", "-q", "-s", script], cwd=work)
     if elaborated is None or elaborated.returncode != 0 or not model.is_file():
@@ -405,7 +406,7 @@ def prove(project, directory, commands, rtl_inputs):
             + (f"write_json {primary_ports}\nexpose " + " ".join(f"w:{name}" for name in fetch["signals"].values()) + "\n"
                if "data" in fetch else "")
             + "memory_map\nasync2sync\n"
-            "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
+            "setundef -undriven -undef\nxprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
         elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
         if elaborated is None:
@@ -499,11 +500,16 @@ def prove(project, directory, commands, rtl_inputs):
         if "data" in fetch else {"applied": False, "reason": fetch["not_applied"]})
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
-    lemma = (None if "data" in fetch else
-             _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered))
+    lemma = None
+    if "data" not in fetch:
+        try:
+            lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered)
+        except Exception as exc:  # noqa: BLE001 -- the lemma gives no verdict; the outputs-only proof decides
+            lemma = {"status": "NOT_MEASURED", "reports": [], "error": repr(exc)}
     if lemma:
         reports += lemma["reports"]
-        row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops"), "depth": lemma.get("depth")}
+        row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops"), "depth": lemma.get("depth"),
+                                   **({"error": lemma["error"]} if "error" in lemma else {})}
     deck = output / "x_after_reset.sby"
     deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
@@ -588,8 +594,9 @@ def prove(project, directory, commands, rtl_inputs):
                  f"{cover_status}"
                  if "data" in fetch else "") + ".")
     if lemma and lemma["status"] == "PASS":
-        detail += (f" Proven together with every flip-flop known ({lemma['flops']} flop signals), a stronger "
-                   f"property, by SBY smtbmc k-induction at depth {lemma['depth']}.")
+        detail += ((f" Proven together with every internal flip-flop known ({lemma['flops']} flop signals), a stronger property,"
+                    if lemma["flops"] else " Proven with no internal flip-flop beyond the outputs,")
+                   + f" by SBY smtbmc k-induction at depth {lemma['depth']}.")
     named = sorted(convention_resets(project) & set(levels))
     if named:
         detail += (" Resets held under convention flow/rtl_conventions.json#reset_port_naming "
