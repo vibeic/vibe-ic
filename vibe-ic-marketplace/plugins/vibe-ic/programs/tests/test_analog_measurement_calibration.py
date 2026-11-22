@@ -330,3 +330,18 @@ def test_ac_measurement_read_at_the_wrong_frequency_fails(tmp_path, monkeypatch)
         result = calibration.calibrate_bound_study(tmp_path, netlist, template, bindings, tmp_path / status,
                                                    _runner(tmp_path, {"psrr": measured}))
         assert result["status"] == status, result
+
+
+@pytest.mark.parametrize("u", [0.2, 0.1234, -0.3, 0.0])
+def test_plugin_ideal_loop_and_simulatedsm_are_bit_identical(deltasigma_module, u):
+    """Leader ruling 2026-11-23: Q(0) = +1 in the plugin's ideal-reference loop
+    (held_input_decodes' run_loop), so it equals simulateDSM for the same loop."""
+    import analog_incremental_resolution as resolution
+    model = {"transition": [[1.0, 0.0], [0.4970560594475774, 1.0]], "input_vector": [0.15226759073933827, 0.0],
+             "feedback_vector": [-0.2144613954075187, -0.2132839858041017], "feedback_delay_clocks": 1,
+             "feedforward_weights": [0.0, 1.0], "input_feedforward": 0.0, "feedback_compensation": 0.0,
+             "quantizer_levels": [-1.0, 1.0], "normalization": {"full_scale_over_reference": 1.0}}
+    bits = capture._reference_loop(model, u, 511)[0]
+    run = resolution.run_loop(511, model["input_vector"][0], [-x for x in model["feedback_vector"]],
+                              [0.0, model["transition"][1][0]], 1, lambda n: u, zero_decides_positive=True)
+    assert [1.0 if b else -1.0 for b in run["bits"]] == bits

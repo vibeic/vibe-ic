@@ -316,7 +316,8 @@ def run_loop(window: int, b1: float, a: Sequence[float], c: Sequence[float],
              windows: int = 1, *, feedforward: Sequence[float] = (),
              input_feedforward: float = 0.0, feedback_compensation: float = 0.0,
              state_limits: Sequence[float] = (),
-             loop_model: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+             loop_model: Optional[Dict[str, Any]] = None,
+             zero_decides_positive: bool = False) -> Dict[str, Any]:
     """Run the per-stage loop for `windows` conversion windows, each from a
     reset state. `stimulus(n)` is the input at clock n. Returns the per-stage
     peak and the bitstream (so two coefficient sets can be compared for
@@ -355,7 +356,7 @@ def run_loop(window: int, b1: float, a: Sequence[float], c: Sequence[float],
             y = (input_feedforward * u + sum(g * x for g, x in zip(feedforward, st))
                  - feedback_compensation * previous) if feedforward else st[order - 1]
             if loop_model is None:
-                v = 1.0 if y > 0.0 else -1.0
+                v = 1.0 if y > 0.0 or (zero_decides_positive and y == 0.0) else -1.0
             else:
                 levels = model["quantizer_levels"]
                 thresholds = model.get("quantizer_thresholds", [(x + z) / 2 for x,z in zip(levels, levels[1:])])
@@ -386,7 +387,7 @@ def run_loop(window: int, b1: float, a: Sequence[float], c: Sequence[float],
                 # strobed in the charge-transfer phase, so a delayed branch
                 # carries THIS transfer's result. A declared model or a
                 # sampled feed-forward summer keeps its own decision instant.
-                v = 1.0 if st[order - 1] > 0.0 else -1.0
+                v = 1.0 if st[order - 1] > 0.0 or (zero_decides_positive and st[order - 1] == 0.0) else -1.0
             if feedback_delay:
                 pipe = pipe[1:] + [v]
             previous = v
@@ -677,7 +678,10 @@ def held_input_decodes(loop_model: Dict[str, Any], window: int,
     c = [0.0] + [transition[i][i - 1] for i in range(1, order)]
     decoded = []
     for u in inputs:
-        run = run_loop(window, b[0], a, c, model["feedback_delay_clocks"], _dc(float(u)))
+        # Q(0) = +1, the Delta-Sigma Toolbox's convention (leader ruling
+        # 2026-11-23), so this ideal reference and simulateDSM agree bit for bit.
+        run = run_loop(window, b[0], a, c, model["feedback_delay_clocks"], _dc(float(u)),
+                       zero_decides_positive=True)
         if run["unbounded"]:
             raise ValueError(BAD_INPUT)
         out, detail = _dec.decimate([1.0 if bit else -1.0 for bit in run["bits"]],
