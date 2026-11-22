@@ -71,6 +71,18 @@ def _read_sdc(path, environment):
             "array unset ::env", "array set ::env $activity_environment", "unset activity_environment"]
 
 
+
+def _instance_port_nets(wrapper_text, module, instance):
+    """{core port: chip net} for the simple named connections of one instance."""
+    from _hdl_code_text import strip_hdl_comments_and_strings
+    code = strip_hdl_comments_and_strings(wrapper_text)
+    found = re.search(r"\b" + re.escape(module) + r"\s*(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?"
+                      + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
+    if not found:
+        return {}
+    return {port: net for port, net in re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)",
+                                                   found.group(1))}
+
 def _cocotb_activity(files, bench, top, directory, commands):
     from flow_native_adapters import cocotb_run
     from _sim_results_bridge import parse_junit
@@ -271,6 +283,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         scenarios = [bench for bench in testbenches(project, tool) if bench.is_file()]
         candidates = [bench for bench in scenarios if bench.suffix in {".v", ".sv"}]
         simulation_top, simulation_netlist, simulation_sdc, core_scope = top, netlist, sdc, ""
+        core_port_nets = {}
         benches = [bench for bench in candidates if sim_activity_dump.dut_instance(bench.read_text(), top)]
         sizing = project / "work/flow/chip/sizing.json"
         if not benches and sizing.is_file():
@@ -278,6 +291,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             wrapped = sim_activity_dump.dut_instance((sizing.parent / "wrapper.v").read_text(), core["top"])
             if wrapped and wrapped[0] == top:
                 simulation_top, core_scope = core["top"], wrapped[1]
+                core_port_nets = _instance_port_nets((sizing.parent / "wrapper.v").read_text(), core["top"], wrapped[1])
                 core_state_path = Path(core["state_out"])
                 core_state = json.loads(core_state_path.read_text())
                 core_config_path = core_state_path.with_name("config.json")
@@ -484,6 +498,13 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 *_read_sdc(simulation_sdc[0], core_environment),
                 "read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"]),
                 "set core_activity {}",
+                "set core_ports {}",
+                "foreach port [get_ports *] {",
+                "  lassign [get_property $port activity] density duty origin",
+                '  if {$origin eq "vcd" && [get_property $port direction] ne "output"} {',
+                "    dict set core_ports [get_full_name $port] [list $density $duty]",
+                "  }",
+                "}",
                 "foreach pin [get_pins -hierarchical *] {",
                 "  lassign [get_property $pin activity] density duty origin",
                 '  if {$origin eq "vcd"} {',
@@ -507,7 +528,28 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "      set_power_activity -pins $pins -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
                 "    }",
                 "  }",
-                "}"]
+                "}",
+                # A chip input pad takes the scenario's activity of the core input it drives
+                # (core port -> wrapper net -> its driving cell -> that cell's pin on a chip-port
+                # net; found by connectivity, not by pin name). Clock pads keep their SDC activity.
+                'puts "CORE_INPUT_PORTS_FROM_VCD: [dict size $core_ports]"',
+                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "set chip_input_pads 0",
+                "foreach name [dict keys $core_ports] {",
+                "  lassign [dict get $core_ports $name] density duty",
+                "  if {![regexp {^([^\\[]+)(.*)$} $name -> base index] || ![dict exists $port_nets $base]} {continue}",
+                '  set net [get_nets -quiet "[dict get $port_nets $base]$index"]',
+                "  if {![llength $net]} {continue}",
+                '  foreach driver [get_pins -quiet -of_objects $net -filter "direction==output"] {',
+                '    foreach pad [get_pins -quiet -of_objects [get_cells -of_objects $driver] -filter "direction!=output"] {',
+                "      if {![llength [get_ports -quiet -of_objects [get_nets -quiet -of_objects $pad]]]} {continue}",
+                "      if {[lindex [get_property $pad activity] 2] eq \"clock\"} {continue}",
+                "      set_power_activity -pins $pad -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
+                "      incr chip_input_pads",
+                "    }",
+                "  }",
+                "}",
+                'puts "CHIP_INPUT_PADS_FROM_VCD: $chip_input_pads"']
         else:
             lines += ["read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"])]
         instance_report = directory / "instance-power.json"
