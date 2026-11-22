@@ -50,3 +50,28 @@ def test_private_looking_ports_do_not_claim_the_generator_namespace(tmp_path, fa
     ports = tuple(f"__vibeic_scan{suffix}_{name}"
                   for suffix in ("", "_") for name in FORMER_HELPERS)
     run_chain(tmp_path, "serial_result", fault, extra_outputs=ports)
+
+
+@pytest.mark.parametrize("fault", ("healthy", "stuck_output", "short_chain"))
+def test_receiver_pads_declared_inout_are_driven_through_a_bridge(tmp_path, fault):
+    """A chip whose receiver pads are inout ports: the bench drives them through wires and flushes the chain."""
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Native Icarus is required")
+    from flow_dft_steps import serial_bench
+
+    ports = {"clk": "INPUT", "rst": "INPUT", "sin": "INPUT", "shift": "INPUT", "so": "OUTPUT"}
+    chain = {"clock": "clk", "scan_in": "sin", "scan_out": "so", "scan_enable": "shift"}
+    text = serial_bench("core", ports, chain, {"signal": "rst", "shift_value": 0}, 4, 20,
+                        bridged={"clk", "rst", "sin", "shift"})
+    assert ".clk(__vibeic_scan_pad_" in text and ".so(so)" in text
+    (tmp_path / "scan_tb.v").write_text(text)
+    shifted = "{sin,q[3:1]}" if fault != "short_chain" else "{1'b0,sin,q[2:1]}"
+    observed = "1'b0" if fault == "stuck_output" else "q[0]"
+    (tmp_path / "core.v").write_text("module core(inout clk,inout rst,inout sin,inout shift,output wire so);"
+                                     f"reg[3:0]q;always @(posedge clk) if(shift)q<={shifted};"
+                                     f"assign so={observed};endmodule\n")
+    compiled = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(tmp_path / "scan.vvp"),
+                               str(tmp_path / "core.v"), str(tmp_path / "scan_tb.v")], capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    measured = subprocess.run(["vvp", str(tmp_path / "scan.vvp")], capture_output=True, text=True)
+    assert (measured.returncode == 0) == (fault == "healthy"), measured.stdout + measured.stderr
