@@ -319,6 +319,48 @@ def _similar_port_name(declared, port):
         longer[:i] + longer[i + 1:] == shorter for i in range(len(longer)))
 
 
+
+def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered):
+    """The output assertions plus every flip-flop known, as one k-induction proof.
+
+    The flop assertions only strengthen the property: a PASS proves every
+    output assertion of the outputs-only proof (when all flops are reset, the
+    strengthened property is inductive, while the outputs-only one may need
+    PDR to rediscover one invariant per flop). Any other status gives no
+    verdict and the outputs-only proof decides, so a flop left out of the
+    reset is still never a requirement. Returns the SBY status and paths."""
+    work = output / "flop_lemmas"
+    work.mkdir(parents=True, exist_ok=True)
+    model, script, primary = work / "design_xprop.il", work / "xprop.ys", work / "design_before_expose.json"
+    script.write_text(frontend + f"\nprep -top {top} -flatten\n"
+        "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
+        f"write_json {primary}\nmemory_map\nexpose -dff\n" + ("clk2fflogic\n" if clock_lowered else "")
+        + "async2sync\nxprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
+        f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
+    elaborated = commands.run(["yosys", "-q", "-s", script], cwd=work)
+    if elaborated is None or elaborated.returncode != 0 or not model.is_file():
+        return {"status": "NOT_MEASURED", "reports": [script]}
+    module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
+    outputs = _output_names(primary) or set()
+    if module is None or not outputs <= {name for name, _ in unknown}:
+        return {"status": "NOT_MEASURED", "reports": [script]}
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified)
+    (work / "wrapper.sv").write_text(text)
+    (work / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
+    deck = work / "x_after_reset_flop_lemmas.sby"
+    deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\n\n[script]\n"
+                    f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
+                    "chformal -cover -remove\n\n"
+                    f"[files]\n{model}\n{work / 'wrapper.sv'}\n")
+    proof = work / "proof"
+    completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=work)
+    words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
+    return {"status": words[0] if words else "NOT_MEASURED", "deck": deck, "proof": proof,
+            "flops": len(labels) - len(outputs), "completed": completed,
+            "reports": [script, model.with_suffix(".json"), work / "wrapper.sv", work / "known_signals.json", deck,
+                        *sorted(proof.glob("*.txt"))]}
+
+
 def prove(project, directory, commands, rtl_inputs):
     """Run the proof on rtl_inputs() = (files, top, parameters).
 
@@ -452,13 +494,22 @@ def prove(project, directory, commands, rtl_inputs):
         if "data" in fetch else {"applied": False, "reason": fetch["not_applied"]})
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
+    lemma = (None if "data" in fetch else
+             _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered))
+    if lemma:
+        reports += lemma["reports"]
+        row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops")}
     deck = output / "x_after_reset.sby"
     deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
                     "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
     proof = output / "proof"
-    completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
+    if lemma and lemma["status"] == "PASS":
+        # The stronger property is proven; the outputs-only deck stays written for a rerun.
+        deck, proof, completed = lemma["deck"], lemma["proof"], lemma["completed"]
+    else:
+        completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
     words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
     status = words[0] if words else ""
     failed = unknown_after_reset((proof / "logfile.txt").read_text(errors="replace"), labels, status) \
@@ -531,6 +582,9 @@ def prove(project, directory, commands, rtl_inputs):
                  + f"; vacuity covers (each store encoding fetched, then the write strobe active, within {COVER_DEPTH} steps): "
                  f"{cover_status}"
                  if "data" in fetch else "") + ".")
+    if lemma and lemma["status"] == "PASS":
+        detail += (f" Proven together with every flip-flop known ({lemma['flops']} flop signals), a stronger "
+                   "property, by SBY smtbmc k-induction.")
     named = sorted(convention_resets(project) & set(levels))
     if named:
         detail += (" Resets held under convention flow/rtl_conventions.json#reset_port_naming "
