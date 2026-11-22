@@ -477,6 +477,21 @@ def test_series_generates_recorded_held_inputs_and_scores_only_native_points(tmp
     assert scored[0][scored[0].index("--length") + 1] == "64"  # partial execution cannot shrink the required record
 
 
+def test_series_prints_one_progress_line_per_finished_point(tmp_path, monkeypatch, capsys):
+    args = _series_arguments(tmp_path)
+    def native_fixture(argv):
+        destination = Path(argv[argv.index("--out") + 1])
+        settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+        (destination / "result.json").write_text(json.dumps({"status": "PASS", "settings": settings}))
+    monkeypatch.setattr(capture, "validate_point", lambda record: (True, "orchestration component fixture"))
+    monkeypatch.setattr(capture, "score_main", lambda argv: 0)
+    assert capture.series_main(args, native_fixture) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"series_point"' in line]
+    assert sorted(line["series_point"] for line in lines) == [0, 1, 2]
+    assert sorted(line["finished"] for line in lines) == [1, 2, 3]
+    assert all(line["status"] == "PASS" and line["of"] == 3 for line in lines)
+
+
 def _method_record(tmp_path):
     """A small synthetic protocol capture with actual consumed-file hashing."""
     project = tmp_path / "project"
