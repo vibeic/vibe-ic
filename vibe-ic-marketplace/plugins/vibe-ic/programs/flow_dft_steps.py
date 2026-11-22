@@ -48,7 +48,8 @@ def scan_intent(project, *, allow_mbist=False):
     return chain, reset
 
 
-def serial_bench(top, ports, chain, reset, bits, period, supplies=None):
+def serial_bench(top, ports, chain, reset, bits, period, supplies=None, bridged=()):
+    """``bridged``: receiver pads whose chip port is inout; the bench drives each through a wire."""
     from flow_chip_inputs import _identifier
 
     supplies = supplies or {}
@@ -59,23 +60,28 @@ def serial_bench(top, ports, chain, reset, bits, period, supplies=None):
         group = groups.setdefault(base, {"direction": direction, "bits": [], "supplied": False})
         group["bits"].append(index)
         group["supplied"] |= name in supplies
+    helper_names = ("expected", "i", "p", "errors", "checked", "bit_in", "pulse", "dut")
+    used = {name.lstrip("\\").rstrip() for name in groups}
+    prefix = "__vibeic_scan"
+    while any(f"{prefix}_{name}" in used or name.startswith(f"{prefix}_pad_") for name in [*helper_names, *used]):
+        prefix += "_"
     declarations, connections = [], []
     for name, group in groups.items():
         indices = group["bits"]
         width = "" if indices == [None] else f"[{max(indices)}:{min(indices)}] "
         kind = "reg" if group["direction"] == "INPUT" and not group["supplied"] else "wire"
         declarations.append(f"{kind} {width}{_identifier(name)}" + ("=0;" if kind == "reg" else ";"))
-        connections.append(f".{_identifier(name)}({_identifier(name)})")
+        if kind == "reg" and name in bridged:
+            pad = f"{prefix}_pad_{len(connections)}"
+            declarations.append(f"wire {width}{pad};\nassign {pad}={_identifier(name)};")
+            connections.append(f".{_identifier(name)}({pad})")
+        else:
+            connections.append(f".{_identifier(name)}({_identifier(name)})")
 
     def expression(name):
         match = re.fullmatch(r"(.+)(\[\d+\])", name)
         return _identifier(match[1]) + match[2] if match else _identifier(name)
 
-    helper_names = ("expected", "i", "p", "errors", "checked", "bit_in", "pulse", "dut")
-    used = {name.lstrip("\\").rstrip() for name in groups}
-    prefix = "__vibeic_scan"
-    while any(f"{prefix}_{name}" in used for name in helper_names):
-        prefix += "_"
     expected, index, pattern, errors, checked, bit_in, pulse, instance = (
         f"{prefix}_{name}" for name in helper_names)
     clock, enable, source, output = (expression(chain[key]) for key in
@@ -161,11 +167,25 @@ def replay(step, state, metric):
     endpoints = [chain[key] for key in ("scan_in", "scan_out", "scan_enable", "clock")]
     if not bits or any(name not in ports for name in [*endpoints, reset["signal"]]):
         raise StepException("NOT_MEASURED: native scan chain or documented endpoint is missing")
+    bridged = set()
+    if any(direction not in ("INPUT", "OUTPUT") and name not in supplies for name, direction in ports.items()):
+        # Receiver pads are inout at the chip boundary; the declared DUT binding (the chip
+        # producer's logical directions, as the GLS and fault-grading benches use) names them.
+        from sdf_gate_sim import declared_dut_binding
+        try:
+            inputs = declared_dut_binding(Path(step.config["DESIGN_DIR"]), None,
+                                          Path(state[DesignFormat.NETLIST]).read_text()).get("input_ports") or {}
+        except (OSError, ValueError, KeyError) as exc:
+            raise StepException(f"NOT_MEASURED: native serial replay has no bidirectional-port stimulus: {exc}") from exc
+        for name, direction in list(ports.items()):
+            if direction not in ("INPUT", "OUTPUT") and name not in supplies and re.sub(r"\[\d+\]$", "", name) in inputs:
+                ports[name] = "INPUT"
+                bridged.add(re.sub(r"\[\d+\]$", "", name))
     if any(direction not in ("INPUT", "OUTPUT") and name not in supplies for name, direction in ports.items()):
         raise StepException("NOT_MEASURED: native serial replay has no bidirectional-port stimulus")
     folder = Path(step.step_dir)
     log = simulate(step, state, serial_bench(step.config["DESIGN_NAME"], ports, chain, reset,
-                                             bits, float(step.config["CLOCK_PERIOD"]), supplies), "scan")
+                                             bits, float(step.config["CLOCK_PERIOD"]), supplies, bridged), "scan")
     match = re.search(r"SCAN_FLUSH checked=(\d+) errors=(\d+)", log)
     if not match:
         raise StepException("NOT_MEASURED: Icarus produced no scan-flush result")
