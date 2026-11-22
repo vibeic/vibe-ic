@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 738
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 738)
+- **Total programs (excluding helpers / shims):** 739
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 739)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 737 |
+| `any` | 738 |
 
 ## Alphabetical listing
 
@@ -66,6 +66,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_deck_vector_retention` | any | — | retain the vectors a deck MEASURES, and only those. |
 | `analog_declared_pvt` | any | — | Declared scalar PVT producer; callers block dependent work on non-PASS. |
 | `analog_digital_interface_check` | any | — | deterministic gate for digital-analog interface validation |
+| `analog_em_wire_currents` | any | — | Measured current in every extracted wire segment of an analog block. |
 | `analog_existing_design_validate` | any | — | Read-validate an existing analog DUT against its current typed design. |
 | `analog_gate_ties` | any | — | Antenna ties for nets that reach gates and capacitor plates but no diffusion. |
 | `analog_geometry_admission` | any | — | Read the selected PDK drawing grid and model dimension steps. |
@@ -790,7 +791,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (737 programs)
+### `any` (738 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -832,6 +833,7 @@ _(no programs in this group)_
 - `analog_deck_vector_retention` — retain the vectors a deck MEASURES, and only those.
 - `analog_declared_pvt` — Declared scalar PVT producer; callers block dependent work on non-PASS.
 - `analog_digital_interface_check` — deterministic gate for digital-analog interface validation
+- `analog_em_wire_currents` — Measured current in every extracted wire segment of an analog block.
 - `analog_existing_design_validate` — Read-validate an existing analog DUT against its current typed design.
 - `analog_gate_ties` — Antenna ties for nets that reach gates and capacitor plates but no diffusion.
 - `analog_geometry_admission` — Read the selected PDK drawing grid and model dimension steps.
