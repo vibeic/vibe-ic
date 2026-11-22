@@ -1292,7 +1292,8 @@ def formal(project, directory, tool, commands):
         reports.append(formal_nonvacuity.report(controls, directory / "formal_mutation_control.json"))
         scope.append("Mutation control: " + "; ".join(
             f"{key[2]} {'falsified by a design mutant' if result['falsified'] else 'not falsified (NOT_MEASURED)'}"
-            f" ({result['mutations']} mutants, SBY {result.get('native_status') or 'not run'})"
+            f" ({result['mutations']} mutants, SBY {result.get('native_status') or 'not run'}"
+            f"{'; ' + result['antecedent']['detail'] if result.get('antecedent') else ''})"
             for key, result in controls.items()) + ".")
     accounting = account(project, accounted, controls)
     accounting["clock_models"] = clock_models
