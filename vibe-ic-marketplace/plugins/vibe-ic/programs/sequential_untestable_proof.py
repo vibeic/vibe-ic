@@ -190,15 +190,10 @@ def prove(fault, work, netlist_text, top, liberties, inputs, outputs, held, outp
         return {"fault": fault, "verdict": "undecided", "engine": "ABC bmc3 (first cycle)", "abc_exit": first.returncode}
     run = subprocess.run([abc, "-c", "read_aiger miter.aig; print_stats; dprove -v"], cwd=work,
                          capture_output=True, text=True)
-    out = run.stdout
-    if "UNDECIDED" in out and (work / "sm01.aig").is_file():
-        # dprove stops its own PDR stage at ABC's built-in 60 s; the reduced miter it leaves is
-        # continued by PDR alone, with no time limit set here.
-        more = subprocess.run([abc, "-c", "read_aiger sm01.aig; print_stats; pdr -v"], cwd=work,
-                              capture_output=True, text=True)
-        out += "\n==== pdr on the reduced miter ====\n" + more.stdout
-    (work / "abc.log").write_text(out + run.stderr)
-    run.stdout = out
+    # ABC's own dprove engine schedule decides when it stops; an UNDECIDED verdict leaves the fault
+    # unclassified (measured: PDR continued without a bound on PWM4 reset-pin faults made no
+    # progress in five hours, so no continuation is run).
+    (work / "abc.log").write_text(run.stdout + run.stderr)
     if PROVED_RE.search(run.stdout) and not CEX_RE.search(run.stdout):
         verdict = "untestable"
     elif CEX_RE.search(run.stdout):
