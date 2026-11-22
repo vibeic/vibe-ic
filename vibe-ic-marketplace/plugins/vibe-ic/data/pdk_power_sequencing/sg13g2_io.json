@@ -12,28 +12,23 @@
     "documents": [
       {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/README.md",
-        "lines": "1-43",
-        "sha256": "2ae83e9695617c2ce4c45c3adc2617ea9874b651a513a5072dbdba7bf363e738"
+        "lines": "1-43"
       },
       {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_typ_1p2V_3p3V_25C.pdf",
-        "lines": "all pages",
-        "sha256": "f72483d02272febfe769dde8d79a92d867f1ca09bfe5b4598c406c49e433b6c8"
+        "lines": "all pages"
       },
       {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/InputPerformance.html",
-        "lines": "all",
-        "sha256": "5dde76b4de84f71947e6ced479cae8bebe6c886ee7974e4b2c909e62f40e4154"
+        "lines": "all"
       },
       {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/DriveStrengthSim.html",
-        "lines": "all",
-        "sha256": "84555cb45365271effa767d0d21f8ad3a04d4b02c1ebfeceef7fbfd880e0e4ce"
+        "lines": "all"
       },
       {
         "path": "ihp-sg13g2/libs.doc/doc/SG13G2_os_process_spec.pdf",
-        "lines": "all pages",
-        "sha256": "974d505886ee62932a50c52c22fbc290db4a70d8a7ce129c0ca8d7934aee160e"
+        "lines": "all pages"
       }
     ],
     "statement": "The sg13g2_io library documents and the SG13G2 process specification state no supply power-up or power-down sequencing constraint between the IO cells' core (vdd/vss) and IO (iovdd/iovss) supplies; every on/off combination of those supplies is therefore a state the PDK does not forbid."
