@@ -417,7 +417,17 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
 
 
 # ---------------------------------------------------------------------------
-# Known-stimulus calibration of the measurement bench (A06 row 9).
+# Known-stimulus calibration of an explicit OP/DC/AC bench (A06 row 9).
+# The same bench is re-run with an ideal linear stand-in for the DUT (every
+# port pair and every port to ground joined by an ideal VCCS of REFERENCE_GM);
+# the known answer is the nodal-analysis solution of that linear circuit. A
+# value agrees when it lies within the tolerance the run itself reports
+# (ngspice `option`: reltol, vntol, abstol; Kundert, The Designer's Guide to
+# SPICE, App. A): per node reltol*max(|measured|, |known|) + vntol (currents
+# + abstol); derived expressions carry the first-order propagation of those
+# per-node bounds. Unsupported elements/expressions or no readable tolerance
+# are NOT_MEASURED. The sampled-data loop calibration lives with its bench in
+# analog_incremental_capture.py.
 #
 # Element value of the ideal reference network (1 kOhm equivalent). It is a
 # stimulus-side constant of the reference circuit, never a bound.
@@ -431,96 +441,6 @@ _PROBE = re.compile(r"(?i)\b(vdb|vm|v|i)\s*\(\s*([^()]+?)\s*\)|@(\w+)\[(\w+)\]")
 
 class Unsupported(ValueError):
     """The ideal reference cannot state a known answer for this bench."""
-
-
-# ---------------------------------------------------------------- sampled-data loop
-def loop_abcd(model: dict):
-    """The declared loop equations as a simulateDSM ABCD matrix.
-
-    x[n+1] = A x[n] + b u[n] + g d[n], d[n] = v[n-D],
-    y[n] = c.x[n] + c0 u[n] - k0 v[n-1], v[n] = Q(y[n]).
-    Delayed decisions are carried as extra states; nothing is fitted.
-    """
-    import numpy as np
-    from analog_incremental_decimator import validate_loop_model
-    model = validate_loop_model(model)
-    A, b, g = model["transition"], model["input_vector"], model["feedback_vector"]
-    c, c0, k0 = model["feedforward_weights"], model["input_feedforward"], model["feedback_compensation"]
-    delay, order = model["feedback_delay_clocks"], len(b)
-    extra = max(delay, 1 if k0 else 0)
-    size = order + extra
-    abcd = np.zeros((size + 1, size + 2))
-    abcd[:order, :order] = A
-    abcd[:order, size] = b
-    if delay == 0:
-        abcd[:order, size + 1] = g
-    else:
-        abcd[:order, order + delay - 1] = g
-    if extra:
-        abcd[order, size + 1] = 1.0
-        for k in range(1, extra):
-            abcd[order + k, order + k - 1] = 1.0
-    abcd[size, :order] = c
-    if k0:
-        abcd[size, order] = -k0
-    abcd[size, size] = c0
-    return abcd
-
-
-def incremental_calibration(record: dict, decoded: dict) -> dict:
-    """Recovered decisions of the first native conversion vs simulateDSM."""
-    out = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
-           "criterion": "equality: recovered decisions vs simulateDSM bitstream (min 0, max 0)",
-           "reference": "python-deltasigma simulateDSM (Schreier Delta-Sigma Toolbox) on the declared loop"}
-    try:
-        import numpy as np
-        try:
-            import deltasigma
-        except ImportError as exc:
-            out["detail"] = "independent reference unavailable: python-deltasigma (module deltasigma) is not installed: " + str(exc)
-            return out
-        declaration = record["incremental_decode"]
-        model = declaration["loop_model"]
-        levels = [float(x) for x in model["quantizer_levels"]]
-        nlev = len(levels)
-        if levels != [float(x) for x in range(-nlev + 1, nlev, 2)]:
-            raise Unsupported("declared quantizer levels are not the simulateDSM alphabet")
-        thresholds = model.get("quantizer_thresholds")
-        if thresholds is not None and [float(x) for x in thresholds] != [(x + z) / 2 for x, z in zip(levels, levels[1:])]:
-            raise Unsupported("declared quantizer thresholds are not the mid-points simulateDSM uses")
-        conversions = decoded.get("conversions") or []
-        if not conversions or "decisions" not in conversions[0]:
-            raise Unsupported("the bench recovered no complete conversion with its sampled decisions")
-        conversion = conversions[0]
-        recovered = [float(x) for x in conversion["decisions"]]
-        voltages = record["settings"]["nominal_condition"]["voltages"]
-        high, low = float(voltages["reference_high_v"]["value"]), float(voltages["reference_low_v"]["value"])
-        scale = float(model["normalization"]["full_scale_over_reference"])
-        if not high > low or not scale > 0:
-            raise Unsupported("declared reference potentials/normalization are not usable")
-        # Declared normalization: relative to the common mode (the reference
-        # midpoint), divided by the DAC full scale.
-        u = (float(conversion["input_v"]) - (high + low) / 2) / ((high - low) / 2 * scale)
-        count = declaration.get("active_transfers")
-        count = count if type(count) is int and count > 0 else len(recovered)
-        abcd = loop_abcd(model)
-        v = np.asarray(deltasigma.simulateDSM(u * np.ones(count), abcd, nlev=nlev)[0]).reshape(-1)
-        reference = [float(x) for x in v]
-        pairs = list(zip(recovered, reference))
-        mismatches = sum(a != b for a, b in pairs) + abs(len(recovered) - len(reference))
-        first = next((i for i, (a, b) in enumerate(pairs) if a != b), None)
-        out.update(status="PASS" if mismatches == 0 else "FAIL", value=mismatches,
-                   detail=f"{mismatches} of {len(reference)} decisions differ from the ideal reference",
-                   normalized_input=u, held_input_v=conversion["input_v"], abcd=abcd.tolist(),
-                   recovered="".join("1" if x > 0 else "0" for x in recovered),
-                   expected="".join("1" if x > 0 else "0" for x in reference),
-                   first_difference_index=first,
-                   deltasigma_version=getattr(deltasigma, "__version__", None),
-                   deltasigma_path=str(Path(deltasigma.__file__).resolve().parent))
-        return out
-    except (Unsupported, KeyError, TypeError, ValueError, IndexError) as exc:
-        out["detail"] = "calibration not measured: " + str(exc)
-        return out
 
 
 # ---------------------------------------------------------------- continuous .meas bench

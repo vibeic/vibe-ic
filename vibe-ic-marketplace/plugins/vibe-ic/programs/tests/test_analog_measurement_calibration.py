@@ -13,37 +13,50 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analog_bound_measurements as calibration
+import analog_incremental_capture as capture
+import analog_incremental_decimator as decimator
 
-HIGH, LOW, U = 1.1, 0.1, 0.2137
+HIGH, LOW = 1.1, 0.1
+HELD = 0.7  # u = (0.7 - 0.6) / 0.5 = 0.2
+WINDOW = 12  # reset period in clocks; 11 active updates per conversion
 
 
-def _model(c1=1.0, delay=1):
-    return {"transition": [[1.0, 0.0], [c1, 1.0]], "input_vector": [0.5, 0.0],
-            "feedback_vector": [-0.5, -1.0], "feedback_delay_clocks": delay,
+def _model(c1=0.5, delay=1):
+    return {"transition": [[1.0, 0.0], [c1, 1.0]], "input_vector": [0.15, 0.0],
+            "feedback_vector": [-0.21, -0.21], "feedback_delay_clocks": delay,
             "feedforward_weights": [0.0, 1.0], "input_feedforward": 0.0,
             "feedback_compensation": 0.0, "quantizer_levels": [-1.0, 1.0],
             "normalization": {"full_scale_over_reference": 1.0}}
 
 
-def _literal(model, u, count):
-    """The declared state equations written out by hand, independently."""
-    x, history, out = [0.0, 0.0], [], []
-    for n in range(count):
-        y = sum(c * s for c, s in zip(model["feedforward_weights"], x))
-        v = 1.0 if y >= 0 else -1.0
-        d = v if model["feedback_delay_clocks"] == 0 else (history[-1] if history else 0.0)
-        x = [sum(a * s for a, s in zip(row, x)) + b * u + g * d
-             for row, b, g in zip(model["transition"], model["input_vector"], model["feedback_vector"])]
-        history.append(v)
-        out.append(v)
-    return out
+def _native_capture(path):
+    """Clock period 1, samples at +0.9; reset low one slot per 12; transfer
+    pulse in the last 0.4 of every slot. The circuit's output is held low."""
+    rows = []
+    for tick in range(0, 271):
+        t = tick / 10
+        reset = 0 if any(r <= t < r + 1 for r in (1.5, 13.5, 25.5)) else 1.2
+        transfer = (tick % 10) >= 6
+        rows.append(f"{t:.17g} 0 {reset} {HELD} {1.2 if transfer else 0} {0 if transfer else 1.2}")
+    path.write_text("time output reset input v(xdut.transfer_n) v(xdut.transfer_p)\n" + "\n".join(rows) + "\n")
+    return path
 
 
-def _record(model, decisions, count=64):
-    return ({"incremental_decode": {"loop_model": model, "active_transfers": count},
-             "settings": {"nominal_condition": {"voltages": {"reference_high_v": {"value": HIGH},
-                                                             "reference_low_v": {"value": LOW}}}}},
-            {"conversions": [{"decisions": decisions, "input_v": (HIGH + LOW) / 2 + U * (HIGH - LOW) / 2}]})
+def _record(tmp_path, model=None):
+    declaration = {"window_clocks": WINDOW, "order": 2, "coeff": 1.0, "feedback_delay_clocks": 1,
+                   "active_transfers": WINDOW - 1, "loop_model": model or _model(),
+                   "native_timing": {"kind": "source_derived_sc_transfer_gates_v1",
+                                     "columns": ["v(xdut.transfer_n)", "v(xdut.transfer_p)"],
+                                     "groups": [{"capacitor": "cs1", "n_gate": "v(xdut.transfer_n)",
+                                                 "p_gate": "v(xdut.transfer_p)"}]}}
+    settings = {"held_input_v": HELD,
+                "nominal_condition": {"voltages": {"reference_high_v": {"value": HIGH},
+                                                   "reference_low_v": {"value": LOW}}}}
+    point = tmp_path / "point-000"
+    point.mkdir()
+    record = {"capture": {"path": str(_native_capture(point / "conversion.dat"))}, "clock": [1.0, 1.0, 1.2],
+              "incremental_decode": declaration, "settings": settings}
+    return record, point / "result.json"
 
 
 @pytest.fixture
@@ -51,50 +64,123 @@ def deltasigma_module():
     return pytest.importorskip("deltasigma")
 
 
-@pytest.mark.parametrize("delay", [0, 1])
-def test_bench_recovering_the_declared_loop_is_bit_exact(deltasigma_module, delay):
-    model = _model(delay=delay)
-    bits = _literal(model, U, 64)
-    result = calibration.incremental_calibration(*_record(model, bits))
+def _calibrate(tmp_path, **kwargs):
+    record, point = _record(tmp_path, **kwargs)
+    return capture.incremental_calibration(record, point)
+
+
+def test_unchanged_bench_recovers_the_injected_reference(deltasigma_module, tmp_path):
+    result = _calibrate(tmp_path)
     assert result["status"] == "PASS" and result["value"] == 0, result
-    assert result["expected"] == "".join("1" if b > 0 else "0" for b in bits)
+    assert result["expected_conversions"] == 2 and len(result["conversions"]) == 2
+    assert all(row["bit_mismatches"] == 0 and row["code_agrees"] for row in result["conversions"])
+    # The circuit-vs-ideal count is an observation, never the value.
+    assert result["circuit_vs_ideal_loop"]["differing_decisions"] > 0
+    assert "not graded" in result["circuit_vs_ideal_loop"]["meaning"]
 
 
-def test_dropped_bit_is_a_mismatch(deltasigma_module):
+def test_reference_code_is_the_decoder_identity(deltasigma_module):
+    """Decoding the reference bits with the declared weights gives u - x[N]/W."""
     model = _model()
-    bits = _literal(model, U, 64)
-    result = calibration.incremental_calibration(*_record(model, bits[:20] + bits[21:]))
-    assert result["status"] == "FAIL" and result["value"] >= 1
+    bits, last, weight, *_ = capture._reference_loop(model, 0.2, 11)
+    decoded, _ = decimator.decimate(bits, 11, loop_model=model)
+    assert decoded[0] == pytest.approx(0.2 - last / weight, abs=1e-12)
 
 
-def test_shifted_bit_is_a_mismatch(deltasigma_module):
-    model = _model()
-    bits = _literal(model, U, 64)
-    result = calibration.incremental_calibration(*_record(model, [bits[-1]] + bits[:-1]))
-    assert result["status"] == "FAIL" and result["value"] >= 1
-    flipped = list(bits)
-    flipped[30] = -flipped[30]
-    result = calibration.incremental_calibration(*_record(model, flipped))
-    assert result["status"] == "FAIL" and result["value"] == 1 and result["first_difference_index"] == 30
+def _shift_samples(monkeypatch, step):
+    original = capture.sampled_capture
+
+    def shifted(*args, **kwargs):
+        result = original(*args, **kwargs)
+        samples = result["samples"]
+        moved = samples[step:] + samples[:step] if step > 0 else samples[step:] + samples[:step]
+        result["samples"] = [dict(a, decision=b["decision"], output_v=b["output_v"]) for a, b in zip(samples, moved)]
+        return result
+    monkeypatch.setattr(capture, "sampled_capture", shifted)
 
 
-def test_reference_from_the_wrong_loop_does_not_pass(deltasigma_module):
-    bits = _literal(_model(c1=1.0), U, 64)
-    result = calibration.incremental_calibration(*_record(_model(c1=0.5), bits))
+@pytest.mark.parametrize("step", [1, -1])
+def test_bench_sampling_one_clock_late_or_early_fails(deltasigma_module, tmp_path, monkeypatch, step):
+    _shift_samples(monkeypatch, step)
+    result = _calibrate(tmp_path)
+    assert result["status"] == "FAIL" and result["value"] > 0, result
+
+
+def test_inverted_decision_polarity_fails(deltasigma_module, tmp_path, monkeypatch):
+    original = capture.sampled_capture
+
+    def inverted(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result["samples"] = [dict(s, decision=-s["decision"]) for s in result["samples"]]
+        return result
+    monkeypatch.setattr(capture, "sampled_capture", inverted)
+    result = _calibrate(tmp_path)
     assert result["status"] == "FAIL" and result["value"] > 0
 
 
-def test_missing_reference_module_is_not_measured(monkeypatch):
+def test_wrong_conversion_length_in_decimation_fails(deltasigma_module, tmp_path, monkeypatch):
+    original = decimator.decimate
+
+    def short(bits, window, *args, **kwargs):
+        return original(list(bits)[:-1], window - 1, *args, **kwargs)
+    monkeypatch.setattr(capture.decimator, "decimate", short)
+    result = _calibrate(tmp_path)
+    assert result["status"] == "FAIL" and result["value"] > 0
+    assert all(not row["code_agrees"] for row in result["conversions"])
+
+
+def test_wrong_reset_alignment_fails(deltasigma_module, tmp_path, monkeypatch):
+    original = capture.sampled_capture
+
+    def late_release(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result["reset_releases_s"] = [t + 1.0 for t in result["reset_releases_s"]]
+        return result
+    monkeypatch.setattr(capture, "sampled_capture", late_release)
+    result = _calibrate(tmp_path)
+    assert result["status"] == "FAIL" and result["value"] > 0
+
+
+def test_reference_from_a_different_loop_than_the_decoder_is_told_fails(deltasigma_module, tmp_path, monkeypatch):
+    original = capture._reference_loop
+    monkeypatch.setattr(capture, "_reference_loop", lambda model, u, count: original(_model(c1=0.3), u, count))
+    result = _calibrate(tmp_path)
+    assert result["status"] == "FAIL" and result["value"] > 0
+    assert all(row["bit_mismatches"] == 0 and not row["code_agrees"] for row in result["conversions"])
+
+
+def test_bench_that_recovers_no_conversion_from_the_reference_fails(deltasigma_module, tmp_path, monkeypatch):
+    original = capture.decode_capture
+
+    def blind(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if "calibration-reference" in str(path):
+            result["conversions"] = []
+        return result
+    monkeypatch.setattr(capture, "decode_capture", blind)
+    result = _calibrate(tmp_path)
+    assert result["status"] == "FAIL" and result["value"] == 2
+
+
+def test_missing_reference_module_is_not_measured(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "deltasigma", None)
-    result = calibration.incremental_calibration(*_record(_model(), [1.0] * 64))
+    result = _calibrate(tmp_path)
     assert result["status"] == "NOT_MEASURED" and "value" not in result
     assert "deltasigma" in result["detail"]
 
 
-def test_conversion_without_sampled_decisions_is_not_measured(deltasigma_module):
-    record, decoded = _record(_model(), [1.0] * 64)
-    del decoded["conversions"][0]["decisions"]
-    assert calibration.incremental_calibration(record, decoded)["status"] == "NOT_MEASURED"
+def test_undeclared_update_count_uses_the_circuit_transfer_pulses(deltasigma_module, tmp_path):
+    record, point = _record(tmp_path)
+    del record["incremental_decode"]["active_transfers"]
+    result = capture.incremental_calibration(record, point)
+    assert result["status"] == "PASS" and len(result["expected"]) == WINDOW - 1
+
+
+def test_undefined_decision_reading_is_not_measured(deltasigma_module, tmp_path):
+    model = _model()
+    model["feedback_compensation"] = 0.1
+    result = _calibrate(tmp_path, model=model)
+    assert result["status"] == "NOT_MEASURED"
 
 
 # ---------------------------------------------------------------- continuous .meas bench

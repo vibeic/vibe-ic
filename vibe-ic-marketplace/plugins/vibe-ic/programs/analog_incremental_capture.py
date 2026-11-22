@@ -626,6 +626,224 @@ def write_decoder_replay(record: dict, point_path: Path) -> dict:
     return {"decoded": decoded, "receipt": {'path': str(destination)}}
 
 
+# ---------------------------------------------------------------- known-stimulus calibration (A06 row 9)
+# The bench (capture -> sampling -> reset/transfer attribution -> decimation)
+# is calibrated by feeding it a stimulus whose answer is known exactly: the
+# point's own native capture keeps every column the circuit drove (time base,
+# reset, held input, transfer-gate phases), and only the sampled decision
+# output is replaced by an ideal source carrying Schreier's simulateDSM
+# bitstream for the declared loop and the held input. That source is timed by
+# the circuit's own transfer phases: bit k is driven from the start of the
+# circuit's k-th transfer pulse after a reset release to the start of the
+# next one. The unchanged `decode_capture` then runs on that capture; every
+# recovered decision must equal the reference bit and every decoded code the
+# reference code. The reference code is the loop's own identity
+# u - x_last[N] / W (terminal residual of simulateDSM's state over the input
+# weight W); the only allowance is the floating-point rounding bound of the
+# two N-term computations (Higham, gamma_N), not a tolerance of ours.
+#
+# Feedback-delay reading (one reading for the reference and the plugin's
+# ideal quantization reference, `held_input_decodes`): D=0 decides on the
+# sampled state (y[n] = c.x[n] + c0 u[n]); D=1 decides in the transfer phase
+# on the updated state (y[n] = c.x[n+1]) and that decision is fed back at the
+# next update -- the loop producer's own definition (analog_ciff: "D=0 decides
+# during sampling; D=1 holds the summer for the transfer-phase decision").
+# The decoder itself only needs d[n] = decision[n-D] and is reading-free.
+
+def _reference_loop(model: dict, u: float, count: int):
+    """simulateDSM decisions, terminal state x[count] and input weight W."""
+    import numpy as np
+    import deltasigma
+    model = decimator.validate_loop_model(model)
+    A = np.asarray(model["transition"], dtype=float)
+    b = np.asarray(model["input_vector"], dtype=float)
+    g = np.asarray(model["feedback_vector"], dtype=float)
+    c = np.asarray(model["feedforward_weights"], dtype=float)
+    c0, k0, delay = model["input_feedforward"], model["feedback_compensation"], model["feedback_delay_clocks"]
+    order = len(b)
+    levels = [float(x) for x in model["quantizer_levels"]]
+    nlev = len(levels)
+    if levels != [float(x) for x in range(-nlev + 1, nlev, 2)]:
+        raise ValueError("declared quantizer levels are not the simulateDSM alphabet")
+    thresholds = model.get("quantizer_thresholds")
+    if thresholds is not None and [float(x) for x in thresholds] != [(x + z) / 2 for x, z in zip(levels, levels[1:])]:
+        raise ValueError("declared quantizer thresholds are not the mid-points simulateDSM uses")
+    if delay not in (0, 1) or k0 or (delay and c0):
+        raise ValueError("the declared delay/compensation has no defined decision reading")
+    # simulateDSM state s: D=0 -> s[n] = x[n]; D=1 -> s[n] = x[n+1], so its
+    # quantizer reads the transfer-phase (updated) state and its feedback
+    # enters the following update.
+    abcd = np.zeros((order + 1, order + 2))
+    abcd[:order, :order], abcd[:order, order], abcd[:order, order + 1] = A, b, g
+    abcd[order, :order], abcd[order, order] = c, c0
+    x0 = b * u if delay else np.zeros(order)
+    v, states = deltasigma.simulateDSM(u * np.ones(count), abcd, nlev=nlev, x0=x0.copy())[:2]
+    v, states = np.asarray(v).reshape(-1), np.asarray(states).reshape(order, -1)
+    # states[:, i] is s after sample i: x[i+1] (D=0) or x[i+2] (D=1); x[count] is the terminal state.
+    index = count - 2 if delay else count - 1
+    final = x0 if index < 0 else states[:, index]
+    # Input weight W and per-decision weights of the last state, from A, b, g.
+    response, weight, decision_terms = np.eye(order)[order - 1], 0.0, 0.0
+    for _ in range(count):
+        weight += float(response @ b)
+        decision_terms += abs(float(response @ g))
+        response = response @ A
+    return ([float(x) for x in v], float(final[order - 1]), weight, decision_terms,
+            abcd.tolist(), x0.tolist(), getattr(deltasigma, "__version__", None))
+
+
+def _capture_rows(path: Path):
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt") as stream:
+        for line in stream:
+            yield line
+
+
+def reference_capture(native: Path, destination: Path, clock: tuple, declaration: dict, bits: list) -> dict:
+    """The native capture with its decision output driven by `bits`.
+
+    Releases and transfer-phase starts are located here from the circuit's own
+    reset and first transfer-gate columns (threshold at half the clock high
+    level), independently of the bench's sampling code. Every interval
+    between releases gets the same reference bits (one held input per point).
+    """
+    high = clock[2]
+    model = declaration["loop_model"]
+    encoding = model.get("decision_encoding")
+    nodes = (encoding or {}).get("output_nodes") or [None]
+    codes = {float(level): code for code, level in (encoding or {}).get("codes", [])} or {1.0: [1], -1.0: [0]}
+    group = declaration["native_timing"]["groups"][0]
+    rows, header = [], None
+    for line in _capture_rows(native):
+        fields = line.split()
+        try:
+            rows.append([float(x) for x in fields])
+        except ValueError:
+            if fields and fields[0].casefold() == "time":
+                header = fields
+    if header is None:
+        raise ValueError("native capture header is absent")
+    names = [name.casefold() for name in header]
+    outputs, reset = len(nodes), len(nodes) + 1
+    n_gate, p_gate = names.index(group["n_gate"].casefold()), names.index(group["p_gate"].casefold())
+    threshold = high / 2
+    releases, starts, previous = [], [], None
+    for row in rows:
+        if previous is not None:
+            if previous[reset] <= threshold < row[reset]:
+                releases.append(row[0])
+            was = previous[n_gate] > threshold and previous[p_gate] < threshold
+            now = row[n_gate] > threshold and row[p_gate] < threshold
+            if now and not was and row[reset] > threshold:
+                starts.append(row[0])
+        previous = row
+    _first, period, _high = clock
+    window = int(declaration["window_clocks"])
+    # Complete conversions by the declaration alone: consecutive releases one
+    # declared reset period apart (a startup partial interval is not one).
+    periods = [(left, right) for left, right in zip(releases, releases[1:])
+               if abs((right - left) - window * period) < period / 2]
+    complete = len(periods)
+    pulses_per_conversion = [sum(left < t < right for t in starts) for left, right in periods]
+    schedule = []  # (start_s, end_s, level)
+    for left, right in zip(releases, releases[1:] + [math.inf]):
+        pulses = [t for t in starts if left < t < right]
+        for k, level in enumerate(bits[:len(pulses)]):
+            schedule.append((pulses[k], pulses[k + 1] if k + 1 < len(pulses) else right, level))
+    low = codes[min(codes)]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(destination, "wt") as stream:
+        stream.write(" ".join(header) + "\n")
+        index = 0
+        for row in rows:
+            while index < len(schedule) and schedule[index][1] <= row[0]:
+                index += 1
+            active = index < len(schedule) and schedule[index][0] <= row[0] < schedule[index][1]
+            code = codes[schedule[index][2]] if active else low
+            values = [high * bit for bit in code]
+            stream.write(" ".join(f"{x:.17g}" for x in [row[0], *values, *row[outputs + 1:]]) + "\n")
+    return {"path": str(destination), "releases": len(releases), "transfer_starts": len(starts),
+            "driven_updates": len(schedule), "complete_conversions": complete,
+            "transfer_pulses_per_conversion": pulses_per_conversion}
+
+
+def incremental_calibration(record: dict, point_path: Path) -> dict:
+    """Run the unchanged bench on the injected ideal reference of one point."""
+    out = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
+           "criterion": "equality: recovered decisions and decoded codes vs the injected simulateDSM reference (min 0, max 0)",
+           "reference": "python-deltasigma simulateDSM on the declared loop, injected as the sampled output, timed by the circuit's transfer phases"}
+    try:
+        try:
+            import deltasigma  # noqa: F401
+        except ImportError as exc:
+            out["detail"] = "independent reference unavailable: python-deltasigma (module deltasigma) is not installed: " + str(exc)
+            return out
+        declaration, settings = record["incremental_decode"], record["settings"]
+        model = declaration["loop_model"]
+        voltages = settings["nominal_condition"]["voltages"]
+        high, low = float(voltages["reference_high_v"]["value"]), float(voltages["reference_low_v"]["value"])
+        scale = float(model["normalization"]["full_scale_over_reference"])
+        if not high > low or not scale > 0:
+            raise ValueError("declared reference potentials/normalization are not usable")
+        # Declared normalization: relative to the common mode (the reference
+        # midpoint), divided by the DAC full scale.
+        u = (float(settings["held_input_v"]) - (high + low) / 2) / ((high - low) / 2 * scale)
+        count = declaration.get("active_transfers")
+        target = Path(point_path).parent / "calibration-reference.dat.gz"
+        if type(count) is not int or count < 1:
+            # Undeclared: the circuit's own transfer pulses per complete conversion.
+            counts = set(reference_capture(Path(record["capture"]["path"]), target, tuple(record["clock"]),
+                                           declaration, [])["transfer_pulses_per_conversion"])
+            if len(counts) != 1 or not min(counts):
+                raise ValueError("no declared or uniquely observed active update count")
+            count = counts.pop()
+        bits, last, weight, terms, abcd, x0, version = _reference_loop(model, u, count)
+        code = u - last / weight
+        # gamma_N rounding bound of the decoder sum and of the reference state (Higham, ch. 3).
+        n = count + len(model["input_vector"])
+        rounding = n * 2.0 ** -52 / (1 - n * 2.0 ** -52) * (terms + abs(weight * u) + abs(last)) / abs(weight)
+        injected = reference_capture(Path(record["capture"]["path"]),
+                                     target,
+                                     tuple(record["clock"]), declaration, bits)
+        expected = injected["complete_conversions"]
+        if not expected:
+            raise ValueError("the native capture holds no complete declared reset period")
+        recovered = decode_capture(Path(injected["path"]), tuple(record["clock"]), declaration, settings)
+        rows, mismatches = [], 0
+        for conversion in recovered["conversions"]:
+            got = [float(x) for x in conversion.get("decisions", [])]
+            bit_errors = sum(a != b for a, b in zip(got, bits)) + abs(len(got) - len(bits))
+            code_error = abs(float(conversion["decoded"]) - code)
+            rows.append({"release_s": conversion["release_s"], "bit_mismatches": bit_errors,
+                         "decoded": conversion["decoded"], "reference_code": code, "code_error": code_error,
+                         "code_agrees": code_error <= rounding,
+                         "first_difference_index": next((i for i, (a, b) in enumerate(zip(got, bits)) if a != b), None)})
+            mismatches += bit_errors + (code_error > rounding)
+        missing = max(0, expected - len(recovered["conversions"]))
+        mismatches += missing
+        observation = None
+        native = decode_capture(Path(record["capture"]["path"]), tuple(record["clock"]), declaration, settings)
+        if native["conversions"]:
+            dut = [float(x) for x in native["conversions"][0].get("decisions", [])]
+            observation = {"differing_decisions": sum(a != b for a, b in zip(dut, bits)) + abs(len(dut) - len(bits)),
+                           "of": len(bits),
+                           "meaning": "transistor-level decisions that differ from the ideal loop; not a calibration error and not graded"}
+        out.update(status="PASS" if mismatches == 0 else "FAIL", value=mismatches,
+                   detail=(f"{mismatches} mismatches over {len(recovered['conversions'])} recovered conversion(s) "
+                           f"({missing} expected conversion(s) not recovered) on the injected reference"),
+                   conversions=rows, expected_conversions=expected, injected=injected,
+                   normalized_input=u, held_input_v=settings["held_input_v"], reference_code=code,
+                   rounding_bound=rounding, abcd=abcd, initial_state=x0,
+                   decision_reading=("transfer-phase decision on the updated state, fed back at the next update"
+                                     if model["feedback_delay_clocks"] else "decision on the sampled state"),
+                   expected="".join("1" if x > 0 else "0" for x in bits),
+                   circuit_vs_ideal_loop=observation, deltasigma_version=version)
+        return out
+    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        out["detail"] = "calibration not measured: " + str(exc)
+        return out
+
+
 def source_enob_min(spec: dict) -> float | None:
     """The source ENOB minimum, or None when the one ENOB row declares none.
 
@@ -1238,8 +1456,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if str(step).upper() == "A06":
             replay = write_decoder_replay(control, control_path)
             row["outputs"].append(replay["receipt"]["path"])
-            from analog_bound_measurements import incremental_calibration
-            row["calibration"] = incremental_calibration(control, replay["decoded"])
+            row["calibration"] = incremental_calibration(control, control_path)
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row
         if "nominal_condition" in common:
