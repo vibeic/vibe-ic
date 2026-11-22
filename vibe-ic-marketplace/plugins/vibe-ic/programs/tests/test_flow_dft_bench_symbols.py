@@ -77,14 +77,58 @@ def test_receiver_pads_declared_inout_are_driven_through_a_bridge(tmp_path, faul
     assert (measured.returncode == 0) == (fault == "healthy"), measured.stdout + measured.stderr
 
 
-def test_pad_only_inout_ports_are_left_undriven_and_logical_bidirectionals_refuse():
+def test_only_recorded_supply_bonds_are_left_undriven():
     from flow_dft_steps import bench_directions
     from librelane.steps import StepException
 
     ports = {"clk": "INOUT", "d[0]": "INOUT", "d[1]": "INOUT", "q": "OUTPUT", "VCCD_PAD": "INOUT", "VPWR": "INOUT"}
-    mapped = {"clk", "d", "q"}
-    seen, bridged = bench_directions(ports, {"VPWR": 1}, {"clk": 1, "d": 2}, mapped)
+    seen, bridged = bench_directions(ports, {"VPWR": 1}, {"clk": 1, "d": 2}, {"VCCD_PAD"})
     assert seen == {**ports, "clk": "INPUT", "d[0]": "INPUT", "d[1]": "INPUT"}
     assert bridged == {"clk", "d"}
+    for extra in ({"io": "INOUT"}, {"OTHER_PAD": "INOUT"}):   # logical bidirectional, or an unrecorded pin
+        with pytest.raises(StepException, match="bidirectional"):
+            bench_directions({**ports, **extra}, {"VPWR": 1}, {"clk": 1, "d": 2}, {"VCCD_PAD"})
+
+
+# Independent review (row 13b): an unrecorded inout pin can never let a broken flush pass.
+CHAIN13B = {"clock": "clk", "scan_in": "sin", "scan_out": "so", "scan_enable": "shift"}
+ALL13B = {"clk": "INOUT", "rst": "INOUT", "sin": "INOUT", "shift": "INOUT", "arst": "INOUT", "so": "OUTPUT",
+          "VDDIO_PAD": "INOUT"}
+CORE13B = ("module core(inout clk,inout rst,inout sin,inout shift,inout arst,inout VDDIO_PAD,output wire so);"
+           "reg[3:0]q;always @(posedge clk or posedge arst) if(arst)q<=0; else if(shift)q<={sin,q[3:1]};"
+           "assign so=q[0];endmodule\n")
+FULL13B = {"clk": 1, "rst": 1, "sin": 1, "shift": 1, "arst": 1}
+
+
+def test_supply_bond_left_undriven_flushes_healthy(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Native Icarus is required")
+    from flow_dft_steps import bench_directions
+    ports, bridged = bench_directions(ALL13B, {}, FULL13B, {"VDDIO_PAD"})
+    (tmp_path / "tb.v").write_text(serial_bench_text(ports, bridged))
+    (tmp_path / "core.v").write_text(CORE13B)
+    built = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(tmp_path / "s.vvp"), str(tmp_path / "core.v"),
+                            str(tmp_path / "tb.v")], capture_output=True, text=True)
+    assert built.returncode == 0, built.stdout + built.stderr
+    ran = subprocess.run(["vvp", str(tmp_path / "s.vvp")], capture_output=True, text=True)
+    assert ran.returncode == 0 and "errors=0" in ran.stdout, ran.stdout + ran.stderr
+
+
+def serial_bench_text(ports, bridged):
+    from flow_dft_steps import serial_bench
+    return serial_bench("core", ports, CHAIN13B, {"signal": "rst", "shift_value": 0}, 4, 20, {}, bridged)
+
+
+@pytest.mark.parametrize("missing", ["arst", "shift", "sin", "clk"])
+def test_a_functional_pin_missing_from_the_binding_refuses(missing):
+    from flow_dft_steps import bench_directions
+    from librelane.steps import StepException
     with pytest.raises(StepException, match="bidirectional"):
-        bench_directions({**ports, "io": "INOUT"}, {"VPWR": 1}, {"clk": 1, "d": 2}, mapped | {"io"})
+        bench_directions(ALL13B, {}, {k: v for k, v in FULL13B.items() if k != missing}, {"VDDIO_PAD"})
+
+
+def test_an_empty_binding_refuses():
+    from flow_dft_steps import bench_directions
+    from librelane.steps import StepException
+    with pytest.raises(StepException, match="bidirectional"):
+        bench_directions(ALL13B, {}, {}, set())

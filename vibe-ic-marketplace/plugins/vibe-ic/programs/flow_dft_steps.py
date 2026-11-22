@@ -154,14 +154,14 @@ def _interface(step, state, block):
     return ports, {name: level for name, level in supplies.items() if name in ports}
 
 
-def bench_directions(ports, supplies, inputs, mapped):
+def bench_directions(ports, supplies, inputs, supply_bonds):
     """The scan bench's view of the chip pins: (ports, bridged).
 
     An inout pin the declared binding names as a logical input is an input, driven through a
-    bridge. An inout pin that is no logical port of the core at all (a pad-only bond such as a
-    supply pad's pad terminal) carries no core function and is left undriven, as the GLS bench
-    leaves it. An inout pin that is a logical port but not an input refuses: the bench has no
-    bidirectional stimulus."""
+    bridge. An inout pin the chip producer records as a supply pad's bond terminal
+    (``supply_bond_ports``) carries no core function and is left undriven, as the GLS bench
+    leaves it. Every other inout pin refuses: the bench has no bidirectional stimulus, and an
+    unrecorded pin is never assumed to be pad-only."""
     ports, bridged = dict(ports), set()
     for name, direction in list(ports.items()):
         base = re.sub(r"\[\d+\]$", "", name)
@@ -170,7 +170,7 @@ def bench_directions(ports, supplies, inputs, mapped):
         if base in inputs:
             ports[name] = "INPUT"
             bridged.add(base)
-        elif base in mapped:
+        elif base not in supply_bonds:
             raise StepException("NOT_MEASURED: native serial replay has no bidirectional-port stimulus")
     return ports, bridged
 
@@ -199,7 +199,7 @@ def replay(step, state, metric):
         except (OSError, ValueError, KeyError) as exc:
             raise StepException(f"NOT_MEASURED: native serial replay has no bidirectional-port stimulus: {exc}") from exc
         ports, bridged = bench_directions(ports, supplies, binding.get("input_ports") or {},
-                                          set((binding.get("port_map") or {}).values()))
+                                          set(binding.get("supply_bond_ports") or ()))
     folder = Path(step.step_dir)
     log = simulate(step, state, serial_bench(step.config["DESIGN_NAME"], ports, chain, reset,
                                              bits, float(step.config["CLOCK_PERIOD"]), supplies, bridged), "scan")

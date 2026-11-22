@@ -1990,6 +1990,10 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         binding["input_ports"] = {port_map[port["name"]]: port["width"]
                                   for port in prepared.get("ports", [])
                                   if port["direction"] == "input" and port["name"] in port_map}
+        # The chip producer's supply bonds: pad terminals of supply pads, no logical port.
+        binding["supply_bond_ports"] = sorted({pad["port"] for pad in (prepared.get("pads") or {}).values()
+                                               if isinstance(pad, dict) and pad.get("is_supply_pad")
+                                               and isinstance(pad.get("port"), str)})
     else:
         from _specrtl_common import parse_rtl_ports
         _, chip_ports = parse_rtl_ports(netlist_text, chip)
