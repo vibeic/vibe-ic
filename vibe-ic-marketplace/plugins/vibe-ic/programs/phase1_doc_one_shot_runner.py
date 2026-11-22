@@ -34075,7 +34075,11 @@ def gen_l4_regmap(project: Path,
     _reg_row_re_rst_grid = re.compile(
         r"^[ \t]*\|\s*[`]{0,2}(?P<addr>0x[0-9A-Fa-f][0-9A-Fa-f_]{0,7})[`]{0,2}\s*\|"
         r"\s*[`]{0,2}(?P<name>[a-zA-Z_][\w\[\]]{0,40})[`]{0,2}\s*\|"
-        r"\s*(?P<access>(?:[MDUSH])?(?:R/?W1C|R/?W|RW|RO|WO|WARL|WLRL|R-W|N/A|R|W))\s*\|"
+        # A shadowed write (`RW-S`), a bare `W1C` and a read-only register
+        # with a write-one-to-clear bit (`RO/W1C`, `RO／W1C bit0`) are access
+        # tokens too; the whole cell must still be the token.
+        r"\s*(?P<access>(?:[MDUSH])?(?:RW-S|RO\s*[/／]\s*W1C"
+        r"(?:\s+(?i:bits?)\s*\d+(?::\d+)?)?|W1C|R/?W1C|R/?W|RW|RO|WO|WARL|WLRL|R-W|N/A|R|W))\s*\|"
         r"\s*(?P<desc>[^|]+?)\s*\|",
         re.MULTILINE,
     )
