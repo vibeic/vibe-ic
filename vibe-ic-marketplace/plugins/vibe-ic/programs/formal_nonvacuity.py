@@ -332,7 +332,7 @@ def antecedent_covers(design_il_text: str, src: str) -> tuple[str | None, dict]:
         words = line.split()
         if words[:1] == ["module"]:
             inside = words[1] == module
-        if inside and words == ["end"]:
+        if inside and line.rstrip() == "end":   # the module's own end (cells' ends are indented)
             out += added
             inside = False
         out.append(line)
