@@ -150,6 +150,12 @@ def functional_dir(project: Path) -> Path:
     return _pl.sim_full_stack_dir(project) / FUNCTIONAL_SUBDIR
 
 
+def case_run_dir(project: Path) -> Path:
+    """Per-case run directories: build/run logs, staged images and the
+    `TRACE_TOP` dumper, a second simulation top that is not a testbench."""
+    return functional_dir(project) / "run"
+
+
 def record_path(project: Path) -> Path:
     return functional_dir(project) / RECORD_NAME
 
@@ -1354,7 +1360,7 @@ def generate(project: Path, container: Optional[str] = None,
     except Exception:  # noqa: BLE001
         step4 = {}
     disp = dispatch or default_dispatch
-    run_root = fdir / "run"
+    run_root = case_run_dir(project)
 
     declared_names = {
         str(case.get("name") or case.get("id") or "") for case in cases
