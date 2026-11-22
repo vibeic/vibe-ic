@@ -1175,6 +1175,25 @@ def test_cell_iopath_delays_reach_the_grading_bench(tmp_path):
         pytest.fail(f"{report.get('status')}: {report.get('detail')}\n{golden}", pytrace=False)
 
 
+#: OpenSTA's own header: VOLTAGE/PROCESS/TEMPERATURE as (min::max), PROCESS a quoted string.
+OPENSTA_HEADER = ('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DATE "x") (VENDOR "Parallax") '
+                  '(PROGRAM "STA") (VERSION "2.6.0") (DIVIDER .) (VOLTAGE 5.000::5.000) '
+                  '(PROCESS "1.000::1.000") (TEMPERATURE 25.000::25.000) (TIMESCALE 1ns)\n')
+
+
+def test_an_opensta_header_does_not_stop_the_grading(tmp_path):
+    sdf = SDF_TEXT.replace(SDF_TEXT.split("\n", 1)[0] + "\n", OPENSTA_HEADER, 1)
+    assert '(PROCESS "1.000::1.000")' in grader.fill_sdf_triples(sdf, "TYPICAL")
+    report, golden = _sdf_grade(tmp_path, sdf.replace("(2.0::2.0) (2.0::2.0)", "(6.0::6.0) (6.0::6.0)"), 1000)
+    if report["status"] != "FAIL" or "fault-free replay does not match" not in report.get("detail", ""):
+        pytest.fail(f"{report.get('status')}: {report.get('detail')}\n{golden}", pytrace=False)
+
+
+def test_the_grader_uses_the_shared_sdf_filler():
+    import sdf_gate_sim
+    assert grader.fill_sdf_triples is sdf_gate_sim.fill_sdf_triples
+
+
 def test_an_empty_typical_slot_takes_the_agreeing_corner_values():
     assert grader.fill_sdf_triples("(IOPATH I Z (6.0::6.0) ())", "TYPICAL") == "(IOPATH I Z (6.0:6.0:6.0) ())"
     with pytest.raises(ValueError):

@@ -30,6 +30,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from sdf_gate_sim import fill_sdf_triples  # the one SDF triple filler (GLS, STIL replay, this grader)
+
 _PORT_DECL_RE = re.compile(r"^\s*(input|output|inout)\s*(?:wire\s*)?(\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*([^;]+);",
                            re.MULTILINE)
 
@@ -123,26 +125,6 @@ def branch_netlist(netlist_text, top, logic):
 
 
 _INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\s+(\S+)\s+(\S+)\s+((?:\([^()]*\)\s*){1,3})\)")
-
-
-def fill_sdf_triples(sdf_text, mtm):
-    """OpenSTA writes one corner's SDF as `(min::max)`, with the typical slot empty; Icarus then
-    applies nothing at TYPICAL. Fill the empty slot when the given values agree; a triple whose
-    selected slot is empty and whose other values differ cannot be read at `mtm` (raises)."""
-    pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
-
-    def fill(match):
-        parts = [part.strip() for part in match[1].split(":")]
-        if parts[pick]:
-            return match[0]
-        given = {part for part in parts if part}
-        if not given:
-            return match[0]                      # `()`: no delay given, as written
-        if len({float(part) for part in given}) != 1:
-            raise ValueError(f"SDF triple {match[0]} has no {mtm} value")
-        value = given.pop()
-        return f"({value}:{value}:{value})"
-    return re.sub(r"\(([^()]*:[^()]*:[^()]*)\)", fill, sdf_text)
 
 
 def interconnect_delays(sdf_text, mtm):
