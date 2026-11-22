@@ -276,6 +276,11 @@ def test_property_logic_is_never_a_mutant_wherever_it_is_written():
             "$past": cell("$dff", {"D": [16]}, {"Q": [17]}),                          # a sampled copy
             "\\a_demorgan": cell("$check", {"A": [16], "EN": [17]}, {}),
             "$dangling": cell("$not", {"A": [5]}, {"Y": [30]}),                         # read by nothing
+            # ~r5 shared by the optimiser: read by the design and by the property, written on the property's line
+            "$shared": {**cell("$not", {"A": [5]}, {"Y": [40]}), "attributes": {"src": "big.v:1208.20-1208.25"}},
+            "$use": cell("$xor", {"A": [40], "B": [6]}, {"Y": [20]}),
         }}}}
-    assert N.formal_only_cells(model) == {("big", c) for c in ("$not5", "$not6", "$or", "$rhs", "$lhs", "$eq", "$past")}
+    model["modules"]["big"]["cells"]["$or"]["attributes"] = {"src": "big.v:1208.12-1208.40"}
+    assert N.formal_only_cells(model) == {("big", c) for c in
+                                          ("$not5", "$not6", "$or", "$rhs", "$lhs", "$eq", "$past", "$shared")}
     assert N.mutation_cell("mutate -mode inv -module \\big -cell $eq -port Y -portbit 0") == ("big", "$eq")

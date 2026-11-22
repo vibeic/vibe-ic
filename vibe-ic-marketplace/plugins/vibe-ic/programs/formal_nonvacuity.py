@@ -14,7 +14,8 @@ detected here and needs its own reachability cover.
    wherever it is written: a cell whose every output feeds only formal cells
    or other such cells (helper wires, sampled copies, an assertion's own
    expression) is never a mutant, decided from the model's connectivity
-   (`formal_only_cells`). Cells in
+   (`formal_only_cells`); nor is a cell from a source line that wrote such
+   logic (the optimiser may share it with the design). Cells in
    the bound assertion's input cone are listed first, nearest first (growing
    `%ci` cones), then the rest of the design: a cell outside that cone cannot
    change the assertion, and a whole-design sample of a large design can miss
@@ -124,8 +125,23 @@ def formal_only_cells(model: dict) -> set[tuple[str, str]]:
                 if all(bit not in exported and readers.get(bit) and readers[bit] <= only for bit in bits):
                     only.add(name)
                     changed = True
-        found |= {(module, name.lstrip("\\")) for name in only if cells[name].get("type") not in FORMAL_CELLS}
+        # A cell the optimiser shared between property and design logic (opt_merge keeps one src)
+        # still comes from a property's source line: no cell from a line that wrote property logic.
+        lines = {span for name in only for span in _lines(cells[name])}
+        shared = {name for name, cell in cells.items() if name not in only and lines & set(_lines(cell))}
+        found |= {(module, name.lstrip("\\")) for name in only | shared if cells[name].get("type") not in FORMAL_CELLS}
     return found
+
+
+def _lines(cell: dict) -> list[tuple[str, int]]:
+    """(file, line) of every source line a cell's `src` attribute spans (pure)."""
+    lines = []
+    for part in str((cell.get("attributes") or {}).get("src", "")).split("|"):
+        match = re.fullmatch(r"(.+):(\d+)(?:\.\d+)?(?:-(\d+)(?:\.\d+)?)?", part.strip())
+        if match:
+            first, last = int(match[2]), int(match[3] or match[2])
+            lines += [(match[1], line) for line in range(first, last + 1)]
+    return lines
 
 
 def mutation_cell(line: str) -> tuple[str, str]:
