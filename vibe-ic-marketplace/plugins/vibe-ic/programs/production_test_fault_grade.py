@@ -1531,8 +1531,8 @@ def held_clock_flops(netlist_text, top, faults, logic):
 
 
 def reset_held_flops(netlist_text, top, faults, logic):
-    """{fault: [[instance, output pin, clock pin], ...]} for faults on an asynchronous set/reset pin of an
-    edge-triggered flip-flop with one clock pin and outputs that drive their nets alone.
+    """{fault: [[instance, output pin, clock pin], ...]} for faults on the only asynchronous set/reset pin of
+    an edge-triggered flip-flop with one clock pin and outputs that drive their nets alone.
 
     Such a fault can keep the flip-flop out of reset, so in a time-zero replay it stays unknown until a
     clock edge captures a value computed from that unknown -- possibly forever, while on silicon it has a
@@ -1552,7 +1552,9 @@ def reset_held_flops(netlist_text, top, faults, logic):
         cell, pins = cells[name]
         info = logic.get(cell, {})
         clocks = sorted(info.get("clock_inputs") or ())
-        if (pin not in (info.get("asynchronous_inputs") or ()) or not info.get("sequential") or len(clocks) != 1
+        # Only the cell's single set/reset pin: with a second one still working, silicon is at its power-up
+        # value only until that pin acts, which a constant forced to the first clock edge does not model.
+        if (set(info.get("asynchronous_inputs") or ()) != {pin} or not info.get("sequential") or len(clocks) != 1
                 or info.get("latch") is not False or info.get("statetable") or info.get("inouts")):
             continue
         outputs = [out for out in sorted(info.get("outputs", ())) if pins.get(out)]

@@ -29,8 +29,9 @@ this program asks a model checker, never a heuristic:
     than one clock net into its flip-flops, a negative-edge flip-flop, a latch,
     an undriven wire, a cell Yosys cannot model, or when the test set does not
     drive every asynchronous-control input to 0/1 at its first clock edge.
-    Each run includes control faults the simulator DETECTED: each must come
-    back with a counterexample, otherwise no proof of the run is used.
+    Each run includes control faults the simulator DETECTED: each must get a
+    counterexample from dprove itself (not the first-cycle check), otherwise no
+    proof of the run is used.
 
 Usage: sequential_untestable_proof.py --netlist N --top T --liberty L [--liberty L2]
        --program expanded.json --clock clk --fault 'inst.PIN sa1' ... [--json OUT]
@@ -155,7 +156,7 @@ def miter_source(top, inputs, outputs, held, fault, clock):
 
 
 def prove(fault, work, netlist_text, top, liberties, inputs, outputs, held, outputs_of, clock,
-          yosys="yosys", abc="yosys-abc"):
+          yosys="yosys", abc="yosys-abc", control=False):
     work.mkdir(parents=True, exist_ok=True)
     faulty = _inject(netlist_text, top, fault, outputs_of)
     (work / "good.v").write_text(netlist_text)
@@ -186,11 +187,14 @@ def prove(fault, work, netlist_text, top, liberties, inputs, outputs, held, outp
         return {"fault": fault, "verdict": "refused", "detail": "Yosys could not build the miter; see yosys.log."}
     # Cycle 0 (outputs while the first reset is held, before its clock edge, from any power-up
     # state) is checked exactly by a one-frame BMC of the unsimulated miter.
+    # A control skips it: a control must be decided by the stage that can answer "untestable".
     first = subprocess.run([abc, "-c", "read_aiger cycle0.aig; bmc3 -F 1 -v"], cwd=work, capture_output=True, text=True)
     (work / "abc_cycle0.log").write_text(first.stdout + first.stderr)
-    if CEX_RE.search(first.stdout) or "Output 0 of miter" in first.stdout:
+    if control:
+        pass
+    elif CEX_RE.search(first.stdout) or "Output 0 of miter" in first.stdout:
         return {"fault": fault, "verdict": "testable", "engine": "ABC bmc3 (first cycle)", "abc_exit": first.returncode}
-    if not re.search(r"No output asserted in 1 frames", first.stdout):
+    if not control and not re.search(r"No output asserted in 1 frames", first.stdout):
         return {"fault": fault, "verdict": "undecided", "engine": "ABC bmc3 (first cycle)", "abc_exit": first.returncode}
     run = subprocess.run([abc, "-c", "read_aiger miter.aig; print_stats; dprove -v"], cwd=work,
                          capture_output=True, text=True)
@@ -286,20 +290,22 @@ def run(netlist, top, liberties, program, clock, faults, controls, work, *, jobs
     outputs_of = {cell: set(info.get("outputs", ())) for cell, info in logic.items()}
     work = Path(work)
 
-    def one(item):
+    def one(item, control=False):
         index, fault = item
         try:
-            return prove(fault, work / f"f{index:05d}", text, top, liberties, inputs, outputs, held, outputs_of, clock)
+            return prove(fault, work / f"f{index:05d}", text, top, liberties, inputs, outputs, held, outputs_of, clock,
+                         control=control)
         except (OSError, ValueError) as exc:
             return {"fault": fault, "verdict": "refused", "detail": str(exc)}
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        checked = list(pool.map(one, enumerate(controls)))
-        bad = [c for c in checked if c["verdict"] != "testable"]
+        checked = list(pool.map(lambda item: one(item, control=True), enumerate(controls)))
+        # A control counts only with a counterexample from dprove itself, the stage that proves.
+        bad = [c for c in checked if c["verdict"] != "testable" or c.get("engine") != "ABC dprove"]
         if not controls or bad:
             return {"status": "NOT_MEASURED", "untestable": [], "results": checked, "held_first_cycle": held,
                     "detail": ("No detected control fault to check the miter." if not controls else
-                               f"{len(bad)} control faults the simulator detected did not come back testable; "
+                               f"{len(bad)} control faults the simulator detected got no dprove counterexample; "
                                "no proof of this run is used.")}
         results = list(pool.map(one, enumerate(faults, start=len(controls))))
     return {"status": "PASS", "engine": "Yosys read_liberty miter + ABC dprove", "held_first_cycle": held,

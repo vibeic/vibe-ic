@@ -415,3 +415,11 @@ def test_a_flop_kept_out_of_reset_is_graded_at_each_power_up_value_in_icarus(tmp
     # never toggled: a flop that powered up at 0 is the good flop
     _, held, (upgraded, refused) = grade("never", [(1, "00"), (0, "00"), (1, "00"), (0, "00"), (0, "00")])
     assert "f0.RN sa1" not in upgraded and refused.get("f0.RN sa1", "").startswith("state 0")
+
+
+def test_a_flop_with_a_second_set_reset_pin_is_not_released_at_its_first_edge():
+    # silicon leaves the power-up value as soon as the other pin acts; a constant forced to the edge is not that
+    logic = {**SEQ_LOGIC, "DFFRS": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D", "RN", "SETN"}}, **_FF,
+                                    "asynchronous_inputs": {"RN", "SETN"}}}
+    two = _seq("BUF ob (.I(n), .Z(q));", "DFFRS f0 (.CLK(ck), .D(d), .RN(a), .SETN(a), .Q(n));")
+    assert grader.reset_held_flops(two, "chip", ["f0.RN sa1", "f0.SETN sa1"], logic) == {}
