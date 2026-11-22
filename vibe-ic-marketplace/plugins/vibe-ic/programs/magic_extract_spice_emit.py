@@ -148,6 +148,10 @@ class MagicResimExtractOptions:
         independent of Magic's minimum-delay cutoff.
     `extresist_mindelay_ps`: optional native `extresist mindelay` cutoff in ps.
         None preserves Magic's default; 0 retains sub-picosecond RC networks.
+    `extresist_segments`: run `extresist segments` in place of `extresist
+        all`: the same extraction, unsimplified, that also writes
+        `<cell>.res.geom.jsonl` (every resistor segment with its layer, exact
+        width/length or via cut array, and the node names ext2spice emits).
     """
     cthresh: float = 0.0
     rthresh: object = 0
@@ -156,6 +160,7 @@ class MagicResimExtractOptions:
     extresist: bool = True
     extresist_threshold_mohm: int = 0
     extresist_mindelay_ps: Optional[float] = None
+    extresist_segments: bool = False
 
 
 def _rthresh_token(value: object) -> str:
@@ -253,7 +258,7 @@ def build_extraction_tcl(
         out.append(f"extresist threshold {int(opts.extresist_threshold_mohm)}")
         if opts.extresist_mindelay_ps is not None:
             out.append(f"extresist mindelay {opts.extresist_mindelay_ps:g}")
-        out.append("extresist all")
+        out.append("extresist segments" if opts.extresist_segments else "extresist all")
     if opts.ext2spice_scale_off:
         out.append("ext2spice scale off")
     # `ext2spice lvs` wraps the netlist in a .subckt with the block's ports
