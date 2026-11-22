@@ -722,9 +722,20 @@ def test_incomplete_a06_a07_adopt_exact_retained_native_studies_without_duplicat
     if source == "sidecar":
         (project / "phase3/analog/stage/measurement_studies.json").write_text(json.dumps([entry]))
         config = {}
-    result = sim.run_step("A06", project, {"name": "stage"}, _options(config=config), _never)
+    launched = []
+
+    def calibration_only(program, argv, **kwargs):
+        # The retained study is adopted, never re-run; only the known-stimulus
+        # calibration of its bench (a different, ideal-reference run) may launch.
+        launched.append(program)
+        if program != "analog_bound_measurements.py" or "--calibrate" not in argv:
+            raise AssertionError("a native producer must not have been launched")
+        return {"returncode": 2}
+    result = sim.run_step("A06", project, {"name": "stage"}, _options(config=config), calibration_only)
+    assert launched == ["analog_bound_measurements.py"]
     assert result["status"] == "NOT_MEASURED"
     assert result["metrics"]["vout"] == 1.2 and result["metrics"]["iq"] == 20
+    assert "known_stimulus_calibration" not in result["metrics"]
     assert result["metrics"]["source_measurement_coverage"]["missing"] == ["dropout", "psrr"]
     if source == "previous":
         entry.pop("result")

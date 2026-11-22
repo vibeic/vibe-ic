@@ -1238,7 +1238,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if str(step).upper() == "A06":
             replay = write_decoder_replay(control, control_path)
             row["outputs"].append(replay["receipt"]["path"])
-            from analog_measurement_calibration import incremental_calibration
+            from analog_bound_measurements import incremental_calibration
             row["calibration"] = incremental_calibration(control, replay["decoded"])
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row

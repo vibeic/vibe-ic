@@ -160,8 +160,8 @@ current needs a transient window.
 
 A bench is trusted only after it recovers the known answer of a reference
 that does not share its code: bit-exact for sampled-data loops, the solver
-tolerance for continuous `.meas` (`analog_measurement_calibration.py`, the
-A06 `known_stimulus_calibration` count). For an incremental delta-sigma
+tolerance for continuous `.meas` (`analog_bound_measurements.py --calibrate` and
+`incremental_calibration`, the A06 `known_stimulus_calibration` count). For an incremental delta-sigma
 capture, the decisions the bench samples from its first native conversion
 must equal Schreier's `simulateDSM` (python-deltasigma) on the declared loop
 equations with the same held input; the plugin's own recurrence is not an

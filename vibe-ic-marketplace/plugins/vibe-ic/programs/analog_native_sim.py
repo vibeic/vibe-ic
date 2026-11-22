@@ -864,10 +864,10 @@ def _bound_studies(project, name, config, options, run, step):
                 continue
             destination = _attempt(project, step + "-calibration", name)
             report = destination / "calibration.json"
-            execution = run("analog_measurement_calibration.py", [str(project), "--netlist", str(netlist),
+            execution = run("analog_bound_measurements.py", [str(project), "--netlist", str(netlist),
                 "--testbench", str(template), "--bindings", str(bindings_path), "--out", str(destination),
-                "--container", str(options.get("container", "")), "--image", str(options.get("image", ""))],
-                outputs=[str(report)])
+                "--container", str(options.get("container", "")), "--image", str(options.get("image", "")),
+                "--calibrate"], outputs=[str(report)])
             executions.append(execution)
             calibration = _read(report) or {"status": "NOT_MEASURED", "detail": "calibration produced no report"}
             calibrations.append(calibration)

@@ -12,7 +12,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import analog_measurement_calibration as calibration
+import analog_bound_measurements as calibration
 
 HIGH, LOW, U = 1.1, 0.1, 0.2137
 
