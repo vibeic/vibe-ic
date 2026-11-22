@@ -254,3 +254,13 @@ def test_a_global_supply_name_in_the_pad_netlist_counts_as_connected(tmp_path):
     l9["macros"] = {"PADA": {"spice": "pads.spice"}}
     report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
     assert report["supply_pins_not_connected_in_netlist"] == {"PADA": ["vdd"]}
+
+
+def test_review_r2_case_of_a_supply_name_in_the_body_does_not_drop_it(tmp_path):
+    """SPICE node names are case-insensitive: a body that writes IOVDD ties the port iovdd."""
+    (tmp_path / "pads.spice").write_text(
+        ".subckt PADA pad padres vdd vss iovdd iovss\nD1 pad IOVDD DIO\nD2 vdd pad DIO\n.ends\n")
+    l9, l21 = adc_like()
+    l9["macros"] = {"PADA": {"spice": "pads.spice"}}
+    report = seq.analyse(l9, l21, [SILENT], project=tmp_path)
+    assert report["status"] == "NOT_MEASURED" or not report["supply_pins_not_connected_in_netlist"], report

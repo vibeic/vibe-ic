@@ -141,7 +141,10 @@ def _tolerant(cell, tables):
 
 
 def _netlist_pins(path, master):
-    """(subckt ports, ports an element inside touches (a global `pin!` counts), element count), or None."""
+    """(subckt ports, ports an element inside touches, element count), or None.
+
+    SPICE names are case-insensitive, so ports and node words are lower-cased; a global
+    `pin!` counts as touching `pin`."""
     try:
         text = re.sub(r"\n[ \t]*\+", " ", Path(path).read_text(errors="ignore"))
     except OSError:
@@ -152,13 +155,13 @@ def _netlist_pins(path, master):
         if not words or words[0].startswith("*"):
             continue
         head = words[0].lower()
-        if head == ".subckt" and len(words) > 1 and words[1] == master:
-            ports, inside = [word for word in words[2:] if "=" not in word], True
+        if head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
+            ports, inside = [word.lower() for word in words[2:] if "=" not in word], True
         elif inside and head == ".ends":
             break
         elif inside and not head.startswith("."):
             elements += 1
-            used.update(word.removesuffix("!") for word in words[1:] if "=" not in word)
+            used.update(word.lower().removesuffix("!") for word in words[1:] if "=" not in word)
     return (ports, used & set(ports), elements) if ports is not None else None
 
 
@@ -214,20 +217,20 @@ def analyse(l9, l21, tables=None, project=None):
             unread.append(f"{cell['name']} ({cell['master']}: no declared SPICE view)")
             continue
         found = _netlist_pins(Path(project or ".") / spice, cell["master"])
-        if found is None or not set(cell["connections"]) <= set(found[0]):
+        if found is None or not {pin.lower() for pin in cell["connections"]} <= set(found[0]):
             unread.append(f"{cell['name']} ({cell['master']}: {spice})")
             continue
         if not found[2]:
             unread.append(f"{cell['name']} ({cell['master']}: {spice} has no element, a black-box view)")
             continue
-        dropped = sorted(pin for pin in supply_pins[cell["name"]] if pin not in found[1])
+        dropped = sorted(pin for pin in supply_pins[cell["name"]] if pin.lower() not in found[1])
         signals = [pin for pin, net in cell["connections"].items() if net not in supplies and net not in grounds]
         if signals and dropped and len(dropped) == len(supply_pins[cell["name"]]):
             unread.append(f"{cell['name']} ({cell['master']}: {spice} connects none of its supply pins)")
             continue
         if dropped:
             unconnected[cell["master"]] = dropped
-            supply_pins[cell["name"]] = {pin: net for pin, net in supply_pins[cell["name"]].items() if pin in found[1]}
+            supply_pins[cell["name"]] = {pin: net for pin, net in supply_pins[cell["name"]].items() if pin.lower() in found[1]}
     if unread:
         return {"status": "NOT_MEASURED", "reason": "declared cell netlist cannot be read or does not declare the "
                 "connected pins: " + ", ".join(unread)}
