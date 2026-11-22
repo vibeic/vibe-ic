@@ -844,13 +844,24 @@ def _functional_record(project, route, config=None):
     The native flow runs no full-stack functional producer, and on a pad-ring
     route the chip top exists only after chip preparation, so the release runs
     the producer itself: its own simulations, oracles and dispositions. Returns
-    its native step, or None when a record exists or no L10 seed is declared."""
+    its native step, or None when no L10 seed is declared. A record that already
+    exists (the final test-pattern replay converts the same seeds earlier) is not
+    produced again; its verdict is still this release's native step, so a failed
+    functional case FAILs the release as it does when the release produces it."""
     import full_stack_functional_tb as _fsf
-    if _fsf.record_path(project).is_file() or not _l10_test_pattern_ids(project):
+    if not _l10_test_pattern_ids(project):
         return None
-    target = route.get('delivery_target') if isinstance(route, dict) else None
-    rec = _fsf.generate(project, route='DIE' if target in {'gds', 'shippable_gds', 'foundry_handoff'}
-                        else 'HARDMACRO', model_resolver=_declared_model_resolver(config))
+    path = _fsf.record_path(project)
+    if path.is_file():
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            rec = {'reason': f'the functional record {path.name} is unreadable: {exc}'}
+        rec = rec if isinstance(rec, dict) else {'reason': f'the functional record {path.name} is not an object'}
+    else:
+        target = route.get('delivery_target') if isinstance(route, dict) else None
+        rec = _fsf.generate(project, route='DIE' if target in {'gds', 'shippable_gds', 'foundry_handoff'}
+                            else 'HARDMACRO', model_resolver=_declared_model_resolver(config))
     verdict = rec.get('verdict')
     return {'name': _fsf.PROGRAM, 'ran': True, 'exit_code': 1 if verdict == _fsf.FAIL else 0,
             'status': verdict if verdict in (_fsf.PASS, _fsf.FAIL) else 'NOT_MEASURED',

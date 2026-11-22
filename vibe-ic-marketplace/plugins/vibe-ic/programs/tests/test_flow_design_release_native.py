@@ -213,3 +213,27 @@ def test_the_chip_top_models_come_from_the_declared_native_pdk_models(tmp_path):
     files, why = resolve(tmp_path, {'TIE', 'UNKNOWN'}, None)
     assert files is None and 'UNKNOWN' in why
     assert generator._declared_model_resolver({})(tmp_path, {'TIE'}, None)[0] is None
+
+
+@pytest.mark.parametrize('verdict', ['FAIL', 'PASS'])
+def test_an_existing_functional_record_still_gives_the_release_its_verdict(tmp_path, monkeypatch, verdict):
+    """The final test-pattern replay (row 98) may produce the functional record
+    before the release; the release does not produce it again but still reports
+    its verdict, so a failed functional case FAILs the release as on main."""
+    import full_stack_functional_tb as fsf
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    docs = project / 'phase1/generated_docs'
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / 'L10_TEST_CASES.json').write_text(json.dumps({'test_cases': [{'id': 'case_3'}]}))
+    fsf.record_path(project).parent.mkdir(parents=True, exist_ok=True)
+    fsf.record_path(project).write_text(json.dumps({'verdict': verdict, 'reason': 'recorded by row 98'}))
+    monkeypatch.setattr(fsf, 'generate', lambda *a, **k: pytest.fail('the record was produced again'))
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
+    config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
+    result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
+        {'delivery_target': 'foundry_handoff'}, state=state, config=config))
+    produced = next(item for item in result.native_steps if item['name'] == fsf.PROGRAM)
+    assert produced['status'] == verdict and produced['detail'] == 'recorded by row 98'
+    if verdict == 'FAIL':
+        measurements = engine.measure(row['checks'], result.metrics, config, {'always': True}, project)
+        assert engine.evaluate(result, measurements) == 'FAIL', result
