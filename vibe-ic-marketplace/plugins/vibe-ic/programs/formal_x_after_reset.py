@@ -347,8 +347,13 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified)
     (work / "wrapper.sv").write_text(text)
     (work / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
+    # When every flop is reset, the strengthened property holds from release on
+    # and is inductive over one model step (two when the clock is lowered), so
+    # that is the depth asked; a design that needs more gets UNKNOWN here and the
+    # outputs-only proof decides. Not a time budget: SBY's status is final.
+    depth = (2 * cycles if clock else cycles) + (2 if clock else 1)
     deck = work / "x_after_reset_flop_lemmas.sby"
-    deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\n\n[script]\n"
+    deck.write_text(f"[options]\nmode prove\ndepth {depth}\n\n[engines]\nsmtbmc yices\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
                     "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{work / 'wrapper.sv'}\n")
@@ -356,7 +361,7 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=work)
     words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
     return {"status": words[0] if words else "NOT_MEASURED", "deck": deck, "proof": proof,
-            "flops": len(labels) - len(outputs), "completed": completed,
+            "flops": len(labels) - len(outputs), "depth": depth, "completed": completed,
             "reports": [script, model.with_suffix(".json"), work / "wrapper.sv", work / "known_signals.json", deck,
                         *sorted(proof.glob("*.txt"))]}
 
@@ -498,7 +503,7 @@ def prove(project, directory, commands, rtl_inputs):
              _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered))
     if lemma:
         reports += lemma["reports"]
-        row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops")}
+        row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops"), "depth": lemma.get("depth")}
     deck = output / "x_after_reset.sby"
     deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
@@ -584,7 +589,7 @@ def prove(project, directory, commands, rtl_inputs):
                  if "data" in fetch else "") + ".")
     if lemma and lemma["status"] == "PASS":
         detail += (f" Proven together with every flip-flop known ({lemma['flops']} flop signals), a stronger "
-                   "property, by SBY smtbmc k-induction.")
+                   f"property, by SBY smtbmc k-induction at depth {lemma['depth']}.")
     named = sorted(convention_resets(project) & set(levels))
     if named:
         detail += (" Resets held under convention flow/rtl_conventions.json#reset_port_naming "

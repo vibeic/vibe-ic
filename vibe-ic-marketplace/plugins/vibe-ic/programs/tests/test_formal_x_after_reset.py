@@ -72,7 +72,7 @@ def test_native_x_after_reset(tmp_path, defect):
     assert row["reset"] == {"levels": {"rst_n": 0}, "cycles": 1}
     # Fully reset: the flop-strengthened proof decides. The unreset spare flop
     # refutes the strengthened property, and the outputs-only proof decides.
-    assert row["flop_lemma_proof"]["status"] == ("FAIL" if defect else "PASS"), row
+    assert (row["flop_lemma_proof"]["status"] == "PASS") is (not defect), row
     assert row["checked_signals"] == 2, row
     if defect:
         assert row["unknown_after_reset"] and set(row["unknown_after_reset"]) <= {"o", "spare"}, row
