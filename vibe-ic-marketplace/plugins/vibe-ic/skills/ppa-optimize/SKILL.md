@@ -313,6 +313,22 @@ die area from 33,821.8 to 29,631 µm² (−12.4 %), and core area from 27,781.6 
 also recorded by the v1.41.35 repeat. Keep clock gating as the existing search axis;
 use the candidate's native power, footprint and original-limit results to decide adoption.
 
+## Captured rule — read the per-block power table before touching the RTL
+
+The workload power row writes `power-blocks.md` / `power-blocks.json` next to its `power.rpt`
+(programs/power_blocks.py: OpenSTA's own per-instance power, grouped into clock network, macros and
+pads, registers by bus name, combinational). Match the lever to the block that holds the loss:
+- On a pad-limited IC route the clock network and the I/O pads can exceed half of total power
+  (SHA256 sky130 IC, vectorless TT: clock network 37.6 %, pads 25.1 %, all 1581 register cells 33 %,
+  combinational 4.2 %). There, compact the placement before blaming the RTL: the die is set by the
+  pad ring, not by FP_CORE_UTIL, so cells spread at a low placement density lengthen every clock and
+  signal wire (2.66 mm average clock-sink wire on that chip). Placement density is a trial axis.
+- Clock gating removes idle register banks and the CTS sub-trees that feed them (SHA256 IC −21 %,
+  routing-stage vectorless). On the gated arm, re-check that the post-route reroute converges: on
+  SHA256 IC its global reroute ended with GRT-0116 congestion and every downstream row lost its State.
+- Input pads take the scenario's activity on the workload basis. A busy bus can make pad power larger
+  than OpenSTA's default input activity suggests (SHA256 IC: pads 1.97 → 4.56 mW once annotated).
+
 ## Captured rule — report what the normal entry delivers against the tools' best, with the die
 
 State the comparison as: the design the normal entry adopts (its Level and settings) against the
