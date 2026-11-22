@@ -133,16 +133,19 @@ def test_retained_step98_applicability_does_not_treat_missing_flags_as_false():
     assert inapplicable["unknown_applicability"] == []
 
 
-def test_publishing_discloses_implementation_decisions_from_feature_sources():
+def test_publishing_discloses_implementation_decisions_from_their_structured_record():
     row=result('r')
-    report={'steps':[row],'feature_sources':{
-        'requires_scan':'L20#/fields/scan_chains (scan added by implementation decision, d.json#/dft: <reason>)',
-        'requires_cts':'L8#/clock_domains'}}
+    report={'steps':[row],
+            'feature_sources':{'requires_scan':'L20#/fields/scan_chains (worded any way at all)',
+                               'requires_cts':'L8#/clock_domains'},
+            'implementation_decisions':{'requires_scan':{'status':'applied','source':'d.json#/dft','reason':'<reason>'}}}
     report['evidence_summary']=evidence_summary(report,{'steps':[dict(name='r')]})
     text=publishing_text(report)
-    assert 'Implementation decision (requires_scan): L20#/fields/scan_chains (scan added by implementation decision' in text
+    assert 'Implementation decision (requires_scan): applied - d.json#/dft: <reason>' in text
     assert 'requires_cts' not in text
     rendered=publishing_html(report)
     assert 'Implementation decision (requires_scan)' in rendered and '&lt;reason&gt;' in rendered
-    plain={'steps':[row]}; plain['evidence_summary']=report['evidence_summary']
-    assert 'Implementation decision' not in publishing_text(plain)
+    # prose alone, without the structured record, is not a disclosure source
+    prose={'steps':[row],'feature_sources':{'requires_scan':'scan added by implementation decision'}}
+    prose['evidence_summary']=report['evidence_summary']
+    assert 'Implementation decision' not in publishing_text(prose)

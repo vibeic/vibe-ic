@@ -146,7 +146,8 @@ def select_route(project: Path) -> dict:
         text, nature=proposal["entry_nature"], delivery_target=target)
 
 
-def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None) -> dict:
+def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
+                    decisions: dict | None = None) -> dict:
     names = set()
     expressions = [row["when"] for row in table["steps"]]
     expressions += [check["when"] for row in table["steps"] for check in row.get("checks", [])
@@ -240,11 +241,16 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         for name in ("requires_scan", "requires_dft"):
             sources[name] = (f"{sources.get(name, '')} (scan added by implementation decision, "
                              f"{decision.get('source')}: {decision.get('reason')})")
+            if decisions is not None:
+                decisions[name] = {"status": "applied", "source": decision.get("source"),
+                                   "reason": decision.get("reason")}
     elif (project / DECISIONS_REL).is_file() or l20_fields.get("scan_decision_refused"):
         refused = l20_fields.get("scan_decision_refused") or (
             f"{DECISIONS_REL}#/dft: not applied; the documents' scan declaration is unreadable or ambiguous")
         for name in ("requires_scan", "requires_dft"):
             sources[name] = f"{sources.get(name, '')} (implementation decision refused: {refused})"
+            if decisions is not None:
+                decisions[name] = {"status": "refused", "source": DECISIONS_REL + "#/dft", "reason": refused}
     observe("requires_security", "L23", "security_requirements_present", "secure_boot",
             "key_handling", "attack_surface", "side_channel_mitigation")
     observe("uses_macros", "L9", "hard_macros", "macro_instances", "macros")
@@ -1338,8 +1344,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             directory = project / "steps" / entry["name"]
             prepared[entry["name"]] = (ToolResult(**owner_session.result(directory, "phase1")),
                                         time.perf_counter() - before)
-    feature_sources = {}
-    features = design_features(project, route, table, sources=feature_sources)
+    feature_sources, implementation_decisions = {}, {}
+    features = design_features(project, route, table, sources=feature_sources,
+                               decisions=implementation_decisions)
     l20 = read_json(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json")
     dft_intent = l20.get("fields", l20)
     from signoff_inputs import answered_dft_intent
@@ -1391,6 +1398,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         nonlocal summary
         rows = [read_json(step_root / name / "result.json") for name in sorted(results, key=positions.get)]
         summary = {"route": route, "features": features, "feature_sources": feature_sources,
+                   "implementation_decisions": implementation_decisions,
                    "selected": len(selected), "selected_names": [row["name"] for row in selected],
                    "not_selected": [{"name": row["name"], "condition": row["when"],
                        "features": {node.id: features[node.id] for node in ast.walk(ast.parse(row["when"], mode="eval")) if isinstance(node, ast.Name)},

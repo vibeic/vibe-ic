@@ -143,10 +143,15 @@ def milestone_readiness(report, table, predicate):
 
 
 def implementation_decisions(report):
-    """(feature, source) for each selected feature whose source states an implementation decision
-    (a choice the flow made that the design documents did not declare), so the report discloses it."""
-    return [(name, source) for name, source in sorted((report.get("feature_sources") or {}).items())
-            if isinstance(source, str) and "implementation decision" in source]
+    """(feature, text) for each feature the flow decided by a recorded implementation decision
+    (a choice the design documents did not declare), from the report's structured
+    ``implementation_decisions`` record {feature: {status, source, reason}}, so the
+    report discloses it whatever the prose of the feature source says."""
+    found = []
+    for name, record in sorted((report.get("implementation_decisions") or {}).items()):
+        if isinstance(record, dict):
+            found.append((name, f"{record.get('status', 'applied')} - {record.get('source')}: {record.get('reason')}"))
+    return found
 
 
 def publishing_text(report):
