@@ -1,0 +1,177 @@
+"""Supply sequencing states: unprotected domain crossings counted from the declared connectivity."""
+import json
+
+import flow_engine as engine
+import flow_native_adapters as adapters
+import power_sequencing_states as seq
+
+SILENT = {"library": "padlib", "off_power_tolerant": [], "source": {"statement": "no off-power tolerance stated"}}
+
+
+def adc_like():
+    """A core block drives an output pad and reads an input pad; an LDO on iovdd feeds vldo."""
+    l9 = {"instances": [
+            {"name": "mod1", "master": "blk", "connections": {"vdd": "core", "vss": "vss", "vin": "in1", "bit_out": "out1"},
+             "ports": [{"name": "vdd", "direction": "inout"}, {"name": "vin", "direction": "input"},
+                       {"name": "bit_out", "direction": "output"}]},
+            {"name": "reg", "master": "ldo", "connections": {"vin": "iovdd", "vss": "vss", "vout": "vldo"},
+             "ports": [{"name": "vin", "direction": "inout"}, {"name": "vout", "direction": "output"}]}],
+          "pad_instances": [
+            {"name": "pad_out1", "master": "PADA",
+             "connections": {"vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "out1", "padres": "out1"}},
+            {"name": "pad_in1", "master": "PADA",
+             "connections": {"vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "in1", "padres": "in1"}}]}
+    l21 = {"power_domains": [{"name": "c", "power_net": "core", "ground_net": "vss"},
+                             {"name": "i", "power_net": "iovdd", "ground_net": "vss"},
+                             {"name": "l", "power_net": "vldo", "ground_net": "vss"}]}
+    return l9, l21
+
+
+def test_both_ramp_states_of_the_adc_shape_have_unprotected_crossings():
+    report = seq.analyse(*adc_like(), [SILENT])
+    assert report["status"] == "MEASURED"
+    assert report["external"] == ["core", "iovdd"] and report["derived"] == {"vldo": ["iovdd"]}
+    assert report["illegal_power_states"] == 2
+    core_only, io_only = report["states"]
+    assert core_only["on"] == ["core"]
+    into = {row["into"] for row in core_only["unprotected_crossings"]}
+    assert {"pad_out1.pad", "pad_in1.pad"} <= into  # core output into a pad on the off iovdd; board input too
+    assert io_only["on"] == ["iovdd", "vldo"]
+    assert "mod1.vin" in {row["into"] for row in io_only["unprotected_crossings"]}
+
+
+def test_a_tied_output_alias_is_driven_by_its_target_not_by_the_board():
+    l9, l21 = adc_like()
+    l9["ties"] = {"dout": "out1"}
+    l9["pad_instances"].append({"name": "pad_dout", "master": "PADA", "connections": {
+        "vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "dout", "padres": "dout"}})
+    io_only = seq.analyse(l9, l21, [SILENT])["states"][1]
+    assert not [row for row in io_only["unprotected_crossings"] if row["net"] == "out1"]
+    core_only = seq.analyse(l9, l21, [SILENT])["states"][0]
+    out = [row for row in core_only["unprotected_crossings"] if row["net"] == "out1"]
+    assert {row["into"] for row in out} == {"pad_out1.pad", "pad_dout.pad"}
+    assert all(row["driven_by"] == ["mod1.bit_out"] for row in out)
+
+
+def test_signal_crossing_between_single_supply_cells_is_analysed():
+    l9 = {"instances": [
+        {"name": "a", "master": "x", "connections": {"vdd": "s1", "y": "n"},
+         "ports": [{"name": "vdd", "direction": "inout"}, {"name": "y", "direction": "output"}]},
+        {"name": "b", "master": "z", "connections": {"vdd": "s2", "a": "n"},
+         "ports": [{"name": "vdd", "direction": "inout"}, {"name": "a", "direction": "input"}]}]}
+    report = seq.analyse(l9, {"power_domains": [{"name": "1", "power_net": "s1"}, {"name": "2", "power_net": "s2"}]}, [])
+    assert report["illegal_power_states"] == 2
+    kinds = [{row["kind"] for row in state["unprotected_crossings"]} for state in report["states"]]
+    assert kinds == [{"back_power"}, {"floating_input"}]
+
+
+def test_a_library_statement_of_off_power_tolerance_clears_the_pad():
+    l9, l21 = adc_like()
+    tolerant = {**SILENT, "off_power_tolerant": [{"cells": ["PADA"], "citation": {"doc": "x.pdf", "lines": "3"}}]}
+    report = seq.analyse(l9, l21, [tolerant])
+    core_only = report["states"][0]
+    assert all(not row["into"].startswith("pad_") for row in core_only["unprotected_crossings"])
+    assert any(row["cleared_by"]["kind"] == "library statement" for row in core_only["cleared_crossings"])
+
+
+def test_a_declared_isolation_strategy_alone_clears_nothing():
+    l9, l21 = adc_like()
+    l21["isolation_cells"] = [{"name": "iso", "elements": ["mod1", "pad_out1", "pad_in1"]}]
+    report = seq.analyse(l9, l21, [SILENT])
+    assert report["illegal_power_states"] == 2
+    assert not any(state["cleared_crossings"] for state in report["states"])
+
+
+DOMAINS = {"power_domains": [{"name": "1", "power_net": "s1", "ground_net": "vss"},
+                             {"name": "2", "power_net": "s2", "ground_net": "vss"}]}
+
+
+def _blk(name, supply, ports, connections):
+    return {"name": name, "master": "blk", "connections": {"vdd": supply, "vss": "vss", **connections},
+            "ports": [{"name": "vdd", "direction": "inout"}, *ports] if ports is not None else None}
+
+
+def test_undeclared_port_directions_leave_the_count_not_measured():
+    l9 = {"instances": [_blk("p", "s1", None, {"y": "n"}), _blk("q", "s2", None, {"a": "n"})]}
+    report = seq.analyse(l9, DOMAINS, [])
+    assert report["status"] == "NOT_MEASURED"
+    assert "p.y" in report["reason"] and "q.a" in report["reason"]
+
+
+def test_a_cell_on_an_undeclared_supply_leaves_the_count_not_measured():
+    l9 = {"instances": [_blk("p", "s1", [], {}), _blk("q", "s2", [], {}),
+                        _blk("b", "avdd", [{"name": "a", "direction": "input"}], {"a": "in0"})],
+          "pad_instances": [{"name": "pad_in0", "master": "PADX", "connections": {"pad": "in0"}}]}
+    l21 = {**DOMAINS, "hard_macro_supplies": [{"master": "blk", "pin": "vdd", "rail": "avdd"}]}
+    report = seq.analyse(l9, l21, [])
+    assert report["status"] == "NOT_MEASURED"
+    assert "b.vdd" in report["reason"] and "pad_in0" in report["reason"]
+
+
+def test_declaring_the_receiver_itself_as_isolation_does_not_clear_it():
+    l9 = {"instances": [_blk("p", "s1", [{"name": "y", "direction": "output"}], {"y": "n"}),
+                        _blk("q", "s2", [{"name": "a", "direction": "input"}], {"a": "n"})]}
+    l21 = {**DOMAINS, "isolation_cells": [{"name": "iso", "elements": ["q"]}]}
+    report = seq.analyse(l9, l21, [])
+    assert report["status"] == "MEASURED" and report["illegal_power_states"] == 2
+
+
+def test_a_declared_order_removes_the_states_it_excludes():
+    l9, l21 = adc_like()
+    l21["power_sequence"] = {"power_up_order": ["iovdd", "core"], "power_down_order": ["core", "iovdd"]}
+    report = seq.analyse(l9, l21, [SILENT])
+    assert report["states_analysed"] == 1
+    assert report["states"][0]["on"] == ["iovdd", "vldo"]
+    # the board still drives in1 into the core-off modulator in that state
+    assert report["illegal_power_states"] == 1
+    l21["power_sequence"]["chip_inputs_driven"] = "after_power_up"
+    report = seq.analyse(l9, l21, [SILENT])
+    # iovdd first, inputs only after power-up: nothing drives into the core-off cells in that state
+    assert report["illegal_power_states"] == 0
+    assert report["states"][0]["unprotected_crossings"] == []
+
+
+def test_no_intermediate_state_is_never_measured():
+    l9 = {"instances": [{"name": "m", "master": "x", "connections": {"vdd": "core"}}]}
+    report = seq.analyse(l9, {"power_domains": [{"name": "c", "power_net": "core"}]}, [SILENT])
+    assert report["status"] == "NOT_MEASURED"
+    l9, l21 = adc_like()
+    l9["instances"][1]["connections"]["vin"] = "core"
+    l9["pad_instances"] = []
+    l21["power_domains"] = [l21["power_domains"][0], l21["power_domains"][2]]  # core and the vldo it feeds
+    report = seq.analyse(l9, l21, [SILENT])
+    assert report["status"] == "NOT_MEASURED" and "no intermediate supply state" in report["reason"]
+
+
+def test_shipped_ihp_io_table_states_no_tolerance_and_cites_its_documents():
+    table = next(row for row in seq.libraries() if row["library"] == "sg13g2_io")
+    assert table["off_power_tolerant"] == []
+    assert table["source"]["commit"] and table["source"]["documents"]
+
+
+def _row_result(tmp_path, l9, l21):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({"top_module": "core_top", **l9}))
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"fields": l21}))
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "power_intent_and_domain_rules")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    native = engine.ToolResult(**adapters.execute(tmp_path, directory, row["tool"], {}))
+    return native, engine.evaluate(native, engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True}))
+
+
+def test_row_fails_on_unprotected_crossings(tmp_path):
+    native, status = _row_result(tmp_path, *adc_like())
+    assert native.metrics["illegal_power_states"] == 2
+    assert status == "FAIL"
+
+
+def test_row_passes_only_when_no_reachable_state_has_a_crossing(tmp_path):
+    l9, l21 = adc_like()
+    l21["power_sequence"] = {"power_up_order": ["iovdd", "core"], "power_down_order": ["core", "iovdd"],
+                             "chip_inputs_driven": "after_power_up"}
+    native, status = _row_result(tmp_path, l9, l21)
+    assert native.metrics["illegal_power_states"] == 0
+    assert status == "PASS"
