@@ -554,7 +554,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `post_route_signoff_corner_check` | any | — | Step-23 multi-corner sign-off SLACK gate. |
 | `power_domain_signal_crossing_check` | any | — | M2 gate (DERIVATION engine). |
 | `power_report_check` | any | — | Power report check — wrapper for eda_report_audit --mode power. |
-| `power_sequencing_states` | any | — | Supply power-up/power-down states of an always-on multi-supply design. |
+| `power_sequencing_states` | any | — | Supply power-up/power-down states and the domain crossings that are unprotected in them. |
 | `ppa_area_threshold_check` | any | — | v1.0 plugin gate (ORGANIC #729). |
 | `ppa_pnr_search_space` | any | — | the PLACE-AND-ROUTE search space, MEASURED against the runner that would have to apply it. |
 | `production_test_fault_grade` | any | — | Fault-grade a complete production pattern set at the chip pins. |
@@ -1320,7 +1320,7 @@ _(no programs in this group)_
 - `post_route_signoff_corner_check` — Step-23 multi-corner sign-off SLACK gate.
 - `power_domain_signal_crossing_check` — M2 gate (DERIVATION engine).
 - `power_report_check` — Power report check — wrapper for eda_report_audit --mode power.
-- `power_sequencing_states` — Supply power-up/power-down states of an always-on multi-supply design.
+- `power_sequencing_states` — Supply power-up/power-down states and the domain crossings that are unprotected in them.
 - `ppa_area_threshold_check` — v1.0 plugin gate (ORGANIC #729).
 - `ppa_pnr_search_space` — the PLACE-AND-ROUTE search space, MEASURED against the runner that would have to apply it.
 - `production_test_fault_grade` — Fault-grade a complete production pattern set at the chip pins.

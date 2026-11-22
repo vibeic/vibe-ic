@@ -10475,7 +10475,8 @@ def _emit_l19_to_l23_skeletons(project: Path) -> List["LDocResult"]:
         apply_declared_fields(
             l21.setdefault("fields", {}), _load_extracted_docs_for_post_pass(project),
             _issue3234_position_is_current,
-            {"power_domains": list, "power_rails": list, "hard_macro_supplies": list},
+            {"power_domains": list, "power_rails": list, "hard_macro_supplies": list,
+             "power_sequence": dict},
             l21.setdefault("extraction_evidence", {}))
         _stamp.dump(l21_path, l21)
     try:

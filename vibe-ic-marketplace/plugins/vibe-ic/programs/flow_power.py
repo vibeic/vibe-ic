@@ -24,18 +24,18 @@ def intent(project, directory, tool):
     process = commands.run([*arguments, "--json", report])
     import power_sequencing_states as sequencing
     states_report = directory / "power_sequencing_states.json"
-    states = {"program": "power_sequencing_states", **sequencing.analyse(*sequencing.design_inputs(project), project=project)}
+    states = {"program": "power_sequencing_states", **sequencing.analyse(*sequencing.design_inputs(project))}
     states_report.write_text(__import__("json").dumps(states, indent=2) + "\n")
     measured = states["status"] == "MEASURED"
-    detail = (f"Supply sequencing: {states['illegal_power_states']} illegal of {states['states_analysed']} "
-              "intermediate supply states." if measured
+    detail = (f"Supply sequencing: {states['illegal_power_states']} of {states['states_analysed']} intermediate "
+              "supply states have unprotected domain crossings." if measured
               else "Supply sequencing NOT_MEASURED: " + states["reason"] + ".")
     result = commands.result(metrics={"illegal_power_states": states["illegal_power_states"]} if measured else {},
         reports=[*([report] if report.is_file() else []), states_report], detail=detail)
     status = "NOT_MEASURED" if process is None or process.returncode == 2 else "FAIL" if process.returncode else "PASS"
     result["native_steps"] = [{"name": "l21_to_upf_emit", "ran": process is not None,
                                "exit_code": process.returncode if process else None, "status": status},
-                              {"name": "power_sequencing_states", "ran": True, "exit_code": 0 if measured else 2,
+                              {"name": "power_sequencing_states", "ran": True,
                                "status": ("FAIL" if states["illegal_power_states"] else "PASS") if measured
                                else "NOT_MEASURED"}]
     return result

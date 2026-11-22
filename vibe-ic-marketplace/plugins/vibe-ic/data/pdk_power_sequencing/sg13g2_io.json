@@ -1,11 +1,6 @@
 {
   "library": "sg13g2_io",
-  "cells": [
-    "sg13g2_Corner",
-    "sg13g2_Filler*",
-    "sg13g2_IOPad*"
-  ],
-  "forbidden_states": [],
+  "off_power_tolerant": [],
   "source": {
     "repository": "https://github.com/vibeic/IHP-Open-PDK",
     "commit": "b64740ecd3d63a4e48eef9f2f1e952fc7f8afe5b",
@@ -52,6 +47,6 @@
         "lines": "all pages"
       }
     ],
-    "statement": "The sg13g2_io library documents and the SG13G2 process specification state no supply power-up or power-down sequencing constraint between the IO cells' core (vdd/vss) and IO (iovdd/iovss) supplies; every on/off combination of those supplies is therefore a state the PDK does not forbid."
+    "statement": "The sg13g2_io library documents and the SG13G2 process specification state no power-off (fail-safe) tolerance for any IO cell: none says a pad may be driven, or may drive, while its vdd or iovdd supply is off. No IO cell is therefore treated as off-power tolerant; silence is not tolerance."
   }
 }
