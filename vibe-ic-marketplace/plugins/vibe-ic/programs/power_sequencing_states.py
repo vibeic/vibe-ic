@@ -69,7 +69,7 @@ def _supplies(l9, l21):
                               for row in domains if row.get("supply") or row.get("power_net") or row.get("rail")))
 
 
-def _cells(l9, supplies):
+def _cells(l9, supplies, l21=None):
     """(name, master, {pin: supply}) for every placed cell touching a supply."""
     cells = []
     for row in [*(l9.get("instances") or []), *(l9.get("pad_instances") or [])]:
@@ -78,10 +78,11 @@ def _cells(l9, supplies):
         pins = {pin: net for pin, net in (row.get("connections") or {}).items() if net in supplies}
         cells.append((str(row.get("name")), str(row.get("master")), pins, row))
     auxiliary = {}
-    for row in l9.get("hard_macro_supplies") or []:
+    for row in [*(l9.get("hard_macro_supplies") or []), *((l21 or {}).get("hard_macro_supplies") or [])]:
         if isinstance(row, dict) and row.get("rail") in supplies:
             auxiliary.setdefault(str(row["master"]), {})[str(row["pin"])] = row["rail"]
-    cells.extend((master, master, pins, {}) for master, pins in auxiliary.items())
+    placed = {master for _name, master, _pins, _row in cells}
+    cells.extend((master, master, pins, {}) for master, pins in auxiliary.items() if master not in placed)
     return cells
 
 
@@ -114,7 +115,7 @@ def analyse(l9, l21, tables=None):
     supplies = _supplies(l9, l21)
     if len(supplies) < 2:
         return {"status": "NOT_MEASURED", "reason": "fewer than two declared supplies; no supply sequencing state"}
-    cells = _cells(l9, supplies)
+    cells = _cells(l9, supplies, l21)
     derived = _derived(cells, supplies)
     external = [net for net in supplies if net not in derived]
     undriven = [net for net, sources in derived.items() if not sources]

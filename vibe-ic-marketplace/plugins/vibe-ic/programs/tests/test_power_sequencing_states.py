@@ -34,6 +34,16 @@ def test_two_external_supplies_and_a_regulated_one():
     assert report["rule_sources"]["PADIN"]["kind"] == "library"
 
 
+def test_pad_ring_auxiliary_cells_from_l21_are_judged():
+    l9, l21 = design()
+    l21["hard_macro_supplies"] = [{"master": "CORNER", "pin": "vdd", "rail": "core"},
+                                  {"master": "CORNER", "pin": "iovdd", "rail": "io"}]
+    report = seq.analyse(l9, l21, [LIBRARY])
+    assert report["status"] == "NOT_MEASURED" and "CORNER" in report["reason"]
+    report = seq.analyse(l9, l21, [{**LIBRARY, "cells": ["PAD*", "CORNER"]}])
+    assert report["rule_sources"]["CORNER"]["kind"] == "library"
+
+
 def test_a_cited_forbidden_state_is_counted():
     l9, l21 = design()
     rule = {**LIBRARY, "forbidden_states": [{"on": ["iovdd"], "off": ["vdd"]}]}
