@@ -107,6 +107,46 @@ endmodule
     assert row["unknown_after_reset"] == (["q"] if observable else []), result
 
 
+@pytest.mark.parametrize("observable", [False, True])
+def test_native_undriven_net_is_x(tmp_path, observable):
+    """An undriven net is X: every flop is reset, yet the output reads the net at cycle 40."""
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(f"""module dut(input clk, rst_n, output reg o);
+  reg [5:0] cnt;
+  wire w;
+  always @(posedge clk or negedge rst_n) if (!rst_n) cnt <= 0; else if (cnt != 6'd63) cnt <= cnt + 1;
+  always @(posedge clk or negedge rst_n) if (!rst_n) o <= 0; else o <= (cnt == 6'd40) ? {"w" if observable else "1'b1"} : 1'b0;
+endmodule
+""")
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == ("FAIL" if observable else "PASS"), result
+    assert row["unknown_after_reset"] == (["o"] if observable else []), result
+
+
+def test_native_lemma_error_falls_back_to_the_outputs_only_proof(tmp_path, monkeypatch):
+    _native()
+    import formal_x_after_reset
+    from flow_native_adapters import Commands
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("lemma broke")
+
+    monkeypatch.setattr(formal_x_after_reset, "_flop_lemma_proof", broken)
+    rtl = _project(tmp_path, defect=True)
+    work = tmp_path / "native"
+    work.mkdir()
+    row = formal_x_after_reset.prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["flop_lemma_proof"]["status"] == "NOT_MEASURED" and "lemma broke" in row["flop_lemma_proof"]["error"], row
+    assert row["status"] == "FAIL" and row["native_status"] == "FAIL", row
+
+
 def test_native_unreset_control_flop_still_fails_at_its_output(tmp_path):
     """A mode flop left out of the reset holds its power-up value and steers an output: FAIL."""
     _native()
