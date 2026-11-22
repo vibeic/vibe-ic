@@ -9,18 +9,22 @@ this program asks a model checker, never a heuristic:
 
   * MITER. The final netlist twice -- fault-free and with the one fault -- built
     from the cells' own Liberty functions (Yosys `read_liberty`), the same chip
-    inputs into both, every output the tester observes compared. Every
-    flip-flop of both copies starts at an arbitrary value (power-up). In the
+    inputs into both, every output Yosys elaborates on the top module compared
+    (a difference from the netlist reader's ports refuses the run). In the
     first clock cycle each input that reaches an asynchronous set/reset pin is
     held at the value the test set drives there at its first rising clock edge
     (the test's own reset sequence, read from the expanded pattern set, never
-    assumed); after that every input is free.
-  * ENGINE. ABC `dprove` (signal correspondence, retiming, fraiging, BMC and
-    PDR) on the AIGER miter. A fault is untestable only when ABC reports the
-    miter output can never be 1 ("Property proved" / "Networks are
-    equivalent"). A counterexample means testable; anything else -- undecided,
-    a tool error, an unreadable transcript -- leaves the fault unclassified.
-    No time limit is set here; the engine's own resource limits apply.
+    assumed); after that every input is free. That first cycle is checked
+    exactly by a one-frame BMC from an arbitrary power-up state; the state it
+    reaches (Yosys `sim` from all-unknown, other inputs unknown) is the initial
+    state of the proof, and what it leaves unknown stays a free initial value.
+    A disabled tri-state driver is a free value each cycle.
+  * ENGINE. ABC `dprove` (signal correspondence, retiming, fraiging, BMC,
+    interpolation and PDR, on ABC's own engine schedule) on the AIGER miter.
+    A fault is untestable only when ABC reports the miter output can never be
+    1 ("Property proved" / "Networks are equivalent"). A counterexample means
+    testable; anything else -- undecided, a tool error, an unreadable
+    transcript -- leaves the fault unclassified. No time limit is set here.
   * GUARDS. Refused for the whole netlist (nothing classified) when it has more
     than one clock net into its flip-flops, a negative-edge flip-flop, a latch,
     an undriven wire, a cell Yosys cannot model, or when the test set does not
