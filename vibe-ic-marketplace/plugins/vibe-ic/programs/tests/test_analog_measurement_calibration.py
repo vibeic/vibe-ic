@@ -104,11 +104,23 @@ v1 in 0 dc 1.0 ac 1
 xdut in out two
 .end
 """
-OPTION = """Tolerances (absolute):
+# The real ngspice 0.5.7 `option` listing shape (abridged); its "Truncation
+# error correction" heading must not read as a failed analysis.
+OPTION = """******************************
+* Current simulation options *
+******************************
+
+Tolerances (absolute):
 abstol      (current) = 1e-12
 vntol       (voltage) = 1e-06
+
 Tolerances (relative):
 reltol      (current) = 0.001
+
+Truncation error correction, charge based, is selected:
+trtol = 7.000000
+
+Default AS: 0.000000
 """
 
 

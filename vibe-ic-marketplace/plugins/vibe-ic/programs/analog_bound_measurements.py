@@ -27,6 +27,9 @@ import analog_real_corner_sweep as sweep
 from _atomic_artefact import write_json
 
 
+_OPTION_REPORT = re.compile(r"(?ms)^\*+\s*\n\* Current simulation options \*\s*\n.*?^Default AS:[^\n]*$")
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -382,7 +385,11 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
     missing = [name for name in required if name not in values or not math.isfinite(values[name])]
     interrupted = execution.get("returncode") in (130, 137, 143) or (
         isinstance(execution.get("returncode"), int) and execution["returncode"] < 0)
-    failed = any(sweep._scan_analysis_failures(text)) or re.search(
+    # ngspice's `option` listing (requested by a caller's controls) is a
+    # settings report, not analysis output: its "Truncation error correction"
+    # heading must not read as a failed transient.
+    scanned = _OPTION_REPORT.sub("", text)
+    failed = any(sweep._scan_analysis_failures(scanned)) or re.search(
         r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", text)
     status = ("NOT_MEASURED" if interrupted else "FAIL" if execution.get("returncode") != 0 or failed
               else "NOT_MEASURED" if missing else "PASS")
