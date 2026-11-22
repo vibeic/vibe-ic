@@ -1,13 +1,25 @@
 """Mutation control for the assertions that prove a document requirement.
 
-A proof of an assertion that no change of the design can falsify (an
-always-true assertion, or one whose guard the design never drives) says
-nothing about the design. Before a must-prove requirement is credited, its
-bound assertion must FAIL on at least one mutant of the design logic:
+A proof of an assertion that no change of the design can falsify (for
+example an always-true assertion) says nothing about the design. Before a
+must-prove requirement is credited, its bound assertion must FAIL on at least
+one mutant of the design logic. This is a mutation (fault-detection) control,
+not a vacuity check: an antecedent the design drives but never raises is not
+detected here and needs its own reachability cover.
 
 1. Yosys `mutate -list` picks mutations of the design's own cells (cells whose
    `src` is one of the design RTL files; harness, fragment and formal cells are
-   never mutated) in the proof's own native model (`model/design.il`). A
+   never mutated) in the proof's own native model (`model/design.il`). Logic
+   that exists only to compute formal properties is not design logic either,
+   wherever it is written: a cell whose every output feeds only formal cells
+   or other such cells (helper wires, sampled copies, an assertion's own
+   expression) is never a mutant, decided from the model's connectivity
+   (`formal_only_cells`); nor is a cell from a source line that wrote such
+   logic (the optimiser may share it with the design). Cells in
+   the bound assertion's input cone are listed first, nearest first (growing
+   `%ci` cones), then the rest of the design: a cell outside that cone cannot
+   change the assertion, and a whole-design sample of a large design can miss
+   the few cells a protocol assertion reads (AES CDC handshake, 2026-11-22). A
    mutation of a flip-flop or memory clock pin is dropped: it changes the
    stimulus, not the design logic, and the single-clock model rejects the
    derived clock it makes (`formalff`), so it would error the whole control.
@@ -33,6 +45,11 @@ from formal_accounting import native_properties, sby_options
 MUTATIONS = 64          # mutations listed per control (one selector value each)
 SEED = 1                # `mutate -list` seed: the same design gives the same mutants
 SELECTOR = "vibeic_mutsel"
+# `%ci` expansion steps of the listing tiers (one cell level is two steps). Our own ordering
+# choice: they decide only the ORDER in which candidates are tried, never the MUTATIONS budget,
+# the deck, its depth or the credit; "*" is the whole cone, then the whole design follows.
+CONE_TIERS = (2, 4, 8, 16, 32, 64, "*")
+FORMAL_CELLS = {"$check", "$assert", "$assume", "$cover", "$live", "$fair"}
 
 
 def design_selection(rtl_files) -> str:
@@ -77,6 +94,89 @@ def drop_clock_mutations(mutations: list[str], pins: set[tuple[str, str]]) -> li
     return [line for line in mutations if pin(line) not in pins]
 
 
+def formal_only_cells(model: dict) -> set[tuple[str, str]]:
+    """(module, cell) of every cell whose outputs all feed only formal cells or other such cells (pure).
+
+    Reads a Yosys `write_json` model. A bit that leaves the module (an output port) or feeds any
+    other cell makes its driver design logic."""
+    found = set()
+    for module, body in (model.get("modules") or {}).items():
+        cells = body.get("cells") or {}
+        exported = {bit for port in (body.get("ports") or {}).values() if port.get("direction") != "input"
+                    for bit in port.get("bits", [])}
+        readers, outputs = {}, {}
+        for name, cell in cells.items():
+            directions = cell.get("port_directions") or {}
+            for port, bits in (cell.get("connections") or {}).items():
+                for bit in bits:
+                    if not isinstance(bit, int):
+                        continue
+                    if directions.get(port) == "input":
+                        readers.setdefault(bit, set()).add(name)
+                    elif directions.get(port) == "output":
+                        outputs.setdefault(name, set()).add(bit)
+        only = {name for name, cell in cells.items() if cell.get("type") in FORMAL_CELLS}
+        changed = True
+        while changed:
+            changed = False
+            for name, bits in outputs.items():
+                if name in only or not bits:
+                    continue
+                if all(bit not in exported and readers.get(bit) and readers[bit] <= only for bit in bits):
+                    only.add(name)
+                    changed = True
+        # A cell the optimiser shared between property and design logic (opt_merge keeps one src)
+        # still comes from a property's source line: no cell from a line that wrote property logic.
+        lines = {span for name in only for span in _lines(cells[name])}
+        shared = {name for name, cell in cells.items() if name not in only and lines & set(_lines(cell))}
+        found |= {(module, name.lstrip("\\")) for name in only | shared if cells[name].get("type") not in FORMAL_CELLS}
+    return found
+
+
+def _lines(cell: dict) -> list[tuple[str, int]]:
+    """(file, line) of every source line a cell's `src` attribute spans (pure)."""
+    lines = []
+    for part in str((cell.get("attributes") or {}).get("src", "")).split("|"):
+        match = re.fullmatch(r"(.+):(\d+)(?:\.\d+)?(?:-(\d+)(?:\.\d+)?)?", part.strip())
+        if match:
+            first, last = int(match[2]), int(match[3] or match[2])
+            lines += [(match[1], line) for line in range(first, last + 1)]
+    return lines
+
+
+def mutation_cell(line: str) -> tuple[str, str]:
+    """(module, cell) a `mutate` line names (pure)."""
+    words = line.split()
+    value = {flag: words[i + 1] for i, flag in enumerate(words[:-1]) if flag in ("-module", "-cell")}
+    return value.get("-module", "").lstrip("\\"), value.get("-cell", "").lstrip("\\")
+
+
+def listing_script(design_il: Path, selection: str, src: str, listings: list[Path], model: Path) -> str:
+    """Yosys script: the model's connectivity (`model`), then one `mutate -list` per growing input
+    cone of the bound assertion (design cells only), then one over every design cell (pure).
+    `listings` has one path per cone tier plus one for the whole design."""
+    cone = f"a:src={src}"
+    steps = [f"read_rtlil {design_il}", f"write_json {model}"]
+    steps += [f"mutate -list {MUTATIONS} -seed {SEED} -o {path} {selection} {cone} %ci{tier} %i"
+              for tier, path in zip(CONE_TIERS, listings)]
+    steps.append(f"mutate -list {MUTATIONS} -seed {SEED} -o {listings[len(CONE_TIERS)]} {selection}")
+    return "; ".join(steps)
+
+
+def merge_listings(listings: list[Path]) -> tuple[list[str], set[str]]:
+    """Mutations of every listing in order, each once; and the set of those
+    listed by a cone tier (every listing but the last, the whole design)."""
+    merged, cone = [], set()
+    for index, path in enumerate(listings):
+        lines = path.read_text().splitlines() if path.is_file() else []
+        for line in (line.strip() for line in lines):
+            if line.startswith("mutate ") and line not in merged:
+                merged.append(line)
+                if index < len(listings) - 1:
+                    cone.add(line)
+    return merged, cone
+
+
 def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
     """The SymbiYosys BMC deck of one control (pure)."""
     options = sby_options(config)
@@ -111,16 +211,36 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
         result["detail"] = "No native model, bound assertion or design RTL to mutate."
         return result
     src = target[0]["src"]
-    listing = work / "mutations.txt"
+    listings = [work / f"mutations_cone{tier}.txt" for tier in CONE_TIERS] + [work / "mutations_design.txt"]
+    model = work / "model_connectivity.json"
     first = len(commands.records)
-    listed = commands.run(["yosys", "-q", "-p", f"read_rtlil {design_il}; "
-                           f"mutate -list {MUTATIONS} -seed {SEED} -o {listing} {selection}"], cwd=work)
-    mutations = ([line.strip() for line in listing.read_text().splitlines() if line.startswith("mutate ")]
-                 if listed is not None and listed.returncode == 0 and listing.is_file() else [])
+    listed = commands.run(["yosys", "-q", "-p", listing_script(design_il, selection, src, listings, model)],
+                          cwd=work)
+    result["listing"] = "assertion-cone tiers, then the whole design"
+    if listed is None or listed.returncode != 0:
+        # The whole-design listing alone, as before the cone tiers.
+        listings = listings[-1:]
+        result["listing"] = "whole design only (the assertion-cone listing failed)"
+        listed = commands.run(["yosys", "-q", "-p", f"read_rtlil {design_il}; write_json {model}; "
+                               f"mutate -list {MUTATIONS} -seed {SEED} -o {listings[0]} {selection}"], cwd=work)
+    mutations, cone = (merge_listings(listings) if listed is not None and listed.returncode == 0 else ([], set()))
+    try:
+        checker = formal_only_cells(json.loads(model.read_text()))
+    except (OSError, ValueError):
+        checker = None
+    if checker is None:
+        # Without the model's connectivity no candidate can be told apart from property logic.
+        mutations = []
+        result["listing"] += "; no model connectivity, so no candidate is used"
+    property_logic = [line for line in mutations if mutation_cell(line) in (checker or set())]
+    mutations = [line for line in mutations if line not in property_logic]
     kept = drop_clock_mutations(mutations, clock_pins(design_il.read_text(errors="replace")))
     dropped = [line for line in mutations if line not in kept]
-    mutations = kept
+    mutations = kept[:MUTATIONS]
+    (work / "mutations.txt").write_text("".join(line + "\n" for line in mutations))
     result["mutations"] = len(mutations)
+    result["mutations_in_assertion_cone"] = sum(line in cone for line in mutations)
+    result["property_logic_mutations_dropped"] = len(property_logic)
     result["clock_pin_mutations_dropped"] = len(dropped)
     result["clock_pin_mutations"] = dropped
     if not mutations:
@@ -141,7 +261,7 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
                                and kept[0]["status"] == "FAIL")
     result["detail"] = ("The bound assertion FAILs on a design mutant." if result["falsified"] else
                         "No design mutant falsified the bound assertion within the control's depth and "
-                        "run budget; the proof is not evidence about the design.")
+                        "run budget; the proof is not evidence about the design.") + f" Listing: {result['listing']}."
     result["report"] = str(work)
     return result
 
