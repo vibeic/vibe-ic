@@ -158,20 +158,26 @@ current needs a transient window.
 
 ## Captured rule — Calibrate a measurement bench on an independent ideal reference
 
-A bench is trusted only after it recovers the known answer of a reference
-that does not share its code: bit-exact for sampled-data loops, the solver
-tolerance for continuous `.meas` (`analog_bound_measurements.py --calibrate` and
-`incremental_calibration`, the A06 `known_stimulus_calibration` count). For an incremental delta-sigma
-capture, the decisions the bench samples from its first native conversion
-must equal Schreier's `simulateDSM` (python-deltasigma) on the declared loop
-equations with the same held input; the plugin's own recurrence is not an
-independent reference, and a missing `deltasigma` module is NOT_MEASURED,
-never a fallback. For an explicit OP/DC/AC bench, the same bench is re-run
-with an ideal linear stand-in for the DUT and each value must lie within the
-tolerance the run itself reports (ngspice `option`: reltol, vntol, abstol;
-Kundert, Designer's Guide to SPICE, App. A), propagated to first order for a
-difference or a dB ratio; no tolerance of ours is added, and a run that
-reports none is NOT_MEASURED. A mismatch is a bench finding to fix at its
-source (sampling phase, conversion alignment, normalization, deck), not a
-reason to loosen the comparison. The bound itself is a design-document
-declaration (`known_stimulus_calibration` min/max), never a plugin constant.
+A calibration feeds the measuring chain a stimulus whose answer is known
+exactly and requires the chain to recover it; comparing the circuit with its
+ideal model is a different quantity (a transistor loop never matches its ideal
+model bit for bit; report that count as an observation, never as the
+calibration). Bit-exact for sampled-data loops, the solver tolerance for
+continuous `.meas` (A06 `known_stimulus_calibration`):
+- Incremental delta-sigma (`analog_incremental_capture.incremental_calibration`):
+  keep the point's native capture (time base, reset, held input, transfer
+  phases) and replace only the sampled output by Schreier's `simulateDSM`
+  bitstream for the declared loop and held input, timed by the circuit's own
+  transfer pulses; the unchanged `decode_capture` must recover every bit and
+  the code u - x[N]/W. The plugin's recurrence is not the reference; a missing
+  `deltasigma` module is NOT_MEASURED, never a fallback. D=1 means the
+  transfer-phase decision on the updated state, fed back at the next update.
+- Explicit OP/DC/AC bench (`analog_bound_measurements.py --calibrate`): re-run
+  the same bench with an ideal linear stand-in for the DUT; each value must lie
+  within the tolerance the run itself reports (ngspice `option`: reltol, vntol,
+  abstol; Kundert, Designer's Guide to SPICE, App. A), propagated to first
+  order for a difference or a dB ratio; a run that reports none is NOT_MEASURED.
+A mismatch is a bench finding to fix at its source (sampling phase, reset
+alignment, polarity, decimation length, normalization, deck), not a reason to
+loosen the comparison. The bound itself is a design-document declaration
+(`known_stimulus_calibration` min/max), never a plugin constant.
