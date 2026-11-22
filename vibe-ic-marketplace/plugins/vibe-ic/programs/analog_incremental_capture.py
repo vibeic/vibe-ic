@@ -1067,7 +1067,19 @@ def series_main(argv, launch=None):
     if not template.is_absolute():
         template = project / template
     output.mkdir(parents=True, exist_ok=True)
+    import threading
+    finished, lock = [0], threading.Lock()
+
     def one(index):
+        result = _one(index)
+        # Progress only: one line per finished point, so a long series is visibly alive.
+        with lock:
+            finished[0] += 1
+            print(json.dumps({"series_point": index, "status": result["status"],
+                              "finished": finished[0], "of": limit}), flush=True)
+        return result
+
+    def _one(index):
         directory = output / f"point-{index:03d}"
         point_path = directory / "result.json"
         settings = phase_settings(common, index)
