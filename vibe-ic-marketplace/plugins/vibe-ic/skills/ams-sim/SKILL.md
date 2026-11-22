@@ -155,3 +155,23 @@ against the PDK table (`analog_em_wire_currents.py`). The table qualifies only a
 its rating temperature; a case at another temperature is NOT_MEASURED, never
 derated by hand. An OP current is the DC point only; a clocked block's switching
 current needs a transient window.
+
+## Captured rule — Calibrate a measurement bench on an independent ideal reference
+
+A bench is trusted only after it recovers the known answer of a reference
+that does not share its code: bit-exact for sampled-data loops, the solver
+tolerance for continuous `.meas` (`analog_measurement_calibration.py`, the
+A06 `known_stimulus_calibration` count). For an incremental delta-sigma
+capture, the decisions the bench samples from its first native conversion
+must equal Schreier's `simulateDSM` (python-deltasigma) on the declared loop
+equations with the same held input; the plugin's own recurrence is not an
+independent reference, and a missing `deltasigma` module is NOT_MEASURED,
+never a fallback. For an explicit OP/DC/AC bench, the same bench is re-run
+with an ideal linear stand-in for the DUT and each value must lie within the
+tolerance the run itself reports (ngspice `option`: reltol, vntol, abstol;
+Kundert, Designer's Guide to SPICE, App. A), propagated to first order for a
+difference or a dB ratio; no tolerance of ours is added, and a run that
+reports none is NOT_MEASURED. A mismatch is a bench finding to fix at its
+source (sampling phase, conversion alignment, normalization, deck), not a
+reason to loosen the comparison. The bound itself is a design-document
+declaration (`known_stimulus_calibration` min/max), never a plugin constant.
