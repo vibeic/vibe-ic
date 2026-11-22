@@ -326,6 +326,19 @@ pads, registers by bus name, combinational). Match the lever to the block that h
 - Clock gating removes idle register banks and the CTS sub-trees that feed them (SHA256 IC −21 %,
   routing-stage vectorless). On the gated arm, re-check that the post-route reroute converges: on
   SHA256 IC its global reroute ended with GRT-0116 congestion and every downstream row lost its State.
+- Average clock-sink wire length (CTS-0101) is a path length, not switched capacitance. On SHA256 IC
+  (gated, density 60), moving the clock pad from the short East edge to the middle of the long South
+  edge cut the root trunk from 2,440 um to 698 um, but post-CTS power fell only 5.524 -> 5.493 mW. The
+  trunk is one net; the capacitance is in the leaves and sub-trees. Read the per-block power table
+  before moving a clock pad.
+- Gated clocks and hold: TritonCTS treats integrated clock gates as root "macro" sinks and builds each
+  gated net as its own tree. The ungated registers on the root are therefore early, and post-CTS hold
+  repair pays for it (SHA256 IC: 910 hold endpoints / 6,190 hold buffers gated, against 667 / 1,331
+  ungated; those buffers then made the antenna-repair reroute overflow). `-balance_levels`
+  (CTS_BALANCE_LEVELS) is obsolete in the current OpenROAD and does nothing. Measure the hold buffer
+  count before adopting a gated arm. On SHA256 IC the cause was a tool defect: the CTS latency
+  balancer stopped at the inout clock pad and inserted 0 delay buffers. With the local OpenROAD fork
+  fix (fix/cts-latency-balance-through-pad) it inserted 17, and hold dropped to 859 / 2,683.
 - Input pads take the scenario's activity on the workload basis. A busy bus can make pad power larger
   than OpenSTA's default input activity suggests (SHA256 IC: pads 1.97 → 4.56 mW once annotated).
 
