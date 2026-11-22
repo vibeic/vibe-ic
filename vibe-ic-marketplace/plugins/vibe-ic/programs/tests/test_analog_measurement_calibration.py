@@ -66,7 +66,7 @@ def deltasigma_module():
 
 def _calibrate(tmp_path, **kwargs):
     record, point = _record(tmp_path, **kwargs)
-    return capture.incremental_calibration(record, point)
+    return capture.decoder_injection_check(record, point)
 
 
 def test_unchanged_bench_recovers_the_injected_reference(deltasigma_module, tmp_path):
@@ -172,7 +172,7 @@ def test_missing_reference_module_is_not_measured(tmp_path, monkeypatch):
 def test_undeclared_update_count_uses_the_circuit_transfer_pulses(deltasigma_module, tmp_path):
     record, point = _record(tmp_path)
     del record["incremental_decode"]["active_transfers"]
-    result = capture.incremental_calibration(record, point)
+    result = capture.decoder_injection_check(record, point)
     assert result["status"] == "PASS" and len(result["expected"]) == WINDOW - 1
 
 
@@ -345,3 +345,97 @@ def test_plugin_ideal_loop_and_simulatedsm_are_bit_identical(deltasigma_module, 
     run = resolution.run_loop(511, model["input_vector"][0], [-x for x in model["feedback_vector"]],
                               [0.0, model["transition"][1][0]], 1, lambda n: u, zero_decides_positive=True)
     assert [1.0 if b else -1.0 for b in run["bits"]] == bits
+
+
+# ---------------------------------------------------------------- row value: in-deck behavioural reference
+TOL = {"reltol": 1e-3, "vntol": 1e-6, "abstol": 1e-12}
+
+
+def _decoded(bits, code, first=1.9, step=1.0):
+    return {"conversions": [{"decisions": list(bits), "decoded": code, "first_sample_s": first,
+                             "last_sample_s": first + step * (len(bits) - 1)}]}
+
+
+def test_grade_matching_reference_passes(deltasigma_module):
+    model, u = _model(), 0.2
+    bits, last, weight, *_ = capture._reference_loop(model, u, 11)
+    row = capture.grade_reference(_decoded(bits, u - last / weight), None, model, u, 11, TOL)
+    assert row["status"] == "PASS" and row["value"] == 0
+    assert row["structural_zero_decisions"] == [0]  # c.x(1) = c.b u = 0 for a CIFB loop
+
+
+def test_grade_first_mismatch_at_resolvable_decision_fails(deltasigma_module):
+    model, u = _model(), 0.2
+    bits, last, weight, *_ = capture._reference_loop(model, u, 11)
+    y = capture._reference_y(model, u, 11)
+    n = next(i for i, v in enumerate(y) if abs(v) > TOL["reltol"] * abs(v) + TOL["vntol"])
+    wrong = list(bits)
+    wrong[n] = -wrong[n]
+    row = capture.grade_reference(_decoded(wrong, 0.0), None, model, u, 11, TOL)
+    assert row["status"] == "FAIL" and row["first_mismatch"] == n
+
+
+def test_grade_mismatch_at_structural_zero_is_not_measured_never_pass(deltasigma_module):
+    model, u = _model(), 0.2
+    bits, *_ = capture._reference_loop(model, u, 11)
+    wrong = [-bits[0]] + list(bits[1:])
+    row = capture.grade_reference(_decoded(wrong, 0.0), None, model, u, 11, TOL)
+    assert row["status"] == "NOT_MEASURED" and row["first_mismatch"] == 0 and row["y_at_first_mismatch"] == 0.0
+
+
+def test_grade_code_mismatch_fails_and_no_conversion_fails(deltasigma_module):
+    model, u = _model(), 0.2
+    bits, last, weight, *_ = capture._reference_loop(model, u, 11)
+    assert capture.grade_reference(_decoded(bits, u - last / weight + 1e-6), None, model, u, 11, TOL)["status"] == "FAIL"
+    assert capture.grade_reference({"conversions": []}, None, model, u, 11, TOL)["status"] == "FAIL"
+
+
+def test_behavioural_model_uses_the_bench_node_names_and_the_ruled_comparator(tmp_path):
+    record, _ = _record(tmp_path)
+    declaration = record["incremental_decode"]
+    declaration["native_timing"]["groups"].append({"capacitor": "cf1", "branch": "dac", "n_gate": "v(xdut.fb_n)",
+                                                   "p_gate": "v(xdut.fb_p)"})
+    settings = {**record["settings"], "reset_node": "xdut.nrstb"}
+    roles = {"supply": "vdd", "input": "vin", "reference_high": "vrefp", "reference_low": "vrefn",
+             "clock": "clk", "output": "bit_out"}
+    text = capture.behavioural_model("dsm", ["vdd", "vss", "vin", "vrefp", "vrefn", "clk", "bit_out"], roles,
+                                     declaration, settings, (1.0, 1.0, 1.2), 3, "nqz")
+    assert text.startswith("* ideal behavioural reference") and ".subckt dsm vdd vss vin vrefp vrefn clk bit_out" in text
+    for node in ("nrstb", "transfer_n", "transfer_p", "fb_n", "fb_p", "nqz", "bit_out"):
+        assert f" {node} 0 V=" in text, node
+    assert ">= 0) ? 1 : 0" in text  # Q(0) = +1
+    assert "mos" not in text.lower()
+
+
+def test_simulated_calibration_without_deltasigma_is_not_measured(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "deltasigma", None)
+    record, point = _record(tmp_path)
+    result = capture.simulated_calibration(tmp_path, "dsm", {}, record, point, lambda *a, **k: None)
+    assert result["status"] == "NOT_MEASURED" and "deltasigma" in result["detail"]
+
+
+def test_simulated_calibration_never_raises(deltasigma_module, tmp_path):
+    record, point = _record(tmp_path)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("simulator exploded")
+    common = {"series_length": 56, "tone_bin": 9, "dc_offset_v": 0.7, "amplitude_v": 0.36,
+              "nominal_condition": record["settings"]["nominal_condition"]}
+    result = capture.simulated_calibration(tmp_path, "dsm", common, record, point, broken)
+    assert result["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("y0,status", [(0.0, "FAIL"), (-1e-9, "NOT_MEASURED")])
+def test_unresolvable_mismatch_is_classified_by_the_in_deck_comparator_input(deltasigma_module, tmp_path, y0, status):
+    """Decision 0 reads y = 0 exactly. If the in-deck comparator saw 0 (Q = +1,
+    as the reference) and the bench still recovered -1, the bench misread: FAIL.
+    If the model's own input crossed zero (numerics), it stays NOT_MEASURED."""
+    model, u = _model(), 0.2
+    bits, *_ = capture._reference_loop(model, u, 11)
+    y_ref = capture._reference_y(model, u, 11)
+    quantizer = tmp_path / "quantizer.dat"
+    quantizer.write_text("time v(xdut.nqz)\n" + "\n".join(
+        f"{1.9 + i - 0.05:.17g} {y0 if i == 0 else y:.17g}" for i, y in enumerate(y_ref)) + "\n")
+    wrong = [-bits[0]] + list(bits[1:])
+    row = capture.grade_reference(_decoded(wrong, 0.0), quantizer, model, u, 11, TOL)
+    assert row["status"] == status and row["first_mismatch"] == 0

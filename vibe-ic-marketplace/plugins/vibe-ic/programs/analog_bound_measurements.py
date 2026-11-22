@@ -505,7 +505,22 @@ def reference_netlist(name: str, ports: list[str]) -> str:
 
 
 def _source(tokens: list[str]) -> tuple[float, complex]:
+    """(DC/operating-point value, AC phasor). A transient function without an
+    explicit dc value contributes its time-zero value to the operating point,
+    as the simulator does (PWL: first value; PULSE: v1; SIN/EXP: offset/v1)."""
+    joined = " ".join(tokens).lower()
+    function = re.search(r"\b(pwl|pulse|sin|exp)\s*\(([^)]*)\)", joined)
+    explicit_dc = re.search(r"\bdc\b", joined)
+    transient_dc = None
+    if function:
+        values = [spice_number(x) for x in function.group(2).replace(",", " ").split()]
+        if not values or (function.group(1) == "pwl" and len(values) < 2):
+            raise Unsupported("transient source has no time-zero value: " + " ".join(tokens))
+        transient_dc = values[1] if function.group(1) == "pwl" else values[0]
+        tokens = (joined[:function.start()] + joined[function.end():]).split()
     dc, ac, rest = 0.0, 0j, [t.lower() for t in tokens]
+    if transient_dc is not None and not explicit_dc:
+        dc = transient_dc
     i = 0
     while i < len(rest):
         if rest[i] == "dc":
