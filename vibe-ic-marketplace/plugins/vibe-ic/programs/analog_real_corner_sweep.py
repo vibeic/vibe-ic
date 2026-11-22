@@ -1838,6 +1838,43 @@ def _spec_num(entry, *keys):
     return None, None
 
 
+def bind_spec_rows(specs, btype=None):
+    """PUBLIC: the one binding of structured L5 spec rows to the quantities
+    this module grades — ({canon_name: {"value", "bound", "unit", "raw"}},
+    [(row, reason)] for the valued rows that name a quantity and do NOT bind).
+
+    The first row that names a quantity binds it. A row that carries `parent`
+    is a clause lifted out of another row's cell ("Resolution | 12 bit; SNR
+    >= 70 dB" gives an `SNR` row with parent `Resolution`); it binds after the
+    table's own rows, and only when its parent row is itself a quantity of
+    the block: a clause of a row that names a sub-part ("Offset stage |
+    resolution 8 bit") states that part's value, not the block's. Rows
+    without `parent` (every canonical row) bind exactly as before. Exported so
+    the Phase-1 producer and the A1 hand-off ask THIS function what binds
+    instead of keeping a second rule that drifts. chip-AGNOSTIC."""
+    out, lost = {}, []
+    rows = [e for e in specs or [] if isinstance(e, dict)]
+    for e in sorted(rows, key=lambda e: bool(e.get("parent"))):
+        canon = _normalize_spec_name(e.get("name"), btype)
+        if not canon:
+            continue
+        val, bound = _spec_num(e, "target", "min", "max")
+        if val is None:
+            continue
+        if canon in out:
+            lost.append((e, f"binds `{canon}`, which an earlier row of this "
+                            "block already bound"))
+            continue
+        if e.get("parent") and not _normalize_spec_name(e["parent"], btype):
+            lost.append((e, f"names `{canon}` inside the cell of row "
+                            f"`{e['parent']}`, which is not itself a quantity "
+                            "of this block"))
+            continue
+        out[canon] = {"value": val, "bound": bound,
+                      "unit": e.get("unit"), "raw": e}
+    return out, lost
+
+
 def l5_block_specs(project, block, btype=None):
     """Parse the block's structured L5 spec into
     {canon_name: {"value": float, "bound": "target|min|max", "unit": str,
@@ -1874,19 +1911,7 @@ def l5_block_specs(project, block, btype=None):
     specs = spec.get("specs")
     if not isinstance(specs, list):
         return {}
-    out = {}
-    for e in specs:
-        if not isinstance(e, dict):
-            continue
-        canon = _normalize_spec_name(e.get("name"), btype)
-        if not canon or canon in out:
-            continue
-        val, bound = _spec_num(e, "target", "min", "max")
-        if val is None:
-            continue
-        out[canon] = {"value": val, "bound": bound,
-                      "unit": e.get("unit"), "raw": e}
-    return out
+    return bind_spec_rows(specs, btype)[0]
 
 
 # The T['ldo'] deck regulates Vout = Vref × (r1+r2)/r2 with a fixed 2:1 feedback

@@ -4148,12 +4148,19 @@ def spec_row_values(specs: Any) -> Dict[str, float]:
 
 
 # ── spec-bound admission ──────────────────────────────────────────────────
+_SAMPLES_PER_SECOND = re.compile(r"^([kmg]?)(?:s/s|sa/s|sps)$")
+
+
 def _unit_token(unit: Any) -> str:
     """A spec row's declared unit, normalised for comparison. Dimensionless
     spellings all collapse to the empty string; everything else keeps its own
     token, so `V` and `mV` stay DIFFERENT and a mis-united row is refused
     rather than silently scaled by a factor nobody wrote down."""
     tok = str(unit or "").strip().lower().rstrip(".")
+    # A sampling rate in samples per second is a frequency: `MS/s` and `MHz`
+    # are one unit under two spellings, not a mis-united row. The prefix still
+    # has to agree — nothing is scaled here, for hertz or for samples.
+    tok = _SAMPLES_PER_SECOND.sub(r"\1hz", tok)
     return "" if tok in DIMENSIONLESS_UNITS else tok
 
 
