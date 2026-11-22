@@ -99,3 +99,22 @@ def test_the_shipped_pattern_replay_is_not_measured_when_a_pattern_was_refused_f
         {"patterns": [{"case": "x"}], "not_converted": [refused], "excluded": []}, [], None))
     out = R.run(tmp_path, tmp_path, state={}, config={})
     assert out["status"] == "NOT_MEASURED" and "'scan_in'" in out["detail"]
+
+
+def test_documents_a_bus_functional_value_is_not_replicated_into_every_bit(tmp_path):
+    # (reviewer rev-shipreplay) L20 declares mode = 1 (2'b01). Replacing each
+    # 'z' bit by "1" would ship 2'b11, a level the design never declared; a
+    # multi-bit input left 'z' refuses with the pin named instead.
+    _l20(tmp_path, {"test_mode": {"functional_values": {"mode": 1, "scan_enable": 0}},
+                    "scan_chains": [{"scan_in": "scan_in"}]})
+    vcd = tmp_path / "bus.vcd"
+    vcd.write_text(VCD.replace('$var wire 1 $ p $end', '$var wire 2 % mode $end\n$var wire 1 $ p $end')
+                   .replace('x$\n#10', 'bzz %\nx$\n#10'))
+    ports = PORTS[:3] + [{"name": "mode", "direction": "input"}] + PORTS[3:]
+    vec = tmp_path / "bus.vec.gz"
+    head = ATE.write_pattern(vcd, "chip", ports, vec, undriven_levels=ATE.undriven_input_levels(tmp_path))
+    shipped = ({r.split()[1].split("_")[3] for r in gzip.decompress(vec.read_bytes()).decode().splitlines()}
+               if head["status"] == "WROTE" else set())
+    assert "11" not in shipped, f"mode shipped as {shipped} for a declared functional value of 1"
+    assert head["status"] == "REFUSED" and head["undriven_input"] == "mode"
+    assert "multi-bit" in head["reason"]

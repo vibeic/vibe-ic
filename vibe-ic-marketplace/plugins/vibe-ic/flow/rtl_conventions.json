@@ -392,7 +392,7 @@
   "scan_data_input_low": {
     "authority": "Leader ruling 2026-11-21 (SPM-DFT shipped functional ATE patterns carried 'z' on scan_enable/scan_in): a recorded IC convention, not a waiver.",
     "convention": "In a functional (non-scan) production pattern, a scan data input (scan_in) the design documents give no functional level is driven low while scan enable is inactive. It is a convention, not a design statement: a level declared in L20 test_mode.functional_values always wins.",
-    "selection": "Only the scan_in port of each L20 scan_chains entry, and only in rows where the functional bench leaves it undriven ('z'). Any other chip input the bench leaves undriven without an L20 test_mode functional value refuses the pattern conversion with the pin named (the shipped-pattern replay is then NOT_MEASURED); a functional pattern never ships 'z' on a chip input.",
+    "selection": "Only the scan_in port of each L20 scan_chains entry, and only in rows where the functional bench leaves it undriven ('z'). Only 1-bit inputs are tied. Any other chip input the bench leaves undriven without an L20 test_mode functional value, and any multi-bit input left undriven, refuses the pattern conversion with the pin named (the shipped-pattern replay is then NOT_MEASURED); a functional pattern never ships 'z' on a chip input.",
     "mechanism": "ate_pattern_gen.undriven_input_levels / vector_rows: the level replaces the 'z' in the drive column; the pattern header's undriven_inputs records each level used, its basis (this convention or L20) and the rows it filled."
   }
 }

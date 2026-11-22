@@ -192,9 +192,11 @@ CONVENTION = "flow/rtl_conventions.json#scan_data_input_low"
 class UndrivenInput(ValueError):
     """A chip input the bench leaves undriven ('z') with no declared level."""
 
-    def __init__(self, port: str, at: int):
-        super().__init__(f"input {port!r} is undriven ('z') at trace time {at} and has no declared L20 test_mode "
-                         f"functional value; a functional pattern never ships 'z' on a chip input")
+    def __init__(self, port: str, at: int, bus: bool = False):
+        why = ("is a multi-bit input, and a declared functional value is tied only to a 1-bit input"
+               if bus else "has no declared L20 test_mode functional value")
+        super().__init__(f"input {port!r} is undriven ('z') at trace time {at} and {why}; "
+                         f"a functional pattern never ships 'z' on a chip input")
         self.port = port
 
 
@@ -266,10 +268,11 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     are added after); ValueError when that is not a whole number, or when a
     delayed change would reach the next of the mapped rising clock `edges`.
 
-    A drive column whose value carries 'z' (the bench does not drive it) ships
+    A 1-bit drive column whose value is 'z' (the bench does not drive it) ships
     its `ties` {port: {"level"}} level instead, counted in that entry's "rows";
-    without a level, UndrivenInput: a functional pattern never ships 'z' on a
-    chip input."""
+    without a level, or a multi-bit column carrying 'z' (a declared value is never
+    replicated into every bit), UndrivenInput: a functional pattern never ships
+    'z' on a chip input."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
     timemap = timemap or Fraction
@@ -285,9 +288,9 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     def drive(name: str, value: str, t: int) -> str:
         if "z" not in value:
             return value
-        tie = ties.get(name)
+        tie = ties.get(name) if len(value) == 1 else None
         if tie is None:
-            raise UndrivenInput(name, t)
+            raise UndrivenInput(name, t, bus=len(value) > 1)
         tie["rows"] = tie.get("rows", 0) + 1
         return value.replace("z", str(tie["level"]))
 
