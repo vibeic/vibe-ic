@@ -108,3 +108,55 @@ def test_die_physical_counts_are_judged_by_librelanes_own_checker(producer, chec
     assert stock.index(producer) < stock.index(checker)
     steps = die.NATIVE['routed_candidate_physical_checks']['steps']
     assert steps.index(checker) == steps.index(producer) + 1
+
+
+A18 = "analog_top_interconnect_pads_and_power"
+
+
+def _publish(root, run, attempt):
+    folder = root / "reports/native" / run / A18 / attempt
+    folder.mkdir(parents=True)
+    (folder / "state_out.json").write_text(json.dumps({"odb": run}))
+    (folder / "config.json").write_text(json.dumps({"DESIGN_NAME": "top"}))
+    return folder
+
+
+def _result(root, status, reports):
+    folder = root / "steps" / A18
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "result.json").write_text(json.dumps({"name": A18, "status": status, "reports": reports}))
+
+
+def _load_plain(monkeypatch, tmp_path):
+    import sys
+    import vibeic_temp
+    from types import SimpleNamespace
+    monkeypatch.setattr(vibeic_temp, "current_run", lambda *a, **k: tmp_path / "run")
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(load=lambda d: d)))
+
+
+def test_a_state_left_by_an_earlier_run_is_not_this_runs_producer_result(tmp_path, monkeypatch):
+    _load_plain(monkeypatch, tmp_path)
+    _publish(tmp_path, "20261117-old", "native_a")
+    # A18 ran in this run, failed, published no State; its result names its own attempt only.
+    _result(tmp_path, "FAIL", [f"/work/project/reports/native/20261122-new/{A18}/native_b/analog_results.json"])
+    rejected = []
+    assert die._earlier_state(tmp_path, "stream_out", rejected) == (None, {})
+    assert [row for row, _ in rejected] == [A18]
+    result = die.execute("stream_out", tmp_path, tmp_path / "d", None, route={"delivery_target": "ip_hardmacro"})
+    assert result["status"] == "NOT_MEASURED" and A18 in result["detail"]
+
+
+def test_a_retained_producer_result_keeps_its_state_for_a_from_replay(tmp_path, monkeypatch):
+    _load_plain(monkeypatch, tmp_path)
+    _publish(tmp_path, "20261117-old", "native_a")
+    # A --from window after A18: the retained result (written under another
+    # project root) names the same native attempt, so its State is the input.
+    _result(tmp_path, "NOT_MEASURED", [f"/elsewhere/project/reports/native/20261117-old/{A18}/native_a/command_1.log"])
+    assert die._earlier_state(tmp_path, "stream_out") == ({"odb": "20261117-old"}, {"DESIGN_NAME": "top"})
+
+
+def test_without_a_producer_result_no_native_state_is_read(tmp_path, monkeypatch):
+    _load_plain(monkeypatch, tmp_path)
+    _publish(tmp_path, "20261117-old", "native_a")
+    assert die._earlier_state(tmp_path, "stream_out") == (None, {})
