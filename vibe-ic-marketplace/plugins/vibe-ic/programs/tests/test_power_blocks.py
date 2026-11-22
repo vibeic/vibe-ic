@@ -37,3 +37,14 @@ def test_table_sums_opensta_instance_power_by_block(tmp_path):
 
 def test_missing_inputs_write_nothing(tmp_path):
     assert power_blocks.write(tmp_path, tmp_path / "none.json", tmp_path / "none.tsv") == []
+
+
+def test_a_partial_instance_list_writes_no_table(tmp_path):
+    """An aborted Tcl loop leaves a short list; a table from it would understate every block."""
+    (tmp_path / "instances.json").write_text(json.dumps([
+        {"name": n, "internal": 0, "switching": 0, "leakage": 0, "total": 1e-3} for n in ("a", "b")]))
+    (tmp_path / "instances.tsv").write_text("a\tcell\tother\tn\n")
+    import pytest
+    with pytest.raises(ValueError):
+        power_blocks.write(tmp_path, tmp_path / "instances.json", tmp_path / "instances.tsv")
+    assert not (tmp_path / power_blocks.TABLE_JSON).exists()
