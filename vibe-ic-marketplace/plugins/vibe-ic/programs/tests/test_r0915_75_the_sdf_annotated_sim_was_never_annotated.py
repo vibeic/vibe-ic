@@ -61,8 +61,8 @@ _UNMATCHED = ("SDF ERROR: /p/x.sdf:31014: Unable to match ModPath A -> Y in "
 
 def test_a_run_that_applied_no_delay_is_not_annotated():
     c = SG.sdf_annotation_census(_UNMATCHED * 31061)
-    assert c == {"delays_applied": 0, "modpath_unmatched": 31061,
-                 "annotated": False}
+    assert c == {"delays_applied": 0, "nonzero_delays_applied": 0,
+                 "modpath_unmatched": 31061, "annotated": False}
 
 
 def test_a_run_that_applied_delays_is_annotated():
@@ -200,3 +200,75 @@ def test_the_disclosure_changes_no_per_case_verdict():
     b = SG.build_l10_results_log(_ROWS, [], _meta(0, 31061))
     line = lambda t: [x for x in t.splitlines() if x.startswith("VERDICT:")][0]
     assert line(a) == line(b)
+
+
+
+# --------------------------------------------------------------------------
+# a zero-delay annotation is not an annotation (OpenSTA `(min::max)` at TYPICAL)
+# --------------------------------------------------------------------------
+_ZERO = "SDF INFO: /p/x.sdf:18: Putting delay: 0.000000 for index 0\n"
+
+
+def test_a_run_that_applied_only_zero_delays_is_not_annotated():
+    c = SG.sdf_annotation_census(_ZERO * 4)
+    assert c["delays_applied"] == 4 and c["nonzero_delays_applied"] == 0
+    assert c["annotated"] is False
+    assert SG.name_unannotated_run(c)
+
+
+def test_one_nonzero_delay_among_zeros_is_annotated():
+    assert SG.sdf_nonzero_delays(_ZERO * 3 + _APPLIED) == 1
+    assert SG.sdf_annotation_census(_ZERO * 3 + _APPLIED)["annotated"] is True
+
+
+def test_opensta_single_corner_triples_are_filled_at_typical():
+    text = "(IOPATH I Z (6.0::6.0) (0.1::0.1)) (INTERCONNECT a b.I (0.000::0.000))"
+    filled = SG.fill_sdf_triples(text, "TYPICAL")
+    assert "(6.0:6.0:6.0)" in filled and "(0.1:0.1:0.1)" in filled
+    assert "(0.000:0.000:0.000)" in filled and "::" not in filled
+    # MINIMUM and MAXIMUM read their own explicit slot; nothing to fill.
+    assert SG.fill_sdf_triples(text, "MINIMUM") == SG.fill_sdf_triples(text, "MAXIMUM") == text
+
+
+def test_explicit_slot_is_kept_and_full_triples_are_untouched():
+    full = "(IOPATH A Y (0.123:0.130:0.140) (0.098:0.098:0.098))"
+    assert SG.fill_sdf_triples(full, "TYPICAL") == full
+    assert SG.fill_sdf_triples("(IOPATH A Y (1:2:3) ())", "MAXIMUM") == "(IOPATH A Y (1:2:3) ())"
+
+
+def test_disagreeing_corner_values_with_an_empty_selected_slot_refuse():
+    with pytest.raises(ValueError):
+        SG.fill_sdf_triples("(IOPATH A Y (1.0::2.0) (1.0::2.0))", "TYPICAL")
+    # The explicit min and max slots stay readable.
+    assert SG.fill_sdf_triples("(IOPATH A Y (1.0::2.0) (1.0::2.0))", "MAXIMUM").count("(1.0::2.0)") == 2
+
+
+def test_corner_names_select_their_slot():
+    assert [SG.corner_mtm(c) for c in ("min_ff_n40C", "nom_tt_025C_1v80", "max_ss_100C", "tt")] == [
+        "MINIMUM", "TYPICAL", "MAXIMUM", None]
+
+
+def test_tool_arm_corner_with_only_zero_delays_is_not_annotated(tmp_path):
+    folder = tmp_path / "native"
+    folder.mkdir()
+    sdf = folder / "x.sdf"
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (TIMESCALE 1ns))\n')
+    stdout = folder / "stdout.log"
+    stdout.write_text(_ZERO * 5 + "[TB functional] PASS\n")
+    (folder / "compile.log").write_text("")
+    import json
+    (folder / "gls_runs.json").write_text(json.dumps({"runs": [{
+        "corner": "nom_tt", "case": "functional", "sdf": str(sdf), "compile_rc": 0, "sim_rc": 0,
+        "compile_log": str(folder / "compile.log"), "stdout": str(stdout)}]}))
+    corner = SG.judge_tool_arm(folder, {"cases": [{"id": "functional"}]})["corners"]["nom_tt"]
+    assert corner["delays_applied"] == 5 and corner["nonzero_delays_applied"] == 0
+    assert "SDF_NOT_ANNOTATED" in corner["reasons"] and corner["verdict"] != "PASS"
+
+
+def test_opensta_header_strings_are_left_alone():
+    header = ('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (VOLTAGE 1.800::1.800)\n'
+              ' (PROCESS "1.000::1.000") (TEMPERATURE 25.000::25.000) (TIMESCALE 1ns)\n'
+              ' (CELL (CELLTYPE "BUF") (INSTANCE b0) (DELAY (ABSOLUTE (IOPATH I Z (0.2::0.2) (0.3::0.3))))))\n')
+    filled = SG.fill_sdf_triples(header, "TYPICAL")
+    assert '(PROCESS "1.000::1.000")' in filled
+    assert "(IOPATH I Z (0.2:0.2:0.2) (0.3:0.3:0.3))" in filled

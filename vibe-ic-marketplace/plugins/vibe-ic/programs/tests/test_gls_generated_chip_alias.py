@@ -70,13 +70,13 @@ module pad_out(input A,inout PAD);assign PAD=A;endmodule
     sdf=project/'chip.sdf'
     sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER /) (TIMESCALE 1ns)\n'
                    '(CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE '
-                   '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0)))))\n'
+                   '(INTERCONNECT chip_clock clock_pad/PAD (0.1:0.1:0.1)))))\n'
                    '(CELL (CELLTYPE "pad_in") (INSTANCE clock_pad) '
                    '(DELAY (ABSOLUTE (IOPATH PAD Y (0:0:0) (0:0:0))))))\n')
     if unobserved_output:
         sdf.write_text(sdf.read_text().replace(
-            '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0))',
-            '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0))\n'
+            '(INTERCONNECT chip_clock clock_pad/PAD (0.1:0.1:0.1))',
+            '(INTERCONNECT chip_clock clock_pad/PAD (0.1:0.1:0.1))\n'
             '(INTERCONNECT scan_pad/PAD scan_out (0:0:0))'))
     commands=Commands(run)
     result=verify.gls(project,run,{'simulator':'icarus','testbenches':[str(bench)]},commands,

@@ -678,7 +678,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     for corner, path in sdfs.items():
         row = {"name": "Icarus.STILReplay", "corner": corner, "ran": False, "exit_code": None,
                "status": "NOT_MEASURED"}
-        mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
+        mtm = native.corner_mtm(corner)
         if built is None or built.returncode:
             row["detail"] = "The STIL bench did not compile natively; see the command log."
             row.update(ran=built is not None, exit_code=built.returncode if built else None,
@@ -690,7 +690,12 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             rows.append(row)
             continue
         source = Path(path).read_text()
-        bound = native.bind_sdf_model_scopes(source, sources)
+        try:
+            bound = native.fill_sdf_triples(native.bind_sdf_model_scopes(source, sources), mtm)
+        except ValueError as exc:
+            row["detail"] = f"The corner's SDF cannot be read at {mtm}: {exc}."
+            rows.append(row)
+            continue
         sdf = Path(path)
         if bound != source:
             sdf = directory / "sdf" / str(corner) / Path(path).name
@@ -709,17 +714,21 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
         transcript = run.stdout + run.stderr
         match = re.search(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", transcript)
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
+        nonzero = native.sdf_nonzero_delays(transcript)
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         fatal = len(native._FATAL_LINE_RE.findall(transcript))
         complete = bool(match) and int(match[1]) == facts["rows"]
         mismatches = int(match[3]) if match else None
         status = ("FAIL" if run.returncode or errors or fatal or mismatches else
-                  "PASS" if complete and applied and mismatches == 0 else "NOT_MEASURED")
+                  "PASS" if complete and nonzero and mismatches == 0 else "NOT_MEASURED")
         row.update(ran=True, exit_code=run.returncode, status=status, sdf=str(sdf), mtm=mtm,
                    rows=int(match[1]) if match else None, checks=int(match[2]) if match else None,
-                   mismatches=mismatches, sdf_delays_applied=applied, sdf_errors=errors,
+                   mismatches=mismatches, sdf_delays_applied=applied, sdf_nonzero_delays_applied=nonzero,
+                   sdf_errors=errors,
                    detail=("" if complete else "The STIL bench did not walk every native row. ")
                           + ("" if applied else "Icarus reported no applied SDF delay records. ")
+                          + ("" if nonzero or not applied else
+                             "Icarus applied only zero SDF delays (a zero-delay simulation). ")
                           + "Icarus applies SDF delays but runs no timing checks.")
         if dump and status == "PASS" and trace.is_file():
             # The replay's own switching, scoped to the chip, for test-mode power and IR.

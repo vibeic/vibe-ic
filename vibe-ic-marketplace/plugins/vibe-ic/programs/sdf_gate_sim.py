@@ -823,6 +823,47 @@ def parse_l10_case_stdout(text: str) -> Dict[str, object]:
 #: transcript has already answered, and the point is that a reader can see
 #: whether the run deserves the name the step gives it.
 _SDF_APPLIED_RE = re.compile(r"^SDF INFO:.*Putting delay", re.M)
+#: The value of each applied delay. Icarus prints `Putting delay: 0.000000`
+#: for a record whose selected min:typ:max slot is empty, so a count of
+#: `Putting delay` lines alone reads a zero-delay run as annotated.
+_SDF_APPLIED_VALUE_RE = re.compile(
+    r"^SDF INFO:.*Putting delay: ?(-?[0-9.]+(?:[eE][-+]?\d+)?)", re.M)
+
+
+def sdf_nonzero_delays(text: str) -> int:
+    """How many applied SDF delays were not zero. PURE."""
+    return sum(1 for value in _SDF_APPLIED_VALUE_RE.findall(text or "")
+               if float(value) != 0.0)
+
+
+def corner_mtm(corner) -> Optional[str]:
+    """The SDF min:typ:max slot a corner name selects, or None when unknown."""
+    return {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(
+        str(corner).split("_")[0])
+
+
+def fill_sdf_triples(sdf_text, mtm):
+    """OpenSTA writes one corner's SDF as `(min::max)`, with the typical slot empty; Icarus then
+    applies nothing at TYPICAL. Fill the empty slot when the given values agree; a triple whose
+    selected slot is empty and whose other values differ cannot be read at `mtm` (raises)."""
+    pick = {"MINIMUM": 0, "TYPICAL": 1, "MAXIMUM": 2}[mtm]
+
+    def fill(match):
+        parts = [part.strip() for part in match[1].split(":")]
+        if parts[pick]:
+            return match[0]
+        given = {part for part in parts if part}
+        if not given:
+            return match[0]                      # `()`: no delay given, as written
+        if len({float(part) for part in given}) != 1:
+            raise ValueError(f"SDF triple {match[0]} has no {mtm} value")
+        value = given.pop()
+        return f"({value}:{value}:{value})"
+    number = r"\s*(?:-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)?\s*"
+    # Numeric triples only: OpenSTA's header `(PROCESS "1.000::1.000")` is a quoted string.
+    return re.sub(rf"\(({number}:{number}:{number})\)", fill, sdf_text)
+
+
 _SDF_MODPATH_FAIL_RE = re.compile(
     r"^SDF ERROR:.*Unable to match ModPath", re.M)
 #: Every record the simulator refused, of any kind (an unmatched ModPath, an
@@ -840,9 +881,11 @@ def sdf_annotation_census(text: str) -> Dict[str, object]:
     """
     applied = len(_SDF_APPLIED_RE.findall(text or ""))
     unmatched = len(_SDF_MODPATH_FAIL_RE.findall(text or ""))
+    nonzero = sdf_nonzero_delays(text)
     return {"delays_applied": applied,
+            "nonzero_delays_applied": nonzero,
             "modpath_unmatched": unmatched,
-            "annotated": applied > 0}
+            "annotated": nonzero > 0}
 
 
 def sdf_error_count(text: str) -> int:
@@ -1035,7 +1078,8 @@ def build_l10_results_log(rows: List[Dict[str, object]],
     # per-case verdict, never instead of it: the cases said what they said, and
     # this says whether any of it was measured with timing.
     _unann = name_unannotated_run({
-        "annotated": bool(meta.get("delays_applied")),
+        "annotated": bool(meta.get("nonzero_delays_applied",
+                                   meta.get("delays_applied"))),
         "modpath_unmatched": meta.get("modpath_unmatched") or 0})
     if _unann:
         out.append("")
@@ -1162,6 +1206,7 @@ def _run_l10_suite(project: Path, top: str, container: str, sim_dir: Path,
         # R-0915-75 — per case, from the simulator's own `-sdf-info` output.
         _census = sdf_annotation_census(text)
         row["sdf_delays_applied"] = _census["delays_applied"]
+        row["sdf_nonzero_delays_applied"] = _census["nonzero_delays_applied"]
         row["sdf_modpath_unmatched"] = _census["modpath_unmatched"]
         _classes = classify_sdf_errors(
             text, compile_log=_read_or_empty(sim_dir / f"{cid}.compile.log"),
@@ -1178,11 +1223,13 @@ def _run_l10_suite(project: Path, top: str, container: str, sim_dir: Path,
     # maximum and not a sample: a case that annotated nothing contributes
     # nothing, so a suite reads as annotated only if some case really was.
     _delays = sum(int(r.get("sdf_delays_applied") or 0) for r in rows)
+    _nonzero = sum(int(r.get("sdf_nonzero_delays_applied") or 0) for r in rows)
     _unmatched = sum(int(r.get("sdf_modpath_unmatched") or 0) for r in rows)
     meta = {"top": top, "netlist": str(netlist), "pdk_lib": models.arg,
             "sdf": str(sdf), "declared": suite.get("declared"),
             "compile_flags": _IVERILOG_FLAGS,
-            "delays_applied": _delays, "modpath_unmatched": _unmatched}
+            "delays_applied": _delays, "nonzero_delays_applied": _nonzero,
+            "modpath_unmatched": _unmatched}
     # F21 — every refused SDF record by class; an unexplained one fails the
     # step (the `ERROR:` line is what the step-29 gate reads as a failure).
     _by_class: Dict[str, int] = {}
@@ -1215,8 +1262,9 @@ def _run_l10_suite(project: Path, top: str, container: str, sim_dir: Path,
         # R-0915-75 — its own field, so a consumer can ask whether this run was
         # timing-annotated without parsing prose.
         "sdf_annotation": {"delays_applied": _delays,
+                           "nonzero_delays_applied": _nonzero,
                            "modpath_unmatched": _unmatched,
-                           "annotated": _delays > 0,
+                           "annotated": _nonzero > 0,
                            "compile_flags": _IVERILOG_FLAGS},
         "sdf_errors_by_class": _by_class,
         "sdf_errors_unexplained": _unexplained,
@@ -3100,6 +3148,7 @@ def judge_tool_arm(step_dir: Path, manifest: Dict[str, object]) -> Dict[str, obj
     for row in runs.get("runs") or []:
         corner = corners.setdefault(str(row["corner"]), {
             "sdf": row.get("sdf"), "cases": [], "delays_applied": 0,
+            "nonzero_delays_applied": 0,
             "sdf_errors": 0, "sdf_errors_by_class": {},
             "sdf_errors_unexplained": 0, "modpath_unmatched": 0})
         stdout = Path(str(row.get("stdout") or ""))
@@ -3114,6 +3163,7 @@ def judge_tool_arm(step_dir: Path, manifest: Dict[str, object]) -> Dict[str, obj
             text, compile_log=_read_or_empty(Path(str(row.get("compile_log") or ""))),
             sdf_text=sdf_texts[str(row.get("sdf"))], explainer=explainer)
         corner["delays_applied"] += census["delays_applied"]
+        corner["nonzero_delays_applied"] += census["nonzero_delays_applied"]
         corner["sdf_errors"] += errors
         for cls, n in classes["by_class"].items():
             corner["sdf_errors_by_class"][cls] = corner["sdf_errors_by_class"].get(cls, 0) + n
@@ -3139,7 +3189,7 @@ def judge_tool_arm(step_dir: Path, manifest: Dict[str, object]) -> Dict[str, obj
             reasons.append("NOT_EXECUTED")
         if any(c["verdict"] == "FAIL" for c in cases):
             reasons.append("CASE_FAIL")
-        if not corner["delays_applied"]:
+        if not corner["nonzero_delays_applied"]:
             reasons.append("SDF_NOT_ANNOTATED")
         if corner["sdf_errors_unexplained"]:
             # F21: an EXPLAINED record (SDF_ERROR_CLASSES) is the named tool
