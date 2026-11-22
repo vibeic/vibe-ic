@@ -63,6 +63,29 @@ extraction when no extraction happened.
     exactly that failure mode one step later: it is why a bandgap whose target
     the documents never stated is graded against 1.205 V.
 
+PROGRAM FIRST, AI CANDIDATES SECOND, PROGRAM VALIDATES
+======================================================
+`ai_handoff` (in `spec_gap.json`, and in `spec.json:_provenance` after a
+partial bind) lists per block what the program recognised and could not
+determine (`ambiguous`) and what the next steps read and the block does not
+state (`missing`). The skill answers with CANDIDATES in
+`requirements/base_A1/spec_candidates.json`, next to the approved amendment:
+
+    {"candidates": [{"block": "<block>", "name": "<quantity>",
+                     "comparator": "<as written, or empty>", "number": <n>,
+                     "unit": "<as written>",
+                     "citation": {"document": "<input document>",
+                                  "line": <n>, "quote": "<exact text>"}}]}
+
+A candidate is used only after THIS program has found the quote on the cited
+line, read number, unit and comparator from the quote with the Phase-1 clause
+grammar, bound the name in the consumer's vocabulary and found no
+contradiction with a row already bound. The values written are the ones the
+program read, never the ones proposed. An accepted row carries
+`origin: "ai_candidate"` and its citation; a rejected candidate is listed with
+the reason under `_provenance.ai_candidates` (or in `spec_gap.json`). Nothing
+this program did not verify is written into a spec.json.
+
 PROVENANCE IS STAMPED INTO THE ARTEFACT
 =======================================
 Every emitted spec.json carries `_provenance`: the producer, the input file
@@ -118,6 +141,11 @@ _CANONICAL_ANALOG = "phase3/analog"
 _DECLARED_ANALOG = "phase1/analog"
 _L5_REL = "phase1/generated_docs/L5_ADI_SPEC.json"
 ATTRIBUTION_REL = "requirements/base_A1/electrical_row_attribution.json"
+# Where the skill named in `ai_handoff` proposes cited candidates.
+CANDIDATES_REL = "requirements/base_A1/spec_candidates.json"
+CANDIDATE_NEEDS = ("block, name, comparator, number, unit, "
+                   "citation{document, line, quote}")
+_INPUT_DOCS_REL = "input/docs"
 CHIP_SPECS_REL = "phase3/analog/chip_specs.json"
 
 
@@ -126,6 +154,19 @@ class AttributionRefusal(ValueError):
     def __init__(self, code, detail):
         self.code = code
         super().__init__(f"{code}: {detail}")
+
+
+def _cited_line(source: Path, line: Any) -> Optional[str]:
+    """The text of one cited source line, or None when the line does not
+    exist. The approved amendment and a cited candidate bind to their source
+    through this one reading. Lines are counted on "\n", as an editor and
+    the Phase-1 table reader count them: a form feed or another exotic line
+    separator inside the file does not shift the count."""
+    try:
+        lines = source.read_text(encoding="utf-8").split("\n")
+    except (OSError, ValueError):
+        return None
+    return lines[line - 1] if type(line) is int and 1 <= line <= len(lines) else None
 
 
 def approved_electrical_attribution(project: Path) -> Optional[dict]:
@@ -198,11 +239,9 @@ def approved_electrical_attribution(project: Path) -> Optional[dict]:
         require(isinstance(metric, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", metric),
                 f"row {index} has no metric")
         citation = row.get("citation")
-        cited = reference(citation)
-        lines = cited.read_text(encoding="utf-8").splitlines()
-        line, literal = citation.get("line"), citation.get("literal")
-        require(type(line) is int and 1 <= line <= len(lines)
-                and isinstance(literal, str) and literal and literal in lines[line - 1],
+        text = _cited_line(reference(citation), citation.get("line"))
+        literal = citation.get("literal")
+        require(text is not None and isinstance(literal, str) and literal and literal in text,
                 f"row {index} citation does not bind its source line")
         value, unit = original_row.get("value"), original_row.get("unit")
         try:
@@ -264,6 +303,257 @@ def _attributed_specs(project, name, btype, amendment):
     return [specs[key] for key in sorted(specs)]
 
 
+def _numbers(row, keys=("target", "min", "max")):
+    return {k: float(row[k]) for k in keys
+            if isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)}
+
+
+def _stated(bounds, unit, comparator=None):
+    text = ", ".join(f"{k} {v:g}" for k, v in bounds.items()) or "no value"
+    return (text + (f" {unit}" if unit else "")
+            + (f" (written `{comparator}`)" if comparator else ""))
+
+
+def _l5_block_spec(project, name, btype):
+    """(the structured spec the consumer's binder reads for this block — by
+    name, then by type — or {}, {other block: its structured spec})."""
+    l5 = _read_json(Path(project) / _L5_REL)
+    blocks = [b for b in (l5.get("analog_blocks") or []) if isinstance(b, dict)] \
+        if isinstance(l5, dict) else []
+    block = (next((b for b in blocks if b.get("name") == name), None)
+             or next((b for b in blocks if b.get("type") == btype), None) or {})
+    return (block["spec"] if isinstance(block.get("spec"), dict) else {},
+            {str(b.get("name")): b["spec"] for b in blocks
+             if b is not block and isinstance(b.get("spec"), dict)})
+
+
+def _ambiguous_rows(rows, btype, source):
+    """The block's own L5 rows that were recognised and did NOT end as a
+    bound value, each with the reason. These are the clauses a cited
+    candidate may settle; the program does not guess them. Which row binds
+    is the consumer's decision (`bind_spec_rows`), not a second rule here."""
+    import analog_real_corner_sweep as _arcs
+    bound, lost = _arcs.bind_spec_rows(rows, btype)
+    lost = {id(row): why for row, why in lost}
+    used = {id(entry["raw"]) for entry in bound.values()}
+    out = []
+    for row in rows:
+        if not row.get("name"):
+            continue
+        valued = bool(_numbers(row))
+        if id(row) in lost:
+            why = lost[id(row)]
+        elif valued and id(row) not in used:
+            why = "a value was read, but the row name binds no consumer quantity"
+        elif not valued and re.search(r"\d", str(row.get("target_raw") or "")):
+            why = "a number is written, but no single value could be read from it"
+        elif re.search(r"\d", str(row.get("qualifier") or "")):
+            why = "the remark after the value carries a number that was not read"
+        else:
+            why = None
+        if why:
+            out.append({"document": source, **{
+                k: row[k] for k in ("source_line", "name", "parent", "target_raw",
+                                    "comparator", "unit", "qualifier")
+                if row.get(k) is not None}, **_numbers(row), "reason": why})
+    return out
+
+
+def _missing_quantities(btype, specs):
+    """Quantities the plugin's own next steps read for this block type that
+    the bound spec does not carry. The expectation is theirs, not a list kept
+    here: what the A2 library entry requires bound. (A4 grades no block
+    against a plugin default: without a document target it reports its
+    measurement as an observation and names the missing target itself.)"""
+    out = []
+    try:
+        import analog_a2_topology_emit as _a2
+        values = _a2.spec_row_values(specs)
+        required = (_a2.LIBRARY.get(btype) or {}).get(_a2.REQUIRES_BOUND_KEY) or {}
+        out += [{"quantity": key, "unit": (req or {}).get("unit"),
+                 "needed_by": "analog_a2_topology_emit (requires_bound)"}
+                for key, req in sorted(required.items()) if key not in values]
+    except ImportError:
+        pass
+    return out
+
+
+def _spec_candidates(project):
+    """(candidates, {path, sha256}) from the hand-off's candidate file;
+    ([], None) when the skill has proposed nothing."""
+    path = Path(project) / CANDIDATES_REL
+    if path.is_symlink() or not path.is_file():
+        return [], None
+    body = _read_json(path)
+    rows = body.get("candidates") if isinstance(body, dict) else None
+    file = {"path": CANDIDATES_REL, "sha256": _sha256(path)}
+    if not isinstance(rows, list):
+        return [], {**file, "unreadable": "not a JSON object with a `candidates` list"}
+    return rows, file
+
+
+def _validate_candidate(project, cand, btype, spec, others, specs):
+    """(spec row, "") for a cited candidate the program could verify, or
+    (None, reason). `spec` is the block's own L5 spec, `others` the specs of
+    the other blocks, `specs` the rows already bound for this block. Every
+    value in the returned row is the program's reading of the quote."""
+    import analog_real_corner_sweep as _arcs
+    project = Path(project).resolve()
+    cite = cand.get("citation") if isinstance(cand.get("citation"), dict) else {}
+    # `path` / `literal` are the approved amendment's words for the same two
+    # fields; one citation vocabulary serves both.
+    key = cite.get("document", cite.get("path"))
+    line, quote = cite.get("line"), cite.get("quote", cite.get("literal"))
+    if not (isinstance(key, str) and key and isinstance(quote, str) and quote.strip()):
+        return None, "the citation needs `document`, `line` and `quote`"
+    if not (isinstance(cand.get("name"), str) and cand["name"].strip()):
+        return None, "`name` is not a quantity name (a non-empty string)"
+    source = None if Path(key).is_absolute() else next(
+        (path for path in (project / _INPUT_DOCS_REL / key, project / key)
+         if not path.is_symlink() and path.is_file()
+         and path.resolve().is_relative_to(project)), None)
+    if source is None:
+        return None, f"input document `{key}` is not a file of this project"
+    text = _cited_line(source, line)
+    if text is None or quote not in text:
+        return None, f"the quote is not on line {line} of `{key}`"
+    # Which block a table belongs to is the program's attribution (or the
+    # owner's approved amendment), never a candidate's: a value on a line of a
+    # block-specification table is usable only from the table attached to
+    # THIS block. The document is re-read by the producer's own table reader.
+    from phase1_doc_one_shot_runner import (
+        _v455_block_spec_candidates, _v455_cited_quantity)
+
+    def same_document(of):
+        return isinstance(of.get("source"), str) and (
+            project / _INPUT_DOCS_REL / of["source"]).resolve() == source.resolve()
+
+    def is_table(of, table):
+        payload = table["payload"]
+        return same_document(of) and (
+            of.get("line") == payload["line"] if "line" in payload
+            else of.get("specs") == payload["specs"])
+    try:
+        tables = _v455_block_spec_candidates(
+            {source.name: source.read_text(encoding="utf-8")})
+    except (OSError, ValueError):
+        tables = []
+    for table in tables:
+        first, last = table["lines"]
+        if type(line) is not int or not first <= line <= last:
+            continue
+        if not is_table(spec, table):
+            other = next((name for name, theirs in others.items()
+                          if is_table(theirs, table)), None)
+            return None, (
+                f"line {line} of `{key}` is a row the program extracted for "
+                f"block `{other}`" if other else
+                f"line {line} of `{key}` is in a specification table "
+                f"(`{table['heading']}`) that the program did not attribute to "
+                f"block `{cand.get('block')}`; moving a value across blocks "
+                f"needs the owner-approved attribution ({ATTRIBUTION_REL})")
+        # A recognised verification column says how a target is checked; a
+        # number in it is never a target, whoever proposes it.
+        for row in table["payload"]["specs"]:
+            if (row.get("source_line") == line
+                    and quote in str(row.get("verification") or "")
+                    and quote not in str(row.get("cell_raw")
+                                         or row.get("target_raw") or "")):
+                return None, ("the quote is in the verification column of the "
+                              "block's specification table, which states how a "
+                              "target is checked")
+    read, reason = _v455_cited_quantity(text, quote)
+    if not read:
+        return None, reason
+    bounds, unit = _numbers(read), read.get("unit")
+    comparator = read.get("comparator") or ""
+    number = cand.get("number")
+    proposed = number if isinstance(number, list) else [number]
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in proposed):
+        return None, "`number` is not a number (or a [low, high] pair)"
+    values = sorted(bounds.values())
+    same_number = sorted(map(float, proposed)) == values or (
+        len(values) == 2 and values[0] == -values[1]
+        and [float(v) for v in proposed] == [values[1]])
+    if not (same_number and (cand.get("unit") or None) == unit
+            and str(cand.get("comparator") or "").strip() == comparator):
+        return None, (
+            f"the quote reads as {_stated(bounds, unit, comparator)}; the candidate "
+            f"proposes number {number!r}, unit {cand.get('unit')!r}, "
+            f"comparator {cand.get('comparator')!r}")
+    canon = _arcs.normalize_spec_label(cand.get("name"), btype)
+    if not canon:
+        return None, f"name {cand.get('name')!r} binds no quantity in the consumer vocabulary"
+    quoted = _arcs.normalize_spec_label(read.get("label"), btype)
+    if quoted and quoted != canon:
+        return None, f"the quote itself names `{read['label']}` ({quoted}), not `{canon}`"
+    previous = next((s for s in specs if s.get("name") == canon), None)
+    if previous is not None:
+        held = _numbers(previous, ("target", "typ", "value", "min", "max"))
+        whose = ("an earlier accepted candidate" if previous.get("origin") == "ai_candidate"
+                 else "the program-extracted row")
+        if previous.get("unit") == unit and all(held.get(k) == v for k, v in bounds.items()):
+            return None, f"{whose} already binds `{canon}` to this value; nothing to add"
+        return None, (f"contradicts {whose} `{canon}`: {_stated(held, previous.get('unit'))} "
+                      f"against {_stated(bounds, unit, comparator)}")
+    row = {"name": canon, **bounds, "unit": unit}
+    if comparator:
+        row["comparator"] = comparator
+    if read.get("approx"):
+        row["approx"] = True
+    row.update({
+        "source": "input_document", "origin": "ai_candidate",
+        "proposed_name": cand.get("name"),
+        "bound_via": "analog_real_corner_sweep.normalize_spec_label",
+        "validated_by": PRODUCER,
+        "citation": {"document": key, "path": str(source.relative_to(project)),
+                     "sha256": _sha256(source), "line": line, "quote": quote}})
+    return row, ""
+
+
+def _block_specs(project, name, btype, amendment):
+    """(specs, review) of one block: the rows Phase 1 attributed to it, the
+    approved electrical-row attribution, then the cited candidates this
+    program could verify. `review` is what the hand-off publishes: the
+    `ambiguous` and `missing` lists and, when candidates were proposed, which
+    were accepted and which rejected and why. The gate re-derives the rows of
+    the approved attribution only (`validate_attribution_output`); a cited
+    candidate is validated here, when the producer runs, and is no gate
+    condition."""
+    specs = (_attributed_specs(project, name, btype, amendment) if amendment else
+             [_spec_entry(canon, value, {})
+              for canon, value in sorted(_bind_l5(project, name, btype).items())])
+    spec, others = _l5_block_spec(project, name, btype)
+    candidates, file = _spec_candidates(project)
+    rejected = []
+    for cand in candidates:
+        if not isinstance(cand, dict) or not isinstance(cand.get("block"), str) \
+                or cand["block"] != name:
+            continue
+        row, reason = _validate_candidate(project, cand, btype, spec, others, specs)
+        if row:
+            specs.append(row)
+        else:
+            rejected.append({"candidate": cand, "reason": reason})
+    specs.sort(key=lambda s: str(s.get("name")))
+    accepted = [s for s in specs if s.get("origin") == "ai_candidate"]
+    settled = {(s["citation"]["line"], s["citation"]["quote"]) for s in accepted}
+    review = {
+        "unattached_tables": _unattached_tables(project),
+        "ambiguous": [
+            row for row in _ambiguous_rows(
+                [r for r in spec.get("specs") or [] if isinstance(r, dict)],
+                btype, spec.get("source"))
+            if not any(line == row.get("source_line")
+                       and quote in str(row.get("target_raw") or "")
+                       for line, quote in settled)],
+        "missing": _missing_quantities(btype, specs)}
+    if file:
+        review["candidates"] = {**file, "accepted": [s["name"] for s in accepted],
+                                "rejected": rejected}
+    return specs, review
+
+
 def _chip_spec_body(project, amendment):
     return {"scope": "chip", "specs": _attributed_specs(project, None, None, amendment),
             "_provenance": {"producer": PRODUCER, "defaults_used": False, "fields_defaulted": [],
@@ -288,7 +578,11 @@ def validate_attribution_output(project, body, name):
     entries, _ = block_entries(project)
     btype = next((_canonical_type(e.get("type") or e.get("block_type")) for e in entries
                   if (e.get("name") or e.get("block") or e.get("type")) == name), None)
-    if body.get("specs") != _attributed_specs(project, name, btype, amendment):
+    emitted = body.get("specs")
+    if isinstance(emitted, list):
+        emitted = [s for s in emitted
+                   if not (isinstance(s, dict) and s.get("origin") == "ai_candidate")]
+    if emitted != _attributed_specs(project, name, btype, amendment):
         raise AttributionRefusal("A1_ATTRIBUTION_OUTPUT_CHANGED", "attributed specification values differ")
     if any(row["scope"] == "chip" for row in amendment["rows"]):
         if _read_json(Path(project) / CHIP_SPECS_REL) != _chip_spec_body(project, amendment):
@@ -365,9 +659,21 @@ def _spec_entry(canon: str, bound: Dict[str, Any],
         "bound_via": "analog_real_corner_sweep.normalize_spec_label",
     }
     # Carry the sentence Phase 1 attributed the number to, when it has one.
-    for k in ("evidence_text", "label", "attribution", "measurement"):
+    # `comparator` is the bound exactly as the document wrote it;
+    # `verification` is how the document says the row is checked. Both text.
+    for k in ("evidence_text", "label", "attribution", "measurement",
+              "comparator", "verification"):
         if raw.get(k) is not None:
             out[k] = raw.get(k)
+    # Where the row came from, for a row read out of a document table: the
+    # name the document used, the table row a clause was lifted from, the
+    # line, the cell as written and the remark after the value. Nested, so
+    # every number directly in a spec row stays a spec value (downstream
+    # readers scan a row's numbers by unit).
+    if raw.get("source_line") is not None:
+        out["l5_trace"] = {k: raw[k] for k in (
+            "name_raw", "parent", "source_line", "target_raw", "cell_raw",
+            "qualifier") if raw.get(k) is not None}
     # A range, when Phase 1 recorded one, is spec content — not a default.
     for k in ("min", "max"):
         v = raw.get(k)
@@ -461,11 +767,58 @@ def _unattributed_row_count(project: Path) -> int:
     return n - len(amendment["rows"]) if amendment else n
 
 
+def _unattached_tables(project: Path) -> List[Dict[str, Any]]:
+    """The block-specification tables Phase 1 recognised and attached to no
+    block, with its reason (L5 `unattached_block_spec_tables`)."""
+    l5 = _read_json(Path(project) / _L5_REL)
+    rows = l5.get("unattached_block_spec_tables") if isinstance(l5, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _candidate_handoff(review: Dict[str, Any]) -> Dict[str, Any]:
+    """What the skill is handed, and how it answers: the clauses the program
+    could not determine, the quantities it expected and did not find, the
+    tables it recognised and attached to no block, and the file cited
+    candidates go to."""
+    return {"ambiguous": review.get("ambiguous", []),
+            "missing": review.get("missing", []),
+            "unattached_tables": review.get("unattached_tables", []),
+            "unattached_tables_note": (
+                "specification tables Phase 1 recognised and attributed to no "
+                "block, with its reason; a value on one of their lines is not "
+                f"accepted as a candidate — it needs {ATTRIBUTION_REL} or a "
+                "heading in the document that names the block"),
+            "missing_basis": ("what analog_a2_topology_emit requires bound for this "
+                              "block type; an empty list means that step expects "
+                              "nothing more, not that the spec is complete"),
+            "candidate_file": CANDIDATES_REL,
+            "candidate_needs": CANDIDATE_NEEDS,
+            "candidates_validated_by": PRODUCER}
+
+
 def _provenance(project: Path, entry: Dict[str, Any], btype: str,
-                bound_fields: List[str], match: str) -> Dict[str, Any]:
+                bound_fields: List[str], match: str,
+                review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     l5 = project / _L5_REL
     unattributed = _unattributed_row_count(project)
+    review = review or {}
     handoff = None
+    if not unattributed and (review.get("ambiguous") or review.get("missing")
+                             or review.get("unattached_tables")):
+        handoff = {
+            "track": "skill",
+            "skill": SKILL,
+            "reason": (
+                f"{len(review.get('ambiguous', []))} clause(s) of this block's "
+                f"specification were recognised without a bound value and "
+                f"{len(review.get('missing', []))} quantity(ies) the next steps "
+                f"read are not stated, and "
+                f"{len(review.get('unattached_tables', []))} specification "
+                f"table(s) of the documents are attributed to no block; a cited "
+                f"candidate can settle a clause or a missing quantity, and this "
+                f"producer validates each one before using it."),
+            "scope": "additional_specs_for_this_block",
+        }
     if unattributed:
         # A PARTIAL bind is still a handoff. The emitted artefact has to say
         # so, or a consumer reads a spec.json carrying one field as this
@@ -481,6 +834,8 @@ def _provenance(project: Path, entry: Dict[str, Any], btype: str,
                 f"only the rows Phase 1 had already attributed."),
             "scope": "additional_specs_for_this_block",
         }
+    if handoff:
+        handoff.update(_candidate_handoff(review))
     provenance = {
         "schema": PROVENANCE_SCHEMA,
         "producer": PRODUCER,
@@ -513,11 +868,17 @@ def _provenance(project: Path, entry: Dict[str, Any], btype: str,
     if amendment:
         provenance["electrical_row_attribution"] = _attribution_provenance(amendment)
         provenance["limits"] += " Approved source-bound electrical-row attribution is also consumed."
+    if review.get("candidates"):
+        provenance["ai_candidates"] = review["candidates"]
+        provenance["limits"] += (" Cited candidates are used only after this producer "
+                                 "verified quote, number, unit and name.")
     return provenance
 
 
 def _gap_body(project: Path, entry: Dict[str, Any], name: str, btype: str,
-              seen: List[str]) -> Dict[str, Any]:
+              seen: List[str],
+              review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    review = review or {}
     return {
         "block": name,
         "block_type": btype,
@@ -551,7 +912,10 @@ def _gap_body(project: Path, entry: Dict[str, Any], name: str, btype: str,
                 "binding an un-attributed electrical row to this block is "
                 "judgment (see the skill's KEEP-JUDGMENT section); the "
                 "deterministic track cannot decide it and must not guess."),
+            **_candidate_handoff(review),
         },
+        **({"ai_candidates": review["candidates"]}
+           if review.get("candidates") else {}),
     }
 
 
@@ -600,9 +964,9 @@ def emit_for_block(project: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
                        spec_path=str(spec_path.relative_to(project)))
             return rec
 
-    bound = _bind_l5(project, str(name), btype)
-    specs = (_attributed_specs(project, str(name), btype, amendment) if amendment else
-             [_spec_entry(canon, value, entry) for canon, value in sorted(bound.items())])
+    specs, review = _block_specs(project, str(name), btype, amendment)
+    if review.get("candidates"):
+        rec["candidates"] = review["candidates"]
     if not specs:
         seen = []
         raw_spec = entry.get("spec")
@@ -611,7 +975,7 @@ def emit_for_block(project: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
             seen = [str(s.get("name")) for s in raw_spec["specs"]
                     if isinstance(s, dict) and s.get("name")]
         bdir.mkdir(parents=True, exist_ok=True)
-        gap = _gap_body(project, entry, str(name), btype, seen)
+        gap = _gap_body(project, entry, str(name), btype, seen, review)
         if input_conditions:
             gap["input_conditions"] = input_conditions
         (bdir / "spec_gap.json").write_text(
@@ -641,11 +1005,14 @@ def emit_for_block(project: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
         "block": name,
         "block_type": btype,
         "specs": specs,
-        "extraction_strategy": ("l5_structured_bind_with_approved_attribution" if amendment
-                                else "l5_structured_bind"),
+        "extraction_strategy": (
+            ("l5_structured_bind_with_approved_attribution" if amendment
+             else "l5_structured_bind")
+            + ("_and_validated_candidates"
+               if (review.get("candidates") or {}).get("accepted") else "")),
         "low_confidence": bool(entry.get("low_confidence")),
         "_provenance": _provenance(project, entry, btype,
-                                   [s["name"] for s in specs], match),
+                                   [s["name"] for s in specs], match, review),
     }
     # Boundary conditions retain their source identity and are not output targets.
     if input_conditions:
@@ -666,7 +1033,8 @@ def emit_for_block(project: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
         gap_path.unlink()          # the gap is resolved; do not leave both
     rec.update(action="emitted", emitted=True,
                spec_path=str(spec_path.relative_to(project)),
-               fields=[s["name"] for s in specs])
+               fields=[s["name"] for s in specs],
+               ai_handoff=body["_provenance"]["ai_handoff"] is not None)
     return rec
 
 
@@ -680,6 +1048,7 @@ def run(project: Path, only: Optional[str] = None) -> Tuple[int, Dict[str, Any]]
                        f"analog_blocks[] in {_L5_REL}"),
             "records": [],
         }
+    declared = {e.get("name") or e.get("block") or e.get("type") for e in entries}
     if only:
         entries = [e for e in entries
                    if (e.get("name") or e.get("block") or e.get("type"))
@@ -730,10 +1099,37 @@ def run(project: Path, only: Optional[str] = None) -> Tuple[int, Dict[str, Any]]
         "blocks_emitted": len(emitted),
         "blocks_kept_preexisting": len(kept),
         "blocks_gap": len(gaps),
-        "ai_handoff_blocks": [r["block"] for r in gaps],
-        "suggested_skill": SKILL if gaps else None,
+        # every block whose artefact carries a hand-off: the gaps, and the
+        # emitted specs that still list something for the skill
+        "ai_handoff_blocks": [r["block"] for r in records
+                              if r.get("action") == "gap" or r.get("ai_handoff")],
         "records": records,
     }
+    report["suggested_skill"] = SKILL if report["ai_handoff_blocks"] else None
+    candidates, file = _spec_candidates(project)
+    if file:
+        # Every candidate ends in exactly one list, so none can vanish: used
+        # or rejected in its block's record, not evaluated because the block's
+        # spec.json is another producer's, or naming no declared block.
+        kept_names = {r["block"] for r in kept}
+
+        def block_of(c):
+            return c.get("block") if isinstance(c, dict) \
+                and isinstance(c.get("block"), str) else None
+        report["ai_candidates"] = {
+            **file,
+            "accepted": sum(len(r.get("candidates", {}).get("accepted", []))
+                            for r in records),
+            "rejected": sum(len(r.get("candidates", {}).get("rejected", []))
+                            for r in records),
+            "not_evaluated": [
+                {"candidate": c, "reason": (
+                    f"spec.json of block `{block_of(c)}` was written by another "
+                    "producer; this producer keeps it untouched and adds "
+                    "nothing to it")}
+                for c in candidates if block_of(c) in kept_names],
+            "for_no_declared_block": [
+                c for c in candidates if block_of(c) not in declared]}
     return (0 if (emitted or kept) else 2), report
 
 
@@ -760,6 +1156,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{PRODUCER}: {report['blocks_emitted']} spec.json emitted, "
               f"{report['blocks_gap']} honest gap(s) "
               f"(hand off to `{SKILL}`)")
+        if report.get("ai_candidates"):
+            cand = report["ai_candidates"]
+            print(f"{PRODUCER}: cited candidates in {cand['path']}: "
+                  f"{cand['accepted']} accepted, {cand['rejected']} rejected, "
+                  f"{len(cand['not_evaluated'])} not evaluated, "
+                  f"{len(cand['for_no_declared_block'])} for no declared block"
+                  + (f" — FILE NOT READ: {cand['unreadable']}"
+                     if cand.get("unreadable") else ""))
     elif rc == _pc.RC_HONEST_GAP:
         print(_pc.honest_gap_line(
             PRODUCER,

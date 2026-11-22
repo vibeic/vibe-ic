@@ -36195,6 +36195,33 @@ _ANALOG_KEYWORDS = {
     "sc_filter":    r"\bswitched[\s\-]?capacitor\b|\bSC\s+filter\b",
 }
 
+# Architecture names per block type. A document often names a converter by its
+# architecture and never by the class word (a `Type | successive approximation`
+# row). Used ONLY as evidence that a block-spec table is about an already
+# detected block (`_v455_mentions`). Deliberately NOT merged into
+# `_ANALOG_KEYWORDS`: detection takes one best match per class and judges the
+# context around that match, so an architecture name in a table row displaces
+# the prose mention that carried the analog context — measured, a block that
+# was detected on `ADC` in prose stopped being detected at all.
+# chip-AGNOSTIC: textbook converter architectures.
+_ANALOG_ARCHITECTURE_KEYWORDS = {
+    "adc":          r"\bsuccessive[\s\-]?approximation\b|\bSAR\b|\bdual[\s\-]?slope\b",
+    "dac":          r"\bR[\s\-]?2R\b|\bcurrent[\s\-]?steering\b|\bresistor[\s\-]?string\b",
+}
+
+# Quantities only ONE block type has. Read ONLY in the section under a heading
+# whose wording is a candidate for several block types (`_V455_HEADING_ALIASES`):
+# a table that states effective bits or missing codes is an analog-to-digital
+# converter's, whatever the heading called it. Never detection evidence and
+# never read in a heading.
+# chip-AGNOSTIC: textbook data-converter quantities.
+_ANALOG_EXCLUSIVE_QUANTITIES = {
+    "adc":          r"\bENOB\b|\beffective\s+(?:number\s+of\s+)?bits\b|\bmissing\s+codes?\b",
+    "dac":          r"\bupdate\s+rate\b",
+    "delta_sigma":  r"\bOSR\b|\boversampling\s+ratio\b|\bnoise[\s\-]?shaping\b",
+    "ldo":          r"\bdrop[\s\-]?out\b",
+}
+
 # v1.6.246 — for #107. Analog-context co-occurrence keyword set.
 # Bare keyword match is NOT enough to flip the IC into mixed-signal
 # mode (e.g. "Porting Servant" prose contains the substring `por`;
@@ -36828,18 +36855,663 @@ def _v455_coerce_spec_value(target: str, rng: str) -> dict:
     return out
 
 
-def _v455_parse_block_spec_tables(extracted: Dict[str, str]) -> Dict[str, dict]:
-    """{block_token: {"specs": [...], "source": fname}} from every doc."""
-    out: Dict[str, dict] = {}
+# ─── block-spec tables in the other shapes design documents use ─────
+# The canonical shape above is one way to write a block specification.
+# Design documents also write
+#     ### <section title>                       no backticked identifier
+#     | Parameter | Target | <anything> |       other header words / columns
+#     | Rate | >= 100 kS/s | ... |              the unit inside the value cell
+#     | Supply | 3 V analog; core rail 1 V |    several quantities in one cell
+# and all of that used to yield nothing. Columns are found by ROLE, a value
+# cell is read clause by clause, and such a table is attributed to a detected
+# block on token evidence only (`_v455_attach_block_specs`). The canonical
+# shape under a heading with a backticked identifier keeps its positional
+# reading and its token matching, so its rows are byte-for-byte what they
+# were.
+# chip-AGNOSTIC: table grammar, SI units and comparison words.
+# THE header alias table: every header wording the reader knows, by column
+# role. A header cell takes a role when its words ARE an alias, or an alias
+# followed only by words of `_V455_HEADER_TAIL` (`Target value`, `Verified
+# by`). A column in any other wording is note text.
+_V455_HEADER_ROLES = {
+    "name":  ("spec", "specs", "specification", "specifications", "parameter",
+              "parameters", "param", "characteristic", "characteristics"),
+    "value": ("target", "value", "typ", "typical", "nom", "nominal",
+              "requirement", "limit"),
+    "min":   ("min", "minimum"),
+    "max":   ("max", "maximum"),
+    "range": ("range",),
+    "unit":  ("unit", "units"),
+    # How a row is verified or closed. Kept as text in the row's own
+    # `verification` field: a number in it ("16 samples in 80 us") states
+    # how the target is checked, never the target.
+    "verification": ("closes", "closed", "closure", "closing", "verified",
+                     "verification", "verify", "method", "test method",
+                     "confirmed", "checked", "validated", "validation"),
+}
+# Words that may follow an alias without changing the column's role. Any
+# other further word makes it another column: `Spec ID`, `Spec note`.
+_V455_HEADER_TAIL = frozenset(
+    "value values name names by with method item items".split())
+# A column of a register or configuration table. A table that has one is not
+# a block specification, whatever its other columns are called.
+_V455_REGISTER_COLUMNS = frozenset(
+    "default reset access address addr bits".split())
+_V455_CANONICAL_LAYOUT = ("name", "value", "range", "unit")
+# THE heading alias table: wordings of a block-specification heading that the
+# detection vocabulary (`_ANALOG_KEYWORDS`) does not carry, and the block
+# type(s) each one stands for. One type: the wording names that type. Several
+# types: the wording alone decides nothing — the bare word "converter" is as
+# true of a digital-to-analog converter — so it only makes the heading a
+# CANDIDATE, and the section context has to confirm one type
+# (`_v455_confirm_candidate`). Read in order; a wording that matched is
+# consumed, so the specific rows come before the bare word.
+# chip-AGNOSTIC: standard names of analog block classes.
+_V455_HEADING_ALIASES = (
+    (r"\bA(?:\s?/\s?|[\s\-]to[\s\-])D\s+conver(?:ter|sion)\b"
+     r"|\banalog[\s/\-]+digital\s+conver(?:ter|sion)\b|\bdigiti[sz]er\b",
+     ("adc",)),
+    (r"\bD(?:\s?/\s?|[\s\-]to[\s\-])A\s+conver(?:ter|sion)\b"
+     r"|\bdigital[\s/\-]+analog\s+conver(?:ter|sion)\b", ("dac",)),
+    (r"\boversampl(?:ing|ed)\s+(?:data\s+)?conver(?:ter|sion)\b"
+     r"|\bnoise[\s\-]?shaping\s+(?:converter|modulator)\b", ("delta_sigma",)),
+    (r"\b(?:data\s+)?conver(?:ter|sion)\b", ("adc", "dac", "delta_sigma")),
+    (r"\bpower[\s\-]?up\s+reset\b|\bUVLO\b"
+     r"|\bunder[\s\-]?voltage\s+(?:lock[\s\-]?out|detector)\b"
+     r"|\b(?:supply|voltage|reset)\s+supervisor\b", ("por",)),
+    (r"\breference\s+voltage\s+generator\b"
+     r"|\bband[\s\-]?gap\s+(?:voltage\s+)?reference\b", ("bandgap",)),
+    (r"\bfrequency\s+synthesi[sz]er\b|\bclock\s+multiplier\b"
+     r"|\bdelay[\s\-]?locked[\s\-]?loop\b", ("pll",)),
+    (r"\bclock\s+generator\b", ("oscillator", "pll")),
+    (r"\belectro[\s\-]?static[\s\-]?discharge(?:\s+protection)?\b", ("esd",)),
+    (r"\bvoltage\s+(?:doubler|tripler|multiplier)\b", ("charge_pump",)),
+    (r"\boperational\s+transconductance\s+amplifier\b", ("opamp",)),
+)
+# Words a heading may carry beside the block's own wording and still BE that
+# block's heading (`LDO specification`, `Main ADC block`).
+_V455_HEADING_FILLER = frozenset(
+    "a an the main core block circuit cell macro stage design specification "
+    "specifications spec specs target targets requirement requirements "
+    "characteristic characteristics parameter parameters performance "
+    "electrical summary table key overview".split())
+# A wording several block types share is a candidate only when nothing
+# qualifies it: a `level converter` or a `DC-DC converter` is neither.
+_V455_NOT_A_QUALIFIER = frozenset("data and or".split()) | _V455_HEADING_FILLER
+_RE_V455_SECTION_NUMBER = re.compile(r"^\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*[.)]?\s+")
+# Where the head phrase of a heading ends: `Bandgap for the converter` is
+# about the bandgap, `Digital filter after the ADC` about the filter.
+_RE_V455_HEAD_END = re.compile(
+    r"(?i)(?<=\s)(?:for|of|in|with|to|from|at|on|under|per|by|into|within"
+    r"|across|via|using|versus|vs|after|before|behind|between|near|around"
+    r"|against|through|over|above|below|beside|driving|feeding|following"
+    r"|preceding|supplying)(?=\s)")
+# A class word that the heading itself takes back, before or after it.
+_V455_DENIED = (r"bypassed|removed|disabled|omitted|excluded|deprecated"
+                r"|obsolete|deleted|unused")
+_RE_V455_DENIED_BEFORE = re.compile(
+    rf"(?i)(?:\bnon[\s\-]|\b(?:{_V455_DENIED})\s*:?\s+(?:the\s+)?)$")
+_RE_V455_DENIED_AFTER = re.compile(
+    rf"(?i)-(?:less|free)\b|\s+(?:{_V455_DENIED}"
+    r"|not\s+(?:used|fitted|present|populated))\b")
+#: "One short paragraph" may sit between a heading and its table.
+_V455_LEAD_PARAGRAPH_MAX = 400
+_RE_V455_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+_V455_EMPTY_CELLS = frozenset({"", "-", "--", "\u2013", "\u2014", "\u2212"})
+
+_V455_NUM = r"[-+\u2212]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+# The number is whole: not the front of `1.000,5`, `1,024` or `1.8.2`.
+_V455_WHOLE = r"(?![.,]?\d)"
+# A unit as written: an SI-prefixed base unit or a ratio/count unit, with an
+# optional denominator (`ppm/K`, `nV/√Hz`). Kept verbatim; never scaled here.
+_V455_UNIT = (
+    r"(?:%|°\s?[CFK]|℃|℉|deg\s?[CFK]|dB(?:FS|[cmVu])?|ppm|ppb|LSBs?|bits?"
+    r"|[kKMG]?(?:Sa/s|S/s|[Ss][Pp][Ss])"
+    r"|[fpnuµμmkKMGT]?(?:[VA](?:pp|p-p|pk-pk|rms|RMS|pk|dc|DC|ac|AC)?"
+    r"|[Oo]hms?|[Hh][Zz]|[WΩ\u2126FHsSKmCJ])"
+    r"|[fpnuµμmkM][vaf]"
+    r")[²³]?(?:\s?/\s?(?:√|sqrt\s?\(|rt)?[A-Za-zµμΩ\u2126°]+\)?(?:\^[\d.]+)?)?"
+    r"(?![\w\-^·⋅/])")
+# [label] [comparator] number [unit] [to number [unit]] [qualifier]. A number
+# counts only where it opens the clause, follows a comparator, or follows the
+# label after a blank — `type-2` and `1/f` are words, not quantities.
+_V455_COMPARATOR = (
+    r"(?:(?P<lo>≥|>=|=>|⩾|≧|>|(?i:\bat\s+least\b|\bmin(?:imum)?\b\.?))"
+    r"|(?P<hi>≤|<=|=<|⩽|≦|<|(?i:\bat\s+most\b|\bup\s+to\b|\bmax(?:imum)?\b\.?))"
+    r"|(?P<approx>~|≈|∼|(?i:\babout\b|\bapprox(?:imately\b|\.|\b)|\baround\b"
+    r"|\bcirca\b|\bca\.))"
+    r"|(?i:\b(?:typ(?:ical(?:ly)?)?|nom(?:inal(?:ly)?)?)\b\.?)"
+    r"|(?P<pm>(?:(?i:\bwithin)\s*)?(?:±|\+/-|\+-)))")
+_RE_V455_HEAD = re.compile(
+    r"^(?P<lead>.*?)(?:" + _V455_COMPARATOR + r"\s*|(?<![^\s:=(]))"
+    rf"(?P<a>{_V455_NUM}){_V455_WHOLE}", re.S)
+_RE_V455_UNIT_AT = re.compile(rf"(?:\s?|-)(?P<u>{_V455_UNIT})")
+_V455_RANGE_MARK = r"(?:(?i:to\b)|\.\.\.?|…|~)"
+_RE_V455_RANGE = re.compile(
+    rf"\s*(?:{_V455_RANGE_MARK}|[\u2013\u2014-])\s*(?P<b>{_V455_NUM})"
+    rf"{_V455_WHOLE}(?:(?:\s?|-)(?P<ub>{_V455_UNIT}))?")
+_RE_V455_RANGE_OPEN = re.compile(rf"\s*{_V455_RANGE_MARK}")
+_RE_V455_TOLERANCE = re.compile(
+    rf"\s*(?:±|\+/-|\+-)\s*{_V455_NUM}{_V455_WHOLE}(?:\s?(?P<ut>{_V455_UNIT}))?")
+_RE_V455_NEXT_NUMBER = re.compile(
+    rf"\s*(?:,|/|\||(?i:and|or)\b)\s*{_V455_NUM}(?:\s?(?P<u>{_V455_UNIT}))?"
+    r"(?![\w/])")
+# What turns a number into part of an expression, a ratio, a literal or a
+# comparison chain: `0.5 × VDD`, `40 MHz ÷ 4`, `2^14`, `1:8`, `3'b101`,
+# `8'hFF`, `1/2`, `2.7 V ≤ VIN ≤ 5.5 V`, `0.2 V below AVDD` (a level stated
+# relative to a named node, not a value of its own). A markup tag after the
+# value (`1.8 V<sup>1</sup>`) is not a comparison.
+_RE_V455_OPERATOR = re.compile(
+    r"\s*(?:[×*·⋅÷^≤≥>⩽⩾≦≧]|<(?![A-Za-z/!])|x(?![A-Za-z])|:\s?\d|/\s?\d"
+    r"|'(?:\d|[sS]?[bdhoBDHO][0-9a-fA-FxXzZ?_])"
+    r"|(?i:below|above)\s+(?:(?i:the)\s+)?[A-Z][A-Z0-9_]+\b)")
+# A unit the grammar could not attach to the number in front of it: behind an
+# entity, a stray mark or a bracket (`5&nbsp;V`, `5. V`, `3.3 [V]`). The
+# number then has a unit the row would lose, so no number is read.
+_RE_V455_UNIT_BEHIND = re.compile(
+    rf"(?:&\w+;|[^\w\s,;()\[\]])*\s*[(\[]?\s*(?:{_V455_UNIT})(?=[\s)\],;.]|$)")
+# A digit group written with a blank or an apostrophe (`2 048`, `1'024`).
+_RE_V455_DIGIT_GROUP = re.compile(r"[ \u00a0\u2009\u202f'\u2019]\d{3}(?!\d)")
+# A bound written after the value. `or better` says a bound exists and not
+# which way it points, so it gives no number.
+_RE_V455_BOUND_SUFFIX = re.compile(
+    r"(?i)\s*(?:\(\s*(?P<p>min|max)(?:imum)?\.?\s*\)"
+    r"|(?P<w>min|max)(?:imum)?\b\.?"
+    r"|(?P<lo>or\s+(?:more|higher|greater|above)\b|and\s+above\b)"
+    r"|(?P<hi>or\s+(?:less|lower|below)\b|and\s+below\b)"
+    r"|(?P<either>or\s+better\b))")
+# A label may contain such words ("error over temperature") but a lead that
+# starts or ends with one is running prose around a number.
+_V455_NOT_A_LABEL = frozenset(
+    "a an the at in on to of from into onto over under per for and or but by "
+    "with without within after before above below between than then as if "
+    "when while which that each every is are be has have needs down up "
+    "not no does do exceed exceeds exceeding".split())
+_RE_V455_SAMPLE_RATE_UNIT = re.compile(
+    r"^(?:[kKMG]?(?:[Ss][Aa]/[Ss]|[Ss][Pp][Ss])|[kKMG][Ss]/[Ss]|S/[Ss])$")
+
+
+def _v455_header_roles(cells: List[str]) -> Optional[List[str]]:
+    """Per-column role of a table header (name / value / min / max / range /
+    unit / verification / note), or None when it has no name column or no
+    value column, or when it has a register-table column. A role goes to the
+    column whose words ARE one of its aliases; failing that, to the column
+    that words an alias followed only by tail words. Every other column is
+    note text. A generic `Item | Value` table has no name word, so it is not
+    a block-spec table; `Spec ID` is an identifier column, not the name."""
+    words_of = [re.findall(r"[a-z]+", re.sub(r"[(\[][^)\]]*[)\]]", " ",
+                                             cell.lower()))
+                for cell in cells]
+    if any(words and words[0] in _V455_REGISTER_COLUMNS for words in words_of):
+        return None
+    roles = ["note"] * len(cells)
+    for exact in (True, False):
+        for i, words in enumerate(words_of):
+            if roles[i] != "note" or "#" in cells[i]:
+                continue
+            roles[i] = next((
+                role for role, aliases in _V455_HEADER_ROLES.items()
+                if role not in roles and any(
+                    words[:len(alias.split())] == alias.split()
+                    and (len(words) == len(alias.split()) if exact else
+                         set(words[len(alias.split()):]) <= _V455_HEADER_TAIL)
+                    for alias in aliases)), "note")
+    # `Parameter | Specification`: the second spec word is the value.
+    if "name" in roles and "value" not in roles:
+        for i, words in enumerate(words_of):
+            if roles[i] == "note" and len(words) == 1 \
+                    and words[0].startswith("spec"):
+                roles[i] = "value"
+                break
+    if "name" not in roles or not {"value", "min", "max"} & set(roles):
+        return None
+    return roles
+
+
+def _v455_read_by_position(cells: List[str]) -> bool:
+    """Is a header that passed the canonical word test read by position, as
+    it always was? Yes, unless one of the four canonical positions carries a
+    recognised word of ANOTHER role (`Spec | Min | Target | Max | Unit`,
+    `Spec | Value | Unit`): there the positional reading puts a minimum in
+    the target, so the table is read by role."""
+    roles = _v455_header_roles(cells) or []
+    return all(role in ("note", want)
+               for role, want in zip(roles, _V455_CANONICAL_LAYOUT))
+
+
+def _v455_row_cells(line: str) -> List[str]:
+    """The cells of one table row. A pipe that is backslash-escaped or sits
+    in a code span is cell text, not a delimiter."""
+    text = line.strip()
+    cuts = [-1] + _neg_md_row_pipe_positions(text) + [len(text)]
+    cells = [text[a + 1:b].strip().replace("\\|", "|")
+             for a, b in zip(cuts, cuts[1:])]
+    if len(cells) > 1 and text.startswith("|"):
+        cells = cells[1:]
+    if len(cells) > 1 and not cells[-1]:
+        cells = cells[:-1]
+    return cells
+
+
+def _v455_number(text: str) -> float:
+    return float(text.replace("\u2212", "-"))
+
+
+def _v455_parse_clause(clause: str) -> Tuple[Optional[str], dict]:
+    """(label, fields) of one clause of a value cell.
+
+    `fields` holds target | min | max (+ comparator, approx, unit, qualifier)
+    when the clause states ONE quantity and is {} for text. `label` is the
+    clause's own quantity name ("SNR" in "SNR >= 70 dB"), "" when it has
+    none, and None when a number is written that cannot be read as one value
+    (prose, a list, an expression, a digit group, a count before a noun, a
+    unit the grammar does not know) — then nothing is read from it."""
+    text = clause.strip()
+    m = _RE_V455_HEAD.match(text)
+    if not m:
+        return "", {}
+    lead = m.group("lead")
+    bounded = m.group("lo") or m.group("hi")
+    marked = bounded or m.group("pm") or m.group("approx")
+    label = re.sub(r"(?i)[\s:=]+(?:(?:of|is)\b[\s:=]*)?$", "", lead.strip())
+    words = re.findall(r"[A-Za-z]+", label.lower())
+    if label and (not words or len(label.split()) > 6
+                  or re.search(r"[,;()]", label)
+                  or words[0] in _V455_NOT_A_LABEL
+                  or words[-1] in _V455_NOT_A_LABEL
+                  # `VDD − 0.3 V`, `Vin − Vout ≤ 0.2 V`: an expression
+                  or re.search(r"(?:^|\s)[-+\u2212×*/](?:\s|$)|[-+\u2212×*/]$",
+                               label)
+                  or re.search(r"(?<![A-Za-z_])\d", label)):
+        return None, {}
+    if (label and m.group("a")[0] in "+-\u2212" and not marked
+            and not re.search(r"[:=(]\s*$", lead)):
+        return None, {}                # `VDD -0.3 V`: an expression too
+    a, pos = _v455_number(m.group("a")), m.end("a")
+    plus = (not marked and text[pos:pos + 1] == "+"
+            and not re.match(r"\+\s*(?:/|-|\d)", text[pos:]))
+    if plus:                           # `400+ kS/s`
+        pos += 1
+    um = _RE_V455_UNIT_AT.match(text, pos)
+    unit = um.group("u") if um else None
+    rest = text[um.end() if um else pos:]
+    fields: dict = {}
+    # The comparator, tolerance sign or approximate marker EXACTLY as written
+    # (`≥`, `at least`, `within ±`, `~`); min / max / target say what it means.
+    written = (m.group("lo") or m.group("hi") or m.group("pm")
+               or m.group("approx") or "")
+    if unit is None and (re.match(r"[^\W\d_]", rest)
+                         or _RE_V455_DIGIT_GROUP.match(rest)):
+        return None, {}                # `2.5x`, `0.7VDD`, `2 048`
+    rng = None if (marked or plus) else _RE_V455_RANGE.match(rest)
+    tolerance = None
+    if rng:
+        ub = rng.group("ub")
+        if unit and ub and unit != ub:
+            return None, {}            # two units: not comparable unscaled
+        b, unit, rest, written = (_v455_number(rng.group("b")), ub or unit,
+                                  rest[rng.end():], "")
+        if unit is None and re.match(r"[^\W\d_]", rest):
+            return None, {}
+        fields["min"], fields["max"] = min(a, b), max(a, b)
+    else:
+        if not bounded and _RE_V455_RANGE_OPEN.match(rest):
+            return None, {}            # a range whose far end is no number
+        tolerance = (None if m.group("pm")
+                     else _RE_V455_TOLERANCE.match(rest))
+        nxt = _RE_V455_NEXT_NUMBER.match(rest)
+        if nxt and (unit is None or nxt.group("u") == unit):
+            return None, {}            # a list of values, not one value
+        suffix = _RE_V455_BOUND_SUFFIX.match(rest)
+        if tolerance:                  # `200 ± 20 mV`: the tolerance stays text
+            fields["target"] = a
+            unit = unit or tolerance.group("ut")
+        elif m.group("pm"):
+            fields["min"], fields["max"] = -abs(a), abs(a)
+        elif bounded:
+            fields["min" if m.group("lo") else "max"] = a
+        elif plus:
+            fields["min"], written = a, "+"
+        elif suffix:                   # `40 mA max`, `400 kS/s or higher`
+            kind = (suffix.group("p") or suffix.group("w") or (
+                "min" if suffix.group("lo") else
+                "max" if suffix.group("hi") else "")).lower()
+            if not kind or (unit is None
+                            and suffix.group(0).strip().lower() == "min"):
+                return None, {}        # `or better`; `15 min` may be minutes
+            fields[kind], rest = a, rest[suffix.end():]
+            written = suffix.group(0).strip()
+        else:
+            fields["target"] = a
+            if m.group("approx"):
+                fields["approx"] = True
+    if _RE_V455_OPERATOR.match(rest):
+        return None, {}                # `0.5 × VDD`, `2^14`, `1:8`
+    if unit is None and not tolerance and (
+            re.match(r"[\s\-]*(?!(?i:typ(?:ical)?|nom(?:inal)?)\b)[^\W\d_]", rest)
+            or re.search(r"\d", rest) or _RE_V455_UNIT_BEHIND.match(rest)):
+        return None, {}                # `8 channels`, `12 Xyz`, `4: 1, 2, 4, 8`
+    if (label and unit is None and not re.search(r"[:=]\s*$", lead)
+            and not marked):
+        return None, {}                # `uses 3 stages`: prose, not `name value`
+    if written.strip():
+        fields["comparator"] = written.strip()
+    fields["unit"] = unit
+    rest = rest.strip(" \t,:")
+    if rest:
+        fields["qualifier"] = rest
+    return label, fields
+
+
+def _v455_stated(fields: dict) -> dict:
+    return {k: fields.get(k) for k in ("target", "min", "max", "unit",
+                                       "comparator", "approx")}
+
+
+def _v455_cited_quantity(line: str, quote: str) -> Tuple[dict, str]:
+    """(fields, "") for a quote that stands on a source line as one whole
+    quantity, read by the same clause grammar as a table cell; ({}, reason)
+    otherwise. The step that validates a cited candidate
+    (`analog_a1_spec_emit`) takes number, unit and comparator from HERE, never
+    from the candidate. A quote that is only a fragment of what the line
+    states — a number without its sign, exponent, digit group, unit,
+    comparator or the rest of its range, list or expression — is refused: it
+    would read as another quantity than the line states."""
+    reason = "the quote is not on the cited line"
+    at = line.find(quote) if quote.strip() else -1
+    label, fields = _v455_parse_clause(quote) if at >= 0 else ("", {})
+    # the quote opens with the number itself (no label, no comparator)
+    bare = bool(re.match(rf"\s*{_V455_NUM}", quote))
+    signed = bare and not re.match(r"\s*\d", quote)
+    while at >= 0:
+        before, after = line[:at], line[at + len(quote):]
+        # ... up to the end of its cell or clause (`&nbsp;` ends neither)
+        whole = quote + re.match(r"(?:&#?\w+;|\\\||[^|;])*", after).group(0)
+        _, read = _v455_parse_clause(whole)
+        left = re.search(_V455_COMPARATOR + r"\s*$", before) if bare else None
+        right = _RE_V455_BOUND_SUFFIX.match(after)
+        if not fields:
+            reason = ("the quote does not read as one quantity (a number "
+                      "with its comparator and unit)")
+        elif (bare and not signed and (
+                re.search(r"\d[.,'\u2019]?$|\d[eE][-+\u2212]?$", before)
+                        or (re.search(r"\d[ \u00a0\u2009\u202f]$", before)
+                            and re.match(r"\d{3}(?!\d)", quote)))) or (
+                quote[-1:].isdigit() and re.match(r"[.,]?\d", after)):
+            reason = "the quote cuts a number in two"
+        elif left or (right and right.group(0).strip()):
+            reason = ("the quote leaves out `"
+                      + (left or right).group(0).strip()
+                      + "` written next to it")
+        elif bare and re.search(
+                rf"{_V455_NUM}(?:\s?{_V455_UNIT})?\s*(?:{_V455_RANGE_MARK}"
+                r"|[\u2013\u2014-])\s*$" if not signed else
+                rf"{_V455_NUM}(?:\s?{_V455_UNIT})?\s*$", before):
+            reason = "the quote cuts a range in two"
+        elif bare and re.search(
+                # (a colon after a digit is a ratio; after a name, `Gain: 2`,
+                # it only introduces the value)
+                r"[\^/×*·⋅÷]\s?$|\d\s?:\s?$|(?<=[\d\s])x\s?$"
+                # `VDD − 0.3 V`: a sign between a name and the number
+                r"|[^\W\d][\w)\]]*\s+[-+\u2212]\s+$", before):
+            reason = "the quote is part of an expression or a ratio"
+        elif bare and not signed and re.search(r"[-+\u2212]\s*$", before):
+            reason = "the quote leaves out the sign written before the number"
+        elif bare and not signed and re.search(r"[^\W\d]$", before):
+            reason = "the quote starts inside a word"      # `v1.2`, `R2`
+        elif bare and re.search(
+                rf"{_V455_NUM}(?:\s?{_V455_UNIT})?\s*(?:,|/|(?i:\band|\bor))"
+                r"\s*$", before):
+            reason = "the quote is one value of a list"
+        elif _v455_stated(read) != _v455_stated(fields):
+            reason = (
+                f"the quote leaves out the unit `{read['unit']}` written "
+                "next to it" if read.get("unit") and not fields.get("unit")
+                and {k: read.get(k) for k in ("target", "min", "max")}
+                == {k: fields.get(k) for k in ("target", "min", "max")}
+                else "the quote is only part of the quantity written there "
+                     f"(`{whole.strip()}`)")
+        else:
+            return dict(fields, label=label or ""), ""
+        at = line.find(quote, at + 1)
+    return {}, reason
+
+
+def _v455_parenthetical(inner: str) -> Tuple[Optional[str], dict]:
+    """A parenthetical read as a clause. `(12 effective bits)` names its
+    number after it, so the trailing words are the label; where they end in a
+    unit (`bits`), that unit is kept as written."""
+    named = re.fullmatch(
+        rf"\s*(?P<a>{_V455_NUM})\s+(?P<name>[^\W\d_]+(?:[ /-][^\W\d_]+){{0,3}})"
+        r"\s*", inner)
+    if named and not re.fullmatch(_V455_UNIT, named.group("name").split()[0]):
+        words = named.group("name").lower().split()
+        if words[0] in _V455_NOT_A_LABEL or words[-1] in _V455_NOT_A_LABEL \
+                or _RE_V455_BOUND_SUFFIX.fullmatch(named.group("name")):
+            return None, {}
+        last = named.group("name").split()[-1]
+        return named.group("name"), {
+            "target": _v455_number(named.group("a")),
+            "unit": last if re.fullmatch(_V455_UNIT, last) else None}
+    return _v455_parse_clause(inner)
+
+
+def _v455_is_condition(clause: str) -> bool:
+    """`Iout = 10 mA`, `VIN = 5.5 V`: a setting written with `=` beside
+    another value is the condition that value holds at, not a quantity of the
+    block."""
+    return bool(re.match(r"\s*[^\d=<>≤≥]{1,40}=\s*[-+\u2212]?\d", clause))
+
+
+def _v455_cell_clauses(cell: str) -> List[Tuple[str, bool]]:
+    """[(clause as written, is a lifted parenthetical)] of one value cell.
+
+    A semicolon always separates (the one that closes a character entity,
+    `5&nbsp;V`, is not one). A comma separates only where the text after
+    it opens a new labelled quantity. A parenthetical that holds a labelled
+    number becomes a clause of its own, after the clause it qualified. A
+    condition (`_v455_is_condition`) is never split off."""
+    out: List[Tuple[str, bool]] = []
+    for part in re.findall(r"(?:&#?\w+;|[^;])+", cell):
+        lifted: List[str] = []
+
+        def lift(pm):
+            label, fields = _v455_parenthetical(pm.group(1))
+            if not (label and fields) or _v455_is_condition(pm.group(1)):
+                return pm.group(0)
+            lifted.append(pm.group(1).strip())
+            return ""
+        part = re.sub(r"\(([^()]*)\)", lift, part)
+        start = 0
+        for cm in re.finditer(r",", part):
+            head, tail = part[:cm.start()], part[cm.end():]
+            if head.count("(") > head.count(")"):
+                continue                # a comma inside brackets
+            label, fields = _v455_parse_clause(tail)
+            if label and fields and not _v455_is_condition(tail):
+                out.append((part[start:cm.start()].strip(), False))
+                start = cm.end()
+        out.append((part[start:].strip(), False))
+        out.extend((text, True) for text in lifted)
+    return [(text, paren) for text, paren in out if text]
+
+
+def _v455_spec_vocabulary():
+    """The consumer's own binder module, or None when it cannot be asked."""
+    try:
+        import analog_real_corner_sweep
+    except Exception:
+        return None
+    return analog_real_corner_sweep
+
+
+def _v455_structured_rows(header: List[str], roles: List[str],
+                          cells: List[str], line: int) -> List[dict]:
+    """The typed rows of ONE table row: its own quantity, plus one row per
+    labelled clause of the value cell (`parent` names the table row)."""
+    def cell_of(role):
+        i = roles.index(role) if role in roles else len(cells)
+        return cells[i] if i < len(cells) else ""
+
+    def header_unit(role):
+        # `Value [mV]`, `Min (V)`: the unit the column header declares for
+        # every cell under it
+        m = re.search(r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$",
+                      header[roles.index(role)] if role in roles else "")
+        return m.group(1) if m and re.fullmatch(_V455_UNIT, m.group(1)) else None
+    name, cell = cell_of("name"), cell_of("value")
+    if not name:
+        return []
+    verification = cell_of("verification")
+    note = "; ".join(
+        text if re.fullmatch(r"(?i)notes?", head) else f"{head}: {text}"
+        for head, role, text in zip(header, roles, cells)
+        if role == "note" and text) or None
+    rows: List[dict] = []
+    main: Optional[dict] = None
+    for text, paren in _v455_cell_clauses(cell) or [("", False)]:
+        label, fields = (_v455_parenthetical(text) if paren
+                         else _v455_parse_clause(text))
+        if main is not None and (not label or _v455_is_condition(text)):
+            # a further remark on the row's own quantity: kept, not split off
+            main["qualifier"] = "; ".join(
+                filter(None, [main.get("qualifier"), text]))
+            continue
+        row = {"name": label or name, "target_raw": text, "range_raw": "",
+               "unit": fields.pop("unit", None), "note": note}
+        row.update(fields)
+        if label:
+            row["parent"] = name
+        else:
+            main = row
+            if {"target", "min", "max"} & set(fields):
+                row["unit"] = row["unit"] or header_unit("value")
+            row["range_raw"] = cell_of("range")
+            for role in ("range", "min", "max"):
+                written = cell_of(role)
+                if written in _V455_EMPTY_CELLS:
+                    continue
+                own, bound = _v455_parse_clause(written)
+                # (a list: the row's keys are written in one order, always)
+                keys = [k for k in ("target", "min", "max") if k in bound]
+                unit = bound.get("unit") or header_unit(role)
+                declared = row["unit"] or (
+                    cell_of("unit") if cell_of("unit") not in _V455_EMPTY_CELLS
+                    else None)
+                # One whole quantity and nothing after it, in a unit that is
+                # the row's: a range in the range column, a number or the
+                # matching bound in a Min / Max column.
+                if (own == "" and keys and not bound.get("qualifier")
+                        and not (unit and declared and unit != declared)
+                        and (set(keys) <= {"min", "max"} if role == "range"
+                             else keys in (["target"], [role]))):
+                    for key in keys:
+                        row.setdefault(role if key == "target" else key,
+                                       bound[key])
+                    row["unit"] = row["unit"] or unit
+                else:
+                    # written and not read: kept where a reader sees it
+                    head = header[roles.index(role)]
+                    row["qualifier"] = "; ".join(filter(None, [
+                        row.get("qualifier"), f"{head}: {written}"]))
+            if cell_of("unit") not in _V455_EMPTY_CELLS:
+                row["unit"] = row["unit"] or cell_of("unit")
+        if text != cell:
+            row["cell_raw"] = cell
+        if verification not in _V455_EMPTY_CELLS:
+            row["verification"] = verification
+        row["source_line"] = line
+        rows.append(row)
+    return rows
+
+
+def _v455_name_by_unit(rows: List[dict], btype: str) -> None:
+    """A table row named only `Rate` whose unit is samples per second is the
+    block's sampling rate; the unit decides, nothing else does. Every other
+    rate (output, update, symbol, conversion ...) keeps its name, and so does
+    a clause inside another row's cell. Not for an oversampling converter,
+    whose rate in samples per second is its output rate and not its clock."""
+    vocabulary = _v455_spec_vocabulary()
+    if vocabulary is None or vocabulary.canonical_block_type(
+            btype) == "delta_sigma":
+        return
+    for row in rows:
+        if ("parent" not in row and "name_raw" not in row
+                and row["name"].strip().casefold() == "rate"
+                and _RE_V455_SAMPLE_RATE_UNIT.match(row.get("unit") or "")):
+            row["name_raw"], row["name"] = row["name"], "Sampling rate"
+
+
+def _v455_fenced(lines: List[str]) -> List[bool]:
+    """Per line: is it a code-fence line or inside a fenced code block?"""
+    out: List[bool] = []
+    fence = None
+    for line in lines:
+        m = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
+        if m and fence in (None, m.group(1)[0]):
+            fence = None if fence else m.group(1)[0]
+            out.append(True)
+        else:
+            out.append(fence is not None)
+    return out
+
+
+def _v455_heading_above(lines: List[str], start: int, fenced: List[bool]
+                        ) -> Tuple[str, bool, str, str]:
+    """(heading line, directly above?, lead paragraph, parent heading) for the
+    table that starts at line index `start`. Directly above: only blank lines
+    or one short paragraph between. The parent is the nearest heading of a
+    higher level above the table's own heading. A `#` line inside a fenced
+    code block is a comment, not a heading."""
+    def heading_at(i):
+        return not fenced[i] and _RE_V455_HEADING.match(lines[i])
+    k = start - 1
+    while k >= 0 and not heading_at(k):
+        k -= 1
+    if k < 0:
+        return "", False, "", ""
+    gap = "\n".join(lines[k + 1:start]).strip()
+
+    def level(line):
+        return len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+    up = k - 1
+    while up >= 0 and not (heading_at(up) and level(lines[up]) < level(lines[k])):
+        up -= 1
+    return (lines[k],
+            (len(gap) <= _V455_LEAD_PARAGRAPH_MAX
+             and not re.search(r"\n\s*\n|^\s*\|", gap, re.M)),
+            gap, _RE_V455_HEADING.sub(r"\1", lines[up]) if up >= 0 else "")
+
+
+def _v455_block_spec_candidates(extracted: Dict[str, str]) -> List[dict]:
+    """Every block-spec table of every doc: {token, heading, line, lines,
+    names, adjacent, context, payload}. `token` is the backticked heading
+    identifier of a table whose header passes the canonical word test: such
+    a table belongs to that identifier, as it always did. It is read by
+    position exactly as before, or by role where a recognised header word
+    contradicts the position (`_v455_read_by_position`). Every other table
+    has `token` None and is read by role, in document order. `lines` is the
+    table's first and last line, 1-based, counted on "\\n" as an editor
+    counts them."""
+    cands: List[dict] = []
+    taken: Set[Tuple[str, int]] = set()
+    by_role: Dict[Tuple[str, int], str] = {}
     for fname, text in (extracted or {}).items():
         if not text:
             continue
         for m in _RE_BLOCK_SPEC_HEADING.finditer(text):
             block = m.group(1).lower()
             window = text[m.end():m.end() + 4000]
+            if len(text) > m.end() + 4000 and "\n" in window:
+                # the window ends inside a line: a cut row is not a row
+                window = window[:window.rfind("\n") + 1]
             rows = []
             in_table = False
-            for line in window.splitlines():
+            own_section, own_table = True, False
+            at = m.end()
+            head_at = last_at = 0
+            for line in window.splitlines(keepends=True):
+                line_at, at = at, at + len(line)
                 ls = line.strip()
                 if ls.startswith("|"):
                     cells = [c.strip() for c in ls.strip("|").split("|")]
@@ -36848,8 +37520,18 @@ def _v455_parse_block_spec_tables(extracted: Dict[str, str]) -> Dict[str, dict]:
                         head = " ".join(cells).lower()
                         if "spec" in head and ("target" in head
                                                or "value" in head):
+                            if not _v455_read_by_position(cells):
+                                # this heading's table, read by role below
+                                if own_section:
+                                    by_role[fname, text.count(
+                                        "\n", 0, line_at)] = block
+                                break
                             in_table = True
+                            head_at = text.count("\n", 0, line_at)
+                        elif own_section and _v455_header_roles(cells):
+                            own_table = True
                         continue
+                    last_at = text.count("\n", 0, line_at)
                     if set("".join(cells)) <= set("-: "):
                         continue  # separator row
                     if len(cells) < 2 or not cells[0]:
@@ -36864,40 +37546,445 @@ def _v455_parse_block_spec_tables(extracted: Dict[str, str]) -> Dict[str, dict]:
                     rows.append(row)
                 elif in_table:
                     break  # table ended
-            if rows and block not in out:
-                out[block] = {"specs": rows, "source": fname}
+                elif _RE_V455_HEADING.match(line):
+                    if own_table:
+                        # The heading has a table of its own, read by role:
+                        # it does not also take a later section's table.
+                        break
+                    own_section = False
+            if rows:
+                taken.add((fname, head_at))
+                heading = _RE_V455_HEADING.sub(
+                    r"\1", text[m.start():].split("\n", 1)[0])
+                cands.append({
+                    "token": block, "line": head_at + 1, "adjacent": True,
+                    "lines": (head_at + 1, max(head_at, last_at) + 1),
+                    "heading": heading, "context": {},
+                    "names": [r["name"] for r in rows],
+                    "payload": {"specs": rows, "source": fname}})
+    for fname, text in (extracted or {}).items():
+        lines = (text or "").split("\n")
+        fenced = _v455_fenced(lines)
+        i = 0
+        while i < len(lines):
+            start = i
+            while (i < len(lines) and not fenced[i]
+                   and lines[i].lstrip().startswith("|")):
+                i += 1
+            if i == start:
+                i += 1
+                continue
+            table = [_v455_row_cells(ln) for ln in lines[start:i]]
+            roles = _v455_header_roles(table[0])
+            if (roles is None or len(table) < 3
+                    or not set("".join(table[1])) <= set("-: ")
+                    or any((fname, k) in taken for k in range(start, i))):
+                continue
+            specs = [row for k, cells in enumerate(table[2:], start + 3)
+                     if not set("".join(cells)) <= set("-: ")
+                     for row in _v455_structured_rows(table[0], roles, cells, k)]
+            if not specs:
+                continue
+            heading_line, adjacent, lead, parent = _v455_heading_above(
+                lines, start, fenced)
+            heading = _RE_V455_HEADING.sub(r"\1", heading_line)
+
+            def column(role):
+                at = roles.index(role) if role in roles else len(roles)
+                return [row[at] for row in table[2:] if at < len(row)]
+            cands.append({
+                "token": by_role.get((fname, start)),
+                "heading": heading, "line": start + 1, "adjacent": adjacent,
+                "lines": (start + 1, i),
+                "names": [name for name in column("name") if name],
+                # The section context a candidate heading is confirmed in:
+                # the table's own name / value cells, the paragraph between
+                # heading and table, the parent heading. Not the note or
+                # verification cells, which point at OTHER blocks.
+                "context": {
+                    "cells": "\n".join(
+                        column("name") + column("value") + column("min")
+                        + column("max") + column("range")),
+                    "lead": lead if adjacent else "",
+                    "parent": parent if adjacent else ""},
+                "payload": {"specs": specs, "source": fname,
+                            "heading": heading, "header": table[0],
+                            "line": start + 1}})
+    # the tables that carry an identifier, in document order: the first one
+    # per identifier is that identifier's table
+    order = {fname: n for n, fname in enumerate(extracted or {})}
+    cands.sort(key=lambda c: (0, order[c["payload"]["source"]], c["line"])
+               if c["token"] else (1,))
+    return cands
+
+
+def _v455_parse_block_spec_tables(extracted: Dict[str, str]) -> Dict[str, dict]:
+    """{block_token: {"specs": [...], "source": fname}} from every doc — the
+    canonical tables, under a heading that carries a backticked identifier.
+    Any other table has no token; `_v455_attach_block_specs` attributes it."""
+    out: Dict[str, dict] = {}
+    for cand in _v455_block_spec_candidates(extracted):
+        if cand["token"] and cand["token"] not in out:
+            out[cand["token"]] = cand["payload"]
     return out
 
 
+def _v455_block_keys(block: dict) -> Set[str]:
+    return {str(block.get(k) or "").lower() for k in ("name", "type")} - {""}
+
+
+@functools.lru_cache(maxsize=None)
+def _v455_alternatives(pattern: str) -> Tuple[str, ...]:
+    """The top-level alternatives of a vocabulary pattern. Each is searched on
+    its own, so the longer wording is found too: `ESD protection` and not
+    only the `ESD` in it."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 1
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(pattern[start:i])
+            start = i + 1
+        i += 1
+    return tuple(filter(None, parts + [pattern[start:]]))
+
+
+@functools.lru_cache(maxsize=None)
+def _v455_acronyms(pattern: str) -> frozenset:
+    """The acronyms a vocabulary pattern spells in capitals (`ADC`, `POR`)."""
+    return frozenset(re.findall(r"\b[A-Z][A-Z0-9]+\b",
+                                re.sub(r"\\[A-Za-z]", " ", pattern)))
+
+
+def _v455_mentions(key: str, text: str, section: bool = False
+                   ) -> List[Tuple[int, int, str]]:
+    """Where `text` names block name / type `key` in the analog vocabulary
+    (`_ANALOG_KEYWORDS`, `_ANALOG_ARCHITECTURE_KEYWORDS`; inside a section
+    also `_ANALOG_EXCLUSIVE_QUANTITIES`): [(start, end, wording)]. A key the
+    vocabulary does not carry is evidence as its own token. Not a mention: an
+    acronym written in another case (`Por`), and a class word that is denied
+    (`no ADC`, `non-ADC`, `PLL-less`, `LDO bypassed`)."""
+    named = "|".join(filter(None, (
+        _ANALOG_KEYWORDS.get(key), _ANALOG_ARCHITECTURE_KEYWORDS.get(key)))) or (
+        r"(?<![A-Za-z0-9])" + re.escape(key).replace("_", "[ _-]?")
+        + r"(?![A-Za-z0-9])")
+    out = []
+    for m in (m for part in _v455_alternatives(named)
+              for m in re.finditer(part, text, re.IGNORECASE)):
+        word = m.group(0)
+        if not word or (word.upper() in _v455_acronyms(named)
+                        and word != word.upper()):
+            continue
+        if (_v0_1_62_analog_kw_negated(text, m.start(), m.end())
+                or _RE_V455_DENIED_BEFORE.search(text[:m.start()])
+                or _RE_V455_DENIED_AFTER.match(text, m.end())):
+            continue
+        out.append((m.start(), m.end(), word))
+    if section and key in _ANALOG_EXCLUSIVE_QUANTITIES:
+        out += [(m.start(), m.end(), m.group(0)) for m in re.finditer(
+            _ANALOG_EXCLUSIVE_QUANTITIES[key], text, re.IGNORECASE)]
+    return sorted(out)
+
+
+def _v455_evidence(keys, text: str, section: bool = False) -> str:
+    """The first wording of `text` that names one of the block keys, or ""."""
+    found = sorted(hit for key in sorted(keys)
+                   for hit in _v455_mentions(key, text, section))
+    return found[0][2] if found else ""
+
+
+def _v455_heading_claims(heading: str, blocks: List[dict]
+                         ) -> Tuple[List[dict], List[tuple], List[dict],
+                                    List[tuple]]:
+    """What a heading says about the detected blocks:
+    (blocks it names outright, [(block, wording, types)] candidates, blocks
+    whose own wording stands in its head phrase, [(wording, types)] of the
+    shared wordings it carries).
+
+    Outright: the heading carries the block's backticked identifier, or —
+    apart from the section number, filler words and a parenthetical that only
+    counts (`(per channel)`, `(×6)`) — its head phrase ENDS in the block's
+    wording, and a wording that is one common word (`regulator`) is not
+    qualified by another word. Any other mention makes the block a candidate
+    that the section context must confirm: words after the wording (`ADC
+    control registers`), a qualified common word (`buck regulator`), the
+    wording after a preposition or inside the parenthetical. So does a
+    wording several block types share (`_V455_HEADING_ALIASES`), when nothing
+    qualifies it."""
+    ident = re.match(r"[^`]*`([A-Za-z_]\w*)`\s*(?:[:\u2013\u2014-]|$)", heading)
+    core = _RE_V455_SECTION_NUMBER.sub("", heading.replace("`", " "))
+    asides = re.findall(r"\(([^()]*)\)", core)
+    core = re.sub(r"\([^()]*\)", lambda pm: " " * len(pm.group(0)), core)
+    aside = " ; ".join(asides)
+    counting = all(re.search(r"\d", a) or re.match(r"(?i)\s*(?:per|each)\b", a)
+                   for a in asides)
+    aliases: List[Tuple[int, int, str, tuple]] = []
+    unread = core
+    for pattern, types in _V455_HEADING_ALIASES:
+        while True:
+            m = re.search(pattern, unread, re.IGNORECASE)
+            if not m:
+                break
+            aliases.append((m.start(), m.end(), m.group(0), types))
+            unread = (unread[:m.start()] + " " * (m.end() - m.start())
+                      + unread[m.end():])
+    own: Dict[int, List[Tuple[int, int, str]]] = {}
+    for b in blocks:
+        keys = _v455_block_keys(b)
+        own[id(b)] = sorted(
+            {hit for key in keys for hit in _v455_mentions(key, core)}
+            | {(s, e, w) for s, e, w, types in aliases
+               if len(types) == 1 and types[0] in keys})
+    spans = [(s, e) for hits in own.values() for s, e, _ in hits] + [
+        (s, e) for s, e, _, _ in aliases]
+    head_end = len(core)
+    for m in _RE_V455_HEAD_END.finditer(core):
+        if any(s <= m.start() < e for s, e in spans):
+            continue
+        if all(word.lower() in _V455_HEADING_FILLER
+               for word in re.findall(r"[^\W\d_]+", core[:m.start()])):
+            # `Specifications of the ADC`: only filler in front, so the
+            # heading is about what follows the preposition
+            core = " " * m.end() + core[m.end():]
+            continue
+        head_end = m.start()
+        break
+    outright: List[dict] = []
+    maybe: List[tuple] = []
+    in_head: List[dict] = []
+    for b in blocks:
+        keys = _v455_block_keys(b)
+        if ident and ident.group(1).lower() in keys:
+            outright.append(b)
+            in_head.append(b)
+            continue
+        hits = own[id(b)]
+        head = [hit for hit in hits if hit[0] < head_end]
+        if head:
+            in_head.append(b)
+            rest = list(core[:head_end])
+            for s, e in [(s, e) for s, e, _ in head] + [
+                    (s, e) for s, e, _, types in aliases if set(types) & keys]:
+                rest[s:e] = " " * (e - s)
+            other = [(wm.start(), wm.group(0)) for wm in re.finditer(
+                r"[^\W_][\w.+/\-]*", "".join(rest))
+                if wm.group(0).lower() not in _V455_HEADING_FILLER
+                and not re.search(r"\d", wm.group(0))
+                and not re.fullmatch(_V455_UNIT, wm.group(0))]
+            after = [w for at, w in other if at >= head[-1][1]]
+            before = [w for at, w in other if at < head[-1][1]]
+            # one common word (`regulator`, `comparator`) names many things
+            strong = any(not re.fullmatch(r"[^\W\d_]+", w) or w.isupper()
+                         for _, _, w in head)
+            if not after and (strong or not before) and counting:
+                outright.append(b)
+            else:
+                maybe.append((b, head[0][2], None))
+        elif hits or _v455_evidence(keys, aside) or any(
+                len(types) == 1 and types[0] in keys
+                and re.search(pattern, aside, re.IGNORECASE)
+                for pattern, types in _V455_HEADING_ALIASES):
+            maybe.append((b, hits[0][2] if hits
+                          else _v455_evidence(keys, aside) or aside, None))
+    shared: List[tuple] = []
+    for s, e, wording, types in aliases:
+        qualifier = re.search(r"([^\s,;:/&]+)\s*$", core[:s])
+        if len(types) < 2 or (qualifier and qualifier.group(1).lower()
+                              not in _V455_NOT_A_QUALIFIER):
+            continue
+        shared.append((wording, types))
+        maybe += [(b, wording, types) for b in blocks
+                  if _v455_block_keys(b) & set(types)
+                  and all(b is not c for c, _, _ in maybe)
+                  and all(b is not n for n in outright)]
+    return outright, maybe, in_head, shared
+
+
+def _v455_other_block_in_lead(block: dict, blocks: List[dict],
+                              lead: str) -> str:
+    """"" when the paragraph between heading and table is silent or names
+    this block; else what it names instead — the table it introduces is then
+    another block's (`Table 4 lists the LDO that supplies it.`)."""
+    if not lead or _v455_evidence(_v455_block_keys(block), lead):
+        return ""
+    return ", ".join(
+        f"`{found}` ({other.get('name')})" for other in blocks
+        if other is not block
+        for found in [_v455_evidence(_v455_block_keys(other), lead)] if found)
+
+
+def _v455_confirm_candidate(block: dict, wording: str, types: Optional[tuple],
+                            context: dict, blocks: List[dict]
+                            ) -> Tuple[bool, str]:
+    """(confirmed?, why) for a block a heading only COULD mean: its wording
+    is shared by several block types (`types`), or the heading mentions the
+    block among other words (`types` None). Confirmed when the section
+    context — the table's cells, the paragraph above it, the parent heading —
+    names this block's type, names none of the other types the wording could
+    mean, and the paragraph above the table does not name another detected
+    block instead."""
+    keys = _v455_block_keys(block)
+    section = "\n".join(context.get(k, "") for k in ("cells", "lead", "parent"))
+    own = _v455_evidence(keys, section, True)
+    other = {t: _v455_evidence({t}, section, True)
+             for t in (types or ()) if t not in keys}
+    other = {t: found for t, found in other.items() if found}
+    lead = (f"the heading wording `{wording}` alone could mean "
+            + " / ".join(types) if types else
+            f"the heading mentions `{wording}` among other words")
+    name = block.get("name")
+    instead = _v455_other_block_in_lead(block, blocks, context.get("lead", ""))
+    if instead:
+        return False, (f"{lead}; the paragraph above the table names "
+                       f"{instead}, not `{name}`")
+    if own and not other:
+        return True, f"{lead}; `{own}` in the section confirms `{name}`"
+    if own:
+        return False, (f"{lead}; the section names `{own}` and also "
+                       + ", ".join(f"`{f}` ({t})" for t, f in other.items()))
+    if other:
+        return False, (f"{lead}; the section contradicts `{name}`: it names "
+                       + ", ".join(f"`{f}` ({t})" for t, f in other.items()))
+    return False, (f"{lead}; nothing in the section (its cells, the paragraph "
+                   f"above the table, the parent heading) confirms `{name}`")
+
+
 def _v455_attach_block_specs(blocks: List[dict],
-                             extracted: Dict[str, str]) -> None:
+                             extracted: Dict[str, str]) -> List[dict]:
     """Fill analog_blocks[].spec from the structured tables; match by
     block name/type token containment (delta_sigma↔delta_sigma,
     ldo↔ldo, adc↔delta_sigma via converter rows is NOT guessed —
-    only token matches)."""
-    tables = _v455_parse_block_spec_tables(extracted)
-    if not tables:
-        return
-    for b in blocks:
-        if not isinstance(b, dict):
-            continue
+    only token matches).
+
+    That is the canonical table, unchanged. A table of any other shape is
+    attached on token evidence only: its heading names exactly one detected
+    block outright, or makes it a candidate that the section context
+    confirms (`_v455_heading_claims`, `_v455_confirm_candidate`) — and at
+    least one of its rows states a value under a name the A-track reads for
+    that block type. A heading that names no block makes no candidate,
+    whatever a cell of the table mentions. Anything else attaches nothing.
+    Returns the tables that were recognised but NOT attached, each with the
+    reason, so a missing spec is visible."""
+    cands = _v455_block_spec_candidates(extracted)
+    real = [b for b in blocks if isinstance(b, dict)]
+
+    def has_spec(b):
         # Skip ONLY when the block already carries the form the consumer
         # reads (a dict with specs[]). A bare truthiness test here let a
         # junk STRING scraped by an earlier, cruder pass pre-empt the
         # structured table parsed right above — the worse value winning
         # purely by running first.
         _existing = b.get("spec")
-        if isinstance(_existing, dict) and _existing.get("specs"):
+        return isinstance(_existing, dict) and bool(_existing.get("specs"))
+
+    def attach(b, cand):
+        b["spec"] = cand["payload"]
+        b["low_confidence"] = False
+        b["spec_extraction"] = "block_spec_table_v455"
+        cand["attached"] = True
+
+    tables: Dict[str, dict] = {}
+    for cand in cands:
+        if cand["token"] and cand["token"] not in tables:
+            tables[cand["token"]] = cand
+        elif cand["token"]:
+            cand["reason"] = ("an earlier table already carries the heading "
+                              f"identifier `{cand['token']}`")
+        elif not cand["adjacent"]:
+            cand["reason"] = "the table is not directly under its heading"
+    for b in real:
+        if has_spec(b):
             continue
-        cand = {str(b.get("name", "")).lower(),
-                str(b.get("type", "")).lower()}
-        for token, payload in tables.items():
-            if token in cand or any(token in c or c in token
-                                    for c in cand if c):
-                b["spec"] = payload
-                b["low_confidence"] = False
-                b["spec_extraction"] = "block_spec_table_v455"
+        names = {str(b.get("name", "")).lower(),
+                 str(b.get("type", "")).lower()}
+        for token, cand in tables.items():
+            if token in names or any(token in c or c in token
+                                     for c in names if c):
+                if "header" in cand["payload"]:        # read by role
+                    _v455_name_by_unit(cand["payload"]["specs"],
+                                       str(b.get("type") or b.get("name")))
+                attach(b, cand)
                 break
+    for cand in tables.values():
+        cand.setdefault("reason", (
+            f"the heading identifier `{cand['token']}` matches no detected "
+            "analog block that still lacks a structured spec"))
+
+    for cand in cands:
+        if cand["token"] or not cand["adjacent"]:
+            continue
+        context = cand["context"]
+        outright, maybe, in_head, shared = _v455_heading_claims(
+            cand["heading"], real)
+        verdicts = [(b, *_v455_confirm_candidate(b, wording, types, context,
+                                                 real))
+                    for b, wording, types in maybe]
+        confirmed = [(b, why) for b, ok, why in verdicts if ok]
+        named = in_head + [b for b, _ in confirmed
+                           if all(b is not n for n in in_head)]
+        cand["tier"] = "heading"
+        if len(named) > 1:
+            cand["reason"] = (
+                "its heading names more than one detected analog block: "
+                + ", ".join(str(b.get("name")) for b in named))
+        elif outright:
+            instead = _v455_other_block_in_lead(
+                outright[0], real, context["lead"])
+            if instead:
+                cand["reason"] = ("the paragraph above the table names "
+                                  f"{instead}, not "
+                                  f"`{outright[0].get('name')}`")
+            else:
+                cand["block"] = outright[0]
+        elif len(confirmed) == 1:
+            cand["tier"], (cand["block"], why) = "candidate", confirmed[0]
+            cand["payload"]["attributed_by"] = why
+        elif confirmed:
+            cand["reason"] = (
+                "its section confirms more than one detected analog block: "
+                + ", ".join(str(b.get("name")) for b, _ in confirmed))
+        elif verdicts:
+            cand["reason"] = "; ".join(why for _, _, why in verdicts)
+        elif shared:
+            cand["reason"] = "; ".join(
+                f"the heading wording `{wording}` could mean "
+                + " / ".join(types) for wording, types in shared) + (
+                ", and no analog block of such a type is detected")
+        else:
+            cand["reason"] = ("its heading names no detected analog block "
+                              "(a mention in a cell attributes nothing)")
+    vocabulary = _v455_spec_vocabulary()
+    for tier in ("heading", "candidate"):
+        for cand in cands:
+            b = cand.get("block")
+            if b is None or cand["tier"] != tier:
+                continue
+            if has_spec(b):
+                cand["reason"] = (f"block `{b.get('name')}` already carries "
+                                  "a structured spec")
+                continue
+            btype = str(b.get("type") or b.get("name") or "")
+            rows = [dict(row) for row in cand["payload"]["specs"]]
+            _v455_name_by_unit(rows, btype)
+            # A table none of whose rows the A-track can read for this block
+            # type is not this block's specification; attaching it would only
+            # turn an honest gap into a spec nothing consumes.
+            if vocabulary is not None and not vocabulary.bind_spec_rows(
+                    rows, vocabulary.canonical_block_type(btype))[0]:
+                cand["reason"] = (
+                    "no row of this table states a value under a name the "
+                    f"A-track reads for a `{btype}` block")
+                continue
+            cand["payload"]["specs"] = rows
+            attach(b, cand)
+    return [{"source": c["payload"]["source"], "heading": c["heading"],
+             "line": c["line"], "rows": c["names"], "reason": c["reason"]}
+            for c in cands if not c.get("attached")]
 
 
 # ORGANIC #613 — digital serial-readout signature in the input docs (the
@@ -37670,7 +38757,7 @@ def gen_l5_adi_spec(project: Path,
     # ORGANIC-20260606 #455 — structure the per-block spec tables into
     # analog_blocks[].spec (ENOB/OSR/PSRR/dropout matrices) so the
     # A-track has real targets instead of spec=null stub degradation.
-    _v455_attach_block_specs(blocks, extracted)
+    _v455_unattached = _v455_attach_block_specs(blocks, extracted)
 
     # ORGANIC-20260606 #466 R3 — cross-doc Block-heading multiplicity.
     # The per-doc keyword scan anchors a class to the FIRST doc that
@@ -37777,6 +38864,10 @@ def gen_l5_adi_spec(project: Path,
     # deterministic enumeration guard actually dropped something.
     if _v466_spurious:
         content["spurious_analog_blocks"] = _v466_spurious
+    # Block-spec tables that were recognised but attached to no block, with
+    # the reason — a spec the documents state must not go missing silently.
+    if _v455_unattached:
+        content["unattached_block_spec_tables"] = _v455_unattached
     # v1.6.129 (#50 Fix 3) — emit `analog/analog_block_list.json`
     # alongside L5_ADI_SPEC so the downstream analog runner + per-step
     # gates (analog_a*_check.py, which only consult the canonical

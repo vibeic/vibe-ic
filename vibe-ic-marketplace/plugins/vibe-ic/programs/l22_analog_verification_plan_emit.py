@@ -409,7 +409,6 @@ _INPUT_TEXT_DIRS = ("docs", "interfaces")
 #: signalling vocabulary; no block, pin or design literal.
 _DIGITAL_WORDS = frozenset({"digital", "bitstream", "serial", "logic", "bit"})
 _OUTPUT_WORDS = frozenset({"output", "out", "dout"})
-_FREQUENCY_UNITS = frozenset({"hz", "khz", "mhz", "ghz"})
 _SWEEP_WORDS = frozenset({"sweep", "sweeps", "swept", "ramp"})
 _RESET_WORDS = frozenset({"reset", "resets", "rst"})
 _WINDOW_WORDS = frozenset({"window", "windows", "conversion"})
@@ -826,7 +825,12 @@ def _derive_rows(lines: List[Tuple[str, int, str]], blocks: List[dict],
     # R3 — a digital boundary pin with a declared range: a clock rate.
     for i, blk in enumerate(blocks):
         for spec in _block_specs(blk):
-            if str(spec.get("unit") or "").lower() not in _FREQUENCY_UNITS:
+            # ONE frequency-unit table: the reader that runs these points
+            # (`analog_a9_cosim_emit._points`) converts by it, so a rate this
+            # step plans is a rate that step can run — hertz or samples per
+            # second.
+            from analog_a9_cosim_emit import _UNIT_HZ
+            if str(spec.get("unit") or "").casefold() not in _UNIT_HZ:
                 continue
             points = [spec[k] for k in ("min", "target", "max")
                       if isinstance(spec.get(k), (int, float))]

@@ -217,12 +217,19 @@ def _declared_bound_cells(spec: dict) -> List[str]:
     use (a bare target with no tolerance), not a declaration that no bound
     applies."""
     out: List[str] = []
+    # A row whose target was read as a number carries it TYPED, whatever the
+    # cell looked like: `12 bit` with target 12 is the same statement as a
+    # bare `12`, a number the binder could not use and not a word.
+    typed = isinstance(spec.get("target"), (int, float)) \
+        and not isinstance(spec.get("target"), bool)
     for key in ("target_raw", "range_raw"):
         raw = spec.get(key)
         if raw is None:
             continue
         text = str(raw).strip()
         if not text or text.lower() in _EMPTY_BOUND_CELLS:
+            continue
+        if key == "target_raw" and typed:
             continue
         try:
             float(text.replace("\u2212", "-"))

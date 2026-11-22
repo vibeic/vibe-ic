@@ -74,6 +74,11 @@ Classify the analog block from its actual source function and electrical require
 ```
 
 ### `analog/<block>/spec.json`
+
+This layout is for a file you write by hand. When the producer has left a
+hand-off for the block, answer the hand-off instead (next section); use one
+route per block, never both.
+
 ```json
 {
   "block_name": "ldo_1v8",
@@ -96,6 +101,62 @@ Classify the analog block from its actual source function and electrical require
   }
 }
 ```
+
+## Answering the producer's hand-off: cited candidates
+
+`analog_a1_spec_emit` binds what Phase 1 attributed to each block and then
+hands the rest over. Read `ai_handoff` in `phase3/analog/<block>/spec_gap.json`
+(nothing bound) or in `spec.json:_provenance` (partial bind):
+
+- `ambiguous` — clauses the program recognised and could not determine: a
+  value under a row name the consumer does not know, a cell whose number could
+  not be read as one value, a remark that carries a further number.
+- `missing` — quantities the next steps read for this block type that the
+  bound spec does not state.
+- `unattached_tables` — specification tables Phase 1 recognised and attributed
+  to no block, each with its reason (the heading names no block, or names it
+  only among other words; no row of the table is a quantity the A-track reads).
+
+Answer with candidates in `requirements/base_A1/spec_candidates.json`. Do not
+write or edit the block's `spec.json` for this: the producer writes it. A
+`spec.json` that carries another producer than `analog_a1_spec_emit` is kept
+untouched by it, and candidates for that block are then not evaluated (the run
+report lists them under `ai_candidates.not_evaluated`). So write `spec.json`
+by hand only for a block whose specification cannot be cited line by line.
+
+A value on a line of an `unattached_tables` table, or of a table attached to
+another block, is not accepted as a candidate: which block a table belongs to
+is the program's attribution or the owner's. Such a value needs the approved
+`requirements/base_A1/electrical_row_attribution.json`, or a heading in the
+document that names the block.
+
+```json
+{"candidates": [
+  {"block": "adc_main", "name": "Supply voltage", "comparator": "",
+   "number": 3.3, "unit": "V",
+   "citation": {"document": "blocks.md", "line": 42, "quote": "3.3 V"}}
+]}
+```
+
+`document` is the input document as Phase 1 names it (relative to
+`input/docs/`) or a project-relative path. `quote` is the exact text of the
+whole quantity on that line: the sign, every digit and the unit, the
+comparator written next to the number (`≥ 200 kS/s`, `40 mA max`), and the
+whole range for a range. A fragment (`5 V` out of `-5 V`, `12` out of
+`12 000 000 Hz`, one value of a list) is refused. `comparator` and
+`unit` repeat what the quote writes; `number` is the number, or `[low, high]`
+for a range.
+
+Then re-run `analog_a1_spec_emit`. It uses a candidate only after it has found
+the quote on the cited line, read number, unit and comparator from the quote
+itself, bound `name` in the consumer vocabulary and found no contradiction
+with a row already bound. Accepted rows appear in `spec.json` with
+`origin: "ai_candidate"` and the citation; rejected ones are listed with the
+reason under `_provenance.ai_candidates.rejected` (in `spec_gap.json` when
+nothing bound). A number in a table's verification column ("Closure",
+"Verified by", "Method") states how a target is checked and is refused as a
+value. Fix a rejected candidate from its reason or drop it; never restate the
+number without a line that carries it.
 
 ## Handoff
 

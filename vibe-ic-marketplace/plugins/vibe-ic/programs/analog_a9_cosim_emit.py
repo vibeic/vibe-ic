@@ -105,7 +105,13 @@ _TRAN_RE = re.compile(r"^\s*\.?tran\s+(\S+)\s+(\S+)", re.IGNORECASE)
 _PULSE_RE = re.compile(r"pulse\s*\(([^)]*)\)", re.IGNORECASE)
 _SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3,
        "k": 1e3, "meg": 1e6, "g": 1e9}
-_UNIT_HZ = {"hz": 1.0, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}
+#: Hz per unit, keyed by the casefolded unit. A sampling rate in samples per
+#: second IS a sampling frequency in hertz, and documents write it `S/s`,
+#: `Sa/s` or `SPS` with an SI prefix; the producers keep that spelling, so the
+#: readers that convert a frequency have to know it.
+_UNIT_HZ = {prefix + unit: scale
+            for prefix, scale in (("", 1.0), ("k", 1e3), ("m", 1e6), ("g", 1e9))
+            for unit in ("hz", "s/s", "sa/s", "sps")}
 #: The observer's own line. The grammar is THIS program's `$display`, so the
 #: reader and the writer are one module; nothing else prints it.
 _OBS_RE = re.compile(r"^A9OBS window=(\d+) ones=(\d+) code=(-?\d+) x=(\d+) "
