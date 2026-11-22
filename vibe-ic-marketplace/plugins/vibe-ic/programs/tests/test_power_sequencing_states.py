@@ -74,12 +74,46 @@ def test_a_library_statement_of_off_power_tolerance_clears_the_pad():
     assert any(row["cleared_by"]["kind"] == "library statement" for row in core_only["cleared_crossings"])
 
 
-def test_declared_isolation_elements_clear_their_crossings():
+def test_a_declared_isolation_strategy_alone_clears_nothing():
     l9, l21 = adc_like()
     l21["isolation_cells"] = [{"name": "iso", "elements": ["mod1", "pad_out1", "pad_in1"]}]
     report = seq.analyse(l9, l21, [SILENT])
-    assert report["illegal_power_states"] == 0
-    assert all(state["cleared_crossings"] for state in report["states"])
+    assert report["illegal_power_states"] == 2
+    assert not any(state["cleared_crossings"] for state in report["states"])
+
+
+DOMAINS = {"power_domains": [{"name": "1", "power_net": "s1", "ground_net": "vss"},
+                             {"name": "2", "power_net": "s2", "ground_net": "vss"}]}
+
+
+def _blk(name, supply, ports, connections):
+    return {"name": name, "master": "blk", "connections": {"vdd": supply, "vss": "vss", **connections},
+            "ports": [{"name": "vdd", "direction": "inout"}, *ports] if ports is not None else None}
+
+
+def test_undeclared_port_directions_leave_the_count_not_measured():
+    l9 = {"instances": [_blk("p", "s1", None, {"y": "n"}), _blk("q", "s2", None, {"a": "n"})]}
+    report = seq.analyse(l9, DOMAINS, [])
+    assert report["status"] == "NOT_MEASURED"
+    assert "p.y" in report["reason"] and "q.a" in report["reason"]
+
+
+def test_a_cell_on_an_undeclared_supply_leaves_the_count_not_measured():
+    l9 = {"instances": [_blk("p", "s1", [], {}), _blk("q", "s2", [], {}),
+                        _blk("b", "avdd", [{"name": "a", "direction": "input"}], {"a": "in0"})],
+          "pad_instances": [{"name": "pad_in0", "master": "PADX", "connections": {"pad": "in0"}}]}
+    l21 = {**DOMAINS, "hard_macro_supplies": [{"master": "blk", "pin": "vdd", "rail": "avdd"}]}
+    report = seq.analyse(l9, l21, [])
+    assert report["status"] == "NOT_MEASURED"
+    assert "b.vdd" in report["reason"] and "pad_in0" in report["reason"]
+
+
+def test_declaring_the_receiver_itself_as_isolation_does_not_clear_it():
+    l9 = {"instances": [_blk("p", "s1", [{"name": "y", "direction": "output"}], {"y": "n"}),
+                        _blk("q", "s2", [{"name": "a", "direction": "input"}], {"a": "n"})]}
+    l21 = {**DOMAINS, "isolation_cells": [{"name": "iso", "elements": ["q"]}]}
+    report = seq.analyse(l9, l21, [])
+    assert report["status"] == "MEASURED" and report["illegal_power_states"] == 2
 
 
 def test_a_declared_order_removes_the_states_it_excludes():
@@ -134,9 +168,10 @@ def test_row_fails_on_unprotected_crossings(tmp_path):
     assert status == "FAIL"
 
 
-def test_row_passes_only_when_every_crossing_is_cleared(tmp_path):
+def test_row_passes_only_when_no_reachable_state_has_a_crossing(tmp_path):
     l9, l21 = adc_like()
-    l21["isolation_cells"] = [{"name": "iso", "elements": ["mod1", "pad_out1", "pad_in1"]}]
+    l21["power_sequence"] = {"power_up_order": ["iovdd", "core"], "power_down_order": ["core", "iovdd"],
+                             "chip_inputs_driven": "after_power_up"}
     native, status = _row_result(tmp_path, l9, l21)
     assert native.metrics["illegal_power_states"] == 0
     assert status == "PASS"

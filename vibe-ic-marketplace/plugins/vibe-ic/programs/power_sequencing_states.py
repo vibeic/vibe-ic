@@ -18,12 +18,13 @@ pads, with port directions) is checked, both ways:
   off; its protection and junction paths then conduct into that off rail;
 - floating input: an input of a powered cell whose net has no powered driver
   and no pad.
-A crossing is cleared only by something positive: the cell is a declared
-isolation or level-shifter element (L21), or its library documents state the
-cell is power-off tolerant (data/pdk_power_sequencing/<library>.json, with the
-cited sentence). Silence in a library is not tolerance. A state with any
-uncleared crossing is illegal. No intermediate state leaves the count
-NOT_MEASURED.
+A crossing is cleared only when the cell's library documents state it is
+power-off tolerant (data/pdk_power_sequencing/<library>.json, with the cited
+sentence). Silence in a library is not tolerance, and a declared isolation
+strategy is not yet checked against an isolation cell, so it clears nothing.
+A state with any uncleared crossing is illegal. The count is NOT_MEASURED when
+there is no intermediate state, when an instance signal pin has no declared
+direction, or when a cell's supply is not a declared power domain.
 
 Exit 0 writes a measured count, 2 writes NOT_MEASURED with its reason.
 """
@@ -118,9 +119,7 @@ def _states(external, sequence):
             for subset in itertools.combinations(external, size)]
 
 
-def _tolerant(cell, tables, isolation):
-    if cell["name"] in isolation:
-        return {"kind": "declared isolation or level-shifter element"}
+def _tolerant(cell, tables):
     for table in tables:
         for entry in table.get("off_power_tolerant", []):
             if any(fnmatch.fnmatchcase(cell["master"], pattern) for pattern in entry.get("cells", [])):
@@ -133,11 +132,27 @@ def analyse(l9, l21, tables=None):
     domains = [row for row in (l21.get("power_domains") or l9.get("power_domains") or []) if isinstance(row, dict)]
     supplies = list(dict.fromkeys(str(_net(row)) for row in domains if _net(row)))
     grounds = {str(row["ground_net"]) for row in domains if row.get("ground_net")}
-    grounds |= {str(row.get("rail")) for row in l21.get("hard_macro_supplies") or []
-                if isinstance(row, dict) and row.get("rail") not in supplies}
     if len(supplies) < 2:
         return {"status": "NOT_MEASURED", "reason": "fewer than two declared supplies; no supply sequencing state"}
     cells = _cells(l9)
+    unusable = sorted(f"{cell['name']}.{pin}" for cell in cells for pin, net in cell["connections"].items()
+                      if not isinstance(net, str))
+    if unusable:
+        return {"status": "NOT_MEASURED", "reason": "connection is not one net name: " + ", ".join(unusable)}
+    # A rail the design binds but does not declare as a power domain is a supply of unknown state.
+    rails = {str(row.get("rail")) for row in l21.get("hard_macro_supplies") or [] if isinstance(row, dict)}
+    undeclared = sorted(f"{cell['name']}.{pin}" for cell in cells for pin, net in cell["connections"].items()
+                        if net in rails - set(supplies) - grounds)
+    unpowered = sorted(cell["name"] for cell in cells
+                       if not any(net in supplies for net in cell["connections"].values()))
+    if undeclared or unpowered:
+        return {"status": "NOT_MEASURED", "reason": "cell supply is not a declared power domain: "
+                + ", ".join([*undeclared, *(name + " (no declared supply pin)" for name in unpowered)])}
+    undirected = sorted(f"{cell['name']}.{pin}" for cell in cells if cell["kind"] == "instance"
+                        for pin, net in cell["connections"].items()
+                        if net not in supplies and net not in grounds and pin not in cell["directions"])
+    if undirected:
+        return {"status": "NOT_MEASURED", "reason": "signal pin without a declared L9 direction: " + ", ".join(undirected)}
     derived = _derived(cells, supplies)
     external = [net for net in supplies if net not in derived]
     if any(not sources for sources in derived.values()):
@@ -149,8 +164,6 @@ def analyse(l9, l21, tables=None):
         return {"status": "NOT_MEASURED", "supplies": supplies, "external": external,
                 "reason": "no intermediate supply state to analyse (fewer than two external supplies)"}
     board_driven_in_ramp = sequence.get("chip_inputs_driven") != "after_power_up"
-    isolation = {str(name) for row in [*(l21.get("isolation_cells") or []), *(l21.get("level_shifters") or [])]
-                 if isinstance(row, dict) for name in row.get("elements") or []}
     supply_pins = {cell["name"]: {pin: net for pin, net in cell["connections"].items()
                                   if net in supplies and cell["directions"].get(pin) != "output"}
                    for cell in cells}
@@ -190,12 +203,12 @@ def analyse(l9, l21, tables=None):
                 if live:
                     crossings.append({"kind": "back_power", "net": net, "into": f"{cell['name']}.{pin}",
                                       "off_rails": off, "driven_by": live,
-                                      "cleared_by": _tolerant(cell, tables, isolation)})
+                                      "cleared_by": _tolerant(cell, tables)})
             if not live:
                 for cell, pin in pins:
                     if powered[cell["name"]] and cell["directions"].get(pin) == "input":
                         crossings.append({"kind": "floating_input", "net": net, "into": f"{cell['name']}.{pin}",
-                                          "driven_by": [], "cleared_by": _tolerant(cell, tables, isolation)})
+                                          "driven_by": [], "cleared_by": _tolerant(cell, tables)})
         open_crossings = [row for row in crossings if not row["cleared_by"]]
         analysed.append({"on": sorted(on), "off": sorted(set(supplies) - on), "illegal": bool(open_crossings),
                          "unprotected_crossings": open_crossings,
