@@ -75,3 +75,16 @@ def test_receiver_pads_declared_inout_are_driven_through_a_bridge(tmp_path, faul
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     measured = subprocess.run(["vvp", str(tmp_path / "scan.vvp")], capture_output=True, text=True)
     assert (measured.returncode == 0) == (fault == "healthy"), measured.stdout + measured.stderr
+
+
+def test_pad_only_inout_ports_are_left_undriven_and_logical_bidirectionals_refuse():
+    from flow_dft_steps import bench_directions
+    from librelane.steps import StepException
+
+    ports = {"clk": "INOUT", "d[0]": "INOUT", "d[1]": "INOUT", "q": "OUTPUT", "VCCD_PAD": "INOUT", "VPWR": "INOUT"}
+    mapped = {"clk", "d", "q"}
+    seen, bridged = bench_directions(ports, {"VPWR": 1}, {"clk": 1, "d": 2}, mapped)
+    assert seen == {**ports, "clk": "INPUT", "d[0]": "INPUT", "d[1]": "INPUT"}
+    assert bridged == {"clk", "d"}
+    with pytest.raises(StepException, match="bidirectional"):
+        bench_directions({**ports, "io": "INOUT"}, {"VPWR": 1}, {"clk": 1, "d": 2}, mapped | {"io"})
