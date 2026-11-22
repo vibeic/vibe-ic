@@ -11,7 +11,8 @@ DENIAL = "- This revision has no scan chain and no DFT insertion is requested.\n
 DECISION = {"dft": {"reason": "Declared >= 98 % stuck-at; functional set grades below it; not requested is not forbidden.",
                     "scan_chains": [{"scan_enable": "scan_en", "scan_in": "scan_in", "scan_out": "scan_out",
                                      "clock": "clk"}],
-                    "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}
+                    "test_mode": {"reset": {"signal": "rst", "shift_value": 0},
+                                  "functional_values": {"scan_en": 0}}}}
 DOCUMENTED = ("## Production test\n\nThis revision requires production test by full scan.\nProvide one serial scan chain.\n"
               "The scan enable is `se`. The scan input is `si`. The scan output is `so`.\n"
               "Use the functional `clk` pin as the scan shift and capture clock.\n"
@@ -39,6 +40,7 @@ def test_a_decision_adds_the_chain_with_its_reason_where_the_documents_declare_n
     assert {k: chain[k] for k in ("scan_enable", "scan_in", "scan_out", "clock")} == DECISION["dft"]["scan_chains"][0]
     assert chain["source"] == DECISIONS_REL + "#/dft"
     assert found["test_mode"]["reset"] == {"signal": "rst", "shift_value": 0}
+    assert found["test_mode"]["functional_values"] == {"scan_en": 0}
     assert found["scan_decision"]["by"] == "implementation decision"
     assert found["scan_decision"]["reason"] == DECISION["dft"]["reason"]
 
@@ -54,3 +56,9 @@ def test_a_decision_without_reason_or_chain_is_refused_visibly(tmp_path):
     found = _project(tmp_path, "## Production test\n\n" + DENIAL, decision=bad)
     assert found["dft_intent_status"] == "NOT_REQUIRED" and not found["scan_chains"]
     assert "no reason" in found["scan_decision_refused"]
+
+
+def test_a_decision_without_the_functional_scan_enable_level_is_refused(tmp_path):
+    bad = {"dft": {**DECISION["dft"], "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}
+    found = _project(tmp_path, "## Production test\n\n" + DENIAL, decision=bad)
+    assert not found["scan_chains"] and "functional level of the scan enable" in found["scan_decision_refused"]

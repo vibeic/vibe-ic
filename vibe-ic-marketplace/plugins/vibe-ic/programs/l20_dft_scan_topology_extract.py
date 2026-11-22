@@ -626,7 +626,9 @@ def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optio
     on no scan chain of their own (a documented chain always wins).
 
     The record is ``{"dft": {"reason": str, "scan_chains": [{"scan_enable", "scan_in",
-    "scan_out", "clock"}], "test_mode": {"reset": {"signal", "shift_value"}}}}``. It is
+    "scan_out", "clock"}], "test_mode": {"reset": {"signal", "shift_value"},
+    "functional_values": {<scan_enable>: 0|1}}}}``; the functional level of the scan enable
+    is what equivalence checking ties it to on both sides. It is
     carried into L20 with its reason and marked as an implementation decision. Only an
     absent record is silent: a record that cannot be applied is refused visibly
     (``scan_decision_refused``) and L20 stays as the documents leave it."""
@@ -667,6 +669,10 @@ def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optio
         if (not re.fullmatch(_IDENTIFIER, str(reset.get("signal") or ""))
                 or type(reset.get("shift_value")) is not int or reset["shift_value"] not in (0, 1)):
             raise ValueError("the reset signal and its level during scan shift are required")
+        functional = (decision.get("test_mode") or {}).get("functional_values") or {}
+        level = functional.get(chains[0]["scan_enable"]) if isinstance(functional, dict) else None
+        if type(level) is not int or level not in (0, 1):
+            raise ValueError("the functional level of the scan enable (test_mode.functional_values) is required")
     except ValueError as exc:
         if found is None:
             # No reading of the documents to annotate; they decide as before. The flow
@@ -682,7 +688,8 @@ def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optio
         "scan_required": True,
         "scan_chains": [{**chain, "source": source}],
         "test_mode": {**(fields.get("test_mode") or {}),
-                      "reset": {"signal": reset["signal"], "shift_value": reset["shift_value"]}},
+                      "reset": {"signal": reset["signal"], "shift_value": reset["shift_value"]},
+                      "functional_values": {chain["scan_enable"]: level}},
         "scan_decision": {"by": "implementation decision", "source": source,
                           "reason": str(decision["reason"]).strip(),
                           "documents_declared_chain": False},
