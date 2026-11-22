@@ -108,3 +108,43 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     partial, floating = R.tie_non_column_inputs(bench, "chip", NETLIST, {"scan_en": 0})
     assert floating == ["scan_in"]
     assert R.tie_non_column_inputs(bench, "chip", NETLIST, None)[1] == ["scan_en", "scan_in"]
+
+
+def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_path, monkeypatch):
+    # (reviewer rev-shipreplay) A bench that strobes no 0/1 expect bit (all-x
+    # expects, a strobe clock that never rises, strobes before the first row)
+    # reports checks=0: silence clears nothing, so that replay is NOT_MEASURED.
+    import json as _json
+    import types
+    import flow_native_adapters
+
+    class FakeCommands:
+        def __init__(self, cwd):
+            pass
+
+        def run(self, cmd, cwd=None):
+            out = "SDF INFO: x: Putting delay: 1\nREPLAY_RESULT checks=0 mismatches=0\n"
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(flow_native_adapters, "Commands", FakeCommands)
+    (tmp_path / "cells.v").write_text("module REVBUF (A, Y); input A; output Y; buf (Y, A); endmodule\n")
+    (tmp_path / "chip.v").write_text("module chip (clk, y); input clk; output y;\n"
+                                     "  REVBUF u1 (.A(clk), .Y(y));\nendmodule\n")
+    (tmp_path / "chip.sdf").write_text("(DELAYFILE)\n")
+    vec = _vec(tmp_path, ["0 0 x -", "1000 1 x -", "2000 0 x -"])
+    header = {"timescale": "1ps", "dut_module": "chip", "vectors_file": {"path": str(vec)},
+              "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
+                          "bidir": []},
+              "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}}}
+    (tmp_path / "t.json").write_text(_json.dumps(header))
+    ate = {"patterns": [{"case": "t", "path": str(tmp_path / "t.json")}], "not_converted": [], "excluded": []}
+    monkeypatch.setattr(R, "_shipped_patterns", lambda *a, **k: (ate, [], None))
+    project = tmp_path / "project"
+    project.mkdir()
+    out = R.run(project, tmp_path / "work", state={"nl": str(tmp_path / "chip.v"),
+                                                   "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
+                config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
+    rows = _json.loads(Path(out["reports"][0]).read_text())["rows"]
+    assert [(r["status"], r["detail"]) for r in rows] == [("NOT_MEASURED", "the pattern compares no output bit")]
+    assert out["metrics"].get("shipped_pattern_replay_checks") == 0
+    assert out["status"] != "MEASURED", "0 compares reported as MEASURED with 0 mismatches"

@@ -176,7 +176,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
     Returns {"status": NONE|MEASURED|NOT_MEASURED, "metrics", "native_steps",
     "detail", "reports"}. NONE: the design declares no L10 seed. NOT_MEASURED: a
     converted pattern could not be replayed at a corner (no compile, no applied
-    SDF delay, no result line)."""
+    SDF delay, no result line) or compared no output bit there."""
     import sdf_gate_sim as native
     from flow_native_adapters import Commands, container_cpus
     from flow_native_verification import hierarchy_netlist
@@ -288,6 +288,9 @@ def run(project, directory, *, state, config, route=None) -> dict:
         if done is None or done.returncode or not found or not applied or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
+        elif int(found[1]) == 0:
+            row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0,
+                       mismatches=int(found[2]))
         else:
             row.update(status="PASS" if int(found[2]) == 0 else "FAIL", checks=int(found[1]),
                        mismatches=int(found[2]),
