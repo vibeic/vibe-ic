@@ -227,3 +227,81 @@ def test_native_contract_preserves_declared_top(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"top": "wrapper", "scope": "declared_model_component"}))
     assert native.contract(tmp_path, "different_top")["top"] == "wrapper"
+
+
+def _earlier_run_layout(tmp_path):
+    """A direct-PnR layout an earlier (phase-3 runner) run left, and this run's
+    routing row, which failed and published nothing there."""
+    pnr = tmp_path / "phase3/stage3/pnr"
+    pnr.mkdir(parents=True)
+    (pnr / "routed.def").write_text("DESIGN unit ;\n")
+    (pnr / "unit_pnr.v").write_text("module unit; endmodule\n")
+    result = tmp_path / "steps" / mixed.LAYOUT_PRODUCER / "result.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"status": "FAIL", "outputs": [
+        f"/work/project/reports/native/20261123-new/{mixed.LAYOUT_PRODUCER}/native_a/openroad.log"]}))
+
+
+@pytest.mark.parametrize("step", ["M02", "M03", "M04", "M06", "M07", "M08"])
+def test_a_digital_layout_an_earlier_run_left_is_not_read(tmp_path, monkeypatch, step):
+    _earlier_run_layout(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("an earlier run's layout must not reach the tool")
+    for module, name in ((m3, "produce"), (lvs, "run"), (power, "inputs")):
+        monkeypatch.setattr(module, name, forbidden)
+    result = invoke(tmp_path, step, config={"PDK": "tech"})
+    assert not result["ran"] and mixed.LAYOUT_PRODUCER in result["detail"]
+    assert "phase3/stage3/pnr" in result["detail"]
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
+
+
+def test_signoff_does_not_reuse_an_earlier_runs_native_packet(tmp_path):
+    # The assembly row has no current result; a packet an earlier run left in
+    # reports/native is not this run's LVS and must not FAIL (or pass) signoff.
+    old = tmp_path / "reports/native/20261117-old/complete_top_level_layout_assembly/native_a/mixed_results.json"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"step": "M07", "result": {"ran": True, "exit_code": 1,
+        "metrics": {}, "detail": "LVS mismatch", "native_steps": [{"status": "FAIL"}]}}))
+    result = invoke(tmp_path, "M09")
+    assert str(old) not in result["reports"]
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
+
+
+def test_signoff_reuses_the_native_packet_its_producers_result_owns(tmp_path):
+    # Without a readable result.json the packet must still be owned by that
+    # row's current result; with it, the result itself is read (main's path).
+    packet = tmp_path / "reports/native/20261117-old/complete_top_level_layout_assembly/native_a/mixed_results.json"
+    packet.parent.mkdir(parents=True)
+    packet.write_text(json.dumps({"step": "M07", "result": {"ran": True, "exit_code": 1,
+        "metrics": {}, "detail": "LVS mismatch", "native_steps": [{"status": "FAIL"}]}}))
+    result = tmp_path / "steps/complete_top_level_layout_assembly/result.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"status": "FAIL", "tool_ran": True, "tool_exit_code": 1,
+        "native_metrics": {}, "detail": "LVS mismatch", "outputs": [str(packet)]}))
+    signoff = invoke(tmp_path, "M09")
+    assert str(result) in signoff["reports"]
+    assert evaluate(ToolResult(**signoff), []) == "FAIL"
+
+
+def test_a_netlist_the_native_contract_declares_is_an_input_not_a_lookup(tmp_path, monkeypatch):
+    # The declared-component contract names its digital netlist, which may sit
+    # in the phase-3 directory; reading what the design input names is not a
+    # lookup. Any other layout file there is still an earlier run's.
+    _earlier_run_layout(tmp_path)
+    (tmp_path / "phase3/stage3/pnr/routed.def").unlink()
+    contract = tmp_path / "input/mixed_signal/native.json"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(json.dumps({"top": "unit", "digital": {"netlist": "phase3/stage3/pnr/unit_pnr.v",
+                                                                "extra_sources": []},
+                                    "analog": {"netlist": "input/mixed_signal/receiver.sp", "dependencies": []}}))
+    calls = []
+    def produce(project, top, container):
+        calls.append(top)
+        return {"verdict": "NOT_MEASURED", "execution": [{"command": ["ngspice"], "exit_code": 0}]}
+    monkeypatch.setattr(m3, "produce", produce)
+    assert mixed._earlier_layout(tmp_path) == []
+    invoke(tmp_path, "M02")
+    assert calls == ["unit"]
+    (tmp_path / "phase3/stage3/pnr/routed.def").write_text("DESIGN unit ;\n")
+    result = invoke(tmp_path, "M02")
+    assert calls == ["unit"] and mixed.LAYOUT_PRODUCER in result["detail"] and "routed.def" not in str(result["reports"])

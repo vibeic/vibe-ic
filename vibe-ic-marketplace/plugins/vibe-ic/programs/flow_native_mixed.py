@@ -14,6 +14,44 @@ NATIVE_STEPS = dict(zip((
     "complete_top_level_layout_assembly", "final_geometry_mixed_signal_scenarios", "mixed_signal_signoff",
 ), (f"M{number:02d}" for number in range(1, 10))))
 
+#: The table row that publishes the routed digital layout.
+LAYOUT_PRODUCER = "routing_and_cell_filler"
+
+
+def _declared_inputs(project):
+    """Files the design's native mixed-signal contract names explicitly."""
+    from _mixed_signal_native import CONTRACT
+    try:
+        data = json.loads((project / CONTRACT).read_text())
+    except (OSError, ValueError):
+        return set()
+    names = set()
+    for section in ("digital", "analog", "si"):
+        values = data.get(section) if isinstance(data, dict) else None
+        if not isinstance(values, dict):
+            continue
+        for key in ("netlist", "sdc", "spef", "extra_sources", "dependencies", "liberties"):
+            value = values.get(key)
+            names.update(item for item in (value if isinstance(value, list) else [value]) if isinstance(item, str))
+    return {(project / name).resolve() for name in names}
+
+
+def _earlier_layout(project):
+    """Files of the direct-PnR digital layout (phase3/stage3/pnr) that the
+    current result of LAYOUT_PRODUCER does not own. The interface, power-domain,
+    LVS and co-simulation steps read that layout on their own; no row of the
+    public table writes it (the native chain publishes under reports/native and
+    steps/), so a file there is an earlier run's layout, not this run's. A file
+    the design's native contract names is a declared input, not a lookup."""
+    from flow_native_analog_die import _current_result_owns
+    import _path_layout as layout
+    pnr = layout.pnr_dir(project)
+    files = sorted(path for path in pnr.rglob("*") if path.is_file()) if pnr.is_dir() else []
+    declared = _declared_inputs(project) if files else set()
+    return [path for path in files if path.resolve() not in declared
+            and not _current_result_owns(project, LAYOUT_PRODUCER, path)]
+
+
 def _result(name, ran=False, status="NOT_MEASURED", detail="", metrics=None, reports=(), steps=(), elapsed=0):
     code = 1 if status == "FAIL" else 0 if ran else None
     native = list(steps) or [{"name": name, "ran": ran, "exit_code": code,
@@ -184,9 +222,13 @@ def _signoff(project, state):
             row = {}
             reason = f"{kind}: native result absent or unreadable ({path}: {exc})"
             if kind in ("lvs", "scenarios"):
+                # A reports/native packet is read only when the producer row's
+                # current result owns it; an earlier run's packet is not this run's.
+                from flow_native_analog_die import _current_result_owns
                 raw = sorted([*(path for parent in (project / "steps", vibeic_temp.current_run())
                                 for path in (parent / name).glob("**/mixed_results.json")),
-                              *(project / "reports/native").glob(f"*/{name}/**/mixed_results.json")],
+                              *(path for path in (project / "reports/native").glob(f"*/{name}/**/mixed_results.json")
+                                if _current_result_owns(project, name, path))],
                              key=lambda item: item.stat().st_mtime_ns, reverse=True)
                 expected = "M07" if kind == "lvs" else "M08"
                 for candidate in raw:
@@ -263,7 +305,11 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                 (directory / "mixed_results.json").write_text(json.dumps({"step": step, "result": result}, indent=2) + "\n")
                 return result
             container = tool.get("container") or config.get("VIBEIC_EDA_CONTAINER") or "host"
-            if step in ("M02", "M06", "M08"):
+            earlier = _earlier_layout(project)
+            if earlier:
+                result = _result(step, detail=f"The digital layout {earlier[0].parent} is not this run's result of "
+                                 f"{LAYOUT_PRODUCER} and is not used.")
+            elif step in ("M02", "M06", "M08"):
                 result = _m3(project, directory, top, container)
             elif step in ("M03", "M07"):
                 result = _lvs(project, top, tool.get("pdk") or config.get("PDK"), container)
