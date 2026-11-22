@@ -40,6 +40,19 @@ def test_both_ramp_states_of_the_adc_shape_have_unprotected_crossings():
     assert "mod1.vin" in {row["into"] for row in io_only["unprotected_crossings"]}
 
 
+def test_a_tied_output_alias_is_driven_by_its_target_not_by_the_board():
+    l9, l21 = adc_like()
+    l9["ties"] = {"dout": "out1"}
+    l9["pad_instances"].append({"name": "pad_dout", "master": "PADA", "connections": {
+        "vdd": "core", "vss": "vss", "iovdd": "iovdd", "iovss": "vss", "pad": "dout", "padres": "dout"}})
+    io_only = seq.analyse(l9, l21, [SILENT])["states"][1]
+    assert not [row for row in io_only["unprotected_crossings"] if row["net"] == "out1"]
+    core_only = seq.analyse(l9, l21, [SILENT])["states"][0]
+    out = [row for row in core_only["unprotected_crossings"] if row["net"] == "out1"]
+    assert {row["into"] for row in out} == {"pad_out1.pad", "pad_dout.pad"}
+    assert all(row["driven_by"] == ["mod1.bit_out"] for row in out)
+
+
 def test_signal_crossing_between_single_supply_cells_is_analysed():
     l9 = {"instances": [
         {"name": "a", "master": "x", "connections": {"vdd": "s1", "y": "n"},

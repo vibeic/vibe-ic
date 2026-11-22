@@ -154,11 +154,20 @@ def analyse(l9, l21, tables=None):
     supply_pins = {cell["name"]: {pin: net for pin, net in cell["connections"].items()
                                   if net in supplies and cell["directions"].get(pin) != "output"}
                    for cell in cells}
+    ties = {str(net): str(target) for net, target in (l9.get("ties") or {}).items()}
+
+    def alias(net):  # a tied output alias is the same electrical net as its target
+        seen = set()
+        while net in ties and net not in seen:
+            seen.add(net)
+            net = ties[net]
+        return net
+
     nets = {}
     for cell in cells:
         for pin, net in cell["connections"].items():
             if net not in supplies and net not in grounds:
-                nets.setdefault(net, []).append((cell, pin))
+                nets.setdefault(alias(net), []).append((cell, pin))
     analysed = []
     for state in states:
         on = _resolve(state, derived)
@@ -172,9 +181,11 @@ def analyse(l9, l21, tables=None):
             from_board = [f"board via {cell['name']}.{pin}" for cell, pin in pins
                           if cell["kind"] == "pad" and not outputs]
             live = drivers + (from_board if board_driven_in_ramp else [])
+            entered = set()
             for cell, pin in pins:
-                if powered[cell["name"]]:
-                    continue
+                if powered[cell["name"]] or cell["name"] in entered:
+                    continue  # one crossing per cell and net (a pad's pad and padres are one node)
+                entered.add(cell["name"])
                 off = sorted({rail for rail in supply_pins[cell["name"]].values() if rail not in on})
                 if live:
                     crossings.append({"kind": "back_power", "net": net, "into": f"{cell['name']}.{pin}",
