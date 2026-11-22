@@ -439,3 +439,26 @@ def test_unresolvable_mismatch_is_classified_by_the_in_deck_comparator_input(del
     wrong = [-bits[0]] + list(bits[1:])
     row = capture.grade_reference(_decoded(wrong, 0.0), quantizer, model, u, 11, TOL)
     assert row["status"] == status and row["first_mismatch"] == 0
+
+
+def test_relocated_deck_resolves_includes_where_it_was_written(tmp_path, monkeypatch):
+    """The reused A05 operating-point deck is written beside the netlist and
+    archived elsewhere; its relative include must resolve against the block."""
+    monkeypatch.setattr("analog_bound_measurements.consumed_input_views", lambda project, deck: {})
+    netlist, _ = _bench(tmp_path)
+    moved = tmp_path / "archive"
+    moved.mkdir()
+    deck = moved / "native-op.sp"
+    deck.write_text('* reused op\n.include "two.sp"\nv1 in 0 dc 1.0 ac 1\nxdut in out two\n.end\n')
+    bindings = {"analysis": {"kind": "OP"}, "measurements": {"op_out": {"analysis": "OP", "expression": "v(out)"}}}
+    lost = calibration.calibrate_bound_study(tmp_path, netlist, deck, bindings, tmp_path / "a", _runner(tmp_path, {"op_out": 0.25}))
+    assert lost["status"] == "NOT_MEASURED"
+    found = calibration.calibrate_bound_study(tmp_path, netlist, deck, bindings, tmp_path / "b",
+                                              _runner(tmp_path, {"op_out": 0.25}), include_base=tmp_path)
+    assert found["status"] == "PASS", found
+
+
+def test_transient_sources_enter_the_operating_point_at_time_zero():
+    assert calibration._source("pwl(0n 0 100n 1.2 1u 1.2)".split()) == (0.0, 0j)
+    assert calibration._source("pulse(0.3 1.2 1n 1n 1n 5n 10n)".split()) == (0.3, 0j)
+    assert calibration._source("dc 0.5 sin(0.1 1 1k)".split()) == (0.5, 0j)

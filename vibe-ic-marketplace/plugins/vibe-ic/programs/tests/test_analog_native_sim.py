@@ -1694,7 +1694,7 @@ def test_reused_a05_op_bench_needs_its_own_calibration_before_the_count_is_publi
     options["config"] = {"blocks": {"stage": {"measurement_studies": [entry]}}}
     benches = []
 
-    def calibrate(project_, name, step, netlist, template, bindings_path, options_, run, *, destination=None):
+    def calibrate(project_, name, step, netlist, template, bindings_path, options_, run, *, destination=None, **_):
         benches.append("op" if destination is not None else "study")
         status = op_status if destination is not None else "PASS"
         return ({"status": status, "detail": "test", "report": str(project / "calibration.json"),

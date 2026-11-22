@@ -766,7 +766,7 @@ def grade(measured: float, row: dict, tolerances: dict) -> dict:
 
 
 def calibrate_bound_study(project: Path, netlist: Path, template: Path, bindings: dict,
-                          destination: Path, run) -> dict:
+                          destination: Path, run, *, include_base: Path | None = None) -> dict:
     result = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
               "criterion": "solver acceptance tolerance reported by the run (ngspice reltol/vntol/abstol; "
                            "Kundert, The Designer's Guide to SPICE, App. A)",
@@ -775,7 +775,9 @@ def calibrate_bound_study(project: Path, netlist: Path, template: Path, bindings
               "rows": []}
     destination.mkdir(parents=True, exist_ok=True)
     try:
-        source = contextual_template(template.read_text(), template.parent)
+        # A deck written beside the netlist and relocated later keeps its
+        # includes relative to where it was written (include_base).
+        source = contextual_template(template.read_text(), include_base or template.parent)
         includes = [m for m in re.finditer(r'(?im)^\s*\.inc(?:lude)?\s+"?([^"\s]+)"?\s*$', source)
                     if Path(m.group(1)).resolve() == netlist.resolve()]
         if len(includes) != 1:
@@ -853,6 +855,8 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--container", required=True)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--include-base", type=Path, default=None,
+                        help="directory the testbench's relative includes resolve against (default: its own)")
     parser.add_argument("--calibrate", action="store_true",
                         help="run the bench on an ideal reference instead of the DUT (known-stimulus calibration)")
     args = parser.parse_args(argv)
@@ -860,7 +864,8 @@ def main(argv=None):
     runner = NativeCommands(args.project, args.out, args.container, args.image)
     if args.calibrate:
         report = calibrate_bound_study(args.project.resolve(), args.netlist.resolve(), args.testbench.resolve(),
-                                       json.loads(args.bindings.read_text()), args.out.resolve(), runner)
+                                       json.loads(args.bindings.read_text()), args.out.resolve(), runner,
+                                       include_base=args.include_base.resolve() if args.include_base else None)
         report["bindings"] = str(args.bindings.resolve())
         write_json(args.out / "calibration.json", report, indent=2)
         print(json.dumps({"status": report["status"], "value": report.get("value"), "detail": report.get("detail"),

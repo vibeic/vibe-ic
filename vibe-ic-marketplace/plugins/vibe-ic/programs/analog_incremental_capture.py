@@ -1177,7 +1177,10 @@ def simulated_calibration(project: Path, name: str, common: dict, control: dict,
                 tolerances = bound.solver_tolerances(log)
                 if set(tolerances) != {"reltol", "vntol", "abstol"}:
                     raise ValueError("the reference run reported no readable solver tolerance")
-                if execution.get("returncode") != 0 or native_failed(log) or not bench["capture"].is_file():
+                # The `option` listing the reference deck prints is a settings
+                # report; its "Truncation error correction" heading is not a failure.
+                scanned = bound._OPTION_REPORT.sub("", log)
+                if execution.get("returncode") != 0 or native_failed(scanned) or not bench["capture"].is_file():
                     row.update(status="FAIL", value=1, detail="the bench did not complete on the reference")
                 else:
                     try:

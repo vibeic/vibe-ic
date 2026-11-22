@@ -693,14 +693,15 @@ def _completed_op(project, name, config, options):
             "executions": [execution], "analyses": [".op"] if status == "PASS" else []}
 
 
-def _calibrate_bench(project, name, step, netlist, template, bindings_path, options, run, *, destination=None):
+def _calibrate_bench(project, name, step, netlist, template, bindings_path, options, run, *, destination=None,
+                     include_base=None):
     """Known-stimulus calibration of one explicit bench on its ideal reference."""
     destination = destination or _attempt(project, step + "-calibration", name)
     report = destination / "calibration.json"
     execution = run("analog_bound_measurements.py", [str(project), "--netlist", str(netlist),
         "--testbench", str(template), "--bindings", str(bindings_path), "--out", str(destination),
         "--container", str(options.get("container", "")), "--image", str(options.get("image", "")),
-        "--calibrate"], outputs=[str(report)])
+        "--calibrate", *(["--include-base", str(include_base)] if include_base else [])], outputs=[str(report)])
     calibration = _read(report) or {"status": "NOT_MEASURED", "detail": "calibration produced no report"}
     return {**calibration, "report": str(report)}, execution
 
@@ -744,7 +745,8 @@ def _bound_studies(project, name, config, options, run, step):
                     key: {"analysis": "OP", "expression": binding.get("expression")}
                     for key, binding in completed["bindings"]["measurements"].items()}})
                 calibration, execution = _calibrate_bench(project, name, step, netlist, Path(completed["outputs"][0]),
-                                                          bindings_path, options, run, destination=destination)
+                                                          bindings_path, options, run, destination=destination,
+                                                          include_base=netlist.parent)
                 executions.append(execution)
                 outputs.append(calibration["report"])
             calibrations.append({**calibration, "bench": "reused A05 operating point"})
