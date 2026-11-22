@@ -48,7 +48,16 @@ def scan_intent(project, *, allow_mbist=False):
     return chain, reset
 
 
-def serial_bench(top, ports, chain, reset, bits, period, supplies=None, bridged=()):
+def shift_level(project, chain):
+    """The scan-enable level that shifts: the opposite of the functional level L20 documents
+    (test_mode.functional_values); 1 when no functional level is documented (active-high)."""
+    document = _l20(project) or {}
+    values = (document.get("test_mode") or {}).get("functional_values")
+    level = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
+    return 1 - level if type(level) is int and level in (0, 1) else 1
+
+
+def serial_bench(top, ports, chain, reset, bits, period, supplies=None, bridged=(), shift_level=1):
     """``bridged``: receiver pads whose chip port is inout; the bench drives each through a wire."""
     from flow_chip_inputs import _identifier
 
@@ -91,7 +100,7 @@ def serial_bench(top, ports, chain, reset, bits, period, supplies=None, bridged=
         + f"\n{_identifier(top)} {instance}({','.join(connections)});\n"
         + f"reg [{bits-1}:0] {expected}; integer {index},{pattern},{errors}=0,{checked}=0;reg {bit_in};\n"
         + f"task {pulse};begin #{period/2};{clock}=1;#{period/2};{clock}=0;end endtask\n"
-        + f"initial begin {enable}=1;{expression(reset['signal'])}={reset['shift_value']};{source}=0;\n"
+        + f"initial begin {enable}={shift_level};{expression(reset['signal'])}={reset['shift_value']};{source}=0;\n"
         + f"for({index}=0;{index}<{bits};{index}={index}+1) {pulse}; {expected}=0;\n"
         + f"for({pattern}=0;{pattern}<4;{pattern}={pattern}+1) for({index}=0;{index}<{2*bits};{index}={index}+1) begin\n"
         + f"if({output} !== {expected}[{bits-1}]) {errors}={errors}+1;\n"
@@ -202,7 +211,8 @@ def replay(step, state, metric):
                                           set(binding.get("supply_bond_ports") or ()))
     folder = Path(step.step_dir)
     log = simulate(step, state, serial_bench(step.config["DESIGN_NAME"], ports, chain, reset,
-                                             bits, float(step.config["CLOCK_PERIOD"]), supplies, bridged), "scan")
+                                             bits, float(step.config["CLOCK_PERIOD"]), supplies, bridged,
+                                             shift_level(step.config["DESIGN_DIR"], chain)), "scan")
     match = re.search(r"SCAN_FLUSH checked=(\d+) errors=(\d+)", log)
     if not match:
         raise StepException("NOT_MEASURED: Icarus produced no scan-flush result")

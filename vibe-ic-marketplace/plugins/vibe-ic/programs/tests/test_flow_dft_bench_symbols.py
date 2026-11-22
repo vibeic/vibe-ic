@@ -132,3 +132,37 @@ def test_an_empty_binding_refuses():
     from librelane.steps import StepException
     with pytest.raises(StepException, match="bidirectional"):
         bench_directions(ALL13B, {}, {}, set())
+
+
+@pytest.mark.parametrize("fault", ("healthy", "stuck_output"))
+def test_an_active_low_scan_enable_shifts_at_the_opposite_of_its_functional_level(tmp_path, fault):
+    """L20 functional level 1 (active-low enable): the bench shifts with the enable at 0."""
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Native Icarus is required")
+    import json
+    from flow_dft_steps import serial_bench, shift_level
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    chain = {"clock": "clk", "scan_in": "sin", "scan_out": "so", "scan_enable": "shift_n"}
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [chain], "test_mode": {"functional_values": {"shift_n": 1}}}}))
+    level = shift_level(tmp_path, chain)
+    assert level == 0
+    ports = {"clk": "INPUT", "rst": "INPUT", "sin": "INPUT", "shift_n": "INPUT", "so": "OUTPUT"}
+    (tmp_path / "scan_tb.v").write_text(serial_bench("core", ports, chain, {"signal": "rst", "shift_value": 0},
+                                                     4, 20, shift_level=level))
+    observed = "1'b0" if fault == "stuck_output" else "q[0]"
+    (tmp_path / "core.v").write_text("module core(input clk,rst,sin,shift_n,output wire so);reg[3:0]q;"
+                                     "always @(posedge clk) if(!shift_n)q<={sin,q[3:1]};"
+                                     f"assign so={observed};endmodule\n")
+    compiled = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(tmp_path / "s.vvp"),
+                               str(tmp_path / "core.v"), str(tmp_path / "scan_tb.v")], capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    ran = subprocess.run(["vvp", str(tmp_path / "s.vvp")], capture_output=True, text=True)
+    assert (ran.returncode == 0) == (fault == "healthy"), ran.stdout + ran.stderr
+
+
+def test_without_a_documented_functional_level_the_enable_shifts_at_1(tmp_path):
+    from flow_dft_steps import shift_level
+    assert shift_level(tmp_path, {"scan_enable": "se"}) == 1
