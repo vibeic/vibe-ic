@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 740
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 740)
+- **Total programs (excluding helpers / shims):** 741
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 741)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 739 |
+| `any` | 740 |
 
 ## Alphabetical listing
 
@@ -130,6 +130,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `artefact_digest_ledger` | any | — | a digest record the producing step cannot rewrite without being caught (vibe-ic#1116). |
 | `asap7_finfet_lvs` | any | — | device-level LVS for the ASAP7 (predictive 7nm FinFET) PDK. |
 | `ate_pattern_gen` | any | — | ATE patterns from the Step-5 full-stack traces (Step 38). |
+| `ate_pattern_replay` | any | — | Replay the ATE patterns this flow ships on the final netlist with SDF (Icarus). |
 | `atpg_pattern_replay` | any | — | Serialize native ATPG vectors for the delivered internal scan interface. |
 | `atpg_untestable_fault_classify` | any | — | which stuck-at faults NO test can detect. |
 | `automotive_ethernet_protocol_synth` | any | v0.1.91 | Automotive Ethernet (single-twisted-pair Ethernet PHY) protocol synth. |
@@ -792,7 +793,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (739 programs)
+### `any` (740 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -898,6 +899,7 @@ _(no programs in this group)_
 - `artefact_digest_ledger` — a digest record the producing step cannot rewrite without being caught (vibe-ic#1116).
 - `asap7_finfet_lvs` — device-level LVS for the ASAP7 (predictive 7nm FinFET) PDK.
 - `ate_pattern_gen` — ATE patterns from the Step-5 full-stack traces (Step 38).
+- `ate_pattern_replay` — Replay the ATE patterns this flow ships on the final netlist with SDF (Icarus).
 - `atpg_pattern_replay` — Serialize native ATPG vectors for the delivered internal scan interface.
 - `atpg_untestable_fault_classify` — which stuck-at faults NO test can detect.
 - `automotive_ethernet_protocol_synth` — Automotive Ethernet (single-twisted-pair Ethernet PHY) protocol synth.  _[v0.1.91]_

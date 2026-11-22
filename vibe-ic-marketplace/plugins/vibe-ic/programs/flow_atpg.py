@@ -1370,7 +1370,32 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
     return checks
 
 
-def final_patterns(project, directory, *, state, config):
+def final_patterns(project, directory, *, state, config, route=None):
+    """The final test-pattern replay, plus a replay of the functional ATE patterns
+    this flow ships (ate_pattern_replay): their good-machine mismatches on the
+    final netlist with SDF add to final_pattern_good_machine_errors, and a shipped
+    pattern that could not be replayed leaves that count unmeasured."""
+    import ate_pattern_replay
+
+    result = _final_patterns(project, directory, state=state, config=config)
+    if not state or not state.get("nl"):
+        return result
+    shipped = ate_pattern_replay.run(project, directory, state=state, config=config, route=route)
+    if shipped["status"] == "NONE":
+        return result
+    metrics = result.setdefault("metrics", {})
+    metrics.update(shipped["metrics"])
+    if shipped["status"] == "MEASURED" and metrics.get("final_pattern_good_machine_errors") is not None:
+        metrics["final_pattern_good_machine_errors"] += shipped["metrics"]["shipped_pattern_replay_mismatches"]
+    else:
+        metrics.pop("final_pattern_good_machine_errors", None)
+    result["native_steps"] = [*result.get("native_steps", []), *shipped["native_steps"]]
+    result["reports"] = [*result.get("reports", []), *shipped["reports"]]
+    result["detail"] = (result.get("detail") or "") + " " + shipped["detail"]
+    return result
+
+
+def _final_patterns(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from librelane.state import DesignFormat
     from librelane.steps import StepError, StepException
