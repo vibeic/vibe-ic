@@ -7,24 +7,45 @@
   ],
   "forbidden_states": [],
   "source": {
-    "repository": "https://github.com/IHP-GmbH/IHP-Open-PDK",
-    "commit": "e73adb4045731ddec21634146d536380057f6a26",
+    "repository": "https://github.com/vibeic/IHP-Open-PDK",
+    "commit": "b64740ecd3d63a4e48eef9f2f1e952fc7f8afe5b",
+    "shipped_in": "ihp-sg13g2 of the selected vibeic-eda image (its ihp-sg13g2/COMMIT names this commit, image 0.5.7)",
     "documents": [
       {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/README.md",
         "lines": "1-43"
       },
       {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/InputPerformance.html",
+        "lines": "1-14834"
+      },
+      {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/DriveStrengthSim.html",
+        "lines": "1-15967"
+      },
+      {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_fast_1p32V_3p6V_m40C.pdf",
+        "lines": "all pages"
+      },
+      {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_fast_1p65V_3p6V_m40C.pdf",
+        "lines": "all pages"
+      },
+      {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_slow_1p08V_3p0V_125C.pdf",
+        "lines": "all pages"
+      },
+      {
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_slow_1p35V_3p0V_125C.pdf",
+        "lines": "all pages"
+      },
+      {
         "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_typ_1p2V_3p3V_25C.pdf",
         "lines": "all pages"
       },
       {
-        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/InputPerformance.html",
-        "lines": "all"
-      },
-      {
-        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/DriveStrengthSim.html",
-        "lines": "all"
+        "path": "ihp-sg13g2/libs.ref/sg13g2_io/doc/sg13g2_io_typ_1p5V_3p3V_25C.pdf",
+        "lines": "all pages"
       },
       {
         "path": "ihp-sg13g2/libs.doc/doc/SG13G2_os_process_spec.pdf",
