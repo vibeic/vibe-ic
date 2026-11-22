@@ -64,8 +64,12 @@ about spending, external or irreversible actions and host security.
 - **A feature turned off at chip level.** It is NOT_APPLICABLE only when an input
   document or the upstream top configuration turns it off; otherwise it stays on
   and is measured.
-- **A missing limit.** A row whose `limit_from` has no declared bound stays
-  NOT_MEASURED. Never author a bound.
+- **A missing limit.** Declare a bound the input is silent on only when
+  professional practice defines it without an arbitrary number (bit-exact
+  equality against an ideal reference, a standard's own definition), in the design
+  input as a disclosed decision with its source. Never loosen a limit or invent a
+  tolerance; otherwise a row whose `limit_from` has no declared bound stays
+  NOT_MEASURED.
 - **Post-layout SPICE correlation.** Compare SPICE against the STA delay with the
   declared OCV derate removed. The derate is margin, not model error. Keep the
   tolerance derived from the Liberty NLDM grid around each stage's operating point;

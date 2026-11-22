@@ -3645,10 +3645,21 @@ citation.
 
 ### Skill: limits come from declarations; applicability comes from the inputs
 
-A row whose `limit_from` resolves to no declared bound stays NOT_MEASURED;
-never author a bound to measure against. A feature the design has but the chip
+Where the input is silent on a bound, the IC expert may declare one only when
+professional practice defines it without an arbitrary number (bit-exact equality
+against an ideal reference, or a standard's own definition). Declare it in the
+design input as a disclosed decision with its source. Never loosen an existing
+limit and never invent a tolerance; otherwise a row whose `limit_from` resolves
+to no declared bound stays NOT_MEASURED. A feature the design has but the chip
 level turns off is NOT_APPLICABLE only when an input document or the upstream
 top configuration turns it off; otherwise it stays on and is measured.
+
+### Skill: when the best method is unknown, search before deciding
+
+First search the web and GitHub for the professional method or tool, then
+capture it: a method becomes a plugin program or the skill that step's agent
+reads; a tool goes into vibeic-eda through the fork-gatekeeper handoff. "Tool
+gap" and "don't know" are never conclusions.
 
 ### Skill: an all-X tester replay is first a question about the shipped vectors
 
