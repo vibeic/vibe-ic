@@ -101,3 +101,22 @@ def test_row_reports_the_measured_count(tmp_path, monkeypatch):
     assert native.metrics["illegal_power_states"] == 0
     measured = engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True})
     assert engine.evaluate(native, measured) == "PASS"
+
+
+def test_a_pass_through_wrapper_takes_the_wrapped_library_cell_rules(tmp_path):
+    (tmp_path / "views").mkdir()
+    (tmp_path / "views/wrap.spice").write_text(
+        ".include \"vendor.cdl\"\n.subckt WRAP a b c d\nXbody a b c d PADFILL\n.ends WRAP\n")
+    (tmp_path / "views/vendor.cdl").write_text(".SUBCKT PADFILL vdd vss iovdd iovss\nXR1 vss sub! ptap1 A=1p\n.ENDS\n")
+    l9, l21 = design()
+    l21["hard_macro_supplies"] = [{"master": "WRAP", "pin": "a", "rail": "core"},
+                                  {"master": "WRAP", "pin": "c", "rail": "io"}]
+    library = {**LIBRARY, "forbidden_states": [{"on": ["iovdd"], "off": ["vdd"]}]}
+    assert seq.analyse(l9, l21, [library])["status"] == "NOT_MEASURED"
+    report = seq.analyse(l9, l21, [library], project=tmp_path)
+    assert report["rule_sources"]["WRAP"]["wrapped_cell"] == "PADFILL"
+    assert report["rule_sources"]["WRAP"]["pin_map"] == {"a": "vdd", "b": "vss", "c": "iovdd", "d": "iovss"}
+    # the wrapped rule (iovdd on, vdd off) reads WRAP's c on, a off: the io-only state, plus PADIN's own
+    assert report["illegal_power_states"] == 1
+    (tmp_path / "views/wrap.spice").write_text(".subckt WRAP a b c d\nXbody a b c d PADFILL\nR1 a b 1k\n.ends\n")
+    assert seq.analyse(l9, l21, [library], project=tmp_path)["status"] == "NOT_MEASURED"

@@ -23,6 +23,7 @@ import argparse
 import fnmatch
 import itertools
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -110,7 +111,50 @@ def _resolve(on_external, derived):
     return on
 
 
-def analyse(l9, l21, tables=None):
+_SPICE_SUFFIXES = (".spice", ".sp", ".cdl", ".cir")
+
+
+def _subckts(project):
+    """{name: (ports, body lines)} from the design's own SPICE/CDL views."""
+    found = {}
+    if project is None:
+        return found
+    for path in sorted(Path(project).rglob("*")):
+        if path.suffix.lower() not in _SPICE_SUFFIXES or not path.is_file() or path.stat().st_size > 5_000_000:
+            continue
+        current = None
+        for raw in re.sub(r"\n\s*\+", " ", path.read_text(errors="ignore")).splitlines():
+            line = raw.strip()
+            words = line.split()
+            if not words or line.startswith("*"):
+                continue
+            if words[0].lower() == ".subckt" and len(words) > 1:
+                current = (words[1], [w for w in words[2:] if "=" not in w], [], str(path))
+            elif words[0].lower() == ".ends" and current:
+                found.setdefault(current[0], current[1:])
+                current = None
+            elif current and not words[0].startswith("."):
+                current[2].append(words)
+    return found
+
+
+def _wrapped(master, subckts):
+    """(library cell, {wrapper pin: wrapped pin}, view) when `master` is one instance of another cell."""
+    entry = subckts.get(master)
+    if not entry:
+        return None
+    ports, body, view = entry
+    if len(body) != 1 or body[0][0][:1].upper() != "X":
+        return None
+    nodes = [word for word in body[0][1:-1] if "=" not in word]
+    inner = body[0][-1]
+    inner_ports = (subckts.get(inner) or (None,))[0]
+    if inner_ports is None or len(nodes) != len(inner_ports) or sorted(nodes) != sorted(ports):
+        return None
+    return inner, dict(zip(nodes, inner_ports)), view
+
+
+def analyse(l9, l21, tables=None, project=None):
     tables = libraries() if tables is None else tables
     supplies = _supplies(l9, l21)
     if len(supplies) < 2:
@@ -128,7 +172,7 @@ def analyse(l9, l21, tables=None):
                 "reason": "no intermediate supply state to analyse (fewer than two external supplies)"}
     declared = [rule for rule in (l21.get("power_sequencing") or l9.get("power_sequencing") or [])
                 if isinstance(rule, dict)]
-    rules, sources, unresolved = {}, {}, []
+    rules, sources, unresolved, subckts = {}, {}, [], None
     for name, master, pins, row in cells:
         outputs = {str(port.get("name")) for port in row.get("ports") or []
                    if isinstance(port, dict) and str(port.get("direction", "")).lower() == "output"}
@@ -143,7 +187,21 @@ def analyse(l9, l21, tables=None):
             rules[name] = table.get("forbidden_states", [])
             sources[master] = {"kind": "library", "library": table["library"], "source": table["source"]}
         else:
-            unresolved.append(master)
+            # A design cell that is exactly one library cell with its ports passed
+            # straight through has that cell's rules, read through the pin map.
+            if subckts is None:
+                subckts = _subckts(project)
+            wrap = _wrapped(master, subckts)
+            inner = _library(wrap[0], tables) if wrap else None
+            if inner is None:
+                unresolved.append(master)
+                continue
+            back = {wrapped: outer for outer, wrapped in wrap[1].items()}
+            rules[name] = [{**rule, "on": [back.get(pin, pin) for pin in rule.get("on", [])],
+                            "off": [back.get(pin, pin) for pin in rule.get("off", [])]}
+                           for rule in inner.get("forbidden_states", [])]
+            sources[master] = {"kind": "library_through_wrapper", "wrapped_cell": wrap[0], "pin_map": wrap[1],
+                               "wrapper_view": wrap[2], "library": inner["library"], "source": inner["source"]}
     if unresolved:
         return {"status": "NOT_MEASURED", "supplies": supplies, "external": external,
                 "reason": "no cited sequencing rule source for multi-supply cell(s): "
@@ -174,7 +232,7 @@ def main(argv=None):
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args(argv)
     l9, l21 = design_inputs(args.project)
-    report = {"program": "power_sequencing_states", **analyse(l9, l21)}
+    report = {"program": "power_sequencing_states", **analyse(l9, l21, project=args.project)}
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: report.get(key) for key in ("status", "illegal_power_states", "states_analysed", "reason")}))
