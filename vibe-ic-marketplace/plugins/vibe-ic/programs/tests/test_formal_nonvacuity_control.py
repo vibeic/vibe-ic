@@ -177,3 +177,68 @@ def test_a_control_whose_mutants_are_all_clock_pins_says_so_and_credits_nothing(
     assert result["falsified"] is False and result["mutations"] == 0
     assert result["clock_pin_mutations_dropped"] == 1 and result["clock_pin_mutations"] == only
     assert "clock pin" in result["detail"]
+
+
+def test_mutants_are_listed_from_the_assertion_cone_nearest_first(tmp_path):
+    listings = [tmp_path / f"t{i}.txt" for i in range(len(N.CONE_TIERS) + 1)]
+    script = N.listing_script(tmp_path / "design.il", "SEL", "h.sv:3.1-3.9", listings)
+    steps = script.split("; ")
+    assert steps[0] == f"read_rtlil {tmp_path / 'design.il'}"
+    assert steps[1] == f"mutate -list 64 -seed 1 -o {listings[0]} SEL a:src=h.sv:3.1-3.9 %ci2 %i"
+    assert steps[len(N.CONE_TIERS)].endswith("SEL a:src=h.sv:3.1-3.9 %ci* %i")
+    # The last listing is the whole design, as before the cone tiers.
+    assert steps[-1] == f"mutate -list 64 -seed 1 -o {listings[-1]} SEL"
+    listings[0].write_text("")                       # nearest cone: harness only
+    listings[1].write_text("mutate a\nmutate b\n")
+    listings[2].write_text("mutate b\nmutate c\n")   # b again: listed once
+    listings[-1].write_text("mutate z\nmutate a\n")
+    merged, cone = N.merge_listings(listings)
+    assert merged == ["mutate a", "mutate b", "mutate c", "mutate z"] and cone == {"mutate a", "mutate b", "mutate c"}
+
+
+def test_a_failed_tiered_listing_falls_back_to_the_whole_design_listing(tmp_path):
+    project, task = _bound_project(tmp_path / "p")
+    (tmp_path / "controls").mkdir()
+
+    class Tiered(_Commands):
+        def run(self, argv, cwd=None):
+            if argv[0] == "yosys" and "%ci" in argv[-1]:
+                self.records.append({"argv": argv, "exit_code": 1})
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return super().run(argv, cwd)
+
+    (Path(task["output"]) / "model").mkdir(exist_ok=True)
+    (Path(task["output"]) / "model/design.il").write_text("module \\h\nend\n")
+    accounted = [{**task, "deck": "h.sby", "task_name": "prove"}]
+    commands = Tiered(tmp_path, 3, "FAIL_BASECASE")
+    result = N.run(commands, tmp_path / "controls", account(project, accounted), accounted,
+                   [tmp_path / "rtl/h.v"])[tuple(BINDING.values())]
+    assert [r["argv"][0] for r in commands.records] == ["yosys", "yosys", "sby"]
+    assert "%ci" not in commands.records[1]["argv"][-1] and "mutations_design.txt" in commands.records[1]["argv"][-1]
+    assert result["mutations"] == 3 and result["mutations_in_assertion_cone"] == 0 and result["falsified"] is True
+
+
+def test_cone_mutants_come_first_and_the_control_keeps_its_budget(tmp_path):
+    project, task = _bound_project(tmp_path / "p")
+    (tmp_path / "controls").mkdir()
+
+    class Tiered(_Commands):
+        def run(self, argv, cwd=None):
+            if argv[0] == "yosys":
+                self.records.append({"argv": argv, "exit_code": 0})
+                paths = [Path(part.split()[0]) for part in argv[-1].split(" -o ")[1:]]
+                paths[3].write_text("".join(f"mutate -mode inv -cell near{i}\n" for i in range(5)))
+                paths[-1].write_text("".join(f"mutate -mode inv -cell far{i}\n" for i in range(100)))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return super().run(argv, cwd)
+
+    (Path(task["output"]) / "model").mkdir(exist_ok=True)
+    (Path(task["output"]) / "model/design.il").write_text("module \\h\nend\n")
+    accounted = [{**task, "deck": "h.sby", "task_name": "prove"}]
+    result = N.run(Tiered(tmp_path, 0, "FAIL_BASECASE"), tmp_path / "controls",
+                   account(project, accounted), accounted, [tmp_path / "rtl/h.v"])[tuple(BINDING.values())]
+    assert result["mutations"] == N.MUTATIONS and result["mutations_in_assertion_cone"] == 5
+    listed = (tmp_path / "controls/nonvacuity_1/mutations.txt").read_text().splitlines()
+    assert listed[:6] == [f"mutate -mode inv -cell near{i}" for i in range(5)] + ["mutate -mode inv -cell far0"]
+    deck = (tmp_path / "controls/nonvacuity_1/control.sby").read_text()
+    assert "-cell near0 -ctrl vibeic_mutsel 7 1\n" in deck

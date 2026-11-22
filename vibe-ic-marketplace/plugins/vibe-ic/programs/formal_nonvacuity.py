@@ -7,7 +7,11 @@ bound assertion must FAIL on at least one mutant of the design logic:
 
 1. Yosys `mutate -list` picks mutations of the design's own cells (cells whose
    `src` is one of the design RTL files; harness, fragment and formal cells are
-   never mutated) in the proof's own native model (`model/design.il`). A
+   never mutated) in the proof's own native model (`model/design.il`). Cells in
+   the bound assertion's input cone are listed first, nearest first (growing
+   `%ci` cones), then the rest of the design: a cell outside that cone cannot
+   change the assertion, and a whole-design sample of a large design can miss
+   the few cells a protocol assertion reads (AES CDC handshake, 2026-11-22). A
    mutation of a flip-flop or memory clock pin is dropped: it changes the
    stimulus, not the design logic, and the single-clock model rejects the
    derived clock it makes (`formalff`), so it would error the whole control.
@@ -33,6 +37,7 @@ from formal_accounting import native_properties, sby_options
 MUTATIONS = 64          # mutations listed per control (one selector value each)
 SEED = 1                # `mutate -list` seed: the same design gives the same mutants
 SELECTOR = "vibeic_mutsel"
+CONE_TIERS = (2, 4, 8, 16, 32, 64, "*")   # `%ci` expansion counts, nearest cone first
 
 
 def design_selection(rtl_files) -> str:
@@ -77,6 +82,32 @@ def drop_clock_mutations(mutations: list[str], pins: set[tuple[str, str]]) -> li
     return [line for line in mutations if pin(line) not in pins]
 
 
+def listing_script(design_il: Path, selection: str, src: str, listings: list[Path]) -> str:
+    """Yosys script: one `mutate -list` per growing input cone of the bound
+    assertion (design cells only), then one over every design cell (pure).
+    `listings` has one path per cone tier plus one for the whole design."""
+    cone = f"a:src={src}"
+    steps = [f"read_rtlil {design_il}"]
+    steps += [f"mutate -list {MUTATIONS} -seed {SEED} -o {path} {selection} {cone} %ci{tier} %i"
+              for tier, path in zip(CONE_TIERS, listings)]
+    steps.append(f"mutate -list {MUTATIONS} -seed {SEED} -o {listings[len(CONE_TIERS)]} {selection}")
+    return "; ".join(steps)
+
+
+def merge_listings(listings: list[Path]) -> tuple[list[str], set[str]]:
+    """Mutations of every listing in order, each once; and the set of those
+    listed by a cone tier (every listing but the last, the whole design)."""
+    merged, cone = [], set()
+    for index, path in enumerate(listings):
+        lines = path.read_text().splitlines() if path.is_file() else []
+        for line in (line.strip() for line in lines):
+            if line.startswith("mutate ") and line not in merged:
+                merged.append(line)
+                if index < len(listings) - 1:
+                    cone.add(line)
+    return merged, cone
+
+
 def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
     """The SymbiYosys BMC deck of one control (pure)."""
     options = sby_options(config)
@@ -111,16 +142,21 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
         result["detail"] = "No native model, bound assertion or design RTL to mutate."
         return result
     src = target[0]["src"]
-    listing = work / "mutations.txt"
+    listings = [work / f"mutations_cone{tier}.txt" for tier in CONE_TIERS] + [work / "mutations_design.txt"]
     first = len(commands.records)
-    listed = commands.run(["yosys", "-q", "-p", f"read_rtlil {design_il}; "
-                           f"mutate -list {MUTATIONS} -seed {SEED} -o {listing} {selection}"], cwd=work)
-    mutations = ([line.strip() for line in listing.read_text().splitlines() if line.startswith("mutate ")]
-                 if listed is not None and listed.returncode == 0 and listing.is_file() else [])
+    listed = commands.run(["yosys", "-q", "-p", listing_script(design_il, selection, src, listings)], cwd=work)
+    if listed is None or listed.returncode != 0:
+        # The whole-design listing alone, as before the cone tiers.
+        listings = listings[-1:]
+        listed = commands.run(["yosys", "-q", "-p", f"read_rtlil {design_il}; "
+                               f"mutate -list {MUTATIONS} -seed {SEED} -o {listings[0]} {selection}"], cwd=work)
+    mutations, cone = (merge_listings(listings) if listed is not None and listed.returncode == 0 else ([], set()))
     kept = drop_clock_mutations(mutations, clock_pins(design_il.read_text(errors="replace")))
     dropped = [line for line in mutations if line not in kept]
-    mutations = kept
+    mutations = kept[:MUTATIONS]
+    (work / "mutations.txt").write_text("".join(line + "\n" for line in mutations))
     result["mutations"] = len(mutations)
+    result["mutations_in_assertion_cone"] = sum(line in cone for line in mutations)
     result["clock_pin_mutations_dropped"] = len(dropped)
     result["clock_pin_mutations"] = dropped
     if not mutations:
