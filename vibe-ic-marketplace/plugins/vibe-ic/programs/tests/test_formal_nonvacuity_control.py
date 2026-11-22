@@ -345,3 +345,30 @@ def test_the_mutant_selector_is_held_for_the_whole_trace():
     deck = N.control_deck(Path("/w/design.il"), "s", ["mutate a", "mutate b"], "[options]\nmode prove\n", "\\chk")
     assert "delete -port chk/vibeic_mutsel\nsetundef -undriven -anyconst chk/vibeic_mutsel\n" in deck
     assert deck.index("mutate b -ctrl") < deck.index("setundef -undriven -anyconst")
+
+
+COMPACT_IL = """module $pub@1067  # \\chk
+  wire $priv@1077  # $chk.sv:5$logic_or$7_Y
+  wire $pub@1078  # \\a_pair_EN
+  wire $pub@1080  # \\q
+  wire $pub@1081  # \\p
+  wire $priv@1090  # $not_q
+  attribute \\src "chk.sv:5.23-5.46"
+  cell $check $pub@1073  # \\a_pair
+    parameter \\FLAVOR "assert"
+    connect \\EN $pub@1078  # \\EN \\a_pair_EN
+    connect \\A $priv@1077  # \\A $chk.sv:5$logic_or$7_Y
+  end
+  cell $logic_or $priv@1076  # $chk.sv:5$logic_or$7
+    connect \\A $priv@1090  # \\A $not_q
+    connect \\B $pub@1081  # \\B \\p
+    connect \\Y $priv@1077  # \\Y $chk.sv:5$logic_or$7_Y
+  end
+end
+"""
+
+
+def test_antecedent_covers_read_a_compact_aliased_dump():
+    text, record = N.antecedent_covers(COMPACT_IL, "chk.sv:5.23-5.46")
+    assert record["disjuncts"] == ["$priv@1090", "$pub@1081"]
+    assert "connect \\EN $pub@1078" in text and text.count("cell $cover") == 2

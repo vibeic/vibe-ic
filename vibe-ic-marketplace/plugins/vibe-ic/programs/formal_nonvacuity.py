@@ -234,6 +234,9 @@ def _rtlil_modules(text: str) -> dict:
     """{module: {"wires": {name: width}, "cells": [{type, name, attrs, conns}]}} of an RTLIL dump (pure)."""
     modules, module, cell, attrs = {}, None, None, {}
     for raw in text.splitlines():
+        # A compact dump names objects by alias and writes the readable name after `#`.
+        if not raw.lstrip().startswith("attribute"):
+            raw = re.sub(r"\s+#\s.*$", "", raw)
         words = raw.split()
         if not words:
             continue
