@@ -854,6 +854,45 @@ def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
 
 
+@pytest.mark.parametrize("declared,change", [(0, "none"), (1, "none"), (0, "logic")])
+def test_actual_chip_eqy_tie_never_hides_a_difference(tmp_path, declared, change):
+    """The functional scan-enable tie (L20 test_mode.functional_values) is applied on both sides at the
+    core-facing scan pad. Tied at the right level an equal chip proves; tied at the WRONG level, or with
+    the functional logic changed, it must not."""
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": {"shift": declared}}}}))
+    preparation = tmp_path / "work/flow/chip/preparation.json"
+    preparation.parent.mkdir(parents=True)
+    preparation.write_text(json.dumps({"pads": {
+        "pe": {"port": "shift", "core_pin": "Y"},
+        "pi": {"port": "serial", "core_pin": "Y"},
+        "po": {"port": "serial_out", "core_pin": "A"}}}))
+    gold, gate, liberty, pads = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib", "pads.v")]
+    pads.write_text("(* blackbox *) module INPAD(input PAD,output Y);endmodule\n"
+                   "(* blackbox *) module OUTPAD(input A,output PAD);endmodule\n")
+    wrapper = ("module unit(input a,shift,serial,output y,serial_out);wire ia,ie,ii,iy;\n"
+        "INPAD pa(.PAD(a),.Y(ia)); OUTPAD py(.A(iy),.PAD(y));\n")
+    gold.write_text(wrapper + "INPAD pe(.PAD(shift),.Y()); INPAD pi(.PAD(serial),.Y());\n"
+        "OUTPAD po(.A(),.PAD(serial_out));assign iy=ia;endmodule\n")
+    functional = {"none": "ia", "logic": "~ia"}[change]
+    # scan inserted the usual way: functional when the enable is 0
+    gate.write_text(wrapper + "INPAD pe(.PAD(shift),.Y(ie)); INPAD pi(.PAD(serial),.Y(ii));\n"
+        + f"OUTPAD po(.A(ia),.PAD(serial_out));assign iy=ie?ii:({functional});endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    proven = declared == 0 and change == "none"
+    assert rows["Yosys.EQY.Core"] == ("PASS" if proven else "FAIL"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is proven, result
+
+
 def scan_eqy_subject(project, *, padded=False, mode=0, shared=False, change="none"):
     docs = project / "phase1/generated_docs"
     docs.mkdir(parents=True)
