@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -601,8 +602,61 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
     found = _scan_topology(Path(project))
     tap = declared_tap(Path(project))
     if tap is None:
-        return found
+        return _with_scan_decision(Path(project), found)
     return {**(found or {"dft_present": True}), "jtag_tap": tap}
+
+
+#: The implementation decisions the IC expert records in the design project (next to the
+#: authored declaration), not in its input documents.
+DECISIONS_REL = "plugin_output/implementation_decisions.json"
+
+
+def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Add a recorded implementation decision to insert scan, only when the documents
+    declare no scan chain of their own (a documented chain always wins).
+
+    The record is ``{"dft": {"reason": str, "scan_chains": [{"scan_enable", "scan_in",
+    "scan_out", "clock"}], "test_mode": {"reset": {"signal", "shift_value"}}}}``. It is
+    carried into L20 with its reason and marked as an implementation decision."""
+    try:
+        record = json.loads((project / DECISIONS_REL).read_text())
+    except (OSError, ValueError):
+        return found
+    if (found or {}).get("scan_chains"):
+        return found
+    decision = record.get("dft") if isinstance(record, dict) else None
+    fields = dict(found or {})
+    try:
+        if not isinstance(decision, dict) or not str(decision.get("reason") or "").strip():
+            raise ValueError("the decision states no reason")
+        chains = decision.get("scan_chains")
+        if (not isinstance(chains, list) or len(chains) != 1 or not isinstance(chains[0], dict)
+                or any(not re.fullmatch(_IDENTIFIER, str(chains[0].get(key) or ""))
+                       for key in ("scan_enable", "scan_in", "scan_out", "clock"))):
+            raise ValueError("one chain with scan_enable, scan_in, scan_out and clock is required")
+        reset = (decision.get("test_mode") or {}).get("reset") or {}
+        if (not re.fullmatch(_IDENTIFIER, str(reset.get("signal") or ""))
+                or type(reset.get("shift_value")) is not int or reset["shift_value"] not in (0, 1)):
+            raise ValueError("the reset signal and its level during scan shift are required")
+    except ValueError as exc:
+        fields["scan_decision_refused"] = f"{DECISIONS_REL}#/dft: {exc}"
+        return fields
+    source = DECISIONS_REL + "#/dft"
+    chain = {key: chains[0][key] for key in ("scan_enable", "scan_in", "scan_out", "clock")}
+    fields.update({
+        "dft_intent_status": "REQUIRED",
+        "dft_present": True,
+        "scan_required": True,
+        "scan_chains": [{**chain, "source": source}],
+        "test_mode": {**(fields.get("test_mode") or {}),
+                      "reset": {"signal": reset["signal"], "shift_value": reset["shift_value"]}},
+        "scan_decision": {"by": "implementation decision", "source": source,
+                          "reason": str(decision["reason"]).strip(),
+                          "documents_declared_chain": False},
+    })
+    fields["scan_topology_sources"] = [*fields.get("scan_topology_sources", []), source]
+    fields.pop("dft_intent_reason", None)
+    return fields
 
 
 def _scan_topology(project: Path) -> Optional[Dict[str, Any]]:
