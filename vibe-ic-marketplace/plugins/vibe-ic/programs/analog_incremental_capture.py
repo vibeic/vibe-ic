@@ -510,6 +510,7 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
                         "first_sample_s": chosen[0]["time_s"], "last_sample_s": chosen[-1]["time_s"],
                         "ignored_zero_weight_decisions": 0,
                         "decoded": output[0], "input_v": sum(held) / sample_count,
+                        "decisions": [sample["decision"] for sample in chosen],
                         "minimum_decision_margin_v": min(sample["decision_margin_v"] for sample in chosen),
                         "decimator": details})
     return {**capture, "conversions": decoded, "discarded_intervals": discarded,
@@ -1237,6 +1238,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if str(step).upper() == "A06":
             replay = write_decoder_replay(control, control_path)
             row["outputs"].append(replay["receipt"]["path"])
+            from analog_measurement_calibration import incremental_calibration
+            row["calibration"] = incremental_calibration(control, replay["decoded"])
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row
         if "nominal_condition" in common:

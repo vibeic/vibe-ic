@@ -707,6 +707,7 @@ def _bound_studies(project, name, config, options, run, step):
     entries = entries if isinstance(entries, list) else []
     values, units, studies, outputs, executions = {}, {}, [], [], []
     attributed, methods, analyses, native_inputs = [], [], set(), {}
+    calibrations = []
     if completed is not None:
         studies.append({key: completed[key] for key in ("status", "scope", "reused", "measurements")})
         outputs += completed["outputs"]
@@ -765,6 +766,9 @@ def _bound_studies(project, name, config, options, run, step):
             import analog_incremental_capture as incremental
             row = incremental.consume_study(project, name, entry, options, run, step)
             studies.append(row)
+            if step == "A06":
+                calibrations.append(row.get("calibration") or {"status": "NOT_MEASURED",
+                                    "detail": "the study produced no calibration: " + str(row.get("detail"))})
             outputs += row.get("outputs", [])
             executions += row.get("executions", [])
             native_inputs.update(row.get("native_inputs", {}))
@@ -785,12 +789,14 @@ def _bound_studies(project, name, config, options, run, step):
             continue
         if not isinstance(entry, dict) or not entry.get("testbench") or not entry.get("bindings"):
             studies.append({"status": "NOT_MEASURED", "detail": "measurement study lacks template/bindings"})
+            calibrations.append(studies[-1])
             continue
         template = _path(project, entry["testbench"], netlist.parent)
         bindings_path = _path(project, entry["bindings"], netlist.parent)
         bindings = _read(bindings_path)
         if not template.is_file() or not isinstance(bindings, dict):
             studies.append({"status": "NOT_MEASURED", "detail": "measurement study input absent"})
+            calibrations.append(studies[-1])
             continue
         candidates = ([entry["result"]] if entry.get("result") else []) + [row["result"]
             for row in retained_studies if row.get("bindings_path") == str(bindings_path.resolve()) and row.get("result")]
@@ -813,6 +819,7 @@ def _bound_studies(project, name, config, options, run, step):
             record = _read(result_path)
             if not valid(record, template, bindings_path, bindings):
                 studies.append({"status": "NOT_MEASURED", "detail": "native study has no current input/log-bound terminal result"})
+                calibrations.append(studies[-1])
                 continue
         native = record.get("executions") or []
         codes = [execution.get("returncode") for execution in native]
@@ -850,6 +857,21 @@ def _bound_studies(project, name, config, options, run, step):
                 if key not in values and any(row["label"] == key and row["status"] in MEASURED_STATES for row in graded):
                     values[key] = value
                     units[key] = (actual.get("measurements", {}).get(key) or {}).get("unit")
+        if step == "A06":
+            # Known-stimulus calibration: the same bench on an ideal reference.
+            if state != "PASS":
+                calibrations.append({"status": "NOT_MEASURED", "detail": "the study itself did not complete"})
+                continue
+            destination = _attempt(project, step + "-calibration", name)
+            report = destination / "calibration.json"
+            execution = run("analog_measurement_calibration.py", [str(project), "--netlist", str(netlist),
+                "--testbench", str(template), "--bindings", str(bindings_path), "--out", str(destination),
+                "--container", str(options.get("container", "")), "--image", str(options.get("image", ""))],
+                outputs=[str(report)])
+            executions.append(execution)
+            calibration = _read(report) or {"status": "NOT_MEASURED", "detail": "calibration produced no report"}
+            calibrations.append(calibration)
+            outputs.append(str(report))
     violations = [row["label"] for row in attributed if row["violation"]]
     context, _ = _context_coverage(spec, methods, attributed, analyses)
     coverage = context["source_measurement_coverage"]
@@ -872,6 +894,16 @@ def _bound_studies(project, name, config, options, run, step):
                                                         if row["status"] == "OBSERVED"})}
     if completed is not None:
         metrics.update(op_measurements=completed["measurements"], op_units=completed["units"])
+    if calibrations:
+        metrics["known_stimulus_calibration_studies"] = [
+            {key: row.get(key) for key in ("status", "value", "detail", "criterion", "reference",
+                                            "solver_tolerances", "rows", "recovered", "expected",
+                                            "normalized_input", "first_difference_index") if key in row}
+            for row in calibrations]
+        counts = [row.get("value") for row in calibrations]
+        if all(row.get("status") in ("PASS", "FAIL") and type(value) is int and value >= 0
+               for row, value in zip(calibrations, counts)):
+            metrics["known_stimulus_calibration"] = sum(counts)
     complete = (bool(coverage["required"]) and not missing_analyses
                 and explicit_valid and not method_missing and (step == "A06" or not coverage["missing"])
                 and all(row["status"] == "PASS" for row in studies)

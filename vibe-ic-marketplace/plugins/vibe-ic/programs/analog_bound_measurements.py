@@ -177,7 +177,7 @@ def measurement_commands(name: str, binding: dict, start_s: float, stop_s: float
             "TRAN")
 
 
-def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -> str:
+def emit_deck(template: str, bindings: dict, capture_path: Path | None = None, controls=()) -> str:
     analysis = bindings.get("analysis")
     if not isinstance(analysis, dict):
         raise ValueError("explicit analysis required")
@@ -248,6 +248,9 @@ def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -
     for name, expression in capture.items():
         emitted, _ = generator.measurement_commands(name, {"analysis": "OP", "expression": expression})
         commands.append(emitted[0])
+    # Extra native controls of a caller (e.g. `option`, which prints the
+    # solver tolerances the run used) follow the measurements.
+    commands += list(controls)
     if capture:
         if capture_path is None:
             raise ValueError("capture destination required")
@@ -297,7 +300,7 @@ def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -
 
 
 def run_measurements(project: Path, netlist: Path, template: Path, bindings: dict,
-                     destination: Path, run) -> dict:
+                     destination: Path, run, *, controls=()) -> dict:
     destination.mkdir(parents=True, exist_ok=True)
     deck = destination / "measurements.sp"
     capture_path = destination / "curve.dat"
@@ -317,7 +320,7 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             return {"status": "NOT_MEASURED", "detail": str(exc), "measurements": {}, "executions": [],
                     "native_inputs": {"delivered_netlist": {'path': str(delivered_netlist.resolve())}}}
-    deck.write_text(emit_deck(text, bindings, capture_path))
+    deck.write_text(emit_deck(text, bindings, capture_path, controls))
     status, detail, required = sim._validate_deck(netlist, deck,
         {"required_measurements": list(bindings.get("measurements", {})), "raw_measurement_labels": True})
     # A native .meas name alone does not establish that its vector is native:
