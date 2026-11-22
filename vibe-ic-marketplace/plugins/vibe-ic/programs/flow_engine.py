@@ -233,11 +233,18 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     observe("requires_boundary_scan", "L20", "jtag_tap")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
-    decision = layers.get("L20", ({}, ""))[0].get("scan_decision")
+    from l20_dft_scan_topology_extract import DECISIONS_REL
+    l20_fields = layers.get("L20", ({}, ""))[0]
+    decision = l20_fields.get("scan_decision")
     if isinstance(decision, dict) and features.get("requires_scan"):
         for name in ("requires_scan", "requires_dft"):
             sources[name] = (f"{sources.get(name, '')} (scan added by implementation decision, "
                              f"{decision.get('source')}: {decision.get('reason')})")
+    elif (project / DECISIONS_REL).is_file() or l20_fields.get("scan_decision_refused"):
+        refused = l20_fields.get("scan_decision_refused") or (
+            f"{DECISIONS_REL}#/dft: not applied; the documents' scan declaration is unreadable or ambiguous")
+        for name in ("requires_scan", "requires_dft"):
+            sources[name] = f"{sources.get(name, '')} (implementation decision refused: {refused})"
     observe("requires_security", "L23", "security_requirements_present", "secure_boot",
             "key_handling", "attack_surface", "side_channel_mitigation")
     observe("uses_macros", "L9", "hard_macros", "macro_instances", "macros")

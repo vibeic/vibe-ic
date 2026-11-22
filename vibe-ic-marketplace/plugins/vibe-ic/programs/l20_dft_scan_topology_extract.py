@@ -221,8 +221,14 @@ def _delivered_test_claim(text: str) -> bool:
     return False
 
 
+#: The words with which a document forbids (not merely does not request) a test object.
+_PROHIBITION_EN = r"prohibited|forbidden"
+_PROHIBITION_CJK = r"不得|禁止"
+_PROHIBITION_RE = re.compile(r"\b(?:" + _PROHIBITION_EN + r"|(?:must|shall)\s+not)\b|" + _PROHIBITION_CJK, re.I)
+
+
 def _denied_test_claim(text: str) -> bool:
-    action = (r"(?:\b(?:not|\w+n['’]t)\s+(?:(?:be|to)\s+)?|(?:不(?:应|應)?|不得|禁止)\s*)"
+    action = (r"(?:\b(?:not|\w+n['’]t)\s+(?:(?:be|to)\s+)?|(?:不(?:应|應)?|" + _PROHIBITION_CJK + r")\s*)"
               r"(?:" + _INTENT_CARRY_RE.pattern + ")")
     modifiers = r"(?:\s+(?:the|any|all|internal|production|full|serial)|全|内部|內部|任何)*\s*$"
     for match in _test_objects(text):
@@ -236,7 +242,7 @@ def _denied_test_claim(text: str) -> bool:
                     r"(?:required|planned|needed|included|present|implemented)\b", after, re.I):
             return True
         if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will|should)\s+be\s+)"
-                    r"(?:excluded|removed|omitted|prohibited|forbidden|out\s+of\s+scope)\b", after, re.I):
+                    r"(?:excluded|removed|omitted|" + _PROHIBITION_EN + r"|out\s+of\s+scope)\b", after, re.I):
             return True
     return False
 
@@ -603,7 +609,11 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
     tap = declared_tap(Path(project))
     if tap is None:
         return _with_scan_decision(Path(project), found)
-    return {**(found or {"dft_present": True}), "jtag_tap": tap}
+    fields = {**(found or {"dft_present": True}), "jtag_tap": tap}
+    if (Path(project) / DECISIONS_REL).exists():
+        fields["scan_decision_refused"] = (f"{DECISIONS_REL}#/dft: the documents declare a test access port; "
+                                           "their test access decides")
+    return fields
 
 
 #: The implementation decisions the IC expert records in the design project (next to the
@@ -612,21 +622,40 @@ DECISIONS_REL = "plugin_output/implementation_decisions.json"
 
 
 def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Add a recorded implementation decision to insert scan, only when the documents
-    declare no scan chain of their own (a documented chain always wins).
+    """Add a recorded implementation decision to insert scan, only when the documents settle
+    on no scan chain of their own (a documented chain always wins).
 
     The record is ``{"dft": {"reason": str, "scan_chains": [{"scan_enable", "scan_in",
     "scan_out", "clock"}], "test_mode": {"reset": {"signal", "shift_value"}}}}``. It is
-    carried into L20 with its reason and marked as an implementation decision."""
-    try:
-        record = json.loads((project / DECISIONS_REL).read_text())
-    except (OSError, ValueError):
+    carried into L20 with its reason and marked as an implementation decision. Only an
+    absent record is silent: a record that cannot be applied is refused visibly
+    (``scan_decision_refused``) and L20 stays as the documents leave it."""
+    path = project / DECISIONS_REL
+    if not path.exists():
         return found
-    if (found or {}).get("scan_chains"):
-        return found
-    decision = record.get("dft") if isinstance(record, dict) else None
     fields = dict(found or {})
     try:
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"the record is unreadable: {type(exc).__name__}: {exc}") from exc
+        if not isinstance(record, dict):
+            raise ValueError("the record is not an object")
+        if found is None:
+            raise ValueError("the documents' scan declaration is unreadable or ambiguous")
+        tables = [source for source in found.get("scan_topology_sources") or []
+                  if isinstance(source, dict) and "header_line" in source]
+        if found.get("scan_chains") or tables:
+            raise ValueError("the documents declare scan topology; their declaration decides")
+        status = found.get("dft_intent_status")
+        if status not in ("NOT_REQUIRED", "REQUIRED") or (status == "REQUIRED" and found.get("scan_required") is not True):
+            raise ValueError("the documents' scan declaration is unreadable or ambiguous")
+        prohibited = [item.get("literal") for item in found.get("dft_intent_evidence") or []
+                      if isinstance(item, dict) and _denied_test_claim(str(item.get("literal") or ""))
+                      and _PROHIBITION_RE.search(str(item.get("literal") or ""))]
+        if prohibited:
+            raise ValueError(f"the documents forbid it: {prohibited[0]!r}")
+        decision = record.get("dft")
         if not isinstance(decision, dict) or not str(decision.get("reason") or "").strip():
             raise ValueError("the decision states no reason")
         chains = decision.get("scan_chains")
@@ -639,6 +668,10 @@ def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optio
                 or type(reset.get("shift_value")) is not int or reset["shift_value"] not in (0, 1)):
             raise ValueError("the reset signal and its level during scan shift are required")
     except ValueError as exc:
+        if found is None:
+            # No reading of the documents to annotate; they decide as before. The flow
+            # reports the unapplied record (flow_engine feature sources).
+            return None
         fields["scan_decision_refused"] = f"{DECISIONS_REL}#/dft: {exc}"
         return fields
     source = DECISIONS_REL + "#/dft"
