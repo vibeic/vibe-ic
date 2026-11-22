@@ -585,3 +585,114 @@ def test_zero_annotation_is_not_vector_power(activity_case, monkeypatch):
     result = run_case(activity_case)
     assert evaluate(ToolResult(**result), []) == "NOT_MEASURED", result
     assert result["metrics"] == {}
+
+
+def test_instance_port_nets_reads_the_core_instance_connections():
+    wrapper = ("module chip(inout pa, output py); wire c_a; wire c_y;\n"
+               "iopad p0 (.PAD(pa), .IN(c_a)); // unit decoy(.a(x));\n"
+               "unit #(.W(2)) u_core (.a(c_a), .y(c_y), .k({c_a, c_y})); endmodule\n")
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u_core") == {"a": "c_a", "y": "c_y"}
+    assert flow_activity._instance_port_nets(wrapper, "unit", "absent") == {}
+
+
+@pytest.mark.parametrize("pad", [True, False])
+def test_native_chip_input_port_takes_the_scenario_activity_through_its_pad(activity_case, monkeypatch, pad):
+    """The workload drives the core input; the pad feeding it from a chip port gets the same
+    activity instead of OpenSTA's default input activity. Without a pad between them the
+    port's load keeps the default."""
+    native_tools()
+    from flow_native_adapters import Commands
+    import re
+
+    project, state, config, tool = activity_case
+    padlib = project / "pad.lib"
+    padlib.write_text("library(padlib) {\n  cell(iopad) {\n    area : 1;\n"
+                      "    pin(PAD) { direction : inout; }\n"
+                      "    pin(IN) { direction : output; function : \"PAD\"; }\n  }\n}\n")
+    config["LIB"]["nominal"].append(str(padlib))
+    models = Path(config["CELL_VERILOG_MODELS"][0])
+    models.write_text(models.read_text() + "module iopad(inout PAD, output IN); assign IN=PAD; endmodule\n")
+    core_netlist = Path(state["nl"])
+    chip = project / "work/flow/chip"
+    chip.mkdir(parents=True)
+    core_state = chip / "core_state.json"
+    core_sdc = chip / "core.sdc"
+    core_sdc.write_text("current_design unit\n" + Path(config["SIGNOFF_SDC_FILE"]).read_text())
+    core_state.write_text(json.dumps({"nl": str(core_netlist), "sdc": str(core_sdc)}))
+    (chip / "sizing.json").write_text(json.dumps({"top": "unit", "state_out": str(core_state)}))
+    driver = "iopad p0 (.PAD(pad_a), .IN(c_a));" if pad else "assign c_a = pad_a;"
+    (chip / "wrapper.v").write_text("module package_unit(inout pad_a, output pad_y); wire c_a;\n"
+                                    f"{driver}\nunit u_core (.a(c_a), .y(pad_y)); endmodule\n")
+    mapped = project / "chip.v"
+    mapped.write_text("module package_unit(pad_a, pad_y); inout pad_a; output pad_y; wire c_a;\n"
+        + ("iopad p0 (.PAD(pad_a), .IN(c_a));\n" if pad else "")
+        + "wire \\u_core/y ; assign pad_y = \\u_core/y ;\n"
+        + f"plain \\u_core/buffer0 (.A({'c_a' if pad else 'pad_a'}), .Y(\\u_core/y )); endmodule\n")
+    state["nl"], config["DESIGN_NAME"] = str(mapped), "package_unit"
+    capture_environment(mapped.parent, {"DESIGN_NAME": "package_unit"})
+    run = Commands.run
+    def probe(self, argv, cwd=None):
+        if argv[0] == "sta" and Path(argv[-1]).name == "power.tcl":
+            script = Path(argv[-1])
+            script.write_text(script.read_text() + '\nputs "PORT_ACTIVITY: [get_property [get_pins {'
+                              + ('p0/PAD' if pad else 'u_core/buffer0/A') + '}] activity]"\n')
+        return run(self, argv, cwd=cwd)
+    monkeypatch.setattr(Commands, "run", probe)
+
+    result = run_case(activity_case)
+
+    report = project / "result/power.rpt"
+    assert evaluate(ToolResult(**result), []) == "PASS", (result.get("detail"),
+                                                          report.read_text()[-3000:] if report.is_file() else None)
+    measured = re.search(r"PORT_ACTIVITY:\s+(\S+)\s+(\S+)\s+(\S+)", (project / "result/power.rpt").read_text())
+    assert measured, (project / "result/power.rpt").read_text()[-2000:]
+    assert "CORE_INPUT_PORTS_FROM_VCD: 1" in report.read_text()
+    assert f"CHIP_INPUT_PADS_FROM_VCD: {int(pad)}" in report.read_text()
+    assert (measured[3] == "user") is pad, measured[0]
+
+
+def test_native_input_pad_with_lowercase_terminal_takes_the_scenario_activity(activity_case, monkeypatch):
+    native_tools()
+    from flow_native_adapters import Commands
+    import re
+
+    project, state, config, tool = activity_case
+    padlib = project / "pad.lib"
+    padlib.write_text("library(padlib) {\n  cell(iopad) {\n    area : 1;\n"
+                      "    pin(pad) { direction : inout; }\n"
+                      "    pin(p2c) { direction : output; function : \"pad\"; }\n  }\n}\n")
+    config["LIB"]["nominal"].append(str(padlib))
+    models = Path(config["CELL_VERILOG_MODELS"][0])
+    models.write_text(models.read_text() + "module iopad(inout pad, output p2c); assign p2c=pad; endmodule\n")
+    core_netlist = Path(state["nl"])
+    chip = project / "work/flow/chip"
+    chip.mkdir(parents=True)
+    core_state = chip / "core_state.json"
+    core_sdc = chip / "core.sdc"
+    core_sdc.write_text("current_design unit\n" + Path(config["SIGNOFF_SDC_FILE"]).read_text())
+    core_state.write_text(json.dumps({"nl": str(core_netlist), "sdc": str(core_sdc)}))
+    (chip / "sizing.json").write_text(json.dumps({"top": "unit", "state_out": str(core_state)}))
+    (chip / "wrapper.v").write_text("module package_unit(inout pad_a, output pad_y); wire c_a;\n"
+                                    "iopad p0 (.pad(pad_a), .p2c(c_a));\nunit u_core (.a(c_a), .y(pad_y)); endmodule\n")
+    mapped = project / "chip.v"
+    mapped.write_text("module package_unit(pad_a, pad_y); inout pad_a; output pad_y; wire c_a;\n"
+                      "iopad p0 (.pad(pad_a), .p2c(c_a));\n"
+                      "wire \\u_core/y ; assign pad_y = \\u_core/y ;\n"
+                      "plain \\u_core/buffer0 (.A(c_a), .Y(\\u_core/y )); endmodule\n")
+    state["nl"], config["DESIGN_NAME"] = str(mapped), "package_unit"
+    capture_environment(mapped.parent, {"DESIGN_NAME": "package_unit"})
+    run = Commands.run
+
+    def probe(self, argv, cwd=None):
+        if argv[0] == "sta" and Path(argv[-1]).name == "power.tcl":
+            script = Path(argv[-1])
+            script.write_text(script.read_text() + '\nputs "PORT_ACTIVITY: [get_property [get_pins p0/pad] activity]"\n')
+        return run(self, argv, cwd=cwd)
+    monkeypatch.setattr(Commands, "run", probe)
+
+    result = run_case(activity_case)
+    report = (project / "result/power.rpt").read_text()
+    assert evaluate(ToolResult(**result), []) == "PASS", result.get("detail")
+    assert "CHIP_INPUT_PADS_FROM_VCD: 1" in report, report[-2000:]
+    measured = re.search(r"PORT_ACTIVITY:\s+(\S+)\s+(\S+)\s+(\S+)", report)
+    assert measured and measured[3] == "user", report[-2000:]
