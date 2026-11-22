@@ -131,3 +131,18 @@ def test_retained_step98_applicability_does_not_treat_missing_flags_as_false():
     inapplicable = milestone_readiness(closed, table, engine.predicate)["milestones"]["volume"]
     assert unknown["unknown_applicability"] == [row["name"]]
     assert inapplicable["unknown_applicability"] == []
+
+
+def test_publishing_discloses_implementation_decisions_from_feature_sources():
+    row=result('r')
+    report={'steps':[row],'feature_sources':{
+        'requires_scan':'L20#/fields/scan_chains (scan added by implementation decision, d.json#/dft: <reason>)',
+        'requires_cts':'L8#/clock_domains'}}
+    report['evidence_summary']=evidence_summary(report,{'steps':[dict(name='r')]})
+    text=publishing_text(report)
+    assert 'Implementation decision (requires_scan): L20#/fields/scan_chains (scan added by implementation decision' in text
+    assert 'requires_cts' not in text
+    rendered=publishing_html(report)
+    assert 'Implementation decision (requires_scan)' in rendered and '&lt;reason&gt;' in rendered
+    plain={'steps':[row]}; plain['evidence_summary']=report['evidence_summary']
+    assert 'Implementation decision' not in publishing_text(plain)

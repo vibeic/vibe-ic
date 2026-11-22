@@ -142,10 +142,19 @@ def milestone_readiness(report, table, predicate):
             "milestones": stages}
 
 
+def implementation_decisions(report):
+    """(feature, source) for each selected feature whose source states an implementation decision
+    (a choice the flow made that the design documents did not declare), so the report discloses it."""
+    return [(name, source) for name, source in sorted((report.get("feature_sources") or {}).items())
+            if isinstance(source, str) and "implementation decision" in source]
+
+
 def publishing_text(report):
     summary = report["evidence_summary"]
     lines = ["Flow evidence", "", *[f"{group.replace('_', '-')}: {summary['counts'][group]}" for group in GROUPS],
              f"Native FAIL: {len(summary['native_failures'])}", "", summary["basis"], ""]
+    lines += [f"Implementation decision ({name}): {source}" for name, source in implementation_decisions(report)]
+    lines += [""] if implementation_decisions(report) else []
     readiness = report.get("milestone_readiness", {})
     for stage in ("shuttle", "volume"):
         row = readiness.get("milestones", {}).get(stage)
@@ -170,6 +179,8 @@ def publishing_html(report):
         parts.append(f'<dt>{esc(group.replace("_", "-"))}</dt><dd>{summary["counts"][group]}</dd>')
     parts.append(f'</dl><p>Native FAIL: {len(summary["native_failures"])}</p>')
     parts.append(f'<p>{esc(summary["basis"])}</p>')
+    for name, source in implementation_decisions(report):
+        parts.append(f'<p>Implementation decision ({esc(name)}): {esc(source)}</p>')
     readiness = report.get("milestone_readiness", {})
     for stage in ("shuttle", "volume"):
         value = readiness.get("milestones", {}).get(stage)
