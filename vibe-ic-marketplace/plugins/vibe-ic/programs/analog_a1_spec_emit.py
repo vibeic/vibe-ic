@@ -408,12 +408,18 @@ def _validate_candidate(project, cand, btype, spec, others, specs):
         return None, "the citation needs `document`, `line` and `quote`"
     if not (isinstance(cand.get("name"), str) and cand["name"].strip()):
         return None, "`name` is not a quantity name (a non-empty string)"
-    source = None if Path(key).is_absolute() else next(
-        (path for path in (project / _INPUT_DOCS_REL / key, project / key)
-         if not path.is_symlink() and path.is_file()
-         and path.resolve().is_relative_to(project)), None)
+    # A citation binds design input only: a regular file under input/docs/
+    # (`document` is named relative to it, the amendment's `path` relative to
+    # the project). Any other project file may have been written during the
+    # run, by the same hand that proposes the candidate.
+    docs = project / _INPUT_DOCS_REL
+    named = (docs if "document" in cite else project) / key
+    source = None if Path(key).is_absolute() or named.is_symlink() \
+        or not named.is_file() or not named.resolve().is_relative_to(docs.resolve()) \
+        else named
     if source is None:
-        return None, f"input document `{key}` is not a file of this project"
+        return None, (f"`{key}` is not an input document of this project "
+                      f"(a regular file under {_INPUT_DOCS_REL}/)")
     text = _cited_line(source, line)
     if text is None or quote not in text:
         return None, f"the quote is not on line {line} of `{key}`"
@@ -516,10 +522,9 @@ def _block_specs(project, name, btype, amendment):
     approved electrical-row attribution, then the cited candidates this
     program could verify. `review` is what the hand-off publishes: the
     `ambiguous` and `missing` lists and, when candidates were proposed, which
-    were accepted and which rejected and why. The gate re-derives the rows of
-    the approved attribution only (`validate_attribution_output`); a cited
-    candidate is validated here, when the producer runs, and is no gate
-    condition."""
+    were accepted and which rejected and why. Under an approved attribution
+    the gate (`validate_attribution_output`) re-derives this whole list,
+    candidates validated again, and refuses any difference."""
     specs = (_attributed_specs(project, name, btype, amendment) if amendment else
              [_spec_entry(canon, value, {})
               for canon, value in sorted(_bind_l5(project, name, btype).items())])
@@ -578,11 +583,10 @@ def validate_attribution_output(project, body, name):
     entries, _ = block_entries(project)
     btype = next((_canonical_type(e.get("type") or e.get("block_type")) for e in entries
                   if (e.get("name") or e.get("block") or e.get("type")) == name), None)
-    emitted = body.get("specs")
-    if isinstance(emitted, list):
-        emitted = [s for s in emitted
-                   if not (isinstance(s, dict) and s.get("origin") == "ai_candidate")]
-    if emitted != _attributed_specs(project, name, btype, amendment):
+    # The whole emitted list against the whole re-derived one: the attributed
+    # rows plus the cited candidates this program validates again now, so a
+    # forged or stale `ai_candidate` row refuses like any other changed row.
+    if body.get("specs") != _block_specs(project, name, btype, amendment)[0]:
         raise AttributionRefusal("A1_ATTRIBUTION_OUTPUT_CHANGED", "attributed specification values differ")
     if any(row["scope"] == "chip" for row in amendment["rows"]):
         if _read_json(Path(project) / CHIP_SPECS_REL) != _chip_spec_body(project, amendment):

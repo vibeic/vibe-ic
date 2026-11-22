@@ -139,7 +139,8 @@ document that names the block.
 ```
 
 `document` is the input document as Phase 1 names it (relative to
-`input/docs/`) or a project-relative path. `quote` is the exact text of the
+`input/docs/`); a citation of any file outside `input/docs/` (a note written
+during the run, a generated artefact) is refused. `quote` is the exact text of the
 whole quantity on that line: the sign, every digit and the unit, the
 comparator written next to the number (`≥ 200 kS/s`, `40 mA max`), and the
 whole range for a range. A fragment (`5 V` out of `-5 V`, `12` out of

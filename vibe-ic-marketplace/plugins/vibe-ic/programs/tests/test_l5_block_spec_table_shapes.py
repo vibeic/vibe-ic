@@ -1040,8 +1040,8 @@ def test_accepted_values_are_the_programs_reading_of_the_quote(tmp_path):
 @pytest.mark.parametrize("changes, reason", [
     ({"cite_line": 1}, "the quote is not on line 1"),
     ({"cite_quote": "3.3 V"}, "the quote is not on line"),
-    ({"cite_document": "other.md"}, "is not a file of this project"),
-    ({"cite_document": "../outside.md"}, "is not a file of this project"),
+    ({"cite_document": "other.md"}, "is not an input document of this project"),
+    ({"cite_document": "../outside.md"}, "is not an input document of this project"),
     ({"number": 5}, "the quote reads as target 3 V"),
     ({"unit": "mV"}, "the quote reads as target 3 V"),
     ({"comparator": "≥"}, "the quote reads as target 3 V"),
@@ -2059,9 +2059,8 @@ def test_the_handoff_carries_the_tables_attached_to_no_block(tmp_path):
 
 def test_a_candidate_file_is_no_new_gate_condition(tmp_path):
     """With an approved attribution in force the gate re-derives the
-    attributed rows, as it always did. A candidate file that appears after
-    the producer ran does not turn that gate red; the producer's next run
-    reads it."""
+    attributed rows, as it always did. A candidate file that yields no
+    accepted candidate does not turn that gate red."""
     from test_analog_a1_spec_emit import attribution_case
     project = tmp_path
     attribution_case(project)
@@ -2292,3 +2291,74 @@ def test_the_rows_of_a_range_column_are_written_in_one_order():
               if r["name"] == "Output voltage"]
     assert [k for k in row if k in ("target", "min", "max")] == [
         "target", "min", "max"]
+
+
+# ── a candidate cites design input only, and the gate re-derives it ─────────
+@pytest.mark.parametrize("citation", [
+    {"document": "../../requirements/base_A1/ai_notes.md"},
+    {"document": "requirements/base_A1/ai_notes.md"},
+    {"path": "requirements/base_A1/ai_notes.md"},
+    {"document": "notes_link.md"},
+])
+def test_a_citation_of_a_file_outside_the_input_documents_is_refused(
+        tmp_path, citation):
+    """A note written during the run (here by the same hand that proposes the
+    candidate) is not design input, whether named directly, through `..` or
+    through a symlink placed under input/docs/."""
+    project = _candidate_project(tmp_path, None)
+    notes = project / "requirements/base_A1/ai_notes.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("Supply 3.3 V\n", encoding="utf-8")
+    (project / "input/docs/notes_link.md").symlink_to(notes)
+    cand = _supply_candidate(number=3.3)
+    cand["citation"] = {**citation, "line": 1, "quote": "3.3 V"}
+    (project / "requirements/base_A1/spec_candidates.json").write_text(
+        json.dumps({"candidates": [cand]}), encoding="utf-8")
+    cp = run_prog(A1, project)
+    assert cp.returncode == 0 and "0 accepted, 1 rejected" in cp.stdout
+    body = read_json(bdir(project, "adc") / "spec.json")
+    assert all(s.get("origin") != "ai_candidate" for s in body["specs"])
+    rejected = body["_provenance"]["ai_candidates"]["rejected"]
+    assert "not an input document" in rejected[0]["reason"]
+
+
+def test_a_hand_inserted_candidate_row_is_refused_under_an_approved_amendment(tmp_path):
+    """Under an approved attribution the gate compares the whole emitted list
+    with the whole re-derived one; a row tagged `ai_candidate` that no cited
+    candidate produces is a changed output like any other."""
+    from test_analog_a1_spec_emit import attribution_case
+    project = tmp_path
+    attribution_case(project)
+    assert run_prog(A1, project).returncode == 0
+    path = next((project / "phase3/analog").glob("*/spec.json"))
+    block = path.parent.name
+    assert run_prog(GATE_A1, project, "--block", block).returncode == 0
+    body = read_json(path)
+    body["specs"].append({"name": "psrr", "min": 60.0, "unit": "dB",
+                          "source": "input_document", "origin": "ai_candidate"})
+    path.write_text(json.dumps(body), encoding="utf-8")
+    cp = run_prog(GATE_A1, project, "--block", block)
+    assert cp.returncode != 0
+    assert "A1_ATTRIBUTION_OUTPUT_CHANGED" in cp.stdout + cp.stderr
+
+
+def test_an_accepted_candidate_passes_the_gate_until_its_line_changes(tmp_path):
+    """A candidate the producer accepted is re-validated by the gate: it
+    passes while its cited line still says it, and refuses once it does not."""
+    from test_analog_a1_spec_emit import attribution_case
+    project = tmp_path
+    attribution_case(project)
+    doc = project / "input/docs/extra.md"
+    doc.write_text("PSRR 60 dB min\n", encoding="utf-8")
+    cand = {"block": "regulator_alpha", "name": "PSRR", "comparator": "min",
+            "number": 60, "unit": "dB",
+            "citation": {"document": "extra.md", "line": 1, "quote": "60 dB min"}}
+    (project / "requirements/base_A1/spec_candidates.json").write_text(
+        json.dumps({"candidates": [cand]}), encoding="utf-8")
+    assert run_prog(A1, project).returncode == 0
+    path = next((project / "phase3/analog").glob("*/spec.json"))
+    assert [s["name"] for s in read_json(path)["specs"]
+            if s.get("origin") == "ai_candidate"] == ["psrr"]
+    assert run_prog(GATE_A1, project, "--block", path.parent.name).returncode == 0
+    doc.write_text("PSRR 40 dB min\n", encoding="utf-8")
+    assert run_prog(GATE_A1, project, "--block", path.parent.name).returncode != 0
