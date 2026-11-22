@@ -16,6 +16,7 @@ This role adds no authority to publish, message others, open a PR, or merge.
 - Check that the tool ran on the intended input and disclose what it did not measure.
 - Verify relevant behavior and tests on the current tree. Distinguish a measured defect from an unavailable tool or an import failure.
 - Preserve the Router's task boundary, IC Expert knowledge, analog and mixed-signal tools, FPGA steps, and benchmark blindness.
+- For a change that moves a row toward PASS, hunt the fail-open patterns listed in `gatekeeper-loop`.
 
 For a flow change, follow `flow-change-acceptance`. Review known valid inputs and
 the reported failure without adding another permanent checker. For an IC run,

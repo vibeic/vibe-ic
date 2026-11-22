@@ -781,7 +781,11 @@ margin, else the Liberty noise groups, else the PDK cell's DC transfer curve):
    constraints' `set_input_delay`. The linear superposition of each
    aggressor's largest in-window response bounds every staggered placement
    and picks the worst instant; the PDK-cell deck with every aggressor placed
-   there decides.
+   there decides. An aggressor the deck itself steps (no PDK cell, a near
+   step) adds its charge-sharing term to that bound, so the bound covers its
+   own deck; the worst instant and the deciding deck are still chosen from the
+   windowed totals alone. A change to a bound never moves the deck that
+   decides.
 
 All-aligned is a bound, not a verdict: an aggressor that cannot switch at that
 instant cannot add its bump there. The window bound alone neither passes nor
@@ -810,3 +814,11 @@ input level: VIL for a low victim, VDD - VIH for a high one (not VIL - VOL of a
 driver). The repair loop acts on every victim the judge fails on any basis it
 decides with, Liberty included; a basis the judge cannot use stops the loop with
 its reason on the row.
+
+## Captured rule — black-boxed IO-ring fillers do not untime a corner
+
+A module OpenSTA black-boxes untimes its corner (NOT_MEASURED), except a master
+named exactly in the step's own `PAD_FILLERS`: ring spacers with an empty model
+and no Liberty carry no timing arc (`timing_corner_coverage.py`). Any other black
+box, alone or beside fillers, still untimes the corner. Never add a module to
+`PAD_FILLERS` to time a corner.

@@ -144,3 +144,14 @@ for PWL corners and EXP delays). Do not loosen reltol, abstol or the minimum
 step, and do not report the abort as a result: it is NOT_MEASURED until the deck
 runs. Where a sub-femtosecond separation is itself the measured quantity, do
 not round it; keep the native abort visible instead.
+
+## Captured rule — analog EM is graded per extracted wire segment
+
+Analog electromigration is judged per wire segment, not per net: Magic
+`extresist` segments of the block's layout (the vibeic fork writes their
+geometry) carry the native ngspice OP current of the block's own deck at the
+case temperature, and the unchanged `analog_native_em` grader compares each
+against the PDK table (`analog_em_wire_currents.py`). The table qualifies only at
+its rating temperature; a case at another temperature is NOT_MEASURED, never
+derated by hand. An OP current is the DC point only; a clocked block's switching
+current needs a transient window.

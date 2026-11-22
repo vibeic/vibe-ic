@@ -57,7 +57,15 @@ about spending, external or irreversible actions and host security.
   A single-die, purely digital benchmark block with one supply needs no functional
   safety, power intent, multi-die, hard-macro, system-scenario, security,
   DFT/scan/ATPG or package-model rows. Those rows become applicable only when an
-  input states the feature or the delivery requires it.
+  input states the feature or the delivery requires it. A declared stuck-at
+  coverage target is such a requirement: "no DFT requested" is not a prohibition,
+  so when functional-only coverage cannot reach it, scan is added as a recorded,
+  disclosed implementation decision.
+- **A feature turned off at chip level.** It is NOT_APPLICABLE only when an input
+  document or the upstream top configuration turns it off; otherwise it stays on
+  and is measured.
+- **A missing limit.** A row whose `limit_from` has no declared bound stays
+  NOT_MEASURED. Never author a bound.
 - **Post-layout SPICE correlation.** Compare SPICE against the STA delay with the
   declared OCV derate removed. The derate is margin, not model error. Keep the
   tolerance derived from the Liberty NLDM grid around each stage's operating point;
