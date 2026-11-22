@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 739
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 739)
+- **Total programs (excluding helpers / shims):** 740
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 740)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 738 |
+| `any` | 739 |
 
 ## Alphabetical listing
 
@@ -553,6 +553,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `port_convention_corpus` | any | — | Input-derived optional-handshake and explicit interface-order helpers. |
 | `port_parser` | any | — | the SHARED interface-port reader for the deterministic solvers. |
 | `post_route_signoff_corner_check` | any | — | Step-23 multi-corner sign-off SLACK gate. |
+| `power_blocks` | any | — | Per-block power table from OpenSTA's own per-instance power. |
 | `power_domain_signal_crossing_check` | any | — | M2 gate (DERIVATION engine). |
 | `power_report_check` | any | — | Power report check — wrapper for eda_report_audit --mode power. |
 | `power_sequencing_states` | any | — | Supply power-up/power-down states and the domain crossings that are unprotected in them. |
@@ -791,7 +792,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (738 programs)
+### `any` (739 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1320,6 +1321,7 @@ _(no programs in this group)_
 - `port_convention_corpus` — Input-derived optional-handshake and explicit interface-order helpers.
 - `port_parser` — the SHARED interface-port reader for the deterministic solvers.
 - `post_route_signoff_corner_check` — Step-23 multi-corner sign-off SLACK gate.
+- `power_blocks` — Per-block power table from OpenSTA's own per-instance power.
 - `power_domain_signal_crossing_check` — M2 gate (DERIVATION engine).
 - `power_report_check` — Power report check — wrapper for eda_report_audit --mode power.
 - `power_sequencing_states` — Supply power-up/power-down states and the domain crossings that are unprotected in them.

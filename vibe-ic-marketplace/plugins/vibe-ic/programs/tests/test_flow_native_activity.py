@@ -696,3 +696,22 @@ def test_native_input_pad_with_lowercase_terminal_takes_the_scenario_activity(ac
     assert "CHIP_INPUT_PADS_FROM_VCD: 1" in report, report[-2000:]
     measured = re.search(r"PORT_ACTIVITY:\s+(\S+)\s+(\S+)\s+(\S+)", report)
     assert measured and measured[3] == "user", report[-2000:]
+
+
+def test_native_power_row_writes_the_per_block_table(activity_case):
+    """The workload power row also reports where the power goes (report only). The netlist carries
+    a cell whose output is unconnected: OpenSTA returns the NULL object for that pin's net (as for a
+    sky130 pad's IN_H), which aborted the first table on the real SHA256 chip."""
+    native_tools()
+    netlist = Path(activity_case[1]["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "plain spare(.A(a), .Y()); endmodule"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "PASS", result
+    project = activity_case[0]
+    table = json.loads((project / "result/power-blocks.json").read_text())
+    assert table["blocks"] and {row["block"] for row in table["blocks"]} <= {
+        "clock network", "macros and pads", "combinational"} | {row["block"] for row in table["blocks"]
+                                                                 if row["block"].startswith("register ")}
+    assert "POWER_BLOCKS_NOT_WRITTEN" not in (project / "result/power.rpt").read_text()
+    assert sum(row["cells"] for row in table["blocks"]) == 2  # buffer0 and the unconnected spare
+    assert any(str(path).endswith("power-blocks.md") for path in result["reports"])

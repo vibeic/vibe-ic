@@ -906,10 +906,12 @@
       "skills/sta-review/SKILL.md"
     ],
     "functional_activity_and_external_loads": [
-      "skills/sta-review/SKILL.md"
+      "skills/sta-review/SKILL.md",
+      "skills/ppa-optimize/SKILL.md"
     ],
     "candidate_power_analysis": [
-      "skills/sta-review/SKILL.md"
+      "skills/sta-review/SKILL.md",
+      "skills/ppa-optimize/SKILL.md"
     ],
     "candidate_ir_drop": [
       "skills/ir-drop-triage/SKILL.md"

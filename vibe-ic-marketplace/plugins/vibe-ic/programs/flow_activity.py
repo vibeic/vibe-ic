@@ -554,6 +554,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             lines += ["read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"])]
         instance_report = directory / "instance-power.json"
         leaf_report = directory / "leaf-instances.txt"
+        import power_blocks
+        blocks_tsv = directory / "power-block-instances.tsv"
         lines += ['puts "POWER_ANALYSIS_MODE: vector_vcd"',
                  "report_activity_annotation -report_annotated", "report_power -digits 9",
                  "set native_leaf_instances [sta::network_leaf_instances]",
@@ -561,7 +563,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                  + _word(instance_report),
                  "set native_leaf_report [open " + _word(leaf_report) + " w]",
                  "foreach inst $native_leaf_instances {puts $native_leaf_report [get_full_name $inst]}",
-                 "close $native_leaf_report"]
+                 "close $native_leaf_report",
+                 *power_blocks.tcl(blocks_tsv)]
         script.write_text("if {[catch {\n" + "\n".join(lines)
                           + "\n} error]} {puts stderr $error; exit 1}\n")
         completed = commands.run(["sta", "-no_init", "-exit", script])
@@ -573,6 +576,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             reports.append(instance_report)
         if leaf_report.is_file():
             reports.append(leaf_report)
+        try:  # where the power goes, per block; a report only, never part of the verdict
+            reports += power_blocks.write(directory, instance_report, blocks_tsv)
+        except (OSError, ValueError, KeyError):
+            pass
         if completed.returncode or re.search(r"^Error(?:\s+\d+)?:", text, re.M):
             return result("FAIL", "Native OpenSTA activity/power command failed.", reports=reports)
         parsed = parse_power_report(text)
