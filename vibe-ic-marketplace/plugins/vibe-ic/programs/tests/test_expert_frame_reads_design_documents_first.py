@@ -279,3 +279,66 @@ def test_an_oversized_design_document_reports_the_file_and_overflow(tmp_path):
     assert report["truncation"]["cut"] == []
     assert report["truncation"]["left_out"] == []
     assert report["source_frame"]["truncation"] == report["truncation"]
+
+
+# ── A project-staged process kit is not design input ────────────────────────
+#
+# MEASURED before this change: `input_text_report` walked every file under
+# `input/`, so a kit staged at `input/pdk/` (the flow's own staged-PDK
+# convention `input/pdk*`, `_input_corpus_scope.staged_pdk_root`) entered the
+# expert reading: each kit file was listed in the skip account with its size
+# and its text files were copied into the frame up to the budget. A real kit
+# holds tens of thousands of files. The kit root is now not descended into and
+# is named in `excluded_staged_pdk`; everything else is read as before.
+
+_KIT_TEXT = "KIT-MANUAL-TEXT-THAT-IS-NOT-DESIGN-INPUT"
+
+
+def _with_kit(tmp_path: Path, kit_as_link: bool = False) -> Path:
+    proj = _tree(tmp_path, {
+        "input/docs/spec.md": "# Widget\n\nA counter with a reset.\n",
+        "input/notes.md": "Context note for the reviewer.\n",
+        "input/rtl/pdk_notes.txt": "design notes kept by name\n",
+        "input/pdk_local/vendor/datasheet.txt": _KIT_TEXT + "\n",
+    })
+    kit = (tmp_path / "elsewhere" / "kit") if kit_as_link else (proj / "input" / "pdk")
+    (kit / "models").mkdir(parents=True)
+    (kit / "models" / "README.md").write_text(_KIT_TEXT + "\n")
+    (kit / "models" / "corners.json").write_text('{"note": "%s"}\n' % _KIT_TEXT)
+    (kit / "models" / "cells.lib").write_text("library (x) {}\n")
+    if kit_as_link:
+        (proj / "input" / "pdk").symlink_to(kit, target_is_directory=True)
+    return proj
+
+
+def _assert_kit_excluded(rep):
+    paths = rep["files_read"] + [s["path"] for s in rep["files_skipped"]]
+    assert not [p for p in paths if p.split("/")[0].startswith("pdk")], paths
+    assert _KIT_TEXT not in rep["text"]
+    assert rep["excluded_staged_pdk"] == ["pdk", "pdk_local"]
+
+
+def test_a_staged_process_kit_is_not_part_of_the_expert_frame(tmp_path):
+    rep = T.input_text_report(_with_kit(tmp_path))
+    _assert_kit_excluded(rep)
+    assert set(rep["files_read"]) == {"docs/spec.md", "notes.md",
+                                      "rtl/pdk_notes.txt"}, rep["files_read"]
+    assert rep["design_documents"] == ["docs/spec.md"]
+
+
+def test_a_process_kit_staged_as_a_link_is_excluded_the_same_way(tmp_path):
+    _assert_kit_excluded(T.input_text_report(_with_kit(tmp_path, kit_as_link=True)))
+
+
+def test_the_frame_binding_does_not_depend_on_the_process_kit(tmp_path):
+    a = _with_kit(tmp_path / "a")
+    b = _with_kit(tmp_path / "b")
+    (b / "input" / "pdk" / "models" / "extra.md").write_text("more kit text\n")
+    assert _binding(a) == _binding(b)
+
+
+def test_without_a_process_kit_nothing_is_excluded(tmp_path):
+    proj = _tree(tmp_path, {"input/docs/spec.md": "# Widget\n"})
+    rep = T.input_text_report(proj)
+    assert rep["excluded_staged_pdk"] == []
+    assert rep["files_read"] == ["docs/spec.md"]

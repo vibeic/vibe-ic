@@ -302,6 +302,34 @@ def test_reverse_the_chip_top_level_declaring_the_pin_still_clears_it(
     assert all(x["status"] == "external_pin" for x in rep["pins"])
 
 
+def test_a_macro_model_inside_a_staged_kit_is_not_design_hdl(tmp_path):
+    """The flow's staged-PDK convention is a directory `input/pdk*`, not only
+    `input/pdk_local`. A kit staged at `input/pdk/` ships Verilog models of
+    its own cells and macros. MEASURED before this change: the same vendor
+    stub placed under `input/pdk/` instead of `input/pdk_local/` was read as
+    design HDL, so its own VPROG port cleared the gap (gaps=[])."""
+    p = _project(tmp_path)
+    kit = p / "input" / "pdk" / "lib" / "verilog"
+    kit.mkdir(parents=True)
+    (kit / "mem_array_512x32.v").write_text(_MACRO_STUB)
+    rep = N.assess(p)
+    assert rep["applicable"] is True
+    assert [(g["master"], g["pin"]) for g in rep["gaps"]] == [
+        ("mem_array_512x32", "VPROG")]
+
+
+def test_input_rtl_files_reads_design_hdl_and_no_staged_kit(tmp_path):
+    p = _project(tmp_path)
+    for rel in ("pdk/lib/verilog/cells.v", "pdk_local/memlib/stub.v",
+                "pdk_other/models/cells.sv",
+                "design_src/pdk_glue/glue.v", "pdk_top.v"):
+        (p / "input" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (p / "input" / rel).write_text("module m; endmodule\n")
+    got = [q.relative_to(p / "input").as_posix() for q in N.input_rtl_files(p)]
+    assert got == ["design_src/pdk_glue/glue.v", "design_src/rtl/chip_top.v",
+                   "pdk_top.v"]
+
+
 def test_read_only_use_of_a_programmable_macro_is_not_a_defect(tmp_path):
     """A design may legitimately read a pre-programmed array. It needs no
     programming supply, and must not be accused of missing one."""
