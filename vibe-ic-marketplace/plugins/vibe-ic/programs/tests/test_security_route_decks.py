@@ -28,3 +28,43 @@ def test_route_decks(tmp_path, monkeypatch, target, expected):
     flow_security.requirements(tmp_path, tmp_path / "work", {"adapter": "security_requirements"},
                                {"delivery_target": target} if target else None)
     assert seen["paths"] == expected
+
+
+@pytest.mark.parametrize("target,scoped,expected", [
+    ("shippable_gds", True, "input/verification/ic/security_requirements.json"),
+    ("ip_hardmacro", True, "input/verification/ip/security_requirements.json"),
+    ("ip_hardmacro", False, "input/verification/security_requirements.json"),
+    (None, True, "input/verification/security_requirements.json"),
+])
+def test_route_declaration_is_read_on_its_own_route_only(tmp_path, monkeypatch, target, scoped, expected):
+    """A route's own declaration replaces the shared one on that route; the checks name the file read."""
+    import json
+    verification = tmp_path / "input/verification"
+    (verification / "formal/security").mkdir(parents=True)
+    (verification / "formal/security/shared.sby").write_text("")
+    (tmp_path / "input/docs").mkdir()
+    (tmp_path / "input/docs/spec.md").write_text("x\n")
+    review = [{"file": "docs/spec.md", "sections": ["Security"]}]
+
+    def declaration(claim):
+        return json.dumps({"documents_reviewed": review, "quantitative_targets": [],
+                           "qualitative_properties": [{"id": claim, "claim": "c",
+                                                       "source": {"file": "docs/spec.md", "section": "Security"},
+                                                       "checks": []}]})
+    (verification / "security_requirements.json").write_text(declaration("SHARED"))
+    if scoped:
+        for route in ("ic", "ip"):
+            (verification / route).mkdir()
+            (verification / route / "security_requirements.json").write_text(declaration(route.upper()))
+    monkeypatch.setattr(flow_native_adapters, "formal",
+                        lambda project, directory, tool, commands: {"metrics": {}, "detail": "", "native_steps": []})
+    result = flow_security.requirements(tmp_path, tmp_path / "work", {"adapter": "security_requirements"},
+                                        {"delivery_target": target} if target else None)
+    assert result["metrics"]["security_declaration_file"] == expected
+    checks = flow_security.declared_checks(tmp_path, metrics=result["metrics"])
+    claim = json.loads((tmp_path / expected).read_text())["qualitative_properties"][0]["id"]
+    assert [c["property_id"] for c in checks if "property_id" in c] == [claim]
+    assert checks[0]["source"]["file"] == expected and checks[0]["applicable"] is False
+    # A file name the step did not choose is never read.
+    forged = flow_security.declared_checks(tmp_path, metrics={"security_declaration_file": "input/docs/spec.md"})
+    assert [c["property_id"] for c in forged if "property_id" in c] == ["SHARED"]
