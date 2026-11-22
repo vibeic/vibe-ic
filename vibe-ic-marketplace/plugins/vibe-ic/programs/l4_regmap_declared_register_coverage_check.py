@@ -252,8 +252,10 @@ _DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc", ".asciidoc")
 
 #: Range separators seen in register documentation: `0x10-0x1F`, `0x10..0x1F`,
 #: `BLOCK0 ~ BLOCK15`, `REG0 to REG7`, and the two Unicode dashes a word
-#: processor substitutes for a hyphen.
-_RANGE_SEP = r"(?:\.\.\.?|~|to|—|–|-)"
+#: processor substitutes for a hyphen. The word `to` is a separator only as a
+#: whole word: inside a word (`toggle`, `token`) it is part of that word, and a
+#: two-word phrase such as `no toggle` is prose, not the range `no` .. `ggle`.
+_RANGE_SEP = r"(?:\.\.\.?|~|\bto\b|—|–|-)"
 
 _HEXTOK = r"0[xX][0-9A-Fa-f][0-9A-Fa-f_]*"
 _ADDR_CELL_RE = re.compile(
@@ -262,6 +264,33 @@ _ADDR_CELL_RE = re.compile(
 _NAME_TOK = r"[A-Za-z_][A-Za-z0-9_.\[\]]*"
 _NAME_CELL_RE = re.compile(
     rf"^(?P<lo>{_NAME_TOK})(?:\s*{_RANGE_SEP}\s*(?P<hi>{_NAME_TOK}))?$")
+
+#: A name cell that LISTS the registers of an address-range row one by one:
+#: `P_ID, P_REV, P_LEN`. Read as names only on a row whose address cell
+#: is a range, where the list is what spreads over the span; on a single
+#: address a comma list is a field list or prose, never a register family.
+_NAME_LIST_RE = re.compile(rf"^{_NAME_TOK}(?:\s*,\s*{_NAME_TOK})+$")
+
+#: An ACCESS-TYPE code: `RO`, `RW`, `WO`, `W1C`, `RW-S`, `R/W`, `RO/W1C bit0`,
+#: `WARL`, ... — the access vocabulary of Phase 1's register-row parsers
+#: (`_reg_row_re_rst_grid`, `_ADOC_ACCESS` in the document runner) and the
+#: common set/clear variants, written as a grammar: one or more access atoms
+#: joined by `/`, `-` or a full-width `／`,
+#: an optional privilege prefix, an optional `-S` (shadowed) suffix and an
+#: optional trailing bit qualifier. It is identifier-shaped, so a column of
+#: such codes parses as a NAME column under `_NAME_CELL_RE` (`RW-S` even
+#: parses as the range `RW` .. `S`). A column that states access is never the
+#: column that names the registers.
+#: The privilege prefix is read only before RO / RW / WO, so a two-letter
+#: register name such as a status or data register is never taken for one.
+_ACCESS_ATOM = (r"(?:RW1C|RW1S|RW0C|W1C|W1S|W0C|W0S|W1T|ROC|ROS|RC|RS|"
+                r"WARL|WLRL|[MDUSH]?(?:RO|WO|RW)|R|W|N/A)")
+_ACCESS_CELL_RE = re.compile(
+    rf"^\(?{_ACCESS_ATOM}\)?(?:\s*[/／-]\s*\(?{_ACCESS_ATOM}\)?)*"
+    r"(?:\s*-\s*S)?(?:\s+bits?\s*\d+(?:\s*:\s*\d+)?)?$", re.IGNORECASE)
+#: A column at least this much of whose non-empty cells are access codes is
+#: an access column.
+_ACCESS_COLUMN_MIN_FRACTION = 0.5
 
 #: Trailing-integer split, for expanding `BLOCK0 ~ BLOCK15` into its members.
 _NAME_TAIL_INT_RE = re.compile(r"^(?P<stem>.*?)(?P<idx>\d+)$")
@@ -341,15 +370,37 @@ def _expand_name_range(lo: str, hi: str) -> List[str]:
     return [f"{ml.group('stem')}{i}" for i in range(a, b + 1)]
 
 
-def _parse_name_cell(cell: str) -> Optional[List[str]]:
-    """The register name(s) a cell declares, or None if it is not a name."""
-    m = _NAME_CELL_RE.match(_clean_cell(cell))
+def _parse_name_cell(cell: str, listed: bool = False) -> Optional[List[str]]:
+    """The register name(s) a cell declares, or None if it is not a name.
+
+    ``listed`` is True on a row whose address cell is a RANGE: there a cell
+    may also list its registers one by one, comma-separated."""
+    text = _clean_cell(cell)
+    if listed and _NAME_LIST_RE.match(text):
+        names = [n.strip() for n in text.split(",")]
+        if len({n.lower() for n in names}) == len(names):
+            return names
+        return None
+    m = _NAME_CELL_RE.match(text)
     if not m:
         return None
     lo, hi = m.group("lo"), m.group("hi")
     if not hi:
         return [lo]
     return _expand_name_range(lo, hi)
+
+
+def _is_access_cell(cell: str) -> bool:
+    """True when the cell is an access-type code (`RO`, `RW-S`, `W1C`, ...)."""
+    return bool(_ACCESS_CELL_RE.match(_clean_cell(cell)))
+
+
+def _row_is_range(row: List[str], addr_col: int) -> bool:
+    """True when the row's address cell states an address RANGE."""
+    if addr_col >= len(row):
+        return False
+    parsed = _parse_addr_cell(row[addr_col])
+    return parsed is not None and parsed[1] is not None
 
 
 def _is_ruling(line: str) -> bool:
@@ -388,7 +439,10 @@ def _column_roles(rows: List[List[str]]) -> Optional[Tuple[int, int]]:
     Both are DERIVED, never assumed: a column is the address column when
     every non-empty cell under it parses as an address and those addresses
     are DISTINCT, and the name column is the first other column whose every
-    non-empty cell parses as an identifier.
+    non-empty cell parses as an identifier — a comma list of identifiers
+    counts on a row whose address is a range — and which is not an access
+    column (`_is_access_cell` on at least `_ACCESS_COLUMN_MIN_FRACTION` of
+    its cells).
     """
     width = max(len(r) for r in rows)
 
@@ -439,17 +493,19 @@ def _column_roles(rows: List[List[str]]) -> Optional[Tuple[int, int]]:
     for c in range(width):
         if c == addr_col:
             continue
-        got = False
+        got = 0
+        access = 0
         ok = True
         for r in rows:
             cell = r[c] if c < len(r) else ""
             if not _clean_cell(cell):
                 continue
-            if _parse_name_cell(cell) is None:
+            if _parse_name_cell(cell, _row_is_range(r, addr_col)) is None:
                 ok = False
                 break
-            got = True
-        if ok and got:
+            got += 1
+            access += _is_access_cell(cell)
+        if ok and got and access < got * _ACCESS_COLUMN_MIN_FRACTION:
             return addr_col, c
     return None
 
@@ -533,7 +589,8 @@ def _block_declarations(block: List[str], rel: str) -> List[Dict[str, Any]]:
         if addr_col >= len(cells) or name_col >= len(cells):
             continue
         addr = _parse_addr_cell(cells[addr_col])
-        names = _parse_name_cell(cells[name_col])
+        names = _parse_name_cell(cells[name_col],
+                                 addr is not None and addr[1] is not None)
         if not names:
             continue
         # R-0915-113(7): a row INSIDE a register table whose name cell parses
@@ -748,20 +805,40 @@ _BLOCKING_OUTCOMES = (ABSENT_FROM_L4, ADDRESS_MISMATCH, WIDTH_MISMATCH)
 _WIDTH_KEYS = ("width_bits", "width", "size_bits", "bits", "reg_width")
 
 
+def range_stride(lo: int, hi: int, count: int) -> Optional[int]:
+    """The address step between the ``count`` registers a range row
+    ``lo`` .. ``hi`` declares, or None when the document's arithmetic does not
+    fix one.
+
+    The row pairs its endpoints: ``lo`` is the address of the first name and
+    ``hi`` the address of the last (``0x10 to 0x1C | R0 to R3``), so the
+    members are evenly spaced at ``(hi - lo) / (count - 1)``. That is a step
+    only when it divides evenly and is a power of two. A span written up to
+    the last address unit of the last register (``0x10-0x1F`` for four
+    registers) gives no such step and stays unstated, as before, unless it is
+    one register per address unit (``span == count``, handled by the
+    caller)."""
+    if count < 2 or hi <= lo or (hi - lo) % (count - 1):
+        return None
+    step = (hi - lo) // (count - 1)
+    return step if step & (step - 1) == 0 else None
+
+
 def documentary_bindings(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One entry per declared REGISTER, with the address the document binds it
-    to. A range row binds its i-th name to ``addr_lo + i`` — the document's own
-    arithmetic — and ONLY when the span and the name count agree; a row whose
-    span and count disagree states no address for any of its names rather than
-    an invented one."""
+    to. A range row binds its i-th name to ``addr_lo + i * step`` — the
+    document's own arithmetic, `range_stride` — and ONLY when the span and the
+    name count fix that step; a row whose span and count do not states no
+    address for any of its names rather than an invented one."""
     out: List[Dict[str, Any]] = []
     seen: set = set()
     for row in rows:
         names = list(row.get("names") or [])
         lo, hi = row.get("addr_lo"), row.get("addr_hi")
-        span = None
+        span = step = None
         if isinstance(lo, int) and isinstance(hi, int) and hi >= lo:
             span = hi - lo + 1
+            step = range_stride(lo, hi, len(names))
         for i, name in enumerate(names):
             key = name.strip().lower()
             if not key or key in seen:
@@ -775,6 +852,10 @@ def documentary_bindings(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                           f"it binds is not stated")
             elif span == len(names):
                 addr, how = lo + i, "stated as a range"
+            elif step is not None:
+                addr, how = lo + i * step, (
+                    f"stated as a range of {len(names)} name(s) at a step of "
+                    f"{step} address unit(s)")
             else:
                 addr, how = None, (
                     f"the row spans {span} address(es) for {len(names)} "
