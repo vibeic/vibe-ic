@@ -1530,6 +1530,38 @@ def held_clock_flops(netlist_text, top, faults, logic):
     return found
 
 
+def reset_held_flops(netlist_text, top, faults, logic):
+    """{fault: [[instance, output pin, clock pin], ...]} for faults on an asynchronous set/reset pin of an
+    edge-triggered flip-flop with one clock pin and outputs that drive their nets alone.
+
+    Such a fault can keep the flip-flop out of reset, so in a time-zero replay it stays unknown until a
+    clock edge captures a value computed from that unknown -- possibly forever, while on silicon it has a
+    definite power-up value. power_up_state_detections forces each power-up value until the flip-flop's
+    first rising clock edge and then releases it. If the fault instead holds the pin active, the value
+    0 or 1 forced before that edge includes the flip-flop's true set/reset value, and a fault is only
+    upgraded when every value is detected."""
+    _, cells, drivers, assigned, _tied = _cell_graph(netlist_text, top, logic)
+    found = {}
+    for fault in faults:
+        site = fault.rsplit(" sa", 1)[0]
+        if "." not in site:
+            continue
+        name, pin = site.rsplit(".", 1)
+        if name not in cells:
+            continue
+        cell, pins = cells[name]
+        info = logic.get(cell, {})
+        clocks = sorted(info.get("clock_inputs") or ())
+        if (pin not in (info.get("asynchronous_inputs") or ()) or not info.get("sequential") or len(clocks) != 1
+                or info.get("latch") is not False or info.get("statetable") or info.get("inouts")):
+            continue
+        outputs = [out for out in sorted(info.get("outputs", ())) if pins.get(out)]
+        if not outputs or any(pins[out] in assigned or len(drivers.get(pins[out], [])) != 1 for out in outputs):
+            continue
+        found[fault] = [[name, out, clocks[0]] for out in outputs]
+    return found
+
+
 def _clocks_reached(cells, logic, frozen, nets):
     """Whether `nets` reach, through combinational cells, a clock pin of a sequential cell not in `frozen`.
 
@@ -1588,9 +1620,13 @@ def power_up_state_detections(netlist, top, models, expanded, directory, frozen,
         return {}, skipped
     task = ["task powerup(input integer f, input integer s); case (f)"]
     for fault, flops in todo.items():
+        # [instance, output] is frozen for the whole replay; [instance, output, clock pin] holds its power-up
+        # value only until its first rising clock edge, which captures from it, and is then released.
         task.append(f"{numbers[fault]}: begin " + " ".join(
             f"if (s[{bit}]) force {ref} = 1'b1; else force {ref} = 1'b0;"
-            for bit, ref in enumerate(_reference(f"{name}.{pin}", ports) for name, pin in flops)) + " end")
+            + (f" fork begin @(posedge {_reference(f'{flop[0]}.{flop[2]}', ports, branches)}); #1 release {ref}; end join_none"
+               if len(flop) > 2 else "")
+            for bit, (ref, flop) in enumerate((_reference(f"{flop[0]}.{flop[1]}", ports), flop) for flop in flops)) + " end")
     task.append("default: ; endcase endtask")
     lines = source.split("\n")
     lines[lines.index("initial begin"):lines.index("initial begin")] = task
@@ -1638,7 +1674,7 @@ def power_up_state_detections(netlist, top, models, expanded, directory, frozen,
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for fault, reason in zip(todo, pool.map(enumerate_states, todo)):
             if reason is None:
-                upgraded[fault] = {"flops": [f"{name}.{pin}" for name, pin in todo[fault]],
+                upgraded[fault] = {"flops": [f"{flop[0]}.{flop[1]}" for flop in todo[fault]],
                                    "states": 2 ** len(todo[fault])}
             else:
                 refused[fault] = reason

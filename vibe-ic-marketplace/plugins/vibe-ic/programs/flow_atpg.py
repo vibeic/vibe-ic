@@ -1118,10 +1118,17 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         # A flip-flop whose clock the fault holds keeps its power-up value: grade every such value.
         frozen = grader.held_clock_flops(simulated.read_text(), config["DESIGN_NAME"],
                                          report["classes"]["possibly_detected"], logic)
+        # A fault on a set/reset pin can keep its flip-flop out of reset: its power-up value, until the
+        # first clock edge captures from it, is enumerated the same way.
+        held = {fault: flops for fault, flops in grader.reset_held_flops(
+            simulated.read_text(), config["DESIGN_NAME"], report["classes"]["possibly_detected"], logic).items()
+            if fault not in frozen}
+        frozen = {**frozen, **held}
         upgraded, refused = grader.power_up_state_detections(
             simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work / "power_up", frozen,
             report, logic=logic, jobs=jobs)
         report["power_up_state_detections"], report["power_up_state_not_upgraded"] = upgraded, refused
+        report["power_up_reset_held_upgraded"] = sorted(fault for fault in upgraded if fault in held)
         report["power_up_state_over_search_size"] = sorted(
             fault for fault, flops in frozen.items() if len(flops) > grader.POWER_UP_FLOPS_ENUMERATED)
         report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
@@ -1210,7 +1217,10 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               + (f"; {len(report['clock_blocked_detections'])} of the detected by a constant response under a held "
                  "clock against strobes expecting both 0 and 1" if report.get("clock_blocked_detections") else "")
               + (f"; {len(report['power_up_state_detections'])} of the detected under every power-up value of the "
-                 "flip-flops their held clock freezes" if report.get("power_up_state_detections") else "")
+                 "flip-flops their held clock freezes" + (
+                     f" ({len(report['power_up_reset_held_upgraded'])} of them flip-flops the fault keeps out of "
+                     "reset until their first clock edge)" if report.get("power_up_reset_held_upgraded") else "")
+                 if report.get("power_up_state_detections") else "")
               + (f"; {len(report['power_up_state_over_search_size'])} of the possibly detected freeze more than "
                  f"{grader.POWER_UP_FLOPS_ENUMERATED} flip-flop outputs, so their power-up values were not enumerated"
                  if report.get("power_up_state_over_search_size") else "")

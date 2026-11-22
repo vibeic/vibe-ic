@@ -328,3 +328,90 @@ def test_more_frozen_outputs_than_the_search_size_are_recorded_and_never_simulat
         logic=LOGIC, iverilog="/nonexistent/iverilog", vvp="/nonexistent/vvp")
     assert upgraded == {} and set(refused) == {"clk sa0"}
     assert "more than 10 are not enumerated" in refused["clk sa0"] and not (tmp_path / "work").exists()
+
+
+def test_a_fault_on_a_set_reset_pin_releases_its_flop_at_the_first_clock_edge():
+    reset = _seq("BUF ob (.I(n), .Z(q));", "DFFR f0 (.CLK(ck), .D(d), .RN(a), .Q(n));")
+    assert grader.reset_held_flops(reset, "chip", ["f0.RN sa1", "f0.RN sa0", "f0.D sa0", "a sa1", "ob.I sa0"],
+                                   SEQ_LOGIC) == {"f0.RN sa1": [["f0", "Q", "CLK"]], "f0.RN sa0": [["f0", "Q", "CLK"]]}
+    # a flop without a set/reset, and a latch, are not this case
+    assert grader.reset_held_flops(_seq("BUF ob (.I(n), .Z(q));"), "chip", ["f0.CLK sa1"], SEQ_LOGIC) == {}
+
+
+# A toggle flop with an asynchronous clear: q <= q ^ d[0], cleared while rst is high.
+TOGGLE = """module chip (clk, rst, d, q);
+  input clk;
+  input rst;
+  input [1:0] d;
+  output q;
+  INV i0 (.I(rst), .ZN(rn));
+  XOR2 x0 (.A1(q), .A2(d[0]), .Z(nd));
+  DFFR f0 (.CLK(clk), .D(nd), .RN(rn), .Q(q));
+endmodule
+"""
+TOGGLE_MODELS = """module INV(input I, output ZN); assign ZN = ~I; endmodule
+module XOR2(input A1, input A2, output Z); assign Z = A1 ^ A2; endmodule
+module DFFR(input CLK, input D, input RN, output reg Q); always @(posedge CLK or negedge RN) if (!RN) Q <= 1'b0; else Q <= D; endmodule
+"""
+TOGGLE_LOGIC = {"INV": {"outputs": {"ZN"}, "reads": {"ZN": {"I"}}, "inouts": set()},
+                "XOR2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set()},
+                "DFFR": {"outputs": {"Q"}, "reads": {"Q": {"CLK", "D", "RN"}}, **_FF, "asynchronous_inputs": {"RN"}}}
+
+
+def _toggle_vcd(path, stimulus):
+    """Chip-pin trace of TOGGLE: inputs 2 ns after each rise; the clear acts when rst rises."""
+    lines = ["$timescale", "  1ps", "$end", "$scope module tb $end", "$scope module dut $end",
+             "$var wire 1 ! clk $end", "$var wire 1 \" rst $end", "$var wire 2 # d [1:0] $end",
+             "$var wire 1 $ q $end", "$upscope $end", "$upscope $end", "$enddefinitions $end",
+             "#0", "0!", "x\"", "bxx #", "x$"]
+    q, rst, d = "x", None, None
+    for cycle, (new_rst, new_d) in enumerate(stimulus):
+        rise = cycle * 10000 + 5000
+        if cycle:
+            lines += [f"#{rise}", "1!"]
+            if rst == 0:
+                q = "x" if q == "x" else str(int(q) ^ int(d[1]))
+                lines.append(f"{q}$")
+        lines += [f"#{rise + 2000}", f"{new_rst}\"", f"b{new_d} #"]
+        if new_rst == 1:
+            q = "0"
+            lines.append("0$")
+        lines += [f"#{rise + 5000 if cycle else 10000}", "0!"]
+        rst, d = new_rst, new_d
+    lines.append(f"#{len(stimulus) * 10000 + 5000}")
+    with gzip.open(path, "wt") as stream:
+        stream.write("\n".join(lines) + "\n")
+    return {"vcd": str(path), "scope": "tb/dut"}
+
+
+def test_a_flop_kept_out_of_reset_is_graded_at_each_power_up_value_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    ports = [{"name": "clk", "direction": "input", "left": None, "right": None},
+             {"name": "rst", "direction": "input", "left": None, "right": None},
+             {"name": "d", "direction": "input", "left": 1, "right": 0},
+             {"name": "q", "direction": "output", "left": None, "right": None}]
+
+    def grade(name, stimulus):
+        work = tmp_path / name
+        work.mkdir()
+        (work / "cells.v").write_text(TOGGLE_MODELS)
+        (work / "chip.v").write_text(TOGGLE)
+        program, _ = grader.functional_program([_toggle_vcd(work / "a.vcd.gz", stimulus)], ports, SDC, {"clk": 10e-9})
+        expanded = work / "program.json"
+        expanded.write_text(json.dumps(program))
+        report = grader.grade(work / "chip.v", "chip", [work / "cells.v"], expanded, work / "work",
+                              jobs=2, logic=TOGGLE_LOGIC, fresh=True)
+        assert report["status"] == "PASS", {k: report.get(k) for k in ("status", "detail", "fault_free_mismatches")}
+        held = grader.reset_held_flops(TOGGLE, "chip", report["classes"]["possibly_detected"], TOGGLE_LOGIC)
+        return report, held, grader.power_up_state_detections(work / "chip.v", "chip", [work / "cells.v"], expanded,
+                                                              work / "power_up", held, report, logic=TOGGLE_LOGIC,
+                                                              jobs=2)
+    # clear, toggle once, hold, clear again: the faulty flop ends opposite the good one for either power-up value
+    both = [(1, "00"), (0, "01"), (0, "00"), (1, "00"), (0, "00"), (0, "00")]
+    report, held, (upgraded, refused) = grade("both", both)
+    assert "f0.RN sa1" in report["classes"]["possibly_detected"] and "f0.RN sa1" in held
+    assert "f0.RN sa1" in upgraded and upgraded["f0.RN sa1"]["states"] == 2
+    # never toggled: a flop that powered up at 0 is the good flop
+    _, held, (upgraded, refused) = grade("never", [(1, "00"), (0, "00"), (1, "00"), (0, "00"), (0, "00")])
+    assert "f0.RN sa1" not in upgraded and refused.get("f0.RN sa1", "").startswith("state 0")
