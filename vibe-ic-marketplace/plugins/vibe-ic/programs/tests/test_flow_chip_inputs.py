@@ -2475,3 +2475,21 @@ def test_core_ring_pad_layer_setting_is_absent_unless_known_and_found(inputs, mo
     result = chip.prepare(project, config)
     assert result.get("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS") == expected
     assert ("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS" in result) is (expected is not None)
+
+
+def test_supply_pads_are_spread_over_the_narrowest_sides_between_signal_pads():
+    width = {**{f"s{i}": 80 for i in range(50)}, "p0": 75, "p1": 75, "p2": 75, "p3": 75, "c0": 20, "c1": 20}.get
+    ordered = {"N": [f"s{i}" for i in range(16)], "E": ["s16", "s17", "s18"],
+               "S": [f"s{i}" for i in range(19, 41)], "W": ["s41", "s42", "s43"]}
+    chip._spread_supply_pads(ordered, [["p0", "p1"], ["p2", "p3"], ["c0"], ["c1"]], width)
+    assert ordered["E"] == ["s16", "p0", "p1", "s17", "c0", "s18"]
+    assert ordered["W"] == ["s41", "p2", "p3", "s42", "c1", "s43"]
+    assert len(ordered["N"]) == 16 and len(ordered["S"]) == 22
+    # signal order on every side is kept; a pair stays adjacent
+    assert [pad for pad in ordered["E"] if pad.startswith("s")] == ["s16", "s17", "s18"]
+
+
+def test_supply_pads_fill_an_empty_side_in_group_order():
+    ordered = {"N": ["a", "b"], "E": [], "S": ["c", "d"], "W": ["e", "f"]}
+    chip._spread_supply_pads(ordered, [["p", "g"]], lambda pad: 50)
+    assert ordered["E"] == ["p", "g"]

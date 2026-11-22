@@ -42,6 +42,25 @@ The chip config sets `PDN_CORE_RING_CONNECT_TO_PAD_LAYERS` to the supply pads'
 core-side pin layers when LibreLane declares it. Review the per-net
 `design__power_grid_violation__count__net:*` on every pad-ring change.
 
+
+## Captured rule — supply pads are spread around the ring, between signal pads
+
+Review the supply-pad placement of every pad-ring chip: power/ground pads must
+not sit together on one side. `flow_chip_inputs._spread_supply_pads` places each
+supply group (the core power/ground pair kept adjacent, the IO supply pads, each
+ring connector) on the side whose pads are narrowest so far, at evenly spaced
+positions between that side's signal pads, keeping the signal order. All supplies
+on one side lengthens the ESD discharge path along the ring rail to the clamped
+supply pads (rail-based ESD, sky130_fd_io user guide), concentrates the core
+supply current (IR drop/EM), and can set the die height by itself (Subservient IC
+with scan, 2026-11-22: 6 supply entries on the east side made the vertical sides
+580 um vs 240 um and the die 932 -> 1116 um tall). Basis: IO-ring rules bound
+power-cell spacing and IO-to-nearest-power-cell distance (SemiWiki pad-ring DRM
+rules, https://semiwiki.com/?p=4673); Caravel's padframe has supply pads on all
+four sides (efabless/caravel openlane/chip_io/padframe.cfg). A library datasheet
+or DRM count of power pads per N signal pads, when one is published, is the
+stricter rule and is read from the PDK, not assumed.
+
 ## Portable design-release archive
 
 The existing packaging producer writes `release_manifest.json`, `SHA256SUMS`
