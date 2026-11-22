@@ -18,17 +18,38 @@ NATIVE_STEPS = dict(zip((
 LAYOUT_PRODUCER = "routing_and_cell_filler"
 
 
+def _declared_inputs(project):
+    """Files the design's native mixed-signal contract names explicitly."""
+    from _mixed_signal_native import CONTRACT
+    try:
+        data = json.loads((project / CONTRACT).read_text())
+    except (OSError, ValueError):
+        return set()
+    names = set()
+    for section in ("digital", "analog", "si"):
+        values = data.get(section) if isinstance(data, dict) else None
+        if not isinstance(values, dict):
+            continue
+        for key in ("netlist", "sdc", "spef", "extra_sources", "dependencies", "liberties"):
+            value = values.get(key)
+            names.update(item for item in (value if isinstance(value, list) else [value]) if isinstance(item, str))
+    return {(project / name).resolve() for name in names}
+
+
 def _earlier_layout(project):
     """Files of the direct-PnR digital layout (phase3/stage3/pnr) that the
     current result of LAYOUT_PRODUCER does not own. The interface, power-domain,
-    LVS and co-simulation steps read that layout; no row of the public table
-    writes it (the native chain publishes under reports/native and steps/), so a
-    file there is an earlier run's layout, not this run's."""
+    LVS and co-simulation steps read that layout on their own; no row of the
+    public table writes it (the native chain publishes under reports/native and
+    steps/), so a file there is an earlier run's layout, not this run's. A file
+    the design's native contract names is a declared input, not a lookup."""
     from flow_native_analog_die import _current_result_owns
     import _path_layout as layout
     pnr = layout.pnr_dir(project)
     files = sorted(path for path in pnr.rglob("*") if path.is_file()) if pnr.is_dir() else []
-    return [path for path in files if not _current_result_owns(project, LAYOUT_PRODUCER, path)]
+    declared = _declared_inputs(project) if files else set()
+    return [path for path in files if path.resolve() not in declared
+            and not _current_result_owns(project, LAYOUT_PRODUCER, path)]
 
 
 def _result(name, ran=False, status="NOT_MEASURED", detail="", metrics=None, reports=(), steps=(), elapsed=0):

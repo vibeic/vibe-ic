@@ -281,3 +281,27 @@ def test_signoff_reuses_the_native_packet_its_producers_result_owns(tmp_path):
     signoff = invoke(tmp_path, "M09")
     assert str(result) in signoff["reports"]
     assert evaluate(ToolResult(**signoff), []) == "FAIL"
+
+
+def test_a_netlist_the_native_contract_declares_is_an_input_not_a_lookup(tmp_path, monkeypatch):
+    # The declared-component contract names its digital netlist, which may sit
+    # in the phase-3 directory; reading what the design input names is not a
+    # lookup. Any other layout file there is still an earlier run's.
+    _earlier_run_layout(tmp_path)
+    (tmp_path / "phase3/stage3/pnr/routed.def").unlink()
+    contract = tmp_path / "input/mixed_signal/native.json"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(json.dumps({"top": "unit", "digital": {"netlist": "phase3/stage3/pnr/unit_pnr.v",
+                                                                "extra_sources": []},
+                                    "analog": {"netlist": "input/mixed_signal/receiver.sp", "dependencies": []}}))
+    calls = []
+    def produce(project, top, container):
+        calls.append(top)
+        return {"verdict": "NOT_MEASURED", "execution": [{"command": ["ngspice"], "exit_code": 0}]}
+    monkeypatch.setattr(m3, "produce", produce)
+    assert mixed._earlier_layout(tmp_path) == []
+    invoke(tmp_path, "M02")
+    assert calls == ["unit"]
+    (tmp_path / "phase3/stage3/pnr/routed.def").write_text("DESIGN unit ;\n")
+    result = invoke(tmp_path, "M02")
+    assert calls == ["unit"] and mixed.LAYOUT_PRODUCER in result["detail"] and "routed.def" not in str(result["reports"])
