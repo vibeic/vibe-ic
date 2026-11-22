@@ -616,3 +616,98 @@ def test_each_victim_has_its_own_budget_not_a_shared_deadline(monkeypatch, tmp_p
                           power="VDD", ground="VSS", folder=tmp_path, run=run, seconds=60, workers=1)
     assert stats["not_reached"] == 0 and len(budgets) == 3 and all(b > 0 for b in budgets)
     assert {v["verdict"] for v in victims} == {"PASS"}
+
+
+def _coupled_spef():
+    # lumped victim: 1 fF to ground, 0.5 fF to each aggressor -> each aggressor's charge-sharing term 0.25 x swing
+    spef = _spef("a", "b")
+    spef["nets"]["v"].update({"res": [], "caps": [("u_v:Q", 1e-15)],
+                              "pairs": [("u_v:Q", "u_a:Z", "a", 0.5e-15), ("u_v:Q", "u_b:Z", "b", 0.5e-15)]})
+    return spef
+
+
+def test_a_stepped_aggressor_is_bounded_by_its_charge_sharing_term_and_a_deck_above_it_still_contradicts():
+    # spm-dft max_ff_125C net7: the window deck switched four pad-driven aggressors as ~4 ps steps while the
+    # window bound used their OpenSTA edges; one step put a 0.38 V spike on the receivers, 0.745 V against a
+    # window bound of 0.674 V, and the row stayed NOT_MEASURED (bound_contradicted).
+    case = _case(["a", "b"])
+    for agg in case["aggressors"]:
+        agg["swing_v"] = 1.0
+    spef = _coupled_spef()
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    waves = _waves({"a": _pulse(0.6, 5), "b": _pulse(0.1, 5)})
+    plan, _ = glitch.window_bound(case, spef, slews, waves, reach=5.0)
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 0.6, rel=1e-6)
+    plan, _ = glitch.window_bound(case, spef, slews, waves, reach=5.0, stepped={"b"})
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 0.6 + 0.25, rel=1e-6)
+    # never below the aggressor's own linear peak
+    plan, _ = glitch.window_bound(case, spef, slews, _waves({"a": _pulse(0.6, 5), "b": _pulse(0.4, 5)}),
+                                  reach=5.0, stepped={"b"})
+    assert plan["receivers_bound_v"]["u_r/A"] == pytest.approx(glitch.LINEAR_ALLOWANCE * 1.0, rel=1e-6)
+
+    def deck(volts):
+        return lambda offsets, shifts: {"receiver_max_v": volts, "receivers_v": {"u_r/A": volts},
+                                        "receivers_level_v": {"u_r/A": volts}}
+    spike = glitch.window_resolve(case, _aligned(1.3), deck(0.8), spef, slews, waveforms=lambda p: waves,
+                                  reach=5.0, stepped={"b"})
+    glitch._decide(case, spike)
+    assert case["verdict"] == "PASS" and case["bound_exceeded"] == []
+    # without the stepped set (the old bound), the same deck is counted as a contradiction
+    old = glitch.window_resolve(case, _aligned(1.3), deck(0.8), spef, slews, waveforms=lambda p: waves, reach=5.0)
+    glitch._decide(case, old)
+    assert case["bound_exceeded"] == ["u_r/A"]
+    # a deck above the stricter bound is still a contradiction, and the row counts it
+    above = glitch.window_resolve(case, _aligned(1.3), deck(0.9), spef, slews, waveforms=lambda p: waves,
+                                  reach=5.0, stepped={"b"})
+    glitch._decide(case, above)
+    assert case["verdict"] == "PASS" and case["bound_exceeded"] == ["u_r/A"]
+    corner = {"violations": 0, "judged": 1, "bound_exceeded_list": [case]}
+    assert glitch.row_verdict([corner]) == (None, {"bound_contradicted": 1})
+
+
+def _stepped_setup():
+    # (review r1) a: PDK-driven, window 0..0.2 ns, linear peak 0.3. b: stepped (no PDK cell), window 2.0..2.2 ns,
+    # linear peak 0.6. The windows are disjoint, so a and b can never peak together.
+    case = _case(["a", "b"], margin=0.8)
+    for agg in case["aggressors"]:
+        agg["swing_v"] = 1.0
+    slews = _slews({"u_a/Z": (0.0, 0.2 * NS), "u_b/Z": (2.0 * NS, 2.2 * NS)})
+    pulses = {"a": _pulse(0.3, 5), "b": _pulse(0.6, 5)}
+    return case, _coupled_spef(), slews, pulses
+
+
+def _stepped_deck(pulses, step_gain=1.5):
+    """A deck whose receiver bump is a's linear response plus b's STEP response (step_gain x its linear
+    response), at the ages where the plan's offsets put them."""
+    def simulate(offsets, shifts):
+        volts = 0.0
+        for net, gain in (("a", 1.0), ("b", step_gain)):
+            age = int(round((_lag() - offsets[net]) / DT))
+            series = pulses[net]
+            volts += gain * (series[age] if 0 <= age < len(series) else 0.0)
+        return {"receiver_max_v": volts, "receivers_v": {"u_r/A": volts}, "receivers_level_v": {"u_r/A": volts}}
+    return simulate
+
+
+def test_the_stepped_term_does_not_move_the_deciding_deck():
+    case, spef, slews, pulses = _stepped_setup()
+    waves = _waves(pulses)
+    old, _ = glitch.window_bound(case, spef, slews, waves, reach=5.0)
+    new, _ = glitch.window_bound(case, spef, slews, waves, reach=5.0, stepped={"b"})
+    assert new["receivers_bound_v"]["u_r/A"] >= old["receivers_bound_v"]["u_r/A"]
+    assert new["instant_s"] == pytest.approx(old["instant_s"])
+    assert new["worst_receiver"] == old["worst_receiver"]
+    assert new["offsets_s"] == pytest.approx(old["offsets_s"])
+
+
+def test_a_case_that_fails_on_main_does_not_pass_with_the_stepped_term():
+    case, spef, slews, pulses = _stepped_setup()
+    waves = _waves(pulses)
+    simulate = _stepped_deck(pulses)
+    main = glitch.window_resolve(case, _aligned(1.3), simulate, spef, slews, waveforms=lambda p: waves, reach=5.0)
+    glitch._decide(case, main)
+    assert case["verdict"] == "FAIL"  # b's step at its peak: 0.9 V > 0.8 V
+    head = glitch.window_resolve(case, _aligned(1.3), simulate, spef, slews, waveforms=lambda p: waves,
+                                 reach=5.0, stepped={"b"})
+    glitch._decide(case, head)
+    assert case["verdict"] == "FAIL", (head["receiver_max_v"], head["alignment"]["instant_s"])

@@ -51,7 +51,9 @@ ASSUMPTIONS = [
     "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
     "load), as an exponential edge whose steepest slope is swing / time constant. The tier-2 deck drives "
     "each aggressor by its real PDK driver cell and wire; an aggressor without a PDK subcircuit (an IO pad) "
-    "is a full-swing step applied straight to its coupling capacitors (no monotone edge gives more).",
+    "is a full-swing step applied straight to its coupling capacitors (no monotone edge gives more); the "
+    "window bound then counts that aggressor by its charge-sharing term, which on the linear network holds for any "
+    "edge, at every instant; the deck that decides is still placed by the aggressors' own linear responses.",
     "The bounds leave out a receiver's own Miller feedback, which acts only once that receiver switches "
     "(its input past the margin).",
     "Tier-1 bound: an aggressor switching alone lifts each victim node at most by the capacitive divider "
@@ -603,7 +605,13 @@ def charge_sharing_bound(case, entry, swing):
     resistance, aggressor slope or timing window. Assumed: an aggressor moves monotonically by
     its rail-to-rail swing (its driver's own Miller kick before the edge is not added), and a
     receiver stays below its switching point (its Miller feedback is left out, as in tier 2)."""
-    lumped = not entry["res"]
+    return min(sum(charge_sharing_terms(case, entry).values()), swing)
+
+
+def charge_sharing_terms(case, entry):
+    """{aggressor net: S_j max_k Cc_jk / C_k}, each aggressor's term of charge_sharing_bound():
+    the most it adds at any victim node and time for any edge of its swing."""
+    lumped = not entry.get("res")
     caps, coupled = {}, {}
     for node, cap in entry.get("caps", []):
         key = None if lumped else node
@@ -615,12 +623,8 @@ def charge_sharing_bound(case, entry, swing):
         caps[key] = caps.get(key, 0.0) + cc
         coupled.setdefault(other_net, {})
         coupled[other_net][key] = coupled[other_net].get(key, 0.0) + cc
-    total = 0.0
-    for agg in case["aggressors"]:
-        per_node = coupled.get(agg["net"], {})
-        if per_node:
-            total += agg["swing_v"] * max(cc / caps[k] for k, cc in per_node.items())
-    return min(total, swing)
+    return {agg["net"]: agg["swing_v"] * max(cc / caps[k] for k, cc in coupled[agg["net"]].items())
+            for agg in case["aggressors"] if coupled.get(agg["net"])}
 
 
 def resistive_bound(case, entry, holding_ohm, swing):
@@ -1191,8 +1195,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     lines += [f"VSUP vdd 0 {vdd}", ".option method=gear"]
     involved = [case["net"]] + [a["net"] for a in case["aggressors"]]
     target_low = case["state"] == "low"
-    sourced = {a["net"]: f"asrc_{k}" for k, a in enumerate(case["aggressors"])
-               if ideal or not _modelled(nets[a["net"]]["driver"], libs, ports, 1 if target_low else 0, toggle=True)}
+    stepped = set() if ideal else stepped_aggressors(case, spef, libs, ports)
+    sourced = {a["net"]: f"asrc_{k}" for k, a in enumerate(case["aggressors"]) if ideal or a["net"] in stepped}
     wired = [net for net in involved if net not in sourced]
     edge = stimulus_edge_s(libs)
     sources = 0
@@ -1327,6 +1331,13 @@ def _modelled(driver, libs, ports, target, *, toggle):
     if ports is not None and driver["cell"].lower() not in ports:
         return False
     return drive_plan(cell, driver["pin"], target, toggle=toggle) is not None
+
+
+def stepped_aggressors(case, spef, libs, ports):
+    """The aggressors deck() cannot drive by their PDK cell: it switches them as a near step."""
+    target = 1 if case["state"] == "low" else 0
+    return {a["net"] for a in case.get("aggressors", ())
+            if not _modelled(spef["nets"][a["net"]]["driver"], libs, ports, target, toggle=True)}
 
 
 def deck_gap(case, spef, libs, ports=None):
@@ -2172,7 +2183,7 @@ def _circular_window_max(values, low, high):
     return out
 
 
-def window_bound(case, spef, slews, waves, reach):
+def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
     """The bump bound over every alignment OpenSTA's arrival windows allow, and its worst instant.
 
     By superposition on the linear network (the linear tier's model, exact for it), the bump at a
@@ -2184,7 +2195,12 @@ def window_bound(case, spef, slews, waves, reach):
     window may be at any age (its peak). An earlier occurrence (one period older or more)
     adds at most |h_a| at the end of the period. Returns the plan: per-receiver bounds, the
     worst instant and receiver, and for the native deck each aggressor's arrival offset that
-    realises that maximum (its edge's 50 % point relative to the instant)."""
+    realises that maximum (its edge's 50 % point relative to the instant). An aggressor in
+    `stepped` is one the deck switches as a near step (no PDK cell to drive it), not by the
+    OpenSTA edge of the linear network: the bound adds its charge-sharing term (charge_sharing_terms),
+    which on the linear network holds for any edge and time, at every instant (never below its linear
+    peak). The deck's receiver, instant and offsets are still chosen from every aggressor's own
+    windowed linear response (the stepped set does not move the deck that decides)."""
     found, why = _window_spans(case, spef, slews)
     if found is None:
         return None, why
@@ -2199,31 +2215,37 @@ def window_bound(case, spef, slews, waves, reach):
         tau = agg["ramp_s"] if agg["ramp_s"] > 0 else 1e-13
         lag[agg["net"]] = tau * math.log(2)  # the deck's edge reaches 50 % this long after it starts
     nodes = list(dict.fromkeys([root, *(r["node"] for r in case["receivers"])]))
-    totals = {}
+    shared = charge_sharing_terms(case, spef["nets"][case["net"]]) if stepped else {}
+    totals, place = {}, {}  # place: main's linear totals, which pick the deck's instant and receiver
     for node in nodes:
-        total, older = [0.0] * n, 0.0
+        total, rest, older, lift = [0.0] * n, [0.0] * n, 0.0, 0.0
         for agg in case["aggressors"]:
             series = [max(v, 0.0) for v in h[agg["net"]][node][:n]]
             series += [series[-1]] * (n - len(series))
             older += abs(h[agg["net"]][node][-1])
+            if agg["net"] in stepped:  # at every instant, never below its linear peak
+                lift += max(shared.get(agg["net"], 0.0), LINEAR_ALLOWANCE * max(series))
             span = spans[agg["net"]]
             if span is None:
-                peak = max(series)
-                total = [x + peak for x in total]
-                continue
-            # edge start times allowed: [lo - lag, hi - lag] mod period; age u = tau - start
-            low = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
-            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
-            best = _circular_window_max(series, 0, min(width, n - 1))
-            # best[i] = max(series[i - width .. i]); shift so tau index t uses ages t - start
-            total = [x + best[(i - low) % n] for i, x in enumerate(total)]
-        totals[node] = [LINEAR_ALLOWANCE * x + older for x in total]
+                term = [max(series)] * n
+            else:
+                # edge start times allowed: [lo - lag, hi - lag] mod period; age u = tau - start
+                low = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
+                width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+                best = _circular_window_max(series, 0, min(width, n - 1))
+                # best[i] = max(series[i - width .. i]); shift so tau index t uses ages t - start
+                term = [best[(i - low) % n] for i in range(n)]
+            total = [x + y for x, y in zip(total, term)]
+            if agg["net"] not in stepped:
+                rest = [x + y for x, y in zip(rest, term)]
+        place[node] = [LINEAR_ALLOWANCE * x + older for x in total]
+        totals[node] = [LINEAR_ALLOWANCE * x + older + lift for x in rest]
     receivers = [r for r in case["receivers"] if r.get("margin_v")]
     if not receivers:
         return None, "no receiver margin"
-    worst = max(receivers, key=lambda r: max(totals[r["node"]]) / r["margin_v"])
+    worst = max(receivers, key=lambda r: max(place[r["node"]]) / r["margin_v"])
     ratio = max(totals[worst["node"]]) / worst["margin_v"]
-    index = totals[worst["node"]].index(max(totals[worst["node"]]))
+    index = place[worst["node"]].index(max(place[worst["node"]]))
     instant = index * dt
     offsets, ages = {}, {}
     for agg in case["aggressors"]:
@@ -2253,13 +2275,14 @@ def window_bound(case, spef, slews, waves, reach):
             "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
 
-def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf):
+def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf, stepped=frozenset()):
     """The all-aligned deck's result, or, where it fails a receiver's margin, the deck at the worst
     instant of window_bound(), which then decides; the window bound is attached to every receiver
     (a simulated bump above it within the margin contradicts it, as for the linear tier).
     Without a usable plan, or when that deck does not complete, the all-aligned result stands
     (with the reason). `waveforms` () runs linear_waveforms; `simulate` (offsets, shifts) runs the
-    window deck, reusing the all-aligned probe's shifts."""
+    window deck, reusing the all-aligned probe's shifts; `stepped` (window_bound) are the
+    aggressors the deck switches as a near step."""
     if aligned.get("receiver_max_v") is None:
         return aligned
     measured = aligned.get("receivers_level_v")
@@ -2275,7 +2298,7 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
         why = "no linear network (holding resistance from the PDK cell or the constraints)"
     elif found is not None:
         try:  # any failure of the window plan leaves this case on its all-aligned result
-            plan, why = window_bound(case, spef, slews, waveforms(found[1]), reach)
+            plan, why = window_bound(case, spef, slews, waveforms(found[1]), reach, stepped)
         except Exception as exc:
             plan, why = None, f"window plan: {exc!r}"
     if plan is None:
@@ -2423,7 +2446,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             case, spef, libs, cells_path, models_path, power, ground, ports,
             place_w, run, place, slews, offsets=offsets, shifts=shifts),
             spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period),
-            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs))
+            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+            stepped=stepped_aggressors(case, spef, libs, ports))
 
     return resolve(pending, seconds, simulate, workers)
 
