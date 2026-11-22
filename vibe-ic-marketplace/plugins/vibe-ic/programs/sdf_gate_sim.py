@@ -2973,7 +2973,7 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
                            declared: Dict[str, object], model_files: List[str],
                            *, netlist: Path, sdc: Path, sdfs: List[Path],
                            sta_step_dir: Optional[Path] = None, pdk_mounts: Optional[list] = None,
-                           existing_plan: Optional[dict] = None
+                           existing_plan: Optional[dict] = None, header_producer: Optional[str] = None
                            ) -> Tuple[str, Optional[Dict[str, object]]]:
     """Prepare a generated arithmetic case for its declared physical surface.
 
@@ -3017,6 +3017,7 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
         except ValueError as mapping_error:
             if sta_step_dir is None:
                 raise
+            refused = []
             try:
                 state = json.loads((sta_step_dir / 'state_out.json').read_text())
                 config = json.loads((sta_step_dir / 'config.json').read_text())
@@ -3024,7 +3025,9 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
                 header = state.get('json_h')
                 if not header:
                     import librelane_postroute as postroute
-                    for candidate in postroute._librelane_states(project):
+                    # A table row names the producer row; a State its current
+                    # result does not own is an earlier run's and is not read.
+                    for candidate in postroute._librelane_states(project, header_producer, refused):
                         if contract._state_step_id(candidate.parent) != 'Yosys.JsonHeader':
                             continue
                         native_config = json.loads((candidate.parent / 'config.json').read_text())
@@ -3054,7 +3057,12 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
                                                            config['DEFAULT_CORNER'])
                     libraries = [Path(path) for path in timed['liberties']]
             except (OSError, KeyError, ValueError, TypeError) as exc:
-                raise ValueError(f'{mapping_error}; selected synthesis/library evidence unavailable') from exc
+                stale = [path for path in refused
+                         if contract._state_step_id(path.parent) == 'Yosys.JsonHeader']
+                raise ValueError(f'{mapping_error}; selected synthesis/library evidence unavailable'
+                                 + (f'; a Yosys.JsonHeader State from an earlier run ({stale[0]}) is not'
+                                    f' the current result of row {header_producer} and is not used'
+                                    if stale else '')) from exc
             targets = arith.mapped_reset_state_targets(
                 plan, netlist.read_text(), cores[0], synthesis=synthesis,
                 source_text=contract.project_path(project, plan['reset_observation']['source_reference']['path']).read_text(),

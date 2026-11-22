@@ -133,3 +133,9 @@ that exercises it:
   deciding stage consumed it);
 - a literal pin or net name (case, spelling, hierarchy) that silently disables
   the fix on real netlists.
+- a State or report found on disk ("newest under phase3/librelane", a glob
+  under reports/native) instead of handed over by the engine: a row reads it
+  only when the producer row's current steps/<row>/result.json owns it
+  (`flow_native_analog_die._current_result_owns`; a table run never writes
+  phase3/librelane). Test it with an old artifact plus a current producer
+  result that published none.

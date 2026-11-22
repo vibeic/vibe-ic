@@ -1726,7 +1726,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         _, observation = native._bound_arithmetic_case(project,
                             {"path": bench, "text": tb_text, "module": module[1]}, logical_top,
                             binding, closure["files"], netlist=Path(netlist), sdc=Path(sdc),
-                            sdfs=native_sdfs, sta_step_dir=folder, existing_plan=plan)
+                            sdfs=native_sdfs, sta_step_dir=folder, existing_plan=plan,
+                            header_producer="synthesis")
                         plan["observation"] = observation
                     else:
                         timed_plan = plan or {"spec": spec, "observation": {"clock_period_ns": period}}
