@@ -133,4 +133,3 @@ that exercises it:
   deciding stage consumed it);
 - a literal pin or net name (case, spelling, hierarchy) that silently disables
   the fix on real netlists.
-
