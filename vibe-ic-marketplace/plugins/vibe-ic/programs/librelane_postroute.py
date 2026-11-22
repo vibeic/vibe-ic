@@ -290,11 +290,26 @@ PERC_TOOL_METRICS = {
 }
 
 
-def _librelane_states(project: Path) -> List[Path]:
+def _librelane_states(project: Path, producer: Optional[str] = None,
+                      rejected: Optional[list] = None) -> List[Path]:
+    """States under phase3/librelane, the phase-3 runner's layout.
+
+    A row of the public table names the ``producer`` row whose State it
+    needs: then only a State that row's current result owns is returned
+    (``flow_native_analog_die._current_result_owns``). A table run publishes
+    its States under reports/native, so a phase3/librelane State is an
+    earlier run's, not this run's evidence; it is appended to ``rejected``."""
     root = project / 'phase3/librelane'
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob('state_out.json') if 'attempts' not in p.parts)
+    states = sorted(p for p in root.rglob('state_out.json') if 'attempts' not in p.parts)
+    if producer is None:
+        return states
+    from flow_native_analog_die import _current_result_owns
+    owned = [p for p in states if _current_result_owns(project, producer, p)]
+    if rejected is not None:
+        rejected.extend(p for p in states if p not in owned)
+    return owned
 
 
 def perc_tool_metrics(project: Path) -> Dict[str, Any]:
