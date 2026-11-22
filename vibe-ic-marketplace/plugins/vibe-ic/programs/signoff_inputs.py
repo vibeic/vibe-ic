@@ -266,6 +266,13 @@ def _names(rail: str, text: str) -> bool:
     return rail in tokens or rail.lstrip("/") in tokens
 
 
+def _names_pin(rail: str, text: str) -> bool:
+    """True when the rail is an instance-pin net ("/u_pad/VDDIO_Q": the layout labels no
+    net name, so the extractor names the net by an instance pin) and the text names that pin."""
+    path = rail.strip("/")
+    return "/" in path and _names(path.rsplit("/", 1)[1], text)
+
+
 def _answer_bindings(value, rails) -> list[tuple[str, set[float], str]]:
     """(rail, explicit maxima, where) for each rail an owner answer names."""
     if isinstance(value, str):
@@ -293,6 +300,7 @@ def _answer_bindings(value, rails) -> list[tuple[str, set[float], str]]:
 def declared_supply_maxima(project, rails: dict) -> tuple[dict | None, dict]:
     """Bind each supply rail, by the name the documents or the owner's answer give it, to
     its own explicitly declared maximum. Returns (maxima, record) or (None, record).
+    A rail the extractor named by an instance pin is named in the documents by that pin.
 
     A rail no declaration names, or named without an explicit maximum, or named with two
     different maxima, is NOT_MEASURED, and so is the whole set. A nominal voltage is never
@@ -318,7 +326,11 @@ def declared_supply_maxima(project, rails: dict) -> tuple[dict | None, dict]:
             seen.add(key)
             where = {"document": key[0], "line": key[1], "text": key[2]}
             for clause in (key[2] or "").split(";"):
-                bindings += [(rail, _explicit_maxima(clause), where) for rail in rails if _names(rail, clause)]
+                maxima = _explicit_maxima(clause)
+                # An instance-pin net is bound by its pin name only to a maximum not below its own
+                # nominal: a lower one would understate the rail rather than bound it.
+                bindings += [(rail, maxima, where) for rail in rails if _names(rail, clause)
+                             or (_names_pin(rail, clause) and maxima and min(maxima) >= rails[rail])]
     else:
         bindings = [(rail, maxima, {"answer": where}) for rail, maxima, where
                     in _answer_bindings(declared.get("value"), rails)]

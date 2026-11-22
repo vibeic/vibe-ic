@@ -268,3 +268,23 @@ def test_a_corrupt_deflate_stream_behind_a_valid_header_keeps_the_nominal_verdic
         gzip.decompress(bytes(payload))
     metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"], overvoltage), payload=bytes(payload))
     assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]
+
+
+PAD_SENTENCE = ("IO supply pins by name: the pad-ring IO supply net VDDIO_PAD, with the VDDIO_Q and VDDA "
+                "supplies of the IO cells, runs at minimum 3.00 V, typical 3.30 V and maximum 3.60 V.")
+
+
+def test_an_instance_pin_net_is_bound_by_the_pin_the_documents_name(monkeypatch, tmp_path):
+    stated(monkeypatch, (PAD_SENTENCE, [3.0, 3.3, 3.6]))
+    maxima, record = signoff_inputs.declared_supply_maxima(
+        tmp_path, {"VDDIO_PAD": 3.3, "/u_pad_supply_5/VDDIO_Q": 3.3, "/u_pad_supply_5/VDDA": 3.3})
+    assert maxima == {"VDDIO_PAD": 3.6, "/u_pad_supply_5/VDDIO_Q": 3.6, "/u_pad_supply_5/VDDA": 3.6}
+    assert record["rails"]["/u_pad_supply_5/VDDA"]["citation"]["line"] == 1
+
+
+def test_an_instance_pin_net_is_not_bound_below_its_nominal_or_by_another_pin(monkeypatch, tmp_path):
+    stated(monkeypatch, ("the VDD supply runs at maximum 1.95 V.", [1.95]))
+    maxima, record = signoff_inputs.declared_supply_maxima(tmp_path, {"/u_io/VDD": 3.3, "/u_io/VDDX": 1.8})
+    assert maxima is None
+    assert record["rails"]["/u_io/VDD"]["not_measured"] == "no declaration names this rail"
+    assert record["rails"]["/u_io/VDDX"]["not_measured"] == "no declaration names this rail"
