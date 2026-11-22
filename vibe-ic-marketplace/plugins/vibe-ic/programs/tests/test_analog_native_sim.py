@@ -39,6 +39,14 @@ def _never(*args, **kwargs):
     raise AssertionError("a native producer must not have been launched")
 
 
+def _calibration_only(program, argv, **kwargs):
+    """A06 may launch only the known-stimulus calibration of a graded bench
+    (an ideal-reference run); the adopted native study itself is never re-run."""
+    if program != "analog_bound_measurements.py" or "--calibrate" not in argv:
+        raise AssertionError("a native producer must not have been launched")
+    return {"returncode": 2}
+
+
 def test_a06_validates_actual_delivered_dut(project):
     result = sim.run_step("A06", project, {"name": "stage"}, _options(), _never)
     assert result["status"] == "PASS"
@@ -460,7 +468,7 @@ def test_source_statistic_and_window_are_not_supplied_by_another_method(project,
 @pytest.mark.parametrize("step", ["A06", "A07"])
 def test_completed_a05_op_is_consumed_without_sidecar_or_duplicate_execution(project, step):
     options, row = _completed_a05(project)
-    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    result = sim.run_step(step, project, {"name": "stage"}, options, _calibration_only)
     assert result["status"] == "PASS", result["detail"]
     assert result["reused_native"] is True
     assert result["metrics"]["op_measurements"] == {"vout": 1.2, "iq": 30e-6}
@@ -477,7 +485,7 @@ def test_completed_a05_op_is_consumed_without_sidecar_or_duplicate_execution(pro
 def test_partial_completed_op_keeps_missing_analyses_and_original_violation(project, step, iq, expected):
     options, _ = _completed_a05(project, iq=iq, extra_specs=[
         {"name": "psrr", "min": 40, "unit": "dB"}, {"name": "dropout", "max": 0.5, "unit": "V"}])
-    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    result = sim.run_step(step, project, {"name": "stage"}, options, _calibration_only)
     assert result["status"] == expected, result["detail"]
     assert result["metrics"]["source_measurement_coverage"]["missing"] == ["dropout", "psrr"]
     assert result["metrics"]["analysis_coverage"]["missing"] == [".ac", ".dc"]
@@ -655,10 +663,10 @@ def test_completed_op_method_coverage_does_not_invent_numeric_limits(project):
     source = json.loads(spec.read_text())
     source["specs"][0] = {"name": "vout", "target": 1.2, "unit": "V"}
     spec.write_text(json.dumps(source))
-    methods = sim.run_step("A06", project, {"name": "stage"}, options, _never)
+    methods = sim.run_step("A06", project, {"name": "stage"}, options, _calibration_only)
     assert methods["status"] == "PASS"
     assert methods["metrics"]["measurement_definition_coverage"]["missing"] == []
-    measured = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    measured = sim.run_step("A07", project, {"name": "stage"}, options, _calibration_only)
     # A nominal value without bounds is reported as an observation: measured,
     # never compared with an invented limit and never relabelled NOT_MEASURED.
     assert measured["metrics"]["source_measurement_coverage"]["missing"] == []
@@ -710,7 +718,7 @@ def test_completed_op_wrong_native_dimension_is_unmeasured(project):
 def test_completed_op_cannot_remove_an_explicit_additional_measurement(project, step):
     options, _ = _completed_a05(project)
     options["config"] = {"blocks": {"stage": {"required_measurements": ["vout", "iq", "extra"]}}}
-    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    result = sim.run_step(step, project, {"name": "stage"}, options, _calibration_only)
     assert result["status"] == "NOT_MEASURED"
     assert "extra" in result["detail"]
 
@@ -1674,3 +1682,26 @@ def test_a09_omitted_count_still_requires_valid_original_population(project,samp
     path.write_text(json.dumps(body))
     result=sim.run_step('A09',project,{'name':'stage'},options,_never)
     assert result['status']=='NOT_MEASURED'
+
+
+@pytest.mark.parametrize("op_status,published", [("NOT_MEASURED", None), ("PASS", 0)])
+def test_reused_a05_op_bench_needs_its_own_calibration_before_the_count_is_published(
+        project, monkeypatch, op_status, published):
+    """rev-row9 B1: the reused A05 operating point is graded in A06, so the block's
+    known_stimulus_calibration is published only when that bench is calibrated too."""
+    options, _ = _completed_a05(project)
+    entry = _retained_native_study(project)
+    options["config"] = {"blocks": {"stage": {"measurement_studies": [entry]}}}
+    benches = []
+
+    def calibrate(project_, name, step, netlist, template, bindings_path, options_, run, *, destination=None):
+        benches.append("op" if destination is not None else "study")
+        status = op_status if destination is not None else "PASS"
+        return ({"status": status, "detail": "test", "report": str(project / "calibration.json"),
+                 **({"value": 0} if status == "PASS" else {})}, {"returncode": 0})
+    monkeypatch.setattr(sim, "_calibrate_bench", calibrate)
+    result = sim.run_step("A06", project, {"name": "stage"}, options, _never)
+    assert sorted(benches) == ["op", "study"]
+    assert result["metrics"].get("known_stimulus_calibration") == published
+    rows = result["metrics"]["known_stimulus_calibration_studies"]
+    assert any(row.get("bench") == "reused A05 operating point" and row["status"] == op_status for row in rows)

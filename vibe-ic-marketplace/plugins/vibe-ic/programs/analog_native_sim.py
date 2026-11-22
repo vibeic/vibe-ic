@@ -693,6 +693,18 @@ def _completed_op(project, name, config, options):
             "executions": [execution], "analyses": [".op"] if status == "PASS" else []}
 
 
+def _calibrate_bench(project, name, step, netlist, template, bindings_path, options, run, *, destination=None):
+    """Known-stimulus calibration of one explicit bench on its ideal reference."""
+    destination = destination or _attempt(project, step + "-calibration", name)
+    report = destination / "calibration.json"
+    execution = run("analog_bound_measurements.py", [str(project), "--netlist", str(netlist),
+        "--testbench", str(template), "--bindings", str(bindings_path), "--out", str(destination),
+        "--container", str(options.get("container", "")), "--image", str(options.get("image", "")),
+        "--calibrate"], outputs=[str(report)])
+    calibration = _read(report) or {"status": "NOT_MEASURED", "detail": "calibration produced no report"}
+    return {**calibration, "report": str(report)}, execution
+
+
 def _bound_studies(project, name, config, options, run, step):
     """Consume/run ordinary explicit measurement inputs, keeping scope partial."""
     netlist, _deck, spec = _inputs(project, name, config)
@@ -721,6 +733,21 @@ def _bound_studies(project, name, config, options, run, step):
         if step == "A06" and _validate_deck(netlist, _deck, config)[0] == "PASS":
             methods += _measurement_methods(_deck_text(_deck))
             analyses.update("." + kind.lower() for kind in _ANALYSIS.findall(_deck_text(_deck)))
+        if step == "A06":
+            # The reused A05 operating point is graded here too, so its bench is
+            # calibrated like any explicit study, or the block publishes no count.
+            calibration = {"status": "NOT_MEASURED", "detail": "reused A05 operating point did not complete"}
+            if completed["status"] == "PASS" and completed["measurements"]:
+                destination = _attempt(project, step + "-calibration-op", name)
+                bindings_path = destination / "op_bindings.json"
+                write_json(bindings_path, {"analysis": {"kind": "OP"}, "measurements": {
+                    key: {"analysis": "OP", "expression": binding.get("expression")}
+                    for key, binding in completed["bindings"]["measurements"].items()}})
+                calibration, execution = _calibrate_bench(project, name, step, netlist, Path(completed["outputs"][0]),
+                                                          bindings_path, options, run, destination=destination)
+                executions.append(execution)
+                outputs.append(calibration["report"])
+            calibrations.append({**calibration, "bench": "reused A05 operating point"})
 
     def valid(record, template, bindings_path, bindings):
         if not isinstance(record, dict):
@@ -862,16 +889,11 @@ def _bound_studies(project, name, config, options, run, step):
             if state != "PASS":
                 calibrations.append({"status": "NOT_MEASURED", "detail": "the study itself did not complete"})
                 continue
-            destination = _attempt(project, step + "-calibration", name)
-            report = destination / "calibration.json"
-            execution = run("analog_bound_measurements.py", [str(project), "--netlist", str(netlist),
-                "--testbench", str(template), "--bindings", str(bindings_path), "--out", str(destination),
-                "--container", str(options.get("container", "")), "--image", str(options.get("image", "")),
-                "--calibrate"], outputs=[str(report)])
+            calibration, execution = _calibrate_bench(project, name, step, netlist, template, bindings_path,
+                                                      options, run)
             executions.append(execution)
-            calibration = _read(report) or {"status": "NOT_MEASURED", "detail": "calibration produced no report"}
             calibrations.append(calibration)
-            outputs.append(str(report))
+            outputs.append(calibration["report"])
     violations = [row["label"] for row in attributed if row["violation"]]
     context, _ = _context_coverage(spec, methods, attributed, analyses)
     coverage = context["source_measurement_coverage"]
@@ -896,7 +918,7 @@ def _bound_studies(project, name, config, options, run, step):
         metrics.update(op_measurements=completed["measurements"], op_units=completed["units"])
     if calibrations:
         metrics["known_stimulus_calibration_studies"] = [
-            {key: row.get(key) for key in ("status", "value", "detail", "criterion", "reference",
+            {key: row.get(key) for key in ("bench", "status", "value", "detail", "criterion", "reference", "report",
                                             "solver_tolerances", "rows", "recovered", "expected",
                                             "normalized_input", "first_difference_index") if key in row}
             for row in calibrations]

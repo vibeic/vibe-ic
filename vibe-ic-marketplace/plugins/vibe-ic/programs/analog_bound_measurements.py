@@ -432,6 +432,9 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
 # Element value of the ideal reference network (1 kOhm equivalent). It is a
 # stimulus-side constant of the reference circuit, never a bound.
 REFERENCE_GM = 1e-3
+# Shunt capacitance per port, so AC answers depend on frequency (a .meas read
+# at the wrong frequency disagrees). Also a stimulus-side element value.
+REFERENCE_C = 2e-6
 _TOLERANCE = {key: re.compile(r"(?im)^\s*" + key + r"\s*\([^)]*\)\s*=\s*([-+0-9.eE]+)\s*$")
               for key in ("reltol", "vntol", "abstol")}
 _SUFFIX = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "mil": 25.4e-6, "m": 1e-3,
@@ -476,14 +479,28 @@ def _mesh(count: int):
             yield i, j
 
 
+def reference_elements(nets: list[str]) -> list[tuple]:
+    """The stand-in's ideal elements on the given port nets.
+
+    Every port pair and every port to ground is joined by a VCCS of a distinct
+    transconductance (k * REFERENCE_GM, so no two ports alias), and every port
+    has a shunt REFERENCE_C to ground (a known frequency response)."""
+    rows = []
+    for count, (i, j) in enumerate(_mesh(len(nets)), 1):
+        a, b = nets[i], nets[j] if j is not None else "0"
+        rows.append(("g", f"gref{count}", a, b, a, b, count * REFERENCE_GM))
+    rows += [("c", f"cref{i + 1}", net, "0", REFERENCE_C) for i, net in enumerate(nets)]
+    return rows
+
+
 def reference_netlist(name: str, ports: list[str]) -> str:
     """Ideal linear stand-in with the DUT's name and port count."""
     pins = [f"p{i + 1}" for i in range(len(ports))]
-    lines = [f"* ideal calibration reference for {name}: VCCS mesh, gm={REFERENCE_GM:g} S",
+    lines = [f"* ideal calibration reference for {name}: VCCS mesh (k*{REFERENCE_GM:g} S) "
+             f"and {REFERENCE_C:g} F per port",
              f".subckt {name} {' '.join(pins)}"]
-    for count, (i, j) in enumerate(_mesh(len(pins)), 1):
-        a, b = pins[i], pins[j] if j is not None else "0"
-        lines.append(f"gref{count} {a} {b} {a} {b} {REFERENCE_GM:g}")
+    for row in reference_elements(pins):
+        lines.append(" ".join([row[1], *row[2:-1], f"{row[-1]:.17g}"]))
     return "\n".join(lines + [".ends", ""])
 
 
@@ -525,9 +542,7 @@ def bench_elements(template_text: str, dut: str, ports: list[str]) -> list[tuple
             nets = tokens[1:-1]
             if len(nets) != len(ports):
                 raise Unsupported("DUT instance does not match the subcircuit ports")
-            for count, (i, j) in enumerate(_mesh(len(nets)), 1):
-                a, b = nets[i], nets[j] if j is not None else "0"
-                elements.append(("g", f"{name}.gref{count}", a, b, a, b, REFERENCE_GM))
+            elements += [(row[0], f"{name}.{row[1]}", *row[2:]) for row in reference_elements(nets)]
         else:
             raise Unsupported("bench element has no ideal analytic reference: " + tokens[0])
     return elements
@@ -740,7 +755,8 @@ def calibrate_bound_study(project: Path, netlist: Path, template: Path, bindings
     result = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
               "criterion": "solver acceptance tolerance reported by the run (ngspice reltol/vntol/abstol; "
                            "Kundert, The Designer's Guide to SPICE, App. A)",
-              "reference": f"ideal VCCS mesh (gm={REFERENCE_GM:g} S) in place of the DUT; nodal-analysis answer",
+              "reference": (f"ideal VCCS mesh (k*{REFERENCE_GM:g} S, distinct per link) with {REFERENCE_C:g} F per port "
+                            "in place of the DUT; nodal-analysis answer"),
               "rows": []}
     destination.mkdir(parents=True, exist_ok=True)
     try:

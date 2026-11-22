@@ -797,7 +797,12 @@ def incremental_calibration(record: dict, point_path: Path) -> dict:
             if len(counts) != 1 or not min(counts):
                 raise ValueError("no declared or uniquely observed active update count")
             count = counts.pop()
-        bits, last, weight, terms, abcd, x0, version = _reference_loop(model, u, count)
+        try:
+            bits, last, weight, terms, abcd, x0, version = _reference_loop(model, u, count)
+        except Exception as exc:  # noqa: BLE001 - any failure of the reference module is NOT_MEASURED
+            raise ValueError(f"reference loop failed: {type(exc).__name__}: {exc}") from exc
+        if not weight or not math.isfinite(weight):
+            raise ValueError("declared loop gives zero input weight at the terminal state")
         code = u - last / weight
         # gamma_N rounding bound of the decoder sum and of the reference state (Higham, ch. 3).
         n = count + len(model["input_vector"])
@@ -839,7 +844,7 @@ def incremental_calibration(record: dict, point_path: Path) -> dict:
                    expected="".join("1" if x > 0 else "0" for x in bits),
                    circuit_vs_ideal_loop=observation, deltasigma_version=version)
         return out
-    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+    except (KeyError, TypeError, ValueError, IndexError, OSError, ArithmeticError) as exc:
         out["detail"] = "calibration not measured: " + str(exc)
         return out
 
@@ -1456,7 +1461,11 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if str(step).upper() == "A06":
             replay = write_decoder_replay(control, control_path)
             row["outputs"].append(replay["receipt"]["path"])
-            row["calibration"] = incremental_calibration(control, control_path)
+            try:
+                row["calibration"] = incremental_calibration(control, control_path)
+            except Exception as exc:  # noqa: BLE001 - a calibration never stops the step's other rows
+                row["calibration"] = {"status": "NOT_MEASURED",
+                                      "detail": f"calibration not measured: {type(exc).__name__}: {exc}"}
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row
         if "nominal_condition" in common:

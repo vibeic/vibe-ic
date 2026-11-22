@@ -232,11 +232,14 @@ def test_reference_answer_is_the_hand_nodal_solution(tmp_path):
     netlist, template = _bench(tmp_path)
     elements = calibration.bench_elements(template.read_text(), "two", ["a", "b"])
     op = calibration.solve(elements, mode="OP")
-    # Mesh: in-out 1 mS, in-0 1 mS, out-0 1 mS; v1 fixes in = 1 V.
-    assert calibration.known_value("v(out)", op)["known"] == pytest.approx(0.5)
-    assert calibration.known_value("i(v1)", op)["known"] == pytest.approx(-1.5e-3)
-    ac = calibration.solve(elements, mode="AC", frequency=1e3)
-    assert calibration.known_value("-vdb(out)", ac)["known"] == pytest.approx(6.020599913)
+    # Stand-in: in-out 1 mS, in-0 2 mS, out-0 3 mS, REFERENCE_C on each port; v1 fixes in = 1 V.
+    assert calibration.known_value("v(out)", op)["known"] == pytest.approx(0.25)
+    assert calibration.known_value("i(v1)", op)["known"] == pytest.approx(-2.75e-3)
+    import cmath, math
+    for frequency in (1e3, 1e4):
+        ac = calibration.solve(elements, mode="AC", frequency=frequency)
+        y = 4e-3 + 2j * math.pi * frequency * calibration.REFERENCE_C
+        assert calibration.known_value("-vdb(out)", ac)["known"] == pytest.approx(-20 * math.log10(abs(1e-3 / y)))
 
 
 def _bindings(tmp_path):
@@ -250,21 +253,23 @@ def test_bench_within_solver_tolerance_passes(tmp_path, monkeypatch):
     monkeypatch.setattr("analog_bound_measurements.consumed_input_views", lambda project, deck: {})
     netlist, template = _bench(tmp_path)
     result = calibration.calibrate_bound_study(tmp_path, netlist, template, _bindings(tmp_path), tmp_path / "out",
-                                               _runner(tmp_path, {"op_out": 0.5003, "op_drop": 0.4998}))
+                                               _runner(tmp_path, {"op_out": 0.2502, "op_drop": 0.7498}))
     assert result["status"] == "PASS" and result["value"] == 0, result
     assert result["solver_tolerances"] == {"reltol": 1e-3, "vntol": 1e-6, "abstol": 1e-12}
     assert "reltol=0.001" in result["detail"] and "Kundert" in result["detail"]
     deck = Path(result["native"]["deck"]["path"]).read_text()
     assert "\noption\n" in deck and "gref" not in template.read_text()
-    assert "gref1 p1 p2 p1 p2 0.001" in (tmp_path / "out/reference_dut.sp").read_text()
+    stand_in = (tmp_path / "out/reference_dut.sp").read_text()
+    assert "gref1 p1 p2 p1 p2 0.001" in stand_in and "gref2 p1 0 p1 0 0.002" in stand_in
+    assert f"cref1 p1 0 {calibration.REFERENCE_C:.17g}" in stand_in
 
 
 def test_measurement_off_by_more_than_solver_tolerance_fails(tmp_path, monkeypatch):
     monkeypatch.setattr("analog_bound_measurements.consumed_input_views", lambda project, deck: {})
     netlist, template = _bench(tmp_path)
-    # Per node bound at 0.5 V: 1e-3 * 0.5006 + 1e-6 = 5.016e-4 < 6e-4.
+    # Per node bound at 0.25 V: 1e-3 * 0.2506 + 1e-6 = 2.516e-4 < 6e-4.
     result = calibration.calibrate_bound_study(tmp_path, netlist, template, _bindings(tmp_path), tmp_path / "out",
-                                               _runner(tmp_path, {"op_out": 0.5006, "op_drop": 0.5}))
+                                               _runner(tmp_path, {"op_out": 0.2506, "op_drop": 0.75}))
     assert result["status"] == "FAIL" and result["value"] == 1, result
     assert [row["agrees"] for row in result["rows"]] == [False, True]
 
@@ -309,3 +314,19 @@ def test_document_declared_calibration_bound_reaches_l5(tmp_path):
     assert content["known_stimulus_calibration"] == {"min": 0, "max": 0, "unit": "count"}
     source = Path(phase1.__file__).read_text()
     assert '{"known_stimulus_calibration": dict}' in source
+
+
+def test_ac_measurement_read_at_the_wrong_frequency_fails(tmp_path, monkeypatch):
+    """The stand-in has a known frequency response: the PSRR-style bench read at
+    another frequency than its binding disagrees beyond the solver tolerance."""
+    monkeypatch.setattr("analog_bound_measurements.consumed_input_views", lambda project, deck: {})
+    netlist, template = _bench(tmp_path)
+    elements = calibration.bench_elements(template.read_text(), "two", ["a", "b"])
+    right = calibration.known_value("-vdb(out)", calibration.solve(elements, mode="AC", frequency=1953.125))["known"]
+    wrong = calibration.known_value("-vdb(out)", calibration.solve(elements, mode="AC", frequency=2000.0))["known"]
+    bindings = {"analysis": {"kind": "AC", "points": 20, "start_hz": 1, "stop_hz": 1e7},
+                "measurements": {"psrr": {"analysis": "AC", "expression": "-vdb(out)", "frequency_hz": 1953.125}}}
+    for measured, status in ((right, "PASS"), (wrong, "FAIL")):
+        result = calibration.calibrate_bound_study(tmp_path, netlist, template, bindings, tmp_path / status,
+                                                   _runner(tmp_path, {"psrr": measured}))
+        assert result["status"] == status, result
