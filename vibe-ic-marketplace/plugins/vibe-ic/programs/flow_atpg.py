@@ -798,6 +798,19 @@ def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics)
             + (f" during {found['worst_mode']}" if found.get("worst_mode") else "") + ".")
 
 
+def _pad_binding_project(netlist, config):
+    """The design directory, for a chip whose top has inout pins: the grading bench then drives
+    the receiver pads the declared DUT binding names as inputs. None otherwise (no binding read)."""
+    import production_test_fault_grade as grader
+    try:
+        ports, _ = grader.top_ports(Path(netlist).read_text(), config["DESIGN_NAME"])
+    except (OSError, ValueError):
+        return None
+    if any(port["direction"] == "inout" for port in ports) and config.get("DESIGN_DIR"):
+        return Path(config["DESIGN_DIR"])
+    return None
+
+
 _FUNCTIONAL_PATTERNS_MISSING = ("The functional production pattern set was not fault-graded natively; "
                                 "see the Icarus.ProductionTestFaultGrade step.")
 
@@ -837,6 +850,9 @@ def _functional_pattern_replay(project, directory, *, state, config):
         try:
             netlist_text = Path(str(state["nl"])).read_text()
             ports, _ = grader.top_ports(netlist_text, config["DESIGN_NAME"])
+            if any(port["direction"] == "inout" for port in ports):
+                ports = grader.logical_ports(ports, native.declared_dut_binding(
+                    Path(project), None, netlist_text).get("input_ports") or {})
             if not traces[0].get("sdc"):
                 raise ValueError("the replay has no declared SDC tester timing")
             sdc = Path(traces[0]["sdc"])
@@ -921,7 +937,7 @@ def _functional_pad_parametric(work, traces, ports, sdc, clocks, *, state, confi
     stub_file = folder / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     replay = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
-                          folder / "replay", golden_only=True)
+                          folder / "replay", golden_only=True, project=_pad_binding_project(simulated, config))
     free = replay.get("fault_free") or {}
     if replay.get("status") != "PASS" or free.get("mismatches") or not free.get("checks"):
         step.update(ran=True, exit_code=1 if replay.get("status") == "FAIL" else None,
@@ -1092,7 +1108,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     logic = grader.liberty_logic(libraries)
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
-                          jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf)
+                          jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
+                          project=_pad_binding_project(simulated, config))
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",

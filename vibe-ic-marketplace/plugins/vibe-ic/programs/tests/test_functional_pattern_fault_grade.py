@@ -423,3 +423,58 @@ def test_a_flop_with_a_second_set_reset_pin_is_not_released_at_its_first_edge():
                                     "asynchronous_inputs": {"RN", "SETN"}}}
     two = _seq("BUF ob (.I(n), .Z(q));", "DFFRS f0 (.CLK(ck), .D(d), .RN(a), .SETN(a), .Q(n));")
     assert grader.reset_held_flops(two, "chip", ["f0.RN sa1", "f0.SETN sa1"], logic) == {}
+
+
+def test_receiver_pads_declared_as_inputs_are_input_pins_of_the_program(tmp_path):
+    pads = [{**port, "direction": "inout"} if port["direction"] == "input" else port for port in PORTS]
+    with pytest.raises(ValueError, match="bidirectional"):
+        grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)], pads, SDC, {"clk": 10e-9})
+    with pytest.raises(ValueError, match="bidirectional"):
+        grader.functional_program([_vcd(tmp_path / "a.vcd.gz", STIMULUS)],
+                                  grader.logical_ports(pads, {"clk": 1, "rst": 1}), SDC, {"clk": 10e-9})
+    trace = [_vcd(tmp_path / "b.vcd.gz", STIMULUS)]
+    assert grader.functional_program(trace, grader.logical_ports(pads, {"clk": 1, "rst": 1, "d": 2}),
+                                     SDC, {"clk": 10e-9}) == grader.functional_program(trace, PORTS, SDC, {"clk": 10e-9})
+
+
+INOUT_NETLIST = NETLIST.replace("input clk;", "inout clk;").replace("input rst;", "inout rst;").replace(
+    "input [1:0] d;", "inout [1:0] d;")
+
+
+def _bound_chip_project(root):
+    """A design directory with the chip producer's records: the core's logical ports and the wrapper."""
+    chip = root / "work/flow/chip"
+    chip.mkdir(parents=True)
+    (root / "core.v").write_text("module core (input clk, input rst, input [1:0] d, output q); endmodule\n")
+    (chip / "config.json").write_text(json.dumps({"DESIGN_NAME": "chip", "VERILOG_FILES": [str(root / "core.v")]}))
+    (chip / "preparation.json").write_text(json.dumps({"pads": {}, "ports": [
+        {"name": "clk", "direction": "input", "width": 1}, {"name": "rst", "direction": "input", "width": 1},
+        {"name": "d", "direction": "input", "width": 2}, {"name": "q", "direction": "output", "width": 1}]}))
+    (chip / "wrapper.v").write_text("module chip (clk, rst, d, q);\n  inout clk;\n  inout rst;\n  inout [1:0] d;\n"
+                                    "  output q;\n  core u_core (.clk(clk), .rst(rst), .d(d), .q(q));\nendmodule\n")
+    return root
+
+
+def test_receiver_pads_are_graded_through_the_declared_binding_in_icarus(tmp_path):
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("needs Icarus")
+    import flow_atpg
+    results = {}
+    for name, netlist in (("pads", INOUT_NETLIST), ("plain", NETLIST)):
+        root = tmp_path / name
+        project = _bound_chip_project(root)
+        (root / "cells.v").write_text(MODELS)
+        (root / "chip.v").write_text(netlist)
+        ports, _ = grader.top_ports(netlist, "chip")
+        bound = flow_atpg._pad_binding_project(root / "chip.v", {"DESIGN_NAME": "chip", "DESIGN_DIR": str(project)})
+        assert (bound is not None) == (name == "pads")
+        program, _ = grader.functional_program([_vcd(root / "a.vcd.gz", STIMULUS)],
+                                               grader.logical_ports(ports, {"clk": 1, "rst": 1, "d": 2}),
+                                               SDC, {"clk": 10e-9})
+        (root / "program.json").write_text(json.dumps(program))
+        results[name] = grader.grade(root / "chip.v", "chip", [root / "cells.v"], root / "program.json",
+                                     root / "work", jobs=2, logic=LOGIC, fresh=True, project=bound)
+    pads, plain = results["pads"], results["plain"]
+    assert pads["compile_exit"] == 0 and pads["status"] == "PASS", pads
+    assert pads["fault_free"]["mismatches"] == 0
+    assert set(pads["classes"]["detected"]) == set(plain["classes"]["detected"])

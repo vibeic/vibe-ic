@@ -522,6 +522,14 @@ def _trace(path, scope):
     return Decimal(match[1]) * Decimal(_PS[match[2]]), names, changes, now or 0
 
 
+def logical_ports(ports, inputs):
+    """The chip pins as the tester sees them: an inout pin that the declared DUT binding
+    names as a logical input (a receiver pad whose model is bidirectional; the grading
+    bench drives it the same way) is an input pin. Every other pin is unchanged."""
+    return [{**port, "direction": "input"} if port["direction"] == "inout" and port["name"] in inputs else port
+            for port in ports]
+
+
 def functional_program(traces, ports, sdc_text, clocks_s):
     """The functional production pattern set as a tester program at the chip pins.
 
