@@ -834,3 +834,14 @@ belonged to the access itself (no lane selected for a misaligned store).
 Simulation settles an X-valued branch condition on one side. A replay that does
 not reproduce the X is not evidence that the design is clean, and the replay
 never changes the proof status. A fix is judged only by rerunning the proof.
+
+## Captured rule — X-after-reset: prove the stronger flop-known property first
+
+The outputs-only X-after-reset property is true but not inductive on a design
+whose flops are all reset, so PDR must rediscover one invariant per flop bit.
+`formal_x_after_reset.prove` first asserts every output and every flop known
+and proves it by k-induction; that PASS decides, because it implies the
+outputs-only property. Any other result (FAIL, UNKNOWN, an encode error) gives
+no verdict, and the unchanged outputs-only proof decides; an unreset flop that
+never reaches an output is still not a failure. An undriven net is X: it never
+yields a PASS. Do not shorten the outputs-only proof to get a verdict.

@@ -311,3 +311,12 @@ This establishes the topology cause, not a silicon voltage measurement or
 whole-chip ESD/latch-up closure. Keep the actual generated and routed chip's
 native results when deciding whether to adopt a tie-sharing optimization;
 the diagnostic alone does not qualify that implementation.
+
+## Captured rule — a CVC rail named by an instance pin takes the maximum the documents give that pin
+
+Magic names a pad-ring supply net with no top-level label by an instance pin
+(`/<inst>/<PIN>`). The declared-maximum CVC rerun binds such a rail by its pin
+name to the documents' maximum for that pin, and only to a maximum not below the
+rail's own nominal (`signoff_inputs.declared_supply_maxima`); a rail no
+declaration names stays NOT_MEASURED. Pin names match as whole tokens, so check
+the exact spelling and case the documents and the netlist use.

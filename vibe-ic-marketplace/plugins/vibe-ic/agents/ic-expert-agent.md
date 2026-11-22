@@ -3613,6 +3613,53 @@ calling it undetectable. Pad parametric measurements (input leakage, output
 levels) are tester patterns and count toward pad faults. Before arguing a fault
 untestable, add functional patterns that exercise it; untestable is claimed only
 from an engine proof, otherwise the fault stays undetected.
+That proof is `sequential_untestable_proof.py` (good/faulty miter of the final
+netlist, the test set's own first cycle, ABC `dprove`); read its per-fault
+verdicts, and treat a run whose detected control faults lack a counterexample
+as no proof. A receiver pad that the chip boundary declares `inout` (its pad
+model is bidirectional) is graded as the input the declared DUT binding names,
+through that same binding; never relabel a pin by hand.
+
+### Skill: a declared coverage target is the requirement; scan is the means
+
+A declared stuck-at coverage target is what the chip must meet; scan is one
+way to meet it. "No DFT requested" means not requested, not forbidden. When the
+graded functional-only coverage cannot reach the target, the IC expert adds
+scan as a recorded implementation decision
+(`plugin_output/implementation_decisions.json`, read by the L20 extractor) and
+it is disclosed on the row. A document that forbids scan, or that declares its
+own chain or test access port, wins over the record. The target and the native
+grade against it are unchanged by the decision.
+
+### Skill: supply sequencing is judged per intermediate state
+
+Silence in a PDK or library about off-power tolerance is not tolerance; only a
+cited sentence clears a crossing. Every intermediate supply state of a power-up
+and a power-down is judged by its unprotected domain crossings (back-power into
+an off cell, floating inputs of a powered one) — `power_sequencing_states.py`
+counts them; read its result. A chip without fail-safe pads needs a datasheet
+power-sequencing requirement: the supply order, and every input held at 0 V while
+any supply is off. That is a standard mixed-signal integration choice; when the
+documents state none, record it as ours and disclose it, never as a document
+citation.
+
+### Skill: limits come from declarations; applicability comes from the inputs
+
+Where the input is silent on a bound, the IC expert may declare one only when
+professional practice defines it without an arbitrary number (bit-exact equality
+against an ideal reference, or a standard's own definition). Declare it in the
+design input as a disclosed decision with its source. Never loosen an existing
+limit and never invent a tolerance; otherwise a row whose `limit_from` resolves
+to no declared bound stays NOT_MEASURED. A feature the design has but the chip
+level turns off is NOT_APPLICABLE only when an input document or the upstream
+top configuration turns it off; otherwise it stays on and is measured.
+
+### Skill: when the best method is unknown, search before deciding
+
+First search the web and GitHub for the professional method or tool, then
+capture it: a method becomes a plugin program or the skill that step's agent
+reads; a tool goes into vibeic-eda through the fork-gatekeeper handoff. "Tool
+gap" and "don't know" are never conclusions.
 
 ### Skill: an all-X tester replay is first a question about the shipped vectors
 

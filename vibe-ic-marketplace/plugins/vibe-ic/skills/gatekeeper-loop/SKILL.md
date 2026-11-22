@@ -117,3 +117,19 @@ annotation, refused record) and the program refuses it. A test that needs a
 simulator runs in the EDA image; a test skipped on the host because the tool is
 absent is not proof. Read the tool's error records too: accepting a run because
 some delay or value was applied, while errors were ignored, over-credits.
+
+## Captured rule — fail-open patterns to hunt before a row moves toward PASS
+
+Each of these turned a change into a silent PASS path; ask for a negative test
+that exercises it:
+- an empty allow-table or tolerance list that makes every design pass (silence
+  must clear nothing);
+- a bound change that also moves the case, deck or instant that decides the
+  verdict (the deciding path must stay main's);
+- an abstract or black-box view that drops every supply pin, so the cell looks
+  always on or unconnected;
+- power-up-only wording or states that leave power-down unchecked;
+- a control or option that never reaches the engine that decides (prove the
+  deciding stage consumed it);
+- a literal pin or net name (case, spelling, hierarchy) that silently disables
+  the fix on real netlists.
