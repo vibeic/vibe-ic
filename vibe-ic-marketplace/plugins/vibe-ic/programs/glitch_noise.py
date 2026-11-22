@@ -2213,34 +2213,36 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
         lag[agg["net"]] = tau * math.log(2)  # the deck's edge reaches 50 % this long after it starts
     nodes = list(dict.fromkeys([root, *(r["node"] for r in case["receivers"])]))
     shared = charge_sharing_terms(case, spef["nets"][case["net"]]) if stepped else {}
-    totals = {}
+    totals, place = {}, {}  # place: main's linear totals, which pick the deck's instant and receiver
     for node in nodes:
-        total, older = [0.0] * n, 0.0
+        total, rest, older, lift = [0.0] * n, [0.0] * n, 0.0, 0.0
         for agg in case["aggressors"]:
             series = [max(v, 0.0) for v in h[agg["net"]][node][:n]]
             series += [series[-1]] * (n - len(series))
             older += abs(h[agg["net"]][node][-1])
             if agg["net"] in stepped:  # at every instant, never below its linear peak
-                older += max(shared.get(agg["net"], 0.0), LINEAR_ALLOWANCE * max(series))
-                continue
+                lift += max(shared.get(agg["net"], 0.0), LINEAR_ALLOWANCE * max(series))
             span = spans[agg["net"]]
             if span is None:
-                peak = max(series)
-                total = [x + peak for x in total]
-                continue
-            # edge start times allowed: [lo - lag, hi - lag] mod period; age u = tau - start
-            low = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
-            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
-            best = _circular_window_max(series, 0, min(width, n - 1))
-            # best[i] = max(series[i - width .. i]); shift so tau index t uses ages t - start
-            total = [x + best[(i - low) % n] for i, x in enumerate(total)]
-        totals[node] = [LINEAR_ALLOWANCE * x + older for x in total]
+                term = [max(series)] * n
+            else:
+                # edge start times allowed: [lo - lag, hi - lag] mod period; age u = tau - start
+                low = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
+                width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+                best = _circular_window_max(series, 0, min(width, n - 1))
+                # best[i] = max(series[i - width .. i]); shift so tau index t uses ages t - start
+                term = [best[(i - low) % n] for i in range(n)]
+            total = [x + y for x, y in zip(total, term)]
+            if agg["net"] not in stepped:
+                rest = [x + y for x, y in zip(rest, term)]
+        place[node] = [LINEAR_ALLOWANCE * x + older for x in total]
+        totals[node] = [LINEAR_ALLOWANCE * x + older + lift for x in rest]
     receivers = [r for r in case["receivers"] if r.get("margin_v")]
     if not receivers:
         return None, "no receiver margin"
-    worst = max(receivers, key=lambda r: max(totals[r["node"]]) / r["margin_v"])
+    worst = max(receivers, key=lambda r: max(place[r["node"]]) / r["margin_v"])
     ratio = max(totals[worst["node"]]) / worst["margin_v"]
-    index = totals[worst["node"]].index(max(totals[worst["node"]]))
+    index = place[worst["node"]].index(max(place[worst["node"]]))
     instant = index * dt
     offsets, ages = {}, {}
     for agg in case["aggressors"]:
