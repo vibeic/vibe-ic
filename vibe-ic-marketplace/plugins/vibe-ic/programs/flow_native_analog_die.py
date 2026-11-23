@@ -305,6 +305,12 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        reports=result.get("reports", []), ran=result.get("ran", False),
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
+    if name == "antenna_checks" and "klayout__antenna_error__count" in state.metrics:
+        # An unset antenna runset emits no count. The checker must not grade
+        # a count from the incoming State in place of the current tool result.
+        metrics = dict(state.metrics)
+        del metrics["klayout__antenna_error__count"]
+        state = type(state)(state, metrics=metrics)
     return _native(project, directory, NATIVE[name], route, state, config)
 
 

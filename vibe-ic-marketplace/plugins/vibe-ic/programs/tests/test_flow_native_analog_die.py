@@ -29,7 +29,7 @@ def test_missing_products_need_no_hand_authored_step_input(tmp_path, monkeypatch
 @pytest.mark.parametrize('name', sorted(die.NATIVE))
 @pytest.mark.parametrize('status', ['PASS', 'FAIL', 'NOT_MEASURED'])
 def test_each_native_connection_uses_captured_state_and_preserves_result(tmp_path, monkeypatch, name, status):
-    state, config = object(), {'PDK': 'native-process'}
+    state, config = SimpleNamespace(metrics={}), {'PDK': 'native-process'}
     calls = []
     def native(project, directory, tool, route, captured, settings):
         calls.append((tool, captured, settings))
@@ -110,6 +110,44 @@ def test_die_physical_counts_are_judged_by_librelanes_own_checker(row, producer,
     assert stock.index(producer) < stock.index(checker)
     steps = die.NATIVE[row]['steps']
     assert steps.index(checker) == steps.index(producer) + 1
+
+
+@pytest.mark.parametrize("prior,current,openroad,expected", [
+    (0, {}, 0, "NOT_MEASURED"),
+    (4, {}, 0, "NOT_MEASURED"),
+    (0, {}, 2, "FAIL"),
+    (4, {"klayout__antenna_error__count": 0}, 0, "PASS"),
+    (0, {"klayout__antenna_error__count": 3}, 0, "FAIL"),
+])
+def test_antenna_only_grades_counts_emitted_for_this_layout(
+        tmp_path, monkeypatch, prior, current, openroad, expected):
+    import flow_engine as engine
+
+    class State(dict):
+        def __init__(self, views, *, metrics):
+            super().__init__(views)
+            self.metrics = metrics
+
+    def native(project, directory, tool, route, state, config):
+        assert state["gds"] == "current.gds"
+        assert state.metrics["unrelated"] == 11
+        # A native KLayout no-op emits no metrics. Its MetricChecker reads
+        # the State, which normally also contains metrics from earlier rows.
+        counts = {**state.metrics, **current}
+        return die._result("native tools", ran=True, status="PASS", metrics={
+            **counts, "antenna__violating__nets": openroad, "antenna__violating__pins": openroad,
+        })
+
+    monkeypatch.setattr(die, "_native", native)
+    stale = State({"gds": "current.gds"}, metrics={"klayout__antenna_error__count": prior, "unrelated": 11})
+    result = die.execute("antenna_checks", tmp_path, tmp_path / "work", None,
+                         state=stale, config={"PDK": "native-process"}, route={"delivery_target": "gds"})
+    checks = next(row["checks"] for row in engine.read_json(engine.TABLE)["steps"]
+                  if row["name"] == "antenna_checks")
+    features = {"physical": True, "analog_physical": True, "digital_physical": False}
+    measured = engine.measure(checks, result["metrics"], {}, features)
+    assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), measured) == expected
+    assert stale.metrics["klayout__antenna_error__count"] == prior
 
 
 A18 = "analog_top_interconnect_pads_and_power"
