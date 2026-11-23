@@ -1,0 +1,189 @@
+"""A ring rail is bonded only when every one of its ring tracks is joined.
+
+MEASURED (Subservient IC x sky130A, image 0.5.7): the IO ring carries VSSA on
+two tracks that are one LEF pin and one model pin but separate metal in every
+ring slice and every non-VSSA supply pad. The plan bonded VSSA through a
+connector slice that joins only the lower track, so the upper track floated
+(LVS net with 750 VSSA pins). The planner now asks the PDK GDS which ring
+tracks each master joins (`measure_ring_track_joins`) and schedules the PDK
+supply cell that joins them all. The GDS measurement is mocked here.
+"""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+import pytest
+
+PROG = Path(__file__).resolve().parents[1]
+if str(PROG) not in sys.path:
+    sys.path.insert(0, str(PROG))
+
+import io_pad_chip_top_gen as G  # noqa: E402
+
+P, GND, CONN = "lib__core_power", "lib__core_ground", "lib__connector"
+JOINER, PARTIAL, EXTRA_PIN = "lib__rail_joiner", "lib__rail_partial", "lib__rail_unclamped"
+RAILS = {"VCCD": "POWER", "VSSD": "GROUND", "VDDA": "POWER", "VSSA": "GROUND"}
+
+
+def _roles(bond, use, *extra):
+    roles = {rail: ("INOUT", u) for rail, u in RAILS.items()}
+    roles[bond] = ("INOUT", use)
+    roles.update({pin: ("INOUT", "POWER") for pin in extra})
+    return roles
+
+
+def _cell(bond, use, fed, *extra):
+    return {"bond": bond, "use": use, "fed": fed, "how": "series resistor in the PDK netlist",
+            "uses": {pin: u for pin, (_d, u) in _roles(bond, use, *extra).items()}}
+
+
+PIN_ROLES = {P: _roles("VCCD_PAD", "POWER"), GND: _roles("VSSD_PAD", "GROUND"),
+             CONN: {"VDDA": ("INOUT", "POWER"), "VSSA": ("INOUT", "GROUND")},
+             JOINER: _roles("VSSA_PAD", "GROUND"), PARTIAL: _roles("VSSA_PAD", "GROUND"),
+             EXTRA_PIN: _roles("VSSA_PAD", "GROUND", "DRN")}
+TRACKS = {"VSSA": [[["met4", 34.7, 38.15], ["met5", 34.8, 38.05]], [["met5", 45.7, 54.7]]],
+          "VDDA": [[["met4", 12.9, 16.35]], [["met5", 13.0, 16.25]]],
+          "VCCD": [[["met5", 6.95, 11.4]]]}
+JOINS = {P: {"VSSA": [[0], [1]], "VDDA": [[0, 1]], "VCCD": [[0]]},
+         GND: {"VSSA": [[0], [1]], "VDDA": [[0, 1]], "VCCD": [[0]]},
+         CONN: {"VSSA": [[0]], "VDDA": [[0]]},
+         JOINER: {"VSSA": [[0, 1]], "VDDA": [[0, 1]]},
+         PARTIAL: {"VSSA": [[0], [1]], "VDDA": [[0, 1]]},
+         EXTRA_PIN: {"VSSA": [[0, 1]], "VDDA": [[0, 1]]}}
+
+
+def _pair():
+    return [{"kind": "power", "master": P, "terminal": "VCCD_PAD", "is_supply_pad": True,
+             "derivation": {"fed_rail": "VCCD"}},
+            {"kind": "ground", "master": GND, "terminal": "VSSD_PAD", "is_supply_pad": True,
+             "derivation": {"fed_rail": "VSSD"}}]
+
+
+def _plan(*, vssa_path=True):
+    return {"core_rails_on_ring": {"power": "VCCD", "ground": "VSSD"},
+            "ring_rails_unbound": {P: ["VDDA", "VSSA"], GND: ["VDDA", "VSSA"]},
+            "supplemental_supply_pads": [],
+            "ring_connectors": [{"master": CONN, "is_ring_connector": True,
+                                 "rail_bridges": [["VSSA", "VSSD"]]}],
+            "ring_rail_bond_paths": ({"VSSA": {"master": GND, "bond": "VSSD_PAD",
+                                               "source_rail": "VSSD", "via_rail": "VSSD",
+                                               "connector_master": CONN}}
+                                     if vssa_path else {}),
+            "ring_rails_without_bond": [] if vssa_path else ["VSSA"]}
+
+
+def _library(*masters, primary=()):
+    cells = {P: _cell("VCCD_PAD", "POWER", "VCCD"), GND: _cell("VSSD_PAD", "GROUND", "VSSD"),
+             JOINER: _cell("VSSA_PAD", "GROUND", "VSSA"),
+             PARTIAL: _cell("VSSA_PAD", "GROUND", "VSSA"),
+             EXTRA_PIN: _cell("VSSA_PAD", "GROUND", "VSSA", "DRN")}
+    return {"primary": [P, GND, *primary],
+            "cells": {m: c for m, c in cells.items() if m in (P, GND, *masters)}}
+
+
+def _measure(tracks=TRACKS, joins=JOINS, calls=None):
+    def measure(masters):
+        if calls is not None:
+            calls.append(list(masters))
+        return {"filler": "lib__slice", "method": "mock",
+                "tracks": copy.deepcopy(tracks),
+                "joins": {m: copy.deepcopy(joins[m]) for m in masters if m in joins},
+                "masters_without_gds": [m for m in masters if m not in joins]}
+    return measure
+
+
+def _run(plan, library, measure):
+    pair = _pair()
+    G._join_ring_tracks(pair, plan, PIN_ROLES, library, {}, measure)
+    return plan
+
+
+def test_rail_with_two_tracks_joined_only_by_a_candidate_schedules_that_pad():
+    calls = []
+    plan = _run(_plan(), _library(JOINER, PARTIAL, EXTRA_PIN), _measure(calls=calls))
+    assert calls == [sorted({P, GND, CONN, JOINER, PARTIAL, EXTRA_PIN})]
+    added = plan["supplemental_supply_pads"]
+    assert [entry["master"] for entry in added] == [JOINER]
+    entry = added[0]
+    assert entry["terminal"] == "VSSA_PAD" and entry["port"] == "VSSA"
+    assert entry["supply_connections"] == {"VSSA_PAD": "VSSA", "VSSA": "VSSA"}
+    assert entry["derivation"]["fed_rail"] == "VSSA"
+    assert entry["derivation"]["ring_track_join"]["joins"] == [[0, 1]]
+    record = plan["ring_track_joins"]["VSSA"]
+    assert record["joined"] is True and record["added"] == JOINER
+    assert "does not bind" in record["candidates"][EXTRA_PIN]
+    assert "stay split" in record["candidates"][PARTIAL]
+    assert plan["ring_rails_split"] == []
+    # the connector path that already bonded the lower track is kept
+    assert plan["ring_rail_bond_paths"]["VSSA"]["connector_master"] == CONN
+    G.require_joined_ring_tracks(plan)
+
+
+def test_rail_already_joined_by_a_scheduled_master_adds_nothing():
+    joins = copy.deepcopy(JOINS)
+    joins[GND]["VSSA"] = [[0, 1]]
+    plan = _run(_plan(), _library(JOINER), _measure(joins=joins))
+    assert plan["supplemental_supply_pads"] == []
+    assert plan["ring_track_joins"]["VSSA"]["joined"] is True
+    assert plan["ring_track_joins"]["VDDA"]["joined"] is True
+    assert "added" not in plan["ring_track_joins"]["VDDA"]
+
+
+def test_single_track_rail_is_unchanged():
+    tracks = dict(TRACKS, VSSA=[[["met5", 34.8, 38.05]]])
+    plan = _run(_plan(), _library(JOINER), _measure(tracks=tracks))
+    assert plan["supplemental_supply_pads"] == []
+    assert "VSSA" not in plan["ring_track_joins"]
+    assert "VCCD" not in plan["ring_track_joins"]
+    assert plan["ring_rails_split"] == []
+
+
+def test_no_joiner_is_recorded_and_refused_not_silently_passed():
+    plan = _run(_plan(), _library(PARTIAL, EXTRA_PIN), _measure())
+    assert plan["supplemental_supply_pads"] == []
+    assert plan["ring_rails_split"] == ["VSSA"]
+    assert plan["ring_track_joins"]["VSSA"]["joined"] is False
+    with pytest.raises(G.Refusal) as exc:
+        G.require_joined_ring_tracks(plan)
+    assert exc.value.rule == "RING_RAIL_TRACKS_SPLIT" and "VSSA" in exc.value.message
+    with pytest.raises(G.Refusal) as exc:
+        G.require_bonded_ring_rails(plan)
+    assert exc.value.rule == "RING_RAIL_TRACKS_SPLIT"
+
+
+def test_two_qualifying_cells_are_not_picked_by_order_unless_one_is_pdk_declared():
+    joins = dict(JOINS, **{PARTIAL: {"VSSA": [[0, 1]]}})
+    plan = _run(_plan(), _library(JOINER, PARTIAL), _measure(joins=joins))
+    assert plan["ring_rails_split"] == ["VSSA"]
+    assert plan["supplemental_supply_pads"] == []
+    plan = _run(_plan(), _library(JOINER, PARTIAL, primary=[PARTIAL]), _measure(joins=joins))
+    assert [e["master"] for e in plan["supplemental_supply_pads"]] == [PARTIAL]
+
+
+def test_a_joiner_that_bonds_an_unbonded_rail_records_its_bond_path():
+    plan = _run(_plan(vssa_path=False), _library(JOINER), _measure())
+    assert plan["ring_rail_bond_paths"]["VSSA"] == {
+        "master": JOINER, "bond": "VSSA_PAD", "basis": "series resistor in the PDK netlist"}
+    assert plan["ring_rails_without_bond"] == []
+
+
+def test_measurer_names_missing_inputs_instead_of_measuring(tmp_path):
+    measure, gap = G.ring_track_measurer(
+        gds_paths=[], layer_map=tmp_path / "absent.map", tech_lefs=[],
+        fillers=["lib__slice"], sizes={}, pin_ports={}, pin_roles={})
+    assert measure is None
+    assert "IO GDS" in gap and "layer map" in gap and "technology LEF" in gap
+
+
+def test_track_components_merge_overlapping_groups():
+    assert G._track_components(4, [[0, 2], [2, 3]]) == [[0, 2, 3], [1]]
+
+
+def test_a_filler_port_no_scheduled_member_carries_is_not_a_ring_track():
+    tracks = dict(TRACKS, VSSA=TRACKS["VSSA"] + [[["met5", 173.75, 197.965]]])
+    plan = _run(_plan(), _library(JOINER), _measure(tracks=tracks))
+    assert [e["master"] for e in plan["supplemental_supply_pads"]] == [JOINER]
+    assert plan["ring_track_joins"]["VSSA"]["carried_tracks"] == [0, 1]
+    assert plan["ring_rails_split"] == []

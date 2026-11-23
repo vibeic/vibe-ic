@@ -485,6 +485,19 @@ def discover_io_netlists(pdk_root: Optional[str] = None,
     return list(out.values())
 
 
+def discover_io_gds(pdk_root: Optional[str] = None,
+                    pdk: Optional[str] = None, reader=None) -> List[Path]:
+    """The IO library's GDS views, the `gds/` sibling of its `lef/` directory
+    (the same distribution convention `discover_io_netlists` uses)."""
+    out: Dict[str, Path] = {}
+    for lef in discover_io_lefs(pdk_root, pdk, reader=reader):
+        d = lef.parent.parent / "gds"
+        if _ask(d, "is_dir", reader=reader):
+            for q in _ask(d, "glob", "*.gds", reader=reader):
+                out.setdefault(str(q), Path(q))
+    return sorted(out.values())
+
+
 def parse_spice_subckts(text: str, *, preserve_parameters: bool = False,
                         reject_duplicates: bool = False
                         ) -> Dict[str, Tuple[List[str], List[List[str]]]]:

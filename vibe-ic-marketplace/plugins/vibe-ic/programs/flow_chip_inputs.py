@@ -610,6 +610,14 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     power = str((native.get("VDD_NETS") or [_required(native, "VDD_PIN")])[0])
     ground = str((native.get("GND_NETS") or [_required(native, "GND_PIN")])[0])
     core_libs = _paths(_required(native, "LIB"))
+    # Every ring track of a multi-rail ring must be joined to its bond in
+    # metal (PDK GDS); without the IO GDS/layer map/tech LEF nothing is measured.
+    track_measure, _track_gap = electrical.ring_track_measurer(
+        gds_paths=_paths(native.get("PAD_GDS")),
+        layer_map=electrical.klayout_layer_map(native, library["root"], library["pdk"]),
+        tech_lefs=library.get("tech_lefs") or [], fillers=list(native.get("PAD_FILLERS") or []),
+        sizes=library["sizes"], pin_ports=library.get("pin_ports") or {}, pin_roles=library["roles"])
+
     def resolve(connectors=()):
         def io_libraries():
             from libparse import LibertyParser
@@ -633,7 +641,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             core_library=core_library,
             ring_implementation={"connector_masters": list(connectors)},
             verilog_models=library["verilog"], verilog_defines=defines,
-            verilog_include_dirs=include_dirs)
+            verilog_include_dirs=include_dirs,
+            ring_track_joins=track_measure)
 
     _, defines, include_dirs = electrical.io_model_context(native)
     pair, plan, _ = resolve()
@@ -651,6 +660,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
+    electrical.require_joined_ring_tracks(plan)
     supplemental = list(plan.get("supplemental_supply_pads") or [])
     connectors = list(plan.get("ring_connectors") or [])
     supply = pair + supplemental + connectors
