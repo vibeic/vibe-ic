@@ -502,7 +502,8 @@ def test_native_covers_of_an_implication_shape_find_its_antecedent(tmp_path, exp
     model = tmp_path / "design.il"
     subprocess.run(["yosys", "-q", "-p", f"read_verilog -formal {tmp_path / 'chk.sv'}; prep -top chk; "
                     f"write_rtlil {model}"], check=True, cwd=tmp_path)
-    src = next(match[1] for match in re.finditer(r'attribute \\src "([^"]+)"\n\s*cell \$check', model.read_text()))
+    src = next(cell["attrs"]["\\src"] for body in N._rtlil_modules(model.read_text()).values()
+               for cell in body["cells"] if cell["type"] in ("$check", "$assert"))
     record = N.antecedent(Commands(tmp_path), tmp_path, model, src, "[options]\nmode prove\ndepth 4\n")
     assert len(record.get("covers") or []) == 2, record
     assert record["reached"] is reached, record
