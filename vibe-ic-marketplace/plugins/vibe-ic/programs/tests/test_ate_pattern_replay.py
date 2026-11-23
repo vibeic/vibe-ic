@@ -176,6 +176,23 @@ def test_shipped_replay_refuses_replaced_pattern_files(tmp_path, monkeypatch, da
     assert out["metrics"]["shipped_pattern_replay_checks"] == 0
 
 
+@pytest.mark.parametrize("summary", ["", "REPLAY_RESULT checks=2 mismatches=0", "REPLAY_RESULT checks=NaN mismatches=0"])
+def test_shipped_replay_preserves_native_timing_violation(tmp_path, monkeypatch, summary):
+    rows, out = _run_shipped_replay(
+        tmp_path, monkeypatch, ["1", "0"], "Timing violation: bench.dut.u $setup at 1000\n" + summary,
+    )
+    assert [row["status"] for row in rows] == ["FAIL"]
+    assert out["metrics"]["shipped_pattern_replay_mismatches"] == 0
+    assert out["metrics"]["shipped_pattern_replay_timing_violations"] == 1
+    assert _final(monkeypatch, out, errors=None)["metrics"]["final_pattern_good_machine_errors"] == 1
+
+
+def test_shipped_replay_reports_missing_corner_under_the_pattern_name(tmp_path, monkeypatch):
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"], "", damaged="missing-sdf")
+    assert [(row["case"], row["status"]) for row in rows] == [("t", "NOT_MEASURED")]
+    assert out["status"] == "NOT_MEASURED"
+
+
 def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None):
     import json as _json
     import types
@@ -187,7 +204,7 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
             pass
 
         def run(self, cmd, cwd=None):
-            out = f"SDF INFO: x: Putting delay: 1\n{transcript}\n"
+            out = f"SDF INFO: x.sdf:1: Putting delay: 1.000000 for index 0\n{transcript}\n"
             return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(flow_native_adapters, "Commands", FakeCommands)
@@ -205,7 +222,9 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
     header_path.write_text(_json.dumps(header))
     ate = {"patterns": [{"case": "t", "path": str(header_path), "sha256": sha256_file(header_path)}],
            "not_converted": [], "excluded": []}
-    if damaged == "missing-header":
+    if damaged == "missing-sdf":
+        (tmp_path / "chip.sdf").rename(tmp_path / "absent.sdf")
+    elif damaged == "missing-header":
         header_path.rename(tmp_path / "absent.json")
     elif damaged == "wrong-header":
         header_path.write_text(_json.dumps({**header, "timescale": "1ns"}))

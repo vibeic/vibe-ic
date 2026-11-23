@@ -1548,10 +1548,14 @@ def final_patterns(project, directory, *, state, config, route=None):
     metrics.update(shipped["metrics"])
     base_errors = metrics.pop("final_pattern_good_machine_errors", None)
     shipped_errors = shipped["metrics"].get("shipped_pattern_replay_mismatches")
-    observed = sum(count for count in (base_errors, shipped_errors) if type(count) is int and count > 0)
+    timing_errors = shipped["metrics"].get("shipped_pattern_replay_timing_violations", 0)
+    observed = sum(count for count in (base_errors, shipped_errors, timing_errors)
+                   if type(count) is int and count > 0)
+    result["ran"] = result.get("ran", False) or any(step.get("ran") for step in shipped["native_steps"])
     if observed or (shipped["status"] == "MEASURED"
                     and type(base_errors) is int and base_errors == 0
-                    and type(shipped_errors) is int and shipped_errors == 0):
+                    and type(shipped_errors) is int and shipped_errors == 0
+                    and type(timing_errors) is int and timing_errors == 0):
         metrics["final_pattern_good_machine_errors"] = observed
     result["native_steps"] = [*result.get("native_steps", []), *shipped["native_steps"]]
     result["reports"] = [*result.get("reports", []), *shipped["reports"]]
@@ -1603,9 +1607,13 @@ def _final_patterns(project, directory, *, state, config):
     scan_detail = _scan_mode_power(project, directory, timed_steps, state=state, config=config, metrics=metrics)
     graded, graded_steps, graded_detail = _production_test_grading(project, directory, state=state, config=config)
     metrics.update(graded)
-    if timed.get("stil_timed_replay_errors") and metrics.get("final_pattern_good_machine_errors") is not None:
-        # The STIL's own good-machine response, replayed with SDF, is part of the same population.
-        metrics["final_pattern_good_machine_errors"] += timed["stil_timed_replay_errors"]
+    if timed.get("stil_timed_replay_errors"):
+        # An observed STIL failure stands when another good-machine replay is incomplete.
+        metrics["final_pattern_good_machine_errors"] = (
+            (metrics.get("final_pattern_good_machine_errors") or 0) + timed["stil_timed_replay_errors"])
+    elif timed_steps and any(item["status"] == "NOT_MEASURED" for item in timed_steps):
+        if metrics.get("final_pattern_good_machine_errors") == 0:
+            metrics.pop("final_pattern_good_machine_errors")
     exports = {str(path) for path in directory.rglob("*.stil")}
     readbacks = [json.loads(path.read_text()) for path in directory.rglob("stil_roundtrip.json")]
     measured = {item["stil"]: item for item in readbacks if item.get("measured") is True}
@@ -1624,7 +1632,7 @@ def _final_patterns(project, directory, *, state, config):
         export_detail = " Native export roundtrip covers only actual produced STIL artifacts: " + ", ".join(metrics["export_roundtrip_models"]) + ". Other fault models are not exported."
     else:
         export_detail = " export roundtrip errors have no native measurement."
-    return {"ran": ran, "exit_code": code, "metrics": metrics,
+    return {"ran": ran or any(step.get("ran") for step in timed_steps), "exit_code": code, "metrics": metrics,
             "reports": [str(manifest), *map(str, directory.rglob("*.json")),
                         *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,

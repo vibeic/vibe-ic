@@ -231,8 +231,14 @@ def run(project, directory, *, state, config, route=None) -> dict:
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound = {}
+    rows, prepared = [], []
     for corner, path in sdfs.items():
-        source = Path(path).read_text()
+        try:
+            source = Path(path).read_text()
+        except (OSError, ValueError) as exc:
+            rows.extend({"case": pattern["case"], "corner": corner, "status": "NOT_MEASURED", "detail": str(exc)}
+                        for pattern in ate["patterns"])
+            continue
         text_bound = native.bind_sdf_model_scopes(source, sources)
         if text_bound != source:
             target = directory / "sdf" / corner / Path(path).name
@@ -241,7 +247,6 @@ def run(project, directory, *, state, config, route=None) -> dict:
             path = str(target)
         bound[corner] = path
     models = [str(simulated), *closure["files"], str(stub_file)]
-    rows, prepared = [], []
     for pattern in ate["patterns"]:
         case = pattern["case"]
         header_path = project / pattern["path"]
@@ -321,16 +326,15 @@ def run(project, directory, *, state, config, route=None) -> dict:
                "sdf_delays_applied": applied, "sdf_errors": errors}
         checks, mismatches = map(int, found.groups()) if found else (0, 0)
         valid_count = 0 <= mismatches <= checks <= expected_checks
-        if applied and not errors and expected_checks and (
-            first_mismatches or (valid_count and mismatches)
-        ):
-            observed = max(mismatches if valid_count else 0, 1)
+        violations = sum(line.startswith("Timing violation:") for line in lines)
+        observed = max(mismatches if valid_count else 0, int(bool(first_mismatches)))
+        if violations or (applied and not errors and expected_checks and observed):
             row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),
                        expected_checks=expected_checks, mismatches=observed,
-                       first_mismatches=first_mismatches[:5])
+                       timing_violations=violations, first_mismatches=first_mismatches[:5])
             if checks != expected_checks or not found or done.returncode or not valid_count:
                 row["detail"] = f"Observed at least {observed} mismatches with an incomplete replay result."
-        elif done is None or done.returncode or not found or not applied or errors:
+        elif done is None or done.returncode or not found or not native.sdf_nonzero_delays(transcript) or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
         elif malformed_mismatch:
@@ -360,7 +364,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
                             for r in rows]
     out["metrics"].update(shipped_patterns_replayed=len(prepared),
                           shipped_pattern_replay_checks=sum(r["checks"] for r in measured),
-                          shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured))
+                          shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured),
+                          shipped_pattern_replay_timing_violations=sum(r.get("timing_violations", 0) for r in measured))
     unmeasured = [r for r in rows if r["status"] == "NOT_MEASURED"]
     out["status"] = "NOT_MEASURED" if unmeasured or not measured else "MEASURED"
     out["detail"] = (f"Shipped ATE patterns ({', '.join(p['case'] for p in ate['patterns'])}) replayed on the "
