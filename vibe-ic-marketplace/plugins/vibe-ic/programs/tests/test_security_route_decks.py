@@ -68,3 +68,24 @@ def test_route_declaration_is_read_on_its_own_route_only(tmp_path, monkeypatch, 
     # A file name the step did not choose is never read.
     forged = flow_security.declared_checks(tmp_path, metrics={"security_declaration_file": "input/docs/spec.md"})
     assert [c["property_id"] for c in forged if "property_id" in c] == ["SHARED"]
+
+
+def test_outside_scope_entries_stay_in_the_row_as_not_applicable(tmp_path):
+    """An excluded countermeasure is listed NOT_APPLICABLE with its reason and source; an exclusion
+    without a readable source stays NOT_MEASURED."""
+    import json
+    verification = tmp_path / "input/verification"
+    verification.mkdir(parents=True)
+    (tmp_path / "input/docs").mkdir()
+    (tmp_path / "input/docs/scope.md").write_text("x\n")
+    (verification / "security_requirements.json").write_text(json.dumps({
+        "documents_reviewed": [{"file": "docs/scope.md", "sections": ["Scope"]}], "quantitative_targets": [],
+        "qualitative_properties": [{"id": "A", "claim": "c", "source": {"file": "docs/scope.md", "section": "Scope"},
+                                    "checks": []}],
+        "outside_scope": [{"id": "X.TIED", "reason": "input tied off by the chip scope",
+                           "source": {"file": "docs/scope.md", "section": "Scope"}},
+                          {"id": "Y.NOSRC", "reason": "no source", "source": {"file": "docs/missing.md"}}]}))
+    checks = {c.get("property_id"): c for c in flow_security.declared_checks(tmp_path, metrics={})}
+    assert checks["X.TIED"]["applicable"] is False and checks["X.TIED"]["reason"] == "input tied off by the chip scope"
+    assert checks["X.TIED"]["metric"] == "security_property:X.TIED"
+    assert "applicable" not in checks["Y.NOSRC"] and "readable cited source" in checks["Y.NOSRC"]["missing"]

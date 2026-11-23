@@ -151,6 +151,19 @@ def declared_checks(project, *, config=None, metrics=None):
             checks.insert(0, original)
     else:
         checks = [original]
+    # A countermeasure the declaration places outside this route's scope stays in the row, NOT_APPLICABLE
+    # with its reason and source; one without a readable source or a reason stays NOT_MEASURED.
+    excluded = declaration.get("outside_scope")
+    for item in excluded if isinstance(excluded, list) else []:
+        item = item if isinstance(item, dict) else {}
+        check = {"metric": _claim_metric(item.get("id", "?")), "operator": "==", "limit": 0,
+                 "when": "requires_security", "property_id": item.get("id"), "reason": item.get("reason"),
+                 "source": item.get("source")}
+        if item.get("id") and item.get("reason") and _source_exists(project, item.get("source")):
+            check["applicable"] = False
+        else:
+            check["missing"] = "An exclusion needs an id, a reason and a readable cited source."
+        checks.append(check)
     if not claims:
         return checks
     evidence = metrics.get("security_property_checks", {})
