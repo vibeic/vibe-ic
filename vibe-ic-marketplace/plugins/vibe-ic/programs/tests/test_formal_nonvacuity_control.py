@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -372,3 +374,136 @@ def test_antecedent_covers_read_a_compact_aliased_dump():
     text, record = N.antecedent_covers(COMPACT_IL, "chk.sv:5.23-5.46")
     assert record["disjuncts"] == ["$priv@1090", "$pub@1081"]
     assert "connect \\EN $pub@1078" in text and text.count("cell $cover") == 2
+
+
+def _shape_il(cells: str, expression: str) -> str:
+    return f"""module \\chk
+  wire input 1 \\clk
+  wire \\req
+  wire \\ack
+  wire \\alt
+  wire \\en
+  wire width 8 \\cnt
+  wire $nack
+  wire $and
+  wire $y
+{cells}  attribute \\src "chk.v:9.3-9.40"
+  cell $check \\a_shape
+    parameter \\FLAVOR "assert"
+    connect \\A {expression}
+    connect \\EN \\en
+  end
+end
+"""
+
+
+NEGATED_CONJUNCTION = _shape_il("""  cell $logic_not $n1
+    connect \\A \\ack
+    connect \\Y $nack
+  end
+  cell $logic_and $a1
+    connect \\A \\req
+    connect \\B $nack
+    connect \\Y $and
+  end
+  cell $logic_not $n2
+    connect \\A $and
+    connect \\Y $y
+  end
+""", "$y")
+
+CONSTANT_ARM_MUX = _shape_il("""  cell $mux $m1
+    parameter \\WIDTH 1
+    connect \\A 1'1
+    connect \\B \\ack
+    connect \\S \\req
+    connect \\Y $y
+  end
+""", "$y")
+
+
+@pytest.mark.parametrize("model", [NEGATED_CONJUNCTION, CONSTANT_ARM_MUX], ids=["not_and", "mux_true_arm"])
+def test_an_implication_not_written_as_an_or_still_covers_its_antecedent(model):
+    # `!(req && !ack)` and `req ? ack : 1` are `!req || ack`: a proof that never
+    # raises req says nothing. One enable cover alone would credit it.
+    text, record = N.antecedent_covers(model, "chk.v:9.3-9.40")
+    assert text is not None and len(record["covers"]) == 2
+    assert "!\\req" in record["literals"]
+    # The literal !req gets its own wire; the cover in which it is false is the
+    # cover that raises req (the antecedent).
+    assert "connect \\A \\req\n    connect \\Y \\vibeic_ante_lit0" in text
+    assert text.count("cell $cover") == 2 and text.count("connect \\EN \\en") == 3
+
+
+@pytest.mark.parametrize("cells,expression,shape", [
+    ("""  cell $mux $m1
+    parameter \\WIDTH 1
+    connect \\A \\alt
+    connect \\B \\ack
+    connect \\S \\req
+    connect \\Y $y
+  end
+""", "$y", "$mux"),
+    ("""  cell $le $l1
+    connect \\A \\req
+    connect \\B \\ack
+    connect \\Y $y
+  end
+""", "$y", "$le"),
+    ("""  cell $reduce_or $r1
+    connect \\A { $nack \\ack }
+    connect \\Y $y
+  end
+""", "$y", "$reduce_or"),
+], ids=["mux", "le", "reduce_or"])
+def test_a_conditional_shape_this_control_does_not_split_is_not_credited(cells, expression, shape):
+    text, record = N.antecedent_covers(_shape_il(cells, expression), "chk.v:9.3-9.40")
+    assert text is None and record["shape"] == shape and shape in record["reason"]
+
+
+def test_the_antecedent_record_of_an_unsplit_shape_is_not_reached(tmp_path):
+    model = tmp_path / "design.il"
+    model.write_text(_shape_il("""  cell $mux $m1
+    parameter \\WIDTH 1
+    connect \\A \\alt
+    connect \\B \\ack
+    connect \\S \\req
+    connect \\Y $y
+  end
+""", "$y"))
+    record = N.antecedent(None, tmp_path, model, "chk.v:9.3-9.40", "")
+    assert record["reached"] is False and "$mux" in record["detail"]
+
+
+def test_an_invariant_keeps_its_single_enable_cover():
+    text, record = N.antecedent_covers(_shape_il("""  cell $eq $e1
+    connect \\A \\cnt
+    connect \\B 8'00000000
+    connect \\Y $y
+  end
+""", "$y"), "chk.v:9.3-9.40")
+    assert [c["disjunct"] for c in record["covers"]] == ["enable"]
+
+
+@pytest.mark.skipif(not (__import__("shutil").which("yosys") and __import__("shutil").which("sby")),
+                    reason="native Yosys and SymbiYosys are required")
+@pytest.mark.parametrize("expression,reached", [
+    ("!(req && !ack)", True), ("req ? ack : 1'b1", True), ("!(never && !ack)", False)],
+    ids=["not_and", "mux_true_arm", "antecedent_never_raised"])
+def test_native_covers_of_an_implication_shape_find_its_antecedent(tmp_path, expression, reached):
+    # The split model is read by the native tools: a reachable antecedent is
+    # reached; one the design never raises (tied to 0) is not, so no credit.
+    from flow_native_adapters import Commands
+    (tmp_path / "chk.sv").write_text(
+        "module chk(input clk, input req, input ack, input en);\n"
+        "  reg never;\n  initial never = 1'b0;\n  always @(posedge clk) never <= never;\n"
+        f"  always @* if (en) a_shape: assert ({expression});\n"
+        "endmodule\n")
+    model = tmp_path / "design.il"
+    subprocess.run(["yosys", "-q", "-p", f"read_verilog -formal {tmp_path / 'chk.sv'}; prep -top chk; "
+                    f"write_rtlil {model}"], check=True, cwd=tmp_path)
+    src = next(cell["attrs"]["\\src"] for body in N._rtlil_modules(model.read_text()).values()
+               for cell in body["cells"] if cell["type"] in ("$check", "$assert"))
+    record = N.antecedent(Commands(tmp_path), tmp_path, model, src, "[options]\nmode prove\ndepth 4\n")
+    assert len(record.get("covers") or []) == 2, record
+    assert record["reached"] is reached, record
