@@ -711,3 +711,30 @@ def test_a_case_that_fails_on_main_does_not_pass_with_the_stepped_term():
                                  reach=5.0, stepped={"b"})
     glitch._decide(case, head)
     assert case["verdict"] == "FAIL", (head["receiver_max_v"], head["alignment"]["instant_s"])
+
+
+def test_trimmed_models_keep_what_the_cells_reach_and_every_parameter(tmp_path):
+    tech = tmp_path / "tech"
+    (tech / "corners").mkdir(parents=True)
+    (tech / "all.lib").write_text(".lib tt\n.param mc=0\n.include \"corners/tt.spice\"\n.endl tt\n"
+                                  ".lib ff\n.include \"corners/ff.spice\"\n.endl ff\n")
+    (tech / "corners" / "tt.spice").write_text(
+        "* tt\n.option scale=1.0u\n.param\n+ nf_vth = 0.4\n"
+        ".subckt nfet d g s b l=1 w=1\nmnfet d g s b nfet__model l={l} w={w}\n.ends nfet\n"
+        ".model nfet__model.0 nmos vth0={nf_vth}\n+ u0=0.03\n.model nfet__model.1 nmos vth0={nf_vth}\n"
+        ".subckt hvfet d g s b\nmhv d g s b hvfet__model\n.ends hvfet\n.model hvfet__model.0 nmos vth0=0.9\n")
+    models = tmp_path / "models.sp"
+    models.write_text(f"* models\n.lib {tech}/all.lib tt\n.temp 25\n")
+    cells = ".subckt inv A Y VDD VSS\nX0 Y A VSS VSS nfet w=0.65 l=0.15\n.ends inv\n"
+    out = glitch.trimmed_models(models, cells, tmp_path / "used.sp")
+    text = Path(out).read_text()
+    assert out == str(tmp_path / "used.sp")
+    for kept in (".param mc=0", "+ nf_vth = 0.4", ".option scale=1.0u", ".subckt nfet", "nfet__model.0 nmos",
+                 "+ u0=0.03", "nfet__model.1 nmos", ".temp 25"):
+        assert kept in text
+    assert "hvfet" not in text and "ff.spice" not in text
+    # a form it does not expand leaves the model file as it is
+    models.write_text(f"* models\n.lib {tech}/all.lib tt extra\n")
+    assert glitch.trimmed_models(models, cells, tmp_path / "used2.sp") == models
+    models.write_text(f"* models\n.lib {tech}/all.lib ss\n")
+    assert glitch.trimmed_models(models, cells, tmp_path / "used3.sp") == models
