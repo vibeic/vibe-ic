@@ -70,6 +70,16 @@ def test_measured_route_exceeds_source_limit_fails(carrier):
     assert result["status"] == "FAIL", result
 
 
+@pytest.mark.parametrize("lengths", [(11, 9), (9, 11)])
+def test_duplicate_route_measurements_do_not_hide_failure(carrier, lengths):
+    _, evidence, run = carrier
+    evidence["route_measurements"] = [{"net": "VREF", "length_um": value} for value in lengths]
+    result = run()
+    metric = result["measurements"]["metrics"]["analog_sensitive_route_constraints"]
+    assert metric["length_status"] == "FAIL"
+    assert result["status"] == "FAIL"
+
+
 @pytest.mark.parametrize("fault", ["absent_limits", "absent_measurements", "wrong_unit",
     "nan", "negative_length", "boolean_count", "missing_net", "duplicate_net",
     "boolean_limit", "reversed_limits"])
