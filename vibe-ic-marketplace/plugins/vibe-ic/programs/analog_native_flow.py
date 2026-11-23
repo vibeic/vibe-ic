@@ -452,6 +452,24 @@ def _views(step, project, block, options, run):
                             "scope": "analog block; whole IC acceptance is separate"})
         return {"status": status, "detail": "Native analog results and delivery views aggregated",
                 "outputs": [str(record)], "steps": rows}
+
+    package = layout.hardmacro_dir(project) / name
+    views = [package / f"{name}.{suffix}" for suffix in ("gds", "lef", "lib", "v")]
+    # This attempt owns the block's delivery files. The emitters may write a
+    # partial package before a later emitter or the characterization audit fails.
+    for path in views:
+        path.unlink(missing_ok=True)
+    result = None
+    try:
+        result = _characterized_views(project, directory, name, package, options, run)
+        return result
+    finally:
+        if result is None or result["status"] != "PASS":
+            for path in views:
+                path.unlink(missing_ok=True)
+
+
+def _characterized_views(project, directory, name, package, options, run):
     if not (directory / "layout.mag").is_file() and not (directory / f"{name}.gds").is_file():
         return {"status": "NOT_MEASURED", "detail": "Native layout input is absent",
                 "outputs": []}
@@ -476,14 +494,13 @@ def _views(step, project, block, options, run):
     import analog_liberty_nonzero_delay_check as liberty
     audit = liberty.run_audit(project)
     findings = [vars(finding) for finding in audit.findings if finding.block == name]
-    package = layout.analog_dir(project) / "hardmacro" / name
     emitted = next((row for row in _read(view_report, {}).get("blocks", [])
                     if row.get("block") == name), {})
     status = ("FAIL" if any(finding["severity"] == "ERROR" for finding in findings) else
               "PASS" if name in audit.summary.get("design_bound_blocks", []) else "NOT_MEASURED")
     return {"status": status,
             "detail": "Native layout views emitted and characterization checked",
-            "outputs": [str(package)],
+            "outputs": [str(package)] if status == "PASS" else [],
             "executions": executions, "findings": findings,
             "metrics": {"characterization_scope": emitted.get("characterization_scope"),
                         "native_measurement": emitted.get("native_measurement")}}
