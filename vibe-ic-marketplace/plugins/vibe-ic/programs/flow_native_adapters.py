@@ -238,9 +238,10 @@ def declared_async_input_ports(project, netlist) -> dict:
              if row.get("timing_class") == "asynchronous"}
     if problem is None and rows and not rows.keys() & netlist.ports.keys():
         problem = "top port list has no ports in the native top"
-    missing = ports.keys() - netlist.ports.keys()
+    missing = ports.keys() - native_inputs.keys()
     if missing and problem is None:
-        problem = f"declared asynchronous ports absent from {netlist.top}: {', '.join(sorted(missing))}"
+        problem = (f"declared asynchronous ports absent as inputs from {netlist.top}: "
+                   f"{', '.join(sorted(missing))}")
     ports = {name: sources for name, sources in ports.items() if name in native_inputs}
     undeclared = [name for name, row in rows.items() if "timing_class" not in row
                   and _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
