@@ -293,10 +293,15 @@ def run(project, directory, *, state, config, route=None) -> dict:
         result_lines = [line for line in lines if line.startswith("REPLAY_RESULT")]
         found = _RESULT.fullmatch(result_lines[0]) if len(result_lines) == 1 else None
         first_mismatches = []
+        malformed_mismatch = False
         for line in lines:
+            if not line.startswith("REPLAY_MISMATCH"):
+                continue
             mismatch = _MISMATCH.fullmatch(line)
             if mismatch and int(mismatch[1]) < expect_width and mismatch[2] != mismatch[3]:
                 first_mismatches.append(line)
+            else:
+                malformed_mismatch = True
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         row = {"case": case, "corner": corner, "pattern": pattern["path"],
@@ -316,6 +321,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
         elif done is None or done.returncode or not found or not applied or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
+        elif malformed_mismatch:
+            row.update(status="NOT_MEASURED", detail="malformed native mismatch record")
         elif checks == mismatches == expected_checks == 0:
             row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0, mismatches=0)
         elif valid_count and checks == expected_checks:

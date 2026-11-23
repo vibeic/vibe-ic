@@ -140,6 +140,10 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0", "FAIL"),
     (["1", "0"], "REPLAY_MISMATCH t=1500 bit=1 want=1 got=0", "NOT_MEASURED"),
     (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=1", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=1 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=x\nREPLAY_MISMATCH t=1500 bit=1 want=\n"
+     "REPLAY_RESULT checks=2 mismatches=0", "FAIL"),
 ])
 def test_shipped_replay_requires_the_native_strobe_population(tmp_path, monkeypatch, wants, transcript, status):
     rows, out = _run_shipped_replay(tmp_path, monkeypatch, wants, transcript)
