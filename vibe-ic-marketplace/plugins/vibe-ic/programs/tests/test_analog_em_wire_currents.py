@@ -534,3 +534,30 @@ def test_the_deck_saves_each_pdk_resistor_body_current(tmp_path):
     deck = "* tb\nv1 a 0 1\nxdut a 0 0 blk\n.save all\n.op\n.end\n"
     out = producer._with_body_saves(deck, "blk", {"post": post, "raw": raw})
     assert out == deck.replace(".save all\n", ".save all\n.save @n.xdut.xrcx.xnative.x7.nr1[ibody]\n")
+
+
+@pytest.mark.parametrize("final,port_errors", [("Circuits match uniquely.", False),
+                                                ("Netlists match uniquely with port errors.", True)])
+def test_the_reset_trace_records_netgens_final_verdict(project, monkeypatch, tmp_path_factory, final, port_errors):
+    """Review r5 T1: "match uniquely with port errors" passes R10 (port errors
+    do not change the internal net pairing) and is recorded in the grade."""
+    fake_tools(monkeypatch, {})
+    put(project / 'input/docs/spec.md', DOC)
+    tb = put(project / 'phase3/analog/unit/tb_clk.sp', CLOCKED_TB)
+    out = tmp_path_factory.mktemp('em')
+    extraction = producer.extract(project, 'unit', container='c', pdk_root='/pdk', out_dir=out / 'x')
+    _fake_transient(monkeypatch, 10e-6, (3e-6, 4e-6, 0.5e-6))
+    inner = a8._docker_exec
+
+    def tools(container, cmd, timeout=900, *, marker=None, log_path=None):
+        rc, o, e = inner(container, cmd, marker=marker)
+        if 'netgen' in cmd:
+            work = Path(cmd.split('cd ', 1)[1].split(' &&', 1)[0])
+            put(work / 'netgen_reset.out', f'Final result: {final}\n')
+        return rc, o, e
+    monkeypatch.setattr(a8, '_docker_exec', tools)
+    result = producer.measure_tran(project, 'unit', extraction, testbench=tb, temperature_c=105,
+                                   workload=declared(), container='c', out_dir=out / 'tran')
+    match = _grade(project, result['case'])['reset_match']
+    assert match['port_errors'] is port_errors and match['final_results'] == [final]
+    assert match['source_node'] == 'rst' and match['layout_net'] == 'rst#'

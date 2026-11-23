@@ -74,9 +74,11 @@ def parse_device_ratings(text: str) -> dict:
     contacts". Keyed by the section's device name (the PDK's model name)."""
     ratings={};section=None
     for line in text.splitlines():
-        title=re.match(r'^\s*2\.\d+\s+([A-Za-z][\w-]*)\s*$',line)
-        if title:
-            section=title.group(1).lower();continue
+        # Every section title ends the previous device's section; only a
+        # one-word title (the device's model name) opens a rated section.
+        if re.match(r'^\s*2\.\d+\s+\S',line):
+            title=re.match(r'^\s*2\.\d+\s+([A-Za-z][\w-]*)\s*$',line)
+            section=title.group(1).lower() if title else None;continue
         row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+([\d.]+)\s+(\d+)\s*years\s*@\s*(\d+)',line)
         if section and row:
             ratings[section]={'symbol':row[1],'unit':'mA/\u00b5m','value':row[2],'years':row[3],
@@ -873,6 +875,10 @@ def _reset_trace(capture, rec: dict, outputs, reset: dict, geometry: Path, *, re
             re.fullmatch(unique,f.strip(),re.I) for f in finals):
         return None,None,[logs[0]]
     net=matches[0]
+    # "match uniquely with port errors": port mismatches do not change the
+    # internal net pairing the reset node is read from; recorded, not hidden.
+    rec['reset_match']={'source_node':source,'layout_net':net,'final_results':[f.strip() for f in finals],
+                        'port_errors':any(re.search(r'(?i)port errors',f) for f in finals)}
     # Magic writes a generated (unlabelled) net name with a trailing '#';
     # its resistance extraction names that network without it.
     networks={net,net.rstrip('#')};names=set(networks)
@@ -1394,8 +1400,9 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     body_results=resistor_body_currents(raw.read_text(),device_ratings or {},segment_currents,
                                         ideal_groups,transient=transient,saved=body_currents)
     states=[r['status'] for r in results]+[b['status'] for b in body_results]
+    # No graded wire segment is no interconnect measurement, whatever the bodies show.
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
-                    if not states or 'NOT_MEASURED' in states else 'PASS')
+                    if not results or 'NOT_MEASURED' in states else 'PASS')
     # Convention flow/rtl_conventions.json#analog_em_workload_window: the
     # window and its coverage are recomputed above from the executed deck,
     # the bench and the case's declared workload. A window that does not
@@ -1480,6 +1487,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                  'integration':'piecewise-linear integration on actual adaptive native time points'} if transient else {}),
             'mos_stress':stress,
             **({'workload_covered':covered,'workload_rule':rule,
+                **({'reset_match':rec['reset_match']} if rec.get('reset_match') else {}),
                 **({'detail':workload_detail} if workload_detail else {})} if transient else {}),
             'scope':rec.get('scope','selected native DC case')},views
 
