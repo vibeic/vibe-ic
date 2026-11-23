@@ -804,3 +804,28 @@ def test_tier2_rejects_incomplete_or_unowned_waveform(tmp_path, monkeypatch, dam
         (foreign / waveform.name).write_text("\n".join(samples).replace("0.8", "0.01") + "\n")
     simulate(damaged)
     assert case["verdict"] == "NOT_MEASURED" and case["reason"] == "deck_incomplete"
+
+
+@pytest.mark.parametrize("completed, failures, count, reasons", [
+    (0, 0, None, {"spot_check_incomplete": 10}),
+    (9, 0, None, {"spot_check_incomplete": 1}),
+    (10, 0, 0, {}),
+    (3, 3, 3, {"spot_check_incomplete": 7}),
+])
+def test_incomplete_spot_checks_do_not_clear_the_row(
+    tmp_path, monkeypatch, completed, failures, count, reasons,
+):
+    cases = [
+        {"net": str(i), "state": "low", "driver": {}, "aggressors": [], "peak_v": 0.2,
+         "bound_v": 0.2, "holding_ohm": 100.0, "wire_ohm": 20.0,
+         "receivers": [{"inst": "rx", "pin": "A", "bound_v": 0.2}]}
+        for i in range(10)
+    ]
+    monkeypatch.setattr(glitch, "spice_views", lambda *args: ("cells", "models", {}))
+    monkeypatch.setattr(glitch, "choose_samples", lambda cases, *args: [(case, "bound") for case in cases])
+    monkeypatch.setattr(glitch, "simulate_case", lambda case, *args: (
+        {"receivers_v": {"rx/A": 0.1}} if int(case["net"]) < completed else {"reason": "deck_incomplete"}
+    ))
+    report = glitch.correlate({}, cases, [], [], tmp_path, "VDD", "VSS", tmp_path, None)
+    assert (report["decks"], report["simulated"], report["not_measured"]) == (10, completed, 10 - completed)
+    assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
