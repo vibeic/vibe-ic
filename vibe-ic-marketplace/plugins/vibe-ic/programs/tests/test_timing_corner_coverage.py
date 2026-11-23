@@ -278,7 +278,8 @@ def test_black_box_diagnostics_survive_unusable_state(tmp_path, state):
 
 @pytest.mark.parametrize("reason", [
     "fill", "decap", "tap", "pad", "wrong-instance", "mixed", "trailing-warning", "truncated",
-    "duplicate-warning", "missing", "empty", "nan", "missing-slack", "infinite", "truncated-log",
+    "duplicate-warning", "missing-port", "missing-port-duplicate", "missing-port-truncated",
+    "missing", "empty", "nan", "missing-slack", "infinite", "truncated-log",
     "empty-report", "duplicate-report", "wrong-report-end", "duplicate-read", "duplicate-link",
     "stale-netlist", "other-project", "other-design", "other-corner",
     "missing-state", "empty-state", "truncated-state", "nan-state-netlist", "other-state-project",
@@ -303,7 +304,11 @@ def test_missing_link_evidence_never_clears_corner_or_native_failure(tmp_path, r
         config["STA_CORNERS"] = ["ss"]
     master = reason if reason in {"fill", "decap", "tap", "pad"} else "fill"
     warning = f"Warning 198: {netlist} line 1, module {master} not found. Creating black box for u."
+    port_warning = f"Warning 201: {netlist} line 1, instance u port A not found."
     cases = {
+        "missing-port": port_warning,
+        "missing-port-duplicate": f"{port_warning}\n{port_warning}",
+        "missing-port-truncated": "Warning 201:",
         "mixed": warning + " " + warning.replace(master, "missing_logic"),
         "trailing-warning": warning + " Warning 201: instance u port A not found.",
         "wrong-instance": warning.replace("for u.", "for another_instance."),
@@ -337,6 +342,9 @@ def test_missing_link_evidence_never_clears_corner_or_native_failure(tmp_path, r
     slack = "timing__setup__ws__corner:tt"
     report = coverage.corner_report(sta, config)
     metrics = {score: violations, **report["metrics"]}
+    if reason.startswith("missing-port"):
+        assert report["reports"] == [str(corner / "sta.log")]
+        assert "tt: 1 OpenSTA missing instance port diagnostics" in report["detail"]
     if reason != "missing-slack":
         metrics[slack] = {"nan": float("nan"), "infinite": float("inf")}.get(reason, 0.1)
     assert coverage.timed_corners(config, metrics) == []
