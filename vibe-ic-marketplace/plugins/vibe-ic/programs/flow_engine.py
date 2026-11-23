@@ -1105,6 +1105,29 @@ def release_dependency_verdict(project: Path, row: dict, selection=None) -> tupl
     return None, ""
 
 
+def preverified_drc_disclosure(metrics, config) -> str:
+    """The row-detail sentence for Magic.DRC's pre-verified cells, from the tool's own metrics.
+
+    LibreLane reports how many design cells were geometry-identical to the reference GDS
+    (MAGIC_DRC_PREVERIFIED_GDS), how many same-named cells differed and were checked in full,
+    and how many markers inside the identical cells Magic did not report. Empty without them."""
+    metrics = metrics or {}
+    identical = metrics.get("magic__drc_preverified_cell__count")
+    if type(identical) is not int:
+        return ""
+    differing = metrics.get("magic__drc_preverified_mismatch__count")
+    suppressed = metrics.get("magic__drc_preverified_suppressed__count")
+    references = (config or {}).get("MAGIC_DRC_PREVERIFIED_GDS") or []
+    if isinstance(references, (str, Path)):
+        references = [references]
+    names = ", ".join(Path(str(path)).name for path in references) or "the pre-verified reference GDS"
+    differing_text = f"{differing} differing cells checked in full" if type(differing) is int else "differing cells checked in full"
+    suppressed_text = (f"{suppressed} markers inside them are not reported" if type(suppressed) is int
+                       else "markers inside them are not reported")
+    return (f"Magic.DRC read {identical} cells as pre-verified (geometry-identical to {names}; {differing_text}); "
+            f"{suppressed_text} (foundry signoff, owner ruling 2026-11-15/16).")
+
+
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
                 previous=None, workload_result=None, selection=None):
@@ -1204,6 +1227,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
             native.detail += " " + reason
             observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
+    disclosure = preverified_drc_disclosure(native.metrics, config)
+    if disclosure and disclosure not in native.detail:
+        native.detail = (native.detail + " " + disclosure).strip()
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
     own = [item for item in observed if not item["metric"].startswith("signoff_input:")]
