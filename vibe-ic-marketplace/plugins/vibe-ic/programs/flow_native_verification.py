@@ -2057,21 +2057,42 @@ def gls(project, directory, tool, commands, *, state, config):
                            f"$setup/$hold notifiers off on {convention['instances_applied']} CDC-qualified "
                            f"first-stage synchroniser flop(s) ({convention['first_stage_violations']} "
                            "timing-check violation(s) observed there). ")
-            if compiled_simulator:
-                timing = "Compiled functional replay; SDF is checked by the separate Icarus arm."
-            elif "TIMINGCHECK not supported" in transcript:
-                timing = "This Icarus does not execute SDF timing checks; setup/hold remain STA checks."
-            elif errors:
-                timing = (f"Icarus executes timing checks, but {errors} SDF annotation error(s) leave "
-                          "some checks without their SDF limit.")
-            else:
-                annotated = len(re.findall(r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
-                                           transcript, re.M))
-                unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit", transcript)
-                timing = ((f"Icarus annotated {annotated} timing-check limit(s) from the SDF"
-                           + (" (checks without an SDF limit disabled: "
-                              + ", ".join(f"{n} ${k}" for n, k in unsupplied) + ")" if unsupplied else "") + ".")
-                          if annotated else "Icarus SDF timing replay; the annotator reported no timing-check limit.")
+            timing = "Compiled functional replay; SDF is checked by the separate Icarus arm."
+            if arm.owns_timing:
+                row["delay_and_functional_replay"] = status
+                if completed.returncode and row.get("compile_exit_code"):
+                    row["delay_and_functional_replay"] = "NOT_MEASURED"
+                skipped = row.get("skipped_conditioned_timing_checks") or {}
+                annotated = len(re.findall(
+                    r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
+                    transcript, re.M))
+                unsupplied = re.findall(
+                    r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit",
+                    transcript)
+                unmatched = len(re.findall(
+                    r"^SDF (?:ERROR|WARNING): [^\n]+?:\d+: (?:"
+                    r"Unable to match (?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b"
+                    r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
+                    transcript, re.M))
+                coverage = {"status": "NOT_MEASURED", "annotated_limits": annotated,
+                            "skipped": skipped.get("warnings", 0),
+                            "unmatched_sdf_checks": unmatched,
+                            "checks_without_sdf_limit": sum(int(n) for n, _ in unsupplied),
+                            "built": None, "executed": None}
+                if skipped or "TIMINGCHECK not supported" in transcript:
+                    coverage["reason"] = "gls_timing_checks_skipped"
+                    row["reason"] = coverage["reason"]
+                    status = "NOT_MEASURED" if status == "PASS" else status
+                elif row.get("compile_exit_code"):
+                    coverage["reason"] = "gls_timing_checks_not_run"
+                else:
+                    coverage["reason"] = "gls_timing_check_counts_unavailable"
+                row["dynamic_timing_checks"] = coverage
+                row.setdefault("synchroniser_first_stage", {"applied": False})
+                timing = (f"Icarus reported {annotated} annotated timing-check limit(s), "
+                          f"{coverage['skipped']} skipped check(s), and "
+                          f"{coverage['checks_without_sdf_limit']} check(s) without SDF limits. "
+                          f"Dynamic timing evidence: {coverage['reason']}.")
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
                        passed=passed, failures=failures, detail=detail + timing)
             if activity := row.get("activity"):
@@ -2145,7 +2166,9 @@ def gls(project, directory, tool, commands, *, state, config):
         + ("Observed failure counts cover completed runs only; remaining suite coverage is NOT_MEASURED. "
          if incomplete else "The full existing suite is replayed. ")
         + "No timing annotation means NOT_MEASURED."
-        + _skipped_timing_check_note(rows))
+        + _skipped_timing_check_note(rows)
+        + (" Dynamic timing is NOT_MEASURED: gls_timing_checks_skipped."
+           if any(row.get("reason") == "gls_timing_checks_skipped" for row in rows) else ""))
     result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
     if not compiled_simulator:
         import gls_synchronizer_convention as first_stage
