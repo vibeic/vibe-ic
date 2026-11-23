@@ -498,7 +498,12 @@ def _two_pattern_vectors(project, context, metadata):
     models = metadata.get("models")
     if metadata.get("missing_models") or not isinstance(models, list) or not models:
         _missing("has missing or no detecting native launch/capture models")
-    cut = project / "phase2/stage2/dft/cut_netlist.v"
+    # The cut the models were generated on (recorded by the run), else the flow's canonical cut.
+    recorded = metadata.get("cut_netlist")
+    if recorded is not None and (not isinstance(recorded, str) or Path(recorded).is_absolute()
+                                 or ".." in Path(recorded).parts):
+        _missing("names an unusable native cut view")
+    cut = project / (recorded or "phase2/stage2/dft/cut_netlist.v")
     if not cut.is_file():
         _missing("needs the native cut-state port identities")
     _, cut_inputs, cut_outputs, pairs = parse_cut_ports(cut.read_text())

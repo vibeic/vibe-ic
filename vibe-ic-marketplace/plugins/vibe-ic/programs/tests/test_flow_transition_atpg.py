@@ -211,3 +211,70 @@ def test_final_transition_generation_uses_final_view_without_replacing_early_cov
     assert result["native_steps"][0]["status"] == "PASS"
     assert early.read_bytes() == original
     assert json.loads((folder / "transition_fault_atpg_run.json").read_text())["netlist"] == "final.v"
+
+
+def test_models_carry_the_row_cut_from_a_native_work_directory_outside_the_project(tmp_path, monkeypatch):
+    # spm-dft row 35 (fix/sdd-row35-cut replay): the row's cut sits in its native work directory,
+    # outside the project, so the recorded "../../work/project/reports/native/..." cut was refused
+    # by the two-pattern replay ("names an unusable native cut view").
+    import os
+    import atpg_pattern_replay as replay
+
+    project = tmp_path / "scratch/project"
+    row = tmp_path / "work/project/reports/native/run/small_delay_defect_atpg/native_x/transition/atpg"
+    row.mkdir(parents=True)
+    project.mkdir(parents=True)
+    (project / "mapped.v").write_text("module core;endmodule\n")
+    (row / "cut_netlist.v").write_text("ROW CUT\n")
+    (project / "phase2/stage2/dft").mkdir(parents=True)
+    (project / "phase2/stage2/dft/cut_netlist.v").write_text("CANONICAL CUT\n")
+    cut_rel = os.path.relpath(row / "cut_netlist.v", project)
+    assert ".." in Path(cut_rel).parts
+    flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
+            "wire n0;\nassign n0=d&f0;\nassign q=f0;\nassign \\f0.d =d;\nendmodule\n")
+    native_module = {
+        "ports": {"d": {"bits": [2]}, "f0": {"bits": [3]}, "q": {"bits": [3]}, "f0.d": {"bits": [2]}},
+        "cells": {"gate0": {"port_directions": {"A": "input", "B": "input", "Y": "output"},
+                            "connections": {"A": [2], "B": [3], "Y": [4]}}},
+        "netnames": {"n0": {"bits": [4]}},
+    }
+    monkeypatch.setattr(tdf, "_ensure_cut", lambda *a, **k: (True, "native cut"))
+    monkeypatch.setattr(tdf, "_selected_sequential_cells", lambda *a, **k: (None, "test library"))
+    monkeypatch.setattr(tdf, "_detect_sat_solver", lambda *a, **k: "")
+
+    def flatten(project, cut, liberty, top, output, *args, **kwargs):
+        (project / output).parent.mkdir(parents=True, exist_ok=True)
+        (project / output).write_text(flat)
+        return True, "native flatten"
+
+    def run(project, command, **kwargs):
+        import re
+        text = (project / command.split("/work/", 1)[1]).read_text()
+        if "write_json" in text:
+            destination = re.search(r"(?m)^write_json (.+)$", text).group(1)
+            destination = tdf._CE.localise_mounted_paths(destination, [("/work", str(project))])
+            Path(destination).write_text(json.dumps({"modules": {"core": native_module}}))
+            return 0, "native bit inventory", ""
+        log = tdf._SETUP_MARKER + "\n"
+        for net, kind in re.findall(r"log VIBEICTDF (\S+) (STR|STF)", text):
+            log += f"VIBEICTDF {net} {kind}\nSAT proof finished - model found: FAIL!\n"
+        return 0, log, ""
+
+    monkeypatch.setattr(tdf, "_gate_levelise", flatten)
+    monkeypatch.setattr(tdf, "_run_in_docker", run)
+    code, report = tdf.run_tdf_atpg(project, "mapped.v", cut_rel, "native.lib",
+                                   "core", "clk", None, None, 0, None)
+    models = report["native_two_pattern_models"]
+    recorded = Path(models["cut_netlist"])
+    assert not recorded.is_absolute() and ".." not in recorded.parts
+    assert (project / recorded).read_text() == "ROW CUT\n"
+    shutil.rmtree(tmp_path / "work")  # the row's work directory need not survive
+    read = []
+
+    def parse(text):
+        read.append(text)
+        raise RuntimeError("cut read")
+    monkeypatch.setattr(tdf, "parse_cut_ports", parse)
+    with pytest.raises(RuntimeError, match="cut read"):
+        replay._two_pattern_vectors(project, None, {**models, "models": [{"path": "m.json"}], "missing_models": []})
+    assert read == ["ROW CUT\n"]
