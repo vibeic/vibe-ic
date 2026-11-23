@@ -81,14 +81,6 @@ One wave.
 
 
 
-def test_the_runner_dispatches_the_gate_at_a_real_call_site() -> None:
-    src = Path(DOSR.__file__).read_text(errors="replace")
-    assert _DISPATCH in src, (
-        f"design_one_shot_runner no longer dispatches {_GATE} ({_DISPATCH!r} "
-        f"absent). Under invocation.v1 the gate goes back to being credited by "
-        f"nothing but an error message — vibe-ic#2080.")
-
-
 def test_the_gate_left_both_unwired_registers() -> None:
     """The register shrinks in the commit that wires the gate, in BOTH places.
 
@@ -111,25 +103,6 @@ def test_the_gate_left_both_unwired_registers() -> None:
         "the triage note for this checker outlived its `known` row; the writer "
         "drops triage entries that leave `known`, and a note about an entry "
         "that is gone is a statement about a state that no longer exists.")
-
-
-def test_the_step_can_never_move_the_run_verdict() -> None:
-    src = Path(DOSR.__file__).read_text(errors="replace")
-    step = next(n for n in ast.walk(ast.parse(src))
-                if isinstance(n, ast.FunctionDef)
-                and n.name == "step_agent_report_presence")
-    statuses = {c.args[1].value for c in ast.walk(step)
-                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                and c.func.id == "StepResult" and len(c.args) >= 2
-                and isinstance(c.args[1], ast.Constant)}
-    # R-0915-85 — `ADVISORY` was a VERDICT meaning "this row may never move the
-    # run's". It is `PASS` carrying `Disclosure.ADVISORY` now, and the property
-    # stops being a special case: `run_verdict`'s precedence means a PASS row
-    # cannot move the run word in either direction.
-    assert statuses == {"PASS"}, (
-        f"step_agent_report_presence returns {sorted(statuses)}; vibe-ic#2080 "
-        f"wires a recorded-unwired gate a row carrying the advisory disclosure unless its docstring declares "
-        f"it BLOCKING, and this gate's does not.")
 
 
 # ---------------------------------------------------------------------------

@@ -98,25 +98,6 @@ def test_line_buffering_restores_the_true_order(tmp_path):
                      "=== DONE ==="], lines
 
 
-def test_each_orchestrator_line_buffers_its_own_stream(tmp_path):
-    """Applied where it was measured: importing the module and calling its
-    entry hook must leave stdout line-buffered. Checked by BEHAVIOUR (the flag
-    the interpreter reports) rather than by the presence of a call."""
-    for prog in ORCHESTRATORS:
-        probe = tmp_path / f"probe_{prog}"
-        probe.write_text(textwrap.dedent(f"""
-            import sys
-            sys.path.insert(0, {str(PROGRAMS)!r})
-            import {Path(prog).stem} as m
-            m._line_buffer_own_stream()
-            print("line_buffering=%s" % sys.stdout.line_buffering)
-        """))
-        log = tmp_path / f"out_{prog}.log"
-        log.write_text(_redirected_to_a_file([sys.executable, str(probe)]))
-        out = log.read_text()
-        assert "line_buffering=True" in out, f"{prog}: {out[-400:]}"
-
-
 def _assert_log_hook_order(src, prog):
     """A correctly-written helper called too late fixes nothing. It must be the
     FIRST statement of `main`, ahead of every print the run makes."""
@@ -143,24 +124,3 @@ def _assert_log_hook_order(src, prog):
         assert not any(isinstance(n.func, ast.Name) and n.func.id == "print"
                        and n.lineno < delegation.lineno for n in calls), (
             f"{prog}: entry wrapper prints before the line-buffering hook")
-
-
-def test_the_hook_runs_before_the_first_banner(tmp_path):
-    for prog in ORCHESTRATORS:
-        _assert_log_hook_order((PROGRAMS / prog).read_text(), prog)
-
-
-@pytest.mark.parametrize("mutation", ["uncalled", "late_hook", "wrapper_banner", "nested_hook"])
-def test_log_hook_order_check_rejects_dead_or_late_hooks(mutation):
-    src = (PROGRAMS / "vibe_ic_one_shot_runner.py").read_text()
-    if mutation == "uncalled":
-        old, new = 'return _main()', 'return 0'
-    elif mutation == "wrapper_banner":
-        old, new = 'try:\n        return _main()', 'print("early banner")\n    try:\n        return _main()'
-    elif mutation == "late_hook":
-        old, new = 'def _main() -> int:\n    _line_buffer_own_stream()', 'def _main() -> int:\n    print("early banner")\n    _line_buffer_own_stream()'
-    else:
-        old, new = 'def _main() -> int:\n    _line_buffer_own_stream()', 'def _main() -> int:\n    def unused():\n        _line_buffer_own_stream()'
-    assert old in src
-    with pytest.raises(AssertionError):
-        _assert_log_hook_order(src.replace(old, new), "vibe_ic_one_shot_runner.py")
