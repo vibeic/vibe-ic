@@ -742,7 +742,7 @@ def test_trimmed_models_keep_what_the_cells_reach_and_every_parameter(tmp_path):
 
 @pytest.mark.parametrize("damage", [
     "missing", "empty", "bad_number", "nan_value", "nan_time", "infinite_value",
-    "short_row", "missing_middle", "duplicate_row", "out_of_order", "missing_native_count",
+    "short_row", "missing_middle", "duplicate_row", "duplicate_replaces_peak", "out_of_order", "missing_native_count",
     "duplicate_native_count", "missing_start", "truncated_stop", "stale", "other_project", "other_instance",
 ])
 def test_tier2_rejects_incomplete_or_unowned_waveform(tmp_path, monkeypatch, damage):
@@ -755,8 +755,8 @@ def test_tier2_rejects_incomplete_or_unowned_waveform(tmp_path, monkeypatch, dam
     waveform = folder / "aligned.txt"
     monkeypatch.setattr(glitch, "deck", lambda *args, **kwargs: ("", [glitch._node("x")], ["a"]))
     # Two distinct native samples can have the same printed timestamp.
-    samples = ["0 0 0", "5e-9 0 0", "6e-9 0.01 1.8", "8e-9 0.02 1.8",
-               "8e-9 0.8 1.8", "2e-8 0 1.8"]
+    samples = ["0 0 0 0", "5e-9 0 0 1", "6e-9 0.01 1.8 2", "8e-9 0.02 1.8 3",
+               "8e-9 0.8 1.8 4", "2e-8 0 1.8 5"]
 
     def run(argv, cwd):
         waveform.write_text("\n".join(samples) + "\n")
@@ -774,9 +774,10 @@ def test_tier2_rejects_incomplete_or_unowned_waveform(tmp_path, monkeypatch, dam
         saved = samples.copy()
         if damage in {"missing", "stale", "other_project", "other_instance"}:
             return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 6\n", stderr="")
-        replacement = {"bad_number": "8e-9 corrupt 1.8", "nan_value": "8e-9 nan 1.8",
-                       "nan_time": "nan 0.8 1.8", "infinite_value": "8e-9 inf 1.8",
-                       "short_row": "8e-9 1.8", "out_of_order": "5e-9 0.01 1.8"}
+        replacement = {"bad_number": "8e-9 corrupt 1.8 4", "nan_value": "8e-9 nan 1.8 4",
+                       "nan_time": "nan 0.8 1.8 4", "infinite_value": "8e-9 inf 1.8 4",
+                       "short_row": "8e-9 1.8 4", "duplicate_replaces_peak": saved[3],
+                       "out_of_order": "5e-9 0.01 1.8 4"}
         if damage in replacement:
             saved[4] = replacement[damage]
         elif damage == "empty":
@@ -786,9 +787,9 @@ def test_tier2_rejects_incomplete_or_unowned_waveform(tmp_path, monkeypatch, dam
         elif damage == "duplicate_row":
             saved.insert(3, saved[3])
         elif damage == "missing_start":
-            saved[0] = "1e-12 0 0"
+            saved[0] = "1e-12 0 0 0"
         elif damage == "truncated_stop":
-            saved[-1] = "1.9e-8 0 1.8"
+            saved[-1] = "1.9e-8 0 1.8 5"
         count = {"missing_native_count": "", "duplicate_native_count": "No. of Data Rows : 6\n" * 2}.get(
             damage, "No. of Data Rows : 6\n")
         waveform.write_text("\n".join(saved) + "\n" if saved else "")

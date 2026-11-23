@@ -1519,7 +1519,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         else:
             wave = directory / f"{attempt}.txt"
             body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
-                f"tran 2p {end:.9g}\nwrdata {wave} " + " ".join(f"v({c})" for c in columns) + "\n.endc\n.end\n"
+                f"tran 2p {end:.9g}\nlet vibeic_sample = vector(length(time))\nwrdata {wave} " \
+                + " ".join(f"v({c})" for c in columns) + " vibeic_sample\n.endc\n.end\n"
             deck_path = directory / f"{attempt}.sp"
             deck_path.write_text(body)
             wave.unlink(missing_ok=True)  # only this ngspice invocation can supply its waveform
@@ -1543,15 +1544,17 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         rows = []
         try:
             with wave.open() as data:
-                for line in data:
+                for sample, line in enumerate(data):
                     numbers = [float(x) for x in line.split()]
-                    if len(numbers) != len(columns) + 1 or not all(map(math.isfinite, numbers)):
+                    if len(numbers) != len(columns) + 2 or not all(map(math.isfinite, numbers)):
                         raise ValueError("wrong width or non-finite sample")
                     ts = numbers[0]
                     # wrdata rounds its timestamps, so distinct native samples can print the same time.
+                    if numbers[-1] != sample:
+                        raise ValueError("missing, duplicate, or out-of-order sample index")
                     if ts < (rows[-1][0] if rows else 0.0):
                         raise ValueError("out-of-order timestamp")
-                    rows.append((ts, numbers[1:]))
+                    rows.append((ts, numbers[1:-1]))
         except (OSError, ValueError) as exc:
             return {"error": f"ngspice {attempt} waveform is unreadable: {exc}", "reason": "deck_incomplete"}
         if len(counts) != 1 or not rows or len(rows) != int(counts[0]) or rows[0][0] != 0.0:
