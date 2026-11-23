@@ -605,9 +605,18 @@ def _native_small_delay(project, directory, *, state, config, margin_ns):
         return {}, [step], step["detail"]
     chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", [])
              for cell in item.get("cells", [])]
+    # Faults are graded with the scan state set directly where the design allows it (the serial
+    # program's fault-free replay still proves the tester file); otherwise on the serial program.
+    try:
+        from flow_dft_steps import scan_intent, shift_level
+        controls, _reset = scan_intent(project)
+        parallel_scan = {"controls": controls, "shift_value": shift_level(project, controls)} if controls else None
+    except StepException:
+        parallel_scan = None
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
-        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm})
+        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm},
+        parallel_scan=parallel_scan)
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
@@ -1078,7 +1087,7 @@ def _production_test_grading(project, directory, *, state, config):
 
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
-                          model="stuck_at", delay_ps=None, sdf=None, clock=None):
+                          model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -1090,7 +1099,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     step = {"name": "Icarus.ProductionTestFaultGrade" + (" (transition)" if model == "transition" else ""),
             "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     netlist = Path(str(state.get("nl") or ""))
-    jobs = container_cpus() if fresh else os.cpu_count() or 1
+    jobs = container_cpus(thread_budget=False)  # one single-threaded vvp per span, the job's own grant
     try:
         libraries = _atpg_libraries(config, str(netlist))
     except _LibrarySelectionError as exc:
@@ -1109,7 +1118,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     logic = grader.liberty_logic(libraries)
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
                           jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
-                          project=_pad_binding_project(simulated, config))
+                          project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan)
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
@@ -1316,6 +1325,15 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
               f"({report['possibly_detected']} possibly); undetectable in the design {design}; "
               f"sites without a delay element {len(report['not_modeled_sites'])} (their faults not credited); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %.")
+    simulation = report.get("fault_simulation") or {}
+    if simulation:
+        metrics["production_test_transition_fault_simulation"] = simulation.get("mode")
+        detail += (" Faults graded with the scan state set directly, pattern by pattern, launch/capture at the "
+                   f"serial program's own capture cycles ({simulation.get('launch_capture_ps')} ps); the serial "
+                   "program's fault-free replay proves the tester file. Detections the serial program makes only "
+                   "while shifting are not credited: the coverage is a lower bound of the serial program's."
+                   if simulation.get("mode") == "parallel_scan_load"
+                   else f" Faults graded on the serial program ({simulation.get('why')}).")
     return metrics, [step], detail
 
 
