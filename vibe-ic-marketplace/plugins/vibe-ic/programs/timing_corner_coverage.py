@@ -46,9 +46,10 @@ A corner where OpenSTA black-boxed cells because no Liberty defines them there
 (its own link warning, e.g. pad cells of an IO library not characterized at that
 corner) is not a timed corner: it is NOT_MEASURED, naming the cells and the
 libraries that map no Liberty for it.
-IO-ring filler cells the configuration names in PAD_FILLERS are the exception:
-they are spacers with no logic, so black-boxing them removes no timing arc; they
-are reported per corner under timing__black_box_pad_fillers__corner:.
+IO-ring fillers in PAD_FILLERS and configured core fill, decap and welltap
+masters whose placed OpenDB view has only power and ground pins remove no
+timing arcs. Their link warnings remain visible in the STA log and per-corner
+observations.
 
     python3 timing_corner_coverage.py <project> --config <resolved config.json>
 """
@@ -59,6 +60,7 @@ import gzip
 import json
 import re
 import sys
+from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
 
@@ -222,6 +224,7 @@ def characterized(config: dict) -> dict[str, list[Path]]:
 
 BLACK_BOX = "timing__black_box_cells__corner:"
 FILLER_BLACK_BOX = "timing__black_box_pad_fillers__corner:"
+PHYSICAL_BLACK_BOX = "timing__black_box_physical_cells__corner:"
 _BLACK_BOX = re.compile(r"^Warning(?: \d+)?: .*\bmodule (\S+) not found\. Creating black box", re.M)
 
 
@@ -231,6 +234,26 @@ def timed_corners(config: dict, metrics: dict) -> list[str]:
                 if key.startswith("timing__setup__ws__corner:")]
     planned = metrics.get(PLANNED) or list(config.get("STA_CORNERS") or [])
     return [corner for corner in reported or planned if not metrics.get(BLACK_BOX + corner)]
+
+
+def _physical_only_black_boxes(odb_path, config: dict, modules: set[str]) -> set[str]:
+    from _pad_ring import def_block
+    from librelane_fill_dfm import cell_patterns
+
+    patterns = [pattern for group in cell_patterns(config).values() for pattern in group]
+    candidates = {name for name in modules
+                  if name == config.get("WELLTAP_CELL")
+                  or any(fnmatchcase(name, pattern) for pattern in patterns)}
+    if not candidates or not isinstance(odb_path, str) or not Path(odb_path).is_file():
+        return set()
+    try:
+        with def_block(None, odb_path=Path(odb_path)) as block:
+            masters = {master.getName(): master for inst in block.getInsts()
+                       if (master := inst.getMaster()).getName() in candidates}
+            return {name for name, master in masters.items()
+                    if all(str(pin.getSigType()) in {"POWER", "GROUND"} for pin in master.getMTerms())}
+    except (ImportError, OSError, RuntimeError):
+        return set()
 
 
 INSTANTIATED = "timing__instantiated_libraries"
@@ -257,14 +280,18 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
                                        if cells & set(files) or used & _cell_names(str(files[0])))
     fillers = set(config.get("PAD_FILLERS") or [])
-    for log in sorted(Path(directory).glob("*/sta.log")):
-        modules = set(_BLACK_BOX.findall(log.read_text(errors="replace")))
-        if modules - fillers:
-            metrics[BLACK_BOX + log.parent.name] = sorted(modules - fillers)
+    warnings = {log: set(_BLACK_BOX.findall(log.read_text(errors="replace")))
+                for log in sorted(Path(directory).glob("*/sta.log"))}
+    physical = _physical_only_black_boxes(state.get("odb"), config, set().union(*warnings.values()))
+    for log, modules in warnings.items():
+        if untimed := modules - fillers - physical:
+            metrics[BLACK_BOX + log.parent.name] = sorted(untimed)
             reports.append(str(log))
         if modules & fillers:
             # IO-ring spacers (place_io_fill) carry no logic; kept visible, they do not untime a corner.
             metrics[FILLER_BLACK_BOX + log.parent.name] = sorted(modules & fillers)
+        if omitted := modules & physical:
+            metrics[PHYSICAL_BLACK_BOX + log.parent.name] = sorted(omitted)
     detail = "; ".join(f"{key.split(':', 1)[1]}: OpenSTA black-boxed {len(value)} cell types"
                        for key, value in metrics.items() if key.startswith(BLACK_BOX))
     return {"metrics": metrics, "reports": reports, "detail": detail}

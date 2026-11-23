@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -205,6 +207,44 @@ def test_black_boxed_io_ring_fillers_do_not_untime_a_corner(tmp_path):
     assert metrics[coverage.FILLER_BLACK_BOX + rest[0]] == ["io_fill1", "io_fill5"]
     reported = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
     assert coverage.timed_corners(config, {**reported, **metrics}) == rest
+
+
+def test_only_supply_connected_core_fill_and_tap_warnings_are_inert(tmp_path, monkeypatch):
+    import _pad_ring
+
+    odb_path = tmp_path / "placed.odb"
+    odb_path.touch()
+    (tmp_path / "state_in.json").write_text(f'{{"odb": "{odb_path}"}}')
+    inert = {"decap", "fill_1", "tap"}
+    blocked = {"fill_logic", "missing_model", "unclassified"}
+    masters = {name: ["POWER", "GROUND"] for name in inert | {"unclassified"}}
+    masters["fill_logic"] = ["POWER", "SIGNAL"]
+    instances = []
+    for name, uses in masters.items():
+        master = SimpleNamespace(getName=lambda name=name: name,
+                                 getMTerms=lambda uses=uses: [SimpleNamespace(
+                                     getSigType=lambda use=use: use) for use in uses])
+        instances.append(SimpleNamespace(getMaster=lambda master=master: master))
+
+    @contextmanager
+    def placed_db(_, *, odb_path):
+        yield SimpleNamespace(getInsts=lambda: instances)
+
+    monkeypatch.setattr(_pad_ring, "def_block", placed_db)
+    for corner, cells in (("good", inert), ("missing", inert | blocked)):
+        out = tmp_path / corner
+        out.mkdir()
+        (out / "sta.log").write_text("".join(
+            f"Warning 198: netlist line 1, module {cell} not found. Creating black box for u.\n"
+            for cell in sorted(cells)))
+    config = {"STA_CORNERS": ["good", "missing"], "FILL_CELLS": ["fill_*"],
+              "DECAP_CELLS": ["decap", "missing_model"], "WELLTAP_CELL": "tap"}
+    metrics = coverage.corner_report(tmp_path, config)["metrics"]
+    assert coverage.BLACK_BOX + "good" not in metrics
+    assert metrics[coverage.BLACK_BOX + "missing"] == sorted(blocked)
+    assert coverage.timed_corners(config, metrics) == ["good"]
+    odb_path.unlink()
+    assert coverage.corner_report(tmp_path, config)["metrics"][coverage.BLACK_BOX + "good"] == sorted(inert)
 
 
 def test_the_plan_step_reads_the_corners_its_native_step_was_given(tmp_path):
