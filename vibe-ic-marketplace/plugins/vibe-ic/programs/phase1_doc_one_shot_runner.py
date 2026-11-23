@@ -38873,6 +38873,11 @@ def gen_l5_adi_spec(project: Path,
     # the reason — a spec the documents state must not go missing silently.
     if _v455_unattached:
         content["unattached_block_spec_tables"] = _v455_unattached
+    # A measurement-bench calibration bound the documents declare as an
+    # explicit JSON object reaches the step table's document limit lookup.
+    from phase1_declared_connectivity import apply_declared_fields
+    apply_declared_fields(content, condition_sources, _issue3234_position_is_current,
+                          {"known_stimulus_calibration": dict}, evidence)
     # v1.6.129 (#50 Fix 3) — emit `analog/analog_block_list.json`
     # alongside L5_ADI_SPEC so the downstream analog runner + per-step
     # gates (analog_a*_check.py, which only consult the canonical

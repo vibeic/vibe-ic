@@ -9,6 +9,8 @@ result covers those measurements, not whole-block or PVT acceptance.
 from __future__ import annotations
 
 import argparse
+import cmath
+import ast
 import hashlib
 import json
 import math
@@ -23,6 +25,9 @@ import analog_meas_from_spec_gen as generator
 import analog_native_sim as sim
 import analog_real_corner_sweep as sweep
 from _atomic_artefact import write_json
+
+
+_OPTION_REPORT = re.compile(r"(?ms)^\*+\s*\n\* Current simulation options \*\s*\n.*?^Default AS:[^\n]*$")
 
 
 def sha(path):
@@ -177,7 +182,7 @@ def measurement_commands(name: str, binding: dict, start_s: float, stop_s: float
             "TRAN")
 
 
-def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -> str:
+def emit_deck(template: str, bindings: dict, capture_path: Path | None = None, controls=()) -> str:
     analysis = bindings.get("analysis")
     if not isinstance(analysis, dict):
         raise ValueError("explicit analysis required")
@@ -248,6 +253,9 @@ def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -
     for name, expression in capture.items():
         emitted, _ = generator.measurement_commands(name, {"analysis": "OP", "expression": expression})
         commands.append(emitted[0])
+    # Extra native controls of a caller (e.g. `option`, which prints the
+    # solver tolerances the run used) follow the measurements.
+    commands += list(controls)
     if capture:
         if capture_path is None:
             raise ValueError("capture destination required")
@@ -297,7 +305,7 @@ def emit_deck(template: str, bindings: dict, capture_path: Path | None = None) -
 
 
 def run_measurements(project: Path, netlist: Path, template: Path, bindings: dict,
-                     destination: Path, run) -> dict:
+                     destination: Path, run, *, controls=()) -> dict:
     destination.mkdir(parents=True, exist_ok=True)
     deck = destination / "measurements.sp"
     capture_path = destination / "curve.dat"
@@ -317,7 +325,7 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             return {"status": "NOT_MEASURED", "detail": str(exc), "measurements": {}, "executions": [],
                     "native_inputs": {"delivered_netlist": {'path': str(delivered_netlist.resolve())}}}
-    deck.write_text(emit_deck(text, bindings, capture_path))
+    deck.write_text(emit_deck(text, bindings, capture_path, controls))
     status, detail, required = sim._validate_deck(netlist, deck,
         {"required_measurements": list(bindings.get("measurements", {})), "raw_measurement_labels": True})
     # A native .meas name alone does not establish that its vector is native:
@@ -377,7 +385,11 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
     missing = [name for name in required if name not in values or not math.isfinite(values[name])]
     interrupted = execution.get("returncode") in (130, 137, 143) or (
         isinstance(execution.get("returncode"), int) and execution["returncode"] < 0)
-    failed = any(sweep._scan_analysis_failures(text)) or re.search(
+    # ngspice's `option` listing (requested by a caller's controls) is a
+    # settings report, not analysis output: its "Truncation error correction"
+    # heading must not read as a failed transient.
+    scanned = _OPTION_REPORT.sub("", text)
+    failed = any(sweep._scan_analysis_failures(scanned)) or re.search(
         r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", text)
     status = ("NOT_MEASURED" if interrupted else "FAIL" if execution.get("returncode") != 0 or failed
               else "NOT_MEASURED" if missing else "PASS")
@@ -404,6 +416,436 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
     return report
 
 
+# ---------------------------------------------------------------------------
+# Known-stimulus calibration of an explicit OP/DC/AC bench (A06 row 9).
+# The same bench is re-run with an ideal linear stand-in for the DUT (every
+# port pair and every port to ground joined by an ideal VCCS of REFERENCE_GM);
+# the known answer is the nodal-analysis solution of that linear circuit. A
+# value agrees when it lies within the tolerance the run itself reports
+# (ngspice `option`: reltol, vntol, abstol; Kundert, The Designer's Guide to
+# SPICE, App. A): per node reltol*max(|measured|, |known|) + vntol (currents
+# + abstol); derived expressions carry the first-order propagation of those
+# per-node bounds. Unsupported elements/expressions or no readable tolerance
+# are NOT_MEASURED. The sampled-data loop calibration lives with its bench in
+# analog_incremental_capture.py.
+#
+# Element value of the ideal reference network (1 kOhm equivalent). It is a
+# stimulus-side constant of the reference circuit, never a bound.
+REFERENCE_GM = 1e-3
+# Shunt capacitance per port, so AC answers depend on frequency (a .meas read
+# at the wrong frequency disagrees). Also a stimulus-side element value.
+REFERENCE_C = 2e-6
+_TOLERANCE = {key: re.compile(r"(?im)^\s*" + key + r"\s*\([^)]*\)\s*=\s*([-+0-9.eE]+)\s*$")
+              for key in ("reltol", "vntol", "abstol")}
+_SUFFIX = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "mil": 25.4e-6, "m": 1e-3,
+           "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}
+_PROBE = re.compile(r"(?i)\b(vdb|vm|v|i)\s*\(\s*([^()]+?)\s*\)|@(\w+)\[(\w+)\]")
+
+
+class Unsupported(ValueError):
+    """The ideal reference cannot state a known answer for this bench."""
+
+
+# ---------------------------------------------------------------- continuous .meas bench
+def spice_number(token: str) -> float:
+    match = re.fullmatch(r"(?i)([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|mil|[tgkmunpf])?[a-z]*", token)
+    if not match:
+        raise Unsupported("not a numeric value: " + token)
+    return float(match.group(1)) * _SUFFIX.get((match.group(2) or "").lower(), 1.0)
+
+
+def _logical_lines(text: str) -> list[str]:
+    lines = []
+    for raw in text.splitlines():
+        line = raw.split(";")[0].rstrip()
+        if not line.strip() or line.lstrip().startswith("*"):
+            continue
+        if line.lstrip().startswith("+") and lines:
+            lines[-1] += " " + line.lstrip()[1:]
+        else:
+            lines.append(line.strip())
+    return lines
+
+
+def subcircuit_ports(netlist_text: str) -> dict:
+    return {line.split()[1].casefold(): [p for p in line.split()[2:] if "=" not in p]
+            for line in _logical_lines(netlist_text) if line.lower().startswith(".subckt ")}
+
+
+def _mesh(count: int):
+    """Positional port pairs (and port-to-ground) of the reference mesh."""
+    for i in range(count):
+        for j in list(range(i + 1, count)) + [None]:
+            yield i, j
+
+
+def reference_elements(nets: list[str]) -> list[tuple]:
+    """The stand-in's ideal elements on the given port nets.
+
+    Every port pair and every port to ground is joined by a VCCS of a distinct
+    transconductance (k * REFERENCE_GM, so no two ports alias), and every port
+    has a shunt REFERENCE_C to ground (a known frequency response)."""
+    rows = []
+    for count, (i, j) in enumerate(_mesh(len(nets)), 1):
+        a, b = nets[i], nets[j] if j is not None else "0"
+        rows.append(("g", f"gref{count}", a, b, a, b, count * REFERENCE_GM))
+    rows += [("c", f"cref{i + 1}", net, "0", REFERENCE_C) for i, net in enumerate(nets)]
+    return rows
+
+
+def reference_netlist(name: str, ports: list[str]) -> str:
+    """Ideal linear stand-in with the DUT's name and port count."""
+    pins = [f"p{i + 1}" for i in range(len(ports))]
+    lines = [f"* ideal calibration reference for {name}: VCCS mesh (k*{REFERENCE_GM:g} S) "
+             f"and {REFERENCE_C:g} F per port",
+             f".subckt {name} {' '.join(pins)}"]
+    for row in reference_elements(pins):
+        lines.append(" ".join([row[1], *row[2:-1], f"{row[-1]:.17g}"]))
+    return "\n".join(lines + [".ends", ""])
+
+
+def _source(tokens: list[str]) -> tuple[float, complex]:
+    """(DC/operating-point value, AC phasor). A transient function without an
+    explicit dc value contributes its time-zero value to the operating point,
+    as the simulator does (PWL: first value; PULSE: v1; SIN/EXP: offset/v1)."""
+    joined = " ".join(tokens).lower()
+    function = re.search(r"\b(pwl|pulse|sin|exp)\s*\(([^)]*)\)", joined)
+    explicit_dc = re.search(r"\bdc\b", joined)
+    transient_dc = None
+    if function:
+        values = [spice_number(x) for x in function.group(2).replace(",", " ").split()]
+        if not values or (function.group(1) == "pwl" and len(values) < 2):
+            raise Unsupported("transient source has no time-zero value: " + " ".join(tokens))
+        transient_dc = values[1] if function.group(1) == "pwl" else values[0]
+        tokens = (joined[:function.start()] + joined[function.end():]).split()
+    dc, ac, rest = 0.0, 0j, [t.lower() for t in tokens]
+    if transient_dc is not None and not explicit_dc:
+        dc = transient_dc
+    i = 0
+    while i < len(rest):
+        if rest[i] == "dc":
+            dc, i = spice_number(rest[i + 1]), i + 2
+        elif rest[i] == "ac":
+            magnitude, phase, i = spice_number(rest[i + 1]), 0.0, i + 2
+            if i < len(rest) and re.match(r"[-+.\d]", rest[i]):
+                phase, i = spice_number(rest[i]), i + 1
+            ac = cmath.rect(magnitude, math.radians(phase))
+        elif i == 0:
+            dc, i = spice_number(rest[0]), 1
+        else:
+            raise Unsupported("source form has no ideal analytic reference: " + " ".join(tokens))
+    return dc, ac
+
+
+def bench_elements(template_text: str, dut: str, ports: list[str]) -> list[tuple]:
+    """Top-level bench elements with the DUT instance expanded to the reference."""
+    text = re.sub(r"(?ims)^\s*\.control\b.*?^\s*\.endc\b[^\n]*", "", template_text)
+    text = re.sub(r"(?ims)^\s*\.subckt\b.*?^\s*\.ends\b[^\n]*", "", text)
+    elements = []
+    for line in _logical_lines(text):
+        tokens = line.split()
+        if tokens[0].startswith("."):
+            continue
+        kind, name = tokens[0][0].lower(), tokens[0].lower()
+        if kind in "rcl":
+            elements.append((kind, name, tokens[1], tokens[2], spice_number(tokens[3])))
+        elif kind in "vi":
+            elements.append((kind, name, tokens[1], tokens[2], *_source(tokens[3:])))
+        elif kind in "eg":
+            elements.append((kind, name, *tokens[1:5], spice_number(tokens[5])))
+        elif kind == "x" and tokens[-1].casefold() == dut.casefold():
+            nets = tokens[1:-1]
+            if len(nets) != len(ports):
+                raise Unsupported("DUT instance does not match the subcircuit ports")
+            elements += [(row[0], f"{name}.{row[1]}", *row[2:]) for row in reference_elements(nets)]
+        else:
+            raise Unsupported("bench element has no ideal analytic reference: " + tokens[0])
+    return elements
+
+
+def solve(elements: list[tuple], *, mode: str, frequency: float = 0.0, sweep: tuple | None = None) -> dict:
+    """Modified nodal analysis of the linear bench (OP/DC: DC sources; AC: AC sources)."""
+    import numpy as np
+    ground = {"0", "gnd"}
+    nodes = sorted({n.lower() for e in elements for n in (e[2:6] if e[0] in "eg" else e[2:4])} - ground)
+    index = {n: i for i, n in enumerate(nodes)}
+    branches = [e[1] for e in elements if e[0] in "ve" or (e[0] == "l" and mode != "AC")]
+    size = len(nodes) + len(branches)
+    matrix = np.zeros((size, size), dtype=complex)
+    rhs = np.zeros(size, dtype=complex)
+    omega = 2 * math.pi * frequency
+
+    def node(n):
+        return index.get(n.lower())
+
+    def stamp(a, b, y):
+        for p, q, s in ((a, a, 1), (b, b, 1), (a, b, -1), (b, a, -1)):
+            if node(p) is not None and node(q) is not None:
+                matrix[node(p), node(q)] += s * y
+
+    for e in elements:
+        kind, name = e[0], e[1]
+        if kind == "r":
+            stamp(e[2], e[3], 1 / e[4])
+        elif kind == "c" and mode == "AC":
+            stamp(e[2], e[3], 1j * omega * e[4])
+        elif kind == "l" and mode == "AC":
+            stamp(e[2], e[3], 1 / (1j * omega * e[4]))
+        elif kind == "g":
+            for out, s_out in ((e[2], 1), (e[3], -1)):
+                for ctl, s_ctl in ((e[4], 1), (e[5], -1)):
+                    if node(out) is not None and node(ctl) is not None:
+                        matrix[node(out), node(ctl)] += s_out * s_ctl * e[6]
+        elif kind == "i":
+            value = (sweep[1] if sweep and sweep[0] == name else e[4]) if mode != "AC" else e[5]
+            for n, s in ((e[2], -1), (e[3], 1)):
+                if node(n) is not None:
+                    rhs[node(n)] += s * value
+        if name in branches:
+            k = len(nodes) + branches.index(name)
+            for n, s in ((e[2], 1), (e[3], -1)):
+                if node(n) is not None:
+                    matrix[node(n), k] += s
+                    matrix[k, node(n)] += s
+            if kind == "v":
+                rhs[k] = (sweep[1] if sweep and sweep[0] == name else e[4]) if mode != "AC" else e[5]
+            elif kind == "e":
+                for n, s in ((e[4], -1), (e[5], 1)):
+                    if node(n) is not None:
+                        matrix[k, node(n)] += s * e[6]
+    solution = np.linalg.solve(matrix, rhs)
+    values = {("v", n): solution[i] for n, i in index.items()}
+    values.update({("i", b): solution[len(nodes) + k] for k, b in enumerate(branches)})
+    for e in elements:
+        if e[0] in "vi":
+            value = (sweep[1] if sweep and sweep[0] == e[1] else e[4]) if mode != "AC" else e[5]
+            values[("param", e[1], "current" if e[0] == "i" else "dc")] = value
+    return values
+
+
+def _probe_key(match):
+    function, argument, device, field = match.groups()
+    if device:
+        return ("param", device.lower(), field.lower())
+    function = function.lower()
+    if function == "i":
+        return ("i", argument.strip().lower())
+    nodes = [n.strip().lower() for n in argument.split(",")]
+    if len(nodes) > 2 or (function != "v" and len(nodes) != 1):
+        raise Unsupported("probe form is not supported: " + match.group(0))
+    return (function, *nodes)
+
+
+def _compile(expression: str):
+    probes, names = [], {}
+
+    def replace(match):
+        key = _probe_key(match)
+        if key not in names:
+            names[key] = f"p{len(names)}"
+            probes.append(key)
+        return names[key]
+
+    text = _PROBE.sub(replace, expression)
+    tree = ast.parse(text, mode="eval")
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult, ast.Div,
+               ast.USub, ast.UAdd, ast.Name, ast.Load, ast.Constant)
+    if any(not isinstance(node, allowed) for node in ast.walk(tree)) or any(
+            isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)) for node in ast.walk(tree)):
+        raise Unsupported("expression has no ideal analytic reference: " + expression)
+    return compile(tree, "<expression>", "eval"), probes, names
+
+
+def _base(key):
+    """The solved quantity a probe reads and its tolerance class."""
+    if key[0] == "param":
+        return None
+    if key[0] == "i":
+        return ("i", key[1]), "current"
+    return (("v", key[1]) if len(key) == 2 else ("vdiff", key[1], key[2])), "voltage"
+
+
+def _probe_value(key, base_values):
+    if key[0] == "param":
+        return base_values[key]
+    if key[0] == "i":
+        return base_values[("i", key[1])]
+    value = base_values[("v", key[1])] if len(key) == 2 else base_values[("vdiff", key[1], key[2])]
+    if key[0] == "vdb":
+        return 20 * math.log10(abs(value)) if abs(value) > 0 else float("-inf")
+    if key[0] == "vm":
+        return abs(value)
+    return value
+
+
+def known_value(expression: str, solution: dict, tolerances: dict | None = None) -> dict:
+    """The analytic value of a native expression and its solver-tolerance bound."""
+    code, probes, names = _compile(expression)
+    ground = {"0", "gnd"}
+
+    def voltage(n):
+        return 0j if n in ground else solution[("v", n)]
+
+    base = {}
+    for key in probes:
+        if key[0] == "param":
+            if key not in solution:
+                raise Unsupported("parameter has no reference value: " + str(key))
+            base[key] = solution[key]
+        elif key[0] == "i":
+            if ("i", key[1]) not in solution:
+                raise Unsupported("branch current has no reference value: " + key[1])
+            base[("i", key[1])] = solution[("i", key[1])]
+        elif len(key) == 2:
+            if key[1] not in ground and ("v", key[1]) not in solution:
+                raise Unsupported("node has no reference value: " + key[1])
+            base[("v", key[1])] = voltage(key[1])
+        else:
+            base[("vdiff", key[1], key[2])] = voltage(key[1]) - voltage(key[2])
+
+    def evaluate(values):
+        result = eval(code, {"__builtins__": {}}, {names[key]: _probe_value(key, values) for key in probes})
+        if isinstance(result, complex):
+            if abs(result.imag) > 1e-12 * max(1.0, abs(result.real)):
+                raise Unsupported("expression is complex at the reference point: " + expression)
+            result = result.real
+        return float(result)
+
+    value = evaluate(base)
+    if not math.isfinite(value):
+        raise Unsupported("expression is not finite at the reference point: " + expression)
+    row = {"known": value}
+    if tolerances is None:
+        return row
+    floors = {"voltage": tolerances["vntol"], "current": tolerances["abstol"]}
+    single = re.fullmatch(r"\s*(v|i)\s*\(\s*[^(),]+\s*\)\s*", expression, re.I) is not None
+    if single:
+        row["bound_kind"] = "per_node"
+        row["floor"] = floors[_base(probes[0])[1]]
+        return row
+    terms = []
+    for key in base:
+        if key[0] == "param":
+            continue
+        klass = "current" if key[0] == "i" else "voltage"
+        x = base[key]
+        tol = tolerances["reltol"] * abs(x) + floors[klass]
+        scale = (1 + tol / abs(x)) if abs(x) > 0 else None
+        up, down = dict(base), dict(base)
+        up[key], down[key] = (x * scale, x / scale) if scale else (x + tol, x - tol)
+        if key[0] == "vdiff":
+            # A difference probe is two node quantities, each with its own bound.
+            a, b = voltage(key[1]), voltage(key[2])
+            tol = (tolerances["reltol"] * abs(a) + floors[klass]) + (tolerances["reltol"] * abs(b) + floors[klass])
+            up[key], down[key] = x + tol, x - tol
+        step = abs(up[key] - x) + abs(x - down[key])
+        derivative = abs(evaluate(up) - evaluate(down)) / step if step else 0.0
+        terms.append(derivative * tol)
+    row.update(bound_kind="first_order_propagation", propagated_bound=math.fsum(terms))
+    return row
+
+
+def solver_tolerances(transcript: str) -> dict:
+    found = {}
+    for key, pattern in _TOLERANCE.items():
+        values = pattern.findall(transcript)
+        if values:
+            found[key] = float(values[-1])
+    return found
+
+
+def grade(measured: float, row: dict, tolerances: dict) -> dict:
+    known = row["known"]
+    if row["bound_kind"] == "per_node":
+        bound = tolerances["reltol"] * max(abs(measured), abs(known)) + row["floor"]
+    else:
+        bound = row["propagated_bound"]
+    error = abs(measured - known)
+    return {"measured": measured, "known": known, "error": error, "bound": bound,
+            "bound_kind": row["bound_kind"], "agrees": error <= bound}
+
+
+def calibrate_bound_study(project: Path, netlist: Path, template: Path, bindings: dict,
+                          destination: Path, run, *, include_base: Path | None = None) -> dict:
+    result = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
+              "criterion": "solver acceptance tolerance reported by the run (ngspice reltol/vntol/abstol; "
+                           "Kundert, The Designer's Guide to SPICE, App. A)",
+              "reference": (f"ideal VCCS mesh (k*{REFERENCE_GM:g} S, distinct per link) with {REFERENCE_C:g} F per port "
+                            "in place of the DUT; nodal-analysis answer"),
+              "rows": []}
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        # A deck written beside the netlist and relocated later keeps its
+        # includes relative to where it was written (include_base).
+        source = contextual_template(template.read_text(), include_base or template.parent)
+        includes = [m for m in re.finditer(r'(?im)^\s*\.inc(?:lude)?\s+"?([^"\s]+)"?\s*$', source)
+                    if Path(m.group(1)).resolve() == netlist.resolve()]
+        if len(includes) != 1:
+            raise Unsupported("the bench does not include the delivered DUT exactly once")
+        ports = subcircuit_ports(netlist.read_text())
+        instances = [line.split() for line in _logical_lines(source) if line.lower().startswith("x")]
+        duts = {row[-1].casefold() for row in instances if row[-1].casefold() in ports}
+        if len(duts) != 1:
+            raise Unsupported("the bench does not instantiate exactly one delivered subcircuit")
+        dut = duts.pop()
+        reference = destination / "reference_dut.sp"
+        reference.write_text(reference_netlist(dut, ports[dut]))
+        match = includes[0]
+        reference_template = destination / "reference_bench.sp"
+        reference_template.write_text(source[:match.start()] + f'.include "{reference}"' + source[match.end():])
+        elements = bench_elements(reference_template.read_text(), dut, ports[dut])
+        analysis = bindings.get("analysis") or {}
+        kind = str(analysis.get("kind", "")).upper()
+        native = run_measurements(project, reference, reference_template, bindings,
+                                        destination / "native", run, controls=["option"])
+        result["native"] = {"status": native.get("status"), "detail": native.get("detail"),
+                            "deck": (native.get("native_inputs") or {}).get("deck"),
+                            "log": next((e.get("log") for e in native.get("executions") or []), None)}
+        result["outputs"] = [str(reference), str(reference_template), *(native.get("outputs") or [])]
+        if native.get("status") != "PASS":
+            raise Unsupported("the bench did not complete on the reference: " + str(native.get("detail")))
+        transcript = "\n".join(Path(e["log"]).read_text(errors="replace")
+                               for e in native.get("executions") or [] if e.get("log"))
+        tolerances = solver_tolerances(transcript)
+        result["solver_tolerances"] = tolerances
+        if set(tolerances) != set(_TOLERANCE):
+            raise Unsupported("the run reported no readable solver tolerance (reltol, vntol, abstol)")
+        mismatches = 0
+        for name, binding in bindings["measurements"].items():
+            analysis_kind = str(binding.get("analysis", kind)).upper()
+            if analysis_kind == "OP":
+                solution = solve(elements, mode="OP")
+            elif analysis_kind == "DC":
+                point = binding.get("at")
+                if point in ("first", "last"):
+                    point = analysis["start"] if point == "first" else analysis["stop"]
+                solution = solve(elements, mode="DC", sweep=(str(analysis["source"]).lower(), float(point)))
+            elif analysis_kind == "AC":
+                solution = solve(elements, mode="AC", frequency=float(binding["frequency_hz"]))
+            else:
+                raise Unsupported("analysis has no ideal analytic reference: " + analysis_kind)
+            row = known_value(binding["expression"], solution, tolerances)
+            measured = native["measurements"].get(name.casefold())
+            if measured is None:
+                raise Unsupported("the reference run reported no value for " + name)
+            graded = {"name": name, "expression": binding["expression"], "analysis": analysis_kind,
+                      **grade(float(measured), row, tolerances)}
+            mismatches += not graded["agrees"]
+            result["rows"].append(graded)
+        result.update(status="PASS" if mismatches == 0 else "FAIL", value=mismatches,
+                      detail=(f"{mismatches} of {len(result['rows'])} measurements outside the solver tolerance; "
+                              "bound = solver tolerance declared in the deck (Kundert, Designer's Guide to SPICE, "
+                              f"App. A): reltol={tolerances['reltol']:g}, vntol={tolerances['vntol']:g} V, "
+                              f"abstol={tolerances['abstol']:g} A"))
+    except (Unsupported, OSError, KeyError, TypeError, ValueError, ZeroDivisionError, SyntaxError) as exc:
+        result["detail"] = "calibration not measured: " + str(exc)
+    except Exception as exc:  # numpy.linalg.LinAlgError: singular reference circuit
+        if type(exc).__name__ != "LinAlgError":
+            raise
+        result["detail"] = "calibration not measured: singular reference circuit: " + str(exc)
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
@@ -413,9 +855,22 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--container", required=True)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--include-base", type=Path, default=None,
+                        help="directory the testbench's relative includes resolve against (default: its own)")
+    parser.add_argument("--calibrate", action="store_true",
+                        help="run the bench on an ideal reference instead of the DUT (known-stimulus calibration)")
     args = parser.parse_args(argv)
     from analog_native_flow import NativeCommands
     runner = NativeCommands(args.project, args.out, args.container, args.image)
+    if args.calibrate:
+        report = calibrate_bound_study(args.project.resolve(), args.netlist.resolve(), args.testbench.resolve(),
+                                       json.loads(args.bindings.read_text()), args.out.resolve(), runner,
+                                       include_base=args.include_base.resolve() if args.include_base else None)
+        report["bindings"] = str(args.bindings.resolve())
+        write_json(args.out / "calibration.json", report, indent=2)
+        print(json.dumps({"status": report["status"], "value": report.get("value"), "detail": report.get("detail"),
+                          "result": str(args.out / "calibration.json")}))
+        return {"PASS": 0, "FAIL": 1, "NOT_MEASURED": 2}[report["status"]]
     binding_bytes = args.bindings.read_bytes()
     report = run_measurements(args.project.resolve(), args.netlist.resolve(), args.testbench.resolve(),
                               json.loads(binding_bytes), args.out.resolve(), runner)

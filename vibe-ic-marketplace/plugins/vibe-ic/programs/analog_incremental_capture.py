@@ -510,6 +510,7 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
                         "first_sample_s": chosen[0]["time_s"], "last_sample_s": chosen[-1]["time_s"],
                         "ignored_zero_weight_decisions": 0,
                         "decoded": output[0], "input_v": sum(held) / sample_count,
+                        "decisions": [sample["decision"] for sample in chosen],
                         "minimum_decision_margin_v": min(sample["decision_margin_v"] for sample in chosen),
                         "decimator": details})
     return {**capture, "conversions": decoded, "discarded_intervals": discarded,
@@ -623,6 +624,616 @@ def write_decoder_replay(record: dict, point_path: Path) -> dict:
     destination = point_path.parent / "decoder-replay.json"
     write_json(destination, report)
     return {"decoded": decoded, "receipt": {'path': str(destination)}}
+
+
+# ---------------------------------------------------------------- known-stimulus calibration (A06 row 9)
+# The bench (capture -> sampling -> reset/transfer attribution -> decimation)
+# is calibrated by feeding it a stimulus whose answer is known exactly: the
+# point's own native capture keeps every column the circuit drove (time base,
+# reset, held input, transfer-gate phases), and only the sampled decision
+# output is replaced by an ideal source carrying Schreier's simulateDSM
+# bitstream for the declared loop and the held input. That source is timed by
+# the circuit's own transfer phases: bit k is driven from the start of the
+# circuit's k-th transfer pulse after a reset release to the start of the
+# next one. The unchanged `decode_capture` then runs on that capture; every
+# recovered decision must equal the reference bit and every decoded code the
+# reference code. The reference code is the loop's own identity
+# u - x_last[N] / W (terminal residual of simulateDSM's state over the input
+# weight W); the only allowance is the floating-point rounding bound of the
+# two N-term computations (Higham, gamma_N), not a tolerance of ours.
+#
+# Feedback-delay reading (one reading for the reference and the plugin's
+# ideal quantization reference, `held_input_decodes`): D=0 decides on the
+# sampled state (y[n] = c.x[n] + c0 u[n]); D=1 decides in the transfer phase
+# on the updated state (y[n] = c.x[n+1]) and that decision is fed back at the
+# next update -- the loop producer's own definition (analog_ciff: "D=0 decides
+# during sampling; D=1 holds the summer for the transfer-phase decision").
+# The decoder itself only needs d[n] = decision[n-D] and is reading-free.
+
+def _reference_loop(model: dict, u: float, count: int):
+    """simulateDSM decisions, terminal state x[count] and input weight W."""
+    import numpy as np
+    import deltasigma
+    model = decimator.validate_loop_model(model)
+    A = np.asarray(model["transition"], dtype=float)
+    b = np.asarray(model["input_vector"], dtype=float)
+    g = np.asarray(model["feedback_vector"], dtype=float)
+    c = np.asarray(model["feedforward_weights"], dtype=float)
+    c0, k0, delay = model["input_feedforward"], model["feedback_compensation"], model["feedback_delay_clocks"]
+    order = len(b)
+    levels = [float(x) for x in model["quantizer_levels"]]
+    nlev = len(levels)
+    if levels != [float(x) for x in range(-nlev + 1, nlev, 2)]:
+        raise ValueError("declared quantizer levels are not the simulateDSM alphabet")
+    thresholds = model.get("quantizer_thresholds")
+    if thresholds is not None and [float(x) for x in thresholds] != [(x + z) / 2 for x, z in zip(levels, levels[1:])]:
+        raise ValueError("declared quantizer thresholds are not the mid-points simulateDSM uses")
+    if delay not in (0, 1) or k0 or (delay and c0):
+        raise ValueError("the declared delay/compensation has no defined decision reading")
+    # simulateDSM state s: D=0 -> s[n] = x[n]; D=1 -> s[n] = x[n+1], so its
+    # quantizer reads the transfer-phase (updated) state and its feedback
+    # enters the following update.
+    abcd = np.zeros((order + 1, order + 2))
+    abcd[:order, :order], abcd[:order, order], abcd[:order, order + 1] = A, b, g
+    abcd[order, :order], abcd[order, order] = c, c0
+    x0 = b * u if delay else np.zeros(order)
+    v, states = deltasigma.simulateDSM(u * np.ones(count), abcd, nlev=nlev, x0=x0.copy())[:2]
+    v, states = np.asarray(v).reshape(-1), np.asarray(states).reshape(order, -1)
+    # states[:, i] is s after sample i: x[i+1] (D=0) or x[i+2] (D=1); x[count] is the terminal state.
+    index = count - 2 if delay else count - 1
+    final = x0 if index < 0 else states[:, index]
+    # Input weight W and per-decision weights of the last state, from A, b, g.
+    response, weight, decision_terms = np.eye(order)[order - 1], 0.0, 0.0
+    for _ in range(count):
+        weight += float(response @ b)
+        decision_terms += abs(float(response @ g))
+        response = response @ A
+    return ([float(x) for x in v], float(final[order - 1]), weight, decision_terms,
+            abcd.tolist(), x0.tolist(), getattr(deltasigma, "__version__", None))
+
+
+def _capture_rows(path: Path):
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt") as stream:
+        for line in stream:
+            yield line
+
+
+def reference_capture(native: Path, destination: Path, clock: tuple, declaration: dict, bits: list) -> dict:
+    """The native capture with its decision output driven by `bits`.
+
+    Releases and transfer-phase starts are located here from the circuit's own
+    reset and first transfer-gate columns (threshold at half the clock high
+    level), independently of the bench's sampling code. Every interval
+    between releases gets the same reference bits (one held input per point).
+    """
+    high = clock[2]
+    model = declaration["loop_model"]
+    encoding = model.get("decision_encoding")
+    nodes = (encoding or {}).get("output_nodes") or [None]
+    codes = {float(level): code for code, level in (encoding or {}).get("codes", [])} or {1.0: [1], -1.0: [0]}
+    group = declaration["native_timing"]["groups"][0]
+    rows, header = [], None
+    for line in _capture_rows(native):
+        fields = line.split()
+        try:
+            rows.append([float(x) for x in fields])
+        except ValueError:
+            if fields and fields[0].casefold() == "time":
+                header = fields
+    if header is None:
+        raise ValueError("native capture header is absent")
+    names = [name.casefold() for name in header]
+    outputs, reset = len(nodes), len(nodes) + 1
+    n_gate, p_gate = names.index(group["n_gate"].casefold()), names.index(group["p_gate"].casefold())
+    threshold = high / 2
+    releases, starts, previous = [], [], None
+    for row in rows:
+        if previous is not None:
+            if previous[reset] <= threshold < row[reset]:
+                releases.append(row[0])
+            was = previous[n_gate] > threshold and previous[p_gate] < threshold
+            now = row[n_gate] > threshold and row[p_gate] < threshold
+            if now and not was and row[reset] > threshold:
+                starts.append(row[0])
+        previous = row
+    _first, period, _high = clock
+    window = int(declaration["window_clocks"])
+    # Complete conversions by the declaration alone: consecutive releases one
+    # declared reset period apart (a startup partial interval is not one).
+    periods = [(left, right) for left, right in zip(releases, releases[1:])
+               if abs((right - left) - window * period) < period / 2]
+    complete = len(periods)
+    pulses_per_conversion = [sum(left < t < right for t in starts) for left, right in periods]
+    schedule = []  # (start_s, end_s, level)
+    for left, right in zip(releases, releases[1:] + [math.inf]):
+        pulses = [t for t in starts if left < t < right]
+        for k, level in enumerate(bits[:len(pulses)]):
+            schedule.append((pulses[k], pulses[k + 1] if k + 1 < len(pulses) else right, level))
+    low = codes[min(codes)]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(destination, "wt") as stream:
+        stream.write(" ".join(header) + "\n")
+        index = 0
+        for row in rows:
+            while index < len(schedule) and schedule[index][1] <= row[0]:
+                index += 1
+            active = index < len(schedule) and schedule[index][0] <= row[0] < schedule[index][1]
+            code = codes[schedule[index][2]] if active else low
+            values = [high * bit for bit in code]
+            stream.write(" ".join(f"{x:.17g}" for x in [row[0], *values, *row[outputs + 1:]]) + "\n")
+    return {"path": str(destination), "releases": len(releases), "transfer_starts": len(starts),
+            "driven_updates": len(schedule), "complete_conversions": complete,
+            "transfer_pulses_per_conversion": pulses_per_conversion}
+
+
+def circuit_vs_ideal(conversion: dict, bits: list, code: float) -> dict:
+    """Observation only: the circuit's decisions and code beside the ideal loop's.
+
+    Two unrelated +/-1 streams of the reference's density p differ in about
+    N(1 - p^2 - (1-p)^2) places, so the count alone does not show alignment;
+    the first differing index and the decoded codes are reported with it.
+    """
+    dut = [float(x) for x in conversion.get("decisions", [])]
+    density = sum(x > 0 for x in bits) / len(bits) if bits else 0.0
+    return {"differing_decisions": sum(a != b for a, b in zip(dut, bits)) + abs(len(dut) - len(bits)),
+            "of": len(bits), "first_difference_index": next((i for i, (a, b) in enumerate(zip(dut, bits)) if a != b), None),
+            "unrelated_streams_expectation": len(bits) * (1 - density ** 2 - (1 - density) ** 2),
+            "native_decoded_code": conversion.get("decoded"), "ideal_loop_code": code,
+            "meaning": ("transistor-level decisions that differ from the ideal loop; not a calibration error and not "
+                        "graded. The count is near what two unrelated streams of this density give, so it is not "
+                        "alignment evidence; compare the decoded codes instead")}
+
+
+def decoder_injection_check(record: dict, point_path: Path) -> dict:
+    """Unit-level check of the decoder only (not the row value): the unchanged
+    decode on the native capture with an injected ideal bitstream."""
+    out = {"status": "NOT_MEASURED", "scope": "decoder only; not the row value",
+           "not_exercised": ["the saved output node (the injection replaces the captured column)",
+                             "the circuit's decision-valid window (injected validity follows the bench's own transfer-gate rule)",
+                             "analog thresholding/settling of the comparator output and the simulator's time step on that node"],
+           "criterion": "equality: recovered decisions and decoded codes vs the injected simulateDSM reference (min 0, max 0)",
+           "reference": "python-deltasigma simulateDSM on the declared loop, injected as the sampled output, timed by the circuit's transfer phases"}
+    try:
+        try:
+            import deltasigma  # noqa: F401
+        except ImportError as exc:
+            out["detail"] = "independent reference unavailable: python-deltasigma (module deltasigma) is not installed: " + str(exc)
+            return out
+        declaration, settings = record["incremental_decode"], record["settings"]
+        model = declaration["loop_model"]
+        voltages = settings["nominal_condition"]["voltages"]
+        high, low = float(voltages["reference_high_v"]["value"]), float(voltages["reference_low_v"]["value"])
+        scale = float(model["normalization"]["full_scale_over_reference"])
+        if not high > low or not scale > 0:
+            raise ValueError("declared reference potentials/normalization are not usable")
+        # Declared normalization: relative to the common mode (the reference
+        # midpoint), divided by the DAC full scale.
+        u = (float(settings["held_input_v"]) - (high + low) / 2) / ((high - low) / 2 * scale)
+        count = declaration.get("active_transfers")
+        target = Path(point_path).parent / "calibration-reference.dat.gz"
+        if type(count) is not int or count < 1:
+            # Undeclared: the circuit's own transfer pulses per complete conversion.
+            counts = set(reference_capture(Path(record["capture"]["path"]), target, tuple(record["clock"]),
+                                           declaration, [])["transfer_pulses_per_conversion"])
+            if len(counts) != 1 or not min(counts):
+                raise ValueError("no declared or uniquely observed active update count")
+            count = counts.pop()
+        try:
+            bits, last, weight, terms, abcd, x0, version = _reference_loop(model, u, count)
+        except Exception as exc:  # noqa: BLE001 - any failure of the reference module is NOT_MEASURED
+            raise ValueError(f"reference loop failed: {type(exc).__name__}: {exc}") from exc
+        if not weight or not math.isfinite(weight):
+            raise ValueError("declared loop gives zero input weight at the terminal state")
+        code = u - last / weight
+        # gamma_N rounding bound of the decoder sum and of the reference state (Higham, ch. 3).
+        n = count + len(model["input_vector"])
+        rounding = n * 2.0 ** -52 / (1 - n * 2.0 ** -52) * (terms + abs(weight * u) + abs(last)) / abs(weight)
+        injected = reference_capture(Path(record["capture"]["path"]),
+                                     target,
+                                     tuple(record["clock"]), declaration, bits)
+        expected = injected["complete_conversions"]
+        if not expected:
+            raise ValueError("the native capture holds no complete declared reset period")
+        recovered = decode_capture(Path(injected["path"]), tuple(record["clock"]), declaration, settings)
+        rows, mismatches = [], 0
+        for conversion in recovered["conversions"]:
+            got = [float(x) for x in conversion.get("decisions", [])]
+            bit_errors = sum(a != b for a, b in zip(got, bits)) + abs(len(got) - len(bits))
+            code_error = abs(float(conversion["decoded"]) - code)
+            rows.append({"release_s": conversion["release_s"], "bit_mismatches": bit_errors,
+                         "decoded": conversion["decoded"], "reference_code": code, "code_error": code_error,
+                         "code_agrees": code_error <= rounding,
+                         "first_difference_index": next((i for i, (a, b) in enumerate(zip(got, bits)) if a != b), None)})
+            mismatches += bit_errors + (code_error > rounding)
+        missing = max(0, expected - len(recovered["conversions"]))
+        mismatches += missing
+        observation = None
+        native = decode_capture(Path(record["capture"]["path"]), tuple(record["clock"]), declaration, settings)
+        if native["conversions"]:
+            observation = circuit_vs_ideal(native["conversions"][0], bits, code)
+        out.update(status="PASS" if mismatches == 0 else "FAIL", value=mismatches,
+                   detail=(f"{mismatches} mismatches over {len(recovered['conversions'])} recovered conversion(s) "
+                           f"({missing} expected conversion(s) not recovered) on the injected reference"),
+                   conversions=rows, expected_conversions=expected, injected=injected,
+                   normalized_input=u, held_input_v=settings["held_input_v"], reference_code=code,
+                   rounding_bound=rounding, abcd=abcd, initial_state=x0,
+                   decision_reading=("transfer-phase decision on the updated state, fed back at the next update"
+                                     if model["feedback_delay_clocks"] else "decision on the sampled state"),
+                   expected="".join("1" if x > 0 else "0" for x in bits),
+                   circuit_vs_ideal_loop=observation, deltasigma_version=version)
+        return out
+    except (KeyError, TypeError, ValueError, IndexError, OSError, ArithmeticError) as exc:
+        out["detail"] = "calibration not measured: " + str(exc)
+        return out
+
+
+# ---------------------------------------------------------------- in-deck behavioural reference (A06 row 9)
+# The row-9 calibration of the delta-sigma bench runs the UNCHANGED bench
+# (deck preparation, ngspice transient, .save/wrdata capture, decode) on an
+# ideal behavioural model of the declared loop that replaces the modulator in
+# the same deck: same subcircuit name and ports, and the same internal node
+# names the bench reads (reset, transfer-gate phases, quantizer input). The
+# model is built from ideal elements only: sampled integrators (master/slave
+# track-and-hold pairs), an ideal clocked comparator with the ruled
+# convention Q(0) = +1, and a window counter, all clocked by the deck's own
+# clock source. Recovered decisions and codes must equal simulateDSM for the
+# same loop and input, decision for decision (leader rule 2026-11-23):
+#  - every decision is compared; the first mismatch fails the input when the
+#    reference quantizer input there is locally resolvable by the run's own
+#    tolerance (|y| > reltol*|y| + vntol), otherwise the input is NOT_MEASURED
+#    from that decision on;
+#  - observations: smallest non-structural |y_ref| and the largest
+#    |y_ngspice - y_ref| at the quantizer-input node.
+_TRACK_G, _TRACK_C, _LEAK_R = 1.0, 1e-9, 1e15  # ideal track/hold: 1 ns tracking, no droop that matters
+
+
+def _spice_num(value: float) -> str:
+    return f"{value:.17g}"
+
+
+def behavioural_model(subckt: str, ports: list, roles: dict, declaration: dict, settings: dict,
+                      clock: tuple, release_edge: int, quantizer_net: str, model: dict | None = None) -> str:
+    """Subcircuit text of the ideal loop with the bench-visible node names."""
+    model = decimator.validate_loop_model(model or declaration["loop_model"])
+    A, b, g = model["transition"], model["input_vector"], model["feedback_vector"]
+    c, c0 = model["feedforward_weights"], model["input_feedforward"]
+    if model["feedback_delay_clocks"] != 1 or model["feedback_compensation"] or c0:
+        raise ValueError("the behavioural reference implements the D=1 transfer-phase loop without k0/c0 only")
+    encoding = model.get("decision_encoding") or {}
+    outputs = encoding.get("output_nodes") or [roles["output"]]
+    if [float(x) for x in model["quantizer_levels"]] != [-1.0, 1.0] or len(outputs) != 1:
+        raise ValueError("the behavioural reference implements a 1-bit quantizer on one output node")
+    timing = declaration["native_timing"]
+    prefix = settings["reset_node"].rsplit(".", 1)[0] + "."
+
+    def local(column):
+        name = column[2:-1] if column.lower().startswith("v(") else column
+        if not name.startswith(prefix):
+            raise ValueError("bench timing node is not inside the modulator instance: " + column)
+        return name[len(prefix):]
+    transfer = {local(group[key]) for group in timing["groups"] if group.get("branch") != "dac" for key in ("n_gate",)}
+    transfer_b = {local(group[key]) for group in timing["groups"] if group.get("branch") != "dac" for key in ("p_gate",)}
+    feedback = {local(group[key]) for group in timing["groups"] if group.get("branch") == "dac" for key in ("n_gate",)}
+    feedback_b = {local(group[key]) for group in timing["groups"] if group.get("branch") == "dac" for key in ("p_gate",)}
+    reset = settings["reset_node"][len(prefix):]
+    window, order = int(declaration["window_clocks"]), len(b)
+    voltages = settings["nominal_condition"]["voltages"]
+    scale = float(model["normalization"]["full_scale_over_reference"])
+    vdd, vin, vp, vn, clk = (f"V({roles[key]})" for key in ("supply", "input", "reference_high", "reference_low", "clock"))
+    ck = f"(({clk}) > 0.5*({vdd}))"
+    count = "floor(V(ref_cm)+0.5)"
+    k = f"({count}-{release_edge - 1})"
+    low = f"(({k}) >= 0 && abs(({k})/{window} - floor(({k})/{window} + 0.5)) < {0.5 / window!r})"
+    rstb = f"(1 - {low})"
+    tr = f"((1 - {ck}) * {rstb})"
+    valid = "(V(ref_fs) > 0.5)"
+    u = f"(({vin}) - (({vp}) + ({vn}))/2) / ((({vp}) - ({vn}))/2*{_spice_num(scale)})"
+    d = f"({valid} * ((V(ref_hd) > 0.5) ? 1 : -1))"
+    s = [f"({valid} * V(ref_hs{i}))" for i in range(order)]
+    t = [" + ".join([*(f"{_spice_num(A[i][j])}*{s[j]}" for j in range(order)),
+                     f"{_spice_num(b[i])}*{u}", f"{_spice_num(g[i])}*{d}"]) for i in range(order)]
+    y = " + ".join(f"{_spice_num(c[i])}*({t[i]})" for i in range(order))
+
+    def hold(name, gate, target):
+        return [f"bref_{name} 0 ref_{name} I={{{_spice_num(_TRACK_G)}*({gate})*(({target}) - V(ref_{name}))}}",
+                f"cref_{name} ref_{name} 0 {_spice_num(_TRACK_C)}", f"rref_{name} ref_{name} 0 {_spice_num(_LEAK_R)}"]
+    lines = [f"* ideal behavioural reference of the declared loop (Vibe-IC known-stimulus calibration)",
+             f".subckt {subckt} {' '.join(ports)}"]
+    lines += hold("cm", ck, "V(ref_cs) + 1") + hold("cs", f"(1 - {ck})", "V(ref_cm)")
+    lines += hold("fm", f"(({tr}) + (1 - {rstb}) > 0.5)", rstb) + hold("fs", ck, "V(ref_fm)")
+    for i in range(order):
+        lines += hold(f"hm{i}", tr, t[i]) + hold(f"hs{i}", ck, f"V(ref_hm{i})")
+    lines += hold("o", tr, f"(({y}) >= 0) ? 1 : 0") + hold("hd", ck, "V(ref_o)")
+    lines.append(f"bref_rst {reset} 0 V={{({vdd})*{rstb}}}")
+    for node in sorted(transfer):
+        lines.append(f"bref_{node} {node} 0 V={{({vdd})*{tr}}}")
+    for node in sorted(transfer_b):
+        lines.append(f"bref_{node} {node} 0 V={{({vdd})*(1 - {tr})}}")
+    for node in sorted(feedback):
+        lines.append(f"bref_{node} {node} 0 V={{({vdd})*{tr}*{valid}}}")
+    for node in sorted(feedback_b):
+        lines.append(f"bref_{node} {node} 0 V={{({vdd})*(1 - {tr}*{valid})}}")
+    lines.append(f"bref_{quantizer_net} {quantizer_net} 0 V={{{y}}}")
+    lines.append(f"bref_out {outputs[0]} 0 V={{({vdd})*(V(ref_o) > 0.5)}}")
+    lines.append(f"bref_dac ref_dac 0 V={{({vdd})*(V(ref_hd) > 0.5)}}")
+    return "\n".join(lines + [f".ends {subckt}", ""])
+
+
+def _reference_y(model: dict, u: float, count: int) -> list:
+    """simulateDSM's quantizer input y[n] for the same declared loop (D=1 reading)."""
+    import numpy as np
+    import deltasigma
+    A = np.asarray(model["transition"], dtype=float)
+    b = np.asarray(model["input_vector"], dtype=float)
+    g = np.asarray(model["feedback_vector"], dtype=float)
+    order = len(b)
+    abcd = np.zeros((order + 1, order + 2))
+    abcd[:order, :order], abcd[:order, order], abcd[:order, order + 1] = A, b, g
+    abcd[order, :order] = model["feedforward_weights"]
+    y = deltasigma.simulateDSM(u * np.ones(count), abcd, nlev=2, x0=(b * u).copy())[3]
+    return [float(x) for x in np.asarray(y).reshape(-1)]
+
+
+def reference_bench(project: Path, name: str, settings: dict, destination: Path, *, model: dict | None = None,
+                    release: int) -> dict:
+    """Prepare the unchanged bench deck around the behavioural model (no run)."""
+    bdir = project / "phase3/analog" / name
+    template = Path(settings.get("testbench") or bdir / ("tb_" + name + ".sp"))
+    netlist = bdir / (name + ".sp")
+    spec, topology = json.loads((bdir / "spec.json").read_text()), json.loads((bdir / "topology.json").read_text())
+    source = bound.contextual_template(template.read_text(), template.parent)
+    includes = [m for m in re.finditer(r'(?im)^\s*\.inc(?:lude)?\s+"?([^"\s]+)"?\s*$', source)
+                if Path(m.group(1)).resolve() == netlist.resolve()]
+    if len(includes) != 1:
+        raise ValueError("the bench does not include the delivered modulator exactly once")
+    headers = [line.split() for line in netlist.read_text().splitlines() if line.lower().startswith(".subckt ")]
+    instances = [line.split() for line in source.splitlines() if re.match(r"(?i)^\s*x", line)]
+    rows = [(h, i) for h in headers for i in instances if i[-1].casefold() == h[1].casefold()]
+    if len(rows) != 1:
+        raise ValueError("the bench does not instantiate exactly one delivered subcircuit")
+    header, instance = rows[0]
+    ports, nets = [p for p in header[2:] if "=" not in p], instance[1:-1]
+    if len(ports) != len(nets):
+        raise ValueError("the modulator instance does not match its subcircuit ports")
+    plan = stimulus.plan(source, spec, topology)
+    pulses = [m.group(1) for m in re.finditer(r"(?im)^\s*v\S*\s+(\S+)\s+\S+\s+pulse\s*\(", source)]
+    voltages = settings["nominal_condition"]["voltages"]
+    by_net = {net.casefold(): port for port, net in zip(ports, nets)}
+    try:
+        roles = {"supply": by_net[voltages["supply_v"]["node"].casefold()],
+                 "reference_high": by_net[voltages["reference_high_v"]["node"].casefold()],
+                 "reference_low": by_net[voltages["reference_low_v"]["node"].casefold()],
+                 "input": by_net[str(plan["signal_input_port"]).casefold()],
+                 "clock": by_net[pulses[0].casefold()] if len(pulses) == 1 else None,
+                 "output": by_net[str(plan.get("output_node")).casefold()]}
+    except (KeyError, IndexError) as exc:
+        raise ValueError("a modulator port role cannot be bound from the bench: " + str(exc)) from exc
+    if roles["clock"] is None:
+        raise ValueError("the bench has no single clock source")
+    declaration = stimulus.incremental_decode(spec, topology, decision_encoding=settings.get("decision_encoding"))
+    if not declaration.get("declared"):
+        raise ValueError("incremental decode declaration unavailable: " + str(declaration.get("reason")))
+    declaration["native_timing"] = _transfer_timing(topology, settings["reset_node"], settings.get("transfer_gate_nodes"),
+                                                  loop_model=declaration.get("loop_model"))
+    clock = enob_check.sample_clock_card(source)
+    first, period, _high = clock
+    release_edge = release  # the circuit's own reset phase (first complete release edge, native capture)
+    quantizer = (topology.get("loop_declaration") or {}).get("quantizer_input_net")
+    if not isinstance(quantizer, str):
+        raise ValueError("the loop declaration names no quantizer input net")
+    reference = destination / "behavioural_reference.sp"
+    destination.mkdir(parents=True, exist_ok=True)
+    reference.write_text(behavioural_model(header[1], ports, roles, declaration, settings, clock,
+                                           release_edge, quantizer, model))
+    match = includes[0]
+    reference_template = destination / "behavioural_bench.sp"
+    reference_template.write_text(source[:match.start()] + f'.include "{reference}"' + source[match.end():])
+    text, clock, decoded_declaration = prepare_deck(reference_template, spec, topology, settings, destination)
+    prefix = settings["reset_node"].rsplit(".", 1)[0]
+    probe = destination / "quantizer.dat"
+    text = re.sub(r"(?m)^(\.save [^\n]*)$", lambda m: m.group(1) + f" v({prefix}.{quantizer})", text, count=1)
+    text = text.replace("\nrusage\n", f"\nwrdata {probe} v({prefix}.{quantizer})\noption\nrusage\n", 1)
+    deck = destination / "conversion.sp"
+    deck.write_text(text)
+    return {"deck": deck, "clock": clock, "declaration": decoded_declaration, "capture": destination / "conversion.dat",
+            "quantizer_capture": probe, "reference_netlist": reference, "roles": roles, "release_edge": release_edge}
+
+
+def _quantizer_samples(path: Path, times: list) -> list:
+    rows = []
+    for line in _capture_rows(path):
+        try:
+            rows.append([float(x) for x in line.split()])
+        except ValueError:
+            continue
+    out, index = [], 0
+    for t in times:
+        while index + 1 < len(rows) and rows[index + 1][0] <= t:
+            index += 1
+        out.append(rows[index][1])
+    return out
+
+
+def grade_reference(decoded: dict, quantizer: Path | None, model: dict, u: float, count: int, tolerances: dict) -> dict:
+    """Decision-for-decision comparison with simulateDSM under the leader rule."""
+    bits, last, weight, terms, *_ = _reference_loop(model, u, count)
+    y_ref = _reference_y(model, u, count)
+    if not weight:
+        raise ValueError("declared loop gives zero input weight at the terminal state")
+    code = u - last / weight
+    n_terms = count + len(model["input_vector"])
+    rounding = n_terms * 2.0 ** -52 / (1 - n_terms * 2.0 ** -52) * (terms + abs(weight * u) + abs(last)) / abs(weight)
+    conversions = decoded.get("conversions") or []
+    if not conversions:
+        return {"status": "FAIL", "value": 1, "detail": "the bench recovered no conversion from the reference run",
+                "discarded": decoded.get("discarded_intervals")}
+    conversion = conversions[0]
+    got = [float(x) for x in conversion.get("decisions", [])]
+    first = next((i for i, (a, b) in enumerate(zip(got, bits)) if a != b), None)
+    if first is None and len(got) != len(bits):
+        first = min(len(got), len(bits))
+    structural = [i for i, y in enumerate(y_ref) if y == 0.0]
+    row = {"decisions": len(got), "expected": len(bits), "first_mismatch": first,
+           "decoded": conversion.get("decoded"), "reference_code": code, "rounding_bound": rounding,
+           "structural_zero_decisions": structural,
+           "smallest_nonstructural_abs_y": min((abs(y) for y in y_ref if y != 0.0), default=None)}
+    y_sim = None
+    if quantizer is not None and Path(quantizer).is_file():
+        times = [conversion["first_sample_s"] + i * (conversion["last_sample_s"] - conversion["first_sample_s"])
+                 / max(1, len(got) - 1) for i in range(len(got))]
+        y_sim = _quantizer_samples(Path(quantizer), times)
+        row["largest_abs_y_difference"] = max((abs(a - b) for a, b in zip(y_sim, y_ref)), default=None)
+    if first is not None:
+        y = y_ref[first] if first < len(y_ref) else 0.0
+        bound = tolerances["reltol"] * abs(y) + tolerances["vntol"]
+        row.update(y_at_first_mismatch=y, local_bound=bound)
+        if abs(y) > bound:
+            return {**row, "status": "FAIL", "value": 1,
+                    "detail": f"decision {first} differs at a locally resolvable quantizer input ({y:.3g} > {bound:.3g})"}
+        # Not resolvable from the reference alone: the in-deck comparator's own
+        # input at that decision says whether numerics flipped the model. If
+        # the model decided as the reference (same sign, Q(0)=+1), the bench
+        # misread the model's decision: a bench error, not a numerical one.
+        if y_sim is not None and first < len(y_sim) and first < len(bits):
+            model_decision = 1.0 if y_sim[first] >= 0 else -1.0
+            row["simulated_y_at_first_mismatch"] = y_sim[first]
+            if model_decision == bits[first]:
+                return {**row, "status": "FAIL", "value": 1,
+                        "detail": (f"decision {first}: the in-deck comparator decided as the reference "
+                                   f"(y={y_sim[first]:.3g}) but the bench recovered the other level")}
+        return {**row, "status": "NOT_MEASURED",
+                "detail": f"decision {first} differs where the quantizer input {y:.3g} is within the run's tolerance {bound:.3g}"}
+    code_error = abs(float(conversion["decoded"]) - code)
+    row["code_error"] = code_error
+    if code_error > rounding:
+        return {**row, "status": "FAIL", "value": 1, "detail": "decoded code differs from the reference code"}
+    return {**row, "status": "PASS", "value": 0, "detail": f"{len(bits)} decisions and the code equal the reference"}
+
+
+def release_edge(capture_path: Path, clock: tuple, declaration: dict, reset_column: int) -> int:
+    """Clock-edge index of the circuit's first complete-conversion reset release."""
+    first, period, high = clock
+    window = int(declaration["window_clocks"])
+    releases, previous = [], None
+    for line in _capture_rows(capture_path):
+        try:
+            row = [float(x) for x in line.split()]
+        except ValueError:
+            continue
+        if previous is not None and previous[reset_column] <= high / 2 < row[reset_column]:
+            releases.append(row[0])
+        previous = row
+    complete = [left for left, right in zip(releases, releases[1:])
+                if abs((right - left) - window * period) < period / 2]
+    if not complete:
+        raise ValueError("the native capture holds no complete declared reset period")
+    return int(round((complete[0] - first) / period)) + 1
+
+
+def simulated_calibration(project: Path, name: str, common: dict, control: dict, point_path: Path, run,
+                          *, model: dict | None = None, mutate=None) -> dict:
+    """Row 9 delta-sigma value: the unchanged bench on the in-deck behavioural reference.
+
+    Every input of the declared held-input series is converted. `model` and
+    `mutate(deck_text) -> text` exist for negative controls only.
+    """
+    out = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
+           "method": ("in-deck behavioural reference of the declared loop through the unchanged bench (ngspice + capture + "
+                      "decode) vs simulateDSM. The model generates the reset and transfer-gate signals the bench reads, "
+                      "phased to the circuit's own first complete reset release; the calibration therefore does not test "
+                      "whether the real circuit's decision is valid where its transfer gates say."),
+           "criterion": ("every decision bit-exact and the code equal for every declared input; first mismatch FAILs when the "
+                         "reference quantizer input is locally resolvable (|y| > reltol*|y| + vntol, the run's own values), "
+                         "else that input is NOT_MEASURED"),
+           "inputs": []}
+    try:
+        try:
+            import deltasigma  # noqa: F401
+        except ImportError as exc:
+            out["detail"] = "independent reference unavailable: python-deltasigma (module deltasigma) is not installed: " + str(exc)
+            return out
+        declaration = control["incremental_decode"]
+        declared = model or declaration["loop_model"]
+        voltages = common["nominal_condition"]["voltages"]
+        high, low = float(voltages["reference_high_v"]["value"]), float(voltages["reference_low_v"]["value"])
+        scale = float(declaration["loop_model"]["normalization"]["full_scale_over_reference"])
+        encoding = declaration["loop_model"].get("decision_encoding") or {}
+        outputs = len(encoding.get("output_nodes") or [None])
+        edge = release_edge(Path(control["capture"]["path"]), tuple(control["clock"]), declaration, outputs + 1)
+        count = declaration.get("active_transfers")
+        if type(count) is not int or count < 1:
+            raise ValueError("the declaration states no active update count")
+        base = Path(point_path).parent / "calibration"
+        for index in range(int(common["series_length"])):
+            settings = phase_settings(common, index)
+            u = (float(settings["held_input_v"]) - (high + low) / 2) / ((high - low) / 2 * scale)
+            row = {"index": index, "held_input_v": settings["held_input_v"], "normalized_input": u}
+            try:
+                bench = reference_bench(project, name, settings, base / f"input-{index:03d}", model=model,
+                                        release=edge)
+                if mutate is not None:
+                    bench["deck"].write_text(mutate(bench["deck"].read_text(), bench))
+                execution = run("@ngspice", ["-b", str(bench["deck"])], cwd=bench["deck"].parent)
+                log = (execution.get("stdout") or "") + (
+                    Path(execution["log"]).read_text(errors="replace") if execution.get("log") and Path(execution["log"]).is_file() else "")
+                tolerances = bound.solver_tolerances(log)
+                if set(tolerances) != {"reltol", "vntol", "abstol"}:
+                    raise ValueError("the reference run reported no readable solver tolerance")
+                # The `option` listing the reference deck prints is a settings
+                # report; its "Truncation error correction" heading is not a failure.
+                scanned = bound._OPTION_REPORT.sub("", log)
+                if execution.get("returncode") != 0 or native_failed(scanned) or not bench["capture"].is_file():
+                    row.update(status="FAIL", value=1, detail="the bench did not complete on the reference")
+                else:
+                    try:
+                        decoded = decode_capture(bench["capture"], bench["clock"], bench["declaration"], settings)
+                    except (ValueError, KeyError, IndexError, TypeError) as exc:
+                        decoded = {"conversions": [], "discarded_intervals": [{"reason": str(exc)}]}
+                    row.update(grade_reference(decoded, bench["quantizer_capture"], declaration["loop_model"],
+                                               u, count, tolerances))
+                    row["solver_tolerances"] = tolerances
+            except (KeyError, TypeError, ValueError, IndexError, OSError, ArithmeticError) as exc:
+                row.update(status="NOT_MEASURED", detail="calibration input not measured: " + str(exc))
+            except Exception as exc:  # noqa: BLE001 - a calibration never stops the step
+                row.update(status="NOT_MEASURED", detail=f"calibration input not measured: {type(exc).__name__}: {exc}")
+            out["inputs"].append(row)
+        if not out["inputs"]:
+            out["detail"] = "no declared input: the held-input series is empty"
+            return out
+        states = [row["status"] for row in out["inputs"]]
+        fails = sum(state == "FAIL" for state in states)
+        if "NOT_MEASURED" in states and not fails:
+            out["detail"] = f"{states.count('NOT_MEASURED')} of {len(states)} declared inputs not measured"
+            return out
+        out.update(status="FAIL" if fails else "PASS", value=fails,
+                   detail=f"{fails} of {len(states)} declared inputs mismatch the reference"
+                          + (f"; {states.count('NOT_MEASURED')} not measured" if "NOT_MEASURED" in states else ""),
+                   smallest_nonstructural_abs_y=min((row["smallest_nonstructural_abs_y"] for row in out["inputs"]
+                                                     if row.get("smallest_nonstructural_abs_y") is not None), default=None),
+                   largest_abs_y_difference=max((row["largest_abs_y_difference"] for row in out["inputs"]
+                                                 if row.get("largest_abs_y_difference") is not None), default=None))
+        return out
+    except (KeyError, TypeError, ValueError, IndexError, OSError, ArithmeticError) as exc:
+        out["detail"] = "calibration not measured: " + str(exc)
+        return out
+
+
+def _circuit_observation(control: dict, common: dict) -> dict | None:
+    """The native circuit's first conversion beside the ideal loop (observation)."""
+    try:
+        declaration, model = control["incremental_decode"], control["incremental_decode"]["loop_model"]
+        native = decode_capture(Path(control["capture"]["path"]), tuple(control["clock"]), declaration, control["settings"])
+        if not native["conversions"]:
+            return None
+        voltages = common["nominal_condition"]["voltages"]
+        high, low = float(voltages["reference_high_v"]["value"]), float(voltages["reference_low_v"]["value"])
+        u = (float(control["settings"]["held_input_v"]) - (high + low) / 2) / (
+            (high - low) / 2 * float(model["normalization"]["full_scale_over_reference"]))
+        bits, last, weight, *_ = _reference_loop(model, u, int(declaration["active_transfers"]))
+        return circuit_vs_ideal(native["conversions"][0], bits, u - last / weight)
+    except Exception as exc:  # noqa: BLE001 - observation only
+        return {"detail": f"observation unavailable: {type(exc).__name__}: {exc}"}
 
 
 def source_enob_min(spec: dict) -> float | None:
@@ -1237,6 +1848,12 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if str(step).upper() == "A06":
             replay = write_decoder_replay(control, control_path)
             row["outputs"].append(replay["receipt"]["path"])
+            try:
+                row["calibration"] = simulated_calibration(project, name, common, control, control_path, run)
+                row["calibration"]["circuit_vs_ideal_loop"] = _circuit_observation(control, common)
+            except Exception as exc:  # noqa: BLE001 - a calibration never stops the step's other rows
+                row["calibration"] = {"status": "NOT_MEASURED",
+                                      "detail": f"calibration not measured: {type(exc).__name__}: {exc}"}
             row.update(status="PASS", detail="native TRAN method prepared and first full reset conversion validated; ENOB is not yet measured")
             return row
         if "nominal_condition" in common:

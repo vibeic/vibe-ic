@@ -155,3 +155,45 @@ against the PDK table (`analog_em_wire_currents.py`). The table qualifies only a
 its rating temperature; a case at another temperature is NOT_MEASURED, never
 derated by hand. An OP current is the DC point only; a clocked block's switching
 current needs a transient window.
+
+## Captured rule — Calibrate a measurement bench on an independent ideal reference
+
+A calibration feeds the measuring chain a stimulus whose answer is known
+exactly and requires the chain to recover it; comparing the circuit with its
+ideal model is a different quantity (a transistor loop never matches its ideal
+model bit for bit; report that count as an observation, never as the
+calibration). Bit-exact for sampled-data loops, the solver tolerance for
+continuous `.meas` (A06 `known_stimulus_calibration`):
+- Incremental delta-sigma (`analog_incremental_capture.simulated_calibration`):
+  replace the modulator in the bench's own deck by an ideal behavioural model
+  of the declared loop (same subcircuit, ports and the internal node names the
+  bench reads; ideal sampled integrators, an ideal clocked comparator with
+  Q(0) = +1, a conversion counter, all on the deck's own clock) and run the
+  unchanged bench (ngspice, capture, sampling, decode) for every declared
+  input; every decision and code must equal Schreier's `simulateDSM`. A first
+  mismatch at a locally resolvable decision (|y| > reltol*|y| + vntol, the
+  run's values) fails; below it, it fails when the model's own comparator
+  input decided as the reference, else it is NOT_MEASURED. Never accumulate
+  the solver's acceptance tolerance through the loop as an error bound: it is
+  a threshold, not an error, and declares every decision unusable. A
+  post-capture injection checks the decoder only: it cannot see the saved
+  node, the decision-valid window or the analog thresholding. The plugin's
+  recurrence is not the reference; a missing `deltasigma` is NOT_MEASURED.
+  D=1 means the transfer-phase decision on the updated state, fed back at the
+  next update.
+- Explicit OP/DC/AC bench (`analog_bound_measurements.py --calibrate`), and a
+  reused operating point graded at the same step: re-run the same bench with
+  an ideal linear stand-in for the DUT (distinct links, a capacitance per pin
+  so AC answers depend on frequency); each value must lie
+  within the tolerance the run itself reports (ngspice `option`: reltol, vntol,
+  abstol; Kundert, Designer's Guide to SPICE, App. A), propagated to first
+  order for a difference or a dB ratio; a run that reports none is NOT_MEASURED.
+Every graded bench carries a calibration, or the block count is not
+published. A mismatch is a bench finding to fix at its source (sampling phase, reset
+alignment, polarity, decimation length, normalization, deck), not a reason to
+loosen the comparison. Read `flow/rtl_conventions.json#measurement_bench_calibration`
+from this plugin tree: a bound the design documents declare
+(`known_stimulus_calibration` min/max) always wins; when they declare none, the
+disclosed convention (zero mismatches, the exactness criterion) applies and the
+row's `limit_source` names it. Report it as a Vibe-IC convention, never as a
+design limit.

@@ -49,6 +49,8 @@ def test_reset_alignment_discards_startup_and_decodes_complete_conversion(tmp_pa
     assert out["conversions"][0]["reset_period_clocks"] == 4
     assert out["conversions"][0]["ignored_zero_weight_decisions"] == 0
     assert out["conversions"][0]["excluded_reset_active_slots"] == 1
+    # The bench exposes each conversion's sampled decisions for bit-exact calibration.
+    assert out["conversions"][0]["decisions"] == [1.0, -1.0, 1.0]
     assert out["conversions"][0]["first_sample_s"] == pytest.approx(2.9)
     assert out["conversions"][0]["last_sample_s"] == pytest.approx(4.9)
     assert out["discarded_intervals"] == []
