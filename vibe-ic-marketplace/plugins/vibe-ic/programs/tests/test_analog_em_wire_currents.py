@@ -518,3 +518,19 @@ def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
     assert not graded['workload_covered'], graded
     if expected == 'FAIL':
         assert graded['violations'] == baseline['violations'], graded
+
+
+def test_the_deck_saves_each_pdk_resistor_body_current(tmp_path):
+    """One .save card per extracted instance whose PDK subcircuit has one
+    body-current element (rppd -> NR1, r3_cmc `ibody`), after `.save all`."""
+    models = tmp_path / "models"; models.mkdir()
+    (models / "cornerRES.lib").write_text(".lib res_typ\n.include resistors_mod.lib\n.endl\n")
+    (models / "resistors_mod.lib").write_text(".subckt rppd 1 2 bn\nNR1 1 bn 2 dt rmod_rppd L=1u W=1u\n"
+                                              ".model rmod_rppd r3_cmc\n.ends rppd\n")
+    work = tmp_path / "work"; work.mkdir()
+    post = work / "post.sp"; post.write_text(".lib ../models/cornerRES.lib res_typ\n")
+    raw = work / "blk.spice"
+    raw.write_text(".subckt blk__em a b vss\nX7 a n1 vss rppd w=0.5u l=2u\nR0 n1 b 1\n.ends blk__em\n")
+    deck = "* tb\nv1 a 0 1\nxdut a 0 0 blk\n.save all\n.op\n.end\n"
+    out = producer._with_body_saves(deck, "blk", {"post": post, "raw": raw})
+    assert out == deck.replace(".save all\n", ".save all\n.save @n.xdut.xrcx.xnative.x7.nr1[ibody]\n")

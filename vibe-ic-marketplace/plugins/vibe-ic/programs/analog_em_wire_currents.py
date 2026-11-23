@@ -281,6 +281,20 @@ def _prepare(project: Path, block: str, extraction: dict, work: Path) -> dict:
             "interface_sp": interface_sp, "post": post}
 
 
+def _with_body_saves(text: str, block: str, prepared: dict) -> str:
+    """The deck plus a .save card for the body current of every extracted
+    resistor whose PDK model states one (analog_native_em.library_body_elements):
+    the grader grades a PDK-rated body from that native current."""
+    outer = [line.split()[0].lower() for line in wrapper.logical_lines(text)
+             if line.lower().startswith("x") and line.split()[-1].lower() == block.lower()]
+    if len(outer) != 1:
+        return text
+    elements = em.library_body_elements(prepared["post"], skip=(prepared["raw"],))
+    cards = [card for card, _ in em.saved_body_vectors(
+        prepared["raw"].read_text(), f"{outer[0]}.xrcx.xnative.", elements).values()]
+    return text.replace("\n.save all\n", "\n.save all\n" + "".join(c + "\n" for c in cards), 1)
+
+
 def _run(project: Path, block: str, work: Path, deck: Path, capture: Path, container: str,
          ngspice_bin: str | None, record: dict, prepared: dict, testbench: Path) -> str | None:
     """Run ngspice on `deck`; returns the native failure detail, if any."""
@@ -380,8 +394,8 @@ def measure(project: Path, block: str, extraction: dict, *, testbench: Path,
     try:
         prepared = _prepare(project, block, extraction, work)
         deck, capture = work / "op.sp", work / "op.raw"
-        deck.write_text(op_deck(project, block, Path(testbench), prepared["post"],
-                                analysis["temperature_c"]))
+        deck.write_text(_with_body_saves(op_deck(project, block, Path(testbench), prepared["post"],
+                                                 analysis["temperature_c"]), block, prepared))
         if _run(project, block, work, deck, capture, container, ngspice_bin, record,
                 prepared, testbench) is None:
             raw, geometry = prepared["raw"], prepared["geometry"]
@@ -425,6 +439,7 @@ def measure_tran(project: Path, block: str, extraction: dict, *, testbench: Path
         text, analysis = tran_deck(project, block, Path(testbench), prepared["post"],
                                    temperature_c, periods, step_s=step_s, clock_source=clock_source,
                                    workload=workload)
+        text = _with_body_saves(text, block, prepared)
         deck.write_text(text)
         record["analysis"] = analysis
         settings = work / "settings.json"

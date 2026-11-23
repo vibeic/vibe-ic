@@ -99,7 +99,7 @@ def rated_resistor_bodies(spice_text: str, ratings: dict) -> dict:
 
 
 def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dict, groups: list, *,
-                           transient: bool) -> list:
+                           transient: bool, saved: dict|None=None) -> list:
     """Grade each PDK-rated resistor body from its terminals' wire currents.
 
     The body's first two pins are its terminals. At a terminal node (with
@@ -111,6 +111,14 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
     value that is absent, leaves the body NOT_MEASURED with that reason; in a
     transient every parasitic capacitor at the node carries current the
     segments do not show, so a capacitor there does too.
+
+    `saved` = {instance: current} holds the body current the simulator itself
+    saved for an instance (saved_body_vectors): an OP value in A, or the
+    transient (window, first half, second half) statistics. A saved current is
+    graded directly and takes the place of KCL: in an OP |I| against the
+    limit; in a transient, as for wires, every peak within the limit is PASS,
+    the average above it over the window and both halves is FAIL, anything
+    else NOT_MEASURED (the PDK states no AC/peak body rule).
     """
     from _analog_a8_extraction_wrapper import logical_lines
     import analog_a7_post_layout_emit as a7
@@ -138,6 +146,25 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
         terminals=[tokens[1].lower(),tokens[2].lower()]
         entry={'device':parts[0],'model':model,'terminals':terminals,'rule':rating}
         width=a7.spice_number(params.get('w',''));multiplier=a7.spice_number(params.get('m','1')) or 1
+        native=(saved or {}).get(parts[0].lower())
+        if native is not None and width and width>0:
+            limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier)))
+            entry.update(limit_mA=limit,width_um=width*1e6,m=multiplier,current_source='simulator-saved body current')
+            if not transient:
+                current=abs(native)*1000
+                results.append({**entry,'status':'PASS' if current<=limit else 'FAIL','current_mA':current})
+                continue
+            whole,*halves=native
+            averages=[abs(stats['avg'])*1000 for stats in (whole,*halves)]
+            peak=whole['peak_abs']*1000
+            status=('PASS' if peak<=limit else 'FAIL' if all(a>limit for a in averages) else 'NOT_MEASURED')
+            results.append({**entry,'status':status,'current_mA':peak,'peak_mA':peak,
+                            'average_mA':averages[0],'half_average_mA':averages[1:],
+                            'current_statistics_a':whole,'current_statistics_halves_a':list(halves),
+                            **({'detail':'peak exceeds the body rating and the average does not exceed it over '
+                                         'the window and both halves; the PDK states no AC/peak body rule'}
+                               if status=='NOT_MEASURED' else {})})
+            continue
         reasons=[];currents=[]
         for node in terminals:
             members=group.get(node,(node,))
@@ -151,7 +178,8 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
             into=sum((value if nodes[1].lower() in members else 0.)-(value if nodes[0].lower() in members else 0.)
                      for nodes,value in wires)
             currents.append(into)
-        if transient:reasons.append('transient body current: parasitic capacitor currents are not in the capture')
+        if transient:reasons.append('transient body current not saved by the simulator, and parasitic capacitor '
+                                    'currents are not in the capture for KCL')
         if not width or width<=0:reasons.append('device width absent')
         if reasons:
             results.append({**entry,'status':'NOT_MEASURED','detail':'; '.join(dict.fromkeys(reasons))})
@@ -164,6 +192,71 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
                         'terminal_currents_mA':[body[0]*1000,body[1]*1000],
                         'self_test_difference_mA':(body[0]-body[1])*1000})
     return results
+
+
+# The body current a device model states itself, as an operating-point
+# variable the simulator can save: CMC R3 (r3_cmc.va `OPM(ibody,"A","current
+# through resistor body")`, the total of the instance's m).
+BODY_CURRENT_VARIABLES={'r3_cmc':'ibody'}
+
+
+def library_body_elements(post: Path, skip=()) -> dict:
+    """{subcircuit: (element, model type, variable)} for every subcircuit the
+    deck's own .lib/.include cards reach whose single element with a body
+    current variable is its body. Relative targets resolve against the
+    including file, as ngspice does; a .lib card selects its section."""
+    from _analog_a8_extraction_wrapper import logical_lines
+    skip={Path(p).resolve() for p in skip};seen=set();found=collections.defaultdict(set)
+    def read(path,section=None):
+        path=Path(path).resolve()
+        if (path,section) in seen or path in skip or not path.is_file():return
+        seen.add((path,section));active=section is None;current=None;elements=[];models={}
+        for line in logical_lines(path.read_text(errors='replace')):
+            t=line.split();low=[x.lower().strip('\'"') for x in t]
+            if not t or t[0][0] in '*;':continue
+            if low[0]=='.lib' and len(t)==2:
+                if section is not None:active=low[1]==section
+                continue
+            if low[0]=='.endl':
+                if section is not None:active=False
+                continue
+            if not active:continue
+            if low[0]=='.lib' and len(t)>=3:read(path.parent/t[1].strip('\'"'),low[2]);continue
+            if low[0] in ('.include','.inc'):read(path.parent/t[1].strip('\'"'));continue
+            if low[0]=='.subckt' and len(t)>=2:current=low[1];elements=[];models={};continue
+            if low[0]=='.model' and len(t)>=3:models[low[1]]=low[2];continue
+            if low[0]=='.ends' and current:
+                body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
+                if len(body)==1:
+                    found[current].add((body[0][0],body[0][1],BODY_CURRENT_VARIABLES[body[0][1]]))
+                current=None;continue
+            if current and low[0][0] not in '.+':
+                tokens=[x for x in low if '=' not in x]
+                if len(tokens)>=3:elements.append((low[0],tokens[-1]))
+    for line in logical_lines(Path(post).read_text()):
+        t=line.split()
+        if len(t)>=2 and t[0].lower()=='.lib':read(Path(post).parent/t[1].strip('\'"'),t[2].lower() if len(t)>2 else None)
+        elif len(t)>=2 and t[0].lower() in ('.include','.inc'):read(Path(post).parent/t[1].strip('\'"'))
+    # a subcircuit defined differently in two reachable places has no one body
+    return {name:next(iter(v)) for name,v in found.items() if len(v)==1}
+
+
+def saved_body_vectors(spice_text: str, prefix: str, elements: dict) -> dict:
+    """{extracted instance: (save card, native vector)} for each instance of a
+    subcircuit with a body element; `prefix` is the instance hierarchy down to
+    the extracted subcircuit (ngspice names a flattened element by its letter,
+    then the full instance path)."""
+    from _analog_a8_extraction_wrapper import logical_lines
+    vectors={}
+    for line in logical_lines(spice_text):
+        parts=line.split()
+        if not parts or not parts[0].lower().startswith('x'):continue
+        model=[p for p in parts if '=' not in p][-1].lower()
+        if model not in elements:continue
+        element,_,variable=elements[model]
+        name=f"@{element[0]}.{prefix}{parts[0].lower()}.{element}[{variable}]"
+        vectors[parts[0].lower()]=(f'.save {name}',f'i({name})')
+    return vectors
 
 
 def process_rating_context(text: str) -> dict:
@@ -889,6 +982,7 @@ def _vector_resolver(project: Path, block: str, rec: dict, raw: Path):
             alias=ports[node]
             return external.get(alias,prefix+alias)
         return prefix+'xnative.'+node
+    vector.native_prefix=prefix+'xnative.'  # the extracted subcircuit's instance path
     return vector,external
 
 
@@ -1168,12 +1262,31 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     # resistor. Recompute every current from the native capture and circuit.
     bound=bind_native_resistors(header,geometry_rows,raw.read_text())
     spice={parts[0].lower():(parts[1:3],resistance) for parts,_,resistance in bound}
+    # A rated resistor body whose own current the simulator saved (the
+    # producer's .save cards for the PDK model's body element) is graded from
+    # that native current; the others keep the terminal-KCL path.
+    saved_bodies={}
+    if resolver is not None and device_ratings:
+        posts=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='post.sp']
+        if len(posts)==1:
+            elements={m:e for m,e in library_body_elements(consume(posts[0]),skip=(raw,)).items()
+                      if 'value' in (device_ratings.get(m) or {})}
+            names=set(capture.names) if transient else set(voltages)
+            saved_bodies={inst:vector for inst,(_,vector) in
+                          saved_body_vectors(raw.read_text(),resolver.native_prefix,elements).items()
+                          if vector in names}
+    body_currents={}
     if transient:
         if resolver is None:raise ValueError('transient current requires its native hierarchy resolver')
         expressions=[(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound]
+        expressions+=[(vector,'0',1.0) for vector in saved_bodies.values()]
         middle=(window[0]+window[1])/2
         statistics,first,second=window_statistics_many(
             capture,[tuple(window),(window[0],middle),(middle,window[1])],expressions)
+        count=len(bound)
+        body_currents={inst:(statistics[count+i],first[count+i],second[count+i])
+                       for i,inst in enumerate(saved_bodies)}
+        statistics,first,second=statistics[:count],first[:count],second[:count]
         halves=zip(first,second)
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
         native_halves={parts[0].lower():list(pair) for (parts,_,_),pair in zip(bound,halves)}
@@ -1276,8 +1389,10 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     # current is the current its terminal node receives from the extracted
     # wire segments there (KCL); a body not measurable that way is NOT_MEASURED.
     bodies=rated_resistor_bodies(raw.read_text(),device_ratings or {})
+    if not transient:
+        body_currents={inst:voltages[vector] for inst,vector in saved_bodies.items()}
     body_results=resistor_body_currents(raw.read_text(),device_ratings or {},segment_currents,
-                                        ideal_groups,transient=transient)
+                                        ideal_groups,transient=transient,saved=body_currents)
     states=[r['status'] for r in results]+[b['status'] for b in body_results]
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
                     if not states or 'NOT_MEASURED' in states else 'PASS')
