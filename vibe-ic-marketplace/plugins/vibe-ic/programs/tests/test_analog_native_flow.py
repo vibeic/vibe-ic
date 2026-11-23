@@ -273,6 +273,74 @@ def test_a17_selects_explicit_native_binary_without_changing_gds_producer(tmp_pa
     assert calls[1][1][-2:] == ["--ngspice-bin", str(selected)]
 
 
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("no layout", "NOT_MEASURED"), ("export refused", "NOT_MEASURED"),
+    ("characterization failed", "FAIL"), ("audit rejected", "FAIL"),
+    ("audit raised", None), ("characterization passed", "PASS"),
+])
+def test_a17_owns_only_its_current_block_delivery(tmp_path, monkeypatch, outcome, expected):
+    import analog_liberty_nonzero_delay_check as liberty
+    import analog_macro_top_gen as top
+    from test_analog_macro_top import declaration, put
+
+    l9 = declaration(tmp_path)
+    name = "stage_alpha"
+    package = tmp_path / "phase3/analog/hardmacro" / name
+    original_lef = (tmp_path / l9["macros"][name]["lef"]).read_text()
+    views = {ext: put(tmp_path, package.relative_to(tmp_path) / f"{name}.{ext}", "old")
+             for ext in ("gds", "lef", "lib", "v")}
+    for ext in ("gds", "lef"):
+        l9["macros"][name][ext] = str(views[ext].relative_to(tmp_path))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    other = put(tmp_path, "phase3/analog/hardmacro/stage_beta/stage_beta.gds", "other block")
+    diagnostic = put(tmp_path, package.relative_to(tmp_path) / "native.log", "old diagnostic")
+    if outcome != "no layout":
+        put(tmp_path, f"phase3/analog/{name}/layout.mag", "magic\n")
+    calls = []
+
+    def run(program, argv):
+        calls.append(program)
+        if len(calls) == 1:
+            assert all(not path.exists() for path in views.values())
+            views["gds"].write_text("fresh")
+            return {"returncode": 2 if outcome == "export refused" else 0}
+        views["lef"].write_text(original_lef)
+        if outcome == "characterization failed":
+            return {"returncode": 1}
+        for ext in ("lib", "v"):
+            views[ext].write_text("fresh")
+        return {"returncode": 0}
+
+    def audit(project):
+        if outcome == "audit raised":
+            raise ValueError("truncated characterization report")
+        if outcome == "audit rejected":
+            return SimpleNamespace(findings=[SimpleNamespace(block=name, severity="ERROR")],
+                                   summary={"design_bound_blocks": []})
+        return SimpleNamespace(findings=[], summary={"design_bound_blocks": [name]})
+
+    monkeypatch.setattr(liberty, "run_audit", audit)
+    if expected is None:
+        with pytest.raises(ValueError, match="truncated characterization report"):
+            native._views("A17", tmp_path, {"name": name}, {"container": ""}, run)
+    else:
+        result = native._views("A17", tmp_path, {"name": name}, {"container": ""}, run)
+        assert result["status"] == expected
+        assert result["outputs"] == ([str(package)] if expected == "PASS" else [])
+    if expected == "PASS":
+        assert all(path.exists() for path in views.values())
+        assert views["gds"].read_text() == "fresh"
+        top.generate(tmp_path)
+    else:
+        assert all(not path.exists() for path in views.values())
+        with pytest.raises(top.Refusal, match=f"{name}.*{name}\\.gds") as refused:
+            top.generate(tmp_path)
+        assert refused.value.code == "A18_MACRO_VIEW_ABSENT"
+    assert other.read_text() == "other block"
+    assert diagnostic.read_text() == "old diagnostic"
+    assert bool(calls) == (outcome != "no layout")
+
+
 @pytest.mark.parametrize("timing_scope", ["native_tran_clock_to_output", "NOT_MEASURED"])
 def test_a17_consumes_emitter_scope_and_measurement_from_its_json(tmp_path, timing_scope):
     root = project(tmp_path)
