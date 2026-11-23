@@ -657,7 +657,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             verilog_models=library["verilog"], verilog_defines=defines,
             verilog_include_dirs=include_dirs,
             ring_track_joins=track_measure,
-            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}))
+            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}),
+            ring_fillers=list(native.get("PAD_FILLERS") or []))
 
     _, defines, include_dirs = electrical.io_model_context(native)
     pair, plan, _ = resolve()

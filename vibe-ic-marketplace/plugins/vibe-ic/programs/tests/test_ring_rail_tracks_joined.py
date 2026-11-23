@@ -253,3 +253,29 @@ def test_unproved_cells_are_named_with_their_reason():
 def _run_with_members(plan, library, measure, members):
     G._join_ring_tracks(_pair(), plan, PIN_ROLES, library, {}, measure, ring_members=members)
     return plan
+
+
+RING = {"VSSA", "VDDA", "VCCD", "VSSD"}
+
+
+def _netlist(cell, ports, body):
+    import _pad_ring as PR
+    text = f".SUBCKT {cell} {' '.join(ports)}\n" + "\n".join(body) + "\n.ENDS\n"
+    return PR.parse_spice_subckts(text)
+
+
+def test_netlist_only_bond_is_the_single_non_ring_port_reaching_one_ring_rail():
+    roles = _roles("VSSA_PAD", "GROUND")
+    roles.update({"AMUXBUS_A": ("INOUT", "SIGNAL")})
+    subckts = _netlist(JOINER, ["AMUXBUS_A", "VSSA_PAD", *sorted(RING)],
+                       ["R0 VSSA_PAD VSSA short w=1 l=1", "R1 VDDA VCCD short w=1 l=1"])
+    assert G.netlist_bond_terminals(subckts, JOINER, roles, RING) == {"VSSA_PAD": "VSSA"}
+
+
+def test_netlist_only_bond_with_two_qualifying_ports_is_not_one_bond():
+    roles = _roles("VSSA_PAD", "GROUND")
+    roles["SRC_BDY"] = ("INOUT", "GROUND")
+    subckts = _netlist(EXTRA_PIN, ["VSSA_PAD", "SRC_BDY", *sorted(RING)],
+                       ["R0 VSSA_PAD VSSA short w=1 l=1", "R1 SRC_BDY VSSD short w=1 l=1"])
+    proofs = G.netlist_bond_terminals(subckts, EXTRA_PIN, roles, RING)
+    assert proofs == {"SRC_BDY": "VSSD", "VSSA_PAD": "VSSA"} and len(proofs) != 1

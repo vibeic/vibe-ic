@@ -1117,6 +1117,23 @@ def core_rail_voltage(library, power_net: str
     return None, f"the Liberty maps no voltage for {power_net} and states no nom_voltage"
 
 
+def netlist_bond_terminals(subckts, master: str,
+                           roles: Dict[str, Tuple[str, str]],
+                           ring_rails) -> Dict[str, str]:
+    """`{port: fed ring rail}` for each POWER/GROUND port of `master` that is
+    not itself a ring rail and that the PDK netlist joins, through one series
+    resistor, to exactly one ring rail of the same LEF use."""
+    proofs: Dict[str, str] = {}
+    for port, (_d, use) in sorted(roles.items()):
+        if port in ring_rails or use not in ("POWER", "GROUND"):
+            continue
+        fed, _how = PR.bond_fed_rails(subckts, master, port)
+        fed = [f for f in fed if f in ring_rails and roles.get(f, (None, None))[1] == use]
+        if len(fed) == 1:
+            proofs[port] = fed[0]
+    return proofs
+
+
 def _derive_multi_rail_supply_pair(
         classes: Dict[str, str],
         sizes: Dict[str, Tuple[float, float]],
@@ -1129,6 +1146,7 @@ def _derive_multi_rail_supply_pair(
         core_voltage: Optional[float],
         extra_supply_masters: Sequence[str] = (),
         library_cells: Optional[Dict[str, object]] = None,
+        ring_fillers: Sequence[str] = (),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object]]:
     """The supply pair for an IO library whose supply cells carry SEVERAL
     ring rails, so no pin is "the one non-core terminal".
@@ -1150,7 +1168,13 @@ def _derive_multi_rail_supply_pair(
 
     `library_cells`, when given, receives the same bond/fed-rail proof for
     every PAD POWER master of the selected library (`cells`) and the primary
-    pool (`primary`), for the ring-track step (`_join_ring_tracks`)."""
+    pool (`primary`), for the ring-track step (`_join_ring_tracks`).
+
+    A supply cell with neither a declared terminal nor a Liberty view (no
+    `is_pad`) gets its bond from the PDK netlist alone: the single cell port
+    that is not a ring rail (not a pin of the `ring_fillers`) and that one
+    series resistor joins to exactly one same-use ring rail, which is the fed
+    rail. Zero or several such ports leave the cell unproved."""
     why: List[str] = []
     pool = sorted(m for m, cls in classes.items()
                   if cls.upper() == "PAD POWER"
@@ -1185,6 +1209,9 @@ def _derive_multi_rail_supply_pair(
     library_pool = sorted(m for m, cls in classes.items()
                           if cls.upper() == "PAD POWER"
                           and (not prefix or m.startswith(prefix)))
+    ring_rails = {pin for filler in ring_fillers
+                  for pin, (_d, use) in pin_roles.get(filler, {}).items()
+                  if use in ("POWER", "GROUND")}
 
     def prove(m: str, why: List[str]) -> Optional[Dict[str, object]]:
         roles = pin_roles.get(m, {})
@@ -1197,6 +1224,16 @@ def _derive_multi_rail_supply_pair(
                            for name in pin.args
                            if any(attribute.id == "is_pad" and attribute.value.strip('"').lower() == "true"
                                   for attribute in pin.children)})
+            if not pads and not views_of(m) and ring_rails:
+                proofs = netlist_bond_terminals(subckts, m, roles, ring_rails)
+                if len(proofs) == 1:
+                    (bond, rail), = proofs.items()
+                    return {"bond": bond, "use": uses[bond], "fed": rail,
+                            "how": "netlist series resistor; no Liberty view",
+                            "uses": uses}
+                why.append(f"{m}: no Liberty view; {len(proofs)} non-ring port(s) "
+                           f"reach one ring rail through a series resistor: {proofs}")
+                return None
             if len(pads) != 1:
                 why.append(f"{m}: bond terminal not determined (is_pad on "
                            f"{pads or 'no pin'})")
@@ -1790,6 +1827,7 @@ def resolve_supply_pad_pair(
         ring_implementation: Optional[Dict[str, object]] = None,
         verilog_models=(), verilog_defines=(), verilog_include_dirs=(),
         ring_track_joins=None, ring_members: Sequence[str] = (),
+        ring_fillers: Sequence[str] = (),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object],
                    Optional[Dict[str, object]]]:
     """`(pair, plan, core_voltage_record)` for the chip's supply pads.
@@ -1840,7 +1878,8 @@ def resolve_supply_pad_pair(
                 classes, sizes, pin_roles, prefix, power_net, ground_net,
                 macro_sources, terminals, views, subckts, core_v,
                 extra_supply_masters=choices.get("supply_masters", []),
-                library_cells=library_cells)
+                library_cells=library_cells,
+                ring_fillers=ring_fillers if ring_track_joins is not None else ())
             _complete_ring_supply_paths(
                 pair, plan, classes, pin_roles, prefix, macro_sources, views,
                 subckts, choices.get("connector_masters", []),
@@ -3100,7 +3139,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             verilog_defines=model_context[1],
             verilog_include_dirs=model_context[2],
             ring_track_joins=track_measure,
-            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}))
+            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}),
+            ring_fillers=list(decls.values.get("PAD_FILLERS") or []))
         if _core_v is not None:
             rec["supply_core_voltage"] = _core_v
         if track_gap and "core_rails_on_ring" in plan and "ring_track_joins" not in plan:
