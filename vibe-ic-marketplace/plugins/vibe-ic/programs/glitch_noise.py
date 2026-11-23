@@ -1395,6 +1395,9 @@ def resolve(pending, seconds, simulate, workers=1):
     queue = list(ordered)
     timings = []
     stage_times = defaultdict(list)
+    pass_times = defaultdict(list)
+    attempts = defaultdict(int)
+    retries = 0
     queued = time.monotonic()
 
     def one(item):
@@ -1416,17 +1419,28 @@ def resolve(pending, seconds, simulate, workers=1):
                 stage_times["pool_wait"].append(waiting)
                 for name, value in result.pop("stage_seconds", {}).items():
                     stage_times[name].append(value)
+                for item in result.get("passes", ()):
+                    attempts[item["attempt"]] += 1
+                    retries += item["retry"]
+                    for field in ("ngspice_seconds", "parse_seconds", "rows", "columns", "waveform_bytes"):
+                        if item[field] is not None and not item["reused_probe"]:
+                            pass_times[field].append(item[field])
                 _decide(case, result)
     for case, _ in queue:
         _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
+    def statistics(values):
+        values = sorted(values)
+        count = len(values)
+        return {"p50": values[math.ceil(count * 0.50) - 1], "p95": values[math.ceil(count * 0.95) - 1],
+                "total": sum(values), "max": values[-1], "samples": count}
+
     return {"pending": len(ordered), "simulated_decks": len(timings), "not_reached": len(queue),
             "workers": max(1, workers), "victim_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
             "deck_seconds_max": max(timings, default=None),
-            "stage_seconds": {
-                name: {"mean": sum(values) / len(values), "max": max(values), "samples": len(values)}
-                for name, values in sorted(stage_times.items())
-            }}
+            "stage_seconds": {name: statistics(values) for name, values in sorted(stage_times.items())},
+            "passes": {"attempts": dict(sorted(attempts.items())), "retries": retries,
+                       **{name: statistics(values) for name, values in sorted(pass_times.items())}}}
 
 
 def _decide(case, result):
@@ -1514,7 +1528,21 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     reuse = shifts is not None
     shifts = dict(shifts or {})
     measured = None
-    simulated = {}  # (deck text, stop) -> (waveform, process) of a pass already run
+    simulated = {}  # (deck text, stop) -> parsed waveform from this case's own probe
+    passes = []
+
+    def run_pass(path, wave, attempt, retry):
+        began = time.monotonic()
+        process = run(["ngspice", "-b", path], cwd)
+        elapsed = time.monotonic() - began
+        try:
+            size = wave.stat().st_size
+        except OSError:
+            size = None
+        passes.append({"attempt": attempt, "retry": retry, "reused_probe": False,
+                       "ngspice_seconds": elapsed, "parse_seconds": None,
+                       "rows": None, "columns": None, "waveform_bytes": size})
+        return process
     for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
         at, end = (t_switch + lead, stop + lead + late) if attempt == "aligned" else (t_switch, stop)
         began = time.monotonic()
@@ -1525,7 +1553,10 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         if (text, end) in simulated:
             # The aligned deck is the probe deck itself (one aggressor, or no aggressor shifted):
             # the same circuit and stop time, so ngspice's waveform is the probe's.
-            wave, process = simulated[(text, end)]
+            rows = simulated[(text, end)]
+            passes.append({"attempt": attempt, "retry": False, "reused_probe": True,
+                           "ngspice_seconds": None, "parse_seconds": None, "rows": len(rows),
+                           "columns": len(columns) + 2, "waveform_bytes": None})
             if timing is not None:
                 timing["deck_generation"] += time.monotonic() - began
         else:
@@ -1538,9 +1569,9 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
             wave.unlink(missing_ok=True)  # only this ngspice invocation can supply its waveform
             if timing is not None:
                 timing["deck_generation"] += time.monotonic() - began
-            process = run(["ngspice", "-b", deck_path], cwd)
+            process = run_pass(deck_path, wave, attempt, False)
             if _stopped(process):
-                return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
             if not _transient_complete(process, wave):
                 # ngspice's own convergence aids, then one retry of the same circuit.
                 wave.unlink(missing_ok=True)
@@ -1550,39 +1581,42 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                                                   ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
                 if timing is not None:
                     timing["deck_generation"] += time.monotonic() - began
-                process = run(["ngspice", "-b", deck_path], cwd)
+                process = run_pass(deck_path, wave, attempt, True)
                 if _stopped(process):
-                    return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                    return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
             if not _transient_complete(process, wave):
                 tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
-                return {"error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
-            simulated[(text, end)] = (wave, process)
-        began = time.monotonic()
-        counts = re.findall(r"^\s*No\. of Data Rows\s*:\s*([0-9]+)\s*$", process.stdout or "", re.M)
-        rows = []
-        try:
-            with wave.open() as data:
-                for sample, line in enumerate(data):
-                    numbers = [float(x) for x in line.split()]
-                    if len(numbers) != len(columns) + 2 or not all(map(math.isfinite, numbers)):
-                        raise ValueError("wrong width or non-finite sample")
-                    ts = numbers[0]
-                    # wrdata rounds its timestamps, so distinct native samples can print the same time.
-                    if numbers[-1] != sample:
-                        raise ValueError("missing, duplicate, or out-of-order sample index")
-                    if ts < (rows[-1][0] if rows else 0.0):
-                        raise ValueError("out-of-order timestamp")
-                    rows.append((ts, numbers[1:-1]))
-        except (OSError, ValueError) as exc:
-            return {"error": f"ngspice {attempt} waveform is unreadable: {exc}", "reason": "deck_incomplete"}
-        if timing is not None:
-            timing["waveform_read"] += time.monotonic() - began
-        if len(counts) != 1 or not rows or len(rows) != int(counts[0]) or rows[0][0] != 0.0:
-            return {"error": f"ngspice {attempt} waveform has {len(rows)} rows, native count {counts}, or misses time zero",
-                    "reason": "deck_incomplete"}
-        if rows[-1][0] < end * (1 - 1e-6):
-            return {"error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {end:.4g} s",
-                    "reason": "deck_incomplete"}
+                return {"passes": passes, "error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
+            began = time.monotonic()
+            counts = re.findall(r"^\s*No\. of Data Rows\s*:\s*([0-9]+)\s*$", process.stdout or "", re.M)
+            rows = []
+            try:
+                with wave.open() as data:
+                    for sample, line in enumerate(data):
+                        numbers = [float(x) for x in line.split()]
+                        if len(numbers) != len(columns) + 2 or not all(map(math.isfinite, numbers)):
+                            raise ValueError("wrong width or non-finite sample")
+                        ts = numbers[0]
+                        # wrdata rounds its timestamps, so distinct native samples can print the same time.
+                        if numbers[-1] != sample:
+                            raise ValueError("missing, duplicate, or out-of-order sample index")
+                        if ts < (rows[-1][0] if rows else 0.0):
+                            raise ValueError("out-of-order timestamp")
+                        rows.append((ts, numbers[1:-1]))
+            except (OSError, ValueError) as exc:
+                return {"passes": passes, "error": f"ngspice {attempt} waveform is unreadable: {exc}", "reason": "deck_incomplete"}
+            finally:
+                elapsed = time.monotonic() - began
+                passes[-1].update(parse_seconds=elapsed, rows=len(rows), columns=len(columns) + 2 if rows else None)
+                if timing is not None:
+                    timing["waveform_read"] += elapsed
+            if len(counts) != 1 or not rows or len(rows) != int(counts[0]) or rows[0][0] != 0.0:
+                return {"passes": passes, "error": f"ngspice {attempt} waveform has {len(rows)} rows, native count {counts}, or misses time zero",
+                        "reason": "deck_incomplete"}
+            if rows[-1][0] < end * (1 - 1e-6):
+                return {"passes": passes, "error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {end:.4g} s",
+                        "reason": "deck_incomplete"}
+            simulated[(text, end)] = rows
         crossing = {}
         for k, agg in enumerate(case["aggressors"]):
             series = [(t, v[len(watch) + k]) for t, v in rows]
@@ -1591,7 +1625,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
             if hit is not None:
                 crossing[agg["net"]] = hit
         if len(crossing) != len(case["aggressors"]):
-            return {"error": f"an aggressor driver did not switch in the {attempt} pass", "reason": "deck_incomplete",
+            return {"passes": passes, "error": f"an aggressor driver did not switch in the {attempt} pass", "reason": "deck_incomplete",
                     "switched": len(crossing), "aggressors": len(case["aggressors"])}
         if attempt == "probe":
             target = max(crossing.values())
@@ -1599,7 +1633,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
             continue
         settled = [v for t, v in rows if t <= t_switch - 0.5e-9]
         if not settled:
-            return {"error": "no settled window"}
+            return {"passes": passes, "error": "no settled window"}
         base = settled[-1][:len(watch)]
         peaks = [0.0] * len(watch)
         # The receiver's absolute voltage, as its distance from the held rail: the simulated quiet
@@ -1621,7 +1655,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                     "receiver_max_v": max(receivers.values(), default=None),
                     "held_v": max(base) if case["state"] == "high" else min(base),
                     "aggressor_edge_spread_s": spread, "shifts": shifts, "aggressor_crossings_s": crossing}
-    return measured
+    return {**measured, "passes": passes}
 
 
 # ------------------------------------- PDK cell DC characteristics (convention)
@@ -2346,10 +2380,14 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
     if plan is None:
         return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
     result = simulate(plan["offsets_s"], aligned.get("shifts"))
+    timing = {}
+    if "passes" in aligned or "passes" in result:
+        timing["passes"] = [*aligned.get("passes", ()),
+                            *({**item, "attempt": "window"} for item in result.get("passes", ()))]
     if result.get("receiver_max_v") is None:
-        return {**aligned, "alignment": {"mode": "all_aligned", **plan,
+        return {**aligned, **timing, "alignment": {"mode": "all_aligned", **plan,
                                          "reason": f"window deck did not complete: {result.get('error')}"}}
-    return {**result, "window_bound_v": plan["receivers_bound_v"],
+    return {**result, **timing, "window_bound_v": plan["receivers_bound_v"],
             "alignment": {"mode": "timing_window", **plan,
                           "all_aligned": {k: aligned.get(k) for k in ("receivers_v", "receiver_max_v")}}}
 
@@ -2373,7 +2411,9 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset())
     tcl = directory / "glitch_engine.tcl"
     engine_tcl(cases, tcl)
+    began = time.monotonic()
     process = run(["openroad", "-no_init", "-no_splash", "-exit", tcl], directory)
+    engine_seconds = time.monotonic() - began
     if process is None or process.returncode:
         raise RuntimeError("OpenSTA noise_glitch_peak (openroad) did not complete")
     collect(cases, process.stdout)
@@ -2383,6 +2423,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
                      workers=workers)
     result = summary(cases, voltage)
     result["linear"] = linear
+    result["stage_seconds"] = {"openroad": engine_seconds}
     result["annotation"] = annotation_gaps(spef, slews, pads)
     result["non_receiver_loads"] = non_receiver_loads(spef, libs, pads)
     if detail is not None:

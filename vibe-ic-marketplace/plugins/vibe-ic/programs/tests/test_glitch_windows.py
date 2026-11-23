@@ -873,3 +873,33 @@ def test_glitch_cli_uses_the_container_cpu_grant(tmp_path, monkeypatch, explicit
     monkeypatch.setattr(glitch, "analyze_corner", analyze)
     with pytest.raises(ReachedEngine):
         glitch.main(["--spef", "input.spef", "--lib", "cells.lib", "--out", str(tmp_path), *explicit])
+
+
+def test_probe_is_parsed_once_and_its_peak_still_decides(tmp_path, monkeypatch):
+    receiver = {"inst": "rx", "pin": "A", "node": "x", "cell": "BUF", "margin_v": 0.3,
+                "bound_v": 1.0, "state_changing_input": False}
+    case = {"net": "v", "state": "low", "aggressors": [{"net": "a"}], "receivers": [receiver]}
+    spef = {"nets": {"v": {"sinks": [receiver]}}}
+    monkeypatch.setattr(glitch, "deck", lambda *args, **kwargs: ("", [glitch._node("x")], ["a"]))
+    reads = []
+    original = Path.open
+
+    def open_wave(path, mode="r", *args, **kwargs):
+        if path.suffix == ".txt" and mode == "r":
+            reads.append(path)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_wave)
+
+    def run(argv, cwd):
+        (tmp_path / "probe.txt").write_text("0 0 0 0\n5e-9 0 0 1\n6e-9 0.8 1.8 2\n2e-8 0 1.8 3\n")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 4\n", stderr="")
+
+    result = glitch.simulate_case(case, spef, [{"voltage": 1.8}], None, None, None, None,
+                                  None, tmp_path, run, tmp_path)
+    glitch._decide(case, result)
+    assert case["verdict"] == "FAIL"
+    assert reads == [tmp_path / "probe.txt"]
+    assert [(p["attempt"], p["rows"], p["reused_probe"]) for p in result["passes"]] == [
+        ("probe", 4, False), ("aligned", 4, True),
+    ]
