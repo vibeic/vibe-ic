@@ -69,11 +69,22 @@ def test_shipped_mismatches_add_to_the_good_machine_errors_and_never_relax_them(
     result = _final(monkeypatch, measured)
     assert result["metrics"]["final_pattern_good_machine_errors"] == 3
     assert result["metrics"]["shipped_pattern_replay_checks"] == 9
-    # A base row that was not measured stays not measured.
-    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, measured, errors=None)["metrics"]
-    # A shipped pattern that could not be replayed leaves the count unmeasured.
+    # A known mismatch still fails when the other population is incomplete.
+    assert _final(monkeypatch, measured, errors=None)["metrics"]["final_pattern_good_machine_errors"] == 3
     unmeasured = {**measured, "status": "NOT_MEASURED"}
-    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, unmeasured)["metrics"]
+    assert _final(monkeypatch, unmeasured, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 5
+    assert _final(monkeypatch, unmeasured)["metrics"]["final_pattern_good_machine_errors"] == 3
+    # A zero from the completed subset does not prove the full result.
+    no_mismatches = {**unmeasured, "metrics": {"shipped_pattern_replay_mismatches": 0}}
+    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, no_mismatches)["metrics"]
+    assert _final(monkeypatch, no_mismatches, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 2
+    no_mismatches["status"] = "MEASURED"
+    assert _final(monkeypatch, no_mismatches)["metrics"]["final_pattern_good_machine_errors"] == 0
+    for bad_count in (None, "", float("nan"), False, -1):
+        bad = {**measured, "metrics": {"shipped_pattern_replay_mismatches": bad_count}}
+        assert "final_pattern_good_machine_errors" not in _final(monkeypatch, bad)["metrics"]
+        assert _final(monkeypatch, bad, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 2
+        assert _final(monkeypatch, measured, errors=bad_count)["metrics"]["final_pattern_good_machine_errors"] == 3
     # No declared seed: the row is unchanged.
     none = {"status": "NONE", "metrics": {}, "native_steps": [], "reports": [], "detail": ""}
     assert _final(monkeypatch, none, errors=2)["metrics"] == {"final_pattern_good_machine_errors": 2}

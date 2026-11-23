@@ -1534,8 +1534,8 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
 def final_patterns(project, directory, *, state, config, route=None):
     """The final test-pattern replay, plus a replay of the functional ATE patterns
     this flow ships (ate_pattern_replay): their good-machine mismatches on the
-    final netlist with SDF add to final_pattern_good_machine_errors, and a shipped
-    pattern that could not be replayed leaves that count unmeasured."""
+    final netlist with SDF add to final_pattern_good_machine_errors. A missing
+    replay prevents a measured zero, while observed mismatches still fail."""
     import ate_pattern_replay
 
     result = _final_patterns(project, directory, state=state, config=config)
@@ -1546,10 +1546,13 @@ def final_patterns(project, directory, *, state, config, route=None):
         return result
     metrics = result.setdefault("metrics", {})
     metrics.update(shipped["metrics"])
-    if shipped["status"] == "MEASURED" and metrics.get("final_pattern_good_machine_errors") is not None:
-        metrics["final_pattern_good_machine_errors"] += shipped["metrics"]["shipped_pattern_replay_mismatches"]
-    else:
-        metrics.pop("final_pattern_good_machine_errors", None)
+    base_errors = metrics.pop("final_pattern_good_machine_errors", None)
+    shipped_errors = shipped["metrics"].get("shipped_pattern_replay_mismatches")
+    observed = sum(count for count in (base_errors, shipped_errors) if type(count) is int and count > 0)
+    if observed or (shipped["status"] == "MEASURED"
+                    and type(base_errors) is int and base_errors == 0
+                    and type(shipped_errors) is int and shipped_errors == 0):
+        metrics["final_pattern_good_machine_errors"] = observed
     result["native_steps"] = [*result.get("native_steps", []), *shipped["native_steps"]]
     result["reports"] = [*result.get("reports", []), *shipped["reports"]]
     result["detail"] = (result.get("detail") or "") + " " + shipped["detail"]
