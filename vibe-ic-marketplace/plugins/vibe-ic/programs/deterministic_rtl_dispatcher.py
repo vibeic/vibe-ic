@@ -95,7 +95,7 @@ class Handoff(Exception):
 
 # Families a design project may publish from. Each has a closed schema below:
 # every field it admits is one the producer implements exactly.
-PROJECT_FAMILIES = ("fsm_table", "vector_op")
+PROJECT_FAMILIES = ("fsm_table", "truth_table", "vector_op")
 
 
 def project_family(spec) -> str | None:
@@ -203,6 +203,41 @@ def _vector_schema(spec):
             width = _count(row.get("width", 1), "vector port width", 1)
             if key == "inputs" and width == 1 and op != "zero_extend":
                 raise Handoff("vector producer cannot select bits of a scalar input")
+    return {"latency_registered": False}
+
+
+def _truth_schema(spec):
+    """A complete or defaulted 0/1 table over named ports; its producer emits
+    exactly that function. A typed logic obligation (gate basis, minimization)
+    is not implemented by a case table, so it hands off by name."""
+    from _specrtl_common import DECLARED_LOGIC_OBLIGATION_UNSUPPORTED
+    obligations = spec.get("logic_obligations")
+    if obligations not in (None, []):
+        rows = obligations if isinstance(obligations, list) else [obligations]
+        raise Handoff(DECLARED_LOGIC_OBLIGATION_UNSUPPORTED + ": " + "; ".join(
+            f"{row.get('kind')}: {row.get('source_sentence')}" if isinstance(row, dict) else repr(row)
+            for row in rows))
+    _fields(spec, {"module", "generator", "inputs", "outputs", "rows", "default", "logic_obligations"},
+            "truth-table spec")
+    for key in ("inputs", "outputs"):
+        ports = spec.get(key)
+        if not isinstance(ports, list) or not ports:
+            raise Handoff(f"truth-table spec needs a nonempty {key} list")
+        for row in ports:
+            row = {"name": row} if isinstance(row, str) else row
+            _fields(row, {"name", "width"}, "truth-table port")
+            if _ident(row.get("name"), "truth-table port") == "_tt_o":
+                raise Handoff("truth-table port collides with the producer's internal _tt_o")
+            _count(row.get("width", 1), "truth-table port width", 1)
+    rows = spec.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise Handoff("truth-table spec needs a nonempty rows list")
+    for row in rows:
+        _fields(row, {"in", "out"}, "truth-table row")
+        if not all(isinstance(row.get(k), str) and row[k] and set(row[k]) <= set("01") for k in ("in", "out")):
+            raise Handoff(f"truth-table row {row!r} is not a 0/1 in/out pair")
+    if "default" in spec and not (isinstance(spec["default"], str) and set(spec["default"]) <= set("01")):
+        raise Handoff("truth-table default is not a 0/1 string")
     return {"latency_registered": False}
 
 
@@ -381,7 +416,8 @@ def project_candidate(spec: dict, family: str, operator_text: str, layers) -> st
     if spec.get("generator", family) != family:
         raise Handoff("generator field disagrees with the selected family")
     module = _ident(spec.get("module"), "module")
-    semantics = (_fsm_schema if family == "fsm_table" else _vector_schema)(spec)
+    semantics = {"fsm_table": _fsm_schema, "truth_table": _truth_schema,
+                 "vector_op": _vector_schema}[family](spec)
     try:
         rtl = _GENERATORS[family][0](spec)
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
