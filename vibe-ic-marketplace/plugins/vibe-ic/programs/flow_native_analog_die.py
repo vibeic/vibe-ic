@@ -216,6 +216,8 @@ def physical_rows(name, project, directory, options, run):
                           metrics={"state_identity": measured["state_identity"]},
                           reports=outputs, ran=True, status="NOT_MEASURED"), "exit_code": 0}
     found = any(key in measured for key in FLOORPLAN_METRICS[name])
+    if name == "io_pad_ring_and_power_distribution":
+        detail += supply_pin_ties_detail(receipt)
     return {**_result(detail, metrics=measured, reports=outputs, ran=True,
                       status="PASS" if found else "NOT_MEASURED"), "exit_code": 0}
 
@@ -244,6 +246,18 @@ def _read_json(path):
     except (OSError, ValueError, TypeError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def supply_pin_ties_detail(receipt):
+    """The producer's final PDN check lists PG pins that sit on a checked rail
+    of another name (e.g. a pad ring's iovss on vss). Leader ruling 2026-11-23:
+    stated in the pad-ring/power row, not judged."""
+    pairs = sorted({(t.get("pin"), t.get("rail")) for t in (receipt or {}).get("supply_pin_ties") or []
+                    if isinstance(t, dict)})
+    if not pairs:
+        return ""
+    return (" Supply pins on a rail of another name (design fact of this layout, not graded): "
+            + ", ".join(f"{pin} -> {rail}" for pin, rail in pairs) + ".")
 
 
 def state_build(path):

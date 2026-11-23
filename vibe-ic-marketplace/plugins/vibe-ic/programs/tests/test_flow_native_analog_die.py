@@ -275,3 +275,36 @@ def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_pat
     assert f"Graded build: {build}" in result["detail"] and "0 0 1300 1300" in result["detail"]
     if status == "NOT_MEASURED":
         assert "is not graded here" in result["detail"] and target in result["detail"]
+
+
+def test_the_pad_ring_row_states_supply_pins_on_a_rail_of_another_name(tmp_path, monkeypatch):
+    """Leader ruling 2026-11-23: the receipt's supply_pin_ties (e.g. iovss on vss)
+    are stated in row 20's detail as a design fact; the verdict is unchanged."""
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(
+        load=lambda d: SimpleNamespace(metrics=d.get("metrics", {})))))
+    attempt = tmp_path / "reports/native/run" / D31 / "native_x"
+
+    def views(step, project, block, options, run):
+        folder = Path(options["attempt_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state_out.json").write_text(json.dumps({"metrics": {
+            "design__die__area": 1.0, "design__core__area": 1.0, "design__power_grid_violation__count": 0}}))
+        (folder / "config.json").write_text("{}")
+        _receipt_and_record(project)
+        receipt = Path(project) / "reports/phase3/analog_macro_top_run.json"
+        receipt.write_text(json.dumps({"component_status": "PASS", "outputs": [],
+                                       "supply_pin_ties": [{"pin": "iovss", "rail": "vss", "count": 130}]}))
+        return {"status": "PASS", "outputs": [], "executions": [{"returncode": 0}]}
+
+    monkeypatch.setattr(native, "_views", views)
+    route = {"route": {"delivery_target": "gds"}}
+    first = die.physical_rows(D31, tmp_path, attempt, route, None)
+    (attempt / "analog_results.json").write_text("{}")
+    (tmp_path / "steps" / D31).mkdir(parents=True)
+    (tmp_path / "steps" / D31 / "result.json").write_text(json.dumps({"reports": [str(attempt / "analog_results.json")]}))
+    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", route, None)
+    assert first["status"] == second["status"] == "PASS"
+    assert "iovss -> vss" in second["detail"] and "not graded" in second["detail"]
+    assert "iovss" not in first["detail"]
