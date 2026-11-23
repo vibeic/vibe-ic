@@ -14,7 +14,7 @@ NATIVE = {
     "io_pad_ring_and_power_distribution": {"steps": ["OpenROAD.PadRing", "OpenROAD.GeneratePDN"]},
     "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction",
                                                  "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS"]},
-    "antenna_checks": {"steps": ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]},
+    "antenna_checks": {"steps": ["OpenROAD.CheckAntennas"]},
     "candidate_parasitic_extraction": {"steps": ["Magic.RCX"]},
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
     "stream_out": {"steps": ["Magic.StreamOut", "KLayout.StreamOut", "KLayout.XOR", "Checker.XOR"]},
@@ -305,13 +305,17 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        reports=result.get("reports", []), ran=result.get("ran", False),
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
-    if name == "antenna_checks" and "klayout__antenna_error__count" in state.metrics:
-        # An unset antenna runset emits no count. The checker must not grade
-        # a count from the incoming State in place of the current tool result.
-        metrics = dict(state.metrics)
-        del metrics["klayout__antenna_error__count"]
-        state = type(state)(state, metrics=metrics)
-    return _native(project, directory, NATIVE[name], route, state, config)
+    tool = NATIVE[name]
+    if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
+        if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
+            tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
+        # A missing pad build or an unset runset emits no KLayout count.
+        # Grade the counts emitted by this attempt, not the incoming State.
+        counts = {"antenna__violating__nets", "antenna__violating__pins", "klayout__antenna_error__count"}
+        if counts.intersection(state.metrics):
+            state = type(state)(state, metrics={key: value for key, value in state.metrics.items()
+                                               if key not in counts})
+    return _native(project, directory, tool, route, state, config)
 
 
 def this_run_implementation(project, consumer="analog_top_interconnect_pads_and_power"):
