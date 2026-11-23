@@ -94,6 +94,33 @@ def test_implemented_async_input_requires_private_first_stage(tmp_path, monkeypa
         [] if fanout == "private" else ["ASYNC_INPUT_NO_SYNC"])
 
 
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_native_async_declaration_cannot_bind_output(tmp_path, unsafe):
+    if not shutil.which("yosys"):
+        pytest.skip("Native Yosys is required")
+    rtl = tmp_path / "unit.v"
+    sampled = "external_async" if unsafe else "datum"
+    rtl.write_text("module unit(input clk,datum,external_async,output reg q); "
+                   f"always @(posedge clk) q <= {sampled}; endmodule\n")
+    (tmp_path / "input").mkdir()
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "top_module": "unit", "top_ports": [
+            {"name": "clk", "direction": "input"},
+            {"name": "q", "direction": "input", "timing_class": "asynchronous",
+             "timing_class_sources": [{"file": "input/interface.md", "line": 2}]},
+        ],
+    }))
+    result = execute(tmp_path, tmp_path / "output", {"adapter": "cdc", "rtl": [str(rtl)], "top": "unit"}, {})
+    assert result["exit_code"] == 0, result
+    assert result["metrics"].get("unresolved_crossings") == (1 if unsafe else None), result
+    report = next(Path(p) for p in result["reports"] if p.endswith("/cdc.json"))
+    findings = json.loads(report.read_text())["findings"]
+    assert [row["rule"] for row in findings] == (["ASYNC_INPUT_NO_SYNC"] if unsafe else [])
+    assert "declared asynchronous ports absent as inputs from unit: q" in result["detail"]
+
+
 @pytest.mark.parametrize("fault", [None, "crossing", "reset_cycle", "async_output"])
 def test_implemented_cdc_uses_liberty_functions_with_udp_models(tmp_path, fault):
     if not shutil.which("yosys"):
