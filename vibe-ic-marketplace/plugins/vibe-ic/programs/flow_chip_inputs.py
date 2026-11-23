@@ -534,6 +534,18 @@ def _librelane_knows(name: str) -> bool:
     return any(variable.name == name for variable in GeneratePDN.config_vars)
 
 
+def _place_supply_pads(ordered: dict, groups: list[list[str]], width, *, spread: bool) -> None:
+    """Place the supply groups on the ring. Spread (_spread_supply_pads) only when the core ring can
+    connect to the supply pads' core-side pins (LibreLane declares PDN_CORE_RING_CONNECT_TO_PAD_LAYERS):
+    without that, a spread order can cut the ground grid (latent VGND cut), so the order stays the one
+    used before: every group, in order, at the end of the side whose pads are narrowest."""
+    if spread:
+        _spread_supply_pads(ordered, groups, width)
+        return
+    side = min(ordered, key=lambda item: sum(map(width, ordered[item])))
+    ordered[side].extend(instance for group in groups for instance in group)
+
+
 def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
     """Spread the supply pads around the ring, interleaved with the signal pads.
 
@@ -652,7 +664,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 chosen[f"u_pad_supply_{index + offset}"] = {key: value for key, value in entry.items()
                                                             if key != "source_lefs"}
             index += len(group)
-    _spread_supply_pads(ordered, groups, lambda instance: library["sizes"][chosen[instance]["master"]][0])
+    _place_supply_pads(ordered, groups, lambda instance: library["sizes"][chosen[instance]["master"]][0],
+                       spread=_librelane_knows("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS"))
     declared = electrical.declared_aux_levels([project / path for path in scanned])
     for instance, entry in chosen.items():
         if entry.get("supply_connections"):

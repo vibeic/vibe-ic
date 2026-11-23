@@ -2493,3 +2493,42 @@ def test_supply_pads_fill_an_empty_side_in_group_order():
     ordered = {"N": ["a", "b"], "E": [], "S": ["c", "d"], "W": ["e", "f"]}
     chip._spread_supply_pads(ordered, [["p", "g"]], lambda pad: 50)
     assert ordered["E"] == ["p", "g"]
+
+
+# Recorded main pad orders (preparation config of the main IC whole runs: spm-ic-whole-v14663-i057-cla,
+# pwm4-ic-whole-v14661-i053-cla, subservient-ic-whole-v14650-i053-cla), as signals per side, supply groups and widths.
+def _ring_case(signals, supplies, widths):
+    ordered = {side: [f"s{n}" for n in names] for side, names in signals.items()}
+    width = {**{pad: widths["signal"] for pads in ordered.values() for pad in pads}, **widths["supply"]}.get
+    return ordered, supplies, width
+
+
+RING_CASES = {
+    "spm": ({"N": range(0, 32), "E": [32], "S": [33], "W": [34, 35]}, [["sup0", "sup1"]],
+            {"signal": 75, "supply": {"sup0": 75, "sup1": 75}},
+            {"E": ["s32", "sup0", "sup1"]}),
+    "pwm4": ({"N": [0, 1, 2], "E": [3, 4, 5], "S": [6, 7], "W": [8, 9]}, [["sup0", "sup1"]],
+             {"signal": 75, "supply": {"sup0": 75, "sup1": 75}},
+             {"S": ["s6", "s7", "sup0", "sup1"]}),
+    "subservient": ({"N": range(0, 16), "E": [16, 17], "S": range(18, 40), "W": [40]},
+                    [["sup0", "sup1"], ["sup2", "sup3"], ["sup4"], ["sup5"]],
+                    {"signal": 80, "supply": {"sup0": 75, "sup1": 75, "sup2": 75, "sup3": 75, "sup4": 20, "sup5": 20}},
+                    {"W": ["s40", "sup0", "sup1", "sup2", "sup3", "sup4", "sup5"]}),
+}
+
+
+@pytest.mark.parametrize("chip_name", sorted(RING_CASES))
+def test_without_the_pad_layer_setting_the_supply_order_is_mains(chip_name):
+    signals, supplies, widths, recorded = RING_CASES[chip_name]
+    ordered, groups, width = _ring_case(signals, supplies, widths)
+    before = {side: list(pads) for side, pads in ordered.items()}
+    chip._place_supply_pads(ordered, groups, width, spread=False)
+    for side, pads in ordered.items():
+        assert pads == recorded.get(side, before[side])
+
+
+def test_with_the_pad_layer_setting_the_supplies_are_spread():
+    signals, supplies, widths, _ = RING_CASES["pwm4"]
+    ordered, groups, width = _ring_case(signals, supplies, widths)
+    chip._place_supply_pads(ordered, groups, width, spread=True)
+    assert ordered["S"] == ["s6", "sup0", "sup1", "s7"]
