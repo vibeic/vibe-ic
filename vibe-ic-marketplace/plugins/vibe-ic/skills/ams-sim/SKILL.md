@@ -191,5 +191,9 @@ continuous `.meas` (A06 `known_stimulus_calibration`):
 Every graded bench carries a calibration, or the block count is not
 published. A mismatch is a bench finding to fix at its source (sampling phase, reset
 alignment, polarity, decimation length, normalization, deck), not a reason to
-loosen the comparison. The bound itself is a design-document declaration
-(`known_stimulus_calibration` min/max), never a plugin constant.
+loosen the comparison. Read `flow/rtl_conventions.json#measurement_bench_calibration`
+from this plugin tree: a bound the design documents declare
+(`known_stimulus_calibration` min/max) always wins; when they declare none, the
+disclosed convention (zero mismatches, the exactness criterion) applies and the
+row's `limit_source` names it. Report it as a Vibe-IC convention, never as a
+design limit.

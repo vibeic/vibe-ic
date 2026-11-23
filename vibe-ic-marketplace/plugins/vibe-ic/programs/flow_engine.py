@@ -884,6 +884,23 @@ def document_value(project: Path | None, reference: dict) -> Any:
     return None
 
 
+def convention_bound(metric: str) -> tuple[Any, str | None]:
+    """A metric bound from the plugin's conventions table, with its source.
+
+    Used only when the design documents declare no bound for the metric; the
+    entry must name the metric in `metric_bound` (flow/rtl_conventions.json).
+    """
+    path = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
+    table = read_json(path) if path.is_file() else {}
+    for key, entry in (table or {}).items():
+        bound = entry.get("metric_bound") if isinstance(entry, dict) else None
+        if isinstance(bound, dict) and bound.get("metric") == metric:
+            limit = {name: bound[name] for name in ("min", "max", "unit") if name in bound}
+            return limit, (f"convention flow/rtl_conventions.json#{key} ({entry.get('authority', '')}); "
+                           f"{entry.get('applies_when', '')}")
+    return None, None
+
+
 def measure(checks: list, metrics: dict, config: dict, features: dict,
             project: Path | None = None) -> list[dict]:
     observed = []
@@ -924,6 +941,12 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
             limit = config.get(check["limit_config"])
         if limit is None and check.get("limit_from"):
             limit = document_value(project, check["limit_from"])
+            if limit is None:
+                # A declared bound always wins; only when none is declared may a
+                # disclosed plugin convention for this metric supply one.
+                limit, source = convention_bound(check["metric"])
+                if source:
+                    check = {**check, "limit_source": source}
         matches = {name: value for name, value in metrics.items()
                    if fnmatch.fnmatchcase(name, check["metric"])}
         corners = [corner for corner in config.get(check.get("corner_config"), []) or [] if corner]

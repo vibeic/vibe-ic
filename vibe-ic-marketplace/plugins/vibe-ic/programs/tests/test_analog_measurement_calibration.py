@@ -462,3 +462,32 @@ def test_transient_sources_enter_the_operating_point_at_time_zero():
     assert calibration._source("pwl(0n 0 100n 1.2 1u 1.2)".split()) == (0.0, 0j)
     assert calibration._source("pulse(0.3 1.2 1n 1n 1n 5n 10n)".split()) == (0.3, 0j)
     assert calibration._source("dc 0.5 sin(0.1 1 1k)".split()) == (0.5, 0j)
+
+
+def _row9_check():
+    import flow_engine
+    steps = json.loads((Path(flow_engine.__file__).resolve().parent.parent / "flow/steps.json").read_text())
+    steps = steps["steps"] if isinstance(steps, dict) else steps
+    return next(check for step in steps if step["name"] == "analog_measurement_testbench"
+                for check in step["checks"] if check["metric"] == "known_stimulus_calibration")
+
+
+@pytest.mark.parametrize("declared,value,status,from_convention", [
+    (None, 0, "PASS", True), (None, 1, "FAIL", True),
+    ({"min": 0, "max": 2}, 1, "PASS", False)])
+def test_calibration_bound_is_a_disclosed_convention_unless_the_documents_declare_one(
+        tmp_path, declared, value, status, from_convention):
+    """Leader ruling 2026-11-23: 0/0 is the measurement's own exactness criterion,
+    recorded in flow/rtl_conventions.json; a declared bound always wins."""
+    import flow_engine
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L5_ADI_SPEC.json").write_text(json.dumps({"known_stimulus_calibration": declared} if declared else {}))
+    check = _row9_check()
+    assert check["limit"] is None and check["operator"] == "within_declared_bounds"  # step table unchanged
+    row = flow_engine.measure([check], {"known_stimulus_calibration": value}, {}, {"has_analog": True}, tmp_path)[0]
+    assert row["status"] == status
+    assert ("limit_source" in row) is from_convention
+    if from_convention:
+        assert row["limit"] == {"min": 0, "max": 0, "unit": "count"}
+        assert "rtl_conventions.json#measurement_bench_calibration" in row["limit_source"]

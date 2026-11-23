@@ -394,5 +394,33 @@
     "convention": "In a functional (non-scan) production pattern, a scan data input (scan_in) the design documents give no functional level is driven low while scan enable is inactive. It is a convention, not a design statement: a level declared in L20 test_mode.functional_values always wins.",
     "selection": "Only the scan_in port of each L20 scan_chains entry, and only in rows where the functional bench leaves it undriven ('z'). Only 1-bit inputs are tied. Any other chip input the bench leaves undriven without an L20 test_mode functional value, and any multi-bit input left undriven, refuses the pattern conversion with the pin named (the shipped-pattern replay is then NOT_MEASURED); a functional pattern never ships 'z' on a chip input.",
     "mechanism": "ate_pattern_gen.undriven_input_levels / vector_rows: the level replaces the 'z' in the drive column; the pattern header's undriven_inputs records each level used, its basis (this convention or L20) and the rows it filled."
+  },
+  "measurement_bench_calibration": {
+    "authority": "Leader ruling 2026-11-23 (ADC row 9 known_stimulus_calibration): a disclosed Vibe-IC convention. It is the measurement's own exactness criterion, not a design limit, not foundry data and not a tuned number.",
+    "precedence": [
+      "design_documents_known_stimulus_calibration",
+      "this_convention"
+    ],
+    "applies_when": "Only when no design document declares a known_stimulus_calibration bound. A declared bound always wins.",
+    "metric_bound": {
+      "metric": "known_stimulus_calibration",
+      "min": 0,
+      "max": 0,
+      "unit": "count"
+    },
+    "convention": "A measurement bench fed an independent ideal reference must return that reference's answer: every sampled-data decision and decoded code equal to the reference (Schreier's simulateDSM for a delta-sigma loop), and every continuous .meas value within the solver tolerance the run itself reports. The row counts calibration mismatches, so the bound is zero: zero is the definition of exact recovery.",
+    "source": [
+      {
+        "document": "R. Schreier and G. C. Temes, Understanding Delta-Sigma Data Converters (ideal discrete-time model; Delta-Sigma Toolbox simulateDSM)"
+      },
+      {
+        "document": "K. Kundert, The Designer's Guide to SPICE and Spectre, Appendix A (solver acceptance tolerance reltol/vntol/abstol)"
+      },
+      {
+        "document": "IEEE Std 1241 (ADC test methods: the acquisition is a characterised part of the bench)"
+      }
+    ],
+    "disclosure": "The row's limit carries limit_source naming this entry; reports must say the bound comes from this convention, not from a design document.",
+    "skill": "skills/ams-sim/SKILL.md"
   }
 }

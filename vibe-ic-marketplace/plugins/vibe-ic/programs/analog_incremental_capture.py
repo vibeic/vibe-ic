@@ -1139,7 +1139,10 @@ def simulated_calibration(project: Path, name: str, common: dict, control: dict,
     `mutate(deck_text) -> text` exist for negative controls only.
     """
     out = {"status": "NOT_MEASURED", "metric": "known_stimulus_calibration", "unit": "count",
-           "method": "in-deck behavioural reference of the declared loop through the unchanged bench (ngspice + capture + decode) vs simulateDSM",
+           "method": ("in-deck behavioural reference of the declared loop through the unchanged bench (ngspice + capture + "
+                      "decode) vs simulateDSM. The model generates the reset and transfer-gate signals the bench reads, "
+                      "phased to the circuit's own first complete reset release; the calibration therefore does not test "
+                      "whether the real circuit's decision is valid where its transfer gates say."),
            "criterion": ("every decision bit-exact and the code equal for every declared input; first mismatch FAILs when the "
                          "reference quantizer input is locally resolvable (|y| > reltol*|y| + vntol, the run's own values), "
                          "else that input is NOT_MEASURED"),
@@ -1195,6 +1198,9 @@ def simulated_calibration(project: Path, name: str, common: dict, control: dict,
             except Exception as exc:  # noqa: BLE001 - a calibration never stops the step
                 row.update(status="NOT_MEASURED", detail=f"calibration input not measured: {type(exc).__name__}: {exc}")
             out["inputs"].append(row)
+        if not out["inputs"]:
+            out["detail"] = "no declared input: the held-input series is empty"
+            return out
         states = [row["status"] for row in out["inputs"]]
         fails = sum(state == "FAIL" for state in states)
         if "NOT_MEASURED" in states and not fails:
