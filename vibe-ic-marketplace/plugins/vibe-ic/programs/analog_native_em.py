@@ -83,14 +83,16 @@ def parse_device_ratings(text: str) -> dict:
             section=title.group(1).lower() if title else None;continue
         if not section:
             continue
-        row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\b(.*)',line)
-        if row:
-            fields=re.fullmatch(r'\s+mA/[\u00b5\u03bc]m\s+(\d+(?:\.\d+)?)\s+(\d+)\s*years\s*@\s*(\d+)\s*°?C\s*',row[2])
-            # A malformed occurrence also makes the rating ambiguous.
-            add(section,{'symbol':row[1],'unit':'mA/\u00b5m','value':fields[1],'years':fields[2],
-                         'temperature_c':fields[3],'source_row':line.strip()} if fields else {})
-        elif re.search(r'Max\.\s*Current Density\s+is limited by contacts',line):
+        row=re.match(r'^\s*Max\.\s*Current Density\b(.*)$',line)
+        if not row:
+            continue
+        if re.match(r'\s+is limited by contacts\b',row[1]):
             add(section,{'limited_by':'contacts','source_row':line.strip()})
+            continue
+        fields=re.fullmatch(r'\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+(\d+(?:\.\d+)?)\s+(\d+)\s*years\s*@\s*(\d+)\s*°?C\s*',row[1])
+        # Detect ambiguity even if the duplicate ends before the symbol.
+        add(section,{'symbol':fields[1],'unit':'mA/\u00b5m','value':fields[2],'years':fields[3],
+                     'temperature_c':fields[4],'source_row':line.strip()} if fields else {})
     return ratings
 
 

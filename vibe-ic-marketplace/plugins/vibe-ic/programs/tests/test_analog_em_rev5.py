@@ -189,7 +189,9 @@ def test_e_narrow_tile_bound_needs_this_blocks_own_pass(measured_case, label, do
 
 
 
-@pytest.mark.parametrize('rating', ['missing', 'empty', 'duplicate', 'duplicate_nan', 'duplicate_truncated'])
+@pytest.mark.parametrize('rating', [
+    'missing', 'empty', 'duplicate', 'duplicate_nan', 'duplicate_truncated', 'duplicate_label_only',
+])
 @pytest.mark.parametrize('wire_voltage,status', [(0.0001, 'NOT_MEASURED'), (0.001, 'FAIL')])
 def test_selected_body_model_requires_an_unambiguous_rating(measured_case, rating, wire_voltage, status):
     project, setting = op_with_body(measured_case, 'XR1 a b b rppd w=0.5u', {VEC: 0.0001})
@@ -207,6 +209,7 @@ def test_selected_body_model_requires_an_unambiguous_rating(measured_case, ratin
         'duplicate': DEVICES + '\n' + DEVICES,
         'duplicate_nan': DEVICES.replace(rppd_row, rppd_row + '\n' + rppd_row.replace('1.2', 'NaN')),
         'duplicate_truncated': DEVICES.replace(rppd_row, rppd_row + '\nMax. Current Density IMRPPD'),
+        'duplicate_label_only': DEVICES.replace(rppd_row, rppd_row + '\nMax. Current Density'),
     }[rating]
     aliases, known = em.material_map(TECH)
     result, _ = em.grade_case(project, setting, em.parse_process_limits(TABLE), aliases, known,
