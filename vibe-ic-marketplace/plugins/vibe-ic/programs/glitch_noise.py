@@ -2903,7 +2903,7 @@ def reference_decides(case, result, base_error_v):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
-           batch_candidates=False):
+           batch_candidates=False, judgement_shadow=False):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2989,12 +2989,29 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 folder / f"deck_{number:04d}", run, place, slews, timing=timing)
         place_w = folder / f"deck_{number:04d}" / "window"
-        result = window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
-            case, spef, libs, cells_path, models_path, power, ground, ports,
-            place_w, run, place, slews, offsets=offsets, shifts=shifts, timing=timing),
-            spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
-            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-            stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
+        stepped = stepped_aggressors(case, spef, libs, ports)
+
+        def replay(directory, run, offsets, shifts, timing=None):
+            return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing)
+
+        result = window_resolve(case, aligned, lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing),
+                                spef, slews, waveforms=lambda period: linear_waveforms(
+                                    case, spef, place_w, run, period, timing=timing),
+                                reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                stage_seconds=timing, stepped=stepped)
+        if judgement_shadow:
+            import glitch_judgement_shadow as shadow
+
+            diagnostic = place_w.parent / "judgement_shadow"
+            replay_numbers = itertools.count()
+            case["alignment_shadow"] = shadow.alignment(
+                case, aligned, spef, slews,
+                lambda period: linear_waveforms(case, spef, diagnostic, unbounded_run, period),
+                lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
+                                               unbounded_run, offsets, shifts))
+            if stepped:
+                case["near_step_numerics_shadow"] = shadow.near_step_numerics(case, result, stepped)
         if not two_stage:
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
@@ -3158,6 +3175,8 @@ def main(argv=None):
     parser.add_argument("--top")
     parser.add_argument("--pdk-margins", action="store_true",
                         help="receiver margins / holding resistance from the PDK cells (convention)")
+    parser.add_argument("--judgement-shadow", action="store_true",
+                        help="record next-baseline diagnostics without changing the verdict")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     if args.workers is None:
@@ -3181,7 +3200,7 @@ def main(argv=None):
         first = result
         tier2 = settle(pending, cell_sources=args.cell_spice, tech_dir=args.tech_dir, power=args.power,
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
-                       seconds=args.seconds, workers=args.workers)
+                       seconds=args.seconds, workers=args.workers, judgement_shadow=args.judgement_shadow)
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
@@ -3204,7 +3223,7 @@ def main(argv=None):
             break
         settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
                tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
-               run=subprocess_runner, seconds=args.seconds, workers=args.workers)
+               run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=args.judgement_shadow)
         first = result
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
@@ -3213,6 +3232,9 @@ def main(argv=None):
         result["bound_exceeded_list"] = [{**_brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
                                          for c in cases if c.get("bound_exceeded")]
         report.update(result)
+    if args.judgement_shadow:
+        import glitch_judgement_shadow as shadow
+        report["judgement_shadow"] = shadow.report_cases(cases, spef, libs)
     report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,

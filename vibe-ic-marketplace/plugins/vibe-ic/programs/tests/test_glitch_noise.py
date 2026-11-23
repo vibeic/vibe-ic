@@ -996,3 +996,50 @@ def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
     assert [case["simulation"]["error"] for case, _ in pending] == [
         "native case 0", "native case 1", "native case 2"]
     assert all(case["verdict"] == "NOT_MEASURED" for case, _ in pending)
+
+
+def test_shadow_alignment_detects_owner_two_source_counterexample():
+    import math
+    from glitch_judgement_shadow import alignment_ratios
+
+    dt, horizon = 1e-12, 20e-9
+    def response(tau, c):
+        decay = 1e-9
+        return [c * decay / (decay - tau) * (math.exp(-age / decay) - math.exp(-age / tau))
+                for i in range(23000) for age in (i * dt,)]
+
+    case = {"aggressors": [{"net": "fast", "ramp_s": 0.1e-9}, {"net": "slow", "ramp_s": 4e-9}],
+            "receivers": [{"node": "victim", "inst": "rx", "pin": "A", "margin_v": 0.230}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0}
+    curves = {"dt": dt, "h": {"fast": {"victim": response(0.1e-9, 0.2)},
+                             "slow": {"victim": response(4e-9, 0.5)}}}
+    windows = ({"fast": (5e-9, 5e-9), "slow": (5e-9, 6.110724311e-9)}, 10e-9)
+    plan = alignment_ratios(case, curves, horizon, windows)["rx/A"]
+    assert plan["aligned_linear_v"] == pytest.approx(0.2257847, abs=1e-6)
+    assert plan["worst_linear_v"] == pytest.approx(0.2335977, abs=1e-6)
+    assert plan["offsets_s"]["slow"] - plan["offsets_s"]["fast"] == pytest.approx(1.110724311e-9, abs=1e-12)
+
+
+def test_shadow_alignment_owner_counterexample_native(tmp_path):
+    import shutil
+    from subprocess import run
+
+    if not shutil.which("ngspice"):
+        pytest.skip("native ngspice is not installed")
+
+    def peak(slow_start):
+        deck = tmp_path / f"rc-{slow_start}.sp"
+        deck.write_text(
+            "* Two-aggressor alignment counterexample\n"
+            "Rhold v 0 1k\nCg v 0 0.3p\nCfast v f 0.2p\nCslow v s 0.5p\n"
+            "Vfast f 0 EXP(0 1 4.930685282n 0.1n 1 0.1n)\n"
+            f"Vslow s 0 EXP(0 1 {slow_start}n 4n 1 4n)\n"
+            ".tran 1p 20n 0 1p\n.meas tran peak MAX v(v)\n.end\n"
+        )
+        result = run(["ngspice", "-b", str(deck)], cwd=tmp_path, capture_output=True, text=True, check=True)
+        return float(re.search(r"(?m)^peak\s*=\s*([-+\deE.]+)", result.stdout)[1])
+
+    aligned, delayed = peak(2.227411278), peak(3.338135589)
+    assert aligned == pytest.approx(0.2257847, abs=1e-6)
+    assert delayed == pytest.approx(0.2335977, abs=1e-6)
+    assert aligned < 0.230 < delayed
