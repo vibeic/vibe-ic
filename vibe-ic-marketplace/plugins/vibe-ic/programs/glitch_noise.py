@@ -1544,6 +1544,35 @@ def _transient_complete(process, wave):
                               (process.stdout or "") + "\n" + (process.stderr or ""), re.I | re.M))
 
 
+def _native_row_counts(process):
+    return re.findall(r"^\s*No\. of Data Rows\s*:\s*([0-9]+)\s*$", process.stdout or "", re.M)
+
+
+def _read_wrdata(wave, width, native_count, start, end, *, rows=None):
+    """Read every indexed sample of the current native analysis, in sweep order."""
+    if rows is None:
+        rows = []
+    direction = 1 if end > start else -1
+    with wave.open() as data:
+        for sample, line in enumerate(data):
+            numbers = [float(x) for x in line.split()]
+            if len(numbers) != width + 2 or not all(map(math.isfinite, numbers)):
+                raise ValueError("wrong width or non-finite sample")
+            if numbers[-1] != sample:
+                raise ValueError("missing, duplicate, or out-of-order sample index")
+            x = numbers[0]
+            # wrdata rounds its scale, so distinct native samples can print the same value.
+            if rows and direction * (x - rows[-1][0]) < 0:
+                raise ValueError("out-of-order scale")
+            rows.append((x, numbers[1:-1]))
+    if len(rows) < 2 or len(rows) != int(native_count) or not math.isclose(rows[0][0], start, rel_tol=1e-6):
+        raise ValueError(f"{len(rows)} rows, native count {native_count}, or wrong sweep start")
+    # Account for wrdata's printed precision at the requested deck endpoint.
+    if direction * (end - rows[-1][0]) > abs(end - start) * 1e-6:
+        raise ValueError(f"analysis ended at {rows[-1][0]:.4g}, before {end:.4g}")
+    return rows
+
+
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                   slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
@@ -1626,34 +1655,20 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                 tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
                 return {"passes": passes, "error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
             began = time.monotonic()
-            counts = re.findall(r"^\s*No\. of Data Rows\s*:\s*([0-9]+)\s*$", process.stdout or "", re.M)
             rows = []
             try:
-                with wave.open() as data:
-                    for sample, line in enumerate(data):
-                        numbers = [float(x) for x in line.split()]
-                        if len(numbers) != len(columns) + 2 or not all(map(math.isfinite, numbers)):
-                            raise ValueError("wrong width or non-finite sample")
-                        ts = numbers[0]
-                        # wrdata rounds its timestamps, so distinct native samples can print the same time.
-                        if numbers[-1] != sample:
-                            raise ValueError("missing, duplicate, or out-of-order sample index")
-                        if ts < (rows[-1][0] if rows else 0.0):
-                            raise ValueError("out-of-order timestamp")
-                        rows.append((ts, numbers[1:-1]))
+                counts = _native_row_counts(process)
+                if len(counts) != 1:
+                    raise ValueError(f"expected one native row count, got {counts}")
+                _read_wrdata(wave, len(columns), counts[0], 0.0, end, rows=rows)
             except (OSError, ValueError) as exc:
-                return {"passes": passes, "error": f"ngspice {attempt} waveform is unreadable: {exc}", "reason": "deck_incomplete"}
+                return {"passes": passes, "error": f"ngspice {attempt} waveform is unreadable: {exc}",
+                        "reason": "deck_incomplete"}
             finally:
                 elapsed = time.monotonic() - began
                 passes[-1].update(parse_seconds=elapsed, rows=len(rows), columns=len(columns) + 2 if rows else None)
                 if timing is not None:
                     timing["waveform_read"] += elapsed
-            if len(counts) != 1 or not rows or len(rows) != int(counts[0]) or rows[0][0] != 0.0:
-                return {"passes": passes, "error": f"ngspice {attempt} waveform has {len(rows)} rows, native count {counts}, or misses time zero",
-                        "reason": "deck_incomplete"}
-            if rows[-1][0] < end * (1 - 1e-6):
-                return {"passes": passes, "error": f"ngspice {attempt} transient ended at {rows[-1][0]:.4g} s, not {end:.4g} s",
-                        "reason": "deck_incomplete"}
             simulated[(text, end)] = rows
         crossing = {}
         for k, agg in enumerate(case["aggressors"]):
@@ -1919,29 +1934,29 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     deck = directory / "dc.sp"
     deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
                     f"dc VIN 0 {vdd} {vdd / points:.9g}\n"
-                    f"wrdata {waves['up']} " + " ".join(vectors) + "\n"
+                    f"let vibeic_sample = vector(length({vectors[0]}))\n"
+                    f"wrdata {waves['up']} " + " ".join(vectors) + " vibeic_sample\n"
                     f"dc VIN {vdd} 0 {-vdd / points:.9g}\n"
-                    f"wrdata {waves['down']} " + " ".join(vectors) + "\n.endc\n.end\n")
+                    f"let vibeic_sample = vector(length({vectors[0]}))\n"
+                    f"wrdata {waves['down']} " + " ".join(vectors) + " vibeic_sample\n.endc\n.end\n")
+    for wave in waves.values():
+        wave.unlink(missing_ok=True)
     process = run(["ngspice", "-b", deck], cwd)
-    if process is None or process.returncode or not waves["up"].is_file():
+    if process is None or process.returncode:
         raise RuntimeError("ngspice DC characterization did not complete")
+    counts = _native_row_counts(process)
+    if len(counts) != 2:
+        raise RuntimeError(f"ngspice DC characterization expected two native row counts, got {counts}")
     sweeps = {}
-    for direction, wave in waves.items():
-        rows = []
-        for line in (wave.read_text().splitlines() if wave.is_file() else []):
-            try:
-                numbers = [float(x) for x in line.split()]
-            except ValueError:
-                continue
-            if len(numbers) == len(vectors) + 1:
-                rows.append(numbers)
-        if rows:
-            sweeps[direction] = rows
-    if "up" not in sweeps:
-        raise RuntimeError("ngspice DC characterization wrote no data")
+    for (direction, wave), count in zip(waves.items(), counts):
+        start, end = (0.0, vdd) if direction == "up" else (vdd, 0.0)
+        try:
+            sweeps[direction] = _read_wrdata(wave, len(vectors), count, start, end)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"ngspice DC characterization {direction} sweep is unreadable: {exc}") from exc
     margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps)}
     for (cell_name, pin, column, node, tie), rows in ((c, r) for c in curves for r in sweeps.values()):
-        xs, ys = [r[0] for r in rows], [r[column + 1] for r in rows]
+        xs, ys = [x for x, _ in rows], [values[column] for _, values in rows]
         points_ = unity_gain_points(xs, ys, vdd)
         key = f"{cell_name}/{pin}"
         record = detail["pins"].setdefault(key, {"vil": None, "vih": None, "curves": 0, "nodes": set()})
@@ -2037,24 +2052,22 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
     wave = directory / "hold.txt"
     deck = directory / "hold.sp"
     deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
-                    "tran 10p 3n\nwrdata " + str(wave) + " "
-                    + " ".join(f"i({p[3]})" for p in probes) + "\n.endc\n.end\n")
+                    "tran 10p 3n\nlet vibeic_sample = vector(length(time))\nwrdata " + str(wave) + " "
+                    + " ".join(f"i({p[3]})" for p in probes) + " vibeic_sample\n.endc\n.end\n")
+    wave.unlink(missing_ok=True)
     process = run(["ngspice", "-b", deck], cwd)
-    if process is None or process.returncode or not wave.is_file():
+    if not _transient_complete(process, wave):
         raise RuntimeError("ngspice holding characterization did not complete")
-    last = None
-    for line in wave.read_text().splitlines():
-        try:
-            numbers = [float(x) for x in line.split()]
-        except ValueError:
-            continue
-        if len(numbers) == len(probes) + 1:
-            last = numbers
-    if last is None:
-        raise RuntimeError("ngspice holding characterization wrote no data")
+    counts = _native_row_counts(process)
+    if len(counts) != 1:
+        raise RuntimeError(f"ngspice holding characterization expected one native row count, got {counts}")
+    try:
+        last = _read_wrdata(wave, len(probes), counts[0], 0.0, 3e-9)[-1][1]
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"ngspice holding characterization waveform is unreadable: {exc}") from exc
     holding, detail = {}, {}
     for k, (cell_name, pin, state, _) in enumerate(probes):
-        current = last[k + 1]
+        current = last[k]
         # ngspice reports a source's current flowing into its + node: the cell sinks it when
         # holding low (source current negative) and sources it when holding high (positive).
         pulls_back = current < 0 if state == "low" else current > 0
@@ -2245,9 +2258,12 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
                for k, agg in enumerate(case["aggressors"]) for node in nodes]
     wave = folder / "window_linear.txt"
     deck = folder / "window_linear.sp"
+    end = start + count * dt
     deck.write_text(text + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=7\n"
-                    f"tran {dt:.6g} {start + count * dt:.9g} 0 {dt:.6g}\n"
-                    f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+                    f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
+                    "let vibeic_sample = vector(length(time))\n"
+                    f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + " vibeic_sample\n.endc\n.end\n")
+    wave.unlink(missing_ok=True)
     if timing is not None:
         timing["deck_generation"] += time.monotonic() - began
     began = time.monotonic()
@@ -2260,21 +2276,19 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
         return {"error": "the window linear deck did not complete"}
     began = time.monotonic()
     cpu_started = time.thread_time()
-    rows = []
-    for line in wave.read_text().splitlines():
-        try:
-            numbers = [float(x) for x in line.split()]
-        except ValueError:
-            continue
-        if len(numbers) == len(columns) + 1:
-            rows.append(numbers)
-    if timing is not None:
-        timing["waveform_read"] += time.monotonic() - began
-    if not rows or rows[-1][0] < start + (count - 1) * dt:
+    try:
+        counts = _native_row_counts(process)
+        if len(counts) != 1:
+            raise ValueError(f"expected one native row count, got {counts}")
+        rows = _read_wrdata(wave, len(columns), counts[0], 0.0, end)
+    except (OSError, ValueError) as exc:
         if timing is not None:
             timing["window_read_interpolate"] = time.monotonic() - began
             timing["window_read_interpolate_cpu"] = time.thread_time() - cpu_started
-        return {"error": "the window linear deck ended early"}
+        return {"error": f"the window linear deck's waveform is unreadable: {exc}"}
+    finally:
+        if timing is not None:
+            timing["waveform_read"] += time.monotonic() - began
     h = {}
     for c, (net, node, _) in enumerate(columns):
         series, j = [], 0
@@ -2282,7 +2296,7 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
             t = start + i * dt
             while j + 1 < len(rows) - 1 and rows[j + 1][0] <= t:
                 j += 1
-            (t0, v0), (t1, v1) = (rows[j][0], rows[j][c + 1]), (rows[j + 1][0], rows[j + 1][c + 1])
+            (t0, v0), (t1, v1) = (rows[j][0], rows[j][1][c]), (rows[j + 1][0], rows[j + 1][1][c])
             series.append(v0 if t1 <= t0 else v0 + (v1 - v0) * (min(max(t, t0), t1) - t0) / (t1 - t0))
         h.setdefault(net, {})[node] = series
     if timing is not None:
@@ -2421,6 +2435,7 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
         return aligned
     found, why = _window_spans(case, spef, slews)
     plan = None
+    window_status = {}
     if found is not None and (waveforms is None or not case.get("holding_ohm")
                               or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL)):
         why = "no linear network (holding resistance from the PDK cell or the constraints)"
@@ -2435,17 +2450,20 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
                 if stage_seconds is not None:
                     stage_seconds["window_offset_choice"] = time.monotonic() - began
                     stage_seconds["window_offset_choice_cpu"] = time.thread_time() - cpu_started
+            if waves.get("error"):
+                window_status["window_status"] = "NOT_MEASURED"
         except Exception as exc:
             plan, why = None, f"window plan: {exc!r}"
+            window_status["window_status"] = "NOT_MEASURED"
     if plan is None:
-        return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
+        return {**aligned, "alignment": {"mode": "all_aligned", "reason": why, **window_status}}
     result = simulate(plan["offsets_s"], aligned.get("shifts"))
     timing = {}
     if "passes" in aligned or "passes" in result:
         timing["passes"] = [*aligned.get("passes", ()),
                             *({**item, "attempt": "window"} for item in result.get("passes", ()))]
     if result.get("receiver_max_v") is None:
-        return {**aligned, **timing, "alignment": {"mode": "all_aligned", **plan,
+        return {**aligned, **timing, "alignment": {"mode": "all_aligned", **plan, "window_status": "NOT_MEASURED",
                                          "reason": f"window deck did not complete: {result.get('error')}"}}
     return {**result, **timing, "window_bound_v": plan["receivers_bound_v"],
             "alignment": {"mode": "timing_window", **plan,
