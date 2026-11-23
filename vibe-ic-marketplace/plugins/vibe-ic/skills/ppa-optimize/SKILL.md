@@ -342,9 +342,14 @@ pads, registers by bus name, combinational). Match the lever to the block that h
 - Clock gates sitting directly on the clock net, with CTS sink clustering on: count the gates after CTS,
   not only after synthesis. Current TritonCTS can split every gate into one copy per sink cluster and size
   each copy like the root clock buffer (CTS-0233 "Split N clock gates into M copies", CTS-0232 "Resized ...
-  clock gate sinks"). On SHA256 IP, 37 gates became 1,306 dlclkp_2/_4. Clock power rose from 1.0 mW
-  (ideal clock) to 7.3 mW, and the gated block used 10.7 mW against 4.85 mW ungated. Compare the gated arm's
-  post-CTS power with the ungated arm before adopting gating.
+  clock gate sinks"). On SHA256 IP, 37 gates became 1,306 dlclkp_2/_4. After post-route repair the gated
+  block used 10.68 mW against 10.38 mW ungated (same build stage, same STA report, same activity). Gating
+  saved 1.71 mW in registers, and the split gates added 2.90 mW of clock. Compare the gated arm's post-CTS
+  power with the ungated arm before adopting gating.
+- Compare power only on the same activity basis and the same report. A workload power row (scenario
+  activity) and a stage power report (the tool's default activity) are different bases. A row-78 figure
+  of 4.85 mW from an older build, set against a 10.68 mW stage report, once made gating look 2.2x worse
+  than it was.
 - Input pads take the scenario's activity on the workload basis. A busy bus can make pad power larger
   than OpenSTA's default input activity suggests (SHA256 IC: pads 1.97 → 4.56 mW once annotated).
 
