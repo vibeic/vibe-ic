@@ -1216,8 +1216,13 @@ def test_an_unreadable_sdf_timescale_is_refused(tmp_path):
 # ── per-fault warm-up: skipped only when the scan load sets every state element ──
 
 SCAN_NETLIST = """module chip (clk, clk2, se, si, a, so, y);
-  input clk; input clk2; input se; input si; input a;
-  output so; output y;
+  input clk;
+  input clk2;
+  input se;
+  input si;
+  input a;
+  output so;
+  output y;
   SDFF s0 (.D(a), .SI(si), .SE(se), .CLK(clk), .Q(so));
   DFF n0 (.D(a), .CLK(clk2), .Q(y));
   PHYS fill0 ();
