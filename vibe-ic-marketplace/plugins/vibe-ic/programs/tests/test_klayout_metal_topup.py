@@ -68,3 +68,9 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
     assert (added & pya.Region(pya.Box(40000, 40000, 50000, 50000))).is_empty()
     assert all(point.x % 5 == 0 and point.y % 5 == 0
                for polygon in added.each() for point in polygon.each_point_hull())
+
+
+def test_room_cuts_fall_in_the_lattice_gap():
+    cuts = topup.cut_positions(-1000, 5000, 220, 435, 290, 4)
+    # A square spans [220 + k*435, 510 + k*435]; every cut sits on a square's right edge.
+    assert cuts[0] < -1000 + 435 * 4 and all((cut - 220) % 435 == 290 for cut in cuts)

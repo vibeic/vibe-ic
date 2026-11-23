@@ -54,6 +54,16 @@ def phases(pitch, grid):
     return [(0, 0), (half, 0), (0, half), (half, half)]
 
 
+def cut_positions(low, high, origin, pitch, side, period):
+    """Coordinates that split the room every `period` lattice steps.
+
+    Each cut lies in the gap after a square of the lattice anchored at
+    `origin`, so splitting the room there loses no square; it only keeps
+    each polygon the fill engine scans small."""
+    start = origin + ((low - origin) // pitch) * pitch
+    return list(range(start + side, high, pitch * period))
+
+
 def fill_layer(layout, top, spec, grid):
     import pya
 
@@ -106,6 +116,13 @@ def fill_layer(layout, top, spec, grid):
         room = (zone - blocked - placed.sized(space, space, 5)).merged()
         if room.is_empty():
             break
+        area = room.bbox()
+        cuts = pya.Region()
+        for x in cut_positions(area.left, area.right, ox, pitch, side, 32):
+            cuts.insert(pya.Box(x, area.bottom, x + 1, area.top))
+        for y in cut_positions(area.bottom, area.top, oy, pitch, side, 32):
+            cuts.insert(pya.Box(area.left, y, area.right, y + 1))
+        room = room - cuts
         before = cell.child_instances()
         cell.fill_region(room, square.cell_index(), footprint, pya.Vector(pitch, 0),
                          pya.Vector(0, pitch), pya.Point(ox, oy))
