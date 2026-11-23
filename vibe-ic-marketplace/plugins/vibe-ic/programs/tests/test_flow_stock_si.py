@@ -76,6 +76,8 @@ def test_missing_native_si_import_is_not_measured(tmp_path, monkeypatch):
     def missing(*args, **kwargs):
         raise ImportError("native sta-si unavailable")
 
+    import sdc_environment
+    monkeypatch.setattr(sdc_environment, "complete_input_drivers", lambda *args: None)
     monkeypatch.setattr(physical, "_native", missing)
     tool = engine.choose_tool(si_row()["tool"], {"analog_physical": False,
         "digital_physical": True, "ic": True, "hard_ip": False, "assembly_only": False})
