@@ -637,9 +637,10 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     execute timing checks; setup/hold during the replay is reported NOT_MEASURED
     until a timing-checking simulator is qualified for SDF replay.
     """
+    from concurrent.futures import ThreadPoolExecutor
     import shlex
     import sdf_gate_sim as native
-    from flow_native_adapters import Commands
+    from flow_native_adapters import Commands, container_cpus
     from flow_native_verification import hierarchy_netlist, skipped_conditioned_timing_checks
 
     directory = Path(directory)
@@ -677,8 +678,12 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     built = commands.run(["iverilog", *shlex.split(native._IVERILOG_FLAGS), "-s", module, "-o", binary,
                           tb, simulated, *closure["files"], stub_file])
     skipped = skipped_conditioned_timing_checks(built.stdout + built.stderr) if built is not None else None
-    rows, reports = [], [tb, stub_file, directory / "stil_events.hex"]
-    for corner, path in sdfs.items():
+
+    def replay_corner(item):
+        index, (corner, path) = item
+        work = directory / f"corner_{index + 1}"
+        work.mkdir(exist_ok=True)
+        corner_commands = Commands(work)
         row = {"name": "Icarus.STILReplay", "corner": corner, "ran": False, "exit_code": None,
                "status": "NOT_MEASURED"}
         mtm = native.corner_mtm(corner)
@@ -686,20 +691,17 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             row["detail"] = "The STIL bench did not compile natively; see the command log."
             row.update(ran=built is not None, exit_code=built.returncode if built else None,
                        status="FAIL" if built is not None else "NOT_MEASURED")
-            rows.append(row)
-            continue
+            return row, corner_commands
         if mtm is None:
             row["detail"] = f"Native SDF delay selection is unknown for corner {corner!r}."
-            rows.append(row)
-            continue
+            return row, corner_commands
         try:
             sdf, split_checks = native.prepare_sdf_annotation(
                 path, directory / "sdf" / str(corner) / Path(path).name, sources,
                 top=top, cells=used, corner=corner, mtm=mtm, project=project, netlist=netlist)
         except (OSError, ValueError) as exc:
             row["detail"] = f"The corner's SDF cannot be read at {mtm}: {exc}."
-            rows.append(row)
-            continue
+            return row, corner_commands
         trace = directory / "activity" / str(corner) / "scan_replay.vcd"
         dump = dump_activity and str(corner) == str(config.get("DEFAULT_CORNER"))
         if dump:
@@ -707,17 +709,15 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
         binding = None
         if split_checks:
             issue, binding = native.sdf_split_binding(
-                commands.run, sdf, mtm, split_checks, vvp="vvp", binary=binary, scope_root=f"{module}.dut")
+                corner_commands.run, sdf, mtm, split_checks, vvp="vvp", binary=binary, scope_root=f"{module}.dut")
             if issue:
                 row["detail"] = issue
-                rows.append(row)
-                continue
-        run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}",
-                            *([f"+FLOW_ACTIVITY={trace}"] if dump else [])])
+                return row, corner_commands
+        run = corner_commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
+                                   f"+FLOW_SDF_MTM={mtm}", *([f"+FLOW_ACTIVITY={trace}"] if dump else [])])
         if run is None:
             row["detail"] = "The native Icarus simulator is unavailable."
-            rows.append(row)
-            continue
+            return row, corner_commands
         transcript = run.stdout + run.stderr
         summaries = [line for line in transcript.splitlines() if line.startswith("STIL_TIMED_REPLAY")]
         match = (re.fullmatch(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", summaries[0])
@@ -757,7 +757,16 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
                                "corner": str(corner), "status": status,
                                "scope_verified": f"{module}/dut" in vcd_scopes(trace),
                                "scan_enable": scan_enable_window(project)}
-        rows.append(row)
+        return row, corner_commands
+
+    rows, reports = [], [tb, stub_file, directory / "stil_events.hex"]
+    # All corners read the completed bench and event tape. Each writes its own log.
+    workers = min(container_cpus(thread_budget=False), len(sdfs))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for row, corner_commands in pool.map(replay_corner, enumerate(sdfs.items())):
+            rows.append(row)
+            commands.records.extend(corner_commands.records)
+            commands.seconds += corner_commands.seconds
     summary = directory / "stil_timed_replay.json"
     summary.write_text(json.dumps({"runs": rows, "bench": facts["rows"], "duration_ns": facts["duration_ns"],
                                    "cell_models": closure}, indent=2) + "\n")
