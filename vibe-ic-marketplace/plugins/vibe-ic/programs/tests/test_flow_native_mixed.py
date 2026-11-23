@@ -305,3 +305,63 @@ def test_a_netlist_the_native_contract_declares_is_an_input_not_a_lookup(tmp_pat
     (tmp_path / "phase3/stage3/pnr/routed.def").write_text("DESIGN unit ;\n")
     result = invoke(tmp_path, "M02")
     assert calls == ["unit"] and mixed.LAYOUT_PRODUCER in result["detail"] and "routed.def" not in str(result["reports"])
+
+
+def _earlier_run_analog(tmp_path):
+    """Analog records an earlier run left: the A8 hardmacro views and the A7 post-layout
+    record (written only by the standalone analog runner, never by a table row)."""
+    hard = tmp_path / "phase3/analog/hardmacro/blk"
+    hard.mkdir(parents=True)
+    (hard / "blk.gds").write_text("gds")
+    (hard / "blk.v").write_text("module blk(input a); endmodule\n")
+    block = tmp_path / "phase3/analog/blk"
+    block.mkdir(parents=True)
+    (block / "a7_post_layout.json").write_text(json.dumps({"corners": []}))
+    # This run's views row ran and published nothing under the hardmacro folder.
+    result = tmp_path / "steps" / mixed.HARDMACRO_PRODUCER / "result.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"status": "FAIL", "reports": [
+        "/work/project/reports/native/20261123-new/analog_characterized_views/native_a/analog_results.json"]}))
+    return hard, block
+
+
+@pytest.mark.parametrize("step", ["M02", "M03", "M06", "M07", "M08"])
+def test_analog_records_an_earlier_run_left_are_not_read(tmp_path, monkeypatch, step):
+    _earlier_run_analog(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("an earlier run's analog record must not reach the tool")
+    for module, name in ((m3, "produce"), (lvs, "run")):
+        monkeypatch.setattr(module, name, forbidden)
+    result = invoke(tmp_path, step, config={"PDK": "tech"})
+    assert not result["ran"] and "phase3/analog/" in result["detail"]
+    assert "not this run's result" in result["detail"]
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
+
+
+def test_analog_records_this_runs_rows_published_are_read(tmp_path, monkeypatch):
+    # The views row's current result names the package folder (as the analog adapter
+    # publishes it, under the container's project path); the A7 record is a declared
+    # input of the native contract.
+    hard, block = _earlier_run_analog(tmp_path)
+    result = tmp_path / "steps" / mixed.HARDMACRO_PRODUCER / "result.json"
+    result.write_text(json.dumps({"status": "PASS", "reports": ["/work/project/phase3/analog/hardmacro/blk"]}))
+    contract = tmp_path / "input/mixed_signal/native.json"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(json.dumps({"top": "unit", "digital": {"netlist": "x.v"},
+                                    "analog": {"netlist": "y.sp", "dependencies": ["phase3/analog/blk/a7_post_layout.json"]}}))
+    assert mixed._earlier_analog(tmp_path) == []
+    calls = []
+    monkeypatch.setattr(lvs, "run", lambda *args, **kwargs: calls.append(args) or {"verdict": "SKIP", "reason": "x"})
+    invoke(tmp_path, "M03", config={"PDK": "tech"})
+    assert calls
+    # Without the declaration, the A7 record (no table row writes it) is refused.
+    contract.unlink()
+    assert [path for path, _ in mixed._earlier_analog(tmp_path)] == [block / "a7_post_layout.json"]
+
+
+def test_the_power_domain_step_does_not_read_analog_records(tmp_path, monkeypatch):
+    _earlier_run_analog(tmp_path)
+    calls = []
+    monkeypatch.setattr(power, "inputs", lambda *args, **kwargs: calls.append(1) or (_ for _ in ()).throw(ValueError("stop")))
+    invoke(tmp_path, "M04")
+    assert calls == [1]
