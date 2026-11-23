@@ -68,6 +68,24 @@ def test_m1_first_stage_feeding_other_logic_is_rejected():
     assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
 
 
+def test_first_stage_feeding_a_buffered_macro_pin_is_rejected():
+    cells = {}
+    drivers = {}
+    # A second reader is still observable beyond the former 64-visit limit.
+    for source in range(30, 94):
+        name = f"buffer_{source}"
+        destination = source + 1
+        cells[name] = {"type": "$_BUF_", "connections": {"A": [source], "Y": [destination]},
+                       "port_directions": {"A": "input", "Y": "output"}}
+        drivers[destination] = (name, "Y")
+    cells["monitor"] = {"type": "monitor", "connections": {"sense": [94]},
+                        "port_directions": {"sense": "input"}}
+    nl = netlist([ff("s1", 10, 30), ff("s2", 30, 200)], {"a": ("input", [10])}, cells, drivers)
+    rejected = []
+    assert records(nl, {"a": SOURCES}, rejected) == []
+    assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
+
+
 def test_m1_first_stage_feeding_two_second_stages_is_rejected():
     nl = netlist([ff("s1", 10, 30), ff("s2a", 30, 31), ff("s2b", 30, 32)], {"a": ("input", [10])})
     rejected = []
