@@ -1465,7 +1465,8 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
         if result.get(key) == native.get(f"PDN_{axis}_LAYER"):
             result.pop(key, None)
     # A ring master no pad Liberty carries (a supply pad proved from the PDK
-    # netlist) reaches synthesis as a port-only model from the PDK Verilog.
+    # netlist) reaches synthesis as a port-only model from the PDK Verilog
+    # (a master no model declares is left to synthesis to name).
     _, defines, include_dirs = electrical.io_model_context(native)
     unlibertied = {str(entry["master"]) for entry in chosen.values()} - set(library["cells"])
     blackbox = electrical.liberty_less_blackbox(

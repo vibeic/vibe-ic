@@ -2169,13 +2169,14 @@ def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path]
     Synthesis knows a pad master only from its Liberty (LibreLane reads PAD_LIBS as
     black boxes); a master proved from the PDK netlist alone (a supply pad with no
     Liberty view) is otherwise "not part of the design". The ports come from the
-    PDK's own Verilog model, nothing is invented; a master the model lacks refuses.
+    PDK's own Verilog model, nothing is invented. A master the model does not
+    declare either is left to synthesis, which names it itself.
     """
     import subprocess
     import sys
 
     masters = sorted(set(masters))
-    if not masters:
+    if not masters or not verilog_models:
         return None
     code = """import json, sys
 from pyosys import libyosys as ys
@@ -2184,9 +2185,9 @@ sources, includes, defines, names, out = sys.argv[1:]
 design = ys.Design()
 design.add_blackbox_models(json.loads(sources), includes=json.loads(includes), defines=json.loads(defines))
 names = json.loads(names)
-missing = [name for name in names if design.module("\\\\" + name) is None]
-if missing:
-    print(json.dumps(missing)); sys.exit(3)
+names = [name for name in names if design.module("\\\\" + name) is not None]
+if not names:
+    sys.exit(3)
 ys.Pass.call(design, ["select", *("=" + name for name in names)])
 ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", "-noattr", out])
 """
@@ -2197,8 +2198,7 @@ ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", "-noattr", ou
                           json.dumps(list(defines)), json.dumps(masters), str(destination)],
                          capture_output=True, text=True)
     if run.returncode == 3:
-        raise Refusal("PAD_MASTER_HAS_NO_SYNTHESIS_VIEW",
-                      f"no pad Liberty and no PDK Verilog model declares {run.stdout.strip().splitlines()[-1]}")
+        return None
     if run.returncode:
         raise RuntimeError(f"pad black-box extraction failed: {run.stderr[-2000:]}")
     return destination
