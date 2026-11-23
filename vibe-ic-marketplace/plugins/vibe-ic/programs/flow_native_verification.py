@@ -2032,7 +2032,8 @@ def gls(project, directory, tool, commands, *, state, config):
             errors = len(native._SDF_ERROR_RE.findall(transcript))
             convention = row.get("synchroniser_first_stage") or {}
             violations = 0
-            if arm.owns_timing:
+            if arm.owns_timing and tool.get("metric", "gls_failures") in (
+                    "gls_failures", "final_gls_function_timing_errors"):
                 from gls_synchronizer_convention import VIOLATION_PREFIX
                 violations = transcript.count(VIOLATION_PREFIX) - convention.get("first_stage_violations", 0)
                 row["unexcused_timing_violations"] = violations
