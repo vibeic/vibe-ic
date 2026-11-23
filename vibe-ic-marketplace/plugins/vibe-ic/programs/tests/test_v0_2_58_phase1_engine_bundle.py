@@ -149,9 +149,8 @@ def test_bundled_class_kb_resolves_self_anchored():
 
 
 def test_install_smoke_bare_cache_layout(tmp_path):
-    # BARE cache shape: copy ONLY the plugin payload pieces the runner
-    # needs (programs/, tools/phase1_engine/, agents/class_kb/) into an
-    # isolated root with NO repo-root tools/ anywhere above it (/tmp).
+    # Use only shipped plugin files in an isolated root, with no repo-root
+    # tools/ for the runner to find.
     cache = tmp_path / "cache" / "vibe-ic"
     import shutil
     shutil.copytree(PROGRAMS, cache / "programs",
@@ -161,20 +160,18 @@ def test_install_smoke_bare_cache_layout(tmp_path):
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(PLUGIN / "agents" / "class_kb",
                     cache / "agents" / "class_kb")
+    shutil.copytree(PLUGIN / "flow", cache / "flow")
     proj = tmp_path / "proj"
     (proj / "input").mkdir(parents=True)
     (proj / "input" / "phase1_prompt.md").write_text(
         "Build a module named pulse_div: input clk, input rst_n, output "
         "tick. Divide the clock by 10; tick asserts one cycle in ten. "
         "Reset is asynchronous active low.\n")
-    # owner route rule 2026-09-28 (ICROUTE)
-    from _route_fixture import stage_owner_route
-    stage_owner_route(proj, "ic")
     env = dict(os.environ)
     env.pop("CLAUDE_PLUGIN_ROOT", None)
     r = run_phase1_with_expert_answer(proj,
         [sys.executable, str(cache / "programs" / "phase1_one_shot_runner.py"),
-         str(proj), "--ic-name", "pulse_div"],
+         str(proj), "--ic-name", "pulse_div", "--route", "ic"],
         _pr.run, expected_tokens=["clk", "rst_n", "tick"],
         capture_output=True, text=True, cwd=str(tmp_path),
         env=env)
