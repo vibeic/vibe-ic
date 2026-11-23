@@ -16,6 +16,28 @@ def put(root, rel, value):
     return path
 
 
+@pytest.mark.parametrize("key", (
+    "design__power_grid_violation__count", "route__drc_errors", "design__disconnected_pin__count",
+))
+@pytest.mark.parametrize("bad_count", [None, "", float("nan"), False, 0.0, -1])
+def test_unusable_native_count_cannot_pass_or_hide_a_measured_failure(key, bad_count):
+    from analog_macro_top_run import _connectivity_verdict
+
+    counts = {
+        "design__power_grid_violation__count": 0,
+        "route__drc_errors": 0,
+        "design__disconnected_pin__count": 0,
+    }
+    assert _connectivity_verdict(counts)[0] == "PASS"
+    if bad_count is None:
+        del counts[key]
+    else:
+        counts[key] = bad_count
+    assert _connectivity_verdict(counts)[0] == "NOT_MEASURED"
+    for other in counts.keys() - {key}:
+        assert _connectivity_verdict({**counts, other: 1})[0] == "FAIL"
+
+
 def declaration(root):
     ports = {"sample": "input", "result": "output", "serial": "output", "VHI": "input", "VLO": "input",
              "supply": "inout", "VSS": "inout", "supply_io": "inout", "IOVSS": "inout"}

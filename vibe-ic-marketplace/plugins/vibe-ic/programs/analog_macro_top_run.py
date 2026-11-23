@@ -24,6 +24,18 @@ STEPS = (
     "OpenROAD.GlobalRouting", "OpenROAD.DetailedRouting", "Odb.ReportDisconnectedPins", "KLayout.StreamOut",
 )
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
+CONNECTIVITY_METRICS = (
+    "design__power_grid_violation__count", "route__drc_errors", "design__disconnected_pin__count",
+)
+
+
+def _connectivity_verdict(metrics):
+    counts = [metrics.get(key) for key in CONNECTIVITY_METRICS]
+    if any(type(count) is int and count > 0 for count in counts):
+        return "FAIL", "A18_NATIVE_CONNECTIVITY_OR_ROUTE_FAILED"
+    if any(type(count) is not int or count < 0 for count in counts):
+        return "NOT_MEASURED", "A18_NATIVE_CONNECTIVITY_METRIC_ABSENT"
+    return "PASS", "A18_MACRO_ONLY_IMPLEMENTATION_COMPLETE"
 
 
 def sensitive_route_nets(declaration):
@@ -156,16 +168,8 @@ def execute(project, state_dir=None):
         Path(state_dir).mkdir(parents=True, exist_ok=True)
         (Path(state_dir) / "state_out.json").write_text(state.dumps())
         (Path(state_dir) / "config.json").write_text(flow.config.dumps())
-    measured = {k: v for k, v in state.metrics.items()
-                if k in ("design__power_grid_violation__count", "route__drc_errors",
-                         "design__disconnected_pin__count")}
-    required = ("design__power_grid_violation__count", "route__drc_errors", "design__disconnected_pin__count")
-    if any(k not in measured for k in required):
-        status, reason = "NOT_MEASURED", "A18_NATIVE_CONNECTIVITY_METRIC_ABSENT"
-    elif any(measured[k] != 0 for k in required):
-        status, reason = "FAIL", "A18_NATIVE_CONNECTIVITY_OR_ROUTE_FAILED"
-    else:
-        status, reason = "PASS", "A18_MACRO_ONLY_IMPLEMENTATION_COMPLETE"
+    measured = {k: state.metrics[k] for k in CONNECTIVITY_METRICS if k in state.metrics}
+    status, reason = _connectivity_verdict(measured)
     counts = [measured.get(key) for key in (
         "design__power_grid_violation__count", "design__disconnected_pin__count")]
     checks = {}
