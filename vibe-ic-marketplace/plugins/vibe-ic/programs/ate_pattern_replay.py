@@ -21,6 +21,7 @@ from pathlib import Path
 
 _NEXT = {"s": "ms", "ms": "us", "us": "ns", "ns": "ps", "ps": "fs"}
 _RESULT = re.compile(r"REPLAY_RESULT checks=(\d+) mismatches=(\d+)")
+_MISMATCH = re.compile(r"REPLAY_MISMATCH t=\s*\d+ bit=(\d+) want=([01]) got=([01xz])")
 MODULE = "vibeic_ate_replay"
 
 
@@ -277,39 +278,51 @@ def run(project, directory, *, state, config, route=None) -> dict:
             rows.append({"case": case, "status": "NOT_MEASURED", "detail": "the replay bench did not compile",
                          "log": str(work / "command_1.log")})
             continue
-        prepared.append((case, pattern, work, expected_checks))
+        expect_width = sum(column["width"] for column in header["columns"].get("expect") or [])
+        prepared.append((case, pattern, work, expected_checks, expect_width))
 
     def simulate(item):
-        (case, pattern, work, expected_checks), (index, (corner, sdf)) = item
+        (case, pattern, work, expected_checks, expect_width), (index, (corner, sdf)) = item
         mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
         place = work / f"corner_{index + 1}"
         place.mkdir(exist_ok=True)
         done = Commands(place).run(["vvp", work / "replay.vvp", "-sdf-info", f"+FLOW_SDF={sdf}",
                                     f"+FLOW_SDF_MTM={mtm}"], cwd=place)
         transcript = (done.stdout + done.stderr) if done is not None else ""
-        result_lines = [line for line in transcript.splitlines() if line.startswith("REPLAY_RESULT")]
+        lines = transcript.splitlines()
+        result_lines = [line for line in lines if line.startswith("REPLAY_RESULT")]
         found = _RESULT.fullmatch(result_lines[0]) if len(result_lines) == 1 else None
+        first_mismatches = []
+        for line in lines:
+            mismatch = _MISMATCH.fullmatch(line)
+            if mismatch and int(mismatch[1]) < expect_width and mismatch[2] != mismatch[3]:
+                first_mismatches.append(line)
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         row = {"case": case, "corner": corner, "pattern": pattern["path"],
                "exit_code": done.returncode if done is not None else None,
                "sdf_delays_applied": applied, "sdf_errors": errors}
-        if done is None or done.returncode or not found or not applied or errors:
+        checks, mismatches = map(int, found.groups()) if found else (0, 0)
+        valid_count = 0 <= mismatches <= checks <= expected_checks
+        if applied and not errors and expected_checks and (
+            first_mismatches or (valid_count and mismatches)
+        ):
+            observed = max(mismatches if valid_count else 0, 1)
+            row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),
+                       expected_checks=expected_checks, mismatches=observed,
+                       first_mismatches=first_mismatches[:5])
+            if checks != expected_checks or not found or done.returncode or not valid_count:
+                row["detail"] = f"Observed at least {observed} mismatches with an incomplete replay result."
+        elif done is None or done.returncode or not found or not applied or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
-        elif int(found[1]) == 0 and expected_checks == 0:
-            row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0,
-                       mismatches=int(found[2]))
+        elif checks == mismatches == expected_checks == 0:
+            row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0, mismatches=0)
+        elif valid_count and checks == expected_checks:
+            row.update(status="PASS", checks=checks, mismatches=0, expected_checks=expected_checks)
         else:
-            checks, mismatches = map(int, found.groups())
-            row.update(checks=checks, expected_checks=expected_checks)
-            if not 0 <= mismatches <= checks <= expected_checks or (checks < expected_checks and not mismatches):
-                row.update(status="NOT_MEASURED", detail="invalid or incomplete native compare count")
-            else:
-                row.update(status="FAIL" if mismatches else "PASS", mismatches=mismatches,
-                           first_mismatches=re.findall(r"REPLAY_MISMATCH .*", transcript)[:5])
-                if checks != expected_checks:
-                    row["detail"] = f"{mismatches} mismatches in {checks} of {expected_checks} expected checks."
+            row.update(status="NOT_MEASURED", checks=checks, expected_checks=expected_checks,
+                       detail="invalid or incomplete native compare count")
         return row
 
     jobs = [(p, c) for p in prepared for c in enumerate(bound.items())]

@@ -124,7 +124,6 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
 
 
 @pytest.mark.parametrize("wants, transcript, status", [
-    (["x", "x"], "REPLAY_RESULT checks=0 mismatches=0", "NOT_MEASURED"),
     (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", "PASS"),
     (["1", "0"], "", "NOT_MEASURED"),
     (["1", "0"], "REPLAY_RESULT checks=2 mismatches=NaN", "NOT_MEASURED"),
@@ -134,11 +133,33 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     (["1", "0"], "REPLAY_RESULT checks=1 mismatches=1", "FAIL"),
     (["1", "0"], "REPLAY_RESULT checks=3 mismatches=0", "NOT_MEASURED"),
     (["1", "0"], "REPLAY_RESULT checks=2 mismatches=3", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t= 1500 bit=0 want=1 got=x", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=NaN", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0\n"
+     "REPLAY_RESULT checks=2 mismatches=0", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=1 want=1 got=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=1", "NOT_MEASURED"),
 ])
 def test_shipped_replay_requires_the_native_strobe_population(tmp_path, monkeypatch, wants, transcript, status):
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, wants, transcript)
+    assert [row["status"] for row in rows] == [status]
+    assert out["status"] == ("NOT_MEASURED" if status == "NOT_MEASURED" else "MEASURED")
+    if status == "FAIL":
+        assert out["metrics"]["shipped_pattern_replay_mismatches"] == 1
+
+
+def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_path, monkeypatch):
     # (reviewer rev-shipreplay) A bench that strobes no 0/1 expect bit (all-x
     # expects, a strobe clock that never rises, strobes before the first row)
     # reports checks=0: silence clears nothing, so that replay is NOT_MEASURED.
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["x", "x"], "REPLAY_RESULT checks=0 mismatches=0")
+    assert [(r["status"], r["detail"]) for r in rows] == [("NOT_MEASURED", "the pattern compares no output bit")]
+    assert out["metrics"].get("shipped_pattern_replay_checks") == 0
+    assert out["status"] != "MEASURED"
+
+
+def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript):
     import json as _json
     import types
     import flow_native_adapters
@@ -169,8 +190,4 @@ def test_shipped_replay_requires_the_native_strobe_population(tmp_path, monkeypa
     out = R.run(project, tmp_path / "work", state={"nl": str(tmp_path / "chip.v"),
                                                    "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
                 config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
-    rows = _json.loads(Path(out["reports"][0]).read_text())["rows"]
-    assert [row["status"] for row in rows] == [status]
-    assert out["status"] == ("NOT_MEASURED" if status == "NOT_MEASURED" else "MEASURED")
-    if status == "FAIL":
-        assert out["metrics"]["shipped_pattern_replay_mismatches"] == 1
+    return _json.loads(Path(out["reports"][0]).read_text())["rows"], out
