@@ -219,7 +219,7 @@ def _install_release_handlers(lock: RunnerLock) -> None:
 
 
 def acquire(project: Path, runner_name: str = "vibe_ic_one_shot_runner",
-            stream=None) -> Optional[RunnerLock]:
+            stream=None, declined: str = "") -> Optional[RunnerLock]:
     """Acquire the single-driver lock for ``project``.
 
     Returns a :class:`RunnerLock` on success, or ``None`` when the
@@ -256,7 +256,10 @@ def acquire(project: Path, runner_name: str = "vibe_ic_one_shot_runner",
                 f"runner={holder_runner}, since={holder_ts}, "
                 f"lock={path}). Single-driver principle: at most one "
                 f"runner per project directory. Kill or wait for the "
-                f"holder before re-invoking.",
+                f"holder before re-invoking."
+                + (f" Re-entry declined: {declined}; a delegated sub-run "
+                   f"carries {REENTRANCY_ENV}=<holder pid>:<project>."
+                   if declined else ""),
                 file=stream,
             )
             return None
@@ -327,7 +330,8 @@ def acquire_or_reenter(project: Path,
             file=stream,
         )
         return ReentrantLock(project, runner_name, holder_pid)
-    return acquire(project, runner_name, stream=stream)
+    return acquire(project, runner_name, stream=stream,
+                   declined=reentry_decision(project)[1])
 
 
 def reentrant_holder_pid(project: Path) -> Optional[int]:

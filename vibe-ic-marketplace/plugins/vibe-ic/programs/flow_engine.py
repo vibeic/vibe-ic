@@ -1355,15 +1355,40 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
         from_name: str | None = None, to_name: str | None = None,
         pdk: str | None = None, keep_temp: bool = False) -> dict:
     project = Path(project).resolve()
-    with vibeic_temp.execution("flow", project.name, keep=keep_temp,
-                               destination=project / "reports/native") as work:
-        try:
-            result = _run(project, table=table, route=route,
-                          from_name=from_name, to_name=to_name, pdk=pdk)
-        finally:
-            if work.publish() is not None:
-                vibeic_temp.relocate_project(project, work.mapping)
-        return vibeic_temp.relocate(result, work.mapping)
+    import _runner_lock
+    # One driver per project for the whole run (#498/#588): every public entry
+    # reaches this function, so the lock lives here once. A child process of the
+    # holder re-enters through the token; a nested call in this process reuses it.
+    held = _runner_lock._HELD
+    lock = None
+    if held is None or Path(held.project).resolve() != project:
+        lock = _runner_lock.acquire_or_reenter(project, "flow_engine")
+        if lock is None:
+            raise ConcurrentRunRefused(f"CONCURRENT_RUN_REFUSED: {project} is driven by another live run")
+    token = os.environ.get(_runner_lock.REENTRANCY_ENV)
+    if isinstance(lock, _runner_lock.RunnerLock):
+        os.environ[_runner_lock.REENTRANCY_ENV] = _runner_lock._token_for(project, os.getpid())
+    try:
+        with vibeic_temp.execution("flow", project.name, keep=keep_temp,
+                                   destination=project / "reports/native") as work:
+            try:
+                result = _run(project, table=table, route=route,
+                              from_name=from_name, to_name=to_name, pdk=pdk)
+            finally:
+                if work.publish() is not None:
+                    vibeic_temp.relocate_project(project, work.mapping)
+            return vibeic_temp.relocate(result, work.mapping)
+    finally:
+        if lock is not None:
+            lock.release()
+        if token is None:
+            os.environ.pop(_runner_lock.REENTRANCY_ENV, None)
+        else:
+            os.environ[_runner_lock.REENTRANCY_ENV] = token
+
+
+class ConcurrentRunRefused(RuntimeError):
+    """A second run on a project another live run is driving."""
 
 
 def _run(project: Path | str, *, table: dict | None = None, route: dict | None = None,

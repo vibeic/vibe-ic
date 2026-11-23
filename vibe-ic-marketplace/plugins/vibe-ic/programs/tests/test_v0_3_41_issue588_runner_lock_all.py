@@ -11,6 +11,8 @@ delegated sub-run re-enters the parent lock, while a SECOND standalone
 runner on a live project is refused by name.
 """
 import os
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -132,12 +134,28 @@ def _assert_runner_acquires(src, name):
     assert calls, f"{name}: called implementation never calls acquire_or_reenter"
 
 
-def test_all_four_runners_call_acquire_or_reenter():
-    """Every runner's main must take the shared lock (the hole #588
-    closes is exactly the standalone runners that previously didn't)."""
+def test_every_run_takes_the_lock_at_its_one_entry(tmp_path, monkeypatch):
+    """Since 253940d6ef every public entry (all/phase1/2/3/23) is
+    flow_engine_frontend.phase_main -> flow_engine.run, so the shared lock is
+    taken once there: a run on a project another live process drives is
+    refused before any step runs, and the foreign lock is left in place."""
+    import flow_engine
     for name in ("vibe_ic_one_shot_runner", "phase1_one_shot_runner",
                  "design_one_shot_runner", "phase3_one_shot_runner"):
-        _assert_runner_acquires((PROG / f"{name}.py").read_text(), name)
+        assert "phase_main" in (PROG / f"{name}.py").read_text(), name
+    monkeypatch.delenv(RL.REENTRANCY_ENV, raising=False)
+    stranger = subprocess.Popen(["sleep", "60"])
+    try:
+        lock = tmp_path / RL.LOCK_FILENAME
+        lock.write_text(json.dumps({"pid": stranger.pid, "timestamp": "x", "runner": "other"}))
+        before = lock.read_bytes()
+        with pytest.raises(flow_engine.ConcurrentRunRefused):
+            flow_engine.run(tmp_path, route={})
+        assert lock.read_bytes() == before
+        assert not (tmp_path / "steps").exists()
+    finally:
+        stranger.kill()
+        stranger.wait()
 
 
 @pytest.mark.parametrize("body", [
@@ -150,11 +168,3 @@ def test_runner_lock_check_rejects_strings_and_uncalled_code(body):
     src = f'def main():\n    return _main()\ndef _main():\n    {body}\n'
     with pytest.raises(AssertionError, match="never calls"):
         _assert_runner_acquires(src, "disconnected_fixture")
-
-
-def test_runner_lock_check_rejects_an_uncalled_implementation():
-    src = (PROG / "vibe_ic_one_shot_runner.py").read_text()
-    assert 'return _main()' in src
-    with pytest.raises(AssertionError, match="does not return"):
-        _assert_runner_acquires(src.replace('return _main()', 'return 0'),
-                               "vibe_ic_one_shot_runner")
