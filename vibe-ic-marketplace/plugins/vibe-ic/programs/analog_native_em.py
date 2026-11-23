@@ -284,31 +284,85 @@ def window_statistics(raw: NativeRaw, window, expressions, *, chunk=32):
     Each expression is (positive-vector, negative-vector, divisor). Native
     resistor current is the two actual voltages divided by its emitted R.
     """
+    return window_statistics_many(raw,[window],expressions,chunk=chunk)[0]
+
+
+def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, block=4096):
+    """window_statistics for several windows in one sequential read.
+
+    Bit-for-bit the per-window result: each window keeps its own 32-segment
+    chunks and accumulation order; only the per-sample expression values
+    (positive - negative) / divisor are computed once per sample and shared by
+    every window and by both ends of each segment, and the capture is read
+    once, in order, in blocks of samples.
+    """
     left=[e[0] for e in expressions];right=[e[1] for e in expressions]
     divisor=np.array([e[2] for e in expressions],dtype=float)
     if np.any(~np.isfinite(divisor)) or np.any(divisor==0):raise ValueError('finite nonzero expression divisor required')
-    count=len(expressions);integral=np.zeros(count);absolute=np.zeros(count);square=np.zeros(count)
-    low=np.full(count,np.inf);high=np.full(count,-np.inf);duration=0.
-    for dt,x,y,a,b in raw.segments(window,chunk):
-        v0=(raw.take(x,left)-raw.take(x,right))/divisor
-        v1=(raw.take(y,left)-raw.take(y,right))/divisor
-        delta=v1-v0;u=v0+a[:,None]*delta;v=v0+b[:,None]*delta;weight=dt[:,None]
-        integral+=np.sum(weight*(u+v)/2,axis=0)
-        square+=np.sum(weight*(u*u+u*v+v*v)/3,axis=0)
+    if raw.plot!='Transient Analysis' or not raw.names or raw.names[0]!='time':
+        raise ValueError('native transient time capture required')
+    times=np.asarray(raw.values[:,0])
+    if not np.all(np.isfinite(times)) or np.any(np.diff(times)<=0):
+        raise ValueError('native time grid is nonfinite or not strictly increasing')
+    count=len(expressions);plans=[];states=[]
+    for window in windows:
+        start,stop=window
+        if not all(math.isfinite(v) for v in window) or not 0<=start<stop:
+            raise ValueError('finite nonempty measurement window required')
+        if times[0]>start or times[-1]<stop:raise ValueError('native capture does not cover measurement window')
+        first=max(0,int(np.searchsorted(times,start))-1)
+        last=min(len(times)-1,int(np.searchsorted(times,stop)))
+        plans.extend((index,len(states),min(last,index+chunk)) for index in range(first,last,chunk))
+        states.append({'window':(start,stop),'integral':np.zeros(count),'absolute':np.zeros(count),
+                       'square':np.zeros(count),'low':np.full(count,np.inf),'high':np.full(count,-np.inf),
+                       'duration':0.})
+    plans.sort()
+    columns_left=[raw.index[n.lower()] if n!='0' else 0 for n in left]
+    columns_right=[raw.index[n.lower()] if n!='0' else 0 for n in right]
+    zero_left=[i for i,n in enumerate(left) if n=='0'];zero_right=[i for i,n in enumerate(right) if n=='0']
+    cache=[0,0,None,None]  # rows [lo, hi), expression values, row finiteness
+    def rows(lo,hi):
+        if cache[2] is None or lo<cache[0] or hi>cache[1]:
+            top=min(len(times),max(hi,lo+block))
+            data=np.asarray(raw.values[lo:top])
+            a=np.array(data[:,columns_left],copy=True);b=np.array(data[:,columns_right],copy=True)
+            if zero_left:a[:,zero_left]=0
+            if zero_right:b[:,zero_right]=0
+            cache[:]=[lo,top,(a-b)/divisor,np.all(np.isfinite(data),axis=1)]
+        return cache[2][lo-cache[0]:hi-cache[0]],cache[3][lo-cache[0]:hi-cache[0]]
+    for index,which,end in plans:
+        state=states[which];start,stop=state['window']
+        t0=times[index:end];t1=times[index+1:end+1]
+        a=np.maximum(t0,start);b=np.minimum(t1,stop);keep=b>a
+        values,finite=rows(index,end+1)
+        if not np.all(finite[:-1][keep]) or not np.all(finite[1:][keep]):
+            raise ValueError('nonfinite native waveform value')
+        # The same column-major layout the per-chunk gather had: numpy's
+        # axis-0 sums below then add in the same order, bit for bit.
+        v0=np.asfortranarray(values[:-1][keep]);v1=np.asfortranarray(values[1:][keep])
+        dt=(b[keep]-a[keep]);fa=((a-t0)/(t1-t0))[keep];fb=((b-t0)/(t1-t0))[keep]
+        delta=v1-v0;u=v0+fa[:,None]*delta;v=v0+fb[:,None]*delta;weight=dt[:,None]
+        state['integral']+=np.sum(weight*(u+v)/2,axis=0)
+        state['square']+=np.sum(weight*(u*u+u*v+v*v)/3,axis=0)
         # Integrate |I| exactly across a linear segment's zero crossing.
         aa,bb=np.abs(u),np.abs(v);cross=u*v<0
         area=(aa+bb)/2
         np.divide(aa*aa+bb*bb,2*(aa+bb),out=area,where=cross)
-        absolute+=np.sum(weight*area,axis=0)
-        low=np.minimum(low,np.minimum(u,v).min(axis=0));high=np.maximum(high,np.maximum(u,v).max(axis=0))
-        duration+=float(np.sum(dt))
-    total=window[1]-window[0]
-    if not math.isclose(duration,total,rel_tol=1e-12,abs_tol=0):raise ValueError('native waveform window has gaps')
-    if any(np.any(~np.isfinite(value)) for value in (integral,absolute,square,low,high)):
-        raise ValueError('nonfinite integrated native quantity')
-    return [{'avg':float(integral[i]/total),'abs_avg':float(absolute[i]/total),
-             'rms':float(np.sqrt(square[i]/total)),'min':float(low[i]),'max':float(high[i]),
-             'peak_abs':float(max(abs(low[i]),abs(high[i])))} for i in range(count)]
+        state['absolute']+=np.sum(weight*area,axis=0)
+        state['low']=np.minimum(state['low'],np.minimum(u,v).min(axis=0))
+        state['high']=np.maximum(state['high'],np.maximum(u,v).max(axis=0))
+        state['duration']+=float(np.sum(dt))
+    results=[]
+    for state in states:
+        start,stop=state['window'];total=stop-start
+        integral,absolute,square,low,high=(state[k] for k in ('integral','absolute','square','low','high'))
+        if not math.isclose(state['duration'],total,rel_tol=1e-12,abs_tol=0):raise ValueError('native waveform window has gaps')
+        if any(np.any(~np.isfinite(value)) for value in (integral,absolute,square,low,high)):
+            raise ValueError('nonfinite integrated native quantity')
+        results.append([{'avg':float(integral[i]/total),'abs_avg':float(absolute[i]/total),
+                         'rms':float(np.sqrt(square[i]/total)),'min':float(low[i]),'max':float(high[i]),
+                         'peak_abs':float(max(abs(low[i]),abs(high[i])))} for i in range(count)])
+    return results
 
 
 def product_statistics(raw: NativeRaw, window, left, right):
