@@ -103,7 +103,7 @@ def rated_resistor_bodies(spice_text: str, ratings: dict, body_models=()) -> dic
 
 
 def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dict, groups: list, *,
-                           transient: bool, saved: dict|None=None, body_models=()) -> list:
+                           transient: bool, saved: dict|None=None, body_models: dict|None=None) -> list:
     """Grade extracted resistor bodies against their PDK current ratings.
 
     The body's first two pins are its terminals. At a terminal node (with
@@ -126,6 +126,7 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
     """
     from _analog_a8_extraction_wrapper import logical_lines
     import analog_a7_post_layout_emit as a7
+    body_models=body_models or {}
     group={node:tuple(g) for g in groups for node in g}
     lines=[l.split() for l in logical_lines(spice_text)]
     touching=collections.defaultdict(list)
@@ -162,6 +163,8 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
         detail=None
         if instances[parts[0].lower()]!=1 or len(tokens)<4:
             detail='extracted body instance is invalid or ambiguous'
+        elif model in body_models and body_models[model] is None:
+            detail='selected resistor model has no unique body element'
         elif density is None or not math.isfinite(density) or density<=0:
             detail='source resistor body current rating is absent or ambiguous'
         elif len(params)!=len(dimensions) or any(v is None or not math.isfinite(v) or v<=0
@@ -235,10 +238,12 @@ BODY_CURRENT_VARIABLES={'r3_cmc':'ibody'}
 
 
 def library_body_elements(post: Path, skip=()) -> dict:
-    """{subcircuit: (element, model type, variable)} for every subcircuit the
-    deck's own .lib/.include cards reach whose single element with a body
-    current variable is its body. Relative targets resolve against the
-    including file, as ngspice does; a .lib card selects its section."""
+    """Map selected resistor subcircuits to their native body-current element.
+
+    Retain a model with ambiguous body elements as None so it stays in the
+    inventory without generating a save card. Resolve relative includes from
+    the including file and restrict .lib cards to their selected section.
+    """
     from _analog_a8_extraction_wrapper import logical_lines
     skip={Path(p).resolve() for p in skip};seen=set();found=collections.defaultdict(set)
     def read(path,section=None):
@@ -263,6 +268,8 @@ def library_body_elements(post: Path, skip=()) -> dict:
                 body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
                 if len(body)==1:
                     found[current].add((body[0][0],body[0][1],BODY_CURRENT_VARIABLES[body[0][1]]))
+                elif body:
+                    found[current].add(None)
                 current=None;continue
             if current and low[0][0] not in '.+':
                 tokens=[x for x in low if '=' not in x]
@@ -272,7 +279,7 @@ def library_body_elements(post: Path, skip=()) -> dict:
         if len(t)>=2 and t[0].lower()=='.lib':read(Path(post).parent/t[1].strip('\'"'),t[2].lower() if len(t)>2 else None)
         elif len(t)>=2 and t[0].lower() in ('.include','.inc'):read(Path(post).parent/t[1].strip('\'"'))
     # a subcircuit defined differently in two reachable places has no one body
-    return {name:next(iter(v)) for name,v in found.items() if len(v)==1}
+    return {name:next(iter(v)) if len(v)==1 else None for name,v in found.items()}
 
 
 def saved_body_vectors(spice_text: str, prefix: str, elements: dict) -> dict:
@@ -286,8 +293,9 @@ def saved_body_vectors(spice_text: str, prefix: str, elements: dict) -> dict:
         parts=line.split()
         if not parts or not parts[0].lower().startswith('x'):continue
         model=[p for p in parts if '=' not in p][-1].lower()
-        if model not in elements:continue
-        element,_,variable=elements[model]
+        body=elements.get(model)
+        if body is None:continue
+        element,_,variable=body
         name=f"@{element[0]}.{prefix}{parts[0].lower()}.{element}[{variable}]"
         vectors[parts[0].lower()]=(f'.save {name}',f'i({name})')
     return vectors

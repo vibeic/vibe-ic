@@ -240,3 +240,21 @@ def test_nonfinite_transient_body_current_preserves_other_body_violation(tmp_pat
                                        em.parse_device_ratings(DEVICES), {}, [], transient=True,
                                        saved={'xr1': [window[0] for window in stats], 'xr2': None})
     assert [body['status'] for body in results] == ['FAIL', 'NOT_MEASURED']
+
+
+@pytest.mark.parametrize('wire_voltage,status', [(0.0001, 'NOT_MEASURED'), (0.001, 'FAIL')])
+def test_model_with_two_body_elements_keeps_case_incomplete_or_failing(
+        measured_case, wire_voltage, status):
+    project, setting, paths = measured_case
+    op_with_body(measured_case, 'XR1 a b b twobody w=0.5u', {})
+    if wire_voltage != 0.0001:
+        mapping = json.loads(paths['currents'].read_text())
+        mapping.update(voltage_v=[wire_voltage, 0], current_a=wire_voltage / 1.0005)
+        put(paths['currents'], json.dumps(mapping) + '\n')
+        capture = paths['capture']
+        capture.write_text(capture.read_text().replace('0.0001', str(wire_voltage)))
+    result = grade_b(project, setting)
+    assert result['status'] == status
+    body, = result['resistor_body_results']
+    assert body['status'] == 'NOT_MEASURED'
+    assert 'current_mA' not in body

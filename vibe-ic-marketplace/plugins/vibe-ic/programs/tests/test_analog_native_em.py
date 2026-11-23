@@ -894,8 +894,8 @@ def test_library_body_element_follows_the_decks_lib_section(tmp_path):
     lib=body_library(tmp_path)
     post=put(tmp_path/'native/post.sp','.lib ../models/cornerRES.lib res_typ\n')
     elements=em.library_body_elements(post)
-    # the unselected section's rppd (NX) is not read; two bodies -> no single body
-    assert elements=={'rppd':('nr1','r3_cmc','ibody')}
+    # The unselected rppd (NX) is ignored. The two-body model has no unique save vector.
+    assert elements=={'rppd':('nr1','r3_cmc','ibody'),'twobody':None}
     vectors=em.saved_body_vectors('.subckt blk a b\nX5 a b vss rppd w=0.5u l=2u\nXt a b vss twobody\n.ends blk\n',
                                   'xdut.xrcx.xnative.',elements)
     # the native name probe adcem-bodysave-probe2-cla read from ngspice's OP and TRAN raw
