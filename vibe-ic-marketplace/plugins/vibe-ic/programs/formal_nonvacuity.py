@@ -33,8 +33,13 @@ detected here and needs its own reachability cover.
 3. Antecedent reachability (vacuity): the bound assertion's checked expression
    is split into its disjuncts in the same model (`a || b` is `!a -> b`). For
    every disjunct, one cover asks for a reachable enabled state in which every
-   other disjunct is false, so that disjunct alone decides the assertion; an
-   assertion that is not a disjunction gets one cover of its enable. The covers
+   other disjunct is false, so that disjunct alone decides the assertion. The
+   implication shapes are disjunctions too and are split the same way: a negated
+   conjunction (`!(a && b)` is `!a || !b`) and a mux with a constant-true arm
+   (`s ? b : 1` is `!s || b`). Any other conditional shape (a mux of two checks,
+   a one-bit ordered comparison, an OR-reduction of a concatenation) is not
+   split, so it is not credited (NOT_MEASURED naming the shape); an assertion
+   with no condition (an invariant) gets one cover of its enable. The covers
    run in the proof's own model with the proof task's depth and SMT engine. An
    unreached cover leaves the requirement NOT_MEASURED: a proof whose
    antecedent is never reached says nothing about the design.
@@ -294,20 +299,76 @@ def antecedent_covers(design_il_text: str, src: str) -> tuple[str | None, dict]:
         return None, {"reason": f"{len(found)} assertion cells with src {src} in the model"}
     module, check = found[0]
     wires, cells = modules[module]["wires"], modules[module]["cells"]
-    drivers = {c["conns"].get("\\Y"): c for c in cells if c["type"] in ("$logic_or", "$or") and "\\Y" in c["conns"]}
+    drivers = {c["conns"].get("\\Y"): c for c in cells if "\\Y" in c["conns"]}
+    true = {"1'1", "1'b1"}
 
-    def terms(sig, depth=0):
+    def bit(sig):
+        return _width(sig, wires) == 1
+
+    def terms(sig, positive=True, depth=0):
+        """Disjuncts of `sig` (or of its negation) as (signal, polarity) literals."""
         cell = drivers.get(sig)
-        if cell is None or depth > 64 or (cell["type"] == "$or" and _width(sig, wires) != 1):
-            return [sig]
-        return terms(cell["conns"]["\\A"], depth + 1) + terms(cell["conns"]["\\B"], depth + 1)
+        kind = cell["type"] if cell is not None and depth <= 64 else None
+        a, b = (cell["conns"].get("\\A"), cell["conns"].get("\\B")) if kind else (None, None)
+        if positive and (kind == "$logic_or" or kind == "$or" and bit(sig)):
+            return terms(a, True, depth + 1) + terms(b, True, depth + 1)
+        if not positive and (kind == "$logic_and" or kind == "$and" and bit(sig)):
+            # !(x && y) is !x || !y.
+            return terms(a, False, depth + 1) + terms(b, False, depth + 1)
+        if kind == "$logic_not" or kind == "$not" and bit(sig):
+            inner = drivers.get(a)
+            if inner is not None and inner["type"] in (("$logic_and", "$and") if positive else ("$logic_or", "$or")):
+                return terms(a, not positive, depth + 1)
+        if positive and kind == "$mux" and bit(sig):
+            # S ? B : 1 is !S || B; S ? 1 : A is S || A.
+            select = cell["conns"].get("\\S")
+            if a in true:
+                return [(select, False)] + terms(b, True, depth + 1)
+            if b in true:
+                return [(select, True)] + terms(a, True, depth + 1)
+        return [(sig, positive)]
+
+    def conditional(sig):
+        """The cell type when `sig` is a shape that checks only under a condition this
+        control does not split into disjuncts; None otherwise."""
+        cell = drivers.get(sig)
+        if cell is None:
+            return None
+        kind, conns = cell["type"], cell["conns"]
+        if kind in ("$mux", "$pmux", "$bmux"):
+            return kind
+        if kind in ("$le", "$lt", "$ge", "$gt") and _width(conns.get("\\A", ""), wires) == 1 \
+                and _width(conns.get("\\B", ""), wires) == 1:
+            return kind
+        if kind in ("$reduce_or", "$reduce_bool") and conns.get("\\A", "").strip().startswith("{"):
+            return kind
+        return None
 
     expression, enable = check["conns"].get("\\A"), check["conns"].get("\\EN", "1'1")
-    parts = terms(expression) if expression else []
+    literals = terms(expression) if expression else []
+    parts = [sig for sig, _ in literals]
     widths = [_width(part, wires) for part in parts]
     if not parts or None in widths or _width(enable, wires) != 1:
         return None, {"reason": "the assertion's expression or enable is not readable from the model"}
+    shape = next((kind for sig, positive in literals if positive for kind in [conditional(sig)] if kind), None)
+    if shape:
+        # A conditional check whose condition is not split here: an enable cover alone
+        # would credit it even when the condition is never reached.
+        return None, {"reason": f"the bound assertion's expression is a {shape} (a conditional shape whose "
+                                "condition this control does not split into antecedent covers)", "shape": shape}
     added = []
+    names = []
+    for j, (part, positive) in enumerate(literals):
+        if positive:
+            names.append(part)
+            continue
+        # A negated literal gets its own wire: the disjunct is !part.
+        literal = f"\\vibeic_ante_lit{j}"
+        added += [f"  wire {literal}", f"  cell $logic_not $vibeic_ante_lit{j}", "    parameter \\A_SIGNED 0",
+                  f"    parameter \\A_WIDTH {widths[j]}", "    parameter \\Y_WIDTH 1",
+                  f"    connect \\A {part}", f"    connect \\Y {literal}", "  end"]
+        names.append(literal)
+    parts, widths = names, [width if positive else 1 for width, (_, positive) in zip(widths, literals)]
     for j, (part, width) in enumerate(zip(parts, widths)):
         added += [f"  wire \\vibeic_ante_not{j}",
                   f"  cell $logic_not $vibeic_ante_not{j}", "    parameter \\A_SIGNED 0",
@@ -336,7 +397,8 @@ def antecedent_covers(design_il_text: str, src: str) -> tuple[str | None, dict]:
             out += added
             inside = False
         out.append(line)
-    return "\n".join(out) + "\n", {"module": module, "disjuncts": parts, "covers": covers}
+    return "\n".join(out) + "\n", {"module": module, "disjuncts": parts, "covers": covers,
+                                    "literals": [("" if positive else "!") + sig for sig, positive in literals]}
 
 
 def antecedent_deck(model: Path, config: str) -> str:
