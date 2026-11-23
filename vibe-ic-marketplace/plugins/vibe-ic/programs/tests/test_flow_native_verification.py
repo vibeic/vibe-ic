@@ -1267,9 +1267,14 @@ def test_actual_eqy_preserves_functional_cells_in_the_native_netlist(tmp_path, m
               "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]},
               "CELL_LEFS": {"typical": [str(lef)]},
               "EXTRA_VERILOG_MODELS": [str(model)]}
-    result = eqy(tmp_path, tmp_path, {"metric": "final_lec_unproved"}, Commands(tmp_path),
+    commands = Commands(tmp_path)
+    result = eqy(tmp_path, tmp_path, {"metric": "final_lec_unproved"}, commands,
                  state={"nl": str(gate)}, config=config)
-    assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
+    reports = [Path(item["log"]) for item in commands.records]
+    reports.extend(tmp_path.glob("scratch/*.log"))
+    diagnostic = "\n".join(f"{path.name}:\n{path.read_text()[-4000:]}"
+                           for path in reports if path.is_file())
+    assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), diagnostic
     assert result["metrics"]["final_lec_unproved"] == int(different), result
 
 
