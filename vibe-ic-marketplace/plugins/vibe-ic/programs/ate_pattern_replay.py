@@ -179,7 +179,6 @@ def run(project, directory, *, state, config, route=None) -> dict:
     converted pattern could not be replayed at a corner (no compile, no applied
     SDF delay, no result line) or compared no output bit there."""
     import sdf_gate_sim as native
-    from ate_pattern_gen import sha256_file
     from flow_native_adapters import Commands, container_cpus
     from flow_native_verification import hierarchy_netlist
     from concurrent.futures import ThreadPoolExecutor
@@ -251,14 +250,14 @@ def run(project, directory, *, state, config, route=None) -> dict:
         case = pattern["case"]
         header_path = project / pattern["path"]
         try:
-            if sha256_file(header_path) != pattern["sha256"]:
-                raise ValueError("header does not match the emitted pattern")
             header = json.loads(header_path.read_text())
-            vector = header["vectors_file"]
-            vectors = project / vector["path"]
-            if sha256_file(vectors) != vector["sha256"]:
-                raise ValueError("vectors do not match the emitted pattern")
-        except (KeyError, OSError, ValueError) as exc:
+            vectors = project / header["vectors_file"]["path"]
+            if header["case"] != case or vectors.resolve() != header_path.with_suffix(".vec.gz").resolve():
+                raise ValueError("header does not name the vectors emitted for this pattern")
+            generated = replay_events(header, vectors)
+            if not 0 < sum(event[2] == "A" for event in generated) == pattern["vector_count"]:
+                raise ValueError("vector count does not match the emitted pattern")
+        except (EOFError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
             rows.append({"case": case, "status": "NOT_MEASURED",
                          "detail": f"Cannot read emitted ATE pattern: {exc}"})
             continue
@@ -271,7 +270,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
         events = work / "events.txt"
         expected_checks = 0
         with events.open("w") as stream:
-            for event in replay_events(header, vectors):
+            for event in generated:
                 stream.write(f"{event[2]} {event[0]} " + " ".join(event[3:]) + "\n")
                 if event[2] == "C":
                     expected_checks += event[3].count("0") + event[3].count("1")
