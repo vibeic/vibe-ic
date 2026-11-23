@@ -183,9 +183,11 @@ def declared_async_input_ports(project) -> dict:
 
     Only the structured L9 field counts (``timing_class: asynchronous`` with
     ``timing_class_sources``); a port name or prose never declares one.
+    ``undeclared`` lists the input ports Phase 1 gave no timing class at all.
     """
+    from _specrtl_common import _norm_dir
     path = Path(project) / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
-    ports = {}
+    ports, undeclared = {}, []
     try:
         body = json.loads(path.read_text()) if path.is_file() else {}
     except (OSError, ValueError):
@@ -197,7 +199,11 @@ def declared_async_input_ports(project) -> dict:
         if (isinstance(port, dict) and isinstance(port.get("name"), str)
                 and port.get("timing_class") == "asynchronous" and port.get("timing_class_sources")):
             ports[port["name"]] = port["timing_class_sources"]
-    return {"file": str(path) if path.is_file() else None, "ports": ports}
+        elif (isinstance(port, dict) and isinstance(port.get("name"), str) and "timing_class" not in port
+              and _norm_dir(str(port.get("direction") or port.get("mode") or port.get("dir") or ""))
+              in {"input", "inout"}):
+            undeclared.append(port["name"])
+    return {"file": str(path) if path.is_file() else None, "ports": ports, "undeclared": undeclared}
 
 
 def cdc(project, directory, tool, commands, *, state=None, config=None):
@@ -325,6 +331,11 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
                             register_names=not implemented)
     declared = declared_async_input_ports(project)
+    # Disclosed, not judged: data inputs (not clock/reset roots) with no class.
+    roots = {netlist.root(f.clk) for f in netlist.flops} | \
+        {netlist.root(f.arst) for f in netlist.flops if f.arst is not None}
+    undeclared = [name for name in declared["undeclared"]
+                  if not (name in netlist.ports and set(netlist.ports[name][1]) <= roots)]
     # A port the design declares asynchronous is checked whatever its name.
     findings += native.judge(netlist, "async_input",
                              lambda name: name in declared["ports"] or is_probable_async_port(name),
@@ -344,7 +355,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                     "netlist": str(state.get("nl")) if implemented and state is not None else None,
                     "synchronisers": native.declared_async_input_synchronisers(
                         netlist, declared["ports"], rejected=rejected) if complete else [],
-                    "rejected": rejected}
+                    "rejected": rejected, "undeclared_timing_class": undeclared}
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
                                   "async_input_synchronisers": async_inputs}, indent=2) + "\n")
@@ -381,6 +392,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 detail = (f"{len(crossing.get('clock_domains') or [])} clock domain(s) and no register crossing "
                           "between domains: the OpenSTA cross-check and synchroniser MTBF do not apply.")
             metrics["new_unexplained_crossings"] = unexplained
+    if undeclared:
+        detail += f" {len(undeclared)} input(s) with undeclared timing class: {', '.join(undeclared)}."
     result = commands.result(metrics, reports, detail)
     if native_steps:
         result["native_steps"] = native_steps

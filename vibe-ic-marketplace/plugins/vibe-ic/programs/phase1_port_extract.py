@@ -34,7 +34,7 @@ from _prose_polarity import is_denied as _prose_is_denied  # noqa: E402
 from _hdl_code_text import strip_hdl_comments_and_strings  # noqa: E402
 
 from _specrtl_common import (  # noqa: E402
-    parse_verilog_ports, _parse_md_table_ports, Port, strip_comments,
+    parse_verilog_ports, _parse_md_table_ports, Port, strip_comments, _norm_dir,
     _strip_subprograms, _PORT_DECL as _PORT_DECL_SPAN, _parse_module_params,
     _safe_eval_int, WIDTH_UNKNOWN,
 )
@@ -258,6 +258,15 @@ _EMBEDDED_RANGE = re.compile(r'\[\s*(\d+)\s*:\s*(\d+)\s*\]')
 _DESC_HDR = re.compile(r'^\s*(desc|description|comment|notes?|function|'
                        r'meaning|purpose)\s*$', re.I)
 _BRACKET_WIDTH_CELL = re.compile(r'^\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*$')
+#: A port table's dedicated "Timing class" column and its closed vocabulary.
+#: `asynchronous` and `unused` are the values the L9 readers act on (CDC, GLS
+#: synchroniser convention, timing row); `synchronous to <clock>`, `clock` and
+#: `reset` are recorded so a port the document classifies is not "undeclared".
+_TIMING_HDR = re.compile(r'^\s*timing[\s_-]*class\s*$', re.I)
+_TIMING_CELL = re.compile(r'\s*(?:(asynchronous|clock|reset|unused)|'
+                          r'synchronous\s+to\s+`?([A-Za-z_]\w*)`?)\s*', re.I)
+#: The IC Expert's typed answer for ports the program left undeclared.
+TIMING_CLASS_INPUT = "plugin_input/port-timing-classes.json"
 
 
 def _signal_table_rows(text: str) -> Dict[str, Dict[str, Any]]:
@@ -294,6 +303,8 @@ def _signal_table_rows(text: str) -> Dict[str, Dict[str, Any]]:
                           if _WIDTH_HDR.match(h)), None)
         desc_col = next((k for k, h in enumerate(header)
                          if _DESC_HDR.match(h)), None)
+        timing_col = next((k for k, h in enumerate(header)
+                           if _TIMING_HDR.match(h)), None)
         j = i + 2
         while j < n and lines[j].count("|") >= 2:
             cells = _split_md_row(lines[j])
@@ -337,6 +348,8 @@ def _signal_table_rows(text: str) -> Dict[str, Dict[str, Any]]:
                                         if desc_col is not None
                                         and desc_col < len(cells) else ""),
                     }
+                    if timing_col is not None:
+                        out[nm]["timing_cell"] = cells[timing_col]
             j += 1
         i = j
     return out
@@ -1469,10 +1482,17 @@ def emit_interface_prose(content: Dict[str, Any],
 def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
     """Carry explicit external timing scope into L9's canonical port records.
 
-    OpenSTA knows connectivity, not documentary scope. Read affirmative port
-    table descriptions, or an SDC's explicit asynchronous I/O mode and the
-    literal ports in its disabled synchronous-delay blocks. No SDC is executed
-    or changed. Unsupported/conditional prose declares nothing.
+    OpenSTA knows connectivity, not documentary scope. Read a port table's
+    dedicated "Timing class" column, affirmative port table descriptions, an
+    SDC's unconditional `set_input_delay -clock <clock>` on literal ports
+    (synchronous to that clock), or an SDC's explicit asynchronous I/O mode and
+    the literal ports in its disabled synchronous-delay blocks. No SDC is
+    executed or changed. Unsupported/conditional prose declares nothing.
+
+    Program first, AI backup: a port none of those sources mentions takes the
+    IC Expert's typed answer in `TIMING_CLASS_INPUT`, each record quoting the
+    design input at file:line. Input ports still without a class are listed
+    in `timing_class_authoring.undeclared_inputs` for that author.
     """
     from floorplan_contract import _iter_input_files
 
@@ -1496,6 +1516,10 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
             continue
         lines = text.splitlines()
         for name, row in _signal_table_rows(text).items():
+            cell = _TIMING_CELL.fullmatch(_strip_md_emphasis(row.get("timing_cell") or ""))
+            if cell:
+                add(name, (cell[1] or "").lower() or "synchronous to " + cell[2],
+                    [{"file": source, "line": row["line"]}])
             description = row.get("description") or ""
             match = re.search(r"(?:^|[;(])\s*(?:(?:this\s+)?(?:port|pin|signal)\s+is\s+)?"
                               r"(unused|asynchronous)(?:\s+by\s+(?:this|the)\s+design|"
@@ -1511,6 +1535,20 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
                 add(name, None, [])
         if Path(source).suffix.lower() != ".sdc":
             continue
+        depth = 0
+        for number, line in enumerate(lines, 1):
+            code = line.split("#", 1)[0]
+            command = re.match(r"\s*set_input_delay\b(.*)", code) if depth == 0 else None
+            depth += code.count("{") - code.count("}")
+            clock = command and re.search(r"-clock\s+(?:\[get_clocks\s+\{?\s*([A-Za-z_]\w*)\s*\}?\s*\]"
+                                          r"|\{?([A-Za-z_]\w*)\}?)", command[1])
+            for ports in re.finditer(r"\[get_ports\s+(?:\{([^}]+)\}|([A-Za-z_]\w*))\s*\]",
+                                     command[1] if clock else ""):
+                for selector in (ports[1] or ports[2]).split():
+                    port = re.fullmatch(r"([A-Za-z_]\w*)(?:\[\*\])?", selector)
+                    if port:
+                        add(port[1], "synchronous to " + (clock[1] or clock[2]),
+                            [{"file": source, "line": number}])
         comments = [(i + 1, line.lstrip()[1:].strip()) for i, line in enumerate(lines)
                     if line.lstrip().startswith("#")]
         asynchronous = [number for number, comment in comments
@@ -1551,20 +1589,70 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
                                        {"file": source, "line": text.count("\n", 0, assignments[0].start()) + 1},
                                        {"file": source, "line": text.count("\n", 0, start + command.start()) + 1}]
                             add(port[1], "asynchronous", sources)
-    changed = 0
+    expert, refused = _expert_timing_classes(project)
+    changed, undeclared = 0, []
     for port in content.get("top_ports") or content.get("ports") or []:
-        entries = declarations.get(port.get("name"), [])
+        # The expert answers only where the program found no statement at all.
+        entries = declarations.get(port.get("name")) or expert.get(port.get("name"), [])
         fields = {}
         if entries and entries[0][0] is not None and len({kind for kind, _ in entries}) == 1:
             sources = [dict(t) for t in dict.fromkeys(tuple(s.items()) for _, ss in entries for s in ss)]
-            fields = {"timing_class": entries[0][0], "timing_class_sources": sources}
-        previous = {key: port[key] for key in ("timing_class", "timing_class_sources") if key in port}
+            kind, _, clock = entries[0][0].partition(" to ")
+            fields = {"timing_class": kind, **({"timing_class_clock": clock} if clock else {}),
+                      "timing_class_sources": sources}
+        elif _norm_dir(str(port.get("direction") or port.get("mode") or port.get("dir") or "")) in {"input", "inout"}:
+            undeclared.append(port.get("name"))
+        previous = {key: port[key] for key in ("timing_class", "timing_class_clock", "timing_class_sources")
+                    if key in port}
         if previous != fields:
             for key in previous:
                 port.pop(key)
             port.update(fields)
             changed += 1
+    record = ({"input": TIMING_CLASS_INPUT, "undeclared_inputs": undeclared,
+               **({"refused": refused} if refused else {})} if undeclared or refused else None)
+    if content.get("timing_class_authoring") != record:
+        content.pop("timing_class_authoring", None)
+        if record:
+            content["timing_class_authoring"] = record
+        changed += 1
     return changed
+
+
+def _expert_timing_classes(project: Path):
+    """The IC Expert's per-port timing classes from `TIMING_CLASS_INPUT`.
+
+    Each record is `{"name", "timing_class", "basis": [{"file", "line",
+    "quote"}]}`: a value of the "Timing class" column vocabulary and the
+    design-input sentence that states it, quoted verbatim at file:line. A
+    record whose value or quotation does not check is refused, not applied.
+    """
+    import _qualified_by as qb
+    path = Path(project) / TIMING_CLASS_INPUT
+    if not path.is_file():
+        return {}, []
+    try:
+        data = json.loads(path.read_text())
+    except ValueError as exc:
+        return {}, [{"refusal": f"{TIMING_CLASS_INPUT} is not JSON: {exc}"}]
+    rows = data.get("ports") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return {}, [{"refusal": f"{TIMING_CLASS_INPUT} needs a ports list"}]
+    found, refused = {}, []
+    for row in rows:
+        row = row if isinstance(row, dict) else {}
+        cell = _TIMING_CELL.fullmatch(str(row.get("timing_class", "")))
+        refusal = ("needs a port name and a timing_class of the column vocabulary"
+                   if not (cell and isinstance(row.get("name"), str))
+                   else qb.basis_refusal(Path(project), row.get("basis")))
+        if refusal:
+            refused.append({"port": row.get("name"), "refusal": refusal})
+            continue
+        sources = [{"file": b["file"], "line": b["line"], "quote": b["quote"], "via": TIMING_CLASS_INPUT}
+                   for b in row["basis"]]
+        found.setdefault(row["name"], []).append(
+            ((cell[1] or "").lower() or "synchronous to " + cell[2], sources))
+    return found, refused
 
 
 def extract(prompt: str) -> Dict:
