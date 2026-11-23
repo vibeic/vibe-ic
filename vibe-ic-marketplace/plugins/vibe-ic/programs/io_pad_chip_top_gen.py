@@ -1134,6 +1134,15 @@ def netlist_bond_terminals(subckts, master: str,
     return proofs
 
 
+def agreed_netlist_bond_terminals(views, master, roles, ring_rails):
+    """A Liberty-less pad needs the same unique bond in every PDK definition."""
+    proofs = [netlist_bond_terminals({master: view}, master, roles, ring_rails)
+              for view in views]
+    if proofs and all(proof == proofs[0] for proof in proofs):
+        return proofs[0]
+    return {}
+
+
 def _derive_multi_rail_supply_pair(
         classes: Dict[str, str],
         sizes: Dict[str, Tuple[float, float]],
@@ -1147,6 +1156,7 @@ def _derive_multi_rail_supply_pair(
         extra_supply_masters: Sequence[str] = (),
         library_cells: Optional[Dict[str, object]] = None,
         ring_fillers: Sequence[str] = (),
+        bond_netlist_views: Optional[dict] = None,
         ) -> Tuple[List[Dict[str, object]], Dict[str, object]]:
     """The supply pair for an IO library whose supply cells carry SEVERAL
     ring rails, so no pin is "the one non-core terminal".
@@ -1225,14 +1235,16 @@ def _derive_multi_rail_supply_pair(
                            if any(attribute.id == "is_pad" and attribute.value.strip('"').lower() == "true"
                                   for attribute in pin.children)})
             if not pads and not views_of(m) and ring_rails:
-                proofs = netlist_bond_terminals(subckts, m, roles, ring_rails)
+                proofs = agreed_netlist_bond_terminals(
+                    (bond_netlist_views or {}).get(m, []), m, roles, ring_rails)
                 if len(proofs) == 1:
                     (bond, rail), = proofs.items()
                     return {"bond": bond, "use": uses[bond], "fed": rail,
                             "how": "netlist series resistor; no Liberty view",
                             "uses": uses}
                 why.append(f"{m}: no Liberty view; {len(proofs)} non-ring port(s) "
-                           f"reach one ring rail through a series resistor: {proofs}")
+                           f"reach the same ring rail through a series resistor "
+                           f"in every PDK netlist definition: {proofs}")
                 return None
             if len(pads) != 1:
                 why.append(f"{m}: bond terminal not determined (is_pad on "
@@ -1899,8 +1911,10 @@ def resolve_supply_pad_pair(
             core_v, core_v_basis = core_rail_voltage(active_library, power_net)
         views = _value(liberty_libraries)
         subckts: Dict[str, Tuple[List[str], List[List[str]]]] = {}
+        bond_netlist_views: dict = {}
         for text in _value(netlist_texts):
-            for k, v in PR.parse_spice_subckts(text).items():
+            for k, v in PR.parse_spice_subckts(
+                    text, views=bond_netlist_views if ring_track_joins is not None else None).items():
                 subckts.setdefault(k, v)
         record = {"volts": core_v, "basis": core_v_basis,
                   "liberty": core_liberty}
@@ -1911,7 +1925,8 @@ def resolve_supply_pad_pair(
                 macro_sources, terminals, views, subckts, core_v,
                 extra_supply_masters=choices.get("supply_masters", []),
                 library_cells=library_cells,
-                ring_fillers=ring_fillers if ring_track_joins is not None else ())
+                ring_fillers=ring_fillers if ring_track_joins is not None else (),
+                bond_netlist_views=bond_netlist_views)
             _complete_ring_supply_paths(
                 pair, plan, classes, pin_roles, prefix, macro_sources, views,
                 subckts, choices.get("connector_masters", []),

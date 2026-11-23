@@ -420,6 +420,29 @@ def test_netlist_only_bond_with_two_qualifying_ports_is_not_one_bond():
     assert proofs == {"SRC_BDY": "VSSD", "VSSA_PAD": "VSSA"} and len(proofs) != 1
 
 
+@pytest.mark.parametrize("kind", ["same-file-conflict", "two-file-conflict",
+                                  "truncated", "foreign-end", "agree"])
+def test_netlist_only_bond_requires_all_same_master_definitions_to_agree(kind):
+    import _pad_ring as PR
+
+    source = f".SUBCKT {JOINER} VSSA_PAD {' '.join(sorted(RING))}\n"
+    source += "R0 VSSA_PAD VSSA short w=1 l=1\n.ENDS\n"
+    alternate = source.replace("PAD VSSA short", "PAD VSSD short")
+    inputs = {
+        "same-file-conflict": [source + alternate],
+        "two-file-conflict": [source, alternate],
+        "truncated": [source, source.removesuffix(".ENDS\n")],
+        "foreign-end": [source, source.replace(".ENDS", ".ENDS " + PARTIAL)],
+        "agree": [source, source.replace("R0 ", "R1 ")],
+    }[kind]
+    views = {}
+    for netlist in inputs:
+        PR.parse_spice_subckts(netlist, views=views)
+    proofs = G.agreed_netlist_bond_terminals(
+        views[JOINER], JOINER, _roles("VSSA_PAD", "GROUND"), RING)
+    assert proofs == ({"VSSA_PAD": "VSSA"} if kind == "agree" else {})
+
+
 def test_a_liberty_less_ring_master_reaches_synthesis_as_its_pdk_ports(tmp_path):
     """MEASURED (p21, 0.5.9): the joiner vssa_hvc_clamped_pad has no Liberty, so
     synthesis failed "module ... is not part of the design". It now gets a
