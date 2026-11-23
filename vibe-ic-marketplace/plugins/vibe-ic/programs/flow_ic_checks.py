@@ -343,6 +343,7 @@ class GlitchNoise(Step):
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
         characterized, analysed, spef_paths = {}, [], {}
+        corner_seconds, dc_seconds = {}, {}
         extra = {}
         if design_note.startswith("conflicting"):
             extra["design_margin_conflict"] = 1
@@ -352,7 +353,11 @@ class GlitchNoise(Step):
             if not libs or not views:
                 raise StepException(f"NOT_MEASURED: corner {corner} has no Liberty or SPEF view")
             spef_paths[corner] = views[0]
-            libraries = [parsed.setdefault(str(p), glitch.read_liberty(p)) for p in libs]
+            for path in libs:
+                key = str(path)
+                if key not in parsed:
+                    parsed[key] = glitch.read_liberty(path)
+            libraries = [parsed[str(path)] for path in libs]
             corner_pads = frozenset(pads | {name for lib in libraries if lib["path"] in pad_libs
                                             for name in lib["cells"]})
             characterization = None
@@ -366,16 +371,21 @@ class GlitchNoise(Step):
 
                     def characterization(receivers, drivers, measure=measure, cache=characterized[key]):
                         if "result" not in cache:
+                            began = time.monotonic()
                             cache["result"] = measure(receivers, drivers)
+                            dc_seconds[corner] = time.monotonic() - began
                         return cache["result"]
                     characterized[key]["call"] = characterization
                 characterization = characterized[key]["call"]
+            began = time.monotonic()
             slews = None
             if netlist:
                 (root / corner).mkdir(parents=True, exist_ok=True)
                 slews = glitch.sta_slews(list(map(str, libs)), str(netlist), str(sdc) if sdc else None,
                                          str(views[0]), self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                          run, root / corner)
+            sta_seconds = time.monotonic() - began if netlist else None
+            began = time.monotonic()
             try:
                 spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
                                                             characterization, slews, pads=corner_pads,
@@ -383,7 +393,14 @@ class GlitchNoise(Step):
                                                             deck_run=deck_run)
             except RuntimeError as exc:
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
+            characterize_seconds = dc_seconds.get(corner, 0.0)
+            corner_seconds[corner] = {
+                "opensta": sta_seconds, "cell_dc": characterize_seconds,
+                "openroad": result["stage_seconds"]["openroad"], "tighten": result["linear"]["seconds"],
+                "remaining_analysis": time.monotonic() - began - characterize_seconds,
+            }
             analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
+        report["stage_seconds"] = {"prestage_wall": time.monotonic() - started, "corners": corner_seconds}
         # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
         # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
         pending = [(case, (key, spef, libraries, slews))
@@ -398,6 +415,7 @@ class GlitchNoise(Step):
             extra["no_cell_spice"] = len(pending)
         for corner, spef, cases, libraries, key, _, slews in analysed:
             if corner == default and cells and tech.is_dir():
+                began = time.monotonic()
                 try:
                     report["spice_correlation"] = glitch.correlate(
                         spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
@@ -406,6 +424,8 @@ class GlitchNoise(Step):
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1
+                finally:
+                    report["stage_seconds"]["correlate"] = time.monotonic() - began
         # Fail closed: every case of a net whose bound a simulation contradicted (here or in any
         # other corner, or in the spot check) is decided by simulation, never by a bound alone.
         checked, rounds = set(), 0
