@@ -65,3 +65,69 @@ def test_only_native_chip_pad_rejection_uses_complete_icarus_population(tmp_path
     else:
         assert result['metrics']['gls_failures'] > 0
         assert any(r['status'] == 'FAIL' for r in result['native_steps'])
+
+
+def _replayed_after_release(tmp_path):
+    """A routed chip whose later rows (final test-pattern replay, design release)
+    already ran the full-stack producer: its case bench and, in its per-case run
+    directory, the trace dumper (a second top, not a testbench)."""
+    import full_stack_functional_tb as producer
+    bench = tmp_path / 'phase2/stage1/sim/tb_case.v'
+    bench.parent.mkdir(parents=True)
+    bench.write_text('module tb_case; chip dut(); endmodule\n')
+    case = producer.functional_dir(tmp_path) / 'case.v'
+    case.parent.mkdir(parents=True)
+    case.write_text('module tb_full_case; chip dut(); endmodule\n')
+    trace = producer.case_run_dir(tmp_path) / 'case' / f'{producer.TRACE_TOP}.v'
+    trace.parent.mkdir(parents=True)
+    trace.write_text(f'module {producer.TRACE_TOP};\n  initial begin\n    $dumpfile("case.vcd");\n'
+                     '    $dumpvars(1, tb_full_case.dut);\n  end\nendmodule\n')
+    return bench, case, trace
+
+
+def test_the_full_stack_producers_run_directory_is_not_a_testbench_source(tmp_path):
+    from flow_native_adapters import testbenches
+    bench, case, trace = _replayed_after_release(tmp_path)
+    found = testbenches(tmp_path, {})
+    assert bench in found and trace not in found
+
+
+def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeypatch):
+    # The compiled arm rejects the PDK pad models for every real bench; a trace
+    # dumper picked up as a bench would add a NOT_MEASURED row and turn that
+    # disclosed rejection into a FAIL the whole run never had.
+    _replayed_after_release(tmp_path)
+    folder = tmp_path / 'work/flow/chip'
+    folder.mkdir(parents=True)
+    (folder / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'chip'}))
+    pads = tmp_path / 'pads.v'
+    pads.write_text('module PAD(input A, output Y); assign Y=A; endmodule')
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
+
+    def simulate(project, directory, tool, commands, *, state, config):
+        compiled = tool.get('simulator') == 'verilator'
+        log = directory / 'compiler.log'
+        log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n')
+        rows = []
+        for b in tool['testbenches']:
+            if 'vibeic_ate_trace' in b:
+                rows.append({'name': 'Verilator.GLS' if compiled else 'Icarus.GLS', 'testbench': b,
+                             'status': 'NOT_MEASURED', 'ran': False, 'exit_code': None,
+                             'detail': 'The testbench does not instantiate the native netlist top.'})
+            else:
+                rows.append({'name': 'Verilator.GLS' if compiled else 'Icarus.GLS', 'testbench': b,
+                             'status': 'FAIL' if compiled else 'PASS', 'ran': True,
+                             'exit_code': 1 if compiled else 0, 'compile_exit_code': 1 if compiled else 0,
+                             'tests': 0 if compiled else 1, 'passed': 0 if compiled else 1})
+        return {'metrics': {'gls_failures': sum(r['status'] == 'FAIL' for r in rows),
+                            'sdf_delays_applied': 0 if compiled else 20, 'sdf_annotation_errors': 0},
+                'reports': [log], 'tool_seconds': 0, 'exit_code': 1 if compiled else 0, 'native_steps': rows}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', simulate)
+    result = gls_workload.run(tmp_path, tmp_path, {}, Commands(tmp_path),
+        state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}},
+        config={'DESIGN_NAME': 'chip', 'PAD_VERILOG_MODELS': [str(pads)]})
+    assert result['metrics']['gls_failures'] == 0
+    assert all(r['name'] == 'Icarus.GLS' and r['status'] == 'PASS' for r in result['native_steps'])
+    assert 'Verilator simulation not run' in result['detail']

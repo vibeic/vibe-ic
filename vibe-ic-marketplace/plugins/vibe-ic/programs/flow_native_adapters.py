@@ -394,12 +394,17 @@ def testbenches(project, tool):
         # the current run directory. Only automatic discovery is project-bounded.
         return paths
     from testbench_gen import is_unit_tb
+    from full_stack_functional_tb import case_run_dir
+    # The full-stack producer's per-case run directories hold its logs and
+    # trace dumper (a second top, not a testbench).
+    runs = case_run_dir(project).resolve()
     paths = []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):
         root = project / "phase2/stage1" / name
         for pattern in ("*.v", "*.sv", "tb*.py"):
             paths.extend(p for p in sorted(root.rglob(pattern))
                          if p.resolve().is_relative_to(project.resolve())
+                         and not p.resolve().is_relative_to(runs)
                          and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
                          and (p.name.startswith("tb") or is_unit_tb(p)))
     return list(dict.fromkeys(paths))
