@@ -582,7 +582,7 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         return {**record, "why": "the parallel scan-load fault-free run does not match every compare it makes "
                                  f"(exit {code}, {golden[0][5] + ' checks, ' + golden[0][6] + ' mismatches' if golden else 'no record'})"}
     return {**record, "mode": "parallel_scan_load", "fault_free_checks": int(golden[0][5]),
-            "why": "every state element is a scan cell on a buffer-only chain, and the parallel fault-free run "
+            "why": "every state element is a scan cell on a traced chain, and the parallel fault-free run "
                    "matches every compare it makes; the serial program's fault-free replay proves the tester file"}
 
 
