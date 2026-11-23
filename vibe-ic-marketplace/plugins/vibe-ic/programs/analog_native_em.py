@@ -980,7 +980,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             raise ValueError('transient analysis differs from its source settings')
         deck_path=Path(rec.get('deck') or next((p for p in rec.get('inputs_before',{}) if Path(p).name=='op.sp'),''))
         from _analog_a8_extraction_wrapper import logical_lines
-        commands=[line.split()[1:] for line in logical_lines(deck_path.read_text())
+        deck_text=deck_path.read_text()
+        commands=[line.split()[1:] for line in logical_lines(deck_text)
                   if line.lower().startswith('.tran ')]
         expected=[analysis[key] for key in ('step_s','stop_s','start_s')]
         if len(commands)!=1 or list(map(float,commands[0]))!=expected:
@@ -1003,17 +1004,32 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             for path in reset_trace[2]:consume(path)
             reset_trace=reset_trace[:2] if reset_trace[0] is not None else None
         try:
-            workload=transient_workload(deck_path.read_text(),bench_path.read_text(),declared,
+            workload=transient_workload(deck_text,bench_path.read_text(),declared,
                                         project=project,reset_trace=reset_trace)
         except ValueError as exc:
             return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
                     'detail':'declared workload refused: '+str(exc)},views
-        if workload['window_s']!=analysis.get('window_s'):
-            return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
-                    'workload_rule':workload['workload_rule'],'producer_window_s':analysis.get('window_s'),
-                    'detail':'producer window differs from the executed deck\'s workload window '
-                             +str(workload['window_s'])},views
-        voltages=capture.row();window=workload['window_s']
+        window=workload['window_s']
+        producer_window=analysis.get('window_s')
+        if window!=producer_window:
+            rule=workload['workload_rule']
+            conversion=rule.get('conversion') or {}
+            clock=workload_frame(deck_text,declared.get('clock_source'))['clock'] if conversion.get('applies') else None
+            # A logged conversion can lose its reset correspondence before grading.
+            # Keep its in-deck observation for rechecking current, without granting coverage.
+            if (clock and not rule['covers_declared_conversion']
+                    and isinstance(producer_window,list) and len(producer_window)==2
+                    and all(type(t) in (int,float) and math.isfinite(t) for t in producer_window)
+                    and window[0]<=producer_window[0]<producer_window[1]<=rule['stop_s']
+                    and round((Fraction(producer_window[1])-Fraction(producer_window[0]))/
+                              clock['period'])==conversion['periods']):
+                window=producer_window
+            else:
+                return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
+                        'workload_rule':rule,'producer_window_s':producer_window,
+                        'detail':'producer window differs from the executed deck\'s workload window '
+                                 +str(window)},views
+        voltages=capture.row()
         voltage_names=[name for name in capture.names if name!='time']
         voltage_stats=dict(zip(voltage_names,window_statistics(capture,window,
                            [(name,'0',1) for name in voltage_names])))

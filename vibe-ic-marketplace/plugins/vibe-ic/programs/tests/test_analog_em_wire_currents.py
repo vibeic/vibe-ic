@@ -411,10 +411,11 @@ def test_reset_correspondence_requires_a_single_successful_native_match(
     assert graded['status'] == expected, graded
 
 
-@pytest.mark.parametrize('damage', ['missing', 'empty', 'truncated', 'foreign'])
+@pytest.mark.parametrize('damage', ['missing', 'empty', 'truncated', 'duplicate', 'stale', 'foreign'])
 @pytest.mark.parametrize('wire_scale,expected', [(1, 'NOT_MEASURED'), (20, 'FAIL')])
+@pytest.mark.parametrize('matched_during_measurement', [False, True])
 def test_unusable_reset_log_does_not_erase_observed_wire_failure(
-    project, monkeypatch, tmp_path_factory, damage, wire_scale, expected
+    project, monkeypatch, tmp_path_factory, damage, wire_scale, expected, matched_during_measurement
 ):
     fake_tools(monkeypatch, {})
     put(project / 'input/docs/spec.md', DOC)
@@ -425,7 +426,7 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
     inner = a8._docker_exec
 
     def tools(container, cmd, timeout=900, *, marker=None, log_path=None):
-        if 'netgen' in cmd:
+        if 'netgen' in cmd and not matched_during_measurement:
             return 1, '', ''
         return inner(container, cmd, marker=marker)
 
@@ -434,6 +435,7 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
                                    workload=declared(), container='c', out_dir=out / 'tran')
     receipt = Path(result['case']['receipt'])
     record = json.loads(receipt.read_text())
+    assert record['analysis']['workload_rule']['covers_declared_conversion'] is matched_during_measurement
     log = next(Path(path) for path in record['outputs'] if Path(path).name == 'netgen_reset.log')
     if damage == 'missing':
         log.unlink()
@@ -441,6 +443,12 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
         put(log, '')
     elif damage == 'truncated':
         put(log, 'VIBEIC_MATCH rst rst#\nFinal result: Circuits match uniquely.\nnetgen rc=')
+    elif damage == 'duplicate':
+        put(log, 'VIBEIC_MATCH rst rst#\nVIBEIC_MATCH rst other#\n'
+                 'netgen rc=0\nFinal result: Circuits match uniquely.\n')
+    elif damage == 'stale':
+        put(log, 'VIBEIC_MATCH rst old_reset#\nnetgen rc=0\n'
+                 'Final result: Circuits match uniquely.\n')
     else:
         foreign = put(out / 'other-project' / log.name,
                       'VIBEIC_MATCH rst rst#\nnetgen rc=0\nFinal result: Circuits match uniquely.\n')
