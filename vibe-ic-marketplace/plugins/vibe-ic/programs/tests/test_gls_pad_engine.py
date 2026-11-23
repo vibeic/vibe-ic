@@ -133,10 +133,19 @@ def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeyp
     assert 'Verilator simulation not run' in result['detail']
 
 
+def _released_case(tmp_path):
+    """A case bench the full-stack producer emitted (a portless top named after its file)."""
+    import full_stack_functional_tb as producer
+    case = producer.functional_dir(tmp_path) / 'corner_operand.v'
+    case.write_text('module corner_operand; chip dut(); endmodule\n')
+    return case
+
+
 def test_the_gls_row_names_what_discovery_left_out(tmp_path, monkeypatch):
     # Leaving a file out of the suite is a decision about the population the
     # row judges; the row states it with the exact paths (detail and workload.json).
     _, _, trace = _replayed_after_release(tmp_path)
+    case = _released_case(tmp_path)
     nl = tmp_path / 'chip.v'
     nl.write_text('module chip(input a,output y); assign y=a; endmodule')
 
@@ -149,17 +158,21 @@ def test_the_gls_row_names_what_discovery_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr(flow_native_verification, 'gls', simulate)
     result = gls_workload.run(tmp_path, tmp_path, {}, Commands(tmp_path),
         state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}}, config={'DESIGN_NAME': 'chip'})
-    assert str(trace) in result['detail'] and 'left out 1 file(s)' in result['detail']
+    assert str(trace) in result['detail'] and str(case) in result['detail']
+    assert 'left out 2 file(s)' in result['detail']
     summary = json.loads((tmp_path / 'workload.json').read_text())
-    assert summary['discovery_left_out'] == [str(trace)]
-    assert all(r['testbench'] != str(trace) for r in result['native_steps'])
+    assert sorted(summary['discovery_left_out']) == sorted([str(case), str(trace)])
+    assert all(r['testbench'] not in (str(trace), str(case)) for r in result['native_steps'])
 
 
 def test_explicit_benches_leave_nothing_out(tmp_path):
     from flow_native_adapters import testbenches_left_out
     _replayed_after_release(tmp_path)
+    _released_case(tmp_path)
     assert testbenches_left_out(tmp_path, {'testbenches': ['a.v']}) == []
-    assert len(testbenches_left_out(tmp_path, {})) == 1
+    assert len(testbenches_left_out(tmp_path, {})) == 2
+
+
 @pytest.mark.parametrize('other', [
     '%Error: {tb}:3:1: syntax error, unexpected IDENTIFIER',
     '%Error-UNSUPPORTED: {tb}:7:5: Unsupported: fork statements',
@@ -215,3 +228,19 @@ def test_the_native_pad_rejection_with_verilators_exit_summary_is_still_waived(t
     reason = gls_workload._pad_model_rejection(tmp_path, {'nl': str(nl)}, {'PAD_VERILOG_MODELS': [str(pads)]},
                                                {'native_steps': rows, 'reports': [str(log)]})
     assert reason and 'rmos' in reason
+
+
+def test_a_replay_does_not_judge_case_benches_a_later_row_wrote(tmp_path):
+    # design_release (foundry_handoff_pack_gen) is the only writer of the
+    # full-stack case benches and runs after every row that discovers benches:
+    # at those rows a whole has none. A --from replay on a released project
+    # must judge the same suite (and must not let those cases, named after the
+    # L10 cases, become the "declared" SDF selection), so they are left out.
+    import full_stack_functional_tb as producer
+    from flow_native_adapters import testbenches
+    bench, _, _ = _replayed_after_release(tmp_path)
+    _released_case(tmp_path)
+    older = producer.functional_dir(tmp_path).with_name(producer.FUNCTIONAL_SUBDIR + '_history') / '1' / 'old_case.v'
+    older.parent.mkdir(parents=True)
+    older.write_text('module old_case; chip dut(); endmodule\n')
+    assert testbenches(tmp_path, {}) == [bench]

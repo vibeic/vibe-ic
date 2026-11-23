@@ -398,17 +398,21 @@ def testbenches(project, tool):
 
 def testbenches_left_out(project, tool):
     """Files automatic discovery found and left out (the full-stack producer's
-    run directories), for the row to name; none when the benches are explicit."""
+    directories), for the row to name; none when the benches are explicit."""
     return [] if tool.get("testbenches") else _discovered(project)[1]
 
 
 def _discovered(project):
     """(benches, left out) of automatic discovery."""
     from testbench_gen import is_unit_tb
-    from full_stack_functional_tb import case_run_dir
-    # The full-stack producer's per-case run directories hold its logs and
-    # trace dumper (a second top, not a testbench).
-    runs = case_run_dir(project).resolve()
+    from full_stack_functional_tb import FUNCTIONAL_SUBDIR, functional_dir
+    # The full-stack producer's case benches, per-case run directories (logs and
+    # trace dumper, a second top) and earlier generations are written only by
+    # design_release (foundry_handoff_pack_gen), after every row that discovers
+    # benches; a whole never sees them here. Found on disk, they are a finished
+    # run's, so a --from replay would judge a population the whole did not.
+    produced = functional_dir(project).resolve()
+    runs = (produced, produced.with_name(FUNCTIONAL_SUBDIR + "_history"))
     paths, skipped = [], []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):
         root = project / "phase2/stage1" / name
@@ -418,7 +422,7 @@ def _discovered(project):
                         and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
                         and (p.name.startswith("tb") or is_unit_tb(p))):
                     continue
-                (skipped if p.resolve().is_relative_to(runs) else paths).append(p)
+                (skipped if any(p.resolve().is_relative_to(run) for run in runs) else paths).append(p)
     return list(dict.fromkeys(paths)), list(dict.fromkeys(skipped))
 
 
