@@ -38,7 +38,10 @@ OPTION = "-tchk-notifier-off="
 _INFO_RE = re.compile(r"^TCHK INFO: notifier off for (\d+) \$setup/\$hold check\(s\) in (\d+) of (\d+) "
                       r"listed instance\(s\) from (.+)$", re.M)
 _ERROR_RE = re.compile(r"^TCHK ERROR: (.+)$", re.M)
-_VIOLATION_RE = re.compile(r"^Timing violation: \$(\w+) at .*, scope=(\S+) \(notifier off\)$", re.M)
+VIOLATION_PREFIX = "Timing violation:"
+_VIOLATION_RE = re.compile(r"^\s*\$(setup|hold)\s+at\s+[^,]+,\s+"
+                           r"interval=\S+\s+limit=[^,]+,\s+[^,]+:\d+,\s+"
+                           r"scope=([^\n]+?)\s+\(notifier off\)[ \t]*(?=\n|$)")
 _SIMPLE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 _INSTANCE_RE = re.compile(r"^\s*([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;",
                           re.MULTILINE | re.DOTALL)
@@ -214,7 +217,6 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
             list_path: Optional[Path]) -> Dict[str, object]:
     """What the simulator applied and what the relieved first stages saw."""
     info = _INFO_RE.findall(transcript)
-    violations = _VIOLATION_RE.findall(transcript)
     row = {"convention": CONVENTION, "label": label(),
            "cdc_result": selection.get("cdc_result"), "cdc_report": selection.get("cdc_report"),
            "cdc_netlist": selection.get("cdc_netlist"), "gls_netlist": selection.get("gls_netlist"),
@@ -228,10 +230,16 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
                                          "every notifier stayed in force")
     else:
         checks, done, listed, _file = info[-1]
+        # The native marker is emitted only after vvp binds the list's data pin
+        # to a standalone setup/hold check. Match the same bound scope here.
+        bound = {name.strip(): record["gls_data_pin"]
+                 for name, record in zip(names, selection.get("records", []))}
+        violations = [match[1] for record in transcript.split(VIOLATION_PREFIX)[1:]
+                      if (match := _VIOLATION_RE.match(record)) and bound.get(match[2].strip())]
         row.update(applied=True, notifier_off_checks=int(checks), instances_applied=int(done),
                    instances_listed=int(listed), errors=_ERROR_RE.findall(transcript),
                    first_stage_violations=len(violations),
-                   first_stage_violation_kinds=sorted({kind for kind, _scope in violations}))
+                   first_stage_violation_kinds=sorted(set(violations)))
     return row
 
 

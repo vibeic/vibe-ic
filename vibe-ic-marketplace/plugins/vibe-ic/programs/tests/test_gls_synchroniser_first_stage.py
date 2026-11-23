@@ -201,3 +201,22 @@ def test_observation_and_row_disclosure(tmp_path):
                              "scope=tb.dut._2138_\n", selection, names, tmp_path / "l.txt")
     assert old["applied"] is False and "does not support" in old["reason"]
     assert convention.row_disclosure([{"synchroniser_first_stage": old}]) == ({}, "")
+
+
+def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
+    _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
+    selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
+    scope = "tb.dut._2138_"
+    info = "TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from l.txt\n"
+    prefix = "Timing violation: $hold at 1 (module units), interval=0.1 limit=0.2, cell.v:7, "
+    accepted = prefix + f"scope={scope} (notifier off)\n"
+    transcript = (
+        info + accepted
+        + prefix + f"\n scope={scope} (notifier off)\n"
+        + prefix + "scope=tb.dut._213 (notifier off)\n"
+        + accepted.replace("$hold", "$recovery")
+        + prefix + f"scope={scope} " + accepted
+    )
+    row = convention.observe(transcript, selection, [scope], tmp_path / "l.txt")
+    assert transcript.count(convention.VIOLATION_PREFIX) == 6
+    assert row["first_stage_violations"] == 3

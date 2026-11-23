@@ -2030,7 +2030,14 @@ def gls(project, directory, tool, commands, *, state, config):
             applied = len(native._SDF_APPLIED_RE.findall(transcript))
             nonzero = native.sdf_nonzero_delays(transcript)
             errors = len(native._SDF_ERROR_RE.findall(transcript))
-            status = ("FAIL" if completed.returncode or errors or failures else
+            convention = row.get("synchroniser_first_stage") or {}
+            violations = 0
+            if arm.owns_timing and tool.get("metric", "gls_failures") in (
+                    "gls_failures", "final_gls_function_timing_errors"):
+                from gls_synchronizer_convention import VIOLATION_PREFIX
+                violations = transcript.count(VIOLATION_PREFIX) - convention.get("first_stage_violations", 0)
+                row["unexcused_timing_violations"] = violations
+            status = ("FAIL" if completed.returncode or errors or failures or violations else
                       "PASS" if (nonzero or not arm.owns_timing) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
             detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else
                       "Icarus applied only zero SDF delays (a zero-delay simulation). "
@@ -2043,7 +2050,8 @@ def gls(project, directory, tool, commands, *, state, config):
                 detail += row["clock_observation"]["detail"] + " "
             if failures is None:
                 detail += "No native self-check or complete JUnit functional verdict was produced. "
-            convention = row.get("synchroniser_first_stage") or {}
+            if violations:
+                detail += f"Icarus reported {violations} unexcused timing violation(s). "
             if convention.get("applied"):
                 detail += (f"Convention {convention['label']} ({convention['convention']}) applied: D-pin "
                            f"$setup/$hold notifiers off on {convention['instances_applied']} CDC-qualified "
@@ -2124,8 +2132,10 @@ def gls(project, directory, tool, commands, *, state, config):
                "sdf_annotation_errors": sum(row.get("sdf_errors", 0) for row in rows)} if (
                    any(row["ran"] for row in rows) and arm.owns_timing) else {}
     if rows and ((failed and incomplete)
+                 or any(row.get("unexcused_timing_violations") for row in rows)
                  or all(row["status"] in {"PASS", "FAIL"} for row in rows)):
         failures = sum((row.get("failures") or 0) + row.get("sdf_errors", 0)
+                       + row.get("unexcused_timing_violations", 0)
                        + int(bool(row["exit_code"]) and not row.get("failures")) for row in rows)
         metrics.update(dict.fromkeys({"gls_failures", "final_gls_function_timing_errors",
                                      tool.get("metric", "gls_failures")}, failures))

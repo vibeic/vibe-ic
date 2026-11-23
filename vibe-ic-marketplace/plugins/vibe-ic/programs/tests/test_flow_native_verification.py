@@ -3971,3 +3971,26 @@ def test_gls_nom_corner_simulates_the_sdf_delays_not_zero(tmp_path, iopath, wire
         assert row["ran"] and "zero-delay" in row["detail"], row
     if iopath == "(1::2)":
         assert not row["ran"] and "cannot be read at TYPICAL" in row["detail"], row
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_gls_fails_on_reported_timing_violation_with_clean_function(tmp_path, split):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, wire="(0:0:0)")
+    path = Path(config["CELL_VERILOG_MODELS"][0])
+    path.write_text(path.read_text().replace("endspecify", "$setup(posedge a, negedge a, 3); endspecify"))
+    sdf = Path(state["sdf"]["nom_tt"])
+    sdf.write_text(sdf.read_text().rstrip()[:-2]
+                   + " (TIMINGCHECK (SETUP (posedge a) (negedge a) (3:3:3)))))\n")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("#5; a=1;", "#1; a=1; #2; a=0; #2; a=1;"))
+    tool = {"functional_simulator": "verilator", "stop_on_failure": True} if split else {}
+    result = gls(project, directory, tool, Commands(directory), state=state, config=config)
+    row, = [row for row in result["native_steps"] if row["name"] == "Icarus.GLS"]
+    assert row["status"] == "FAIL" and row["exit_code"] == 0, result
+    assert row["sdf_errors"] == 0 and row["failures"] == 0, result
+    assert row["unexcused_timing_violations"] == 1, result
+    assert result["metrics"]["gls_failures"] == 1, result
