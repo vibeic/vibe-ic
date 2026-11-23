@@ -263,12 +263,19 @@ def _completed_link_log(lines, corner, netlist, design):
         return False
     headers = [line for line in lines if line.startswith((
         "Reading timing models for corner ", "Reading top-level netlist at ", "Linking design "))]
+    if headers != [f"Reading timing models for corner {corner}…",
+                   f"Reading top-level netlist at '{netlist}'…",
+                   f"Linking design '{design}' from netlist…"]:
+        return False
     start = "%OL_CREATE_REPORT clock.rpt"
-    return (headers == [f"Reading timing models for corner {corner}…",
-                        f"Reading top-level netlist at '{netlist}'…",
-                        f"Linking design '{design}' from netlist…"]
-            and lines.count(start) == 1 and lines.index(headers[-1]) < lines.index(start)
-            and "%OL_END_REPORT" in lines[lines.index(start) + 1:])
+    end = "%OL_END_REPORT"
+    delimiters = [(index, line) for index, line in enumerate(lines)
+                  if line.startswith(("%OL_CREATE_REPORT ", end))]
+    if [line for _, line in delimiters[-2:]] != [start, end] or lines.count(start) != 1:
+        return False
+    first, last = delimiters[-2][0], delimiters[-1][0]
+    return (lines.index(headers[-1]) < first
+            and any(line.strip() == "report_clock_min_period" for line in lines[first + 1:last]))
 
 
 INSTANTIATED = "timing__instantiated_libraries"
@@ -303,7 +310,8 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         except OSError:
             continue
         corner = log.parent.name
-        if signoff and _completed_link_log(lines, corner, views[0], config.get("DESIGN_NAME")):
+        if (signoff and corner in metrics.get(PLANNED, [])
+                and _completed_link_log(lines, corner, views[0], config.get("DESIGN_NAME"))):
             metrics[LINK_LOG_CORNERS].append(corner)
         if untimed := sorted(set(_black_box_diagnostics(lines))):
             metrics[BLACK_BOX + corner] = untimed
@@ -533,11 +541,12 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
     for each RC corner the PDK ships rules for that no timed corner uses."""
     checks = []
     if metrics is not None and LINK_LOG_CORNERS in metrics:
-        reported = {key[len(_SETUP_SLACK):] for key in metrics if key.startswith(_SETUP_SLACK)}
+        expected = set(metrics.get(PLANNED, ()))
+        expected.update(key[len(_SETUP_SLACK):] for key in metrics if key.startswith(_SETUP_SLACK))
         complete = {corner for corner in metrics[LINK_LOG_CORNERS]
                     if _measured_slack(metrics.get(_SETUP_SLACK + corner))}
-        if not complete or reported - complete:
-            missing = ", ".join(sorted(reported - complete)) or "no corners reported"
+        if not complete or expected - complete:
+            missing = ", ".join(sorted(expected - complete)) or "no corners reported"
             checks.append({"metric": "timing_link_complete", "operator": "==", "limit": True,
                            "missing": f"No complete OpenSTA link and setup report: {missing}."})
     for key, modules in sorted((metrics or {}).items()):
