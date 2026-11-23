@@ -229,22 +229,18 @@ def run(project, directory, *, state, config, route=None) -> dict:
     functional_values = mode.get("functional_values") if isinstance(mode, dict) else None
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
-    bound = {}
+    bound, split_corners = {}, {}
     rows, prepared = [], []
     for corner, path in sdfs.items():
         try:
-            source = Path(path).read_text()
+            bound[corner], split_inventory = native.prepare_sdf_annotation(
+                path, directory / "sdf" / corner / Path(path).name, sources,
+                top=top, cells=used, corner=corner, project=project, netlist=netlist)
+            if split_inventory:
+                split_corners[corner] = split_inventory
         except (OSError, ValueError) as exc:
             rows.extend({"case": pattern["case"], "corner": corner, "status": "NOT_MEASURED", "detail": str(exc)}
                         for pattern in ate["patterns"])
-            continue
-        text_bound = native.bind_sdf_model_scopes(source, sources)
-        if text_bound != source:
-            target = directory / "sdf" / corner / Path(path).name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text_bound)
-            path = str(target)
-        bound[corner] = path
     models = [str(simulated), *closure["files"], str(stub_file)]
     for pattern in ate["patterns"]:
         case = pattern["case"]
@@ -286,7 +282,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
                          "detail": f"final netlist input(s) {floating} are no pattern column and have no "
                                    "declared L20 test_mode functional value, so they would float"})
             continue
-        bench.write_text(native.inject_sdf_annotation(text_bench, MODULE, "dut", "", runtime=True))
+        bench.write_text(native.inject_sdf_annotation(text_bench, MODULE, "dut", "", runtime=True,
+                                                   probe=bool(split_corners)))
         commands = Commands(work)
         built = commands.run(["iverilog", *native._IVERILOG_FLAGS.split(), "-s", MODULE, "-o",
                               work / "replay.vvp", bench, *models], cwd=work)
@@ -300,9 +297,19 @@ def run(project, directory, *, state, config, route=None) -> dict:
     def simulate(item):
         (case, pattern, work, expected_checks, expect_width), (index, (corner, sdf)) = item
         mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
+        split_checks = split_corners.get(corner)
         place = work / f"corner_{index + 1}"
         place.mkdir(exist_ok=True)
-        done = Commands(place).run(["vvp", work / "replay.vvp", "-sdf-info", f"+FLOW_SDF={sdf}",
+        commands = Commands(place)
+        binary = work / "replay.vvp"
+        binding = None
+        if split_checks:
+            issue, binding = native.sdf_split_binding(
+                lambda argv: commands.run(argv, cwd=place), sdf, mtm, split_checks, vvp="vvp",
+                binary=binary, scope_root=f"{MODULE}.dut")
+            if issue:
+                return {"case": case, "corner": corner, "status": "NOT_MEASURED", "detail": issue}
+        done = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                     f"+FLOW_SDF_MTM={mtm}"], cwd=place)
         transcript = (done.stdout + done.stderr) if done is not None else ""
         lines = transcript.splitlines()
@@ -333,6 +340,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
                        timing_violations=violations, first_mismatches=first_mismatches[:5])
             if checks != expected_checks or not found or done.returncode or not valid_count:
                 row["detail"] = f"Observed at least {observed} mismatches with an incomplete replay result."
+        elif split_checks and (issue := native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row)):
+            row.update(status="NOT_MEASURED", detail=issue)
         elif done is None or done.returncode or not found or not native.sdf_nonzero_delays(transcript) or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")

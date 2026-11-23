@@ -671,7 +671,8 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     module = "stil_timed_replay_tb"
     tb = directory / "stil_timed_replay_tb.v"
-    tb.write_text(native.inject_sdf_annotation(bench, module, "dut", "", runtime=True))
+    tb.write_text(native.inject_sdf_annotation(bench, module, "dut", "", runtime=True,
+                                               probe=bool(native.gf180_timing_families(used))))
     binary = directory / "sim.vvp"
     built = commands.run(["iverilog", *shlex.split(native._IVERILOG_FLAGS), "-s", module, "-o", binary,
                           tb, simulated, *closure["files"], stub_file])
@@ -690,22 +691,26 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             row["detail"] = f"Native SDF delay selection is unknown for corner {corner!r}."
             rows.append(row)
             continue
-        source = Path(path).read_text()
         try:
-            bound = native.fill_sdf_triples(native.bind_sdf_model_scopes(source, sources), mtm)
-        except ValueError as exc:
+            sdf, split_checks = native.prepare_sdf_annotation(
+                path, directory / "sdf" / str(corner) / Path(path).name, sources,
+                top=top, cells=used, corner=corner, mtm=mtm, project=project, netlist=netlist)
+        except (OSError, ValueError) as exc:
             row["detail"] = f"The corner's SDF cannot be read at {mtm}: {exc}."
             rows.append(row)
             continue
-        sdf = Path(path)
-        if bound != source:
-            sdf = directory / "sdf" / str(corner) / Path(path).name
-            sdf.parent.mkdir(parents=True, exist_ok=True)
-            sdf.write_text(bound)
         trace = directory / "activity" / str(corner) / "scan_replay.vcd"
         dump = dump_activity and str(corner) == str(config.get("DEFAULT_CORNER"))
         if dump:
             trace.parent.mkdir(parents=True, exist_ok=True)
+        binding = None
+        if split_checks:
+            issue, binding = native.sdf_split_binding(
+                commands.run, sdf, mtm, split_checks, vvp="vvp", binary=binary, scope_root=f"{module}.dut")
+            if issue:
+                row["detail"] = issue
+                rows.append(row)
+                continue
         run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}",
                             *([f"+FLOW_ACTIVITY={trace}"] if dump else [])])
         if run is None:
@@ -725,13 +730,15 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
         if re.search(r"^STIL_REPLAY_MISMATCH row=\d+ pin=\d+ expected=[01] actual=[01xz] time=\d+$", transcript, re.M):
             mismatches = max(mismatches or 0, 1)
         violations = sum(line.startswith("Timing violation:") for line in transcript.splitlines())
+        annotation_issue = native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row) if split_checks else ""
         status = ("FAIL" if run.returncode or errors or fatal or mismatches or violations else
-                  "PASS" if complete and nonzero and mismatches == 0 else "NOT_MEASURED")
+                  "PASS" if complete and nonzero and mismatches == 0 and not annotation_issue else "NOT_MEASURED")
         row.update(ran=True, exit_code=run.returncode, status=status, sdf=str(sdf), mtm=mtm,
                    rows=int(match[1]) if match else None, checks=int(match[2]) if match else None,
                    mismatches=mismatches, sdf_delays_applied=applied, sdf_nonzero_delays_applied=nonzero,
                    sdf_errors=errors, timing_violations=violations, fatal=fatal,
-                   detail=("" if complete else "The STIL bench did not walk every native row. ")
+                   detail=((annotation_issue + " ") if annotation_issue else "")
+                          + ("" if complete else "The STIL bench did not report every native row and compare. ")
                           + ("" if applied else "Icarus reported no applied SDF delay records. ")
                           + ("" if nonzero or not applied else
                              "Icarus applied only zero SDF delays (a zero-delay simulation). ")

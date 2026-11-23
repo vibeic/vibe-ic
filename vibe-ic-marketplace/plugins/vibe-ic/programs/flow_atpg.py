@@ -758,7 +758,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns):
         return {}, [step], step["detail"]
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
-        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm},
+        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]},
         parallel_scan=parallel_scan)
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
