@@ -1,6 +1,8 @@
 """Connect analog physical rows to native State and earlier tool products."""
 from __future__ import annotations
 
+from decimal import Decimal
+from math import isfinite
 from pathlib import Path
 import json
 from types import SimpleNamespace
@@ -195,7 +197,9 @@ def physical_rows(name, project, directory, options, run):
                           status="FAIL" if (produced or {}).get("status") == "FAIL" else "NOT_MEASURED"),
                 "exit_code": 1 if (produced or {}).get("status") == "FAIL" else None}
     metrics = dict(getattr(state, "metrics", {}) or {})
-    measured = {key: metrics[key] for key in FLOORPLAN_METRICS[name] if key in metrics}
+    required = FLOORPLAN_METRICS[name]
+    measured = {key: metrics[key] for key in required
+                if type(metrics.get(key)) in (int, float, Decimal) and isfinite(metrics[key])}
     identity = state_identity(path, state)
     build = state_build(path)
     named = f"Graded build: {build} (State die box {identity.get('design__die__bbox')})."
@@ -215,11 +219,13 @@ def physical_rows(name, project, directory, options, run):
                           f"this run's State is {build}, so it is not graded here. " + named,
                           metrics={"state_identity": measured["state_identity"]},
                           reports=outputs, ran=True, status="NOT_MEASURED"), "exit_code": 0}
-    found = any(key in measured for key in FLOORPLAN_METRICS[name])
+    missing = [key for key in required if key not in measured]
+    if missing:
+        detail += " Missing native measurement: " + ", ".join(missing) + "."
     if name == "io_pad_ring_and_power_distribution":
         detail += supply_pin_ties_detail(receipt)
     return {**_result(detail, metrics=measured, reports=outputs, ran=True,
-                      status="PASS" if found else "NOT_MEASURED"), "exit_code": 0}
+                      status="NOT_MEASURED" if missing else "PASS"), "exit_code": 0}
 
 
 #: The producer receipt kept beside a macro-top State.

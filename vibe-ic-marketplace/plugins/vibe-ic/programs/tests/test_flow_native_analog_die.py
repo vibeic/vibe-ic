@@ -277,6 +277,45 @@ def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_pat
         assert "is not graded here" in result["detail"] and target in result["detail"]
 
 
+@pytest.mark.parametrize(("row", "metrics", "expected"), [
+    (D31, {"design__die__area": 1.0}, "NOT_MEASURED"),
+    (D31, {"design__die__area": 1.0, "design__core__area": float("nan")}, "NOT_MEASURED"),
+    (D31, {"design__die__area": False, "design__core__area": 1.0}, "NOT_MEASURED"),
+    (D32, {"design__power_grid_violation__count": False}, "NOT_MEASURED"),
+    (D32, {"design__power_grid_violation__count": ""}, "NOT_MEASURED"),
+    (D32, {"design__power_grid_violation__count": 3}, "FAIL"),
+])
+def test_physical_rows_require_native_numbers_and_keep_real_failures(tmp_path, monkeypatch, row, metrics, expected):
+    import analog_native_flow as native
+
+    _load_plain(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(
+        load=lambda data: SimpleNamespace(metrics=data["metrics"]))))
+    attempt = tmp_path / "reports/native/run" / D31 / "native_one"
+    attempt.mkdir(parents=True)
+    (attempt / "state_out.json").write_text(json.dumps({"metrics": metrics}))
+    (attempt / "config.json").write_text("{}")
+    report = attempt / "analog_results.json"
+    report.write_text("{}")
+    folder = tmp_path / "steps" / D31
+    folder.mkdir(parents=True)
+    (folder / "result.json").write_text(json.dumps({"reports": [str(report)]}))
+    (attempt / die.RECEIPT).write_text(json.dumps({"component_status": "PASS"}))
+    (attempt / "analog_macro_top.json").write_text(json.dumps({"deliverable": "HARDMACRO"}))
+    _receipt_and_record(tmp_path, record={"deliverable": "HARDMACRO"})
+    monkeypatch.setattr(native, "_views", lambda *a, **k: {"status": "PASS"})
+    result = die.physical_rows(row, tmp_path, attempt, {"route": {"delivery_target": "ip_hardmacro"}}, None)
+    if expected == "NOT_MEASURED":
+        assert result["status"] == expected and "Missing native measurement" in result["detail"]
+        assert not set(die.FLOORPLAN_METRICS[row]) <= result["metrics"].keys()
+    else:
+        from flow_engine import TABLE, measure
+
+        spec = next(item for item in json.loads(TABLE.read_text())["steps"] if item["name"] == row)
+        checks = measure(spec["checks"], result["metrics"], {}, {"die_physical": True})
+        assert checks[0]["status"] == expected
+
+
 def test_the_pad_ring_row_states_supply_pins_on_a_rail_of_another_name(tmp_path, monkeypatch):
     """Leader ruling 2026-11-23: the receipt's supply_pin_ties (e.g. iovss on vss)
     are stated in row 20's detail as a design fact; the verdict is unchanged."""
