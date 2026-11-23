@@ -208,8 +208,11 @@ def test_closed_world_port_prefix_does_not_account_for_unparsed_tail():
 
 
 @pytest.mark.parametrize('entry', ['ordinary'])
-@pytest.mark.parametrize('declaration', ['description', 'logic_obligations'])
+@pytest.mark.parametrize('declaration', [None, 'description', 'logic_obligations'])
 def test_closed_world_structured_spec_cannot_bypass_source_accounting(tmp_path, entry, declaration):
+    """A typed truth table is produced by its program (Program First); anything it
+    declares beyond the table -- free prose or a typed logic obligation -- is not
+    implemented by a case table, so it reaches the author with no RTL, named."""
     import json
     import time
     import design_one_shot_runner as runner
@@ -218,7 +221,7 @@ def test_closed_world_structured_spec_cannot_bypass_source_accounting(tmp_path, 
             'rows': [{'in': '0', 'out': '0'}, {'in': '1', 'out': '1'}]}
     if declaration == 'description':
         spec[declaration] = 'Use NAND gates alone.'
-    else:
+    elif declaration == 'logic_obligations':
         sentence = 'Build it from NANDs only.'
         spec[declaration] = [{'kind': 'logic_basis', 'family': ['nand'],
                              'source_span': [0, len(sentence)], 'source_sentence': sentence}]
@@ -229,21 +232,23 @@ def test_closed_world_structured_spec_cannot_bypass_source_accounting(tmp_path, 
               for p in tmp_path.rglob('*') if p.is_file()}
     if entry == 'ordinary':
         result = runner.step_rtl_gen(tmp_path, '__neutral_logic__', force_regen=True)
-    if declaration == 'description':
+    if declaration is None:
         import truth_table_rtl_gen as truth_table
 
         assert result.status == 'PASS', result
         assert Path(result.output_files[0]).read_text() == truth_table.generate(spec)
+        assert result.extras['deterministic_generator'] == 'truth_table'
+        assert result.extras['rtl_spec'] == 'input/rtl_spec.json'
         assert not result.extras.get('fallback_skill')
         return
     assert result.status == 'PASS_WITH_WAIVERS', result
     assert result.extras['fallback_skill'] == 'spec-to-rtl'
-    assert result.extras['spec_source'] == 'input/rtl_spec.json'
-
-    assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' in result.detail
-    obligation = result.extras['logic_obligations'][0]
-    assert obligation['source_sentence'] == sentence
-    assert tuple(obligation['source_span']) == (0, len(sentence))
+    assert 'input/rtl_spec.json' in result.detail
+    if declaration == 'description':
+        assert "['description']" in result.detail
+    else:
+        assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' in result.detail
+        assert any(f'logic_basis: {sentence}' in rule for rule in result.extras['rejected_rules'])
     _assert_handoff_stages_author_inputs_only(tmp_path, before, result)
 
 
@@ -298,16 +303,18 @@ def test_ruling100b_yaml_uses_only_typed_obligations(tmp_path, entry, kind):
     before = {p.relative_to(tmp_path): p.read_bytes()
               for p in tmp_path.rglob('*') if p.is_file()}
     result = runner.step_rtl_gen(tmp_path, '__neutral_logic__', force_regen=True)
+    # Only typed obligations are read as obligations; free prose in `description`
+    # is not parsed, and under closed-world admission an unimplemented field
+    # (the prose) hands the table to the author rather than being dropped.
+    assert result.status == 'PASS_WITH_WAIVERS', result
+    assert result.extras['fallback_skill'] == 'spec-to-rtl'
     if kind is None:
-        assert result.status == 'PASS', result
-        assert Path(result.output_files[0]).read_text() == truth_table.generate(spec)
+        assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' not in result.detail
+        assert "['description']" in result.detail
     else:
-        assert result.status == 'PASS_WITH_WAIVERS', result
-        assert result.extras['fallback_skill'] == 'spec-to-rtl'
         assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' in result.detail
-
-        assert result.extras['logic_obligations'][0]['source_sentence'] == sentence
-        _assert_handoff_stages_author_inputs_only(tmp_path, before, result)
+        assert any(f'{kind}: {sentence}' in rule for rule in result.extras['rejected_rules'])
+    _assert_handoff_stages_author_inputs_only(tmp_path, before, result)
 
 
 

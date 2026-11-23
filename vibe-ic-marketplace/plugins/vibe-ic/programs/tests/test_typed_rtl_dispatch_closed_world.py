@@ -172,8 +172,6 @@ NON_APPLICABLE = {
     "truncated": {SPEC: '{"module": "chip_top", "op": "rev'},
     "unrelated": {SPEC: {"module": "chip_top", "description": "a complex datapath"}},
     "unknown-generator": {SPEC: {**VEC_SPEC, "generator": "no_such_generator"}},
-    "truth-table": {SPEC: {"module": "chip_top", "inputs": ["a"], "outputs": ["y"],
-                           "rows": [{"in": "0", "out": "1"}, {"in": "1", "out": "0"}]}},
     "gate-netlist": {SPEC: {"module": "chip_top", "inputs": ["a"], "outputs": ["y"],
                             "gates": [{"op": "not", "out": "y", "in": ["a"]}]}},
     "yaml-null": {"input/rtl_spec.yaml": "~\n"},
@@ -332,3 +330,37 @@ def test_retained_rtl_is_not_replaced(tmp_path):
     result = _run(project)
     assert result.status == "PASS" and "deterministic_generator" not in result.extras
     assert (project / "phase2/stage1/rtl/chip_top.sv").read_text() == "module chip_top; endmodule\n"
+
+
+# -- truth_table: a typed 0/1 table is produced by its program ---------------
+
+TT_SPEC = {"module": "chip_top", "inputs": ["a"], "outputs": ["y"],
+           "rows": [{"in": "0", "out": "1"}, {"in": "1", "out": "0"}]}
+
+
+def test_truth_table_spec_is_published_by_its_program(tmp_path):
+    from truth_table_rtl_gen import generate
+    assert _published(_project(tmp_path, {SPEC: TT_SPEC})) == generate(TT_SPEC)
+
+
+@pytest.mark.parametrize("files, reason", [
+    ({SPEC: {**TT_SPEC, "description": "Use only NAND gates."}}, "['description']"),
+    ({SPEC: {**TT_SPEC, "logic_obligations": [NAND_ROW]}}, "DECLARED_LOGIC_OBLIGATION_UNSUPPORTED"),
+    ({SPEC: {**TT_SPEC, "rows": [{"in": "0", "out": "x"}]}}, "is not a 0/1 in/out pair"),
+    ({SPEC: TT_SPEC, L9: {"top_module": "chip_top",
+                          "top_ports": _ports(("y", "output", 1), ("a", "input", 1))}},
+     "differs from the emitted header"),
+    ({SPEC: TT_SPEC, OPERATOR: "Implement a module named chip_top.\n - input a\n - output y\n" + NAND + "\n"},
+     "operator logic_obligations="),
+    ({SPEC: {**TT_SPEC, "inputs": ["a", "b"], "rows": [{"in": "11", "out": "1"}]}},
+     "leaves 3 input combination(s) unstated and declares no default"),
+], ids=["prose-field", "typed-obligation", "non-binary-row", "l9-order", "operator-obligation",
+        "incomplete-no-default"])
+def test_truth_table_declaring_more_than_the_table_hands_off(tmp_path, files, reason):
+    assert reason in _handoff(_project(tmp_path, files), "truth_table")
+
+
+def test_incomplete_truth_table_with_a_declared_default_is_published(tmp_path):
+    from truth_table_rtl_gen import generate
+    spec = {**TT_SPEC, "inputs": ["a", "b"], "rows": [{"in": "11", "out": "1"}], "default": "0"}
+    assert _published(_project(tmp_path, {SPEC: spec})) == generate(spec)
