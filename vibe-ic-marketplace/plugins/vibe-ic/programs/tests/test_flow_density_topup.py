@@ -14,7 +14,7 @@ pytest.importorskip("librelane")
 from librelane.common import Path as NativePath
 from librelane.config import Config
 from librelane.state import DesignFormat, State
-from librelane.steps import StepException
+from librelane.steps import StepError, StepException
 import flow_density_topup as density
 import flow_engine as engine
 
@@ -67,6 +67,9 @@ def driver(tmp_path):
 
         def top_up_metals(self, *args, **kwargs):
             return density.DensityTopUp.top_up_metals(self, *args, **kwargs)
+
+        def warn(self, message):
+            self.warning = message
 
         def extract_env(self, kwargs):
             return kwargs, os.environ.copy()
@@ -538,7 +541,8 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
         "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
         f"print({metal_report({('MET2', (1, 0))})!r} if data == b'layoutpattern' else {metal_report(set())!r})\n")
     monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
-    monkeypatch.setattr(density, "placed_keepout_boxes", lambda config, path, spacing: ([[0, 0, 1, 1]], True, None))
+    block = SimpleNamespace(getName=lambda: "unit")
+    monkeypatch.setattr(density, "placed_keepout_boxes", lambda config, path, spacing: ([[0, 0, 1, 1]], True, block))
     seen = {}
 
     def run_pya_script(command, log_to, env, **kwargs):
@@ -573,6 +577,29 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     views, metrics = density.DensityTopUp.run(step, state)
     assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
     assert metrics == {density.MAGIC_METRIC: 1}
+
+
+    monkeypatch.setattr(density, "check_magic_density", check)
+    block.getName = lambda: "another_project"
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert "does not name the current design" in step.warning
+
+
+@pytest.mark.parametrize("error", [StepError("top-up tool failed"), OSError("missing technology LEF")])
+def test_optional_topup_error_preserves_the_measured_native_failure(driver, monkeypatch, error):
+    step, state, write_report = driver
+    write_report(native_density_report(1) + "Done!\n")
+
+    def unavailable(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(step, "top_up_metals", unavailable)
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert str(error) in step.warning
 
 
 def test_magic_without_metal_rules_keeps_generator_result(driver, monkeypatch):

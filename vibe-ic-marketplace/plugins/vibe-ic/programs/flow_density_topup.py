@@ -11,7 +11,7 @@ import vibeic_temp as tempfile
 
 from librelane.common import Path as NativePath, get_script_dir
 from librelane.state import DesignFormat, State
-from librelane.steps import Step, StepException
+from librelane.steps import Step, StepError, StepException
 from librelane.steps.klayout import Density
 from librelane.steps.magic import MagicStep
 
@@ -390,9 +390,13 @@ class DensityTopUp(Density):
         report = work / "density.log"
         metrics = check_magic_density(self, output, report, environment, **kwargs)
         if metrics[MAGIC_METRIC]:
-            topped = self.top_up_metals(state_in, output, pattern, report, environment, **kwargs)
-            if topped is not None:
-                return topped
+            try:
+                topped = self.top_up_metals(state_in, output, pattern, report, environment, **kwargs)
+            except (OSError, ValueError, StepError, StepException, subprocess.CalledProcessError) as exc:
+                self.warn(f"Metal top-up could not be measured; keeping the original density findings: {exc}")
+            else:
+                if topped is not None:
+                    return topped
         return {DesignFormat.GDS: NativePath(str(output))}, metrics
 
     def top_up_metals(self, state_in, filled, pattern, report, environment, **kwargs):
@@ -415,7 +419,9 @@ class DensityTopUp(Density):
             return None
         spacing = max(max([layer["space_um"], *(s for _, s in layer["wide_spacing_um"])])
                       for layer in layers)
-        boxes, _, _ = placed_keepout_boxes(self.config, state_in[DesignFormat.ODB], spacing)
+        boxes, _, block = placed_keepout_boxes(self.config, state_in[DesignFormat.ODB], spacing)
+        if block.getName() != self.config["DESIGN_NAME"]:
+            raise StepException("The density top-up ODB does not name the current design.")
         for layer in layers:
             layer["keepout_boxes_um"] = boxes
         work = Path(self.step_dir) / "topup"
@@ -431,10 +437,5 @@ class DensityTopUp(Density):
         self.run_pya_script(["python3", str(script)], log_to=work / "topup.log", env=environment, **kwargs)
         if not output.is_file() or not output.stat().st_size or not fill_report.is_file():
             return None
-        try:
-            metrics = check_magic_density(self, output, work / "density.log", environment, **kwargs)
-        except StepException:
-            # The unmeasured optional repair cannot supersede the measured
-            # findings on the original combined layout.
-            return None
+        metrics = check_magic_density(self, output, work / "density.log", environment, **kwargs)
         return {DesignFormat.GDS: NativePath(str(output))}, metrics
