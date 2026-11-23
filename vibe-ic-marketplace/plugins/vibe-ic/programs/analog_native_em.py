@@ -663,9 +663,13 @@ def _reset_trace(capture, rec: dict, outputs, reset: dict, geometry: Path, *, re
     netgen_reset.log with its LVS verdict) names the layout net; any node of
     that net's resistor network in the capture carries the reset."""
     logs=[Path(p) for p in outputs if Path(p).name=='netgen_reset.log']
-    if len(logs)!=1:return None,None,[]
-    text=logs[0].read_text(errors='replace')
-    source=reset['node'].split('.',1)[-1]
+    if len(logs)!=1 or logs[0].resolve().parent!=capture.path.resolve().parent:
+        return None,None,[]
+    try:
+        text=logs[0].read_text(errors='replace')
+    except OSError:
+        return None,None,[]
+    source=reset.get('node','').split('.',1)[-1]
     matches=[net for name,net in re.findall(r'^VIBEIC_MATCH (\S+) (\S+)[ \t]*$',text,re.M)
              if name==source]
     returncodes=re.findall(r'^netgen rc=(\d+)[ \t]*$',text,re.M)

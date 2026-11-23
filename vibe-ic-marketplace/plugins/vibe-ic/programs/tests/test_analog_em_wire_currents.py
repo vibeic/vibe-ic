@@ -409,3 +409,43 @@ def test_reset_correspondence_requires_a_single_successful_native_match(
     graded = _grade(project, result['case'])
     assert not graded['workload_rule']['covers_declared_conversion'], graded
     assert graded['status'] == expected, graded
+
+
+@pytest.mark.parametrize('damage', ['missing', 'empty', 'truncated', 'foreign'])
+@pytest.mark.parametrize('wire_scale,expected', [(1, 'NOT_MEASURED'), (20, 'FAIL')])
+def test_unusable_reset_log_does_not_erase_observed_wire_failure(
+    project, monkeypatch, tmp_path_factory, damage, wire_scale, expected
+):
+    fake_tools(monkeypatch, {})
+    put(project / 'input/docs/spec.md', DOC)
+    tb = put(project / 'phase3/analog/unit/tb_clk.sp', CLOCKED_TB)
+    out = tmp_path_factory.mktemp('em')
+    extraction = producer.extract(project, 'unit', container='c', pdk_root='/pdk', out_dir=out / 'x')
+    _fake_transient(monkeypatch, 10e-6, (3e-6, 4e-6, 0.5e-6), wire_scale=wire_scale)
+    inner = a8._docker_exec
+
+    def tools(container, cmd, timeout=900, *, marker=None, log_path=None):
+        if 'netgen' in cmd:
+            return 1, '', ''
+        return inner(container, cmd, marker=marker)
+
+    monkeypatch.setattr(a8, '_docker_exec', tools)
+    result = producer.measure_tran(project, 'unit', extraction, testbench=tb, temperature_c=105,
+                                   workload=declared(), container='c', out_dir=out / 'tran')
+    receipt = Path(result['case']['receipt'])
+    record = json.loads(receipt.read_text())
+    log = next(Path(path) for path in record['outputs'] if Path(path).name == 'netgen_reset.log')
+    if damage == 'missing':
+        log.unlink()
+    elif damage == 'empty':
+        put(log, '')
+    elif damage == 'truncated':
+        put(log, 'VIBEIC_MATCH rst rst#\nFinal result: Circuits match uniquely.\nnetgen rc=')
+    else:
+        foreign = put(out / 'other-project' / log.name,
+                      'VIBEIC_MATCH rst rst#\nnetgen rc=0\nFinal result: Circuits match uniquely.\n')
+        record['outputs'] = [str(foreign) if path == str(log) else path for path in record['outputs']]
+        put(receipt, json.dumps(record))
+    graded = _grade(project, result['case'])
+    assert graded['workload_rule']['covers_declared_conversion'] is False, graded
+    assert graded['status'] == expected, graded
