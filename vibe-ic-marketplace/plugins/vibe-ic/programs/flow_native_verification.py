@@ -206,7 +206,7 @@ def skipped_conditioned_timing_checks(transcript):
 
 
 _TIMING_CHECK_LIMIT = re.compile(r"\(\s*(?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL)\b")
-_TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)$", re.M)
+_TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)(?: retained=(\d+))?$", re.M)
 
 
 def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
@@ -220,13 +220,14 @@ def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
         r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
         transcript, re.M))
     summary = _TIMING_CHECK_SUMMARY.findall(transcript)
-    built, executed = (map(int, summary[0])
-                       if len(summary) == transcript.count("TCHK SUMMARY:") == 1 else (None, None))
-    if built is not None and executed > built:
-        built = executed = None
+    built, executed, retained = (None, None, None)
+    if len(summary) == transcript.count("TCHK SUMMARY:") == 1:
+        built, executed, retained = (int(value) if value else None for value in summary[0])
+        if executed > built or (retained is not None and retained > built):
+            built = executed = retained = None
     result = {"status": "NOT_MEASURED", "annotated_limits": annotated, "skipped": skipped,
               "unmatched_sdf_checks": unmatched, "disabled_without_sdf_limit": sum(map(int, unsupplied)),
-              "built": built, "executed": executed}
+              "built": built, "executed": executed, "retained_declared_limits": retained}
     if skipped or "TIMINGCHECK not supported" in transcript:
         result["reason"] = "gls_timing_checks_skipped"
     elif compile_failed:
@@ -2116,7 +2117,8 @@ def gls(project, directory, tool, commands, *, state, config):
                           f"{coverage['unmatched_sdf_checks']} unmatched SDF check(s), and "
                           f"{coverage['disabled_without_sdf_limit']} check(s) disabled without SDF limits. "
                           f"Dynamic timing: {coverage['status']} "
-                          f"(built={coverage['built']}, executed={coverage['executed']}). "
+                          f"(built={coverage['built']}, executed={coverage['executed']}, "
+                          f"retained={coverage['retained_declared_limits']}). "
                           + (coverage.get("reason") or ""))
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
                        passed=passed, failures=failures, detail=detail + timing)
