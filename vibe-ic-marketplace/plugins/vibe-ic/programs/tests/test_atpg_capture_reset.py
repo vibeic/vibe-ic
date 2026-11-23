@@ -375,3 +375,28 @@ def test_stuck_at_holds_the_derived_level(tmp_path, monkeypatch):
                        config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(model)]})
     argv = calls[0]
     assert [argv[i + 1] for i, word in enumerate(argv) if word == "--bypassing"] == ["se=1", "si=0"]
+
+
+@pytest.mark.parametrize("path_cells,shift", [([], 1), (["INV"], 0), (["PADIN", "BUF"], 1), (["PADIN", "INV"], 0)],
+                         ids=["active_high", "active_low", "through_pad", "active_low_through_pad"])
+def test_the_parallel_scan_load_shifts_at_the_derived_level(tmp_path, monkeypatch, path_cells, shift):
+    # No L20 level: the small-delay parallel scan load shifts at NOT(derived capture level), never an assumed 1.
+    netlist, libraries = _scan_netlist(tmp_path, path_cells)
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: libraries)
+    assert flow_atpg._parallel_scan_controls(tmp_path, {"nl": str(netlist)}, {}) == {"controls": CHAIN, "shift_value": shift}
+
+
+def test_the_parallel_scan_load_refuses_a_shift_level_it_cannot_establish(tmp_path, monkeypatch):
+    netlist, libraries = _scan_netlist(tmp_path, ["INV"])
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: libraries)
+    _l20_functional_values(tmp_path, {"se": 0})
+    with pytest.raises(ValueError, match=r"captures at 1 in the native netlist.*declares 0"):
+        flow_atpg._parallel_scan_controls(tmp_path, {"nl": str(netlist)}, {})
+    (tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json").unlink()
+    netlist.write_text(netlist.read_text().replace(".SE(n0)", ".SE(x)"))
+    with pytest.raises(ValueError, match=r"scan enable 'se'.*not derived.*functional_values"):
+        flow_atpg._parallel_scan_controls(tmp_path, {"nl": str(netlist)}, {})

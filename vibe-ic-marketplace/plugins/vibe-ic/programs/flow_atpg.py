@@ -238,6 +238,27 @@ def _capture_level(project, chain, netlist=None, libraries=()):
     return declared
 
 
+def _parallel_scan_controls(project, state, config):
+    """The documented scan interface and its shift level for the parallel scan load: the opposite
+    of the capture level (_capture_level: derived from the native netlist, else L20; refused when
+    they disagree or neither gives it). None when no scan chain is documented."""
+    from flow_dft_steps import scan_intent
+    from librelane.steps import StepException
+
+    try:
+        controls, _reset = scan_intent(project)
+    except StepException:
+        return None
+    if not controls:
+        return None
+    try:
+        libraries = _atpg_libraries(config, state.get("nl"))
+    except _LibrarySelectionError:
+        libraries = ()
+    return {"controls": controls,
+            "shift_value": 1 - _capture_level(project, controls, state.get("nl"), libraries)}
+
+
 def _capture_controls(project, clock=None, netlist=None, libraries=()):
     from flow_dft_steps import scan_intent
     from librelane.steps import StepException
@@ -731,11 +752,10 @@ def _native_small_delay(project, directory, *, state, config, margin_ns):
     # Faults are graded with the scan state set directly where the design allows it (the serial
     # program's fault-free replay still proves the tester file); otherwise on the serial program.
     try:
-        from flow_dft_steps import scan_intent, shift_level
-        controls, _reset = scan_intent(project)
-        parallel_scan = {"controls": controls, "shift_value": shift_level(project, controls)} if controls else None
-    except StepException:
-        parallel_scan = None
+        parallel_scan = _parallel_scan_controls(project, state, config)
+    except _CaptureLevelUndeclared as exc:
+        step["detail"] = f"Native SDD fault simulation has no scan-enable shift level: {exc}"
+        return {}, [step], step["detail"]
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
         model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm},

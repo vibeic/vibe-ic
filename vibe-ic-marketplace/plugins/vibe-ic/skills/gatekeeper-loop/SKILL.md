@@ -139,3 +139,8 @@ that exercises it:
   (`flow_native_analog_die._current_result_owns`; a table run never writes
   phase3/librelane). Test it with an old artifact plus a current producer
   result that published none.
+- a test-control level assumed when the document is silent (scan enable 0 in
+  capture, 1 in shift): an active-low enable then grades every pattern in the
+  wrong mode. The level comes from the native netlist and Liberty test_cell
+  (`flow_atpg._capture_level`; shift = NOT capture); a declared level that
+  disagrees, or neither source, is NOT_MEASURED. Test active-low and refusal.
