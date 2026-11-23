@@ -558,3 +558,23 @@ def test_partition_bound_follows_the_block_pv_row_result(measured_case,row_statu
     q=result['drc_qualification']
     assert q['qualified'] is (row_status=='PASS') and q['row']=='analog_block_physical_verification'
     assert q['deferred_by_authority']=={'MIM.c':5} and q['authoritative_runsets']==['sg13g2_maximal']
+
+
+def test_a_pv_record_outside_the_project_does_not_qualify_the_bound(measured_case,tmp_path_factory):
+    """Review r5 M1: a physical-verification PASS of another project (an absolute
+    path) must not qualify this project's narrow-tile bound."""
+    project,setting,paths=measured_case
+    rows=paths['geometry'].read_text().splitlines();row=json.loads(rows[1]);row['width_grid']=20
+    row['width_um']=20*json.loads(rows[0])['scale_um']
+    paths['geometry'].write_text(rows[0]+'\n'+json.dumps(row)+'\n')
+    mapping=json.loads(paths['currents'].read_text());mapping.update(row)
+    paths['currents'].write_text(json.dumps(mapping)+'\n')
+    native={'block':'unit','engines':{'KLayout.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':0}}}}
+    doc={'name':'analog_block_physical_verification','status':'PASS','native_steps':[{'name':'A12.unit','status':'PASS'}],
+         'native_metrics':{'unit':{'drc':{'executed':True,'verdict':'PASS','returncode':0,'native':native}}}}
+    setting['pv_receipt']=str(put(tmp_path_factory.mktemp('another_project')/'result.json',doc))
+    result,_=grade(project,setting)
+    assert result['native_drc_bound_partitions']==0 and result['status']=='NOT_MEASURED'
+    assert result['drc_qualification']['qualified'] is False and 'outside' in result['drc_qualification']['detail']
+    setting['pv_receipt']=str(put(project/'steps/analog_block_physical_verification/result.json',doc))
+    assert grade(project,setting)[0]['native_drc_bound_partitions']==1  # the same record inside the project

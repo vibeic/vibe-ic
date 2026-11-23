@@ -672,11 +672,16 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             consume(gds)
     drc_qualified=False
     drc_qualification=None
-    if setting.get('pv_receipt') and block is not None:
+    pv_path=_path(project,setting['pv_receipt']) if setting.get('pv_receipt') and block is not None else None
+    if pv_path is not None and not pv_path.is_relative_to(Path(project).resolve()):
+        # Only this project's own row can say this block's layout is DRC clean.
+        drc_qualification={'record':str(pv_path),'qualified':False,
+                           'detail':'physical-verification record is outside this project'}
+    elif pv_path is not None:
         # The block physical-verification row (A6) owns "DRC clean": the bound
         # is qualified exactly when that row's own result for this block is
         # PASS. Its record is read, never re-judged here.
-        pv_path=consume(_path(project,setting['pv_receipt']));pv=_read(pv_path)
+        consume(pv_path);pv=_read(pv_path)
         if 'native_metrics' in pv:  # the step result, one record per block
             record=(pv.get('native_metrics') or {}).get(block) or {}
             steps=[s for s in pv.get('native_steps') or [] if str(s.get('name','')).split('.')[-1]==block]
