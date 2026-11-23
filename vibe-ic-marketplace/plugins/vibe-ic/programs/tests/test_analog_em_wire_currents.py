@@ -197,7 +197,7 @@ def write_tran_raw(path, names, times, rows):
             out.write(st.pack('<' + 'd' * len(names), t, *row))
 
 
-def _fake_transient(monkeypatch, stop, reset=None):
+def _fake_transient(monkeypatch, stop, reset=None, *, wire_scale=1):
     """Magic/ngspice/netgen stand-ins: v(a) carries a non-repeating bitstream
     current; `reset` = (first start, period, active width) gives a reset-bar
     node `rst` (netgen matches it), low for `width` from each start."""
@@ -221,7 +221,7 @@ def _fake_transient(monkeypatch, stop, reset=None):
             first, period, width = reset
             return 0.0 if x >= first and ((x - first) % period) < width else 1.0
         write_tran_raw(work / 'tran.raw', ['time', 'v(a)', 'v(xdut.xrcx.xnative.n1)', 'v(xdut.xrcx.xnative.rst)'],
-                       times, [[v, v * 2 / 3, rst(x)] for v, x in zip(va, times)])
+                       times, [[v * wire_scale, v * wire_scale * 2 / 3, rst(x)] for v, x in zip(va, times)])
         return 0, '', ''
     monkeypatch.setattr(a8, '_docker_exec', tools)
 
@@ -375,3 +375,37 @@ def test_rev3_netgen_unique_match_must_be_the_final_verdict(project, monkeypatch
     result = producer.measure_tran(project, 'unit', extraction, testbench=tb, temperature_c=105,
                                    workload=declared(), container='c', out_dir=out / 'tran')
     assert _grade(project, result['case'])['status'] != 'PASS'
+
+
+@pytest.mark.parametrize('match,netgen_rc,final,wire_scale,expected', [
+    ('', 0, 'Circuits match uniquely.', 1, 'NOT_MEASURED'),
+    ('VIBEIC_MATCH unrelated rst#\n', 0, 'Circuits match uniquely.', 1, 'NOT_MEASURED'),
+    ('VIBEIC_MATCH rst other#\nVIBEIC_MATCH rst rst#\n', 0, 'Circuits match uniquely.', 1, 'NOT_MEASURED'),
+    ('VIBEIC_MATCH rst other#\nVIBEIC_MATCH rst rst#\n', 0, 'Circuits match uniquely.', 20, 'FAIL'),
+    ('VIBEIC_MATCH rst rst#\n', 1, 'Circuits match uniquely.', 1, 'NOT_MEASURED'),
+    ('VIBEIC_MATCH rst rst#\n', 0, 'Circuits do not match uniquely.', 1, 'NOT_MEASURED'),
+])
+def test_reset_correspondence_requires_a_single_successful_native_match(
+    project, monkeypatch, tmp_path_factory, match, netgen_rc, final, wire_scale, expected
+):
+    fake_tools(monkeypatch, {})
+    put(project / 'input/docs/spec.md', DOC)
+    tb = put(project / 'phase3/analog/unit/tb_clk.sp', CLOCKED_TB)
+    out = tmp_path_factory.mktemp('em')
+    extraction = producer.extract(project, 'unit', container='c', pdk_root='/pdk', out_dir=out / 'x')
+    _fake_transient(monkeypatch, 10e-6, (3e-6, 4e-6, 0.5e-6), wire_scale=wire_scale)
+    inner = a8._docker_exec
+
+    def tools(container, cmd, timeout=900, *, marker=None, log_path=None):
+        if 'netgen' in cmd:
+            work = Path(cmd.split('cd ', 1)[1].split(' && ', 1)[0])
+            put(work / 'netgen_reset.out', f'Final result: {final}\n')
+            return netgen_rc, match, ''
+        return inner(container, cmd, marker=marker)
+
+    monkeypatch.setattr(a8, '_docker_exec', tools)
+    result = producer.measure_tran(project, 'unit', extraction, testbench=tb, temperature_c=105,
+                                   workload=declared(), container='c', out_dir=out / 'tran')
+    graded = _grade(project, result['case'])
+    assert not graded['workload_rule']['covers_declared_conversion'], graded
+    assert graded['status'] == expected, graded

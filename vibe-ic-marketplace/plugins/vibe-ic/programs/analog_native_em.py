@@ -666,12 +666,16 @@ def _reset_trace(capture, rec: dict, outputs, reset: dict, geometry: Path, *, re
     if len(logs)!=1:return None,None,[]
     text=logs[0].read_text(errors='replace')
     source=reset['node'].split('.',1)[-1]
-    found=re.findall(r'^VIBEIC_MATCH (\S+) (\S+)\s*$',text,re.M)
-    net=dict(found).get(source)
+    matches=[net for name,net in re.findall(r'^VIBEIC_MATCH (\S+) (\S+)[ \t]*$',text,re.M)
+             if name==source]
+    returncodes=re.findall(r'^netgen rc=(\d+)[ \t]*$',text,re.M)
     # R10: only netgen's own top-level verdict counts, never a sub-block match.
-    finals=re.findall(r'^\s*Final result:\s*(.*)$',text,re.M)
-    if not net or not finals or not all(re.search(r'(?i)match uniquely',f) for f in finals):
+    finals=re.findall(r'^[ \t]*Final result:[ \t]*(.*)$',text,re.M)
+    unique=r'(?:Circuits|Netlists) match uniquely(?: with port errors)?\.'
+    if len(matches)!=1 or returncodes!=['0'] or not finals or not all(
+            re.fullmatch(unique,f.strip(),re.I) for f in finals):
         return None,None,[logs[0]]
+    net=matches[0]
     # Magic writes a generated (unlabelled) net name with a trailing '#';
     # its resistance extraction names that network without it.
     networks={net,net.rstrip('#')};names=set(networks)
