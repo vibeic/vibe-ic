@@ -829,3 +829,47 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
     report = glitch.correlate({}, cases, [], [], tmp_path, "VDD", "VSS", tmp_path, None)
     assert (report["decks"], report["simulated"], report["not_measured"]) == (10, completed, 10 - completed)
     assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
+
+
+@pytest.mark.parametrize("original, expected", [
+    (None, None),
+    ("option klu", "option klu\nset num_threads=1\n"),
+    ("set num_threads = 12 ; workers\noption klu\n", "set num_threads = 1 ; workers\noption klu\n"),
+])
+def test_spice_views_preserves_other_startup_settings(tmp_path, monkeypatch, original, expected):
+    import path_spice_tool
+
+    startup = tmp_path / ".spiceinit"
+    if original is not None:
+        startup.write_text(original)
+    cells = tmp_path / "cells_folded.spice"
+    cells.write_text("")
+    monkeypatch.setattr(path_spice_tool, "fold_subckts", lambda *args: {"path": cells})
+    monkeypatch.setattr(path_spice_tool, "model_file", lambda *args: {"path": "models.sp"})
+    monkeypatch.setattr(glitch, "trimmed_models", lambda *args: "models.sp")
+    libs = [{"path": "cells.lib", "supplies": {}, "temperature": 25}]
+    for _ in range(2):
+        glitch.spice_views(libs, [], tmp_path, "VDD", "VSS", tmp_path)
+        assert (startup.read_text() if startup.is_file() else None) == expected
+
+
+@pytest.mark.parametrize("explicit, expected", [([], 3), (["--workers", "2"], 2)])
+def test_glitch_cli_uses_the_container_cpu_grant(tmp_path, monkeypatch, explicit, expected):
+    import flow_native_adapters
+
+    class ReachedEngine(Exception):
+        pass
+
+    def quota(*, thread_budget):
+        assert not explicit and thread_budget is False
+        return 3
+
+    def analyze(*args, workers, **kwargs):
+        assert workers == expected
+        raise ReachedEngine
+
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", quota)
+    monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": path})
+    monkeypatch.setattr(glitch, "analyze_corner", analyze)
+    with pytest.raises(ReachedEngine):
+        glitch.main(["--spef", "input.spef", "--lib", "cells.lib", "--out", str(tmp_path), *explicit])

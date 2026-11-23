@@ -447,6 +447,7 @@ def test_characterize_reads_simulated_curves_and_tie_holding(tmp_path):
 
     def ngspice(argv, cwd):
         deck = Path(argv[-1]).read_text()
+        assert "\n.control\nset num_threads=1\n" in deck
         line = next(l for l in deck.splitlines() if l.startswith("wrdata "))
         wave, *columns = line.split()[1:]
         wave = Path(wave)
@@ -830,6 +831,7 @@ def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
     probe_text = decks[0][1]
     assert glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})[0] == \
         glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts=aligned["shifts"])[0]
+    assert "\n.control\nset num_threads=1\n" in probe_text
     assert "tran 2p 2e-08" in probe_text and aligned["receiver_max_v"] == pytest.approx(0.3)
     decks.clear()
     # moved 2 ns earlier: the deck is 2 ns longer and the earliest edge stays at 6 ns
