@@ -3,6 +3,8 @@ import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import _cdc_netlist as cdc  # noqa: E402
@@ -84,6 +86,25 @@ def test_first_stage_feeding_a_buffered_macro_pin_is_rejected():
     rejected = []
     assert records(nl, {"a": SOURCES}, rejected) == []
     assert rejected[0]["reason"] == "the first stage has a sink other than one second-stage D"
+
+
+@pytest.mark.parametrize("direct_second_stage", [False, True])
+def test_incomplete_raw_reader_walk_never_certifies_first_stage(direct_second_stage):
+    cells = {}
+    drivers = {}
+    for destination in range(100, 170):
+        name = f"buffer_{destination}"
+        cells[name] = {"type": "$_BUF_", "connections": {"A": [30], "Y": [destination]},
+                       "port_directions": {"A": "input", "Y": "output"}}
+        drivers[destination] = (name, "Y")
+    second_d = 30 if direct_second_stage else 100
+    nl = netlist([ff("s1", 10, 30), ff("s2", second_d, 200)], {"a": ("input", [10])},
+                 cells, drivers)
+    rejected = []
+    assert records(nl, {"a": SOURCES}, rejected) == []
+    assert len(rejected) == 1
+    assert [f["rule"] for f in cdc.async_input_findings(
+        nl, lambda name: name == "a", require_private_stage=True)] == ["ASYNC_INPUT_NO_SYNC"]
 
 
 def test_m1_first_stage_feeding_two_second_stages_is_rejected():
