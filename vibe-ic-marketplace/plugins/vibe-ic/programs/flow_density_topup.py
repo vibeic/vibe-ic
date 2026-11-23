@@ -234,10 +234,12 @@ class DensityTopUp(Density):
 
     def run_magic(self, state_in, **kwargs):
         helpers = magic_helpers(self.config, "generate_fill.py", "check_density.py")
-        work = Path(tempfile.mkdtemp(prefix="magic-", dir=tempfile.current_run() / "density"))
-        fill_dir, checked_dir = work / "fill", work / "checked"
-        fill_dir.mkdir()
-        checked_dir.mkdir()
+        # Tile intermediates stay in run scratch; the adopted GDS and every
+        # native log live in the step directory, which outlasts this process.
+        fill_dir = Path(tempfile.mkdtemp(prefix="magic-", dir=tempfile.current_run() / "density"))
+        work = Path(self.step_dir)
+        checked_dir = work / "checked"
+        checked_dir.mkdir(exist_ok=True)
         name = self.config["DESIGN_NAME"]
         input_gds = fill_dir / f"{name}.gds"
         input_gds.symlink_to(Path(str(state_in[DesignFormat.GDS])).resolve())
