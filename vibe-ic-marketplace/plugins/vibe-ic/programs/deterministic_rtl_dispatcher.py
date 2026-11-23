@@ -428,6 +428,8 @@ def project_candidate(spec: dict, family: str, operator_text: str, layers) -> st
         rtl = _GENERATORS[family][0](spec)
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         raise Handoff(f"{family} producer rejected the spec: {exc}") from exc
+    except RuntimeError as exc:
+        raise Handoff(f"{family} producer raised {type(exc).__name__}: {exc}") from exc
     headers = declared_headers(rtl)
     if len(headers) != 1 or headers[0][0] != module:
         raise Handoff("emitted RTL does not declare exactly the spec module")
