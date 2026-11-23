@@ -649,7 +649,8 @@ def _fake_ngspice(stop_at=None, aborted=False, status=0):
     def run(argv, cwd):
         deck = Path(argv[-1]).read_text()
         wave = re.search(r"wrdata (\S+) (.*)", deck)
-        columns = wave[2].split()
+        *columns, sample_index = wave[2].split()
+        assert sample_index == "vibeic_sample"
         t_end = float(re.search(r"tran 2p (\S+)", deck)[1]) if stop_at is None else stop_at
         rows = []
         for i in range(201):
@@ -660,9 +661,10 @@ def _fake_ngspice(stop_at=None, aborted=False, status=0):
                     values.append(5.0 if t > 6e-9 else 0.0)
                 else:
                     values.append(0.3 if 6e-9 < t < 7e-9 else 0.0)
-            rows.append(" ".join(f"{x:.6g}" for x in [t, *values]))
+            rows.append(" ".join(f"{x:.6g}" for x in [t, *values, i]))
         Path(wave[1]).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=status, stdout="tran simulation(s) aborted\n" if aborted else "", stderr="")
+        return SimpleNamespace(returncode=status, stdout="tran simulation(s) aborted\n" if aborted else f"No. of Data Rows : {len(rows)}\n",
+                               stderr="")
     return run
 
 
