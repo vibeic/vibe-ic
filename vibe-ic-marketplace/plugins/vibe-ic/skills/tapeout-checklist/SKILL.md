@@ -30,6 +30,18 @@ Keep spec, PDK and owner limits unchanged. Failed, deferred or unmeasured work
 remains open. Record any owner-accepted engineering exception with its actual
 scope and risk; an exception does not make the unexecuted measurement pass.
 
+## Captured rule — the core ring connects to the supply pads' core-side pins only
+
+OpenROAD `add_pdn_ring -connect_to_pads` connects every pad pin inside the ring
+span, including the IO-ring bus stubs SKY130 IO cells draw at both side edges
+(VCCD/VSSD on met4/met5). A power stripe to the ground pad's own VCCD stub can
+block the ground strap's via at the ring and cut off the whole ground grid
+(2026-11-22: 487 unconnected VGND shapes when the supply pads moved); it is
+latent for any pad order where the ground pad does not border a supply pad.
+The chip config sets `PDN_CORE_RING_CONNECT_TO_PAD_LAYERS` to the supply pads'
+core-side pin layers when LibreLane declares it. Review the per-net
+`design__power_grid_violation__count__net:*` on every pad-ring change.
+
 ## Portable design-release archive
 
 The existing packaging producer writes `release_manifest.json`, `SHA256SUMS`
