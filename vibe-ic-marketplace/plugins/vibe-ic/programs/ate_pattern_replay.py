@@ -251,9 +251,12 @@ def run(project, directory, *, state, config, route=None) -> dict:
                          "detail": f"pattern DUT {header.get('dut_module')!r} is not the final netlist top {top!r}"})
             continue
         events = work / "events.txt"
+        expected_checks = 0
         with events.open("w") as stream:
             for event in replay_events(header, project / header["vectors_file"]["path"]):
                 stream.write(f"{event[2]} {event[0]} " + " ".join(event[3:]) + "\n")
+                if event[2] == "C":
+                    expected_checks += event[3].count("0") + event[3].count("1")
         bench = work / "replay_tb.v"
         try:
             text_bench = replay_bench(header, events, top, ports)
@@ -274,17 +277,18 @@ def run(project, directory, *, state, config, route=None) -> dict:
             rows.append({"case": case, "status": "NOT_MEASURED", "detail": "the replay bench did not compile",
                          "log": str(work / "command_1.log")})
             continue
-        prepared.append((case, pattern, work))
+        prepared.append((case, pattern, work, expected_checks))
 
     def simulate(item):
-        (case, pattern, work), (index, (corner, sdf)) = item
+        (case, pattern, work, expected_checks), (index, (corner, sdf)) = item
         mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
         place = work / f"corner_{index + 1}"
         place.mkdir(exist_ok=True)
         done = Commands(place).run(["vvp", work / "replay.vvp", "-sdf-info", f"+FLOW_SDF={sdf}",
                                     f"+FLOW_SDF_MTM={mtm}"], cwd=place)
         transcript = (done.stdout + done.stderr) if done is not None else ""
-        found = _RESULT.search(transcript)
+        result_lines = [line for line in transcript.splitlines() if line.startswith("REPLAY_RESULT")]
+        found = _RESULT.fullmatch(result_lines[0]) if len(result_lines) == 1 else None
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         row = {"case": case, "corner": corner, "pattern": pattern["path"],
@@ -293,13 +297,19 @@ def run(project, directory, *, state, config, route=None) -> dict:
         if done is None or done.returncode or not found or not applied or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
-        elif int(found[1]) == 0:
+        elif int(found[1]) == 0 and expected_checks == 0:
             row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0,
                        mismatches=int(found[2]))
         else:
-            row.update(status="PASS" if int(found[2]) == 0 else "FAIL", checks=int(found[1]),
-                       mismatches=int(found[2]),
-                       first_mismatches=re.findall(r"REPLAY_MISMATCH .*", transcript)[:5])
+            checks, mismatches = map(int, found.groups())
+            row.update(checks=checks, expected_checks=expected_checks)
+            if not 0 <= mismatches <= checks <= expected_checks or (checks < expected_checks and not mismatches):
+                row.update(status="NOT_MEASURED", detail="invalid or incomplete native compare count")
+            else:
+                row.update(status="FAIL" if mismatches else "PASS", mismatches=mismatches,
+                           first_mismatches=re.findall(r"REPLAY_MISMATCH .*", transcript)[:5])
+                if checks != expected_checks:
+                    row["detail"] = f"{mismatches} mismatches in {checks} of {expected_checks} expected checks."
         return row
 
     jobs = [(p, c) for p in prepared for c in enumerate(bound.items())]

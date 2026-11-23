@@ -3,6 +3,8 @@ import gzip
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ate_pattern_replay as R  # noqa: E402
@@ -121,7 +123,19 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     assert R.tie_non_column_inputs(bench, "chip", NETLIST, None)[1] == ["scan_en", "scan_in"]
 
 
-def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wants, transcript, status", [
+    (["x", "x"], "REPLAY_RESULT checks=0 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", "PASS"),
+    (["1", "0"], "", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=NaN", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0truncated", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=1 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=1 mismatches=1", "FAIL"),
+    (["1", "0"], "REPLAY_RESULT checks=3 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=3", "NOT_MEASURED"),
+])
+def test_shipped_replay_requires_the_native_strobe_population(tmp_path, monkeypatch, wants, transcript, status):
     # (reviewer rev-shipreplay) A bench that strobes no 0/1 expect bit (all-x
     # expects, a strobe clock that never rises, strobes before the first row)
     # reports checks=0: silence clears nothing, so that replay is NOT_MEASURED.
@@ -134,7 +148,7 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
             pass
 
         def run(self, cmd, cwd=None):
-            out = "SDF INFO: x: Putting delay: 1\nREPLAY_RESULT checks=0 mismatches=0\n"
+            out = f"SDF INFO: x: Putting delay: 1\n{transcript}\n"
             return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(flow_native_adapters, "Commands", FakeCommands)
@@ -142,7 +156,7 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
     (tmp_path / "chip.v").write_text("module chip (clk, y); input clk; output y;\n"
                                      "  REVBUF u1 (.A(clk), .Y(y));\nendmodule\n")
     (tmp_path / "chip.sdf").write_text("(DELAYFILE)\n")
-    vec = _vec(tmp_path, ["0 0 x -", "1000 1 x -", "2000 0 x -"])
+    vec = _vec(tmp_path, ["0 0 x -", f"1000 1 {wants[0]} -", "2000 0 x -", f"3000 1 {wants[1]} -"])
     header = {"timescale": "1ps", "dut_module": "chip", "vectors_file": {"path": str(vec)},
               "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
                           "bidir": []},
@@ -156,6 +170,7 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
                                                    "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
                 config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
     rows = _json.loads(Path(out["reports"][0]).read_text())["rows"]
-    assert [(r["status"], r["detail"]) for r in rows] == [("NOT_MEASURED", "the pattern compares no output bit")]
-    assert out["metrics"].get("shipped_pattern_replay_checks") == 0
-    assert out["status"] != "MEASURED", "0 compares reported as MEASURED with 0 mismatches"
+    assert [row["status"] for row in rows] == [status]
+    assert out["status"] == ("NOT_MEASURED" if status == "NOT_MEASURED" else "MEASURED")
+    if status == "FAIL":
+        assert out["metrics"]["shipped_pattern_replay_mismatches"] == 1
