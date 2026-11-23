@@ -269,3 +269,109 @@ def test_atpg_rows_are_not_measured_without_the_declared_capture_level(tmp_path,
     result = getattr(flow_atpg, engine)(tmp_path, directory, state=state, config=config)
     assert result["ran"] is False and result["exit_code"] is None
     assert "functional_values" in result["detail"] and "'se'" in result["detail"]
+
+
+SCAN_LIBERTY = """library(t) {
+  cell(SDFF) {
+    ff(IQ,IQN) { clocked_on : "CLK"; next_state : "(D&!SE)|(SI&SE)"; }
+    pin(CLK) { direction : input; } pin(D) { direction : input; }
+    pin(SI) { direction : input; } pin(SE) { direction : input; }
+    pin(Q) { direction : output; function : "IQ"; }
+    test_cell() {
+      ff(IQ,IQN) { clocked_on : "CLK"; next_state : "D"; }
+      pin(D) { direction : input; }
+      pin(SI) { direction : input; signal_type : "test_scan_in"; }
+      pin(SE) { direction : input; signal_type : "test_scan_enable"; }
+      pin(Q) { direction : output; function : "IQ"; signal_type : "test_scan_out"; }
+    }
+  }
+  cell(SDFFN) {
+    ff(IQ,IQN) { clocked_on : "CLK"; next_state : "(D&SEN)|(SI&!SEN)"; }
+    pin(CLK) { direction : input; } pin(D) { direction : input; }
+    pin(SI) { direction : input; } pin(SEN) { direction : input; }
+    pin(Q) { direction : output; function : "IQ"; }
+    test_cell() {
+      ff(IQ,IQN) { clocked_on : "CLK"; next_state : "D"; }
+      pin(D) { direction : input; }
+      pin(SI) { direction : input; signal_type : "test_scan_in"; }
+      pin(SEN) { direction : input; signal_type : "test_scan_enable_inverted"; }
+      pin(Q) { direction : output; function : "IQ"; signal_type : "test_scan_out"; }
+    }
+  }
+  cell(BUF) { pin(A) { direction : input; } pin(Y) { direction : output; function : "A"; } }
+  cell(INV) { pin(A) { direction : input; } pin(Y) { direction : output; function : "!A"; } }
+  cell(PADIN) { pin(PAD) { direction : inout; } pin(Y) { direction : output; function : "PAD"; } }
+}
+"""
+
+
+def _scan_netlist(tmp_path, path_cells, flop="SDFF", pin="SE"):
+    """se -> the given buffer/inverter chain -> two scan flops' scan-enable pins."""
+    lines, net = [], "se"
+    for index, cell in enumerate(path_cells):
+        source = "PAD" if cell == "PADIN" else "A"
+        lines.append(f"  {cell} p{index} (.{source}({net}), .Y(n{index}));")
+        net = f"n{index}"
+    for index in range(2):
+        lines.append(f"  {flop} f{index} (.CLK(clk), .D(d), .SI(si), .{pin}({net}), .Q(q{index}));")
+    netlist = tmp_path / "scan.v"
+    netlist.write_text("module core(clk, se, si, d, q0, q1);\n  input clk, se, si, d;\n  output q0, q1;\n"
+                       + "\n".join(lines) + "\nendmodule\n")
+    liberty = tmp_path / "scan.lib"
+    liberty.write_text(SCAN_LIBERTY)
+    return netlist, (str(liberty),)
+
+
+@pytest.mark.parametrize("path_cells,flop,pin,expected", [
+    ([], "SDFF", "SE", 0), (["PADIN", "BUF"], "SDFF", "SE", 0),
+    (["INV"], "SDFF", "SE", 1), (["PADIN", "INV", "BUF"], "SDFF", "SE", 1),
+    ([], "SDFFN", "SEN", 1), (["INV"], "SDFFN", "SEN", 0)],
+    ids=["active_high", "active_high_through_pad", "active_low_inverter_at_port",
+         "active_low_through_pad", "inverted_library_pin", "inverted_pin_behind_inverter"])
+def test_the_capture_level_is_derived_from_the_netlist_and_liberty(tmp_path, monkeypatch, path_cells, flop, pin, expected):
+    netlist, libraries = _scan_netlist(tmp_path, path_cells, flop, pin)
+    level, why = flow_atpg._derived_capture_level(netlist, libraries, "se")
+    assert level == expected, why
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    # No L20 level: the netlist decides.
+    assert flow_atpg._capture_controls(tmp_path, "clk", netlist, libraries)["se"] == expected
+
+
+def test_a_declared_level_that_contradicts_the_netlist_is_refused_naming_both(tmp_path, monkeypatch):
+    netlist, libraries = _scan_netlist(tmp_path, ["INV"])
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    _l20_functional_values(tmp_path, {"se": 0})
+    with pytest.raises(ValueError, match=r"captures at 1 in the native netlist.*declares 0"):
+        flow_atpg._capture_controls(tmp_path, "clk", netlist, libraries)
+    _l20_functional_values(tmp_path, {"se": 1})
+    assert flow_atpg._capture_controls(tmp_path, "clk", netlist, libraries)["se"] == 1
+
+
+def test_paths_that_disagree_or_reach_no_scan_cell_derive_nothing(tmp_path):
+    netlist, libraries = _scan_netlist(tmp_path, [])
+    text = netlist.read_text().replace(".SE(se), .Q(q1)", ".SE(n9), .Q(q1)")
+    netlist.write_text(text.replace("endmodule", "  INV x (.A(se), .Y(n9));\nendmodule"))
+    assert flow_atpg._derived_capture_level(netlist, libraries, "se")[0] is None
+    assert flow_atpg._derived_capture_level(netlist, libraries, "other")[0] is None
+
+
+def test_stuck_at_holds_the_derived_level(tmp_path, monkeypatch):
+    import flow_native_adapters
+    netlist, libraries = _scan_netlist(tmp_path, ["INV"])
+    model = tmp_path / "cells.v"
+    model.write_text("module UNUSED; endmodule\n")
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: libraries)
+    monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks", lambda project: [])
+    calls = []
+    monkeypatch.setattr(flow_native_adapters.Commands, "run",
+                        lambda self, argv, **kwargs: calls.append(list(map(str, argv))) or subprocess.CompletedProcess(argv, 2))
+    directory = tmp_path / "row"
+    directory.mkdir()
+    flow_atpg.stuck_at(tmp_path, directory, state={"nl": str(netlist)},
+                       config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(model)]})
+    argv = calls[0]
+    assert [argv[i + 1] for i, word in enumerate(argv) if word == "--bypassing"] == ["se=1", "si=0"]
