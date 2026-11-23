@@ -108,3 +108,26 @@ def test_a_child_of_the_holder_re_enters_but_a_stale_token_does_not(tmp_path):
         os.environ.pop(RL.REENTRANCY_ENV, None)
         holder.kill()
         holder.wait()
+
+
+def test_a_fanned_out_grandchild_of_the_run_re_enters(tmp_path):
+    """A parent run whose step starts child engine processes on the SAME
+    project, which start their own children (PPA fan-out, a step that re-enters
+    the engine): every descendant re-enters through the token. Ancestry is read
+    from /proc in this pid namespace, so it holds inside a container too."""
+    lock = RL.acquire(tmp_path, "parent_run")
+    grandchild = ("import sys, pathlib; sys.path.insert(0, sys.argv[2]); import _runner_lock as RL;"
+                  "l = RL.acquire_or_reenter(pathlib.Path(sys.argv[1]), 'grandchild');"
+                  "print('reentrant' if getattr(l, 'reentrant', False) else 'other')")
+    child = ("import os, subprocess, sys, pathlib; sys.path.insert(0, sys.argv[2]); import _runner_lock as RL;"
+             "p = pathlib.Path(sys.argv[1]); mid = RL.acquire_or_reenter(p, 'child');"
+             "assert getattr(mid, 'reentrant', False), 'child did not re-enter';"
+             f"r = subprocess.run([sys.executable, '-c', {grandchild!r}, sys.argv[1], sys.argv[2]],"
+             " env=RL.child_env(p, held_lock=mid), capture_output=True, text=True);"
+             "print(r.stdout.strip() or r.stderr)")
+    try:
+        done = subprocess.run([sys.executable, "-c", child, str(tmp_path), str(PROGRAMS)],
+                              env=RL.child_env(tmp_path, held_lock=lock), capture_output=True, text=True)
+        assert done.stdout.strip() == "reentrant", (done.stdout, done.stderr)
+    finally:
+        lock.release()
