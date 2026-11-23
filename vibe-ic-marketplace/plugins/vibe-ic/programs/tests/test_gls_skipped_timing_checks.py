@@ -33,6 +33,7 @@ def test_native_timing_summary_fails_closed_for_incomplete_populations():
         "", "TCHK SUMMARY: built=2 exec", "TCHK SUMMARY: built=0 executed=0\n",
         "TCHK SUMMARY: built=1 executed=2\n",
         "TCHK SUMMARY: built=1 executed=1\nTCHK SUMMARY: built=2 executed=2\n",
+        "TCHK SUMMARY: built=1 executed=1\nTCHK SUMMARY: built=2 exec",
     ):
         assert gls_dynamic_timing(transcript, 0, required=True, compile_failed=False)["status"] == "NOT_MEASURED"
     observed = gls_dynamic_timing("TCHK SUMMARY: built=2 executed=2\n", 0, required=True, compile_failed=False)

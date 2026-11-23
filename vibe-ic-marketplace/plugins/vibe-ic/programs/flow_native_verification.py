@@ -211,7 +211,7 @@ _TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)$"
 
 def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
     annotated = len(re.findall(
-        r"^SDF INFO: .*: (?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
+        r"^SDF INFO: .*: (?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD) .* (?:limit |annotated$)",
         transcript, re.M))
     unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$\w+ timing check\(s\) under .* have no SDF limit", transcript)
     unmatched = len(re.findall(
@@ -220,11 +220,12 @@ def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
         r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
         transcript, re.M))
     summary = _TIMING_CHECK_SUMMARY.findall(transcript)
-    built, executed = map(int, summary[0]) if len(summary) == 1 else (None, None)
+    built, executed = (map(int, summary[0])
+                       if len(summary) == transcript.count("TCHK SUMMARY:") == 1 else (None, None))
     if built is not None and executed > built:
         built = executed = None
     result = {"status": "NOT_MEASURED", "annotated_limits": annotated, "skipped": skipped,
-              "unmatched_sdf_checks": unmatched, "checks_without_sdf_limit": sum(map(int, unsupplied)),
+              "unmatched_sdf_checks": unmatched, "disabled_without_sdf_limit": sum(map(int, unsupplied)),
               "built": built, "executed": executed}
     if skipped or "TIMINGCHECK not supported" in transcript:
         result["reason"] = "gls_timing_checks_skipped"
@@ -232,7 +233,7 @@ def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
         result["reason"] = "gls_timing_checks_not_run"
     elif executed:
         result["status"] = "OBSERVED"
-    elif required or built or "TCHK SUMMARY:" in transcript and built is None:
+    elif required or built or (built is None and "TCHK SUMMARY:" in transcript):
         result["reason"] = ("gls_timing_check_counts_unavailable" if built is None
                             else "gls_timing_checks_not_executed")
     elif built == 0:
@@ -1418,6 +1419,8 @@ def gls(project, directory, tool, commands, *, state, config):
     project, directory = Path(project), Path(directory)
     simulator = tool.get("simulator", "icarus")
     arm = GLS_ARMS[simulator]  # Every engine must declare its role.
+    enforce_timing_coverage = tool.get("metric", "gls_failures") in (
+        "gls_failures", "final_gls_function_timing_errors")
     compiled_simulator = simulator == "verilator"
     top = config.get("DESIGN_NAME")
     netlist = state.get("nl") if state is not None else None
@@ -2104,14 +2107,14 @@ def gls(project, directory, tool, commands, *, state, config):
                                               compile_failed=bool(row.get("compile_exit_code")))
                 if reason := coverage.get("reason"):
                     row["reason"] = reason
-                    if status == "PASS":
+                    if status == "PASS" and enforce_timing_coverage:
                         status = "NOT_MEASURED"
                 row["dynamic_timing_checks"] = coverage
                 row.setdefault("synchroniser_first_stage", {"applied": False})
                 timing = (f"Icarus reported {coverage['annotated_limits']} annotated timing-check limit(s), "
                           f"{coverage['skipped']} skipped check(s), "
                           f"{coverage['unmatched_sdf_checks']} unmatched SDF check(s), and "
-                          f"{coverage['checks_without_sdf_limit']} check(s) disabled without SDF limits. "
+                          f"{coverage['disabled_without_sdf_limit']} check(s) disabled without SDF limits. "
                           f"Dynamic timing: {coverage['status']} "
                           f"(built={coverage['built']}, executed={coverage['executed']}). "
                           + (coverage.get("reason") or ""))
