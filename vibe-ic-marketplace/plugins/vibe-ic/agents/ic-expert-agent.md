@@ -956,9 +956,9 @@ inputs it still lists as undeclared, read the design's documents and author
 `plugin_input/port-timing-classes.json`:
 `{"ports": [{"name": "<L9 port>", "timing_class": "<column value>", "basis": [{"file":
 "input/...", "line": N, "quote": "<verbatim words on that line>"}]}]}`, then rerun the Phase-1
-L9 producer. The quote must state the class of that port (e.g. "The SPI pins are asynchronous
-inputs sampled in the system domain" for the SPI inputs); a record whose quote is not on that
-line is refused and listed in `timing_class_authoring.refused`. Never infer a class from a port
+L9 producer. The quotes must name that port and state its class (add a second basis line that
+names the port when the class sentence speaks of a group); a record whose quote is not on that
+line or never names the port is refused and listed in `timing_class_authoring.refused`. Never infer a class from a port
 name, a protocol habit or a testbench; a port the documents are silent on stays undeclared (the
 CDC row discloses it). The program's own declaration always wins; your answer fills only ports
 it found nothing for. When you author a design input, give its port table a Timing class column.

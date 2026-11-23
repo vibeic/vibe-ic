@@ -1520,8 +1520,9 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
             if cell:
                 add(name, (cell[1] or "").lower() or "synchronous to " + cell[2],
                     [{"file": source, "line": row["line"]}])
-            # The row's dedicated column states its class; its prose is not re-read.
-            description = "" if cell else row.get("description") or ""
+            # The column states the class; the row's prose may still contradict it
+            # affirmatively (a conflict declares nothing), but a bare mention cannot veto it.
+            description = row.get("description") or ""
             match = re.search(r"(?:^|[;(])\s*(?:(?:this\s+)?(?:port|pin|signal)\s+is\s+)?"
                               r"(unused|asynchronous)(?:\s+by\s+(?:this|the)\s+design|"
                               r"\s+(?:input|output|port|signal))?\s*(?=[);.]|$)", description, re.I)
@@ -1532,7 +1533,7 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
                 opposite = r"\b(?:active|used|required)\b" if kind == "unused" else r"\bsynchronous\b"
                 add(name, None if re.search(opposite, description, re.I) else kind,
                     [{"file": source, "line": row["line"]}])
-            elif re.search(r"\b(?:unused|asynchronous)\b", description, re.I):
+            elif not cell and re.search(r"\b(?:unused|asynchronous)\b", description, re.I):
                 add(name, None, [])
         if Path(source).suffix.lower() != ".sdc":
             continue
@@ -1645,7 +1646,7 @@ def _expert_timing_classes(project: Path):
         cell = _TIMING_CELL.fullmatch(str(row.get("timing_class", "")))
         refusal = ("needs a port name and a timing_class of the column vocabulary"
                    if not (cell and isinstance(row.get("name"), str))
-                   else qb.basis_refusal(Path(project), row.get("basis")))
+                   else qb.basis_refusal(Path(project), row.get("basis"), port=row["name"]))
         if refusal:
             refused.append({"port": row.get("name"), "refusal": refusal})
             continue

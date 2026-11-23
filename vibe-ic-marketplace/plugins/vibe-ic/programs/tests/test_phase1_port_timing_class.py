@@ -136,3 +136,35 @@ def test_cdc_row_fails_a_declared_asynchronous_input_without_a_synchroniser(tmp_
     undeclared = report["async_input_synchronisers"]["undeclared_timing_class"]
     assert undeclared == (["quiet"] if declared else ["datum", "sel", "quiet"])
     assert f"{len(undeclared)} input(s) with undeclared timing class: {', '.join(undeclared)}." in result["detail"]
+
+
+# Review rev-eqy-keys (R1, R2): a column never silently overrules an affirmative description,
+# and an expert quote must name the port it classifies.
+def _with_note(root, cell, note):
+    project(root, timing=cell)
+    path = root / "input/docs/interface.md"
+    path.write_text(path.read_text().replace(f"| `datum` | in | 1 | {cell} | Input |",
+                                             f"| `datum` | in | 1 | {cell} | {note} |"))
+    return refresh(root)
+
+
+@pytest.mark.parametrize("cell", ["synchronous to `clk`", "unused", "clock"])
+def test_column_contradicting_an_affirmative_asynchronous_description_declares_nothing(tmp_path, cell):
+    body, ports = _with_note(tmp_path, cell, "Asynchronous input; from another board.")
+    assert "timing_class" not in ports["datum"]
+    assert "datum" in body["timing_class_authoring"]["undeclared_inputs"]
+
+
+def test_same_description_without_a_valid_column_stays_asynchronous(tmp_path):
+    _, ports = _with_note(tmp_path, "-", "Asynchronous input; from another board.")
+    assert ports["datum"]["timing_class"] == "asynchronous"
+
+
+def test_expert_quote_must_name_the_port_it_classifies(tmp_path):
+    project(tmp_path, column=False)
+    line = (tmp_path / "input/docs/interface.md").read_text().splitlines().index(PROSE) + 1
+    answer(tmp_path, [{"name": "quiet", "timing_class": "unused",
+                       "basis": [{"file": "input/docs/interface.md", "line": line, "quote": PROSE}]}])
+    body, ports = refresh(tmp_path)
+    assert "timing_class" not in ports["quiet"]
+    assert [r["port"] for r in body["timing_class_authoring"]["refused"]] == ["quiet"]
