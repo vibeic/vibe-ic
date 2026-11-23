@@ -466,5 +466,20 @@
     ],
     "disclosure": "The row's limit carries limit_source naming this entry; reports must say the bound comes from this convention, not from a design document.",
     "skill": "skills/ams-sim/SKILL.md"
+  },
+  "analog_em_workload_window": {
+    "authority": "Leader rulings 2026-11-23 (ADC row analog_reliability, metric analog_ir_em_aging; reviews rev-adc-em R1-R8): an IC-expert convention, disclosed; not a threshold and not foundry data.",
+    "precedence": [
+      "design_documents_declared_em_workload",
+      "declared_conversion_with_declared_reset",
+      "bench_declared_transient_stop",
+      "not_measured"
+    ],
+    "convention": "A clocked block's electromigration transient is the bench's own stimulus (DC sources brought up by the bench's power-on ramp). Its window covers the workload when it reaches the bench's own declared transient stop, or when it holds one complete conversion as the DUT defines it: the case file declares the conversion length in clock periods (workload.periods) and the per-conversion reset (workload.reset: node, active level, source), each with a source path:line in the project whose line states the value; both are checked. That conversion rule applies only when every source other than the one running clock is held DC after the ramp (an incremental converter repeats the same trajectory every conversion); a free-running modulator, an undeclared reset or a moving input falls back to the bench's own stop. The run is 2 x periods + 1 clock periods after the first edge; the window runs from the first start of the declared reset's active slot after start-up to the next start (reset slot included), the reset net found through netgen's own node matching and its level the midpoint of its measured swing. No declared quantity is derived (no OSR from bandwidth). A window short of both, one leaving a source still changing, or a caller period budget is an observation: it can FAIL (average over the limit on the whole window and both halves) but never PASS. The grader recomputes window and coverage from the executed deck, the bench the run executed, the declared case and the capture.",
+    "label": "EM workload window = the bench's own stop, or one complete declared conversion (declared count + declared reset, held DC input), reset slot to reset slot",
+    "consumers": [
+      "analog_ir_em_aging"
+    ],
+    "disclosure": "The case's workload_rule records stop, bench stop, the declared conversion (count, reset, sources, reset-slot starts, measured conversion periods), the input condition the result holds for (every held source and its value, e.g. the bench's DC input), the periodic sources and the coverage with its reasons; the row detail carries it. A PASS holds for that input condition only, not for the whole input range."
   }
 }
