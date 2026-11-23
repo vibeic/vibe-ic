@@ -274,8 +274,30 @@ def finish(odb_path, intent, config, directory):
     return {"core_load_rails": sorted(loaded), "pad_only_rails": sorted(set(intent["rails"])-loaded)}
 
 
+def unlisted_supply_nets(block, rails):
+    """Supply nets the layout actually carries that the rail intent omits:
+    nets typed POWER/GROUND, and nets on a POWER/GROUND pin of a placed cell."""
+    found = {net.getName() for net in block.getNets() if net.getSigType() in ("POWER", "GROUND")}
+    for inst in block.getInsts():
+        for term in inst.getITerms():
+            if term.getNet() is not None and term.getMTerm().getSigType() in ("POWER", "GROUND"):
+                found.add(term.getNet().getName())
+    return sorted(found - set(rails))
+
+
 def check(odb_path, rails, directory, openroad):
-    """Recheck every final rail with the unchanged native connectivity checker."""
+    """Recheck every final rail with the unchanged native connectivity checker.
+
+    The checked rails are the declared intent; a supply net the layout carries
+    that the intent omits would never be checked, so it is refused by name."""
+    import odb
+    db = odb.dbDatabase.create()
+    odb.read_db(db, str(odb_path))
+    missing = unlisted_supply_nets(db.getChip().getBlock(), rails)
+    if missing:
+        raise Refusal("A18_SUPPLY_NET_NOT_CHECKED",
+                      "supply net(s) carried by the layout but absent from the rail intent, so never checked: "
+                      + ", ".join(missing))
     directory = Path(directory)
     script = directory / "check-final-pdn.tcl"
     lines = [f"read_db {{{odb_path}}}", "set failed 0"]
