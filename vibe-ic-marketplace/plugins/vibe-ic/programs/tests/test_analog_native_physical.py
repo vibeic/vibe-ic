@@ -801,6 +801,37 @@ def test_a14_duplicate_extraction_corners_do_not_earn_coverage(
     assert calls == ["tb_unit_post_other.sp" if conflict else "tb_unit_post_ngspice.sp"]
 
 
+@pytest.mark.parametrize("log,drift,expected", [
+    ("vout = 1.2\n", 10, "PASS"),
+    ("vout = 1.2\nMEAS vout=1.2\n", 10, "PASS"),
+    ("vout = 1.2\nvout = 1.2\n", 10, "NOT_MEASURED"),
+    ("vout = 1.2\nvout =\n", 10, "NOT_MEASURED"),
+    ("vout = 1.2\nVOUT = NaN\n", 10, "NOT_MEASURED"),
+    ("vout = 1.2e-\nvout = 1.2\n", 10, "NOT_MEASURED"),
+    ("vout = 1.5\nvout = 1.2\n", None, "FAIL"),
+    ("vout = 1.2\nVOUT = 1.5\n", None, "FAIL"),
+    ("vout = 1.5\nvout = NaN\n", None, "FAIL"),
+    ("vout = 1.12\nvout = 1.2\n", 5, "FAIL"),
+])
+def test_a14_duplicate_post_answers_do_not_erase_failure_or_earn_coverage(
+        project, monkeypatch, log, drift, expected):
+    import analog_real_corner_sweep as ars
+
+    _resim_extraction(project, "unit",
+        ".subckt unit a b vss\nR1 a b 1k\nC1 b vss 1p\n.ends unit\n")
+    monkeypatch.setattr(ars, "_run_ngspice", lambda *a, **k: (
+        True, ars.native_meas_rows(log), log, {}))
+    result = physical._resim(project, "unit", "", "", "", {
+        "_pre_result": _pre_state(project), "max_delta_pct": drift})
+
+    assert result["status"] == expected
+    corner = result["metrics"]["corners"][0]
+    if expected != "PASS":
+        assert "vout" in corner["missing"]
+        assert "vout" not in corner["measurements"]
+        assert result["metrics"]["specs"] == []
+
+
 @pytest.mark.parametrize("post,expected,missing", [
     ({"vout": 1.2}, "NOT_MEASURED", ["dropout", "iq", "psrr"]),
     ({"vout": 1.5}, "FAIL", ["dropout", "iq", "psrr"]),
