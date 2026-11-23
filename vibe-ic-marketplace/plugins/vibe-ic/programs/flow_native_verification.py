@@ -188,6 +188,33 @@ def pad_interfaces(directory, reads, pins, commands):
     return model if completed is not None and not completed.returncode and model.is_file() else None, [script, model]
 
 
+_SKIPPED_TIMING_CHECK_RE = re.compile(
+    r"^(?P<file>[^\n:]+):(?P<line>\d+): warning: (?P<check>\$\w+) timestamp/timecheck conditions are not "
+    r"currently supported; skipping this timing check\.$", re.M)
+
+
+def skipped_conditioned_timing_checks(transcript):
+    """Icarus skips a $setuphold/$recrem that carries timestamp/timecheck conditions (it warns per
+    instance and still drives the delayed terminals). Name the declarations it skipped so the row
+    says which timing checks this simulation did not evaluate."""
+    found = [(match["file"], int(match["line"]), match["check"])
+             for match in _SKIPPED_TIMING_CHECK_RE.finditer(transcript or "")]
+    if not found:
+        return None
+    return {"warnings": len(found),
+            "declarations": [f"{name}:{line} {check}" for name, line, check in sorted(set(found))]}
+
+
+def _skipped_timing_check_note(rows):
+    declarations = sorted({item for row in rows
+                           for item in (row.get("skipped_conditioned_timing_checks") or {}).get("declarations", [])})
+    if not declarations:
+        return ""
+    shown = ", ".join(declarations[:6]) + (f" and {len(declarations) - 6} more" if len(declarations) > 6 else "")
+    return (f" Icarus did not evaluate {len(declarations)} timing-check declarations that carry timestamp/timecheck"
+            f" conditions (it skips them and still drives their delayed terminals): {shown}.")
+
+
 def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, project=None, route=None):
     from flow_native_adapters import _word
 
@@ -1637,6 +1664,10 @@ def gls(project, directory, tool, commands, *, state, config):
                 built, binary, compiled_shim = compile_once(
                     ("python", shim.read_text(), tuple(flags), tuple(models)), build_python)
                 row["compile_exit_code"] = built.returncode if built is not None else None
+                if built is not None and not compiled_simulator:
+                    skipped = skipped_conditioned_timing_checks((built.stdout or "") + (built.stderr or ""))
+                    if skipped:
+                        row["skipped_conditioned_timing_checks"] = skipped
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
                 completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
@@ -1933,6 +1964,10 @@ def gls(project, directory, tool, commands, *, state, config):
                 built, binary = compile_once(
                     ("hdl", injected.read_text(), tuple(flags), tuple(models)), build_hdl)
                 row["compile_exit_code"] = built.returncode if built is not None else None
+                if built is not None and not compiled_simulator:
+                    skipped = skipped_conditioned_timing_checks((built.stdout or "") + (built.stderr or ""))
+                    if skipped:
+                        row["skipped_conditioned_timing_checks"] = skipped
                 reports.append(injected)
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])
@@ -2099,7 +2134,8 @@ def gls(project, directory, tool, commands, *, state, config):
         "Signal simulation retains the original netlist cell instances. "
         + ("Observed failure counts cover completed runs only; remaining suite coverage is NOT_MEASURED. "
          if incomplete else "The full existing suite is replayed. ")
-        + "No timing annotation means NOT_MEASURED.")
+        + "No timing annotation means NOT_MEASURED."
+        + _skipped_timing_check_note(rows))
     result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
     if not compiled_simulator:
         import gls_synchronizer_convention as first_stage
