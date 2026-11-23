@@ -590,6 +590,7 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
 @pytest.mark.parametrize("error", [StepError("top-up tool failed"), OSError("missing technology LEF")])
 def test_optional_topup_error_preserves_the_measured_native_failure(driver, monkeypatch, error):
     step, state, write_report = driver
+    state = State(state, metrics={density.MAGIC_METRIC: 1})
     write_report(native_density_report(1) + "Done!\n")
 
     def unavailable(*args, **kwargs):
