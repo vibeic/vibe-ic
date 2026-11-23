@@ -2646,7 +2646,7 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
             row["bound_over_simulated"] = min(ratios) if ratios else None
         rows.append(row)
     done = [r for r in rows if "bounds" in r]
-    return {"decks": len(rows), "simulated": len(done),
+    return {"decks": len(rows), "simulated": len(done), "not_measured": len(rows) - len(done),
             "bound_violations": sum(not r["bounds"] for r in done),
             "min_ratio": min((r["bound_over_simulated"] for r in done if r["bound_over_simulated"] is not None),
                              default=None),
@@ -2680,6 +2680,8 @@ def row_verdict(corners, correlation=None, extra_unresolved=None):
             reasons["bound_contradicted"] = reasons.get("bound_contradicted", 0) + contradicted
     if correlation and correlation.get("bound_violations"):
         reasons["bound_contradicted"] = reasons.get("bound_contradicted", 0) + correlation["bound_violations"]
+    if correlation and correlation.get("not_measured"):
+        reasons["spot_check_incomplete"] = reasons.get("spot_check_incomplete", 0) + correlation["not_measured"]
     if not any(c["judged"] for c in corners):
         reasons["no_core_cases"] = 1
     if failing:
