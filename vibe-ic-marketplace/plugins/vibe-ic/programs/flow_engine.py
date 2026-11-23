@@ -1002,7 +1002,10 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                         status = "PASS" if lower_ok and upper_ok else "FAIL"
             if (compare and isinstance(value, (int, float, Decimal))
                     and isinstance(limit, (int, float, Decimal)) and math.isfinite(value) and math.isfinite(limit)):
-                status = "PASS" if compare(decimal_number(value), decimal_number(limit)) else "FAIL"
+                number = decimal_number(value)
+                if check.get("unit") != "count" or (
+                        not isinstance(value, bool) and number >= 0 and number == number.to_integral_value()):
+                    status = "PASS" if compare(number, decimal_number(limit)) else "FAIL"
             unavailable = value in check.get("unavailable_values", [])
             if unavailable:
                 status = "NOT_MEASURED"

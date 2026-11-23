@@ -31,6 +31,24 @@ def test_analog_rc_spice_extraction_uses_native_producer_verdict(
     assert engine.evaluate(tool, measured) == expected
 
 
+@pytest.mark.parametrize("bad_count", [None, "", float("nan"), False, -1, 0.5])
+def test_antenna_invalid_counts_do_not_clear_the_original_checks(bad_count):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == "antenna_checks")
+    checks = row["checks"]
+    zero = {check["metric"]: 0 for check in checks}
+    features = {"physical": True, "analog_physical": True, "digital_physical": False}
+    tool = engine.ToolResult(ran=True, exit_code=0)
+    assert engine.evaluate(tool, engine.measure(checks, zero, {}, features)) == "PASS"
+    for metric in zero:
+        counts = {**zero, metric: bad_count}
+        if bad_count is None:
+            del counts[metric]
+        assert engine.evaluate(tool, engine.measure(checks, counts, {}, features)) == "NOT_MEASURED"
+        for other in zero.keys() - {metric}:
+            measured = engine.measure(checks, {**counts, other: 1}, {}, features)
+            assert engine.evaluate(tool, measured) == "FAIL"
+
+
 @pytest.fixture
 def physical_step_table():
     return engine.read_json(engine.TABLE)
