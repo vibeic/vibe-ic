@@ -11,6 +11,7 @@ supply cell that joins them all. The GDS measurement is mocked here.
 from __future__ import annotations
 
 import copy
+import json
 import sys
 from pathlib import Path
 
@@ -300,3 +301,26 @@ def test_a_liberty_less_ring_master_reaches_synthesis_as_its_pdk_ports(tmp_path)
     assert G.liberty_less_blackbox(["lib__missing"], [model], tmp_path / "x.v") is None
     assert G.liberty_less_blackbox([JOINER], [], tmp_path / "y.v") is None
     assert G.liberty_less_blackbox([], [model], tmp_path / "none.v") is None
+
+
+def test_liberty_less_pad_survives_resynthesis_without_instance_attributes(tmp_path):
+    ys = pytest.importorskip("pyosys.libyosys")
+    pytest.importorskip("librelane.scripts.pyosys.ys_common")
+
+    model = tmp_path / "pad.v"
+    model.write_text("module lib__rail_joiner(inout PAD, input VDDA); endmodule\n")
+    blackbox = G.liberty_less_blackbox([JOINER], [model], tmp_path / "pad-blackbox.v")
+    # The scan-inserted netlist carries no cell attributes. Like the installed
+    # resynthesis frontend, load the generated model as a Verilog black box.
+    netlist = tmp_path / "scan.nl.v"
+    netlist.write_text("module chip(inout pad); lib__rail_joiner u_pad(.PAD(pad)); endmodule\n")
+    design = ys.Design()
+    design.add_blackbox_models([str(blackbox)], includes=[], defines=[])
+    ys.Pass.call(design, ["read_verilog", str(netlist)])
+    ys.Pass.call(design, ["hierarchy", "-check", "-top", "chip"])
+    ys.Pass.call(design, ["opt_clean"])
+    out = tmp_path / "result.json"
+    ys.Pass.call(design, ["write_json", str(out)])
+    modules = json.loads(out.read_text())["modules"]
+    assert modules["chip"]["cells"]["u_pad"]["type"] == JOINER
+    assert modules[JOINER]["ports"].keys() == {"PAD", "VDDA"}

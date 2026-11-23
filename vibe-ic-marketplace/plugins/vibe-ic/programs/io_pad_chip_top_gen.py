@@ -2170,7 +2170,9 @@ def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path]
     black boxes); a master proved from the PDK netlist alone (a supply pad with no
     Liberty view) is otherwise "not part of the design". The ports come from the
     PDK's own Verilog model, nothing is invented. A master the model does not
-    declare either is left to synthesis, which names it itself.
+    declare either is left to synthesis, which names it itself. Keep the
+    model like a pad Liberty cell so it survives netlist resynthesis after
+    the original instance attributes have been stripped.
     """
     import subprocess
     import sys
@@ -2189,7 +2191,8 @@ names = [name for name in names if design.module("\\\\" + name) is not None]
 if not names:
     sys.exit(3)
 ys.Pass.call(design, ["select", *("=" + name for name in names)])
-ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", "-noattr", out])
+ys.Pass.call(design, ["setattr", "-mod", "-set", "keep", "1"])
+ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", out])
 """
     destination.parent.mkdir(parents=True, exist_ok=True)
     run = subprocess.run([sys.executable, "-c", code,
