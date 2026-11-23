@@ -285,6 +285,22 @@ def unlisted_supply_nets(block, rails):
     return sorted(found - set(rails))
 
 
+def supply_pin_ties(block, rails):
+    """PG pins of placed cells that sit on a checked rail of another name
+    (for example a pad ring's iovss pins on vss): a design fact reported with
+    the rails, not a verdict."""
+    ties = {}
+    for inst in block.getInsts():
+        for term in inst.getITerms():
+            net = term.getNet()
+            mterm = term.getMTerm()
+            if net is not None and net.getName() in rails and mterm.getSigType() in ("POWER", "GROUND") \
+                    and mterm.getName() != net.getName():
+                key = (mterm.getName(), net.getName())
+                ties[key] = ties.get(key, 0) + 1
+    return [{"pin": pin, "rail": rail, "count": count} for (pin, rail), count in sorted(ties.items())]
+
+
 def check(odb_path, rails, directory, openroad):
     """Recheck every final rail with the unchanged native connectivity checker.
 
@@ -293,7 +309,9 @@ def check(odb_path, rails, directory, openroad):
     import odb
     db = odb.dbDatabase.create()
     odb.read_db(db, str(odb_path))
-    missing = unlisted_supply_nets(db.getChip().getBlock(), rails)
+    block = db.getChip().getBlock()
+    missing = unlisted_supply_nets(block, rails)
+    ties = supply_pin_ties(block, rails)
     if missing:
         raise Refusal("A18_SUPPLY_NET_NOT_CHECKED",
                       "supply net(s) carried by the layout but absent from the rail intent, so never checked: "
@@ -308,3 +326,4 @@ def check(odb_path, rails, directory, openroad):
     script.write_text("\n".join(lines)+"\n")
     with (directory / "check-final-pdn.log").open("w") as log:
         subprocess.run([openroad,"-exit",str(script)],stdout=log,stderr=subprocess.STDOUT,check=True)
+    return {"rails_checked": list(rails), "supply_pin_ties": ties}

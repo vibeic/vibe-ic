@@ -165,6 +165,14 @@ def test_without_a_producer_result_no_native_state_is_read(tmp_path, monkeypatch
 D31, D32 = "die_floorplan_and_macros", "io_pad_ring_and_power_distribution"
 
 
+def _receipt_and_record(project, status="PASS", record=None):
+    """What the real macro-top producer writes; row 19 keeps both beside its State."""
+    folder = Path(project) / "reports/phase3"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "analog_macro_top_run.json").write_text(json.dumps({"component_status": status, "outputs": []}))
+    (folder / "analog_macro_top.json").write_text(json.dumps(record if record is not None else {"outputs": []}))
+
+
 def test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(tmp_path, monkeypatch):
     import analog_native_flow as native
     _load_plain(monkeypatch, tmp_path)
@@ -179,10 +187,11 @@ def test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(
         calls.append((step, options["attempt_dir"]))
         (Path(options["attempt_dir"]) / "state_out.json").write_text("{}")
         (Path(options["attempt_dir"]) / "config.json").write_text(json.dumps({"DESIGN_NAME": "top"}))
+        _receipt_and_record(project)
         return {"status": "NOT_MEASURED", "outputs": [], "native_evidence": {"component_status": "PASS"}}
 
     monkeypatch.setattr(native, "_views", views)
-    first = die.physical_rows(D31, tmp_path, attempt, {"features": {}}, None)
+    first = die.physical_rows(D31, tmp_path, attempt, {"features": {}, "route": {"delivery_target": "gds"}}, None)
     assert calls == [("A18", str(attempt))]
     assert first["status"] == "PASS"
     assert {k: first["metrics"][k] for k in ("design__die__area", "design__core__area")} == {
@@ -192,7 +201,7 @@ def test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(
     _result_d31 = tmp_path / "steps" / D31
     _result_d31.mkdir(parents=True)
     (_result_d31 / "result.json").write_text(json.dumps({"status": "PASS", "reports": [str(attempt / "analog_results.json")]}))
-    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}}, None)
+    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}, "route": {"delivery_target": "gds"}}, None)
     assert calls == [("A18", str(attempt))]  # the supply row reads this run's State, it does not run the producer
     assert second["metrics"]["design__power_grid_violation__count"] == 0
     assert second["metrics"]["state_identity"] == first["metrics"]["state_identity"]  # the same layout
@@ -202,7 +211,7 @@ def test_a_failed_producer_leaves_the_floorplan_row_failed_with_its_reason(tmp_p
     import analog_native_flow as native
     _load_plain(monkeypatch, tmp_path)
     monkeypatch.setattr(native, "_views", lambda *a, **k: {"status": "FAIL", "detail": "A18 PDN failed", "outputs": []})
-    result = die.physical_rows(D31, tmp_path, tmp_path / "a", {"features": {}}, None)
+    result = die.physical_rows(D31, tmp_path, tmp_path / "a", {"features": {}, "route": {"delivery_target": "gds"}}, None)
     assert result["status"] == "FAIL" and "A18 PDN failed" in result["detail"]
 
 
@@ -241,6 +250,7 @@ def test_a18_still_produces_when_this_run_has_no_floorplan_state(tmp_path, monke
     ("ip_hardmacro", None, "NOT_MEASURED"),        # pad-ring die State is not the IP deliverable
     ("gds", None, "PASS"),                         # IC route: the die with its pad ring is the deliverable
     ("ip_hardmacro", "HARDMACRO", "PASS"),         # a hard-macro State is the IP deliverable
+    ("gds", "HARDMACRO", "NOT_MEASURED"),          # a hard macro is not the die route's deliverable (review N1)
 ])
 def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_path, monkeypatch, target, deliverable, status):
     import analog_native_flow as native
@@ -255,8 +265,7 @@ def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_pat
         (folder / "state_out.json").write_text(json.dumps({"metrics": {
             "design__die__area": 1.0, "design__core__area": 1.0, "design__die__bbox": "0 0 1300 1300"}}))
         (folder / "config.json").write_text("{}")
-        if deliverable:
-            (folder / "analog_macro_top.json").write_text(json.dumps({"deliverable": deliverable}))
+        _receipt_and_record(project, record={"deliverable": deliverable} if deliverable else {"outputs": []})
         return {"status": "PASS", "outputs": [], "executions": [{"returncode": 0}]}
 
     monkeypatch.setattr(native, "_views", views)
@@ -265,4 +274,37 @@ def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_pat
     build = "hard macro" if deliverable == "HARDMACRO" else "die with pad ring"
     assert f"Graded build: {build}" in result["detail"] and "0 0 1300 1300" in result["detail"]
     if status == "NOT_MEASURED":
-        assert "the pad-ring die State is not the IP deliverable" in result["detail"]
+        assert "is not graded here" in result["detail"] and target in result["detail"]
+
+
+def test_the_pad_ring_row_states_supply_pins_on_a_rail_of_another_name(tmp_path, monkeypatch):
+    """Leader ruling 2026-11-23: the receipt's supply_pin_ties (e.g. iovss on vss)
+    are stated in row 20's detail as a design fact; the verdict is unchanged."""
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(
+        load=lambda d: SimpleNamespace(metrics=d.get("metrics", {})))))
+    attempt = tmp_path / "reports/native/run" / D31 / "native_x"
+
+    def views(step, project, block, options, run):
+        folder = Path(options["attempt_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state_out.json").write_text(json.dumps({"metrics": {
+            "design__die__area": 1.0, "design__core__area": 1.0, "design__power_grid_violation__count": 0}}))
+        (folder / "config.json").write_text("{}")
+        _receipt_and_record(project)
+        receipt = Path(project) / "reports/phase3/analog_macro_top_run.json"
+        receipt.write_text(json.dumps({"component_status": "PASS", "outputs": [],
+                                       "supply_pin_ties": [{"pin": "iovss", "rail": "vss", "count": 130}]}))
+        return {"status": "PASS", "outputs": [], "executions": [{"returncode": 0}]}
+
+    monkeypatch.setattr(native, "_views", views)
+    route = {"route": {"delivery_target": "gds"}}
+    first = die.physical_rows(D31, tmp_path, attempt, route, None)
+    (attempt / "analog_results.json").write_text("{}")
+    (tmp_path / "steps" / D31).mkdir(parents=True)
+    (tmp_path / "steps" / D31 / "result.json").write_text(json.dumps({"reports": [str(attempt / "analog_results.json")]}))
+    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", route, None)
+    assert first["status"] == second["status"] == "PASS"
+    assert "iovss -> vss" in second["detail"] and "not graded" in second["detail"]
+    assert "iovss" not in first["detail"]

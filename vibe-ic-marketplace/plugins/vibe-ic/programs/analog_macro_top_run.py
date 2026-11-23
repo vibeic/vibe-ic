@@ -110,7 +110,7 @@ def execute(project, state_dir=None):
     state = flow.start(with_initial_state=State({DesignFormat.NETLIST: LanePath(generated["netlist"])}),
                        _force_run_dir=run_dir)
     # Routing can alter contacts; verify the actual final database as well.
-    pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path())
+    final_pdn = pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path()) or {}
     routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
               if generated.get("stand_in", False) is False else [])
     electrical = {}
@@ -174,6 +174,7 @@ def execute(project, state_dir=None):
         checks["analog_top_pad_core_connectivity_errors"] = sum(counts)
     return {"producer": "analog_macro_top_run", "component_status": status,
             "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
+            "supply_pin_ties": final_pdn.get("supply_pin_ties", []),
             "route_measurements": routes, "route_electrical": electrical,
             "steps": list(STEPS),
             "native_tools": tools,
