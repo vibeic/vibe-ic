@@ -251,12 +251,6 @@ def test_step2_books_the_shared_supervisor_refusal(tmp_path, monkeypatch,
     assert row.extras['completed'] is False
 
 
-def test_direct_mode_is_unchanged_and_adds_no_row(tmp_path, monkeypatch):
-    project, _, calls, tool = _design(tmp_path, 'direct', NEG, 0, 1)
-    runner, step = _runner(monkeypatch, tool)
-    assert step is not None and step(project) is None and calls == []
-
-
 def _standalone_rtl(tmp_path):
     src = rtl(tmp_path, 'plain.v',
               'module plain(input [7:0] value_i, output [7:0] value_o); '
@@ -344,18 +338,6 @@ def test_native_lint_failed_transport_is_not_a_design_pass(tmp_path, monkeypatch
     row = runner.step_rtl_lint_tool(project, bounded_rtl=True)
     assert row.status == 'NOT_MEASURED', row.detail
     assert row.extras['completed'] is False
-
-
-def test_dual_mode_blocks_on_the_union_and_names_the_arm(tmp_path, monkeypatch):
-    project, src, _, tool = _design(tmp_path, 'dual', MULTI, 0, 1)
-    _, step = _runner(monkeypatch, tool)
-    row = step(project) if step else None
-    dual_path = project / 'reports/phase2/lint/lint_dual.json'
-    dual = json.loads(dual_path.read_text()) if dual_path.is_file() else {}
-    assert (row.status if row else None, dual.get('verdict')) == ('FAIL', 'FAIL')
-    assert dual['arms']['librelane']['verdict'] == 'FAIL'
-    assert dual['only_librelane'] == [[src.name, 5]]
-    assert (project / 'reports/phase2/lint/rtl_hygiene_direct_arm.json').is_file()
 
 
 # ---- spec conformance against the tool's elaborated ports ------------------

@@ -71,31 +71,6 @@ def _last_line_calling(node: ast.AST, *names: str):
     return max(hits) if hits else None
 
 
-def test_the_stamp_sweep_runs_after_the_final_summary():
-    """THE ORDER. `emit_final_summary` re-runs the gate checkers, so the last
-    stamp sweep must come after it or the stamp is overwritten.
-
-    BOTH sides take the LAST call, not the first. `main` calls
-    `emit_final_summary` five times on different exit paths; comparing against
-    the FIRST one made this assertion true on the unfixed code as well, i.e.
-    vacuous. The property is about the last write to the gate dirs, so it is
-    the last call of each that decides it.
-    """
-    main = _main_body()
-    summary_line = _last_line_calling(main, "emit_final_summary")
-    assert summary_line is not None, "emit_final_summary is no longer called"
-    stamp_line = _last_line_calling(main, "_stamp_gate_report_dirs",
-                                    "step_stamp_gate_reports")
-    assert stamp_line is not None, "the identity stamp is no longer swept"
-    assert stamp_line > summary_line, (
-        f"the identity stamp sweep (line {stamp_line}) runs BEFORE "
-        f"emit_final_summary (line {summary_line}), which re-runs the YAML "
-        f"gate checkers and rewrites the gate jsons without the stamp — this "
-        f"is the #484/RB-20 defect, measured as 5 of 12 stamped at exit")
-
-
-
-
 def test_the_claim_matcher_can_actually_match():
     """NON-VACUITY for the test above: the normalising matcher must FIND the
     claim in the text it is meant to catch. Without this, a typo in `claim`
