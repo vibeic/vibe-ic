@@ -189,19 +189,30 @@ def test_e_narrow_tile_bound_needs_this_blocks_own_pass(measured_case, label, do
 
 
 
-@pytest.mark.parametrize('rating', ['missing', 'empty', 'duplicate'])
-def test_selected_body_model_requires_an_unambiguous_rating(measured_case, rating):
-    project, setting = op_with_body(measured_case, 'XR1 a b b rppd w=0.5u', {VEC: 0.0007})
+@pytest.mark.parametrize('rating', ['missing', 'empty', 'duplicate', 'duplicate_nan', 'duplicate_truncated'])
+@pytest.mark.parametrize('wire_voltage,status', [(0.0001, 'NOT_MEASURED'), (0.001, 'FAIL')])
+def test_selected_body_model_requires_an_unambiguous_rating(measured_case, rating, wire_voltage, status):
+    project, setting = op_with_body(measured_case, 'XR1 a b b rppd w=0.5u', {VEC: 0.0001})
+    paths = measured_case[2]
+    if wire_voltage != 0.0001:
+        mapping = json.loads(paths['currents'].read_text())
+        mapping.update(voltage_v=[wire_voltage, 0], current_a=wire_voltage / 1.0005)
+        put(paths['currents'], json.dumps(mapping) + '\n')
+        capture = paths['capture']
+        capture.write_text(capture.read_text().replace('0.0001', str(wire_voltage), 1))
+    rppd_row = next(line for line in DEVICES.splitlines() if 'IMRPPD' in line)
     devices = {
         'missing': '\n'.join(line for line in DEVICES.splitlines() if 'IMRPPD' not in line),
         'empty': '',
         'duplicate': DEVICES + '\n' + DEVICES,
+        'duplicate_nan': DEVICES.replace(rppd_row, rppd_row + '\n' + rppd_row.replace('1.2', 'NaN')),
+        'duplicate_truncated': DEVICES.replace(rppd_row, rppd_row + '\nMax. Current Density IMRPPD'),
     }[rating]
     aliases, known = em.material_map(TECH)
     result, _ = em.grade_case(project, setting, em.parse_process_limits(TABLE), aliases, known,
                               block='unit', rating_context=em.process_rating_context(TABLE),
                               device_ratings=em.parse_device_ratings(devices))
-    assert result['status'] == 'NOT_MEASURED'
+    assert result['status'] == status
     body, = result['resistor_body_results']
     assert body['status'] == 'NOT_MEASURED'
     assert 'current_mA' not in body

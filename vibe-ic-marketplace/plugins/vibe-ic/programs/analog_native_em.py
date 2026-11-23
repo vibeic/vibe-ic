@@ -81,11 +81,15 @@ def parse_device_ratings(text: str) -> dict:
         if re.match(r'^\s*2\.\d+\s+\S',line):
             title=re.match(r'^\s*2\.\d+\s+([A-Za-z][\w-]*)\s*$',line)
             section=title.group(1).lower() if title else None;continue
-        row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+([\d.]+)\s+(\d+)\s*years\s*@\s*(\d+)',line)
-        if section and row:
-            add(section,{'symbol':row[1],'unit':'mA/\u00b5m','value':row[2],'years':row[3],
-                         'temperature_c':row[4],'source_row':line.strip()})
-        elif section and re.search(r'Max\.\s*Current Density\s+is limited by contacts',line):
+        if not section:
+            continue
+        row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\b(.*)',line)
+        if row:
+            fields=re.fullmatch(r'\s+mA/[\u00b5\u03bc]m\s+(\d+(?:\.\d+)?)\s+(\d+)\s*years\s*@\s*(\d+)\s*°?C\s*',row[2])
+            # A malformed occurrence also makes the rating ambiguous.
+            add(section,{'symbol':row[1],'unit':'mA/\u00b5m','value':fields[1],'years':fields[2],
+                         'temperature_c':fields[3],'source_row':line.strip()} if fields else {})
+        elif re.search(r'Max\.\s*Current Density\s+is limited by contacts',line):
             add(section,{'limited_by':'contacts','source_row':line.strip()})
     return ratings
 
