@@ -300,3 +300,47 @@ def test_unusable_selected_model_keeps_case_incomplete_or_failing(
     body, = result['resistor_body_results']
     assert body['status'] == 'NOT_MEASURED'
     assert 'current_mA' not in body
+
+
+@pytest.mark.parametrize("damage", ["unlisted", "missing", "empty", "truncated", "duplicate", "nan", "foreign"])
+@pytest.mark.parametrize("analysis", ["OP", "TRAN"])
+@pytest.mark.parametrize("current", [0.0001, 0.0007])
+def test_damaged_wire_mapping_does_not_erase_saved_body_fail(measured_case, analysis, damage, current):
+    if analysis == "OP":
+        project, setting = op_with_body(measured_case, "XR1 a b b rppd w=0.5u", {VEC: current})
+    else:
+        project, setting = tran_with_body(measured_case, [(t, current) for t in (0, 0.1, 1, 2)])
+    overload = current == 0.0007
+    assert grade_b(project, setting)["status"] == ("FAIL" if overload else "PASS")
+    paths = measured_case[2]
+    currents = paths["currents"]
+    native = currents.read_text()
+    if damage == "unlisted":
+        record = json.loads(paths["receipt"].read_text())
+        record["outputs"].remove(str(currents))
+        put(paths["receipt"], record)
+    elif damage == "missing":
+        currents.rename(currents.with_suffix(".retained"))
+    elif damage in ("nan", "foreign"):
+        mapping = json.loads(native)
+        if damage == "foreign":
+            mapping["spice_resistor"] = "r_other"
+        elif analysis == "OP":
+            mapping["current_a"] = float("nan")
+        else:
+            mapping["current_statistics_a"]["avg"] = float("nan")
+        put(currents, json.dumps(mapping) + "\n")
+    else:
+        currents.write_text({"empty": "", "truncated": native[:len(native) // 2],
+                             "duplicate": native + native}[damage])
+
+    if not overload:
+        assert not_pass(lambda: grade_b(project, setting))
+        return
+    result = grade_b(project, setting)
+    assert result["status"] == "FAIL"
+    assert result["measurement_status"] == "NOT_MEASURED"
+    body, = result["resistor_body_results"]
+    assert body["status"] == "FAIL"
+    assert body["limit_mA"] == 0.6
+    assert body["current_mA"] == pytest.approx(0.7)

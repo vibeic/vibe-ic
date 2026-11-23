@@ -1173,8 +1173,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     stored_capture=native_capture(rec,transient=transient)
     captures=[stored_capture]
     currents=[Path(p) for p in outputs if p.endswith('/currents.jsonl')]
-    if len(logs)!=1 or len(captures)!=1 or len(currents)!=1:
-        raise ValueError('native log/capture/current mapping absent or ambiguous')
+    if len(logs)!=1 or len(captures)!=1:
+        raise ValueError('native log/capture absent or ambiguous')
     for p in [*logs,*captures,*currents]:consume(p)
     text=logs[0].read_text(errors='replace')
     native_fail=any(sweep._scan_analysis_failures(text)) or re.search(r'(?i)fatal error|simulation(?:\(s\))? aborted|timestep too small',text)
@@ -1369,8 +1369,12 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         halves=zip(first,second)
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
         native_halves={parts[0].lower():list(pair) for (parts,_,_),pair in zip(bound,halves)}
+    else:
+        body_currents={inst:voltages[vector] for inst,vector in vectors.items() if vector in voltages}
     mapping_gap=None
     try:
+        if len(currents)!=1:
+            raise ValueError('native current mapping absent or ambiguous')
         with currents[0].open('rb') as stream:
             for lineno,line in enumerate(stream,1):
                 try:
@@ -1458,18 +1462,21 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             elif row['type'] in known:excluded[row['type']]+=1
             else:raise ValueError('native ideal material is not declared by extraction technology')
     except (OSError,ValueError,KeyError,TypeError) as exc:
-        if not any(r['status']=='FAIL' for r in results):raise
+        # A saved body vector can establish a violation without a wire mapping.
+        # Never use partial wire currents for the terminal KCL fallback.
+        body_results=resistor_body_currents(spice_text,device_ratings or {},{},ideal_groups,
+                                            transient=transient,saved=body_currents,body_models=elements)
+        if not any(r['status']=='FAIL' for r in results+body_results):raise
         return {'status':'FAIL','numeric_status':'FAIL','measurement_status':'NOT_MEASURED',
                 'receipt':str(receipt_path),'graded_segments':len(results),
                 'violations':[r for r in results if r['status']=='FAIL'],
+                'resistor_body_results':body_results,
                 'interconnect_results':results,'rating_context':rating,
                 'provenance_gap':str(exc),'scope':'known DC violations; remaining population unmeasured'},views
     # The PDK also rates resistor bodies (current per um of width). A body's
     # current is the current its terminal node receives from the extracted
     # wire segments there (KCL); a body not measurable that way is NOT_MEASURED.
     bodies=rated_resistor_bodies(spice_text,device_ratings or {},elements)
-    if not transient:
-        body_currents={inst:voltages[vector] for inst,vector in vectors.items() if vector in voltages}
     body_results=resistor_body_currents(spice_text,device_ratings or {},segment_currents,
                                         ideal_groups,transient=transient,saved=body_currents,body_models=elements)
     states=[r['status'] for r in results]+[b['status'] for b in body_results]

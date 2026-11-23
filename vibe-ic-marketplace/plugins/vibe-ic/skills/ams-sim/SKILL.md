@@ -182,7 +182,9 @@ operating-point variable, CMC R3 `ibody` (rppd -> `@n.<dut>.xrcx.xnative.<X>.nr1
 then window and both half averages, as for wires) with rating x w x m. A rated
 body without a saved current falls back to terminal KCL and is otherwise
 NOT_MEASURED; a case holding one can never PASS. Never infer a body current
-from a gate or chain assumption.
+from a gate or chain assumption. If the wire mapping is incomplete, keep
+any violation established by a bound saved body current and leave the
+wire population incomplete. The terminal KCL fallback needs the full mapping.
 
 ## Captured rule — Calibrate a measurement bench on an independent ideal reference
 
