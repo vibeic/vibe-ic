@@ -32,10 +32,18 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
                          _equiv_splitnets)
     encoding = encoding or fsm_encfile_beside_netlist(str(netlist))
     states = fsm_signal_names(encoding)
+    indexed = fsm_signal_names(encoding, indexed_paths=True) if states is None else None
+    # An indexed generate path can have scalar mapped bits and no whole
+    # gate word to recode. Traverse the native sequential cone instead of
+    # cutting at state names whose bit encodings differ across the operands.
+    no_state_cuts = [
+        f"{side}-nomatch /^{re.escape(state)}(?:\\[[0-9]+\\])?$/"
+        for state in indexed or () for side in ("gold", "gate")
+    ]
     # Without an encoding map, compare FSM behavior rather than raw state codes.
     gold_prep = ([f"hierarchy -top {top}", "proc", "opt -nosdff -nodffe", "fsm"]
                  if states else [])
-    split = ("splitnets" if states else
+    split = ("splitnets" if states or indexed else
              _equiv_splitnets(encoding, states).replace("splitnets -ports", "splitnets", 1))
     rtl = [*rtl, *(model_verilog or [])]
     if synthesis is not None:
@@ -72,7 +80,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         f"read_verilog -formal -sv -icells {netlist}", "",
         "[script]", f"hierarchy -top {top}", "proc",
         *(["[gold]", "opt -nosdff -nodffe", "fsm_detect", "rename -hide a:fsm_encoding=auto", "[script]"]
-          if synthesis is not None and not states else []),
+          if synthesis is not None and not states and not indexed else []),
         f"prep -top {top} -flatten",
         "memory", *(["[gold]", f"write_json {views}/gold.before-normalization.json",
                       "[gate]", f"write_json {views}/gate.before-normalization.json", "[script]"]
@@ -80,7 +88,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         "async2sync", "setundef -init -zero", split.rstrip(),
         observable_matchpoint_names(top).rstrip(), "simplemap t:$not t:$mux", "",
         "[match *]", "gold-nomatch /^_[0-9]+_$/",
-        "gate-nomatch /^_[0-9]+_$/", "",
+        "gate-nomatch /^_[0-9]+_$/", *no_state_cuts, "",
         "[strategy sat]", "use sat", "depth 5", *budget, "",
         "[strategy pdr]", "use sby", "engine abc pdr -rfi", "option aigsmt bitwuzla", *budget, "",
         "[strategy bitwuzla]", "use sby", "depth 2", "engine smtbmc bitwuzla", *budget, ""])

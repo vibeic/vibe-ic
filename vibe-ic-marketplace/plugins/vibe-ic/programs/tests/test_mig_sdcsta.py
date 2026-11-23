@@ -558,3 +558,53 @@ def test_handoff_gate_cli_exit_codes(tmp_path):
 
 
 # ── step 12: DFT ports survive, and PPA admits only feasible arms ──────────
+
+
+@pytest.mark.skipif(shutil.which("eqy") is None, reason="native EQY is required")
+@pytest.mark.parametrize("decode,expected", [("IDLE", 0), ("FIRST", 2)])
+def test_eqy_indexed_recoded_state_stays_inside_sequential_proof(tmp_path, decode, expected):
+    """An indexed state cut must not equate the binary and one-hot code bits."""
+    rtl_text = """module controller(input clk, reset_n, d, output y);
+  localparam [1:0] IDLE=0, FIRST=1, SECOND=2;
+  reg [1:0] state;
+  always @(posedge clk) begin
+    if (!reset_n) state <= IDLE;
+    else case (state)
+      IDLE: if (d) state <= FIRST;
+      FIRST: state <= SECOND;
+      SECOND: state <= IDLE;
+      default: state <= IDLE;
+    endcase
+  end
+  assign y = (state == IDLE);
+endmodule
+module neutral(input clk, reset_n, d, output [1:0] y);
+  for (genvar i=0; i<2; i=i+1) begin : lane
+    controller fsm(clk, reset_n, d, y[i]);
+  end
+endmodule
+"""
+    rtl = put(tmp_path / "rtl.v", rtl_text)
+    gate_text = rtl_text.replace("assign y = (state == IDLE);",
+                                 f"assign y = (state == {decode});")
+    revised = put(tmp_path / "revised.v", gate_text)
+    encoding = tmp_path / "fsm_encoding.enc"
+    netlist = tmp_path / "netlist.v"
+    subprocess.run(["yosys", "-Q", "-T", "-p",
+                    f"read_verilog -sv {revised}; synth -flatten -top neutral -encfile {encoding}; "
+                    f"splitnets; write_verilog -noattr {netlist}"], check=True)
+    assert ".fsm neutral lane[0].fsm.state" in encoding.read_text()
+    liberty = put(tmp_path / "neutral.lib", "library(neutral) {}\n")
+    deck = eqy.eqy_script("neutral", [rtl], netlist, str(liberty))
+    # Isolate the native unbounded sequential engine in this control.
+    strategies = deck.index("[strategy sat]")
+    pdr = deck.index("[strategy pdr]")
+    deck = deck[:strategies] + deck[pdr:deck.index("[strategy bitwuzla]")]
+    proof = put(tmp_path / "proof.eqy", deck)
+    work = tmp_path / "native"
+    result = subprocess.run(["eqy", "-d", str(work), str(proof)],
+                            capture_output=True, text=True)
+    assert result.returncode == expected, result.stdout + result.stderr
+    matched = (work / "matched.ids").read_text()
+    assert ".fsm.state" not in matched
+    assert any(row.split()[1].startswith("y") for row in matched.splitlines())

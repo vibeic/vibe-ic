@@ -1581,7 +1581,8 @@ def fsm_encfile_beside_netlist(gate_netlist: str) -> Optional[str]:
     return str(cand) if cand.is_file() and cand.stat().st_size > 0 else None
 
 
-def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
+def fsm_signal_names(encfile: Optional[str], *,
+                     indexed_paths: bool = False) -> Optional[List[str]]:
     """Read the whole FSM names that must survive wire splitting (#2209).
 
     Unknown syntax/names retain the old, unsplit recipe. None is distinct
@@ -1597,13 +1598,17 @@ def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
         return None
     names = set()
     have_fsm = False
+    # Indexed generate components are safe in EQY's escaped patterns, but
+    # would be interpreted as globs by the legacy Yosys selection recipe.
+    pattern = (r"[A-Za-z_][A-Za-z0-9_.$]*(?:\[[0-9]+\][A-Za-z0-9_.$]*)*"
+               if indexed_paths else r"[A-Za-z_][A-Za-z0-9_.$]*")
     for line in lines:
         words = line.split()
         if not words or words[0].startswith("#"):
             continue
         if words[0] == ".fsm" and len(words) == 3:
             name = words[2].removeprefix("\\")
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.$]*", name):
+            if not re.fullmatch(pattern, name):
                 return None
             names.add(name)
             have_fsm = True
