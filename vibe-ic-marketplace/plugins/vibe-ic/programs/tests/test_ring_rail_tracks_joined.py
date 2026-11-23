@@ -178,6 +178,101 @@ def test_measurer_names_missing_inputs_instead_of_measuring(tmp_path):
     assert "IO GDS" in gap and "layer map" in gap and "technology LEF" in gap
 
 
+TECH_LEF = """LAYER met4
+  TYPE ROUTING ;
+END met4
+LAYER via4
+  TYPE CUT ;
+END via4
+LAYER met5
+  TYPE ROUTING ;
+END met5
+"""
+LAYER_MAP = "met4 NET 71 20\nvia4 VIA 71 44\nmet5 NET 72 20\n"
+FILLER = "lib__slice"
+FILLER_PORTS = {"VSSA": [("met4", (0, 0, 1, 1)), ("met5", (0, 2, 1, 3))]}
+
+
+@pytest.mark.parametrize(
+    ("case", "detail"),
+    [
+        ("missing-gds", "no IO GDS"),
+        ("duplicated-gds", "duplicate IO GDS"),
+        ("empty-layer-map", "unmapped supply layers"),
+        ("truncated-layer-map", "met5"),
+        ("foreign-layer-map", "unmapped supply layers"),
+        ("nan-layer-number", "invalid GDS layer number"),
+        ("truncated-tech-lef", "interleave"),
+        ("duplicate-tech-layer", "interleave"),
+        ("empty-port-geometry", "empty or non-finite"),
+        ("nan-port-coordinate", "empty or non-finite"),
+        ("nan-filler-width", "no valid LEF width"),
+    ],
+)
+def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
+    gds = [tmp_path / "io.gds"]
+    layer_map = LAYER_MAP
+    tech_lef = TECH_LEF
+    ports = FILLER_PORTS
+    sizes = {FILLER: (1, 4)}
+    if case == "missing-gds":
+        gds = []
+    elif case == "duplicated-gds":
+        gds *= 2
+    elif case == "empty-layer-map":
+        layer_map = ""
+    elif case == "truncated-layer-map":
+        layer_map = layer_map.removesuffix("met5 NET 72 20\n")
+    elif case == "foreign-layer-map":
+        layer_map = layer_map.replace("met", "metal")
+    elif case == "nan-layer-number":
+        layer_map = layer_map.replace("72", "NaN")
+    elif case == "truncated-tech-lef":
+        tech_lef = tech_lef.removesuffix("END met5\n")
+    elif case == "duplicate-tech-layer":
+        tech_lef = tech_lef.replace("met5", "met4")
+    elif case == "empty-port-geometry":
+        ports = {**ports, "VDDA": []}
+    elif case == "nan-port-coordinate":
+        ports = {"VSSA": [("met4", (0, 0, float("nan"), 1))]}
+    elif case == "nan-filler-width":
+        sizes = {FILLER: (float("nan"), 4)}
+    with pytest.raises(G.Refusal, match=detail) as caught:
+        G.measure_ring_track_joins(gds, layer_map, tech_lef, FILLER, ports, sizes, [])
+    assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+
+
+@pytest.mark.parametrize("case", ["empty", "truncated", "other-master"])
+def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
+    try:
+        import klayout.db as kdb
+    except ImportError:
+        kdb = pytest.importorskip("pya")
+    path = tmp_path / "io.gds"
+    if case == "empty":
+        path.touch()
+    else:
+        layout = kdb.Layout()
+        cell = layout.create_cell("other_slice" if case == "other-master" else FILLER)
+        cell.shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        layout.write(str(path))
+        if case == "truncated":
+            path.write_bytes(path.read_bytes()[:32])
+    with pytest.raises(G.Refusal) as caught:
+        G.measure_ring_track_joins(
+            [path], LAYER_MAP, TECH_LEF, FILLER, FILLER_PORTS, {FILLER: (1, 4)}, [])
+    assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+
+
+def test_missing_scheduled_master_cannot_hide_a_split_track():
+    plan = _plan()
+    joins = {m: value for m, value in JOINS.items() if m != CONN}
+    with pytest.raises(G.Refusal, match="missing physical views") as caught:
+        _run(plan, _library(JOINER), _measure(joins=joins))
+    assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+    assert not plan["supplemental_supply_pads"]
+
+
 def test_track_components_merge_overlapping_groups():
     assert G._track_components(4, [[0, 2], [2, 3]]) == [[0, 2, 3], [1]]
 
@@ -301,6 +396,10 @@ def test_a_liberty_less_ring_master_reaches_synthesis_as_its_pdk_ports(tmp_path)
     assert G.liberty_less_blackbox(["lib__missing"], [model], tmp_path / "x.v") is None
     assert G.liberty_less_blackbox([JOINER], [], tmp_path / "y.v") is None
     assert G.liberty_less_blackbox([], [model], tmp_path / "none.v") is None
+    # A previous model's output is not published when the current source
+    # at the same path declares a different master.
+    model.write_text("module lib__other (X); inout X; endmodule\n")
+    assert G.liberty_less_blackbox([JOINER], [model], out) is None
 
 
 def test_liberty_less_pad_survives_resynthesis_without_instance_attributes(tmp_path):

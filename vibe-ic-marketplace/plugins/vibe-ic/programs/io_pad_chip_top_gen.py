@@ -1545,20 +1545,41 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     on the GDS numbers of the PDK's KLayout LEF/DEF layer map; no device
     layers, so only metal joins count. KLayout is imported here, not at module
     import, so the planner stays importable without it."""
+    from analog_native_route import layer_numbers, lef_stack  # noqa: PLC0415
+    routing, cuts, _pitch = lef_stack(tech_lef_text)
+    stack = (*routing, *cuts)
+    if len(cuts) != len(routing) - 1 or len(set(stack)) != len(stack):
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"the technology LEF does not interleave its {len(routing)} routing "
+                      f"and {len(cuts)} cut layers, so no metal stack can be built")
+    try:
+        numbers = layer_numbers(layer_map_text)
+    except ValueError as exc:
+        raise Refusal("RING_TRACKS_UNMEASURED", "invalid GDS layer number in the layer map") from exc
+    port_layers = {layer for ports in filler_ports.values() for layer, _ in ports}
+    unmapped = sorted(port_layers - (set(routing) & numbers.keys()))
+    if not port_layers or unmapped:
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"{filler} has no supply port stack or unmapped supply layers: {unmapped}")
+    for rail, ports in filler_ports.items():
+        if not ports or any(not all(math.isfinite(value) for value in rect) for _, rect in ports):
+            raise Refusal("RING_TRACKS_UNMEASURED", f"{filler}.{rail} has empty or non-finite LEF geometry")
+    if filler not in sizes or not math.isfinite(sizes[filler][0]) or sizes[filler][0] <= 0:
+        raise Refusal("RING_TRACKS_UNMEASURED", f"{filler} has no valid LEF width")
+    if not gds_paths:
+        raise Refusal("RING_TRACKS_UNMEASURED", "no IO GDS input")
+    if len(set(gds_paths)) != len(gds_paths):
+        raise Refusal("RING_TRACKS_UNMEASURED", "duplicate IO GDS input")
     try:
         import klayout.db as kdb                        # noqa: PLC0415
     except ImportError:                                 # pragma: no cover - image dependent
         import pya as kdb                               # noqa: PLC0415
-    from analog_native_route import layer_numbers, lef_stack  # noqa: PLC0415
-    numbers = layer_numbers(layer_map_text)
-    routing, cuts, _pitch = lef_stack(tech_lef_text)
-    if len(cuts) != len(routing) - 1:
-        raise Refusal("RING_TRACKS_UNMEASURED",
-                      f"the technology LEF does not interleave its {len(routing)} routing "
-                      f"and {len(cuts)} cut layers, so no metal stack can be built")
     layout = kdb.Layout()
     for path in gds_paths:
-        layout.read(str(path))
+        try:
+            layout.read(str(path))
+        except RuntimeError as exc:
+            raise Refusal("RING_TRACKS_UNMEASURED", f"cannot read IO GDS {path}: {exc}") from exc
 
     def extractor(name: str):
         if not layout.has_cell(name):
@@ -1589,8 +1610,6 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     for rail, ports in sorted(filler_ports.items()):
         groups: Dict[object, list] = {}
         for layer, rect in ports:
-            if layer not in numbers:
-                continue
             key = probe(layer, (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
             groups.setdefault(key if key is not None else ("unprobed", len(groups)), []).append((layer, rect))
         tracks[rail] = sorted((sorted(g, key=lambda p: (min(p[1][1], p[1][3]), p[0])) for g in groups.values()),
@@ -1600,7 +1619,7 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     missing: List[str] = []
     for master in masters:
         probe = extractor(master)
-        if probe is None or master not in sizes:
+        if probe is None or master not in sizes or not math.isfinite(sizes[master][0]):
             missing.append(master)
             continue
         width = sizes[master][0]
@@ -1706,6 +1725,10 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
     candidates = sorted(m for m, c in cells.items() if c["fed"] in rails and m not in scheduled)
     measured = measure(sorted(set(members) | set(pool) | set(candidates)))
     joins = measured["joins"]
+    missing_members = sorted(set(members) - joins.keys())
+    if missing_members:
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"missing physical views of scheduled ring masters: {missing_members}")
     records: Dict[str, Dict[str, object]] = {}
     for rail in rails:
         tracks = measured["tracks"].get(rail) or []
