@@ -619,7 +619,8 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
         source, bridges = bridge_bench_inputs(source, top, "dut", input_pads, netlist_text)
         if bridges.keys() != input_pads.keys():
             raise ValueError("The native DUT input pad bridge is incomplete")
-    facts = {"pins": index, "rows": len(times), "duration_ns": float(end)}
+    checks = sum(code in (3, 4) for row in rows.values() for code in row.values())
+    facts = {"pins": index, "rows": len(times), "checks": checks, "duration_ns": float(end)}
     if input_pads:
         facts["bridged_pads"] = sorted(input_pads)
     return source, facts
@@ -712,13 +713,17 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             rows.append(row)
             continue
         transcript = run.stdout + run.stderr
-        match = re.search(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", transcript)
+        summaries = [line for line in transcript.splitlines() if line.startswith("STIL_TIMED_REPLAY")]
+        match = (re.fullmatch(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", summaries[0])
+                 if len(summaries) == 1 else None)
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         nonzero = native.sdf_nonzero_delays(transcript)
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         fatal = len(native._FATAL_LINE_RE.findall(transcript))
-        complete = bool(match) and int(match[1]) == facts["rows"]
-        mismatches = int(match[3]) if match else None
+        complete = bool(match) and int(match[1]) == facts["rows"] and 0 < int(match[2]) == facts["checks"]
+        mismatches = int(match[3]) if match and 0 <= int(match[3]) <= int(match[2]) <= facts["checks"] else None
+        if re.search(r"^STIL_REPLAY_MISMATCH row=\d+ pin=\d+ expected=[01] actual=[01xz] time=\d+$", transcript, re.M):
+            mismatches = max(mismatches or 0, 1)
         violations = sum(line.startswith("Timing violation:") for line in transcript.splitlines())
         status = ("FAIL" if run.returncode or errors or fatal or mismatches or violations else
                   "PASS" if complete and nonzero and mismatches == 0 else "NOT_MEASURED")
