@@ -671,16 +671,25 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                 raise ValueError('native extracted geometry is not this block layout')
             consume(gds)
     drc_qualified=False
+    drc_qualification=None
     if setting.get('pv_receipt') and block is not None:
+        # The block physical-verification row (A6) owns "DRC clean": the bound
+        # is qualified exactly when that row's own result for this block is
+        # PASS. Its record is read, never re-judged here.
         pv_path=consume(_path(project,setting['pv_receipt']));pv=_read(pv_path)
-        drc=(pv.get('metrics') or {}).get('drc') or {}
-        native=drc.get('native') or {};engines=native.get('engines') or {}
-        gds=project/f'phase3/analog/{block}/{block}.gds'
-        drc_qualified=(drc.get('executed') is True and drc.get('verdict')=='PASS'
-                       and drc.get('returncode')==0
-                       and native.get('block')==block and bool(engines)
-                       and all(e.get('judge')=='PASS' and e.get('metric',{}).get('status')=='MEASURED'
-                               and e.get('metric',{}).get('value')==0 for e in engines.values()))
+        if 'native_metrics' in pv:  # the step result, one record per block
+            record=(pv.get('native_metrics') or {}).get(block) or {}
+            steps=[s for s in pv.get('native_steps') or [] if str(s.get('name','')).split('.')[-1]==block]
+            verdict=steps[0].get('status') if len(steps)==1 else None
+            row=pv.get('name')
+        else:  # one block's own result
+            record=pv.get('metrics') or {};verdict=pv.get('status');row=pv.get('name')
+        native=((record.get('drc') or {}).get('native')) or {}
+        drc_qualified=verdict=='PASS' and native.get('block')==block
+        drc_qualification={'record':str(pv_path),'row':row,'block_status':verdict,'qualified':drc_qualified,
+                           'authority':(native.get('union') or {}).get('rule'),
+                           'authoritative_runsets':native.get('authoritative_runsets'),
+                           'deferred_by_authority':(native.get('union') or {}).get('deferred_by_capability_control')}
     try: scale=Fraction(header['scale_um_numerator'],header['scale_um_denominator'])
     except (KeyError,TypeError,ZeroDivisionError):raise ValueError('source exact geometry scale absent')
     if scale<=0:raise ValueError('nonpositive native geometry scale')
@@ -852,6 +861,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             'interconnect_results':results,'provenance_gap':completion_gap,
             'unmeasured':[r for r in results if r['status']=='NOT_MEASURED'],
             'native_drc_bound_partitions':sum('density_bound_mA_per_um_exact' in r for r in results),
+            'drc_qualification':drc_qualification,
             'non_interconnect_materials':dict(excluded),'conditions':rec.get('source_binding',{}),
             'rating_context':rating,
             'ideal_connections':{'count':len(ideals),'alias_groups':ideal_groups,
