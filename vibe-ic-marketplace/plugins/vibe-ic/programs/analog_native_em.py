@@ -886,6 +886,7 @@ def run(project: Path, block: str, setting: dict, *, container: str='', output_d
     try:
         source=_path(project,setting.get('limits_source'));meta=_read(source)
         pdf=_path(project,meta['copy'])
+        if not pdf.is_file():raise ValueError(f'foundry limit PDF copy absent: {pdf}')
         for p in [source,pdf]:views[str(p)]={'path': str(p)}
         document,extraction_views=_limit_document_text(pdf,work)
         views.update(extraction_views)

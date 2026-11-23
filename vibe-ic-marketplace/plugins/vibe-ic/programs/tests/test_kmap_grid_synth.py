@@ -269,13 +269,11 @@ def test_closed_world_l9_only_spec_cannot_bypass_author_handoff(tmp_path, declar
         assert 'SPEC_SENTENCES_UNACCOUNTED' not in result.detail
         assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' not in result.detail
         return
-    assert result.extras.get('spec_source') == 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
     assert 'DECLARED_LOGIC_OBLIGATION_UNSUPPORTED' in result.detail
-
-    obligation = result.extras['logic_obligations'][0]
-    assert obligation['source_sentence'] == sentence
-    assert tuple(obligation['source_span']) == (0, len(sentence))
-    _assert_handoff_stages_author_inputs_only(tmp_path, before, result)
+    assert result.extras['rejected_emitters'] == ['DECLARED_LOGIC_OBLIGATION_UNSUPPORTED']
+    assert result.extras['rejected_rules'] == [f'logic_basis: {sentence}']
+    # No prose was supplied, so the IC Expert DB digest (ranked on prose) has nothing to rank.
+    _assert_handoff_stages_author_inputs_only(tmp_path, before, result, expert=False)
 
 
 @pytest.mark.parametrize('entry', ['ordinary'])
