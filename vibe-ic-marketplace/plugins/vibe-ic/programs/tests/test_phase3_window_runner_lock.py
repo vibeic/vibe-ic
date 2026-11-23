@@ -35,10 +35,17 @@ def _running(pid: int) -> bool:
 
 
 def _write_lock(project: Path, pid: int) -> bytes:
-    lock = project / _runner_lock.LOCK_FILENAME
-    lock.write_text(json.dumps({"pid": pid, "timestamp": "x",
-                                "runner": "vibe_ic_one_shot_runner"}))
-    return lock.read_bytes()
+    """A live run holding the project lock whose file records ``pid``."""
+    from _lock_holder_fixture import hold
+    return hold(project / _runner_lock.LOCK_FILENAME,
+                json.dumps({"pid": pid, "timestamp": "x", "runner": "vibe_ic_one_shot_runner"}))
+
+
+@pytest.fixture(autouse=True)
+def _release_holders():
+    yield
+    from _lock_holder_fixture import release_all
+    release_all()
 
 
 def _run_window(project: Path, token):

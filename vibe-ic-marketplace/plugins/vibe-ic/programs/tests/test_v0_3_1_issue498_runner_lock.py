@@ -69,6 +69,7 @@ def _dead_pid() -> int:
 
 
 def _write_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
+    """A lock FILE as a run that ended (or a copied project) leaves it."""
     path = project / LOCK_NAME
     path.write_text(json.dumps({
         "pid": pid,
@@ -76,6 +77,22 @@ def _write_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
         "runner": runner,
     }) + "\n")
     return path
+
+
+def _hold_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
+    """A LIVE run holding the lock whose file records ``pid``."""
+    from _lock_holder_fixture import hold
+    path = project / LOCK_NAME
+    hold(path, json.dumps({"pid": pid, "timestamp": "2026-06-06T00:00:00Z",
+                           "runner": runner}) + "\n")
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _release_holders():
+    yield
+    from _lock_holder_fixture import release_all
+    release_all()
 
 
 # ==========================================================================
@@ -109,7 +126,7 @@ def test_acquire_refuses_when_live_holder(tmp_path, capsys):
     project = tmp_path / "proj"
     project.mkdir()
     live = os.getpid()  # this test process is, definitionally, alive
-    _write_lock(project, live, runner="orphaned_runner")
+    _hold_lock(project, live, runner="orphaned_runner")
     lock = _runner_lock.acquire(project)
     assert lock is None
     err = capsys.readouterr().err
@@ -149,14 +166,14 @@ def test_acquire_cleans_unparseable_lock(tmp_path, capsys):
 
 
 def test_release_only_removes_own_lock(tmp_path):
-    """release() must not delete a lock another runner legitimately re-took."""
+    """release() must not delete a lock file that is no longer the one it holds."""
     project = tmp_path / "proj"
     project.mkdir()
     lock = _runner_lock.acquire(project)
-    # Simulate another runner stealing the file after a stale-cleanup race.
+    # Someone replaced the file (a new inode) while we held the old one.
+    (project / LOCK_NAME).unlink()
     _write_lock(project, 999999, runner="other_runner")
     lock.release()
-    # Our release saw a foreign pid → it must leave the file intact.
     assert (project / LOCK_NAME).is_file()
 
 
@@ -194,7 +211,7 @@ def test_acceptance_live_lock_refuses_second_invocation(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
     live = os.getpid()  # stand-in for the still-running first invocation
-    _write_lock(project, live, runner="vibe_ic_one_shot_runner")
+    _hold_lock(project, live, runner="vibe_ic_one_shot_runner")
 
     cp = _run_runner(project)
     # echo exit=$? → non-zero

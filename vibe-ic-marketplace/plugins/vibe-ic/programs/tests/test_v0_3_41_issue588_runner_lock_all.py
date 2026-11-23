@@ -146,14 +146,16 @@ def test_every_run_takes_the_lock_at_its_one_entry(tmp_path, monkeypatch):
     monkeypatch.delenv(RL.REENTRANCY_ENV, raising=False)
     stranger = subprocess.Popen(["sleep", "60"])
     try:
+        from _lock_holder_fixture import hold
         lock = tmp_path / RL.LOCK_FILENAME
-        lock.write_text(json.dumps({"pid": stranger.pid, "timestamp": "x", "runner": "other"}))
-        before = lock.read_bytes()
+        before = hold(lock, json.dumps({"pid": stranger.pid, "timestamp": "x", "runner": "other"}))
         with pytest.raises(flow_engine.ConcurrentRunRefused):
             flow_engine.run(tmp_path, route={})
         assert lock.read_bytes() == before
         assert not (tmp_path / "steps").exists()
     finally:
+        from _lock_holder_fixture import release_all
+        release_all()
         stranger.kill()
         stranger.wait()
 
