@@ -250,6 +250,7 @@ def library_body_elements(post: Path, skip=()) -> dict:
         path=Path(path).resolve()
         if (path,section) in seen or path in skip or not path.is_file():return
         seen.add((path,section));active=section is None;current=None;elements=[];models={}
+        complete=True
         def finish(complete):
             body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
             if body:
@@ -266,13 +267,18 @@ def library_body_elements(post: Path, skip=()) -> dict:
                 continue
             if not active:continue
             if low[0]=='.lib' and len(t)>=3:read(path.parent/t[1].strip('\'"'),low[2]);continue
-            if low[0] in ('.include','.inc'):read(path.parent/t[1].strip('\'"'));continue
+            if low[0] in ('.include','.inc'):
+                if len(t)>=2 and low[1]:
+                    read(path.parent/t[1].strip('\'"'))
+                elif current:
+                    complete=False
+                continue
             if low[0]=='.subckt' and len(t)>=2:
                 if current:finish(False)
-                current=low[1];definitions[current]+=1;elements=[];models={};continue
+                current=low[1];definitions[current]+=1;elements=[];models={};complete=True;continue
             if low[0]=='.model' and len(t)>=3:models[low[1]]=low[2];continue
             if low[0]=='.ends' and current:
-                finish(len(t)==1 or low[1]==current)
+                finish(complete and (len(t)==1 or low[1]==current))
                 current=None;continue
             if current and low[0][0] not in '.+':
                 tokens=[x for x in low if '=' not in x]

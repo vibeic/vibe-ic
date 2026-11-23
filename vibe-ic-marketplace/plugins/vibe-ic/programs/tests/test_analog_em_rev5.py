@@ -260,7 +260,7 @@ def test_model_with_two_body_elements_keeps_case_incomplete_or_failing(
     assert 'current_mA' not in body
 
 
-@pytest.mark.parametrize('damage', ['duplicate', 'truncated'])
+@pytest.mark.parametrize('damage', ['duplicate', 'truncated', 'truncated_include'])
 @pytest.mark.parametrize('wire_voltage,status', [(0.0001, 'NOT_MEASURED'), (0.001, 'FAIL')])
 def test_unusable_selected_model_keeps_case_incomplete_or_failing(
         measured_case, damage, wire_voltage, status):
@@ -271,8 +271,10 @@ def test_unusable_selected_model_keeps_case_incomplete_or_failing(
     definition = original.split('.ends rppd', 1)[0]
     if damage == 'duplicate':
         library.write_text(original + definition + '.ends rppd\n')
-    else:
+    elif damage == 'truncated':
         library.write_text(definition)
+    else:
+        library.write_text(definition + '.include\n.ends rppd\n')
     if wire_voltage != 0.0001:
         mapping = json.loads(paths['currents'].read_text())
         mapping.update(voltage_v=[wire_voltage, 0], current_a=wire_voltage / 1.0005)
