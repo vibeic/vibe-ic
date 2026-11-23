@@ -36,15 +36,74 @@ def test_native_asynchronous_reset_cycle_still_fails(tmp_path):
     assert result["metrics"]["unresolved_crossings"] > 0
 
 
-@pytest.mark.parametrize("fault", [None, "crossing", "reset_cycle"])
+@pytest.mark.parametrize("fanout", ["private", "output", "extra_register"])
+def test_implemented_async_input_requires_private_first_stage(tmp_path, monkeypatch, fanout):
+    import sys
+    from types import SimpleNamespace
+
+    from flow_native_adapters import Commands
+
+    netlist = tmp_path / "mapped.v"
+    netlist.write_text("module unit; endmodule\n")
+    liberty = tmp_path / "storage.lib"
+    liberty.write_text("library(example) {}\n")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "top_module": "unit", "top_ports": [
+            {"name": "clk", "direction": "input"},
+            {"name": "datum", "direction": "input", "timing_class": "asynchronous",
+             "timing_class_sources": [{"file": "input/interface.md", "line": 2}]},
+            {"name": "out", "direction": "output"},
+        ],
+    }))
+
+    def dff(d, q):
+        return {"type": "$_DFF_P_", "connections": {"C": [2], "D": [d], "Q": [q]},
+                "port_directions": {"C": "input", "D": "input", "Q": "output"}}
+
+    ports = {"clk": {"direction": "input", "bits": [2]},
+             "datum": {"direction": "input", "bits": [3]},
+             "out": {"direction": "output", "bits": [5]}}
+    cells = {"first": dff(3, 4), "second": dff(4, 5)}
+    if fanout == "output":
+        ports["tap"] = {"direction": "output", "bits": [4]}
+    elif fanout == "extra_register":
+        cells["extra"] = dff(4, 6)
+    graph = {"modules": {"unit": {"ports": ports, "cells": cells, "netnames": {}}}}
+    output = tmp_path / "run"
+
+    def provide_graph(self, argv):
+        name = "graph_raw.json" if Path(argv[-1]).name == "elaborate.ys" else "graph.json"
+        (self.directory / name).write_text(json.dumps(graph))
+        return SimpleNamespace(returncode=0)
+
+    library = SimpleNamespace(id="library", children=[])
+    monkeypatch.setitem(sys.modules, "libparse",
+                        SimpleNamespace(LibertyParser=lambda _: SimpleNamespace(ast=library)))
+    monkeypatch.setattr(Commands, "run", provide_graph)
+    result = execute(tmp_path, output, {"adapter": "implemented_cdc"}, {},
+                     state={"nl": str(netlist)}, config={
+                         "DESIGN_NAME": "unit", "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(liberty)]},
+                     })
+    assert result["metrics"].get("new_unexplained_crossings") == int(fanout != "private"), result
+    path = next(Path(p) for p in result["reports"] if p.endswith("/cdc.json"))
+    report = json.loads(path.read_text())
+    assert [row["rule"] for row in report["findings"]] == (
+        [] if fanout == "private" else ["ASYNC_INPUT_NO_SYNC"])
+
+
+@pytest.mark.parametrize("fault", [None, "crossing", "reset_cycle", "async_output"])
 def test_implemented_cdc_uses_liberty_functions_with_udp_models(tmp_path, fault):
     if not shutil.which("yosys"):
         pytest.skip("Native Yosys is required")
     netlist, liberty, model = [tmp_path / name for name in ("unit.v", "cells.lib", "cells.v")]
     clock = "other_clk" if fault == "crossing" else "clk"
     reset_q, reset_r = ("r", "q") if fault == "reset_cycle" else ("reset_n", "reset_n")
-    netlist.write_text("module unit(input clk,other_clk,reset_n,d,output q,r); "
-                      f"storage first(.CLK(clk),.RSTN({reset_q}),.D(d),.Q(q)); "
+    data = "signal_raw" if fault == "async_output" else "d"
+    netlist.write_text(f"module unit(input clk,other_clk,reset_n,{data},output q,r); "
+                      f"storage first(.CLK(clk),.RSTN({reset_q}),.D({data}),.Q(q)); "
                       f"storage second(.CLK({clock}),.RSTN({reset_r}),.D(q),.Q(r)); endmodule\n")
     liberty.write_text('library(neutral) { cell(storage) { '
                        'ff(IQ,IQN) { clocked_on: "CLK"; next_state: "D"; clear: "!RSTN"; } '
@@ -64,7 +123,7 @@ def test_implemented_cdc_uses_liberty_functions_with_udp_models(tmp_path, fault)
     actual = json.loads(report.read_text())
     assert actual["crossings"]["decoded_flops"] == 2
     expected = {None: set(), "crossing": {"CDC_REG_NO_SYNC"},
-                "reset_cycle": {"CIRCULAR_RESET_DEPENDENCY"}}
+                "reset_cycle": {"CIRCULAR_RESET_DEPENDENCY"}, "async_output": {"ASYNC_INPUT_NO_SYNC"}}
     assert {finding["rule"] for finding in actual["findings"]} == expected[fault]
     assert (result["metrics"]["new_unexplained_crossings"] > 0) == bool(fault)
     assert result["metrics"]["new_unexplained_crossings"] == result["metrics"]["unresolved_crossings"]
