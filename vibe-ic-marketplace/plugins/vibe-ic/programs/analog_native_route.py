@@ -32,13 +32,18 @@ def um(value: float) -> int:
     return int(round(value * DBU_PER_UM / GRID)) * GRID
 
 
-def layer_numbers(map_text: str) -> Dict[str, Tuple[int, int]]:
+def layer_numbers(map_text: str, *, unique_layers: Sequence[str] = ()) -> Dict[str, Tuple[int, int]]:
     """{LEF layer: (GDS layer, datatype)} from a KLayout LEF/DEF layer map."""
     numbers: Dict[str, Tuple[int, int]] = {}
     for line in map_text.splitlines():
         fields = line.split()
-        if len(fields) == 4 and {"NET", "VIA"} & set(fields[1].split(",")) and fields[0] not in numbers:
-            numbers[fields[0]] = (int(fields[2]), int(fields[3]))
+        if len(fields) < 2 or not {"NET", "VIA"} & set(fields[1].split(",")):
+            continue
+        layer = fields[0]
+        if layer in unique_layers and (len(fields) != 4 or layer in numbers):
+            raise ValueError(f"duplicate or incomplete drawing-layer mapping for {layer}")
+        if len(fields) == 4 and layer not in numbers:
+            numbers[layer] = (int(fields[2]), int(fields[3]))
     return numbers
 
 

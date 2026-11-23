@@ -201,7 +201,9 @@ FILLER_PORTS = {"VSSA": [("met4", (0, 0, 1, 1)), ("met5", (0, 2, 1, 3))]}
         ("empty-layer-map", "unmapped supply layers"),
         ("truncated-layer-map", "met5"),
         ("foreign-layer-map", "unmapped supply layers"),
-        ("nan-layer-number", "invalid GDS layer number"),
+        ("nan-layer-number", "invalid GDS layer map"),
+        ("duplicate-layer-entry", "duplicate or incomplete drawing-layer mapping for met5"),
+        ("partial-duplicate-layer-entry", "duplicate or incomplete drawing-layer mapping for met5"),
         ("aliased-layer-map", "share a GDS layer mapping"),
         ("truncated-tech-lef", "interleave"),
         ("duplicate-tech-layer", "interleave"),
@@ -228,6 +230,10 @@ def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
         layer_map = layer_map.replace("met", "metal")
     elif case == "nan-layer-number":
         layer_map = layer_map.replace("72", "NaN")
+    elif case == "duplicate-layer-entry":
+        layer_map += "met5 NET 123 20\n"
+    elif case == "partial-duplicate-layer-entry":
+        layer_map += "met5 NET 123\n"
     elif case == "aliased-layer-map":
         layer_map = layer_map.replace("72 20", "71 20")
     elif case == "truncated-tech-lef":

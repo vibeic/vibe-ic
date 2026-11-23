@@ -1553,9 +1553,9 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
                       f"the technology LEF does not interleave its {len(routing)} routing "
                       f"and {len(cuts)} cut layers, so no metal stack can be built")
     try:
-        numbers = layer_numbers(layer_map_text)
+        numbers = layer_numbers(layer_map_text, unique_layers=stack)
     except ValueError as exc:
-        raise Refusal("RING_TRACKS_UNMEASURED", "invalid GDS layer number in the layer map") from exc
+        raise Refusal("RING_TRACKS_UNMEASURED", f"invalid GDS layer map: {exc}") from exc
     mapped_stack = [numbers[layer] for layer in stack if layer in numbers]
     if len(set(mapped_stack)) != len(mapped_stack):
         raise Refusal("RING_TRACKS_UNMEASURED", "routing and cut layers share a GDS layer mapping")
