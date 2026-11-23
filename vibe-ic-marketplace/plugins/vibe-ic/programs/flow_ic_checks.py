@@ -343,6 +343,7 @@ class GlitchNoise(Step):
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
         characterized, analysed, spef_paths = {}, [], {}
+        corner_seconds, dc_seconds = {}, {}
         extra = {}
         if design_note.startswith("conflicting"):
             extra["design_margin_conflict"] = 1
@@ -366,16 +367,21 @@ class GlitchNoise(Step):
 
                     def characterization(receivers, drivers, measure=measure, cache=characterized[key]):
                         if "result" not in cache:
+                            began = time.monotonic()
                             cache["result"] = measure(receivers, drivers)
+                            dc_seconds[corner] = time.monotonic() - began
                         return cache["result"]
                     characterized[key]["call"] = characterization
                 characterization = characterized[key]["call"]
+            began = time.monotonic()
             slews = None
             if netlist:
                 (root / corner).mkdir(parents=True, exist_ok=True)
                 slews = glitch.sta_slews(list(map(str, libs)), str(netlist), str(sdc) if sdc else None,
                                          str(views[0]), self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                          run, root / corner)
+            sta_seconds = time.monotonic() - began if netlist else None
+            began = time.monotonic()
             try:
                 spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
                                                             characterization, slews, pads=corner_pads,
@@ -383,7 +389,13 @@ class GlitchNoise(Step):
                                                             deck_run=deck_run)
             except RuntimeError as exc:
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
+            characterize_seconds = dc_seconds.get(corner, 0.0)
+            corner_seconds[corner] = {
+                "opensta": sta_seconds, "cell_dc": characterize_seconds,
+                "remaining_analysis": time.monotonic() - began - characterize_seconds,
+            }
             analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
+        report["stage_seconds"] = {"prestage_wall": time.monotonic() - started, "corners": corner_seconds}
         # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
         # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
         pending = [(case, (key, spef, libraries, slews))
