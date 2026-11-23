@@ -1248,6 +1248,31 @@ def test_actual_eqy_detects_unequal_logic(tmp_path, different, physical):
     assert not (tmp_path / "result.json").exists()
 
 
+@pytest.mark.parametrize("master", ["tie_high", "my_filler_ctrl_logic"])
+@pytest.mark.parametrize("different", [False, True])
+def test_actual_eqy_preserves_functional_cells_in_the_native_netlist(tmp_path, master, different):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    gold, gate, liberty, model, lef = [
+        tmp_path / name for name in ("gold.v", "gate.v", "cells.lib", "model.v", "cells.lef")]
+    gold.write_text("module unit(input a, output y); assign y = a | 1'b1; endmodule\n")
+    gate.write_text(f"module unit(input a, output y);\n"
+                    f"  wire constant; {master} u_logic (.Y(constant));\n"
+                    "  assign y = a | constant;\nendmodule\n")
+    level = int(not different)
+    model.write_text(f"module {master}(output Y); assign Y = 1'b{level}; endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    lef.write_text(f"MACRO {master}\n CLASS CORE ;\nEND {master}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]},
+              "CELL_LEFS": {"typical": [str(lef)]},
+              "EXTRA_VERILOG_MODELS": [str(model)]}
+    result = eqy(tmp_path, tmp_path, {"metric": "final_lec_unproved"}, Commands(tmp_path),
+                 state={"nl": str(gate)}, config=config)
+    assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
+    assert result["metrics"]["final_lec_unproved"] == int(different), result
+
+
 def test_actual_eqy_undecided_strategy_is_not_a_design_failure(tmp_path):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
