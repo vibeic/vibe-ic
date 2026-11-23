@@ -534,6 +534,57 @@ def _librelane_knows(name: str) -> bool:
     return any(variable.name == name for variable in GeneratePDN.config_vars)
 
 
+def _place_supply_pads(ordered: dict, groups: list[list[str]], width, *, spread: bool) -> None:
+    """Place the supply groups on the ring. Spread (_spread_supply_pads) only when the core ring can
+    connect to the supply pads' core-side pins (LibreLane declares PDN_CORE_RING_CONNECT_TO_PAD_LAYERS):
+    without that, a spread order can cut the ground grid (latent VGND cut), so the order stays the one
+    used before: every group, in order, at the end of the side whose pads are narrowest."""
+    if spread:
+        _spread_supply_pads(ordered, groups, width)
+        return
+    side = min(ordered, key=lambda item: sum(map(width, ordered[item])))
+    ordered[side].extend(instance for group in groups for instance in group)
+
+
+def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
+    """Spread the supply pads around the ring, interleaved with the signal pads.
+
+    Each group (the core power/ground pair, the IO supply pads, each ring connector) goes,
+    in turn, to the side whose pads are narrowest so far, so the sides stay close to even;
+    on a side, the groups sit at evenly spaced positions between that side's signal pads,
+    whose own order is kept. A power/ground pair stays adjacent (short supply loop).
+
+    Basis (professional pad-ring practice; no fixed count is published for these libraries):
+    - IO-ring design rules bound the spacing between power cells and the distance from any
+      IO to its nearest power cell, and require power cells in every ring section
+      (SemiWiki, "Pad ring design rules ... DRM", https://semiwiki.com/?p=4673;
+      EDABoard "power ground pad placement in io ring",
+      https://www.edaboard.com/threads/power-ground-pad-placement-in-io-ring.248456/ :
+      ESD and IR-drop/EM drive the placement).
+    - SKY130 sky130_fd_io is rail-based ESD with the RC clamps inside the power/ground pads
+      (google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst, "Rail-Based ESD"): an IO's
+      discharge path runs along the ring rail to the nearest clamped supply pad.
+    - Caravel's padframe places supply pads on all four sides, between signal pads
+      (efabless/caravel openlane/chip_io/padframe.cfg).
+    - OpenROAD pad placement (`place_pads -mode uniform`) spreads the pads of a row evenly
+      (The-OpenROAD-Project/OpenROAD pad README)."""
+    added = {side: [] for side in ordered}
+    for group in groups:
+        side = min(ordered, key=lambda item: sum(map(width, [*ordered[item], *(
+            instance for placed in added[item] for instance in placed)])))
+        added[side].append(group)
+    for side, placed in added.items():
+        signals, merged, count = ordered[side], [], len(placed)
+        cuts = [round((number + 1) * len(signals) / (count + 1)) for number in range(count)]
+        for position, signal in enumerate([*signals, None]):
+            while placed and cuts and cuts[0] == position:
+                cuts.pop(0)
+                merged.extend(placed.pop(0))
+            if signal is not None:
+                merged.append(signal)
+        ordered[side] = merged
+
+
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -600,15 +651,21 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
-    supply = pair + list(plan.get("supplemental_supply_pads") or []) + list(plan.get("ring_connectors") or [])
+    supplemental = list(plan.get("supplemental_supply_pads") or [])
+    connectors = list(plan.get("ring_connectors") or [])
+    supply = pair + supplemental + connectors
     electrical.connect_bonded_ring_rails(supply, plan, library["roles"], power, ground,
                                         signal_pads=list(chosen.values()))
-    side = min(SIDES, key=lambda item: sum(library["sizes"][chosen[inst]["master"]][0]
-                                         for inst in ordered[item]))
-    for index, entry in enumerate(supply):
-        instance = f"u_pad_supply_{index}"
-        chosen[instance] = {key: value for key, value in entry.items() if key != "source_lefs"}
-        ordered[side].append(instance)
+    groups, index = [], 0
+    for group in (pair, supplemental, *([entry] for entry in connectors)):
+        if group:
+            groups.append([f"u_pad_supply_{index + offset}" for offset in range(len(group))])
+            for offset, entry in enumerate(group):
+                chosen[f"u_pad_supply_{index + offset}"] = {key: value for key, value in entry.items()
+                                                            if key != "source_lefs"}
+            index += len(group)
+    _place_supply_pads(ordered, groups, lambda instance: library["sizes"][chosen[instance]["master"]][0],
+                       spread=_librelane_knows("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS"))
     declared = electrical.declared_aux_levels([project / path for path in scanned])
     for instance, entry in chosen.items():
         if entry.get("supply_connections"):
