@@ -245,11 +245,16 @@ def library_body_elements(post: Path, skip=()) -> dict:
     the including file and restrict .lib cards to their selected section.
     """
     from _analog_a8_extraction_wrapper import logical_lines
-    skip={Path(p).resolve() for p in skip};seen=set();found=collections.defaultdict(set)
+    skip={Path(p).resolve() for p in skip};seen=set();found={};definitions=collections.Counter()
     def read(path,section=None):
         path=Path(path).resolve()
         if (path,section) in seen or path in skip or not path.is_file():return
         seen.add((path,section));active=section is None;current=None;elements=[];models={}
+        def finish(complete):
+            body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
+            if body:
+                found[current]=(body[0][0],body[0][1],BODY_CURRENT_VARIABLES[body[0][1]]) \
+                    if complete and len(body)==1 else None
         for line in logical_lines(path.read_text(errors='replace')):
             t=line.split();low=[x.lower().strip('\'"') for x in t]
             if not t or t[0][0] in '*;':continue
@@ -262,24 +267,23 @@ def library_body_elements(post: Path, skip=()) -> dict:
             if not active:continue
             if low[0]=='.lib' and len(t)>=3:read(path.parent/t[1].strip('\'"'),low[2]);continue
             if low[0] in ('.include','.inc'):read(path.parent/t[1].strip('\'"'));continue
-            if low[0]=='.subckt' and len(t)>=2:current=low[1];elements=[];models={};continue
+            if low[0]=='.subckt' and len(t)>=2:
+                if current:finish(False)
+                current=low[1];definitions[current]+=1;elements=[];models={};continue
             if low[0]=='.model' and len(t)>=3:models[low[1]]=low[2];continue
             if low[0]=='.ends' and current:
-                body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
-                if len(body)==1:
-                    found[current].add((body[0][0],body[0][1],BODY_CURRENT_VARIABLES[body[0][1]]))
-                elif body:
-                    found[current].add(None)
+                finish(len(t)==1 or low[1]==current)
                 current=None;continue
             if current and low[0][0] not in '.+':
                 tokens=[x for x in low if '=' not in x]
                 if len(tokens)>=3:elements.append((low[0],tokens[-1]))
+        if current:finish(False)
     for line in logical_lines(Path(post).read_text()):
         t=line.split()
         if len(t)>=2 and t[0].lower()=='.lib':read(Path(post).parent/t[1].strip('\'"'),t[2].lower() if len(t)>2 else None)
         elif len(t)>=2 and t[0].lower() in ('.include','.inc'):read(Path(post).parent/t[1].strip('\'"'))
-    # a subcircuit defined differently in two reachable places has no one body
-    return {name:next(iter(v)) if len(v)==1 else None for name,v in found.items()}
+    # Multiple reachable definitions cannot identify one executed body.
+    return {name:body if definitions[name]==1 else None for name,body in found.items()}
 
 
 def saved_body_vectors(spice_text: str, prefix: str, elements: dict) -> dict:
