@@ -554,6 +554,8 @@ X, reset hazards, and other outputs remain strict obligations.
 - Internal wire producer-consumer mapping has no dangling signals.
 - POR sync, clock gating, test-mode mux explicitly modeled.
 - **Hard rule**: if L5/L6/L8 were not all present when L9 was drafted, discard L9 and re-run.
+- Every top input carries `timing_class` from a document statement, or is listed in
+  `timing_class_authoring.undeclared_inputs` (see the timing-class skill above).
 
 ## RTL Realization Principles
 
@@ -940,6 +942,26 @@ undetermined. Cross-ref the two skills above that already depend on a declaratio
 `latency_cycles` / `integer_encoding` to place its golden, and "an L10 case conditioned on an
 OPTIONAL Plugin-selectable feature" WAIVES when the declaration is silent) — both of them DEFER
 when the declaration is missing, which is honest but is a hole this rule closes at the source.
+
+### Skill: every top input's timing class comes from the design's own statement (L9 `timing_class`)
+**When to apply:** Phase 1 L9 lists `timing_class_authoring.undeclared_inputs`, or you write a
+port table for a design input.
+
+CDC, the timing row and the gate-level synchroniser convention act only on L9's structured
+`timing_class` (`asynchronous`, `unused`); a port with none is checked as nothing. The program
+fills it first, from a port table's **Timing class** column (`asynchronous`, `synchronous to
+<clock>`, `clock`, `reset`, `unused`), from an unconditional SDC `set_input_delay -clock <clock>`
+on the literal port (synchronous to that clock), or from an SDC asynchronous I/O mode. For the
+inputs it still lists as undeclared, read the design's documents and author
+`plugin_input/port-timing-classes.json`:
+`{"ports": [{"name": "<L9 port>", "timing_class": "<column value>", "basis": [{"file":
+"input/...", "line": N, "quote": "<verbatim words on that line>"}]}]}`, then rerun the Phase-1
+L9 producer. The quotes must name that port and state its class (add a second basis line that
+names the port when the class sentence speaks of a group); a record whose quote is not on that
+line or never names the port is refused and listed in `timing_class_authoring.refused`. Never infer a class from a port
+name, a protocol habit or a testbench; a port the documents are silent on stays undeclared (the
+CDC row discloses it). The program's own declaration always wins; your answer fills only ports
+it found nothing for. When you author a design input, give its port table a Timing class column.
 
 ## Cross-Layer Consistency Matrix
 
