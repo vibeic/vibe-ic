@@ -369,6 +369,11 @@ def test_native_final_pdn_failure_is_blocking(tmp_path, monkeypatch):
     def fail(command, **kwargs):
         raise subprocess.CalledProcessError(1,command)
     monkeypatch.setattr(pdn.subprocess,"run",fail)
+    import sys
+    from types import SimpleNamespace as N
+    block = _fake_block({"supply_renamed": "POWER", "return_renamed": "GROUND"}, [])
+    monkeypatch.setitem(sys.modules, "odb", N(dbDatabase=N(create=lambda: N(getChip=lambda: N(getBlock=lambda: block))),
+                                              read_db=lambda db, p: None))
     with pytest.raises(subprocess.CalledProcessError):
         pdn.check(tmp_path / "native.odb",["supply_renamed","return_renamed"],tmp_path,"openroad")
     script = (tmp_path / "check-final-pdn.tcl").read_text()
@@ -594,3 +599,37 @@ def test_completed_chip_state_is_read_by_the_later_die_rows(tmp_path, monkeypatc
                         SimpleNamespace(State=SimpleNamespace(load=lambda data: data)))
     for later in ("routed_candidate_physical_checks", "stream_out", "final_geometry_rc_and_pex"):
         assert die._earlier_state(tmp_path, later) == ({"odb": "chip_top.odb"}, {"DESIGN_NAME": "chip_top"})
+
+
+def _fake_block(nets, pins):
+    from types import SimpleNamespace as N
+    net_objs = {name: N(getName=lambda name=name: name, getSigType=lambda kind=kind: kind) for name, kind in nets.items()}
+    terms = [N(getNet=lambda n=net_objs[net]: n, getMTerm=lambda kind=kind: N(getSigType=lambda: kind))
+             for net, kind in pins]
+    return N(getNets=lambda: list(net_objs.values()), getInsts=lambda: [N(getITerms=lambda: terms)])
+
+
+def test_every_supply_net_the_layout_carries_is_in_the_checked_rails():
+    import analog_macro_top_pdn as pdn
+    block = _fake_block({"core": "POWER", "vss": "GROUND", "aux": "POWER", "sig": "SIGNAL", "bias": "SIGNAL"},
+                        [("core", "POWER"), ("bias", "POWER")])
+    # 'aux' is a typed supply net and 'bias' feeds a POWER pin; neither is in the intent.
+    assert pdn.unlisted_supply_nets(block, ["core", "vss"]) == ["aux", "bias"]
+    assert pdn.unlisted_supply_nets(block, ["core", "vss", "aux", "bias"]) == []
+
+
+def test_a_supply_net_missing_from_the_intent_refuses_the_final_check(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace as N
+    import analog_macro_top_pdn as pdn
+    from librelane_contract import Refusal
+    block = _fake_block({"core": "POWER", "vss": "GROUND", "aux": "POWER"}, [])
+    fake = N(dbDatabase=N(create=lambda: N(getChip=lambda: N(getBlock=lambda: block))), read_db=lambda db, p: None)
+    monkeypatch.setitem(sys.modules, "odb", fake)
+    ran = []
+    monkeypatch.setattr(pdn.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(Refusal, match="A18_SUPPLY_NET_NOT_CHECKED.*aux"):
+        pdn.check(tmp_path / "x.odb", ["core", "vss"], tmp_path, "openroad")
+    assert ran == []  # never reported as a checked grid
+    pdn.check(tmp_path / "x.odb", ["core", "vss", "aux"], tmp_path, "openroad")
+    assert len(ran) == 1
