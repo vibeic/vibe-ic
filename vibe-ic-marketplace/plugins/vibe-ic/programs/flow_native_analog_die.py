@@ -51,12 +51,8 @@ def _current_result_owns(project, row, path):
     return any(_native_attempt(item) == attempt for item in owned if isinstance(item, str))
 
 
-def _earlier_state(project, name, rejected=None):
-    """Read the nearest earlier native State, using the public table's order.
-
-    Only a State the producer row's current result owns is read; a State left
-    in reports/native by an earlier run is not evidence of this one. Each
-    refused State is appended to ``rejected`` as (row, path)."""
+def earlier_state_path(project, name, rejected=None):
+    """Path of the nearest earlier native State (see _earlier_state), or None."""
     table = json.loads((Path(__file__).parents[1] / "flow/steps.json").read_text())["steps"]
     preceding = []
     for row in table:
@@ -64,18 +60,39 @@ def _earlier_state(project, name, rejected=None):
             break
         preceding.append(row["name"])
     for previous in reversed(preceding):
-        native = [path for path in (project / "reports/native").glob(f"*/{previous}/**/state_out.json")]
+        native = [path for path in (Path(project) / "reports/native").glob(f"*/{previous}/**/state_out.json")]
         owned = [path for path in native if _current_result_owns(project, previous, path)]
         if rejected is not None:
             rejected.extend((previous, path) for path in native if path not in owned)
-        states = sorted([*(path for parent in (project / "steps", vibeic_temp.current_run())
+        states = sorted([*(path for parent in (Path(project) / "steps", vibeic_temp.current_run())
                            for path in (parent / previous).glob("**/state_out.json")), *owned],
                         key=lambda path: path.stat().st_mtime_ns, reverse=True)
         for path in states:
-            config = path.with_name("config.json")
-            if config.is_file():
-                from librelane.state import State
-                return State.load(json.loads(path.read_text())), json.loads(config.read_text())
+            if path.with_name("config.json").is_file():
+                return path
+    return None
+
+
+def state_identity(path, state):
+    """Which layout a row reports on: the State file and its die/core boxes
+    (read from the State file, as A18 reads it)."""
+    try:
+        metrics = json.loads(Path(path).read_text()).get("metrics") or {}
+    except (OSError, ValueError, AttributeError):
+        metrics = dict(getattr(state, "metrics", {}) or {})
+    return {"state": str(path), **{key: metrics.get(key) for key in ("design__die__bbox", "design__core__bbox")}}
+
+
+def _earlier_state(project, name, rejected=None):
+    """Read the nearest earlier native State, using the public table's order.
+
+    Only a State the producer row's current result owns is read; a State left
+    in reports/native by an earlier run is not evidence of this one. Each
+    refused State is appended to ``rejected`` as (row, path)."""
+    path = earlier_state_path(project, name, rejected)
+    if path is not None:
+        from librelane.state import State
+        return State.load(json.loads(path.read_text())), json.loads(path.with_name("config.json").read_text())
     return None, {}
 
 
@@ -129,34 +146,50 @@ def physical_rows(name, project, directory, options, run):
     The floorplan row therefore runs that producer for this run and
     publishes its State in its own row folder; the supply row and A18 read
     this run's State. Each row reports the native metrics of that State."""
-    from librelane.state import State
     project, directory = Path(project), Path(directory)
     rejected, produced = [], None
-    state, config = _earlier_state(project, name, rejected)
+
+    def load(file):
+        from librelane.state import State
+        return State.load(json.loads(file.read_text()))
+
+    path = earlier_state_path(project, name, rejected)
+    state = load(path) if path is not None else None
     if state is None and name == "die_floorplan_and_macros":
         import analog_native_flow as native
-        produced = native._views("A18", project, {"name": "die"}, {**options, "attempt_dir": str(directory)}, run)
+        import analog_macro_top_run as top_run
+        produced = native._views("A18", project, {"name": "die"},
+                                 {**options, "attempt_dir": str(directory), "producing_floorplan": True}, run)
+        receipt = project / top_run.RUN_RECORD
+        if receipt.is_file():
+            # A18 reads this run's implementation from beside its State.
+            (directory / "analog_macro_top_run.json").write_text(receipt.read_text())
         path = directory / "state_out.json"
         if path.is_file() and (directory / "config.json").is_file():
-            state = State.load(json.loads(path.read_text()))
-            config = json.loads((directory / "config.json").read_text())
+            state = load(path)
+        else:
+            path = None
     outputs = (produced or {}).get("outputs") or []
     if state is None:
         stale = sorted({row for row, _ in rejected})
-        detail = ((produced or {}).get("detail") or
-                  "Native physical State has not been produced by earlier steps; analog macro views, placement "
-                  "and routing remain unavailable.")
+        detail = "Native physical State has not been produced by earlier steps; analog macro views, placement " \
+                 "and routing remain unavailable."
+        if produced is not None:
+            detail = ("Native physical State was not produced by this run's macro-top implementation: "
+                      + str(produced.get("detail") or produced.get("reason") or "no State published"))
         return {**_result(detail + (" A State from an earlier run of " + ", ".join(stale)
                                     + " is not this run's result of that row and is not used." if stale else ""),
-                          reports=outputs, ran=produced is not None,
+                          reports=outputs, ran=bool((produced or {}).get("executions")),
                           status="FAIL" if (produced or {}).get("status") == "FAIL" else "NOT_MEASURED"),
                 "exit_code": 1 if (produced or {}).get("status") == "FAIL" else None}
     metrics = dict(getattr(state, "metrics", {}) or {})
     measured = {key: metrics[key] for key in FLOORPLAN_METRICS[name] if key in metrics}
     detail = ("Native macro-top implementation of this run (A18 producer) published its State here."
               if produced is not None else "This run's native physical State.")
+    found = any(key in measured for key in FLOORPLAN_METRICS[name])
+    measured["state_identity"] = state_identity(path, state)
     return {**_result(detail, metrics=measured, reports=outputs, ran=True,
-                      status="PASS" if measured else "NOT_MEASURED"), "exit_code": 0}
+                      status="PASS" if found else "NOT_MEASURED"), "exit_code": 0}
 
 
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
@@ -192,3 +225,16 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     return _native(project, directory, NATIVE[name], route, state, config)
+
+
+def this_run_implementation(project, consumer="analog_top_interconnect_pads_and_power"):
+    """The macro-top implementation the floorplan row produced in this run:
+    (State path, producer receipt) when the floorplan row's current result
+    owns a State with its receipt beside it, else None."""
+    path = earlier_state_path(project, consumer)
+    if path is None:
+        return None
+    receipt = path.with_name("analog_macro_top_run.json")
+    if not receipt.is_file():
+        return None
+    return path, json.loads(receipt.read_text())

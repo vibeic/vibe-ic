@@ -184,14 +184,18 @@ def test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(
     monkeypatch.setattr(native, "_views", views)
     first = die.physical_rows(D31, tmp_path, attempt, {"features": {}}, None)
     assert calls == [("A18", str(attempt))]
-    assert first["status"] == "PASS" and first["metrics"] == {"design__die__area": 547600.0, "design__core__area": 547600.0}
+    assert first["status"] == "PASS"
+    assert {k: first["metrics"][k] for k in ("design__die__area", "design__core__area")} == {
+        "design__die__area": 547600.0, "design__core__area": 547600.0}
+    assert first["metrics"]["state_identity"]["state"] == str(attempt / "state_out.json")
     (attempt / "analog_results.json").write_text("{}")
     _result_d31 = tmp_path / "steps" / D31
     _result_d31.mkdir(parents=True)
     (_result_d31 / "result.json").write_text(json.dumps({"status": "PASS", "reports": [str(attempt / "analog_results.json")]}))
     second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}}, None)
     assert calls == [("A18", str(attempt))]  # the supply row reads this run's State, it does not run the producer
-    assert second["metrics"] == {"design__power_grid_violation__count": 0}
+    assert second["metrics"]["design__power_grid_violation__count"] == 0
+    assert second["metrics"]["state_identity"] == first["metrics"]["state_identity"]  # the same layout
 
 
 def test_a_failed_producer_leaves_the_floorplan_row_failed_with_its_reason(tmp_path, monkeypatch):
@@ -199,4 +203,35 @@ def test_a_failed_producer_leaves_the_floorplan_row_failed_with_its_reason(tmp_p
     _load_plain(monkeypatch, tmp_path)
     monkeypatch.setattr(native, "_views", lambda *a, **k: {"status": "FAIL", "detail": "A18 PDN failed", "outputs": []})
     result = die.physical_rows(D31, tmp_path, tmp_path / "a", {"features": {}}, None)
-    assert result["status"] == "FAIL" and result["detail"].startswith("A18 PDN failed")
+    assert result["status"] == "FAIL" and "A18 PDN failed" in result["detail"]
+
+
+def test_one_producer_run_serves_floorplan_power_and_a18(tmp_path, monkeypatch):
+    import analog_native_flow as native
+    import analog_macro_top_gen as top
+    real_views = native._views
+    test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(tmp_path, monkeypatch)
+    monkeypatch.setattr(native, "_views", real_views)
+    attempt = tmp_path / "reports/native/20261123-now" / D31 / "native_x"
+    (attempt / "state_out.json").write_text(json.dumps({"metrics": {"design__die__bbox": "280 280 1020 1020",
+                                                                    "design__core__bbox": "280 280 1020 1020"}}))
+    (attempt / "analog_macro_top_run.json").write_text(json.dumps({"component_status": "PASS", "checks": {}}))
+    (tmp_path / "reports/phase3").mkdir(parents=True, exist_ok=True)
+    (tmp_path / top.RECORD).write_text(json.dumps({"outputs": []}))
+    ran = []
+    monkeypatch.setattr(top, "generate", lambda *a, **k: ran.append("generate"))
+    options = {"features": {"digital_physical": False}, "config": {}, "attempt_dir": str(tmp_path / "a18"),
+               "a18_io_supply": {"status": "NOT_APPLICABLE"}}
+    result = native._views("A18", tmp_path, {"name": "die"}, options, lambda *a, **k: ran.append("run"))
+    assert ran == []  # A18 consumed the floorplan row's implementation of this run
+    assert result["state_identity"] == {"state": str(attempt / "state_out.json"),
+                                        "design__die__bbox": "280 280 1020 1020",
+                                        "design__core__bbox": "280 280 1020 1020"}
+    assert "Consumed this run's floorplan-row State" in result["detail"]
+    assert die.state_identity(attempt / "state_out.json", None) == result["state_identity"]
+
+
+def test_a18_still_produces_when_this_run_has_no_floorplan_state(tmp_path, monkeypatch):
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    assert native._this_run_floorplan(tmp_path, {}) is None

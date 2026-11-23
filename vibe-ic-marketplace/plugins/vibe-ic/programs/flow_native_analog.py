@@ -464,6 +464,8 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                                      "reused": result.get("reused_native", False),
                                      "reason": result.get("detail", "")})
                 reports.extend(result.get("outputs") or [])
+                if step == "A18" and result.get("state_identity"):
+                    metrics["state_identity"] = result["state_identity"]
                 if step == "A18" and ran:
                     measurements = result.get("measurements", {}).get("metrics", {})
                     metrics.update({key: item["value"] for key, item in measurements.items()
