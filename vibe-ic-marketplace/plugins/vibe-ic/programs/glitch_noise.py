@@ -1505,32 +1505,39 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     reuse = shifts is not None
     shifts = dict(shifts or {})
     measured = None
+    simulated = {}  # (deck text, stop) -> (waveform, process) of a pass already run
     for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
         at, end = (t_switch + lead, stop + lead + late) if attempt == "aligned" else (t_switch, stop)
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                     t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
                                     offsets=offsets if attempt == "aligned" else None)
         columns = watch + drivers
-        wave = directory / f"{attempt}.txt"
-        body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
-            f"tran 2p {end:.9g}\nwrdata {wave} " + " ".join(f"v({c})" for c in columns) + "\n.endc\n.end\n"
-        deck_path = directory / f"{attempt}.sp"
-        deck_path.write_text(body)
-        process = run(["ngspice", "-b", deck_path], cwd)
-        if _stopped(process):
-            return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-        if not _transient_complete(process, wave):
-            # ngspice's own convergence aids, then one retry of the same circuit.
-            wave.unlink(missing_ok=True)
-            deck_path = directory / f"{attempt}_retry.sp"
-            deck_path.write_text(body.replace(".option method=gear",
-                                              ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
+        if (text, end) in simulated:
+            # The aligned deck is the probe deck itself (one aggressor, or no aggressor shifted):
+            # the same circuit and stop time, so ngspice's waveform is the probe's.
+            wave, process = simulated[(text, end)]
+        else:
+            wave = directory / f"{attempt}.txt"
+            body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
+                f"tran 2p {end:.9g}\nwrdata {wave} " + " ".join(f"v({c})" for c in columns) + "\n.endc\n.end\n"
+            deck_path = directory / f"{attempt}.sp"
+            deck_path.write_text(body)
             process = run(["ngspice", "-b", deck_path], cwd)
             if _stopped(process):
                 return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-        if not _transient_complete(process, wave):
-            tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
-            return {"error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
+            if not _transient_complete(process, wave):
+                # ngspice's own convergence aids, then one retry of the same circuit.
+                wave.unlink(missing_ok=True)
+                deck_path = directory / f"{attempt}_retry.sp"
+                deck_path.write_text(body.replace(".option method=gear",
+                                                  ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
+                process = run(["ngspice", "-b", deck_path], cwd)
+                if _stopped(process):
+                    return {"error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+            if not _transient_complete(process, wave):
+                tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
+                return {"error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
+            simulated[(text, end)] = (wave, process)
         rows, malformed = [], 0
         for line in wave.read_text().splitlines():
             try:
@@ -2372,6 +2379,105 @@ def annotation_gaps(spef, slews, pads):
     return {"checked": True, "unannotated_core_drivers": len(missing), "list": missing[:50]}
 
 
+def _spice_statements(text):
+    """SPICE statements of `text`, each a list of its physical lines ('+' continues one)."""
+    out = []
+    for raw in text.splitlines():
+        if raw.startswith("+") and out:
+            out[-1].append(raw)
+        else:
+            out.append([raw])
+    return out
+
+
+def _expanded_models(path):
+    """The model file as ngspice reads it: every `.include` and `.lib <file> <section>`
+    replaced by that text, relative paths from the including file's folder. None when a
+    `.lib`/`.include` form is not one of these (the model file is then used as it is)."""
+    def section(file, name):
+        lines, inside = [], False
+        for raw in file.read_text(errors="replace").splitlines():
+            words = raw.split()
+            head = [w.strip('"').lower() for w in words[:2]]
+            if not inside and len(head) == 2 and head[0] == ".lib" and head[1] == name.lower() and len(words) == 2:
+                inside = True
+            elif inside and head[:1] == [".endl"]:
+                return "\n".join(lines)
+            elif inside:
+                lines.append(raw)
+        return None
+
+    def expand(text, base, depth):
+        out = []
+        for raw in text.splitlines():
+            words = raw.split()
+            head = words[0].lower() if words else ""
+            if head in (".include", ".inc", ".lib", ".endl"):
+                if depth > 32 or head == ".endl":
+                    return None
+                target = Path(words[1].strip('"\'')) if len(words) > 1 else None
+                if target is None or (head == ".lib") != (len(words) == 3) or (head != ".lib" and len(words) != 2):
+                    return None
+                target = target if target.is_absolute() else base / target
+                body = target.read_text(errors="replace") if head != ".lib" else section(target, words[2])
+                body = None if body is None else expand(body, target.parent, depth + 1)
+                if body is None:
+                    return None
+                out.append(body)
+            else:
+                out.append(raw)
+        return "\n".join(out)
+    return expand(Path(path).read_text(errors="replace"), Path(path).parent, 0)
+
+
+def trimmed_models(models_path, cells_text, out):
+    """The corner's model file with only the `.model` and `.subckt` definitions the cells use,
+    directly or through another kept definition; every other statement (`.param`, `.option`,
+    `.temp`, comments) is kept, in order. A definition no instance can reach takes no part in
+    the circuit, so every deck gives the same waveform, while ngspice no longer parses the PDK's
+    unused devices for every deck (sky130: 12 s of each run). Returns `out`, or `models_path`
+    when the file cannot be expanded or has a nested subcircuit."""
+    text = _expanded_models(models_path)
+    if text is None:
+        return models_path
+    blocks, current = [], None  # (kind, name, statements)
+    for statement in _spice_statements(text):
+        words = statement[0].split()
+        head = words[0].lower() if words else ""
+        if current is not None:
+            current[2].append(statement)
+            if head == ".subckt":
+                return models_path
+            if head == ".ends":
+                blocks.append(current)
+                current = None
+        elif head == ".subckt" and len(words) > 1:
+            current = ("subckt", words[1].lower(), [statement])
+        elif head == ".model" and len(words) > 1:
+            blocks.append(("model", words[1].lower(), [statement]))
+        else:
+            blocks.append(("other", None, [statement]))
+    if current is not None:
+        return models_path
+
+    def names(statements):
+        return {w.lower() for statement in statements for line in statement
+                for w in re.findall(r"[A-Za-z_][\w.]*", line)}
+
+    def used(name):
+        return name in need or name.split(".")[0] in need  # a binned model: <name>.<bin>
+    need = names(_spice_statements(cells_text))
+    while True:
+        more = set().union(*(names(body) for kind, name, body in blocks if kind != "other" and used(name))) - need
+        if not more:
+            break
+        need |= more
+    kept = [line for kind, name, body in blocks if kind == "other" or used(name) for statement in body
+            for line in statement]
+    Path(out).write_text("\n".join(kept) + "\n")
+    return str(out)
+
+
 def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     """Folded PDK cell subcircuits and the corner's device models (the step-30 helpers)."""
     from path_spice_tool import device_names, fold_subckts, model_file, subckt_ports
@@ -2388,7 +2494,8 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     if startup.is_file():  # decks run side by side, one simulator thread each
         startup.write_text(re.sub(r"(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+", r"\g<1>1",
                                   startup.read_text()))
-    return cells["path"], models["path"], {k.lower(): v for k, v in subckt_ports(text).items()}
+    models_path = trimmed_models(models["path"], text, Path(directory) / "models_used.sp")
+    return cells["path"], models_path, {k.lower(): v for k, v in subckt_ports(text).items()}
 
 
 def bounded(run, deadline):

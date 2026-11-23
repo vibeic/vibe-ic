@@ -823,7 +823,12 @@ def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
         decks.append((Path(argv[-1]).name, Path(argv[-1]).read_text()))
         return _fake_ngspice()(argv, cwd)
     aligned = glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "a", run, tmp_path)
-    assert [name for name, _ in decks] == ["probe.sp", "aligned.sp"] and aligned["shifts"] == {"aggr": 0.0}
+    # one aggressor: no shift, so the aligned deck is the probe deck itself and ngspice runs once
+    assert [name for name, _ in decks] == ["probe.sp"] and aligned["shifts"] == {"aggr": 0.0}
+    probe_text = decks[0][1]
+    assert glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})[0] == \
+        glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts=aligned["shifts"])[0]
+    assert "tran 2p 2e-08" in probe_text and aligned["receiver_max_v"] == pytest.approx(0.3)
     decks.clear()
     # moved 2 ns earlier: the deck is 2 ns longer and the earliest edge stays at 6 ns
     moved = glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "w", run, tmp_path,
