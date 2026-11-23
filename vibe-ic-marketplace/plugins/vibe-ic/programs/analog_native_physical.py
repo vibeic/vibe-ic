@@ -170,8 +170,9 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         cfg["_features"] = dict(options.get("features") or {})
     if step_id == "A15" and options.get("post_mc_samples") is not None:
         samples = options["post_mc_samples"]
-        if not isinstance(samples, int) or isinstance(samples, bool) or samples < 1:
-            return _result("NOT_MEASURED", "post_mc_samples must be an positive integer")
+        # A spread or yield over one sample is not a statistic.
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples < 2:
+            return _result("NOT_MEASURED", "post_mc_samples must be an integer >= 2: a statistic needs at least two samples")
         cfg["samples"] = samples
     if step_id == "A14":
         from analog_native_sim import _config
@@ -952,9 +953,9 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
     prior = _read(work / "A14.json")
     corners = (prior.get("metrics") or {}).get("corners") or []
     n = cfg.get("samples")
-    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
-        return _result("NOT_MEASURED", "post-layout statistics requires a declared positive sample count",
-                       missing_inputs=["samples"])
+    if not isinstance(n, int) or isinstance(n, bool) or n < 2:
+        return _result("NOT_MEASURED", "post-layout statistics requires a declared sample count of at least two "
+                       "(a spread or yield over one sample is not a statistic)", missing_inputs=["samples"])
     if not corners:
         return _result("NOT_MEASURED", "no extracted post-layout testbench from A14",
                        missing_inputs=["A14.metrics.corners"])

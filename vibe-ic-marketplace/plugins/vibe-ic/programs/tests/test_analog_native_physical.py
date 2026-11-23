@@ -1305,3 +1305,9 @@ def test_a16_supplied_unbounded_thermal_report_is_observed(project):
     assert thermal['limit_w_per_mm2'] is None
     assert thermal['measured']['power_density_w_per_mm2']==2.0
     assert result['status']=='NOT_MEASURED'
+
+
+@pytest.mark.parametrize("samples", [0, 1])
+def test_post_layout_statistics_needs_at_least_two_samples(tmp_path, samples):
+    result = physical._statistics(tmp_path, "unit", "", "", "", {"samples": samples})
+    assert result["status"] == "NOT_MEASURED" and "at least two" in result["detail"]
