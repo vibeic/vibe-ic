@@ -73,6 +73,8 @@ def parse_device_ratings(text: str) -> dict:
     years @105C", 2.9 Rhigh IMRHIGH 0.6, and 2.7 Rsil "is limited by
     contacts". Keyed by the section's device name (the PDK's model name)."""
     ratings={};section=None
+    def add(model, rating):
+        ratings[model]=rating if model not in ratings else {}
     for line in text.splitlines():
         # Every section title ends the previous device's section; only a
         # one-word title (the device's model name) opens a rated section.
@@ -81,28 +83,28 @@ def parse_device_ratings(text: str) -> dict:
             section=title.group(1).lower() if title else None;continue
         row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+([\d.]+)\s+(\d+)\s*years\s*@\s*(\d+)',line)
         if section and row:
-            ratings[section]={'symbol':row[1],'unit':'mA/\u00b5m','value':row[2],'years':row[3],
-                              'temperature_c':row[4],'source_row':line.strip()}
+            add(section,{'symbol':row[1],'unit':'mA/\u00b5m','value':row[2],'years':row[3],
+                         'temperature_c':row[4],'source_row':line.strip()})
         elif section and re.search(r'Max\.\s*Current Density\s+is limited by contacts',line):
-            ratings[section]={'limited_by':'contacts','source_row':line.strip()}
+            add(section,{'limited_by':'contacts','source_row':line.strip()})
     return ratings
 
 
-def rated_resistor_bodies(spice_text: str, ratings: dict) -> dict:
-    """Extracted device instances whose model the PDK rates for body current."""
+def rated_resistor_bodies(spice_text: str, ratings: dict, body_models=()) -> dict:
+    """Count extracted resistor bodies identified by the selected models or PDK ratings."""
     found={}
     for line in __import__('_analog_a8_extraction_wrapper').logical_lines(spice_text):
         parts=line.split()
         if not parts or not parts[0].lower().startswith('x'):continue
         model=[p for p in parts if '=' not in p][-1].lower()
-        if model in ratings:
-            entry=found.setdefault(model,{'count':0,'rating':ratings[model]});entry['count']+=1
+        if model in ratings or model in body_models:
+            entry=found.setdefault(model,{'count':0,'rating':ratings.get(model,{})});entry['count']+=1
     return found
 
 
 def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dict, groups: list, *,
-                           transient: bool, saved: dict|None=None) -> list:
-    """Grade each PDK-rated resistor body from its terminals' wire currents.
+                           transient: bool, saved: dict|None=None, body_models=()) -> list:
+    """Grade extracted resistor bodies against their PDK current ratings.
 
     The body's first two pins are its terminals. At a terminal node (with
     every node ideally shorted to it) the current the extracted wire segments
@@ -139,18 +141,47 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
             nodes=parts[1:3]
         for node in nodes:touching[node.lower()].append(parts[0])
     results=[]
+    instances=collections.Counter(parts[0].lower() for parts in lines if parts and parts[0][0].lower()=='x')
     for parts in lines:
         if not parts or not parts[0].lower().startswith('x'):continue
         tokens=[p for p in parts if '=' not in p];model=tokens[-1].lower()
+        if model not in ratings and model not in body_models:continue
         rating=ratings.get(model) or {}
-        if 'value' not in rating:continue
-        params={k.lower():v for k,v in (p.split('=',1) for p in parts if '=' in p)}
-        terminals=[tokens[1].lower(),tokens[2].lower()]
+        if rating.get('limited_by')=='contacts':continue
+        dimensions=[(k.lower(),v) for k,v in (p.split('=',1) for p in parts if '=' in p)
+                    if k.lower() in ('w','m')]
+        params=dict(dimensions)
+        terminals=[node.lower() for node in tokens[1:3]]
         entry={'device':parts[0],'model':model,'terminals':terminals,'rule':rating}
-        width=a7.spice_number(params.get('w',''));multiplier=a7.spice_number(params.get('m','1')) or 1
-        native=(saved or {}).get(parts[0].lower())
-        if native is not None and width and width>0:
-            limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier)))
+        width=a7.spice_number(params.get('w',''))
+        multiplier=a7.spice_number(params.get('m','1'))
+        try:
+            density=float(Fraction(rating['value']))
+        except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):
+            density=None
+        detail=None
+        if instances[parts[0].lower()]!=1 or len(tokens)<4:
+            detail='extracted body instance is invalid or ambiguous'
+        elif density is None or not math.isfinite(density) or density<=0:
+            detail='source resistor body current rating is absent or ambiguous'
+        elif len(params)!=len(dimensions) or any(v is None or not math.isfinite(v) or v<=0
+                                                for v in (width,multiplier)):
+            detail='extracted body width or multiplicity is absent, invalid or ambiguous'
+        else:
+            limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier))) \
+                if math.isfinite(width*1e6*multiplier*density) else math.inf
+            if not math.isfinite(limit) or limit<=0:
+                detail='extracted body current limit is not finite and positive'
+        if detail:
+            results.append({**entry,'status':'NOT_MEASURED','detail':detail})
+            continue
+        instance=parts[0].lower()
+        if instance in (saved or {}):
+            native=saved[instance]
+            if native is None or (not transient and not math.isfinite(native*1000)):
+                results.append({**entry,'status':'NOT_MEASURED',
+                                'detail':'simulator-saved body current is nonfinite or ambiguous'})
+                continue
             entry.update(limit_mA=limit,width_um=width*1e6,m=multiplier,current_source='simulator-saved body current')
             if not transient:
                 current=abs(native)*1000
@@ -182,13 +213,14 @@ def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dic
             currents.append(into)
         if transient:reasons.append('transient body current not saved by the simulator, and parasitic capacitor '
                                     'currents are not in the capture for KCL')
-        if not width or width<=0:reasons.append('device width absent')
         if reasons:
             results.append({**entry,'status':'NOT_MEASURED','detail':'; '.join(dict.fromkeys(reasons))})
             continue
         body=[currents[0],-currents[1]]
         current=max(abs(body[0]),abs(body[1]))*1000
-        limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier)))
+        if not math.isfinite(current):
+            results.append({**entry,'status':'NOT_MEASURED','detail':'body terminal current is nonfinite'})
+            continue
         results.append({**entry,'status':'PASS' if current<=limit else 'FAIL','current_mA':current,
                         'limit_mA':limit,'width_um':width*1e6,'m':multiplier,
                         'terminal_currents_mA':[body[0]*1000,body[1]*1000],
@@ -379,7 +411,7 @@ def material_map(technology: str) -> tuple[dict,set]:
 
 
 class NativeRaw:
-    def __init__(self, path):
+    def __init__(self, path, *, optional_vectors=()):
         self.path=Path(path);header=[]
         compressed=self.path.suffix=='.gz'
         with (gzip.open(self.path,'rb') if compressed else self.path.open('rb')) as stream:
@@ -418,8 +450,9 @@ class NativeRaw:
         if len(variables)!=m or [int(v[0]) for v in variables]!=list(range(m)):
             raise ValueError('native raw variable indices differ')
         self.names=[re.sub(r'^v\((.*)\)$',r'\1',v[1].lower()) for v in variables]
-        if len(set(self.names))!=m:raise ValueError('duplicate native raw vectors')
-        self.index={name:i for i,name in enumerate(self.names)}
+        self.optional_vectors=set(optional_vectors)
+        self.index,self.ambiguous_vectors=_capture_columns(self.names,self.optional_vectors)
+        self.optional_columns=[i for i,name in enumerate(self.names) if name in self.optional_vectors]
         if mode=='Binary:':
             if compressed:
                 self.values=np.frombuffer(memoryview(payload).toreadonly(),dtype='<f8').reshape(n,m)
@@ -441,8 +474,14 @@ class NativeRaw:
 
     def row(self, index=0):
         values=self.values[index]
-        if not np.all(np.isfinite(values)):raise ValueError('nonfinite native waveform value')
-        return {**dict(zip(self.names,map(float,values))),'0':0.0}
+        if not self.finite_rows(values):raise ValueError('nonfinite native waveform value')
+        return {**{name:float(values[i]) for name,i in self.index.items()},
+                **dict.fromkeys(self.ambiguous_vectors,math.nan),'0':0.0}
+
+    def finite_rows(self, values):
+        finite=np.isfinite(values)
+        finite[...,self.optional_columns]=True
+        return np.all(finite,axis=-1)
 
     def take(self, values, names):
         columns=[self.index[name.lower()] if name!='0' else 0 for name in names]
@@ -468,7 +507,7 @@ class NativeRaw:
             t0=np.asarray(times[index:end]);t1=np.asarray(times[index+1:end+1])
             a=np.maximum(t0,start);b=np.minimum(t1,stop);keep=b>a
             x=np.asarray(self.values[index:end])[keep];y=np.asarray(self.values[index+1:end+1])[keep]
-            if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+            if not np.all(self.finite_rows(x)) or not np.all(self.finite_rows(y)):
                 raise ValueError('nonfinite native waveform value')
             yield b[keep]-a[keep],x,y,((a-t0)/(t1-t0))[keep],((b-t0)/(t1-t0))[keep]
 
@@ -515,6 +554,8 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
     columns_left=[raw.index[n.lower()] if n!='0' else 0 for n in left]
     columns_right=[raw.index[n.lower()] if n!='0' else 0 for n in right]
     zero_left=[i for i,n in enumerate(left) if n=='0'];zero_right=[i for i,n in enumerate(right) if n=='0']
+    optional=np.array([a.lower() in raw.optional_vectors and b=='0' for a,b in zip(left,right)],dtype=bool)
+    has_optional=optional.any()
     cache=[0,0,None,None]  # rows [lo, hi), expression values, row finiteness
     def rows(lo,hi):
         if cache[2] is None or lo<cache[0] or hi>cache[1]:
@@ -523,7 +564,10 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
             a=np.array(data[:,columns_left],copy=True);b=np.array(data[:,columns_right],copy=True)
             if zero_left:a[:,zero_left]=0
             if zero_right:b[:,zero_right]=0
-            cache[:]=[lo,top,(a-b)/divisor,np.all(np.isfinite(data),axis=1)]
+            if has_optional:
+                values=a[:,optional]
+                a[:,optional]=np.where(np.isfinite(values),values,np.nan)
+            cache[:]=[lo,top,(a-b)/divisor,raw.finite_rows(data)]
         return cache[2][lo-cache[0]:hi-cache[0]],cache[3][lo-cache[0]:hi-cache[0]]
     for index,which,end in plans:
         state=states[which];start,stop=state['window']
@@ -552,11 +596,12 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
         start,stop=state['window'];total=stop-start
         integral,absolute,square,low,high=(state[k] for k in ('integral','absolute','square','low','high'))
         if not math.isclose(state['duration'],total,rel_tol=1e-12,abs_tol=0):raise ValueError('native waveform window has gaps')
-        if any(np.any(~np.isfinite(value)) for value in (integral,absolute,square,low,high)):
+        finite=np.logical_and.reduce([np.isfinite(value) for value in (integral,absolute,square,low,high)])
+        if np.any(~finite & ~optional):
             raise ValueError('nonfinite integrated native quantity')
         results.append([{'avg':float(integral[i]/total),'abs_avg':float(absolute[i]/total),
                          'rms':float(np.sqrt(square[i]/total)),'min':float(low[i]),'max':float(high[i]),
-                         'peak_abs':float(max(abs(low[i]),abs(high[i])))} for i in range(count)])
+                         'peak_abs':float(max(abs(low[i]),abs(high[i])))} if finite[i] else None for i in range(count)])
     return results
 
 
@@ -603,16 +648,22 @@ def native_capture(record, *, transient):
     return stored
 
 
-def read_op_capture(path: Path) -> dict:
+def _capture_columns(names, optional):
+    duplicates={name for name,count in collections.Counter(names).items() if count>1}
+    if duplicates-optional:raise ValueError('duplicate native raw vectors')
+    return {name:i for i,name in enumerate(names) if name not in duplicates},duplicates
+
+
+def read_op_capture(path: Path, *, optional_vectors=()) -> dict:
     if path.suffix=='.gz':
-        raw=NativeRaw(path)
+        raw=NativeRaw(path,optional_vectors=optional_vectors)
         if raw.plot!='Operating Point' or raw.shape[0]!=1:
             raise ValueError('native OP capture must contain one point')
         return raw.row()
     with path.open('rb') as src:
         binary=b'Binary:' in src.read(4*1024*1024)
     if binary:
-        raw=NativeRaw(path)
+        raw=NativeRaw(path,optional_vectors=optional_vectors)
         if raw.plot!='Operating Point' or raw.shape[0]!=1:
             raise ValueError('native OP capture must contain one point')
         return raw.row()
@@ -622,11 +673,14 @@ def read_op_capture(path: Path) -> dict:
     if not any(re.match(r'^No\. Points:\s*1\s*$',x) for x in lines):
         raise ValueError('native OP capture must contain one point')
     a,b=lines.index('Variables:'),lines.index('Values:')
-    names=[line.split()[1].lower() for line in lines[a+1:b] if line.strip()]
+    names=[re.sub(r'^v\((.*)\)$',r'\1',line.split()[1].lower()) for line in lines[a+1:b] if line.strip()]
     values=[float(line.split()[-1]) for line in lines[b+1:] if line.strip()]
-    if len(names)!=len(values) or not all(math.isfinite(v) for v in values):
+    optional=set(optional_vectors)
+    index,duplicates=_capture_columns(names,optional)
+    if len(names)!=len(values) or any(not math.isfinite(v) for name,v in zip(names,values) if name not in optional):
         raise ValueError('native OP values missing/nonfinite')
-    out={re.sub(r'^v\((.*)\)$',r'\1',name):v for name,v in zip(names,values)}
+    out={name:values[i] for name,i in index.items()}
+    out.update(dict.fromkeys(duplicates,math.nan))
     out['0']=0.0
     return out
 
@@ -1175,6 +1229,13 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         if not corrected or not row['ideal_short']:
             key=(row['node_a'],row['node_b'],row['type'],row['resistance_ohm'])
             bucket[key].append(row)
+    spice_text=raw.read_text()
+    resolver,external=_vector_resolver(project,block,rec,raw) if block is not None else (None,{})
+    posts=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='post.sp']
+    elements=library_body_elements(consume(posts[0]),skip=(raw,)) if len(posts)==1 else {}
+    vectors={inst:vector for inst,(_,vector) in saved_body_vectors(
+        spice_text,resolver.native_prefix,elements).items()} if resolver is not None else {}
+    optional_vectors=set(vectors.values())
     if transient:
         settings_paths=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='settings.json']
         source_settings=_read(settings_paths[0]) if len(settings_paths)==1 else {}
@@ -1192,7 +1253,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             raise ValueError('transient temperature differs from the native transcript')
         ran=(rec.get('source_binding') or {}).get('source_testbench')
         bench=setting.get('testbench')
-        capture=NativeRaw(captures[0])
+        capture=NativeRaw(captures[0],optional_vectors=optional_vectors)
         reset_trace=None
         declared=setting.get('workload') or {}
         executed_workload=analysis.get('workload') or {}
@@ -1256,42 +1317,30 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                         'detail':'producer window differs from the executed deck\'s workload window '
                                  +str(window)},views
         voltages=capture.row()
-        voltage_names=[name for name in capture.names if name!='time']
+        voltage_names=[name for name in capture.names if name!='time' and name not in optional_vectors]
         voltage_stats=dict(zip(voltage_names,window_statistics(capture,window,
                            [(name,'0',1) for name in voltage_names])))
         voltage_stats['0']={'min':0.,'max':0.,'avg':0.,'rms':0.,'peak_abs':0.,'abs_avg':0.}
     else:
-        voltages=read_op_capture(captures[0]);voltage_stats={}
+        voltages=read_op_capture(captures[0],optional_vectors=optional_vectors);voltage_stats={}
     results=[];excluded=collections.Counter();ranges={}
-    resolver,external=_vector_resolver(project,block,rec,raw) if block is not None else (None,{})
-    # These mappings identify each measured native vector and actual SPICE
-    # resistor. Recompute every current from the native capture and circuit.
-    bound=bind_native_resistors(header,geometry_rows,raw.read_text())
+    # Recompute every current from the actual native capture and circuit.
+    bound=bind_native_resistors(header,geometry_rows,spice_text)
     spice={parts[0].lower():(parts[1:3],resistance) for parts,_,resistance in bound}
-    # A rated resistor body whose own current the simulator saved (the
-    # producer's .save cards for the PDK model's body element) is graded from
-    # that native current; the others keep the terminal-KCL path.
-    saved_bodies={}
-    if resolver is not None and device_ratings:
-        posts=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='post.sp']
-        if len(posts)==1:
-            elements={m:e for m,e in library_body_elements(consume(posts[0]),skip=(raw,)).items()
-                      if 'value' in (device_ratings.get(m) or {})}
-            names=set(capture.names) if transient else set(voltages)
-            saved_bodies={inst:vector for inst,(_,vector) in
-                          saved_body_vectors(raw.read_text(),resolver.native_prefix,elements).items()
-                          if vector in names}
     body_currents={}
     if transient:
         if resolver is None:raise ValueError('transient current requires its native hierarchy resolver')
+        saved_bodies={inst:vector for inst,vector in vectors.items() if vector in capture.index}
+        body_currents={inst:None for inst,vector in vectors.items() if vector in capture.ambiguous_vectors}
         expressions=[(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound]
         expressions+=[(vector,'0',1.0) for vector in saved_bodies.values()]
         middle=(window[0]+window[1])/2
         statistics,first,second=window_statistics_many(
             capture,[tuple(window),(window[0],middle),(middle,window[1])],expressions)
         count=len(bound)
-        body_currents={inst:(statistics[count+i],first[count+i],second[count+i])
-                       for i,inst in enumerate(saved_bodies)}
+        for i,inst in enumerate(saved_bodies,count):
+            stats=(statistics[i],first[i],second[i])
+            body_currents[inst]=stats if all(stats) else None
         statistics,first,second=statistics[:count],first[:count],second[:count]
         halves=zip(first,second)
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
@@ -1394,11 +1443,11 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     # The PDK also rates resistor bodies (current per um of width). A body's
     # current is the current its terminal node receives from the extracted
     # wire segments there (KCL); a body not measurable that way is NOT_MEASURED.
-    bodies=rated_resistor_bodies(raw.read_text(),device_ratings or {})
+    bodies=rated_resistor_bodies(spice_text,device_ratings or {},elements)
     if not transient:
-        body_currents={inst:voltages[vector] for inst,vector in saved_bodies.items()}
-    body_results=resistor_body_currents(raw.read_text(),device_ratings or {},segment_currents,
-                                        ideal_groups,transient=transient,saved=body_currents)
+        body_currents={inst:voltages[vector] for inst,vector in vectors.items() if vector in voltages}
+    body_results=resistor_body_currents(spice_text,device_ratings or {},segment_currents,
+                                        ideal_groups,transient=transient,saved=body_currents,body_models=elements)
     states=[r['status'] for r in results]+[b['status'] for b in body_results]
     # No graded wire segment is no interconnect measurement, whatever the bodies show.
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
@@ -1413,8 +1462,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             if numeric_status=='PASS' and rating['qualification_status']=='PASS' and covered
             else 'NOT_MEASURED')
     workload_detail=None if covered else '; '.join(rule.get('not_covered_because') or [])
-    ungraded={m:b for m,b in bodies.items() if 'value' in b['rating']
-              and any(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)}
+    ungraded={m:b for m,b in bodies.items() if any(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)}
     completion_gap = None
     try:
         roles={}
@@ -1466,9 +1514,10 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         roles={};feeds={};feed_ranges={};rail_vectors={};stress={};supply_stats={}
     return {'status':status,'numeric_status':numeric_status,'measurement_status':'PASS',
             'resistor_bodies':bodies,'resistor_body_results':body_results,
-            **({'detail':'resistor bodies the PDK rates are not all graded: '+', '.join(
+            **({'detail':'resistor bodies not fully graded: '+', '.join(
                 f"{m} {sum(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)} of "
-                f"{b['count']} ({b['rating']['symbol']} {b['rating']['value']} mA/\u00b5m)"
+                f"{b['count']} ({b['rating'].get('symbol', 'rating unavailable')}"
+                + (f" {b['rating']['value']} mA/µm)" if 'value' in b['rating'] else ')')
                 for m,b in sorted(ungraded.items()))} if ungraded else {}),
             'receipt':str(receipt_path),'graded_segments':len(results),
             'violations':[r for r in results if r['status']=='FAIL'],

@@ -295,6 +295,12 @@ def _with_body_saves(text: str, block: str, prepared: dict) -> str:
     return text.replace("\n.save all\n", "\n.save all\n" + "".join(c + "\n" for c in cards), 1)
 
 
+def _body_capture_vectors(prepared: dict, resolve, spice_text: str) -> set:
+    elements = em.library_body_elements(prepared["post"], skip=(prepared["raw"],))
+    return {vector for _, vector in em.saved_body_vectors(
+        spice_text, resolve.native_prefix, elements).values()}
+
+
 def _run(project: Path, block: str, work: Path, deck: Path, capture: Path, container: str,
          ngspice_bin: str | None, record: dict, prepared: dict, testbench: Path) -> str | None:
     """Run ngspice on `deck`; returns the native failure detail, if any."""
@@ -400,9 +406,11 @@ def measure(project: Path, block: str, extraction: dict, *, testbench: Path,
                 prepared, testbench) is None:
             raw, geometry = prepared["raw"], prepared["geometry"]
             header, *rows = [json.loads(line) for line in geometry.read_text().splitlines()]
-            resistors = em.bind_native_resistors(header, rows, raw.read_text())
+            spice_text = raw.read_text()
+            resistors = em.bind_native_resistors(header, rows, spice_text)
             resolve, _ = em._vector_resolver(project, block, record, raw)
-            values = em.read_op_capture(capture)
+            values = em.read_op_capture(
+                capture, optional_vectors=_body_capture_vectors(prepared, resolve, spice_text))
             currents = []
             for parts, row, resistance in resistors:
                 a, b = resolve(parts[1]), resolve(parts[2])
@@ -449,10 +457,12 @@ def measure_tran(project: Path, block: str, extraction: dict, *, testbench: Path
                 prepared, testbench) is None:
             raw, geometry = prepared["raw"], prepared["geometry"]
             header, *rows = [json.loads(line) for line in geometry.read_text().splitlines()]
-            resistors = em.bind_native_resistors(header, rows, raw.read_text())
+            spice_text = raw.read_text()
+            resistors = em.bind_native_resistors(header, rows, spice_text)
             resolve, _ = em._vector_resolver(project, block, record, raw)
             expressions = [(resolve(p[1]), resolve(p[2]), r) for p, _, r in resistors]
-            native = em.NativeRaw(capture)
+            native = em.NativeRaw(
+                capture, optional_vectors=_body_capture_vectors(prepared, resolve, spice_text))
             if isinstance((workload or {}).get("reset"), dict):
                 times, values, _ = em._reset_trace(native, record, [str(work / "netgen_reset.log")],
                                                    workload["reset"], geometry,

@@ -187,3 +187,56 @@ def test_e_narrow_tile_bound_needs_this_blocks_own_pass(measured_case, label, do
     assert result['status'] == 'NOT_MEASURED' and result['native_drc_bound_partitions'] == 0, (label, result)
 
 
+
+
+@pytest.mark.parametrize('rating', ['missing', 'empty', 'duplicate'])
+def test_selected_body_model_requires_an_unambiguous_rating(measured_case, rating):
+    project, setting = op_with_body(measured_case, 'XR1 a b b rppd w=0.5u', {VEC: 0.0007})
+    devices = {
+        'missing': '\n'.join(line for line in DEVICES.splitlines() if 'IMRPPD' not in line),
+        'empty': '',
+        'duplicate': DEVICES + '\n' + DEVICES,
+    }[rating]
+    aliases, known = em.material_map(TECH)
+    result, _ = em.grade_case(project, setting, em.parse_process_limits(TABLE), aliases, known,
+                              block='unit', rating_context=em.process_rating_context(TABLE),
+                              device_ratings=em.parse_device_ratings(devices))
+    assert result['status'] == 'NOT_MEASURED'
+    body, = result['resistor_body_results']
+    assert body['status'] == 'NOT_MEASURED'
+    assert 'current_mA' not in body
+
+
+@pytest.mark.parametrize('damage', ['nonfinite', 'duplicate'])
+def test_unusable_optional_op_vector_preserves_wire_violation(measured_case, damage):
+    project, setting, paths = measured_case
+    mapping = json.loads(paths['currents'].read_text())
+    mapping.update(voltage_v=[0.001, 0], current_a=0.001 / 1.0005)
+    put(paths['currents'], json.dumps(mapping) + '\n')
+    extra = {VEC: float('nan')} if damage == 'nonfinite' else {VEC: 0.0, VEC.upper(): 0.0007}
+    op_with_body(measured_case, 'XR1 a b b rppd w=0.5u', extra)
+    capture = paths['capture']
+    capture.write_text(capture.read_text().replace('0.0001', '0.001'))
+    result = grade_b(project, setting)
+    assert result['status'] == 'FAIL'
+    assert len(result['violations']) == 1
+    body, = result['resistor_body_results']
+    assert body['status'] == 'NOT_MEASURED'
+    assert 'current_mA' not in body
+
+
+def test_nonfinite_transient_body_current_preserves_other_body_violation(tmp_path):
+    one, two = VEC, VEC.replace('xr1', 'xr2')
+    capture = tmp_path / 'tran.raw'
+    data = np.array([[0, 0.0007, 0.], [1, 0.0007, np.nan], [2, 0.0007, 0.]], dtype='<f8')
+    capture.write_bytes(('Plotname: Transient Analysis\nFlags: real\nNo. Variables: 3\n'
+                         'No. Points: 3\nVariables:\n0 time time\n'
+                         f'1 {one} current\n2 {two} current\nBinary:\n').encode() + data.tobytes())
+    native = em.NativeRaw(capture, optional_vectors={one, two})
+    windows = [(0, 2), (0, 1), (1, 2)]
+    stats = em.window_statistics_many(native, windows, [(one, '0', 1), (two, '0', 1)])
+    assert all(window[0]['avg'] == pytest.approx(0.0007) and window[1] is None for window in stats)
+    results = em.resistor_body_currents('XR1 a b b rppd w=0.5u\nXR2 c d d rppd w=0.5u\n',
+                                       em.parse_device_ratings(DEVICES), {}, [], transient=True,
+                                       saved={'xr1': [window[0] for window in stats], 'xr2': None})
+    assert [body['status'] for body in results] == ['FAIL', 'NOT_MEASURED']
