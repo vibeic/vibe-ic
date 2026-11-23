@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import shutil
 import subprocess
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -103,6 +104,45 @@ def test_native_fresh_formal_author_fragment_keeps_false_properties_failing(tmp_
         assert result["metrics"]["unproved_required_properties"] > 0
     else:
         assert result["metrics"]["unproved_required_properties"] == 0
+
+
+def test_independent_formal_decks_share_slots_and_keep_native_failure(tmp_path, monkeypatch):
+    decks = [tmp_path / "first.sby", tmp_path / "second.sby"]
+    config = "[options]\nmode prove\ndepth 8\n[engines]\nabc pdr\n"
+    for deck in decks:
+        deck.write_text(config)
+    output = tmp_path / "native"
+    output.mkdir()
+    together = Barrier(2, timeout=5)
+    monkeypatch.setattr("flow_native_adapters.container_cpus", lambda: 2)
+
+    def run(self, argv, cwd=None):
+        if argv[1] in {"--dumptasks", "--dumpcfg"}:
+            stdout = "" if argv[1] == "--dumptasks" else config
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+        if argv[0] == "yosys":
+            Path(argv[-1].rsplit('"', 2)[1]).write_text('{"modules": {}}')
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert self.sby_jobs == 1
+        together.wait()
+        work = argv[3]
+        (work / "model").mkdir(parents=True)
+        (work / "model/design.il").touch()
+        (work / "config.sby").write_text(config)
+        failed = argv[-1] == decks[0]
+        (work / "status").write_text("FAIL 2 0" if failed else "PASS 0 0")
+        rc = 2 if failed else 0
+        log = self.directory / "command_1.log"
+        log.touch()
+        self.records.append({"exit_code": rc, "log": str(log)})
+        return subprocess.CompletedProcess(argv, rc, "", "")
+
+    monkeypatch.setattr(Commands, "run", run)
+    result = formal(tmp_path, output, {"properties": decks, "x_after_reset": False}, Commands(output))
+    assert result["exit_code"] == 2
+    assert [(row["deck"], row["status"]) for row in result["native_steps"]] == [
+        ("first.sby", "FAIL"), ("second.sby", "PASS")]
+    assert result["metrics"]["unproved_required_properties"] == 1
 
 
 @pytest.mark.parametrize("clock,set_level,reset_level", [

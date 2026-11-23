@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -57,7 +61,8 @@ def _without_yosys_define(arguments):
 
 
 class Commands:
-    def __init__(self, directory):
+    def __init__(self, directory, *, sby_jobs=None):
+        self.sby_jobs = sby_jobs
         self.directory = directory
         self.records = []
         self.seconds = 0.0
@@ -82,7 +87,7 @@ class Commands:
             if "--yosys" not in argv:
                 argv[1:1] = ["--yosys", shutil.which("yosys") or "yosys"]
             if not any(arg in ("-j", "--jobs") or arg.startswith("-j") for arg in argv[1:]):
-                argv[1:1] = ["-j", str(container_cpus())]
+                argv[1:1] = ["-j", str(self.sby_jobs or container_cpus())]
         log = self.directory / f"command_{len(self.records) + 1}.log"
         input_stream = tempfile.TemporaryFile() if input_text is not None else None
         signals = {"output": True, "cpu": True, "io": True}
@@ -954,6 +959,35 @@ def clock_model_of_netlist(modules):
                   "latch, memory or global-clock state; the clock is not read as data")
 
 
+@dataclass
+class _FormalTaskEvidence:
+    subject: dict
+    statuses: list = field(default_factory=list)
+    covers: list = field(default_factory=list)
+    reports: list = field(default_factory=list)
+    required: list = field(default_factory=list)
+    observed: list = field(default_factory=list)
+    native_steps: list = field(default_factory=list)
+    scope: list = field(default_factory=list)
+    proof_scopes: list = field(default_factory=list)
+    frontend_failures: set = field(default_factory=set)
+    unmodeled_inputs: set = field(default_factory=set)
+    binding_gaps: dict = field(default_factory=dict)
+    accounted: list = field(default_factory=list)
+
+
+def _single_slot_sby(config):
+    """Keep multi-process and time-limited tasks on their original SBY budget."""
+    options = sby_options(config)
+    if len(options["engines"]) != 1:
+        return False
+    if re.search(r"(?m)^\s*(?:timeout|autotune)\b|^\[autotune\]", config):
+        return False
+    engine = options["engines"][0].split()
+    return (options["mode"] == "prove" and engine == ["abc", "pdr"]
+            or options["mode"] in {"bmc", "cover"} and engine[0] == "smtbmc")
+
+
 def formal(project, directory, tool, commands):
     from formal_property_run import (
         _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read, resolve_include_headers,
@@ -1025,15 +1059,14 @@ def formal(project, directory, tool, commands):
     deck_names = Counter(path.name for path in paths)
     statuses, covers, reports, required, observed, native_steps, scope, proof_scopes = [], [], [], [], [], [], [], []
     frontend_failures = set()
-    unmodeled_inputs = set()
-    task_parameters, binding_gaps = {}, {}
+    binding_gaps = {}
     accounted = []
     clock_models = []
 
-    def cover_model(output, key, options, *, inspect_only=False):
+    def cover_model(output, key, options, commands, task_parameters, evidence, *, inspect_only=False):
         model, cells = output / "model/design.il", output / "model/cover_inputs.json"
         if not model.is_file():
-            native_steps.append({"name": key + ".Cover.Input", "ran": False,
+            evidence.native_steps.append({"name": key + ".Cover.Input", "ran": False,
                 "exit_code": None, "status": "NOT_MEASURED", "detail": "The native formal model is absent."})
             return None
         parameter_view = output / "model/parameter_values.il"
@@ -1041,16 +1074,16 @@ def formal(project, directory, tool, commands):
                              if task_parameters else "")
         compiled = commands.run(["yosys", "-Q", "-T", "-p",
             f"read_rtlil {_word(model)}; {parameter_command}write_json {_word(cells)}"])
-        reports.append(cells)
+        evidence.reports.append(cells)
         if compiled is None or compiled.returncode or not cells.is_file():
-            native_steps.append({"name": key + ".Cover.Input", "ran": compiled is not None,
+            evidence.native_steps.append({"name": key + ".Cover.Input", "ran": compiled is not None,
                 "exit_code": compiled.returncode if compiled is not None else None, "status": "NOT_MEASURED"})
             return None
         if task_parameters:
             binding = sby_parameter_binding(output, task_parameters)
-            reports.extend([parameter_view, *map(Path, binding["references"])])
+            evidence.reports.extend([parameter_view, *map(Path, binding["references"])])
             if not binding["matched"]:
-                binding_gaps[key] = binding
+                evidence.binding_gaps[key] = binding
                 return None
         conditional, assertions, explicit, subjects = [], 0, 0, set()
         modules = json.loads(cells.read_text())["modules"]
@@ -1069,9 +1102,9 @@ def formal(project, directory, tool, commands):
                             missing.append(f"{module}.{name}: {lost}/{len(wire['bits'])} {kind} bits lack native free-input drivers")
         if missing:
             detail = "Native formal model lost declared free inputs: " + "; ".join(missing)
-            unmodeled_inputs.add(key)
-            scope.append(detail)
-            native_steps.append({"name": key + ".Cover.Input", "ran": True,
+            evidence.unmodeled_inputs.add(key)
+            evidence.scope.append(detail)
+            evidence.native_steps.append({"name": key + ".Cover.Input", "ran": True,
                 "exit_code": compiled.returncode, "status": "NOT_MEASURED", "detail": detail})
             return None
         if inspect_only:
@@ -1090,10 +1123,10 @@ def formal(project, directory, tool, commands):
                         conditional.append(module + "/" + name)
                 elif kind == "cover":
                     explicit += 1
-        proof_scopes.append({"task": key, "harness_modules": sorted(modules), "subjects": sorted(subjects),
+        evidence.proof_scopes.append({"task": key, "harness_modules": sorted(modules), "subjects": sorted(subjects),
             "proves_declared_top": (authored.get("proves_declared_top") is True if authored else
                                     bool(declared_top and declared_top in subjects))})
-        scope.append(f"{key}: {assertions} native assertions, {len(conditional)} conditional enables, {explicit} existing covers.")
+        evidence.scope.append(f"{key}: {assertions} native assertions, {len(conditional)} conditional enables, {explicit} existing covers.")
         if not conditional and not explicit:
             return assertions
         selected, deck = output / "cover_inputs.txt", output / "cover.sby"
@@ -1113,21 +1146,208 @@ def formal(project, directory, tool, commands):
         status_file = destination / "status"
         words = status_file.read_text().split() if status_file.is_file() else []
         status = words[0] if words else ""
-        covers.append(status)
-        required.append(key + ":cover")
+        evidence.covers.append(status)
+        evidence.required.append(key + ":cover")
         cover_config = destination / "config.sby"
         budget = sby_budget_detail(status, cover_config.read_text() if cover_config.is_file() else deck.read_text())
         if status == "PASS":
-            observed.append(key + ":cover")
-        native_steps.append({"name": key + ".Cover", "ran": result is not None,
+            evidence.observed.append(key + ":cover")
+        evidence.native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
             "status": status if status == "PASS" else "NOT_MEASURED",
             **({"detail": budget, "unqualified_native_status": status} if budget else {}),
-            "deck": deck_name, "deck_path": deck_path, "task": task, "mode": "cover",
+            **evidence.subject, "mode": "cover",
             "model": str(cells), "status_file": str(status_file),
             "property_xml": str(destination / "cover.xml")})
-        reports.extend([cells, selected, deck, *sorted(destination.rglob("status"))])
+        evidence.reports.extend([cells, selected, deck, *sorted(destination.rglob("status"))])
         return assertions
+
+    def run_task(source, deck_name, deck_path, task, output, task_source, task_args, task_parameters, commands):
+        key = f"{deck_name}:{task}"
+        evidence = _FormalTaskEvidence(subject={"deck": deck_name, "deck_path": deck_path, "task": task})
+        evidence.required.append(key)
+        first_read = len(commands.records)
+        completed = commands.run(["sby", "-f", "-d", output, task_source, *task_args], cwd=source.parent)
+        if completed is None:
+            return None
+        config = output / "config.sby"
+        if frontend_aborted_the_read(completed.stdout + completed.stderr) and config.is_file():
+            body = config.read_text()
+            original_body = body
+            reads = list(re.finditer(r"(?m)^read_verilog[ \t]+-formal[ \t]+-sv[ \t]+([^\n]+)", body))
+            converted = None
+            read_error = ""
+            if len(reads) == 1:
+                arguments = shlex.split(reads[0][1])
+                sources = [output / "src" / path for path in arguments
+                           if (output / "src" / path).is_file()]
+                supplied = staged_rtl_sources(project)
+                for header in resolve_include_headers(sources, [output / "src", source.parent,
+                        *(path.parent for path in sources), *(path.parent for path in supplied)]):
+                    destination = output / "src" / header.name
+                    if not destination.exists():
+                        shutil.copyfile(header, destination)
+                        evidence.reports.append(destination)
+                argv = ["sv2v", "--exclude=Assert", "--exclude=SeverityTask",
+                        "-DFORMAL", "-DYOSYS", "-I.", *arguments]
+                converted = commands.run(argv, cwd=output / "src")
+                if converted is not None and converted.returncode:
+                    read_error = next(iter((converted.stderr or converted.stdout).strip().splitlines()), "")
+            if converted is not None and converted.returncode == 0:
+                lowered = output / "sv_frontend.v"
+                lowered.write_text(converted.stdout)
+                body = body[:reads[0].start()] + "read_verilog -formal -sv " + _word(lowered) + body[reads[0].end():]
+                body = body.replace("[files]\n", "[files]\n" + str(lowered) + "\n", 1)
+                retry = output / "sv_frontend.sby"
+                retry.write_text(body)
+                destination = output / "sv_frontend"
+                alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
+                if alternate is not None:
+                    evidence.frontend_failures.add(0)
+                    evidence.reports.extend([lowered, retry, output / "status"])
+                    output, completed = destination, alternate
+            missing_include = converted is not None and "Could not find file" in converted.stdout + converted.stderr
+            if len(reads) == 1 and not missing_include and not (output / "model/design.il").is_file():
+                top_match = re.search(r"(?m)^(?:prep|hierarchy)\b[^\n]*[ \t]-top[ \t]+(\S+)", original_body)
+                # Delays are ignored as read_verilog ignores them (OpenTitan's
+                # ASSERT_INIT_NET waits #1ps in an initial block).
+                native_read = "read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL "
+                if top_match:
+                    native_read += "--top " + top_match[1] + " "
+                native_read += "-I " + _word(config.parent / "src") + " "
+                free_inputs = ("\nsetundef -undriven -anyseq a:anyseq>0"
+                               "\nsetundef -anyseq a:anyseq>0 %ci1 t:$buf %i"
+                               "\nsetundef -undriven -anyconst a:anyconst>0"
+                               "\nsetundef -anyconst a:anyconst>0 %ci1 t:$buf %i")
+                # The deck's own defines first; if they select YOSYS macro
+                # bodies that slang cannot elaborate, the standard bodies once.
+                attempts = [("slang_frontend", reads[0][1])]
+                if _without_yosys_define(reads[0][1]) != reads[0][1].rstrip():
+                    attempts.append(("slang_frontend_standard", _without_yosys_define(reads[0][1])))
+                for name, arguments in attempts:
+                    retry = config.parent / f"{name}.sby"
+                    retry.write_text(original_body[:reads[0].start()] + native_read + arguments
+                                     + free_inputs + original_body[reads[0].end():])
+                    destination = config.parent / name
+                    retry_index = len(commands.records)
+                    alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
+                    if alternate is None:
+                        break
+                    evidence.frontend_failures.update(range(retry_index - first_read))
+                    evidence.reports.extend([retry, output / "status"])
+                    output, completed = destination, alternate
+                    if (output / "model/design.il").is_file():
+                        break
+            if not (output / "model/design.il").is_file():
+                errors = [line for line in (completed.stdout + completed.stderr).splitlines()
+                          if "ERROR:" in line or "error:" in line or "Source line " in line]
+                evidence.scope.append(" ".join(part for part in [read_error, *errors[:2]] if part))
+        native = sorted(output.rglob("status"))
+        config = output / "config.sby"
+        word = (output / "status").read_text().strip().split() if (output / "status").is_file() else []
+        status = word[0] if word else ""
+        mode = ""
+        body = ""
+        if config.is_file():
+            body = config.read_text()
+            mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
+            mode = mode_match[1] if mode_match else ""
+        budget = None if status in {"PASS", "FAIL"} else sby_budget_detail(
+            status, config.read_text() if config.is_file() else "")
+        row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
+               "exit_code": completed.returncode,
+               "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+               **({"detail": budget} if budget else {}),
+               **evidence.subject, "mode": mode,
+               "model": str(output / "model/cover_inputs.json"),
+               "status_file": str(output / "status"),
+               "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
+        evidence.native_steps.append(row)
+        if mode in {"prove", "bmc"}:
+            options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)
+            assertions = cover_model(output, key, options[1] if options else "mode cover\n",
+                                     commands, task_parameters, evidence)
+            if assertions is None and (status == "PASS" or key in evidence.unmodeled_inputs):
+                status = "NOT_MEASURED"
+                row["status"] = status
+                row["detail"] = ("The native model lacks declared free inputs." if key in evidence.unmodeled_inputs
+                                 else "The native formal model's cover targets could not be read.")
+            if key in evidence.binding_gaps:
+                row["unqualified_native_status"] = word[0] if word else ""
+                row["parameter_binding"] = evidence.binding_gaps[key]
+                status = row["status"] = "NOT_MEASURED"
+                row["detail"] = "The native proof model does not retain the selected parameter values."
+                evidence.scope.append(row["detail"])
+            if mode == "prove":
+                evidence.statuses.append(status)
+        elif mode == "cover":
+            if status == "FAIL":
+                row.update(status="NOT_MEASURED", unqualified_native_status="FAIL",
+                           detail=sby_budget_detail("FAIL", body))
+            cover_model(output, key, "", commands, task_parameters, evidence, inspect_only=True)
+            if key in evidence.unmodeled_inputs:
+                status = "NOT_MEASURED"
+                row["status"] = status
+                row["detail"] = "The native model lacks declared free inputs."
+            if key in evidence.binding_gaps:
+                row["unqualified_native_status"] = word[0] if word else ""
+                row["parameter_binding"] = evidence.binding_gaps[key]
+                status = row["status"] = "NOT_MEASURED"
+                row["detail"] = "The native proof model does not retain the selected parameter values."
+            evidence.covers.append(status)
+        evidence.accounted.append({"task": key, "deck": deck_path, "task_name": task, "qualified_status": row["status"],
+                          "output": output, "model": output / "model/cover_inputs.json",
+                          "config": config.read_text() if config.is_file() else ""})
+        if status in {"PASS", "FAIL"}:
+            evidence.observed.append(key)
+        evidence.reports.extend(native)
+        return evidence
+
+    prepared_tasks = []
+    cpu_budget = container_cpus()
+
+    def in_slot(prepared):
+        output, run_task, _ = prepared
+        task_log_dir = output.with_name(output.name + "_commands")
+        task_log_dir.mkdir(exist_ok=True)
+        task_commands = Commands(task_log_dir, sby_jobs=1)
+        return run_task(task_commands), task_commands
+
+    def collect(evidence, task_commands, offset):
+        if task_commands is not commands:
+            commands.records.extend(task_commands.records)
+            commands.seconds += task_commands.seconds
+        if evidence is None:
+            return False
+        frontend_failures.update(offset + idx for idx in evidence.frontend_failures)
+        statuses.extend(evidence.statuses)
+        covers.extend(evidence.covers)
+        reports.extend(evidence.reports)
+        required.extend(evidence.required)
+        observed.extend(evidence.observed)
+        native_steps.extend(evidence.native_steps)
+        scope.extend(evidence.scope)
+        proof_scopes.extend(evidence.proof_scopes)
+        accounted.extend(evidence.accounted)
+        binding_gaps.update(evidence.binding_gaps)
+        return True
+
+    def finish_tasks():
+        # Keep each deck's authored engine scheduling for tasks that may use more
+        # than one slot internally. Single-slot tasks use disjoint SBY workdirs.
+        for parallel, group in groupby(prepared_tasks, key=lambda prepared: prepared[-1]):
+            batch = list(group)
+            if parallel and min(cpu_budget, len(batch)) > 1:
+                with ThreadPoolExecutor(max_workers=min(cpu_budget, len(batch))) as pool:
+                    for evidence, task_commands in pool.map(in_slot, batch):
+                        if not collect(evidence, task_commands, len(commands.records)):
+                            return False
+            else:
+                for _, run_task, _ in batch:
+                    offset = len(commands.records)
+                    if not collect(run_task(commands), commands, offset):
+                        return False
+        return True
 
     for index, source in enumerate(paths):
         deck_path = source.relative_to(project).as_posix() if source.is_relative_to(project) else str(source)
@@ -1153,8 +1373,10 @@ def formal(project, directory, tool, commands):
                 reports.append(native_source)
         listing = commands.run(["sby", "--dumptasks", native_source], cwd=source.parent)
         if listing is None:
+            finish_tasks()
             return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
         if listing.returncode:
+            finish_tasks()
             result = commands.result(reports=reports, detail="SymbiYosys could not read its task input.")
             result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": True,
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
@@ -1180,10 +1402,9 @@ def formal(project, directory, tool, commands):
                 native_source.write_text(body)
                 if native_source not in reports:
                     reports.append(native_source)
-        for task_index, task in enumerate(listing.stdout.split() or [""]):
-            key = f"{deck_name}:{task}"
-            required.append(key)
-            output = directory / f"proof_{index + 1}_{task_index + 1}"
+        unresolved_task = None
+        tasks = listing.stdout.split() or [""]
+        for task_index, task in enumerate(tasks):
             task_source = native_source
             task_args = [task] if task else []
             task_parameters = {}
@@ -1193,152 +1414,37 @@ def formal(project, directory, tool, commands):
                 if parameters:
                     task_parameters[top] = parameters
                 return parameters
-            if bind_parameters:
+
+            resolved = None
+            if bind_parameters or (cpu_budget > 1 and (len(tasks) > 1 or len(paths) > 1)):
+                lookup = len(commands.records)
                 resolved = commands.run(["sby", "--dumpcfg", native_source, *task_args], cwd=source.parent)
+            if bind_parameters:
                 if resolved is None or resolved.returncode:
-                    result = commands.result(reports=reports, detail="SymbiYosys could not resolve its task input.")
-                    result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": resolved is not None,
-                        "exit_code": resolved.returncode if resolved is not None else None,
-                        "status": "NOT_MEASURED"}]
-                    return result
+                    unresolved_task = {"name": "SymbiYosys.Input", "ran": resolved is not None,
+                        "exit_code": resolved.returncode if resolved is not None else None, "status": "NOT_MEASURED"}
+                    break
                 task_source = directory / f"native_input_{index + 1}_{task_index + 1}.sby"
                 task_source.write_text(bind_sby_parameters(resolved.stdout,
                     selected_parameters, native=runtime_parameters, capture_parameters=True))
                 reports.append(task_source)
                 task_args = []
-            first_read = len(commands.records)
-            completed = commands.run(["sby", "-f", "-d", output, task_source, *task_args], cwd=source.parent)
-            if completed is None:
-                return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
-            config = output / "config.sby"
-            if frontend_aborted_the_read(completed.stdout + completed.stderr) and config.is_file():
-                body = config.read_text()
-                original_body = body
-                reads = list(re.finditer(r"(?m)^read_verilog[ \t]+-formal[ \t]+-sv[ \t]+([^\n]+)", body))
-                converted = None
-                read_error = ""
-                if len(reads) == 1:
-                    arguments = shlex.split(reads[0][1])
-                    sources = [output / "src" / path for path in arguments
-                               if (output / "src" / path).is_file()]
-                    supplied = staged_rtl_sources(project)
-                    for header in resolve_include_headers(sources, [output / "src", source.parent,
-                            *(path.parent for path in sources), *(path.parent for path in supplied)]):
-                        destination = output / "src" / header.name
-                        if not destination.exists():
-                            shutil.copyfile(header, destination)
-                            reports.append(destination)
-                    argv = ["sv2v", "--exclude=Assert", "--exclude=SeverityTask",
-                            "-DFORMAL", "-DYOSYS", "-I.", *arguments]
-                    converted = commands.run(argv, cwd=output / "src")
-                    if converted is not None and converted.returncode:
-                        read_error = next(iter((converted.stderr or converted.stdout).strip().splitlines()), "")
-                if converted is not None and converted.returncode == 0:
-                    lowered = output / "sv_frontend.v"
-                    lowered.write_text(converted.stdout)
-                    body = body[:reads[0].start()] + "read_verilog -formal -sv " + _word(lowered) + body[reads[0].end():]
-                    body = body.replace("[files]\n", "[files]\n" + str(lowered) + "\n", 1)
-                    retry = output / "sv_frontend.sby"
-                    retry.write_text(body)
-                    destination = output / "sv_frontend"
-                    alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
-                    if alternate is not None:
-                        frontend_failures.add(first_read)
-                        reports.extend([lowered, retry, output / "status"])
-                        output, completed = destination, alternate
-                missing_include = converted is not None and "Could not find file" in converted.stdout + converted.stderr
-                if len(reads) == 1 and not missing_include and not (output / "model/design.il").is_file():
-                    top_match = re.search(r"(?m)^(?:prep|hierarchy)\b[^\n]*[ \t]-top[ \t]+(\S+)", original_body)
-                    # Delays are ignored as read_verilog ignores them (OpenTitan's
-                    # ASSERT_INIT_NET waits #1ps in an initial block).
-                    native_read = "read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL "
-                    if top_match:
-                        native_read += "--top " + top_match[1] + " "
-                    native_read += "-I " + _word(config.parent / "src") + " "
-                    free_inputs = ("\nsetundef -undriven -anyseq a:anyseq>0"
-                                   "\nsetundef -anyseq a:anyseq>0 %ci1 t:$buf %i"
-                                   "\nsetundef -undriven -anyconst a:anyconst>0"
-                                   "\nsetundef -anyconst a:anyconst>0 %ci1 t:$buf %i")
-                    # The deck's own defines first; if they select YOSYS macro
-                    # bodies that slang cannot elaborate, the standard bodies once.
-                    attempts = [("slang_frontend", reads[0][1])]
-                    if _without_yosys_define(reads[0][1]) != reads[0][1].rstrip():
-                        attempts.append(("slang_frontend_standard", _without_yosys_define(reads[0][1])))
-                    for name, arguments in attempts:
-                        retry = config.parent / f"{name}.sby"
-                        retry.write_text(original_body[:reads[0].start()] + native_read + arguments
-                                         + free_inputs + original_body[reads[0].end():])
-                        destination = config.parent / name
-                        retry_index = len(commands.records)
-                        alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
-                        if alternate is None:
-                            break
-                        frontend_failures.update(range(first_read, retry_index))
-                        reports.extend([retry, output / "status"])
-                        output, completed = destination, alternate
-                        if (output / "model/design.il").is_file():
-                            break
-                if not (output / "model/design.il").is_file():
-                    errors = [line for line in (completed.stdout + completed.stderr).splitlines()
-                              if "ERROR:" in line or "error:" in line or "Source line " in line]
-                    scope.append(" ".join(part for part in [read_error, *errors[:2]] if part))
-            native = sorted(output.rglob("status"))
-            config = output / "config.sby"
-            word = (output / "status").read_text().strip().split() if (output / "status").is_file() else []
-            status = word[0] if word else ""
-            mode = ""
-            if config.is_file():
-                body = config.read_text()
-                mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
-                mode = mode_match[1] if mode_match else ""
-            budget = None if status in {"PASS", "FAIL"} else sby_budget_detail(
-                status, config.read_text() if config.is_file() else "")
-            row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
-                   "exit_code": completed.returncode,
-                   "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
-                   **({"detail": budget} if budget else {}),
-                   "deck": deck_name, "deck_path": deck_path, "task": task, "mode": mode,
-                   "model": str(output / "model/cover_inputs.json"),
-                   "status_file": str(output / "status"),
-                   "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
-            native_steps.append(row)
-            if mode in {"prove", "bmc"}:
-                options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)
-                assertions = cover_model(output, key, options[1] if options else "mode cover\n")
-                if assertions is None and (status == "PASS" or key in unmodeled_inputs):
-                    status = "NOT_MEASURED"
-                    row["status"] = status
-                    row["detail"] = ("The native model lacks declared free inputs." if key in unmodeled_inputs
-                                     else "The native formal model's cover targets could not be read.")
-                if key in binding_gaps:
-                    row["unqualified_native_status"] = word[0] if word else ""
-                    row["parameter_binding"] = binding_gaps[key]
-                    status = row["status"] = "NOT_MEASURED"
-                    row["detail"] = "The native proof model does not retain the selected parameter values."
-                    scope.append(row["detail"])
-                if mode == "prove":
-                    statuses.append(status)
-            elif mode == "cover":
-                if status == "FAIL":
-                    row.update(status="NOT_MEASURED", unqualified_native_status="FAIL",
-                               detail=sby_budget_detail("FAIL", body))
-                cover_model(output, key, "", inspect_only=True)
-                if key in unmodeled_inputs:
-                    status = "NOT_MEASURED"
-                    row["status"] = status
-                    row["detail"] = "The native model lacks declared free inputs."
-                if key in binding_gaps:
-                    row["unqualified_native_status"] = word[0] if word else ""
-                    row["parameter_binding"] = binding_gaps[key]
-                    status = row["status"] = "NOT_MEASURED"
-                    row["detail"] = "The native proof model does not retain the selected parameter values."
-                covers.append(status)
-            accounted.append({"task": key, "deck": deck_path, "task_name": task, "qualified_status": row["status"],
-                              "output": output, "model": output / "model/cover_inputs.json",
-                              "config": config.read_text() if config.is_file() else ""})
-            if status in {"PASS", "FAIL"}:
-                observed.append(key)
-            reports.extend(native)
+            elif resolved is not None and resolved.returncode:
+                # This lookup only decides whether the task can share CPU slots.
+                frontend_failures.add(lookup)
+            output = directory / f"proof_{index + 1}_{task_index + 1}"
+            parallel = resolved is not None and not resolved.returncode and _single_slot_sby(resolved.stdout)
+            invocation = partial(run_task, source, deck_name, deck_path, task, output,
+                                 task_source, task_args, task_parameters)
+            prepared_tasks.append((output, invocation, parallel))
+
+        if unresolved_task:
+            finish_tasks()
+            result = commands.result(reports=reports, detail="SymbiYosys could not resolve its task input.")
+            result["native_steps"] = [unresolved_task]
+            return result
+    if not finish_tasks():
+        return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
     from formal_x_after_reset import KEY, prove as prove_x_after_reset
     # The security rows count only their own property decks; the generic RTL
     # reset proof is the formal verification row's measurement.
