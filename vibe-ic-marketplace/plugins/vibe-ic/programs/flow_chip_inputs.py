@@ -1479,6 +1479,13 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
         defines=defines, include_dirs=include_dirs)
     if blackbox is not None:
         result["EXTRA_VERILOG_MODELS"] = [*(result.get("EXTRA_VERILOG_MODELS") or []), str(blackbox)]
+    # LibreLane places a chip BTerm only for a listed master/pin. A supplemental
+    # track joiner may have a proved bond even when the PDK list omits its master.
+    joiner_terminals = [f"{entry['master']}/{entry['terminal']}" for entry in chosen.values()
+                        if entry.get("derivation", {}).get("ring_track_join")]
+    if joiner_terminals:
+        result["PAD_PLACE_IO_TERMINALS"] = list(dict.fromkeys(
+            [*(native.get("PAD_PLACE_IO_TERMINALS") or []), *joiner_terminals]))
     result.update(DESIGN_NAME=top, VERILOG_FILES=[*core_config["VERILOG_FILES"], str(wrapper)],
                   FP_SIZING="absolute", DIE_AREA=die, CORE_AREA=core,
                   PAD_EDGE_SPACING=native["PAD_EDGE_SPACING"],
