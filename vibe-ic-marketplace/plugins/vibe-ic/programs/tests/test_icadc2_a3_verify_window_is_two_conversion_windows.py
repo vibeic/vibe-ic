@@ -146,13 +146,21 @@ def test_a_record_already_shorter_than_the_window_is_left_alone():
 
 # ── the claim A3 makes must not change ───────────────────────────────────
 
-def test_the_rails_verdict_vocabulary_is_unchanged():
-    """The bound changes the SPAN, never what A3 asserts over it."""
-    src = open(os.path.join(_HERE, "analog_a3_netlist_emit.py"),
-               encoding="utf-8").read()
-    for verdict in ("CONVERGED", "DID_NOT_CONVERGE",
-                    "DC_OP_NODE_ABOVE_RAIL", "TRAN_NODE_OUTSIDE_RAIL"):
-        assert '"%s"' % verdict in src, verdict
+def test_the_rails_questions_are_still_asked_over_the_bounded_span():
+    """The bound changes the SPAN, never what A3 asks over it: convergence and
+    the operating point's rail excursions. Since 047ad829a8 (owner ruling on
+    uncited plugin margins, 2026-11-13) the excursion is reported as an
+    observation (rail_invariant OBSERVED) rather than a refusal verdict, so
+    assert the measurement itself, not a word in the source."""
+    table = ("Node                                   Voltage\n"
+             "----                                   -------\n"
+             "vdd                                        1.2\n"
+             "xdut.vo1                                  3.34\n"
+             "xdut.vint                                 0.60\n")
+    assert a3.dc_op_rail_excursions(table, 1.2) == [("xdut.vo1", 3.34)]
+    assert a3.dc_op_rail_excursions(table.replace("3.34", "1.03"), 1.2) == []
+    # No supply to judge against is "not checked", never "clean".
+    assert a3.dc_op_rail_excursions(table, None) == []
 
 
 def test_a3_still_does_not_decode_the_bitstream():
