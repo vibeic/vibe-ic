@@ -111,6 +111,7 @@ def test_final_flow_passes_document_capture_intent_to_the_producer(
     chain = {"scan_enable": "se", "scan_in": "si", "scan_out": "so", "clock": "clk"}
     monkeypatch.setattr(flow_dft_steps, "scan_intent",
         lambda project: (chain, {"signal": signal, "shift_value": inactive}))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
     monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks", lambda project:
         [] if target is None else [{"missing": False, "limit": {"min": target}}])
     calls = []

@@ -27,7 +27,7 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_in": "sin", "scan_out": "sout", "scan_enable": "shift", "clock": "clk"}],
-        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}, "functional_values": {"shift": 0}}}}))
     if declared is not None:
         (docs / "L22_VERIFICATION_PLAN.json").write_text(json.dumps({"fields": {"coverage_goals": [{
             "name": "Stuck-at fault coverage", "target_pct": declared, "signoff_gate": True}]}}))
@@ -143,6 +143,7 @@ def test_final_atpg_empty_fill_uses_existing_native_pg_exemption(tmp_path, monke
         {"clock": "clk", "scan_in": "sin", "scan_out": "sout", "scan_enable": "shift",
          "metadata": {"order": ["stage0"]}},
         {"signal": "rst", "shift_value": 0}))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
     # This adapter test supplies the existing native reader's result; the retained
     # SPM run independently exercises the real OpenDB MTerm roles.
     def native_chain(database, config, controls):
@@ -178,7 +179,7 @@ def test_stuck_at_leaves_transition_generation_to_its_native_owner(tmp_path):
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_in": "sin", "scan_out": "q", "scan_enable": "shift", "clock": "clk"}],
-        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}, "functional_values": {"shift": 0}}}}))
     netlist = tmp_path / "native.v"
     netlist.write_text("module unit(clk,rst,sin,shift,d,q);\ninput clk,rst,sin,shift,d;\noutput q;\nwire state;\nDFF ff(.CLK(clk),.D(d),.Q(state));\nBUF b(.A(state),.Y(q));\nendmodule\n")
     model = tmp_path / "cells.v"

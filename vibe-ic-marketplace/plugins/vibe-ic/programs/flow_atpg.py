@@ -128,7 +128,138 @@ def coverage_target(project, metric):
     return max(targets) if targets else None
 
 
-def _capture_controls(project, clock=None):
+class _CaptureLevelUndeclared(ValueError):
+    pass
+
+
+def _liberty_scan_roles(libraries):
+    """From the Liberty: {cell: (scan-enable pin, capture level at that pin)} of every scan
+    cell whose test_cell names a test_scan_enable (capture at 0) or test_scan_enable_inverted
+    (capture at 1) pin; and {cell: (input pin, output pin, inverts)} of every single-input
+    buffer or inverter (its output function names exactly one input pin)."""
+    import gzip
+    from libparse import LibertyParser
+    from lec_post_layout_check import _LibertyFn
+
+    def value(node, name):
+        found = [child for child in node.children if child.id == name]
+        return str(found[0].value).strip('"') if found and getattr(found[0], "value", None) is not None else None
+
+    scan, single = {}, {}
+    for path in libraries:
+        path = Path(str(path))
+        with (gzip.open(path, "rt") if path.suffix == ".gz" else path.open(encoding="utf8")) as stream:
+            library = LibertyParser(stream).ast
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            name = str(cell.args[0]).strip('"')
+            for test in (child for child in cell.children if child.id == "test_cell"):
+                for pin in (child for child in test.children if child.id == "pin"):
+                    role = value(pin, "signal_type")
+                    if role in ("test_scan_enable", "test_scan_enable_inverted"):
+                        scan.setdefault(name, set()).add(
+                            (str(pin.args[0]).strip('"'), int(role == "test_scan_enable_inverted")))
+            pins = [child for child in cell.children if child.id == "pin"]
+            inputs = {str(pin.args[0]).strip('"') for pin in pins if value(pin, "direction") in ("input", "inout")}
+            outputs = [(str(pin.args[0]).strip('"'), value(pin, "function")) for pin in pins
+                       if value(pin, "direction") == "output" and value(pin, "function")]
+            if len(outputs) != 1:
+                continue
+            output, function = outputs[0]
+            named = set(re.findall(r"[A-Za-z_][\w\[\]]*", function))
+            if len(named) != 1 or not named <= inputs:
+                continue
+            source = next(iter(named))
+            try:
+                low, high = (_LibertyFn(function)({source: bit}) for bit in (False, True))
+            except (KeyError, ValueError, IndexError):
+                continue
+            if low != high:
+                single[name] = (source, output, low)
+    return {cell: next(iter(roles)) for cell, roles in scan.items() if len(roles) == 1}, single
+
+
+def _derived_capture_level(netlist, libraries, port):
+    """(capture level at `port`, reason): the native netlist from the scan-enable port through
+    buffers and inverters to the scan-enable pins of the Liberty scan cells, each pin's capture
+    level from its test_cell sense. None when no scan cell is reached or the paths disagree."""
+    from lec_post_layout_check import _parse_netlist_instances
+
+    if not netlist or not Path(str(netlist)).is_file() or not libraries:
+        return None, "the native netlist or the corner Liberty is unavailable"
+    try:
+        scan, single = _liberty_scan_roles(libraries)
+    except (OSError, RuntimeError, UnicodeError, ImportError) as exc:
+        return None, f"the corner Liberty is unreadable: {exc}"
+    readers = {}
+    for instance, (cell, pins) in _parse_netlist_instances(Path(str(netlist)).read_text()).items():
+        for pin, net in pins.items():
+            readers.setdefault(net, []).append((instance, cell, pin, pins))
+    levels, seen, frontier = {}, {(port, 0)}, [(port, 0)]
+    while frontier:
+        net, parity = frontier.pop()
+        for instance, cell, pin, pins in readers.get(net, ()):
+            if cell in scan and scan[cell][0] == pin:
+                levels[instance] = scan[cell][1] ^ parity
+            elif cell in single and single[cell][0] == pin and pins.get(single[cell][1]):
+                step = (pins[single[cell][1]], parity ^ int(single[cell][2]))
+                if step not in seen:
+                    seen.add(step)
+                    frontier.append(step)
+    found = set(levels.values())
+    if not levels:
+        return None, f"no Liberty scan cell's scan-enable pin is reached from {port!r} through buffers and inverters"
+    if len(found) != 1:
+        return None, f"the scan-enable pins reached from {port!r} disagree on the capture level"
+    return found.pop(), f"{len(levels)} scan cell(s) reached from {port!r} (Liberty test_cell sense and path inversions)"
+
+
+def _capture_level(project, chain, netlist=None, libraries=()):
+    """The functional (capture) level of the scan enable: derived from the native netlist and
+    Liberty; L20 test_mode.functional_values when the netlist does not give it. A declared level
+    that contradicts the netlist is refused naming both; neither source -> refused. Never assumed."""
+    from flow_dft_steps import functional_level
+
+    port = chain["scan_enable"]
+    declared = functional_level(project, chain)
+    derived, why = _derived_capture_level(netlist, libraries, port)
+    if derived is not None and declared is not None and derived != declared:
+        raise _CaptureLevelUndeclared(
+            f"NOT_MEASURED: scan enable {port!r} captures at {derived} in the native netlist ({why}) but L20 "
+            f"test_mode.functional_values declares {declared}; ATPG does not choose between them.")
+    if derived is not None:
+        return derived
+    if declared is None:
+        raise _CaptureLevelUndeclared(
+            f"NOT_MEASURED: the functional (capture) level of scan enable {port!r} is not derived from the "
+            f"native netlist ({why}) and L20 test_mode.functional_values does not declare it; ATPG does not "
+            "assume one.")
+    return declared
+
+
+def _parallel_scan_controls(project, state, config):
+    """The documented scan interface and its shift level for the parallel scan load: the opposite
+    of the capture level (_capture_level: derived from the native netlist, else L20; refused when
+    they disagree or neither gives it). None when no scan chain is documented."""
+    from flow_dft_steps import scan_intent
+    from librelane.steps import StepException
+
+    try:
+        controls, _reset = scan_intent(project)
+    except StepException:
+        return None
+    if not controls:
+        return None
+    try:
+        libraries = _atpg_libraries(config, state.get("nl"))
+    except _LibrarySelectionError:
+        libraries = ()
+    return {"controls": controls,
+            "shift_value": 1 - _capture_level(project, controls, state.get("nl"), libraries)}
+
+
+def _capture_controls(project, clock=None, netlist=None, libraries=()):
     from flow_dft_steps import scan_intent
     from librelane.steps import StepException
 
@@ -136,7 +267,7 @@ def _capture_controls(project, clock=None):
         chain, reset = scan_intent(project)
     except StepException:
         return {}
-    return {chain["scan_enable"]: 0, chain["scan_in"]: 0,
+    return {chain["scan_enable"]: _capture_level(project, chain, netlist, libraries), chain["scan_in"]: 0,
             reset["signal"]: reset["shift_value"], **({clock: 0} if clock else {})}
 
 
@@ -314,7 +445,11 @@ def transition(project, directory, *, state, config, canonical_report=True):
         "--max-faults", "0", "--observe-only", "--json", report]
     for library in libraries:
         argv += ["--liberty", library]
-    for name, level in _capture_controls(project, clocks[0]).items():
+    try:
+        controls = _capture_controls(project, clocks[0], netlist, libraries)
+    except _CaptureLevelUndeclared as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
+    for name, level in controls.items():
         argv += ["--capture-control", f"{name}={level}"]
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
@@ -404,7 +539,12 @@ def stuck_at(project, directory, *, state, config):
     report = directory / "fault_atpg_run.json"
     try:
         chain, reset = scan_intent(project)
-    except StepException as exc:
+        try:
+            capture_libraries = _atpg_libraries(config, state["nl"])
+        except _LibrarySelectionError:
+            capture_libraries = ()
+        capture = _capture_level(project, chain, state["nl"], capture_libraries)
+    except (StepException, _CaptureLevelUndeclared) as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
     targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
                if not check.get("missing") and check.get("limit") is not None]
@@ -413,7 +553,7 @@ def stuck_at(project, directory, *, state, config):
         "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
         "--cell-model-path", " ".join(map(str, models)), "--no-transition", "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
-    argv += ["--bypassing", chain["scan_enable"] + "=0",
+    argv += ["--bypassing", f"{chain['scan_enable']}={capture}",
              "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
@@ -484,6 +624,10 @@ def path_delay(project, directory, *, state, config):
                 "detail": "Path-delay ATPG needs native NL, SDC, SPEF, one clock and the selected corner's Liberty."}
     if any(not Path(path).is_file() for path in selected):
         return {"ran": False, "exit_code": None, "detail": "A selected native timing Liberty is missing."}
+    try:
+        controls = _capture_controls(project, clocks[0], state["nl"], selected)
+    except _CaptureLevelUndeclared as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
     relative = lambda path: os.path.relpath(path, project)
     started = time.perf_counter()
     code, data = producer.run_pdf_atpg(project, netlist_rel=relative(state["nl"]),
@@ -493,7 +637,7 @@ def path_delay(project, directory, *, state, config):
         k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
         timing_source={"corner": corner, "liberties": list(selected)},
-        capture_controls=_capture_controls(project, clocks[0]))
+        capture_controls=controls)
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")
     canonical = project / "reports/phase2/dft/path_delay_coverage.json"
@@ -608,11 +752,10 @@ def _native_small_delay(project, directory, *, state, config, margin_ns):
     # Faults are graded with the scan state set directly where the design allows it (the serial
     # program's fault-free replay still proves the tester file); otherwise on the serial program.
     try:
-        from flow_dft_steps import scan_intent, shift_level
-        controls, _reset = scan_intent(project)
-        parallel_scan = {"controls": controls, "shift_value": shift_level(project, controls)} if controls else None
-    except StepException:
-        parallel_scan = None
+        parallel_scan = _parallel_scan_controls(project, state, config)
+    except _CaptureLevelUndeclared as exc:
+        step["detail"] = f"Native SDD fault simulation has no scan-enable shift level: {exc}"
+        return {}, [step], step["detail"]
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
         model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm},

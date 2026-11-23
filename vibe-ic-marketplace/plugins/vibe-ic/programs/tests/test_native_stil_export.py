@@ -32,6 +32,7 @@ def _subject(tmp_path, monkeypatch, required=("stuck_at", "transition")):
     monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (
         {"clock": "pulse", "scan_in": "serial_in", "scan_out": "serial_out",
          "scan_enable": "shift"}, {"signal": "clear", "shift_value": 1}))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
 
     def prepare(project, directory, **kwargs):
         path = directory / "native_pattern_replay.json"

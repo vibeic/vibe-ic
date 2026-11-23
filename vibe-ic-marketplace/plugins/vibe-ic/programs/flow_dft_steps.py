@@ -48,13 +48,20 @@ def scan_intent(project, *, allow_mbist=False):
     return chain, reset
 
 
-def shift_level(project, chain):
-    """The scan-enable level that shifts: the opposite of the functional level L20 documents
-    (test_mode.functional_values); 1 when no functional level is documented (active-high)."""
+def functional_level(project, chain):
+    """The scan-enable level L20 documents for functional (capture) operation
+    (test_mode.functional_values), or None when it is not documented."""
     document = _l20(project) or {}
     values = (document.get("test_mode") or {}).get("functional_values")
     level = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
-    return 1 - level if type(level) is int and level in (0, 1) else 1
+    return level if type(level) is int and level in (0, 1) else None
+
+
+def shift_level(project, chain):
+    """The scan-enable level that shifts: the opposite of the functional level L20 documents
+    (test_mode.functional_values); 1 when no functional level is documented (active-high)."""
+    level = functional_level(project, chain)
+    return 1 - level if level is not None else 1
 
 
 def serial_bench(top, ports, chain, reset, bits, period, supplies=None, bridged=(), shift_level=1):
