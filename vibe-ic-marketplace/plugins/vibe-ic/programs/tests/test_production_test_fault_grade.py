@@ -1211,3 +1211,116 @@ def test_interconnect_delays_follow_the_sdf_timescale(header, expected):
 def test_an_unreadable_sdf_timescale_is_refused(tmp_path):
     with pytest.raises(ValueError, match="TIMESCALE"):
         grader.interconnect_delays('(DELAYFILE (TIMESCALE 3 furlongs))', "TYPICAL")
+
+
+# ── per-fault warm-up: skipped only when the scan load sets every state element ──
+
+SCAN_NETLIST = """module chip (clk, clk2, se, si, a, so, y);
+  input clk; input clk2; input se; input si; input a;
+  output so; output y;
+  SDFF s0 (.D(a), .SI(si), .SE(se), .CLK(clk), .Q(so));
+  DFF n0 (.D(a), .CLK(clk2), .Q(y));
+  PHYS fill0 ();
+endmodule
+"""
+SCAN_MODELS = """`timescale 1ns/1ps
+module SDFF (input D, input SI, input SE, input CLK, output reg Q); always @(posedge CLK) Q <= SE ? SI : D; endmodule
+module DFF (input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
+module PHYS (); endmodule
+"""
+SCAN_LOGIC = {"SDFF": {"outputs": {"Q"}, "sequential": True}, "DFF": {"outputs": {"Q"}, "sequential": True}}
+
+
+def _scan_program(chain_cells, last_y="L"):
+    def cycle(drives, strobes, clocks=()):
+        pins = [_pin(name, value, ("U" if value == "1" else "D", "'0ns'")) for name, value in drives.items()]
+        pins += [_pin(name, "P", ("U", "'5ns'"), ("D", "'8ns'")) for name in clocks]
+        pins += [_pin(name, "0") for name in ("clk", "clk2") if name not in clocks]
+        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" else _pin(name, "X") for name, level in strobes.items()]
+        return {"period": "'10ns'", "pins": pins}
+    signals = [{"name": f'"{n}"', "role": "In"} for n in ("clk", "clk2", "se", "si", "a")]
+    signals += [{"name": f'"{n}"', "role": "Out"} for n in ("so", "y")]
+    cycles = [cycle({"se": "1", "si": "1", "a": "0"}, {"so": "X", "y": "X"}, ("clk",)),          # shift 1 into s0
+              cycle({"se": "0", "si": "0", "a": "1"}, {"so": "H", "y": "X"}, ("clk", "clk2")),  # capture
+              cycle({"se": "0", "si": "0", "a": "0"}, {"so": "H", "y": "H"}),
+              cycle({"se": "0", "si": "0", "a": "0"}, {"so": "H", "y": "H"}, ("clk2",)),
+              cycle({"se": "0", "si": "0", "a": "0"}, {"so": "H", "y": last_y})]
+    return {"signals": signals, "cycles": cycles,
+            "scan_chains": [{"name": '"c0"', "scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'],
+                             "length": len(chain_cells), "cells": [f'"{cell}"' for cell in chain_cells]}]}
+
+
+def test_scan_load_sets_all_state_only_when_every_state_element_is_a_scan_cell():
+    native = _scan_program(["s0"])
+    ok, why = grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", SCAN_LOGIC, native, [SCAN_MODELS])
+    assert not ok and "n0 (DFF) holds state outside the scan chains" in why
+    assert grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", SCAN_LOGIC, _scan_program(["s0", "n0"]),
+                                           [SCAN_MODELS])[0]
+    # a cell without Liberty facts passes only with a model that has no statement
+    assert not grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", SCAN_LOGIC, _scan_program(["s0", "n0"]), [])[0]
+    behaving = SCAN_MODELS.replace("module PHYS (); endmodule", "module PHYS (output Z); wire Z = 1'b1; endmodule")
+    assert not grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", SCAN_LOGIC, _scan_program(["s0", "n0"]),
+                                               [behaving])[0]
+    # a latch (a clock-gate latch too) is sequential in the Liberty: off the chains, it keeps the warm-up
+    latch = {**SCAN_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True, "latch": True}}
+    assert not grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", latch, native, [SCAN_MODELS])[0]
+    assert not grader.scan_load_sets_all_state(SCAN_NETLIST, "chip", SCAN_LOGIC, {**native, "scan_chains": []},
+                                               [SCAN_MODELS])[0]
+
+
+def _grade_scan(tmp_path, chain_cells, name):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SCAN_MODELS)
+    (tmp_path / "chip.v").write_text(SCAN_NETLIST)
+    (tmp_path / f"{name}.json").write_text(json.dumps(_scan_program(chain_cells)))
+    # one fault per simulator: each scored replay starts from the state its own preparation gives
+    return grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / f"{name}.json",
+                        tmp_path / name, jobs=64, logic=SCAN_LOGIC)
+
+
+def test_a_non_scan_flop_keeps_the_warm_up_and_skipping_it_would_change_the_verdict(tmp_path, monkeypatch):
+    kept = _grade_scan(tmp_path, ["s0"], "kept")
+    assert kept["status"] == "PASS" and kept["per_fault_warm_up"]["run"] is True
+    assert "walk(0, " in (tmp_path / "kept/production_fault_grade_tb.v").read_text()
+    # n0 never clocks: it holds what the program left (0), so y=L against H is a certain detection
+    assert "n0.CLK sa0" in kept["classes"]["detected"]
+    # forced past the structural check, the scored replay starts from an unknown n0: only a possible detection
+    monkeypatch.setattr(grader, "scan_load_sets_all_state", lambda *a, **k: (True, "forced"))
+    skipped = _grade_scan(tmp_path, ["s0"], "skipped")
+    assert skipped["per_fault_warm_up"]["run"] is False
+    assert "n0.CLK sa0" not in skipped["classes"]["detected"]
+
+
+def test_without_warm_up_the_scan_load_starts_from_the_program_end_inputs(tmp_path):
+    native = _scan_program(["s0", "n0"])
+    ports = [{"name": n, "direction": "input", "left": None, "right": None} for n in ("clk", "clk2", "se", "si", "a")]
+    ports += [{"name": n, "direction": "output", "left": None, "right": None} for n in ("so", "y")]
+    warm, facts = grader.bench(native, "chip", ports, ["a"], tmp_path / "warm.hex")
+    cold, _ = grader.bench(native, "chip", ports, ["a"], tmp_path / "cold.hex", warm_up=False)
+    assert "quiet = 1; walk(0, %d, 0); walk(" % facts["rows"] in warm
+    prelude = next(line for line in cold.split("\n") if line.startswith("if (fault >= 0) begin quiet = 1;"))
+    assert "walk(0, " not in prelude
+    # every driven input at its last value in the program: clocks low, se=0, si=0, a=0
+    for statement in ("clk=1'b0;", "clk2=1'b0;", "se=1'b0;", "si=1'b0;", "a=1'b0;"):
+        assert statement in prelude, prelude
+
+
+def test_scan_only_design_grades_the_same_with_and_without_warm_up(tmp_path, monkeypatch):
+    netlist = SCAN_NETLIST.replace("DFF n0 (.D(a), .CLK(clk2), .Q(y));", "SDFF n0 (.D(a), .SI(so), .SE(se), .CLK(clk), .Q(y));")
+    (tmp_path / "chip2.v").write_text(netlist)
+    reports = {}
+    for name, forced in (("auto", None), ("warm", True)):
+        if forced:
+            monkeypatch.setattr(grader, "scan_load_sets_all_state", lambda *a, **k: (False, "forced warm-up"))
+        import shutil
+        if not shutil.which("iverilog"):
+            pytest.skip("Icarus is in the EDA image, not on this host")
+        (tmp_path / "cells.v").write_text(SCAN_MODELS)
+        (tmp_path / f"{name}.json").write_text(json.dumps(_scan_program(["s0", "n0"], last_y="H")))
+        reports[name] = grader.grade(tmp_path / "chip2.v", "chip", [tmp_path / "cells.v"], tmp_path / f"{name}.json",
+                                     tmp_path / name, jobs=3, logic=SCAN_LOGIC)
+    assert reports["auto"]["per_fault_warm_up"]["run"] is False and reports["warm"]["per_fault_warm_up"]["run"] is True
+    assert reports["auto"]["status"] == reports["warm"]["status"] == "PASS"
+    assert reports["auto"]["classes"] == reports["warm"]["classes"]

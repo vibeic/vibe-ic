@@ -350,7 +350,7 @@ def scan_preload_cycles(native, value, compare=False):
 
 
 def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=None, netlist_text=None,
-          fresh=False, model="stuck_at"):
+          fresh=False, model="stuck_at", warm_up=True):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
@@ -361,6 +361,11 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     (and for bridged pads) each fault is one simulation from time zero instead.
     A `transition` fault is selected in the netlist of `transition_netlist`
     instead of forced.
+
+    `warm_up=False` (only when the scan load sets every state element,
+    scan_load_sets_all_state) replaces each fault's fault-free run of the
+    program by setting every tester input to its value at the program's end:
+    the scan load that follows then reaches the same state.
     """
     from bisect import bisect_left
     from decimal import Decimal
@@ -418,14 +423,15 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     body = lines[head + 1:tail - 1]
     task = ["task walk(input integer from, input integer to, input integer stop_on_hit);",
             "begin for (row=from; row<to && !(stop_on_hit && hit_hard); row=row+1) begin", *body, "end end endtask"]
+    warm = "walk(0, %d, 0); " % r0 if warm_up else _program_end_inputs(body, table_path, r0)
     lines[head:tail] = [
         'if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
         'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
         "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
         "hard0 = 0; hard1 = 0; soft_any = 0;",
         "for (state = 0; state < ((fault < 0) ? 1 : 2); state = state + 1) begin",
-        "if (fault >= 0) begin quiet = 1; walk(0, %d, 0); walk(state ? %d : %d, state ? %d : %d, 0); inject(fault); end"
-        % (r0, r1, r0, r2, r1),
+        "if (fault >= 0) begin quiet = 1; %swalk(state ? %d : %d, state ? %d : %d, 0); inject(fault); end"
+        % (warm, r1, r0, r2, r1),
         "quiet = 0; checks = 0; errors = 0; hit_hard = 0; hit_soft = 0;",
         "walk(0, %d, fault >= 0);" % r0,
         "if (state) hard1 = hit_hard; else begin hard0 = hit_hard; first = row; end",
@@ -476,6 +482,65 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
                                    if event["event"] in ("H", "L"))}
+
+
+def _program_end_inputs(walk_body, table_path, rows):
+    """Verilog that sets every tester input to its last driven value in rows [0, rows) of the
+    replay table: the input state the fault-free program leaves (an input it never drives keeps
+    its value, as after that program)."""
+    drives = re.findall(r"case \(events\[row\]\[(\d+):(\d+)\]\) 4'd1: (.+?)=1'b0; 4'd2: \3=1'b1;",
+                        "\n".join(walk_body))
+    with Path(table_path).open() as stream:
+        words = [line.strip() for _, line in zip(range(rows), stream)]
+    if len(words) != rows:
+        raise ValueError("The replay table is shorter than the program")
+    statements = []
+    for _high, low, pin in drives:
+        digit = int(low) // 4
+        last = next((code for code in (int(word[len(word) - 1 - digit], 16) for word in reversed(words))
+                     if code in (1, 2)), None)
+        if last is not None:
+            statements.append(f"{pin}=1'b{last - 1}; ")
+    return "".join(statements)
+
+
+def scan_load_sets_all_state(netlist_text, top, logic, native, model_texts=()):
+    """(True, why) when the program's scan load sets every state element of the graded netlist:
+    each instance whose Liberty cell is sequential (flip-flop, latch, clock-gate latch, statetable)
+    is a cell of the program's scan chains, and each instance of a cell the Liberty does not
+    describe has a simulation model with no behaviour (no statement, so no effect on any net).
+    Anything else (a non-scan state element, a submodule, a model with statements) keeps the
+    fault-free warm-up: (False, why)."""
+    scanned = {_name(cell) for chain in native.get("scan_chains") or [] for cell in chain.get("cells", [])}
+    if not scanned:
+        return False, "the program has no scan chain"
+    behaviourless = _behaviourless_modules(model_texts)
+    _, cells, *_ = _cell_graph(netlist_text, top, logic)
+    for name, (cell, _pins) in sorted(cells.items()):
+        info = logic.get(cell)
+        if info is None:
+            if cell not in behaviourless:
+                return False, f"{name} ({cell}) has no Liberty description and a model with behaviour"
+        elif info.get("sequential") and name not in scanned:
+            return False, f"{name} ({cell}) holds state outside the scan chains"
+    return True, f"every state element is one of the {len(scanned)} scan cells"
+
+
+def _behaviourless_modules(model_texts):
+    """Module names whose body declares ports, nets or timing only (no assignment, process,
+    primitive or instance)."""
+    names = set()
+    for text in model_texts:
+        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+        for name, body in re.findall(r"\bmodule\s+(\w+)\b(.*?)\bendmodule\b", text, flags=re.S):
+            body = re.sub(r"\bspecify\b.*?\bendspecify\b", "", body, flags=re.S)
+            body = body.split(";", 1)[1] if ";" in body else ""   # past the module header
+            rest = [statement.strip() for statement in body.split(";")]
+            if all(not statement or ("=" not in statement and
+                                     re.match(r"(input|output|inout|wire|supply0|supply1|tri|wand|wor)\b", statement))
+                   for statement in rest):
+                names.add(name)
+    return names
 
 
 _PS = {"fs": "0.001", "ps": "1", "ns": "1000", "us": "1000000", "ms": "1000000000", "s": "1000000000000"}
@@ -928,8 +993,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
+    # The per-fault fault-free run of the program only sets state the scan load would not.
+    warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
+    if logic and not fresh:
+        warm_up_why = scan_load_sets_all_state(text, top, logic, native,
+                                               [Path(path).read_text(errors="replace") for path in models])
+        warm_up, warm_up_why = not warm_up_why[0], warm_up_why[1]
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
-                          pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model)
+                          pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model, warm_up=warm_up)
     flags, plusargs = ["-g2012"], []
     if sdf:
         import sdf_gate_sim as native_sdf
@@ -957,7 +1028,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
               "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
               "input_pin_branches": len(branches),
-              "compile_exit": built.returncode, "model": model}
+              "compile_exit": built.returncode, "model": model,
+              "per_fault_warm_up": {"run": warm_up and not facts.get("fresh_replay", False), "why": warm_up_why}}
     if model == "transition":
         report.update({"gross_delay_ps" if gross else "small_delay_ps": delay_ps}, not_modeled_sites=unmodeled)
     if sdf:

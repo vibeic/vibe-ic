@@ -1090,7 +1090,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     step = {"name": "Icarus.ProductionTestFaultGrade" + (" (transition)" if model == "transition" else ""),
             "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     netlist = Path(str(state.get("nl") or ""))
-    jobs = container_cpus() if fresh else os.cpu_count() or 1
+    jobs = container_cpus(thread_budget=False)  # one single-threaded vvp per span, the job's own grant
     try:
         libraries = _atpg_libraries(config, str(netlist))
     except _LibrarySelectionError as exc:
