@@ -279,3 +279,22 @@ def test_netlist_only_bond_with_two_qualifying_ports_is_not_one_bond():
                        ["R0 VSSA_PAD VSSA short w=1 l=1", "R1 SRC_BDY VSSD short w=1 l=1"])
     proofs = G.netlist_bond_terminals(subckts, EXTRA_PIN, roles, RING)
     assert proofs == {"SRC_BDY": "VSSD", "VSSA_PAD": "VSSA"} and len(proofs) != 1
+
+
+def test_a_liberty_less_ring_master_reaches_synthesis_as_its_pdk_ports(tmp_path):
+    """MEASURED (p21, 0.5.9): the joiner vssa_hvc_clamped_pad has no Liberty, so
+    synthesis failed "module ... is not part of the design". It now gets a
+    port-only model taken from the PDK Verilog; an unknown master refuses."""
+    pytest.importorskip("pyosys")
+    model = tmp_path / "io.v"
+    model.write_text("module lib__rail_joiner (PAD, VSSA, VDDA);\n  inout PAD; inout VSSA; inout VDDA;\n"
+                     "  inner u (.A(PAD));\nendmodule\n"
+                     "module lib__other (X); inout X; endmodule\n")
+    out = G.liberty_less_blackbox([JOINER], [model], tmp_path / "bb" / "pad-blackbox.v")
+    text = out.read_text()
+    assert "module lib__rail_joiner(PAD, VSSA, VDDA);" in text
+    assert "lib__other" not in text and "inner" not in text
+    with pytest.raises(G.Refusal) as refused:
+        G.liberty_less_blackbox(["lib__missing"], [model], tmp_path / "x.v")
+    assert "lib__missing" in str(refused.value)
+    assert G.liberty_less_blackbox([], [model], tmp_path / "none.v") is None

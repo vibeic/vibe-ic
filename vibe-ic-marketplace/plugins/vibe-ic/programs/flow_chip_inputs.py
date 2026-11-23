@@ -1464,6 +1464,15 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
         key = f"PDN_CORE_{axis}_LAYER"
         if result.get(key) == native.get(f"PDN_{axis}_LAYER"):
             result.pop(key, None)
+    # A ring master no pad Liberty carries (a supply pad proved from the PDK
+    # netlist) reaches synthesis as a port-only model from the PDK Verilog.
+    _, defines, include_dirs = electrical.io_model_context(native)
+    unlibertied = {str(entry["master"]) for entry in chosen.values()} - set(library["cells"])
+    blackbox = electrical.liberty_less_blackbox(
+        sorted(unlibertied), library["verilog"], destination / "pad-blackbox.v",
+        defines=defines, include_dirs=include_dirs)
+    if blackbox is not None:
+        result["EXTRA_VERILOG_MODELS"] = [*(result.get("EXTRA_VERILOG_MODELS") or []), str(blackbox)]
     result.update(DESIGN_NAME=top, VERILOG_FILES=[*core_config["VERILOG_FILES"], str(wrapper)],
                   FP_SIZING="absolute", DIE_AREA=die, CORE_AREA=core,
                   PAD_EDGE_SPACING=native["PAD_EDGE_SPACING"],

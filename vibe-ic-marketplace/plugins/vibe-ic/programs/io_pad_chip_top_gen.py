@@ -2162,6 +2162,48 @@ for index, source in enumerate(json.loads(sources)):
     return merged
 
 
+def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path], destination: Path,
+                           *, defines=(), include_dirs=()) -> Optional[Path]:
+    """Port-only Verilog of the ring masters that no pad Liberty carries.
+
+    Synthesis knows a pad master only from its Liberty (LibreLane reads PAD_LIBS as
+    black boxes); a master proved from the PDK netlist alone (a supply pad with no
+    Liberty view) is otherwise "not part of the design". The ports come from the
+    PDK's own Verilog model, nothing is invented; a master the model lacks refuses.
+    """
+    import subprocess
+    import sys
+
+    masters = sorted(set(masters))
+    if not masters:
+        return None
+    code = """import json, sys
+from pyosys import libyosys as ys
+from librelane.scripts.pyosys import ys_common
+sources, includes, defines, names, out = sys.argv[1:]
+design = ys.Design()
+design.add_blackbox_models(json.loads(sources), includes=json.loads(includes), defines=json.loads(defines))
+names = json.loads(names)
+missing = [name for name in names if design.module("\\\\" + name) is None]
+if missing:
+    print(json.dumps(missing)); sys.exit(3)
+ys.Pass.call(design, ["select", *("=" + name for name in names)])
+ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", "-noattr", out])
+"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    run = subprocess.run([sys.executable, "-c", code,
+                          json.dumps([str(p) for p in verilog_models]),
+                          json.dumps([str(p) for p in include_dirs]),
+                          json.dumps(list(defines)), json.dumps(masters), str(destination)],
+                         capture_output=True, text=True)
+    if run.returncode == 3:
+        raise Refusal("PAD_MASTER_HAS_NO_SYNTHESIS_VIEW",
+                      f"no pad Liberty and no PDK Verilog model declares {run.stdout.strip().splitlines()[-1]}")
+    if run.returncode:
+        raise RuntimeError(f"pad black-box extraction failed: {run.stderr[-2000:]}")
+    return destination
+
+
 def _emit_verilog(top: str, core: str,
                   ordered: Dict[str, List[str]],
                   chosen: Dict[str, Dict[str, object]],
