@@ -425,7 +425,7 @@ def test_partition_consumer_uses_same_layout_native_drc(measured_case,wrong_gds)
     paths['geometry'].write_text(rows[0]+'\n'+json.dumps(row)+'\n')
     mapping=json.loads(paths['currents'].read_text());mapping.update(row)
     paths['currents'].write_text(json.dumps(mapping)+'\n')
-    pv=put(project/'pv.json',{'metrics':{'drc':{'executed':True,'verdict':'PASS','returncode':0,
+    pv=put(project/'pv.json',{'status':'NOT_MEASURED' if wrong_gds else 'PASS','metrics':{'drc':{'executed':True,'verdict':'PASS','returncode':0,
         'native':{'block':'unit',
                   'engines':{'native':{'judge':'PASS','metric':{'status':'MEASURED','value':0}}}}}}})
     setting['pv_receipt']=str(pv)
@@ -533,9 +533,10 @@ def test_a16_integrates_native_em_without_promoting_missing_mission(tmp_path,mon
     assert result['metrics']['em']['status']==em_status
 
 
-@pytest.mark.parametrize('magic_value,expected',[(0,'PASS'),(5,'NOT_MEASURED')])
-def test_partition_bound_reads_the_pv_step_result_of_the_block(measured_case,magic_value,expected):
-    """The project's own PV step result holds each block's record under native_metrics."""
+@pytest.mark.parametrize('row_status,expected',[('PASS','PASS'),('FAIL','NOT_MEASURED'),(None,'NOT_MEASURED')])
+def test_partition_bound_follows_the_block_pv_row_result(measured_case,row_status,expected):
+    """The A6 row owns "DRC clean": its per-block result qualifies the bound, read not re-judged.
+    Magic's 5 MIM.c that A6 deferred to the authoritative deck do not matter here."""
     project,setting,paths=measured_case
     rows=paths['geometry'].read_text().splitlines();row=json.loads(rows[1]);row['width_grid']=20
     row['width_um']=20*json.loads(rows[0])['scale_um']
@@ -543,11 +544,17 @@ def test_partition_bound_reads_the_pv_step_result_of_the_block(measured_case,mag
     mapping=json.loads(paths['currents'].read_text());mapping.update(row)
     paths['currents'].write_text(json.dumps(mapping)+'\n')
     engines={'KLayout.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':0}},
-             'Magic.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':magic_value}}}
-    step=put(project/'steps/analog_block_physical_verification/result.json',{'native_metrics':{
-        'unit':{'drc':{'executed':True,'verdict':'PASS','returncode':0,'native':{'block':'unit','engines':engines}}},
-        'other':{'drc':{}}}})
+             'Magic.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':5}}}
+    native={'block':'unit','engines':engines,'authoritative_runsets':['sg13g2_maximal'],
+            'union':{'rule':'KLayout is authoritative','deferred_by_capability_control':{'MIM.c':5}}}
+    steps=[{'name':'A12.unit','status':row_status}] if row_status else []
+    step=put(project/'steps/analog_block_physical_verification/result.json',{
+        'name':'analog_block_physical_verification','status':row_status or 'NOT_MEASURED','native_steps':steps,
+        'native_metrics':{'unit':{'drc':{'executed':True,'verdict':'PASS','returncode':0,'native':native}}}})
     setting['pv_receipt']=str(step)
     result,_=grade(project,setting)
-    # every engine must count zero: a Magic count the A6 union defers still refuses the bound
-    assert result['status']==expected and result['native_drc_bound_partitions']==(1 if magic_value==0 else 0)
+    assert result['status']==expected
+    assert result['native_drc_bound_partitions']==(1 if expected=='PASS' else 0)
+    q=result['drc_qualification']
+    assert q['qualified'] is (row_status=='PASS') and q['row']=='analog_block_physical_verification'
+    assert q['deferred_by_authority']=={'MIM.c':5} and q['authoritative_runsets']==['sg13g2_maximal']
