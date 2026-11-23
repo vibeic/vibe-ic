@@ -24,3 +24,18 @@ def test_no_skipped_check_leaves_the_row_unchanged():
 def test_row_note_names_the_skipped_declarations():
     note = _skipped_timing_check_note([{"skipped_conditioned_timing_checks": skipped_conditioned_timing_checks(LOG)}])
     assert "did not evaluate 3 timing-check declarations" in note and "50843 $setuphold" in note
+
+
+def test_native_timing_summary_fails_closed_for_incomplete_populations():
+    from flow_native_verification import gls_dynamic_timing
+
+    for transcript in (
+        "", "TCHK SUMMARY: built=2 exec", "TCHK SUMMARY: built=0 executed=0\n",
+        "TCHK SUMMARY: built=1 executed=2\n",
+        "TCHK SUMMARY: built=1 executed=1\nTCHK SUMMARY: built=2 executed=2\n",
+    ):
+        assert gls_dynamic_timing(transcript, 0, required=True, compile_failed=False)["status"] == "NOT_MEASURED"
+    observed = gls_dynamic_timing("TCHK SUMMARY: built=2 executed=2\n", 0, required=True, compile_failed=False)
+    assert (observed["status"], observed["built"], observed["executed"]) == ("OBSERVED", 2, 2)
+    skipped = gls_dynamic_timing("TCHK SUMMARY: built=2 executed=2\n", 1, required=True, compile_failed=False)
+    assert skipped["reason"] == "gls_timing_checks_skipped"

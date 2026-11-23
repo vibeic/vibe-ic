@@ -205,6 +205,41 @@ def skipped_conditioned_timing_checks(transcript):
             "declarations": [f"{name}:{line} {check}" for name, line, check in sorted(set(found))]}
 
 
+_TIMING_CHECK_LIMIT = re.compile(r"\(\s*(?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL)\b")
+_TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)$", re.M)
+
+
+def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
+    annotated = len(re.findall(
+        r"^SDF INFO: .*: (?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
+        transcript, re.M))
+    unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$\w+ timing check\(s\) under .* have no SDF limit", transcript)
+    unmatched = len(re.findall(
+        r"^SDF (?:ERROR|WARNING): [^\n]+?:\d+: (?:"
+        r"Unable to match (?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b"
+        r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
+        transcript, re.M))
+    summary = _TIMING_CHECK_SUMMARY.findall(transcript)
+    built, executed = map(int, summary[0]) if len(summary) == 1 else (None, None)
+    if built is not None and executed > built:
+        built = executed = None
+    result = {"status": "NOT_MEASURED", "annotated_limits": annotated, "skipped": skipped,
+              "unmatched_sdf_checks": unmatched, "checks_without_sdf_limit": sum(map(int, unsupplied)),
+              "built": built, "executed": executed}
+    if skipped or "TIMINGCHECK not supported" in transcript:
+        result["reason"] = "gls_timing_checks_skipped"
+    elif compile_failed:
+        result["reason"] = "gls_timing_checks_not_run"
+    elif executed:
+        result["status"] = "OBSERVED"
+    elif required or built or "TCHK SUMMARY:" in transcript and built is None:
+        result["reason"] = ("gls_timing_check_counts_unavailable" if built is None
+                            else "gls_timing_checks_not_executed")
+    elif built == 0:
+        result["status"] = "NOT_APPLICABLE"
+    return result
+
+
 def _skipped_timing_check_note(rows):
     declarations = sorted({item for row in rows
                            for item in (row.get("skipped_conditioned_timing_checks") or {}).get("declarations", [])})
@@ -1438,10 +1473,12 @@ def gls(project, directory, tool, commands, *, state, config):
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
     unreadable_sdfs = {}
+    required_timing_checks = {}
     if arm.owns_timing:
         bound_sdfs = {}
         for corner, path in sdfs.items():
             source = Path(path).read_text()
+            required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(source))
             bound = native.bind_sdf_model_scopes(source, model_sources)
             if native.corner_mtm(corner):
                 try:
@@ -2062,37 +2099,22 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["delay_and_functional_replay"] = status
                 if completed.returncode and row.get("compile_exit_code"):
                     row["delay_and_functional_replay"] = "NOT_MEASURED"
-                skipped = row.get("skipped_conditioned_timing_checks") or {}
-                annotated = len(re.findall(
-                    r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
-                    transcript, re.M))
-                unsupplied = re.findall(
-                    r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit",
-                    transcript)
-                unmatched = len(re.findall(
-                    r"^SDF (?:ERROR|WARNING): [^\n]+?:\d+: (?:"
-                    r"Unable to match (?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b"
-                    r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
-                    transcript, re.M))
-                coverage = {"status": "NOT_MEASURED", "annotated_limits": annotated,
-                            "skipped": skipped.get("warnings", 0),
-                            "unmatched_sdf_checks": unmatched,
-                            "checks_without_sdf_limit": sum(int(n) for n, _ in unsupplied),
-                            "built": None, "executed": None}
-                if skipped or "TIMINGCHECK not supported" in transcript:
-                    coverage["reason"] = "gls_timing_checks_skipped"
-                    row["reason"] = coverage["reason"]
-                    status = "NOT_MEASURED" if status == "PASS" else status
-                elif row.get("compile_exit_code"):
-                    coverage["reason"] = "gls_timing_checks_not_run"
-                else:
-                    coverage["reason"] = "gls_timing_check_counts_unavailable"
+                skipped = (row.get("skipped_conditioned_timing_checks") or {}).get("warnings", 0)
+                coverage = gls_dynamic_timing(transcript, skipped, required=required_timing_checks[corner],
+                                              compile_failed=bool(row.get("compile_exit_code")))
+                if reason := coverage.get("reason"):
+                    row["reason"] = reason
+                    if status == "PASS":
+                        status = "NOT_MEASURED"
                 row["dynamic_timing_checks"] = coverage
                 row.setdefault("synchroniser_first_stage", {"applied": False})
-                timing = (f"Icarus reported {annotated} annotated timing-check limit(s), "
-                          f"{coverage['skipped']} skipped check(s), and "
-                          f"{coverage['checks_without_sdf_limit']} check(s) without SDF limits. "
-                          f"Dynamic timing evidence: {coverage['reason']}.")
+                timing = (f"Icarus reported {coverage['annotated_limits']} annotated timing-check limit(s), "
+                          f"{coverage['skipped']} skipped check(s), "
+                          f"{coverage['unmatched_sdf_checks']} unmatched SDF check(s), and "
+                          f"{coverage['checks_without_sdf_limit']} check(s) disabled without SDF limits. "
+                          f"Dynamic timing: {coverage['status']} "
+                          f"(built={coverage['built']}, executed={coverage['executed']}). "
+                          + (coverage.get("reason") or ""))
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
                        passed=passed, failures=failures, detail=detail + timing)
             if activity := row.get("activity"):
