@@ -382,7 +382,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     # A port the design declares asynchronous is checked whatever its name.
     findings += native.judge(netlist, "async_input",
                              lambda name: name in declared["ports"] or is_probable_async_port(name),
-                             calibrate=False)
+                             calibrate=False, require_private_stage=implemented)
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
     unresolved = [r for r in findings if r.get("rule") == "RESET_ROLE_UNRESOLVED"]
