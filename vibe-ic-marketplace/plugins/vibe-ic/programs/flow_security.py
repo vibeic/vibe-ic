@@ -152,17 +152,22 @@ def declared_checks(project, *, config=None, metrics=None):
     else:
         checks = [original]
     # A countermeasure the declaration places outside this route's scope stays in the row, NOT_APPLICABLE
-    # with its reason and source; one without a readable source or a reason stays NOT_MEASURED.
+    # with its reason and source; the source must be a reviewed document and one of its reviewed sections,
+    # otherwise (or without a reason) the entry stays NOT_MEASURED.
     excluded = declaration.get("outside_scope")
     for item in excluded if isinstance(excluded, list) else []:
         item = item if isinstance(item, dict) else {}
         check = {"metric": _claim_metric(item.get("id", "?")), "operator": "==", "limit": 0,
                  "when": "requires_security", "property_id": item.get("id"), "reason": item.get("reason"),
                  "source": item.get("source")}
-        if item.get("id") and item.get("reason") and _source_exists(project, item.get("source")):
+        source = item.get("source") if isinstance(item.get("source"), dict) else {}
+        cited = [doc for doc in (declaration["documents_reviewed"] if reviewed else [])
+                 if doc.get("file") == source.get("file") and source.get("section") in doc["sections"]]
+        if item.get("id") and item.get("reason") and _source_exists(project, source) and cited:
             check["applicable"] = False
         else:
-            check["missing"] = "An exclusion needs an id, a reason and a readable cited source."
+            check["missing"] = ("An exclusion needs an id, a reason and a cited source that is one of "
+                                "documents_reviewed, with one of its reviewed sections.")
         checks.append(check)
     if not claims:
         return checks

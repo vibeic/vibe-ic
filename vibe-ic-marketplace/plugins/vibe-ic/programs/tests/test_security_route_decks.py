@@ -88,4 +88,4 @@ def test_outside_scope_entries_stay_in_the_row_as_not_applicable(tmp_path):
     checks = {c.get("property_id"): c for c in flow_security.declared_checks(tmp_path, metrics={})}
     assert checks["X.TIED"]["applicable"] is False and checks["X.TIED"]["reason"] == "input tied off by the chip scope"
     assert checks["X.TIED"]["metric"] == "security_property:X.TIED"
-    assert "applicable" not in checks["Y.NOSRC"] and "readable cited source" in checks["Y.NOSRC"]["missing"]
+    assert "applicable" not in checks["Y.NOSRC"] and "one of documents_reviewed" in checks["Y.NOSRC"]["missing"]
