@@ -1435,8 +1435,19 @@ def test_parallel_scan_load_detects_nothing_the_serial_program_does_not(tmp_path
     assert "g0.Z sa1" in parallel["classes"]["detected"] and "g0.Z sa1" in serial["classes"]["detected"]
 
 
-def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path):
+def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path, monkeypatch):
     netlist = PAR_NETLIST.replace("BUF b0 (.I(so), .Z(y));", "BUF b0 (.I(so), .Z(y));\n  DFF n0 (.D(so), .CLK(clk), .Q(held));")
+    seen = []
+    real = grader.ThreadPoolExecutor
+
+    class Pool(real):
+        def __init__(self, *args, **kwargs):
+            # the fault loop starts here: the mode and the fallback's reason are already on disk
+            record = tmp_path / "nonscan" / "fault_simulation.json"
+            seen.append(json.loads(record.read_text()) if record.is_file() else None)
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(grader, "ThreadPoolExecutor", Pool)
     report = _grade_par(tmp_path, "nonscan", netlist, True)
     assert report["fault_simulation"]["mode"] == "serial"
     assert "n0 (DFF) holds state outside the scan chains" in report["fault_simulation"]["why"]
+    assert seen and seen[0] == report["fault_simulation"]

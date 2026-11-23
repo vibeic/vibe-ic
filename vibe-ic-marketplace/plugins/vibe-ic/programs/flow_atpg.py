@@ -1330,7 +1330,9 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
         metrics["production_test_transition_fault_simulation"] = simulation.get("mode")
         detail += (" Faults graded with the scan state set directly, pattern by pattern, launch/capture at the "
                    f"serial program's own capture cycles ({simulation.get('launch_capture_ps')} ps); the serial "
-                   "program's fault-free replay proves the tester file." if simulation.get("mode") == "parallel_scan_load"
+                   "program's fault-free replay proves the tester file. Detections the serial program makes only "
+                   "while shifting are not credited: the coverage is a lower bound of the serial program's."
+                   if simulation.get("mode") == "parallel_scan_load"
                    else f" Faults graded on the serial program ({simulation.get('why')}).")
     return metrics, [step], detail
 

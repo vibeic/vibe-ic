@@ -1356,6 +1356,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["fault_simulation"] = _parallel_scan_bench(
             parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
             iverilog, run, bench_run)
+    # The mode, and a serial fallback's reason, are on disk before the first fault runs.
+    (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
+    print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)
     total = 2 * len(sites)
     step = max(1, -(-total // max(1, jobs)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
