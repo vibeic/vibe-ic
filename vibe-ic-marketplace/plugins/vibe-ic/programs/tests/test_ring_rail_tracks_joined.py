@@ -245,7 +245,9 @@ def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
     assert caught.value.rule == "RING_TRACKS_UNMEASURED"
 
 
-@pytest.mark.parametrize("case", ["empty", "truncated", "other-master", "same-master-wrong-layers"])
+@pytest.mark.parametrize(
+    "case", ["empty", "truncated", "other-master", "same-master-wrong-layers", "stale-filler-port"],
+)
 def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
     try:
         import klayout.db as kdb
@@ -259,6 +261,9 @@ def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
         cell = layout.create_cell("other_slice" if case == "other-master" else FILLER)
         layer = (123, 20) if case == "same-master-wrong-layers" else (71, 20)
         cell.shapes(layout.layer(*layer)).insert(kdb.Box(0, 0, 1000, 1000))
+        if case == "stale-filler-port":
+            # The current LEF places the upper track at y=2..3.
+            cell.shapes(layout.layer(72, 20)).insert(kdb.Box(0, 3000, 1000, 4000))
         layout.write(str(path))
         if case == "truncated":
             path.write_bytes(path.read_bytes()[:32])

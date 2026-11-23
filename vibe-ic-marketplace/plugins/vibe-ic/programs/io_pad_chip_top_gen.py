@@ -1616,7 +1616,10 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
         groups: Dict[object, list] = {}
         for layer, rect in ports:
             key = probe(layer, (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
-            groups.setdefault(key if key is not None else ("unprobed", len(groups)), []).append((layer, rect))
+            if key is None:
+                raise Refusal("RING_TRACKS_UNMEASURED",
+                              f"{filler}.{rail} LEF port {rect} has no GDS metal on {layer}")
+            groups.setdefault(key, []).append((layer, rect))
         tracks[rail] = sorted((sorted(g, key=lambda p: (min(p[1][1], p[1][3]), p[0])) for g in groups.values()),
                               key=lambda g: (min(g[0][1][1], g[0][1][3]), g[0][0]))
     filler_width = sizes[filler][0]
