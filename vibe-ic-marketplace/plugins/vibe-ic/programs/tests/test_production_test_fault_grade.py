@@ -1429,7 +1429,8 @@ def test_parallel_scan_load_detects_nothing_the_serial_program_does_not(tmp_path
     # what only the serial program detects is on the load path the parallel bench sets directly
     for fault in set(serial["classes"]["detected"]) - set(parallel["classes"]["detected"]):
         assert fault.rsplit(" ", 1)[0] in {"si", "s0.SI", "se", "s0.SE", "s1.SE", "s1.SI"}, fault
-    assert "g0.Z sa0" in parallel["classes"]["detected"] and "g0.Z sa0" in serial["classes"]["detected"]
+    # d1 = q0 & a is 0 at both captures: stuck at 1 shows in s1's unload under both benches
+    assert "g0.Z sa1" in parallel["classes"]["detected"] and "g0.Z sa1" in serial["classes"]["detected"]
 
 
 def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path):
