@@ -60,6 +60,28 @@ def eqy_partitions(scratch):
     return "PASS", 0, f"EQY proved all {len(declared)} partition(s), including {len(xbits)} gold-x partition(s).", reports
 
 
+_UNDRIVEN_RE = re.compile(r"Wire (.+?) is used but has no driver\.")
+
+
+def eqy_gold_undriven(scratch):
+    """(gold-only, both-sides, logs): wire bits Yosys `check` reports read without a driver in
+    EQY's own gold.log (EQY runs `check -initdrv` before `setundef -undriven -undef`), split by
+    whether gate.log reports the same name undriven too. Gold x is a don't-care only where the
+    gate can differ from it; the same wire undriven on both sides is one free value on both."""
+    def read(name):
+        log = Path(scratch) / name
+        if not log.is_file():
+            return None, None
+        return list(dict.fromkeys(_UNDRIVEN_RE.findall(log.read_text(errors="replace")))), log
+    gold, gold_log = read("gold.log")
+    gate, gate_log = read("gate.log")
+    if gold is None:
+        return [], [], []
+    both = set(gate or [])
+    return ([wire for wire in gold if wire not in both], [wire for wire in gold if wire in both],
+            [log for log in (gold_log, gate_log) if log])
+
+
 def reset_boundary(project):
     from l8_clock_reset_waveform_emit import _records, _scopes
 
@@ -784,6 +806,16 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         status, count, detail, reports = eqy_partitions(scratch)
         if len(list((scratch / "partitions").glob("*.json"))) >= before_count:
             break
+    undriven, shared, gold_logs = eqy_gold_undriven(directory / "scratch")
+    reports.extend(gold_logs)
+    if undriven and status == "PASS":
+        status, count = "NOT_MEASURED", None
+        detail += (f" Not a proof: the gold design reads {len(undriven)} undriven wire bit(s) the gate does "
+                   f"not leave undriven (Yosys check in EQY's gold.log/gate.log: {', '.join(undriven[:5])}). "
+                   "EQY sets undriven gold bits to x (setundef -undriven -undef) and compares a gold x as a "
+                   "don't-care, so the cones that read them are not proven equivalent.")
+    if shared:
+        detail += f" Undriven on both sides (same free value; disclosed): {', '.join(shared[:5])}."
     if status == "NOT_MEASURED":
         logs = list((directory / "scratch/strategies").glob("*/*/*/logfile.txt"))
         witness_error = any("yosys-witness" in (text := path.read_text(errors="replace"))
