@@ -68,6 +68,11 @@ def test_stale_pass_report_cannot_lend_evidence_to_a_new_invocation(
     assert got["ok"] is False
     assert "REFUSED: NEUTRAL_INPUT: absent" in got["reason"]
     assert process.rc == rc
+    if rc == 0:
+        diagnostic = got["runner_diagnostics"]
+        assert diagnostic["status"] == "NOT_MEASURED"
+        assert "native_verdict" not in diagnostic
+        assert "fresh_reports" not in diagnostic
 
 
 def test_timeout_retains_partial_streams_and_the_failed_invocation(tmp_path, monkeypatch):

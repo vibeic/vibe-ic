@@ -403,9 +403,10 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
     router = invocation is not None and ("native_gate_evidence" in invocation
                                         or (project / "reports/flow_engine.json").exists())
     def refusal(exc):
-        reason = f"PROGRAM gates NOT_MEASURED: {exc}"
+        reason = (_runner_reported_refusal(process.rc, process.stdout or "", process.stderr or "")
+                  or f"PROGRAM gates NOT_MEASURED: {exc}")
         return {"id": pid, "ok": False, "reason": reason,
-                "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
+                "runner_diagnostics": {"argv": argv, "rc": process.rc, "status": "NOT_MEASURED",
                                        "reason": reason, "reason_class": "NOT_MEASURED"}}
 
     if router:
@@ -424,16 +425,22 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
     return got
 
 
-def _runner_terminal_error(rc, stdout: str, stderr: str) -> str | None:
-    """BLOCKING process refusals, distinct from ordinary gate verdicts (rc 1)."""
-    if rc == 0:
-        return None
+def _runner_reported_refusal(rc, stdout: str, stderr: str) -> str | None:
     for line in (stderr + "\n" + stdout).splitlines():
         if line.startswith(("REFUSED:", "CONCURRENT_RUN_REFUSED:")):
             return "RUNNER_INVOCATION_REFUSED: " + line
         if rc == 2 and (line.startswith("ERROR:") or "error: " in line
                         and line.startswith("vibe_ic_one_shot_runner.py:")):
             return "RUNNER_INVOCATION_REFUSED: " + line
+    return None
+
+
+def _runner_terminal_error(rc, stdout: str, stderr: str) -> str | None:
+    """BLOCKING process refusals, distinct from ordinary gate verdicts (rc 1)."""
+    if rc == 0:
+        return None
+    if refusal := _runner_reported_refusal(rc, stdout, stderr):
+        return refusal
     if rc is not None and rc < 0:
         return f"RUNNER_WORKER_FAILED: terminated by signal {-rc}"
     if stderr.startswith("Traceback (most recent call last):"):
