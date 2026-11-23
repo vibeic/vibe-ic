@@ -148,12 +148,35 @@ def test_a_state_left_by_an_earlier_run_is_not_this_runs_producer_result(tmp_pat
 
 
 def test_a_retained_producer_result_keeps_its_state_for_a_from_replay(tmp_path, monkeypatch):
+    import vibeic_temp
+
+    project = tmp_path / "copied"
+    original = tmp_path / "original"
     _load_plain(monkeypatch, tmp_path)
-    _publish(tmp_path, "20261117-old", "native_a")
-    # A --from window after A18: the retained result (written under another
-    # project root) names the same native attempt, so its State is the input.
-    _result(tmp_path, "NOT_MEASURED", [f"/elsewhere/project/reports/native/20261117-old/{A18}/native_a/command_1.log"])
-    assert die._earlier_state(tmp_path, "stream_out") == ({"odb": "20261117-old"}, {"DESIGN_NAME": "top"})
+    _publish(project, "20261117-old", "native_a")
+    relative_report = f"reports/native/20261117-old/{A18}/native_a/command_1.log"
+    _result(project, "NOT_MEASURED", [str(original / relative_report)])
+
+    # Before the explicit copy relocation, a matching suffix is insufficient.
+    assert die._earlier_state(project, "stream_out") == (None, {})
+    vibeic_temp.relocate_project(project, {original: project})
+    assert die._earlier_state(project, "stream_out") == ({"odb": "20261117-old"}, {"DESIGN_NAME": "top"})
+
+
+def test_a_foreign_producer_report_cannot_select_a_local_state_with_the_same_suffix(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    other = tmp_path / "different-project"
+    _load_plain(monkeypatch, tmp_path)
+    folder = _publish(project, "20261117-old", "native_a")
+    _result(project, "FAIL", [str(other / folder.relative_to(project) / "command_1.log")])
+
+    rejected = []
+    assert die._earlier_state(project, "stream_out", rejected) == (None, {})
+    assert rejected == [(A18, folder / "state_out.json")]
+    result = die.execute("stream_out", project, project / "d", None, route={"delivery_target": "ip_hardmacro"})
+    assert result["status"] == "NOT_MEASURED"
+    producer = json.loads((project / "steps" / A18 / "result.json").read_text())
+    assert producer["status"] == "FAIL"
 
 
 def test_without_a_producer_result_no_native_state_is_read(tmp_path, monkeypatch):

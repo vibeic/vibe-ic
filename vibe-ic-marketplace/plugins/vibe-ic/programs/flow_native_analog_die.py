@@ -27,30 +27,27 @@ def _result(detail, *, metrics=None, reports=(), ran=False, status="NOT_MEASURED
             "outputs": list(map(str, reports)), "native_ran": ran, "reused_native": reused}
 
 
-def _native_attempt(path):
-    """A native State's attempt folder relative to reports/native, or None."""
-    parts = Path(str(path)).parts
-    for index in range(len(parts) - 1):
-        if parts[index:index + 2] == ("reports", "native"):
-            return Path(*parts[index + 2:-1]) if len(parts) > index + 3 else None
-    return None
-
-
 def _current_result_owns(project, row, path):
-    """A State under reports/native belongs to this project's current result
-    of its producer row: that row's steps/<row>/result.json names a report in
-    the same native attempt folder. A row that ran in this run and did not
-    publish a State replaced its result, so an older run's State is not it;
-    a row retained before a --from window keeps its result and its State."""
+    """Use the producer's report in this project's native attempt directory.
+
+    A copied project can use the standard project relocation before a --from
+    replay. A matching suffix alone cannot identify the producer's project.
+    """
+    project = Path(project).absolute()
     try:
-        result = json.loads((Path(project) / "steps" / row / "result.json").read_text())
+        result = json.loads((project / "steps" / row / "result.json").read_text())
     except (OSError, ValueError):
         return False
-    attempt = _native_attempt(path)
-    if attempt is None or not isinstance(result, dict):
+    attempt = Path(path).absolute().parent
+    if not attempt.is_relative_to(project / "reports/native") or not isinstance(result, dict):
         return False
-    owned = [*(result.get("reports") or []), *(result.get("outputs") or [])]
-    return any(_native_attempt(item) == attempt for item in owned if isinstance(item, str))
+    for field in ("reports", "outputs"):
+        items = result.get(field)
+        if isinstance(items, list) and any(
+            (project / item).parent == attempt for item in items if isinstance(item, str)
+        ):
+            return True
+    return False
 
 
 def earlier_state_path(project, name, rejected=None):
