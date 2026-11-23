@@ -144,7 +144,7 @@ def try_emit_ex(prompt_text: str, ifc_text: str = "", top: str = "TopModule",
     says a deterministic emitter is WRONG.
     """
     rejected: List[Tuple[str, List[str]]] = []
-    if not (prompt_text or "").strip():
+    if not (prompt_text or "").strip() and not (ifc_text or "").strip():
         return None, None, rejected
     from _specrtl_common import (DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,
                                  emission_spec_contract, unsupported_logic_obligations)
@@ -158,7 +158,9 @@ def try_emit_ex(prompt_text: str, ifc_text: str = "", top: str = "TopModule",
                          [f"{o.kind}: {o.clause}" for o in obligations]))
     if rejected:
         return None, None, rejected
-    if contract.source == 'json':
+    # With no prose, only the interface's declared obligations were read: no emitter
+    # has a function to produce, but an obligation is still reported above.
+    if contract.source == 'json' or not (prompt_text or "").strip():
         return None, None, rejected
     return _try_emitters(prompt_text, ifc_text, top, verify, check, registry_contract=contract)
 

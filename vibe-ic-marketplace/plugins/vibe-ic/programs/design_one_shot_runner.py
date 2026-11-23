@@ -2416,9 +2416,21 @@ FALLBACK_SKILL_STAGED_NAME = "fallback_skill.md"
 
 def _stage_fallback_skill(project: Path, skill: str) -> Tuple[str, Dict[str, Any]]:
     source = SKILLS_DIR / skill / "SKILL.md"
+    try:
+        raw = source.read_bytes()
+    except OSError as exc:
+        # A name this tree cannot serve resolves to the INSTALLED plugin, not
+        # the tree under measurement: disclose it, never crash or redirect (#2193).
+        reason = f"{type(exc).__name__}: this tree has no readable skills/{skill}/SKILL.md"
+        print(f"      fallback skill {skill!r} NOT staged ({reason}); the name resolves "
+              f"to the INSTALLED plugin, not this tree", file=sys.stderr)
+        return (f" WARNING: `{skill}` IS NOT IN THIS TREE ({reason}); nothing was staged, so "
+                f"invoking it by name loads the INSTALLED plugin, not the tree being measured.",
+                {"fallback_skill_staged": False, "fallback_skill_unstaged_reason": f"{skill}: {reason}",
+                 "fallback_skill_source": str(source)})
     destination = _pl.phase2_stage1_dir(project) / FALLBACK_SKILL_STAGED_NAME
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(source.read_bytes())
+    destination.write_bytes(raw)
     return (f" Read this tree's authoring skill at `{destination}`.",
             {"fallback_skill_staged": True, "fallback_skill_path": str(destination),
              "fallback_skill_source": str(source)})
