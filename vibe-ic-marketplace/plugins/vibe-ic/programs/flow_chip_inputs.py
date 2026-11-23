@@ -585,6 +585,19 @@ def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
         ordered[side] = merged
 
 
+def ring_track_status(plan: dict, gap: str | None) -> dict:
+    """The ring-track fact the chip preparation persists for one supply plan."""
+    if "ring_track_joins" in plan:
+        return {"status": "MEASURED", "joins": plan["ring_track_joins"],
+                "split": plan.get("ring_rails_split", []),
+                "measurement": plan.get("ring_track_measurement", {})}
+    if "core_rails_on_ring" not in plan:
+        return {"status": "NOT_APPLICABLE",
+                "reason": "same-domain IO library: no multi-rail ring tracks to join"}
+    return {"status": "NOT_MEASURED",
+            "ring_tracks_not_measured": gap or "ring tracks not measured"}
+
+
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -611,8 +624,9 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     ground = str((native.get("GND_NETS") or [_required(native, "GND_PIN")])[0])
     core_libs = _paths(_required(native, "LIB"))
     # Every ring track of a multi-rail ring must be joined to its bond in
-    # metal (PDK GDS); without the IO GDS/layer map/tech LEF nothing is measured.
-    track_measure, _track_gap = electrical.ring_track_measurer(
+    # metal (PDK GDS). Without the IO GDS/layer map/tech LEF nothing can be
+    # measured; that is recorded as NOT_MEASURED (`ring_tracks`), never a pass.
+    track_measure, track_gap = electrical.ring_track_measurer(
         gds_paths=_paths(native.get("PAD_GDS")),
         layer_map=electrical.klayout_layer_map(native, library["root"], library["pdk"]),
         tech_lefs=library.get("tech_lefs") or [], fillers=list(native.get("PAD_FILLERS") or []),
@@ -660,6 +674,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
+    library["ring_tracks"] = ring_track_status(plan, track_gap)
     electrical.require_joined_ring_tracks(plan)
     supplemental = list(plan.get("supplemental_supply_pads") or [])
     connectors = list(plan.get("ring_connectors") or [])
@@ -1520,7 +1535,10 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               "seal_footprint": seal_footprint,
               "sizing_runs": runs, "tool_seconds": tool_seconds,
               "program_seconds": time.monotonic() - started - tool_seconds,
+              "ring_tracks": library.get("ring_tracks"),
               "assumptions": [
+                  *([f"NOT_MEASURED: {library['ring_tracks']['ring_tracks_not_measured']}"]
+                    if (library.get("ring_tracks") or {}).get("status") == "NOT_MEASURED" else []),
                   "The explicit IC route delivers a bare die when no package is declared.",
                   "The pad wrapper preserves the elaborated core functional interface.",
                   "Unassigned signal bits use the least populated edge; documented sides take precedence.",

@@ -187,3 +187,15 @@ def test_a_filler_port_no_scheduled_member_carries_is_not_a_ring_track():
     assert [e["master"] for e in plan["supplemental_supply_pads"]] == [JOINER]
     assert plan["ring_track_joins"]["VSSA"]["carried_tracks"] == [0, 1]
     assert plan["ring_rails_split"] == []
+
+
+def test_flow_records_an_unmeasured_ring_as_not_measured_not_a_pass():
+    import flow_chip_inputs as chip
+    gap = "ring tracks not measured: no IO GDS"
+    status = chip.ring_track_status(_plan(), gap)
+    assert status == {"status": "NOT_MEASURED", "ring_tracks_not_measured": gap}
+    assert chip.ring_track_status({"supplemental_supply_pads": []}, gap)["status"] == "NOT_APPLICABLE"
+    plan = _run(_plan(), _library(JOINER), _measure())
+    measured = chip.ring_track_status(plan, None)
+    assert measured["status"] == "MEASURED" and measured["split"] == []
+    assert measured["joins"]["VSSA"]["added"] == JOINER

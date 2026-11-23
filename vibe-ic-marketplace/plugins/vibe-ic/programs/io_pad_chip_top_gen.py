@@ -3069,6 +3069,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             ring_track_joins=track_measure)
         if _core_v is not None:
             rec["supply_core_voltage"] = _core_v
+        if track_gap and "core_rails_on_ring" in plan and "ring_track_joins" not in plan:
+            plan["ring_tracks_not_measured"] = track_gap
         require_bonded_ring_rails(plan)
         supply_group = (pair + list(plan.get("supplemental_supply_pads") or [])
                        + list(plan.get("ring_connectors") or []))
