@@ -1556,6 +1556,9 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
         numbers = layer_numbers(layer_map_text)
     except ValueError as exc:
         raise Refusal("RING_TRACKS_UNMEASURED", "invalid GDS layer number in the layer map") from exc
+    mapped_stack = [numbers[layer] for layer in stack if layer in numbers]
+    if len(set(mapped_stack)) != len(mapped_stack):
+        raise Refusal("RING_TRACKS_UNMEASURED", "routing and cut layers share a GDS layer mapping")
     port_layers = {layer for ports in filler_ports.values() for layer, _ in ports}
     unmapped = sorted(port_layers - (set(routing) & numbers.keys()))
     if not port_layers or unmapped:
@@ -1590,6 +1593,8 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
             if layer in numbers:
                 regions[layer] = l2n.make_layer(layout.layer(*numbers[layer]), layer)
                 l2n.connect(regions[layer])
+        if not any(not regions[layer].is_empty() for layer in routing if layer in regions):
+            return None
         for lower, cut, upper in zip(routing, cuts, routing[1:]):
             if lower in regions and cut in regions and upper in regions:
                 l2n.connect(regions[lower], regions[cut])
@@ -1619,7 +1624,8 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     missing: List[str] = []
     for master in masters:
         probe = extractor(master)
-        if probe is None or master not in sizes or not math.isfinite(sizes[master][0]):
+        if (probe is None or master not in sizes or not math.isfinite(sizes[master][0])
+                or sizes[master][0] <= 0):
             missing.append(master)
             continue
         width = sizes[master][0]

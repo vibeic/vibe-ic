@@ -202,6 +202,7 @@ FILLER_PORTS = {"VSSA": [("met4", (0, 0, 1, 1)), ("met5", (0, 2, 1, 3))]}
         ("truncated-layer-map", "met5"),
         ("foreign-layer-map", "unmapped supply layers"),
         ("nan-layer-number", "invalid GDS layer number"),
+        ("aliased-layer-map", "share a GDS layer mapping"),
         ("truncated-tech-lef", "interleave"),
         ("duplicate-tech-layer", "interleave"),
         ("empty-port-geometry", "empty or non-finite"),
@@ -227,6 +228,8 @@ def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
         layer_map = layer_map.replace("met", "metal")
     elif case == "nan-layer-number":
         layer_map = layer_map.replace("72", "NaN")
+    elif case == "aliased-layer-map":
+        layer_map = layer_map.replace("72 20", "71 20")
     elif case == "truncated-tech-lef":
         tech_lef = tech_lef.removesuffix("END met5\n")
     elif case == "duplicate-tech-layer":
@@ -242,7 +245,7 @@ def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
     assert caught.value.rule == "RING_TRACKS_UNMEASURED"
 
 
-@pytest.mark.parametrize("case", ["empty", "truncated", "other-master"])
+@pytest.mark.parametrize("case", ["empty", "truncated", "other-master", "same-master-wrong-layers"])
 def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
     try:
         import klayout.db as kdb
@@ -254,7 +257,8 @@ def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
     else:
         layout = kdb.Layout()
         cell = layout.create_cell("other_slice" if case == "other-master" else FILLER)
-        cell.shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        layer = (123, 20) if case == "same-master-wrong-layers" else (71, 20)
+        cell.shapes(layout.layer(*layer)).insert(kdb.Box(0, 0, 1000, 1000))
         layout.write(str(path))
         if case == "truncated":
             path.write_bytes(path.read_bytes()[:32])
@@ -262,6 +266,34 @@ def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
         G.measure_ring_track_joins(
             [path], LAYER_MAP, TECH_LEF, FILLER, FILLER_PORTS, {FILLER: (1, 4)}, [])
     assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+
+
+def test_native_scheduled_master_without_routing_metal_is_unmeasured(tmp_path):
+    try:
+        import klayout.db as kdb
+    except ImportError:
+        kdb = pytest.importorskip("pya")
+    layout = kdb.Layout()
+    for master in (FILLER, P, GND):
+        cell = layout.create_cell(master)
+        cell.shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        cell.shapes(layout.layer(72, 20)).insert(kdb.Box(0, 2000, 1000, 3000))
+    foreign = layout.create_cell(CONN)
+    foreign.shapes(layout.layer(123, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+    path = tmp_path / "io.gds"
+    layout.write(str(path))
+
+    sizes = dict.fromkeys([FILLER, P, GND, CONN], (1, 4))
+
+    def measure(masters):
+        return G.measure_ring_track_joins([path], LAYER_MAP, TECH_LEF, FILLER,
+                                          FILLER_PORTS, sizes, masters)
+
+    plan = _plan()
+    with pytest.raises(G.Refusal, match=CONN) as caught:
+        _run(plan, _library(), measure)
+    assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+    assert not plan["supplemental_supply_pads"]
 
 
 def test_missing_scheduled_master_cannot_hide_a_split_track():
