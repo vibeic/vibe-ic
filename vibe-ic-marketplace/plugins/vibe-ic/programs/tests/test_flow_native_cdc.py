@@ -381,3 +381,90 @@ def test_cdc_loader_accepts_a_complete_combinational_graph(tmp_path):
     path = tmp_path / "graph.json"
     path.write_text('{"modules":{"unit":{"ports":{},"cells":{},"netnames":{}}}}')
     assert native.load(path, "unit").flops == []
+
+
+@pytest.mark.parametrize("l9_case", [
+    "current", "current_no_async", "standalone_top_hint", "missing", "empty", "nan", "truncated",
+    "duplicate_key", "duplicate_port", "duplicate_interface_field", "not_an_object", "missing_ports",
+    "empty_ports", "empty_sources", "other_top", "other_interface", "absent_async_port",
+])
+@pytest.mark.parametrize("synchronised", [False, True])
+def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_case, synchronised):
+    from types import SimpleNamespace
+
+    from flow_native_adapters import Commands, cdc
+
+    if l9_case != "standalone_top_hint":
+        (tmp_path / "input").mkdir()
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir(parents=True)
+    data = {"name": "datum", "direction": "input"}
+    if l9_case != "current_no_async":
+        data.update(timing_class="asynchronous",
+                    timing_class_sources=[{"file": "input/docs/interface.md", "line": 4}])
+    doc = {"top_module": "unit", "top_ports": [
+        {"name": "clk", "direction": "input"},
+        data,
+        {"name": "external_async", "direction": "input"},
+        {"name": "q", "direction": "output"},
+    ]}
+    if l9_case == "nan":
+        data["timing_class_sources"] = [float("nan")]
+    elif l9_case == "duplicate_port":
+        doc["top_ports"].insert(0, doc["top_ports"][0].copy())
+    elif l9_case == "duplicate_interface_field":
+        doc["fields"] = {"top_ports": doc["top_ports"]}
+    elif l9_case == "not_an_object":
+        doc = []
+    elif l9_case in {"missing_ports", "standalone_top_hint"}:
+        doc = {"top_module": "unit"}
+    elif l9_case == "empty_ports":
+        doc["top_ports"] = []
+    elif l9_case == "empty_sources":
+        data["timing_class_sources"] = []
+    elif l9_case == "other_top":
+        doc["top_module"] = "other"
+    elif l9_case == "other_interface":
+        doc["top_ports"] = [{"name": "other_input", "direction": "input"}]
+    elif l9_case == "absent_async_port":
+        doc["top_ports"].append({**data, "name": "other_input"})
+    raw_l9 = json.dumps(doc)
+    if l9_case == "empty":
+        raw_l9 = ""
+    elif l9_case == "truncated":
+        raw_l9 = raw_l9[:-1]
+    elif l9_case == "duplicate_key":
+        raw_l9 = raw_l9[:-1] + ', "top_ports": []}'
+    if l9_case != "missing":
+        l9.write_text(raw_l9)
+
+    def dff(d, q):
+        return {"type": "$_DFF_P_", "connections": {"C": [2], "D": [d], "Q": [q]},
+                "port_directions": {"C": "input", "D": "input", "Q": "output"}}
+
+    graph = {"modules": {"unit": {
+        "ports": {"clk": {"direction": "input", "bits": [2]},
+                  "datum": {"direction": "input", "bits": [3]},
+                  "q": {"direction": "output", "bits": [5]},
+                  "external_async": {"direction": "input", "bits": [6]}},
+        "cells": {"first": dff(3, 4), "second": dff(4, 5)} if synchronised
+                 else {"first": dff(3 if l9_case == "current" else 6, 5)},
+        "netnames": {},
+    }}}
+    directory = tmp_path / "run"
+    directory.mkdir()
+
+    def provide_graph(self, argv):
+        script = Path(argv[-1]).name
+        name = "graph_raw.json" if script == "elaborate.ys" else "graph.json"
+        (directory / name).write_text(json.dumps(graph))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(Commands, "run", provide_graph)
+    result = cdc(tmp_path, directory, {"adapter": "cdc", "rtl": ["unit.v"], "top": "unit"},
+                 Commands(directory))
+    observed = result["metrics"].get("unresolved_crossings")
+    invalid = l9_case not in {"current", "current_no_async", "standalone_top_hint"}
+    expected = (None if invalid else 0) if synchronised else 1
+    assert observed == expected, result
+    assert ("L9 asynchronous-input declarations incomplete" in result["detail"]) is invalid
