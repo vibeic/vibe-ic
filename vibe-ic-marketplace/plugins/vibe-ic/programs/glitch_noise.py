@@ -1518,7 +1518,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
             wave, process = simulated[(text, end)]
         else:
             wave = directory / f"{attempt}.txt"
-            body = text + "\n.control\nset wr_singlescale\nset numdgt=7\n" \
+            body = text + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n" \
                 f"tran 2p {end:.9g}\nlet vibeic_sample = vector(length(time))\nwrdata {wave} " \
                 + " ".join(f"v({c})" for c in columns) + " vibeic_sample\n.endc\n.end\n"
             deck_path = directory / f"{attempt}.sp"
@@ -1824,7 +1824,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
     vectors = [f"v({p})" for p in probes]
     deck = directory / "dc.sp"
-    deck.write_text("\n".join(lines) + "\n.control\nset wr_singlescale\nset numdgt=7\n"
+    deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
                     f"dc VIN 0 {vdd} {vdd / points:.9g}\n"
                     f"wrdata {waves['up']} " + " ".join(vectors) + "\n"
                     f"dc VIN {vdd} 0 {-vdd / points:.9g}\n"
@@ -1943,7 +1943,7 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
         return {}, {}
     wave = directory / "hold.txt"
     deck = directory / "hold.sp"
-    deck.write_text("\n".join(lines) + "\n.control\nset wr_singlescale\nset numdgt=7\n"
+    deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
                     "tran 10p 3n\nwrdata " + str(wave) + " "
                     + " ".join(f"i({p[3]})" for p in probes) + "\n.endc\n.end\n")
     process = run(["ngspice", "-b", deck], cwd)
@@ -2500,9 +2500,14 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     models = model_file(Path(tech_dir), str(tech_dir), "ngspice", Path(libs[0]["path"]).name,
                         device_names(text), libs[0]["temperature"], Path(directory) / "models_ngspice.sp")
     startup = Path(directory) / ".spiceinit"
-    if startup.is_file():  # decks run side by side, one simulator thread each
-        startup.write_text(re.sub(r"(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+", r"\g<1>1",
-                                  startup.read_text()))
+    if startup.is_file():  # leave home startup settings visible when no local startup exists
+        threads = re.compile(r"(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+")
+        original = startup.read_text()
+        pinned, count = threads.subn(r"\g<1>1", original)
+        if not count:
+            pinned = (pinned + "\n" if pinned and not pinned.endswith("\n") else pinned) + "set num_threads=1\n"
+        if pinned != original:
+            startup.write_text(pinned)
     models_path = trimmed_models(models["path"], text, Path(directory) / "models_used.sp")
     return cells["path"], models_path, {k.lower(): v for k, v in subckt_ports(text).items()}
 
@@ -2689,6 +2694,42 @@ def row_verdict(corners, correlation=None, extra_unresolved=None):
     return (None if reasons else 0), reasons
 
 
+def usable_cpus():
+    """The process affinity capped by the tightest inherited Linux CPU quota."""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
+    root = Path("/sys/fs/cgroup")
+    try:
+        groups = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        groups = ()
+    for group in groups:
+        _, controllers, path = group.split(":", 2)
+        if controllers and "cpu" not in controllers.split(","):
+            continue
+        mount = root / "cpu" if controllers else root
+        current = mount / path.lstrip("/")
+        for directory in (current, *current.parents):
+            try:
+                if controllers:
+                    quota = int((directory / "cpu.cfs_quota_us").read_text())
+                    period = int((directory / "cpu.cfs_period_us").read_text())
+                else:
+                    quota_text, period_text = (directory / "cpu.max").read_text().split()
+                    quota = -1 if quota_text == "max" else int(quota_text)
+                    period = int(period_text)
+            except (OSError, ValueError):
+                pass
+            else:
+                if quota > 0 and period > 0:
+                    cpus = min(cpus, max(1, quota // period))
+            if directory == mount:
+                break
+    return max(1, cpus)
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2704,7 +2745,7 @@ def main(argv=None):
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--extra-net", action="append", default=[])
     parser.add_argument("--seconds", type=float, default=SIMULATION_SECONDS)
-    parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--workers", type=int, default=usable_cpus())
     parser.add_argument("--netlist")
     parser.add_argument("--sdc")
     parser.add_argument("--top")
