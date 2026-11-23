@@ -1257,7 +1257,7 @@ def test_actual_eqy_preserves_functional_cells_in_the_native_netlist(tmp_path, m
         tmp_path / name for name in ("gold.v", "gate.v", "cells.lib", "model.v", "cells.lef")]
     gold.write_text("module unit(input a, output y); assign y = a | 1'b1; endmodule\n")
     gate.write_text(f"module unit(input a, output y);\n"
-                    f"  wire constant; {master} u_logic (.Y(constant));\n"
+                    f"  wire constant;\n  {master} u_logic (.Y(constant));\n"
                     "  assign y = a | constant;\nendmodule\n")
     level = int(not different)
     model.write_text(f"module {master}(output Y); assign Y = 1'b{level}; endmodule\n")
