@@ -17,7 +17,7 @@ from flow_native_verification import eqy, eqy_gold_undriven
 from test_flow_native_verification import reset_docs
 
 
-def _fake_eqy(gold_log):
+def _fake_eqy(gold_log, gate_log="Found and reported 0 problems.\n"):
     def run(self, argv, **kwargs):
         scratch = argv[argv.index("-d") + 1]
         from pathlib import Path
@@ -28,6 +28,7 @@ def _fake_eqy(gold_log):
         status.parent.mkdir(parents=True)
         status.write_text("PASS\n")
         (scratch / "gold.log").write_text(gold_log)
+        (scratch / "gate.log").write_text(gate_log)
         return subprocess.CompletedProcess(argv, 0, "", "")
     return run
 
@@ -41,12 +42,17 @@ def _config(tmp_path):
                   "LIB": {"typical": [str(cells)]}}
 
 
-@pytest.mark.parametrize("log,expected", [
-    ("Warning: Wire unit.\\u is used but has no driver.\nFound and reported 1 problems.\n", "NOT_MEASURED"),
-    ("Found and reported 0 problems.\n", "PASS")], ids=["undriven_read", "fully_driven"])
-def test_an_undriven_gold_read_is_not_a_pass(tmp_path, monkeypatch, log, expected):
+UNDRIVEN = "Warning: Wire unit.\\u is used but has no driver.\nFound and reported 1 problems.\n"
+CLEAN = "Found and reported 0 problems.\n"
+
+
+@pytest.mark.parametrize("gold_log,gate_log,expected", [
+    (UNDRIVEN, CLEAN, "NOT_MEASURED"),
+    (CLEAN, CLEAN, "PASS"),
+    (UNDRIVEN, UNDRIVEN, "PASS")], ids=["gold_only_undriven", "fully_driven", "undriven_on_both_sides"])
+def test_an_undriven_gold_read_the_gate_drives_is_not_a_pass(tmp_path, monkeypatch, gold_log, gate_log, expected):
     gate, config = _config(tmp_path)
-    monkeypatch.setattr(Commands, "run", _fake_eqy(log))
+    monkeypatch.setattr(Commands, "run", _fake_eqy(gold_log, gate_log))
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     rows = {row["name"]: row["status"] for row in result["native_steps"]}
     assert rows["Yosys.EQY"] == expected, result
@@ -55,14 +61,18 @@ def test_an_undriven_gold_read_is_not_a_pass(tmp_path, monkeypatch, log, expecte
         assert result["metrics"]["unproved_equivalence"] == 0
     else:
         assert "unproved_equivalence" not in result["metrics"] and "\\u" in result["detail"]
+    # Undriven on both sides is the same free value: PASS stands, and the row says so.
+    assert ("Undriven on both sides" in result["detail"]) == (gate_log == UNDRIVEN)
 
 
-def test_the_undriven_reader_names_each_bit_once(tmp_path):
+def test_the_undriven_reader_names_each_bit_once_and_splits_by_the_gate(tmp_path):
     (tmp_path / "gold.log").write_text("Warning: Wire unit.\\u is used but has no driver.\n" * 2
                                        + "Warning: Wire unit.\\v [3] is used but has no driver.\n")
-    found, log = eqy_gold_undriven(tmp_path)
-    assert found == ["unit.\\u"] and log == tmp_path / "gold.log"
-    assert eqy_gold_undriven(tmp_path / "absent") == ([], None)
+    (tmp_path / "gate.log").write_text("Warning: Wire unit.\\v [3] is used but has no driver.\n")
+    gold_only, shared, logs = eqy_gold_undriven(tmp_path)
+    assert gold_only == ["unit.\\u"] and shared == ["unit.\\v [3]"]
+    assert logs == [tmp_path / "gold.log", tmp_path / "gate.log"]
+    assert eqy_gold_undriven(tmp_path / "absent") == ([], [], [])
 
 
 NATIVE = pytest.mark.skipif(not all(shutil.which(n) for n in ("yosys", "eqy")),
