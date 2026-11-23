@@ -1712,14 +1712,21 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
         joins[master] = {}
         for rail, rail_tracks in tracks.items():
             nets: Dict[object, List[int]] = {}
+            touched = set()
             for index, track in enumerate(rail_tracks):
+                left_nets, right_nets = set(), set()
                 for layer, rect in track:
                     x, y = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
-                    for at in (x, width - filler_width + x):
-                        key = probe(layer, at, y)
-                        if key is not None:
-                            nets.setdefault(key, []).append(index)
-            touched = sorted({i for indexes in nets.values() for i in indexes})
+                    left_nets.add(probe(layer, x, y))
+                    right_nets.add(probe(layer, width - filler_width + x, y))
+                left_nets.discard(None)
+                right_nets.discard(None)
+                if left_nets or right_nets:
+                    touched.add(index)
+                # Count one-sided metal as present, but only a conductor that
+                # reaches both abutments can prove this master joins tracks.
+                for key in left_nets & right_nets:
+                    nets.setdefault(key, []).append(index)
             joins[master][rail] = [group for group in _track_components(len(rail_tracks), nets.values())
                                    if group[0] in touched]
     return {"filler": filler,

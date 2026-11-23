@@ -311,6 +311,56 @@ def test_native_ring_requires_lef_and_gds_conductor_coverage(tmp_path, case):
         assert caught.value.rule == "RING_TRACKS_UNMEASURED"
 
 
+@pytest.mark.parametrize("case", ["intact", "left-only", "right-only", "broken-middle", "separate"])
+def test_native_joiner_must_connect_both_abutments(tmp_path, case):
+    try:
+        import klayout.db as kdb
+    except ImportError:
+        kdb = pytest.importorskip("pya")
+    layout = kdb.Layout()
+    filler = layout.create_cell(FILLER)
+    joiner = layout.create_cell(JOINER)
+    left, right = (0, 1000), (3000, 4000)
+    spans = {
+        "intact": [(0, 4000)],
+        "left-only": [left],
+        "right-only": [right],
+        "broken-middle": [left, right],
+        "separate": [(0, 4000)],
+    }[case]
+    for number in (71, 72):
+        layer = layout.layer(number, 20)
+        filler.shapes(layer).insert(kdb.Box(0, 0, 1000, 1000))
+        filler.shapes(layout.layer(number, 5)).insert(kdb.Text("VSSA", 500, 500))
+        for start, end in spans:
+            joiner.shapes(layer).insert(kdb.Box(start, 0, end, 1000))
+    if case != "separate":
+        for start, end in spans:
+            joiner.shapes(layout.layer(71, 44)).insert(kdb.Box(start + 100, 100, end - 100, 900))
+    path = tmp_path / "io.gds"
+    layout.write(str(path))
+    ports = {"VSSA": [("met4", (0, 0, 1, 1)), ("met5", (0, 0, 1, 1))]}
+
+    def measure(_masters):
+        # The scheduled cells carry both tracks separately; only the candidate
+        # comes from this GDS. Leave other rails out of the fixture.
+        native = G.measure_ring_track_joins(
+            [path], LAYER_MAP, TECH_LEF, FILLER, ports, {FILLER: (1, 1), JOINER: (4, 1)}, [JOINER])
+        native["joins"].update({master: {"VSSA": [[0], [1]]} for master in (P, GND, CONN)})
+        return native
+
+    plan = _run(_plan(), _library(JOINER), measure)
+    if case == "intact":
+        G.require_joined_ring_tracks(plan)
+        assert plan["supplemental_supply_pads"][0]["master"] == JOINER
+    else:
+        assert plan["ring_track_joins"]["VSSA"]["carried_tracks"] == [0, 1]
+        with pytest.raises(G.Refusal, match="VSSA") as caught:
+            G.require_joined_ring_tracks(plan)
+        assert caught.value.rule == "RING_RAIL_TRACKS_SPLIT"
+        assert not plan["supplemental_supply_pads"]
+
+
 def test_native_scheduled_master_without_routing_metal_is_unmeasured(tmp_path):
     try:
         import klayout.db as kdb
