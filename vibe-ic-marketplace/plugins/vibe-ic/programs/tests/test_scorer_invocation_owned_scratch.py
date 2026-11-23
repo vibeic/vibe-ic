@@ -167,7 +167,8 @@ def test_project_only_mount_keeps_native_verdict_and_cleans_scratch(
     cleaned = [argv[-1] for argv in commands if argv[-3:-1] == ["rm", "-rf"]]
     assert len(cleaned) == 2 and len(set(cleaned)) == 2
     for path in cleaned:
-        assert Path(path).is_relative_to("/home/reyerchu/vibe-ic-temp")
+        import vibeic_temp
+        assert Path(path).is_relative_to(vibeic_temp.root())
         assert not Path(path).is_relative_to(mounts[0]["Destination"])
         exists = actual_run(["docker", "exec", container, "test", "-e", path],
                             capture_output=True, text=True)

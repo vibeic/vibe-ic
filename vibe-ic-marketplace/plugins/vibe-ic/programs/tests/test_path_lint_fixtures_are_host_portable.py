@@ -86,21 +86,13 @@ def test_the_guard_still_bites_when_a_personal_home_is_put_back(tmp_path) -> Non
     green sweep is exactly what a broken scanner also produces. This puts one back
     -- in a copy, never in the tree -- and requires the scanner to name it.
     """
-    victim = TESTS / "test_r0915_88b_the_inventory_is_read_where_the_run_read_it.py"
-    assert victim.is_file(), f"{victim.name} moved — repoint this control"
-    assert _scan(victim) == [], (
-        "the file this control mutates is already red; fix that first, or the "
-        "arm below cannot tell a caught literal from an existing one")
-    # ASSEMBLED, NOT WRITTEN. The sweep above scans THIS file too, so spelling a
-    # personal home path here would make the control redden the very sweep it
-    # exists to validate — measured: it did, on the first cut of this arm, at the
-    # two lines that carried the literal. The probe's CONTENT carries it, which is
-    # what the scanner reads; this file's source does not.
-    home = "/" + "home" + "/somebody"
     probe = tmp_path / "probe.py"
-    probe.write_text(victim.read_text().replace(
-        'outside_the_project = tmp_path.parent / f"outside_{tmp_path.name}_lane_other"',
-        f'outside_the_project = Path("{home}/_lane_other")', 1))
+    probe.write_text('outside_the_project = tmp_path.parent / "other_project"\n')
+    assert P.scan_file(probe, Path("probe.py")) == []
+
+    # Assemble the literal only in the temporary source the scanner reads.
+    home = "/" + "home" + "/somebody"
+    probe.write_text(f'outside_the_project = Path("{home}/other_project")\n')
     hits = P.scan_file(probe, Path("probe.py"))
     assert hits, (
         "a literal personal home path was put back and the scanner did not name "
