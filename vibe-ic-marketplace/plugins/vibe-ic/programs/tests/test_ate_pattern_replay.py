@@ -163,10 +163,24 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
     assert out["status"] != "MEASURED"
 
 
-def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript):
+@pytest.mark.parametrize("damaged", [
+    "missing-header", "wrong-header", "missing-vectors", "empty-vectors",
+    "truncated-vectors", "short-vectors", "duplicated-row", "foreign-vectors",
+])
+def test_shipped_replay_refuses_replaced_pattern_files(tmp_path, monkeypatch, damaged):
+    rows, out = _run_shipped_replay(
+        tmp_path, monkeypatch, ["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", damaged=damaged,
+    )
+    assert [row["status"] for row in rows] == ["NOT_MEASURED"]
+    assert rows[0]["detail"].startswith("Cannot read emitted ATE pattern:")
+    assert out["metrics"]["shipped_pattern_replay_checks"] == 0
+
+
+def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None):
     import json as _json
     import types
     import flow_native_adapters
+    from ate_pattern_gen import sha256_file
 
     class FakeCommands:
         def __init__(self, cwd):
@@ -182,12 +196,31 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript):
                                      "  REVBUF u1 (.A(clk), .Y(y));\nendmodule\n")
     (tmp_path / "chip.sdf").write_text("(DELAYFILE)\n")
     vec = _vec(tmp_path, ["0 0 x -", f"1000 1 {wants[0]} -", "2000 0 x -", f"3000 1 {wants[1]} -"])
-    header = {"timescale": "1ps", "dut_module": "chip", "vectors_file": {"path": str(vec)},
+    header = {"timescale": "1ps", "dut_module": "chip",
+              "vectors_file": {"path": str(vec), "sha256": sha256_file(vec)},
               "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
                           "bidir": []},
               "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}}}
-    (tmp_path / "t.json").write_text(_json.dumps(header))
-    ate = {"patterns": [{"case": "t", "path": str(tmp_path / "t.json")}], "not_converted": [], "excluded": []}
+    header_path = tmp_path / "t.json"
+    header_path.write_text(_json.dumps(header))
+    ate = {"patterns": [{"case": "t", "path": str(header_path), "sha256": sha256_file(header_path)}],
+           "not_converted": [], "excluded": []}
+    if damaged == "missing-header":
+        header_path.rename(tmp_path / "absent.json")
+    elif damaged == "wrong-header":
+        header_path.write_text(_json.dumps({**header, "timescale": "1ns"}))
+    elif damaged == "missing-vectors":
+        vec.rename(tmp_path / "absent.vec.gz")
+    elif damaged == "empty-vectors":
+        vec.write_bytes(b"")
+    elif damaged == "truncated-vectors":
+        vec.write_bytes(vec.read_bytes()[:-1])
+    elif damaged == "short-vectors":
+        _vec(tmp_path, ["0 0 x -", "1000 1 1 -"])
+    elif damaged == "duplicated-row":
+        _vec(tmp_path, ["0 0 x -", "1000 1 1 -", "1000 1 1 -", "2000 0 x -", "3000 1 0 -"])
+    elif damaged == "foreign-vectors":
+        _vec(tmp_path, ["0 0 x -", "1000 1 0 -", "2000 0 x -", "3000 1 1 -"])
     monkeypatch.setattr(R, "_shipped_patterns", lambda *a, **k: (ate, [], None))
     project = tmp_path / "project"
     project.mkdir()
