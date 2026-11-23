@@ -1110,6 +1110,11 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
             pg = library["pg_pins"].get(entry["master"], set())
+            if entry["master"] not in library["cells"]:
+                # No Liberty pg_pin: the LEF's USE POWER/GROUND names the supply
+                # pins; the bond terminal (a chip supply port) stays a regular pin.
+                pg = {pin for pin, (_, use) in library["roles"].get(entry["master"], {}).items()
+                      if str(use).upper() in {"POWER", "GROUND"} and pairs.get(pin) not in supplies}
             regular = electrical._named_connections(instance, entry["master"],
                 [(pin, net) for pin, net in pairs.items() if pin not in pg], buses)
             power = [f".{pin}({_identifier(net)})" for pin, net in pairs.items() if pin in pg]
