@@ -103,6 +103,79 @@ def test_unfinished_rtl_authoring_stops_before_native_preparation(tmp_path, monk
         assert detail in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("known_fails,expected,upstream", [
+    (None, ["FAIL"], []),
+    ({"native_preflight": {"ticket": "#7", "reason_code": "PREEXISTING"}}, ["FAIL"], []),
+    ({"rtl_authoring": {"ticket": "#7", "reason_code": "PREEXISTING"}},
+     ["FAIL", "NOT_MEASURED", "FAIL", "NOT_MEASURED"], ["rtl_authoring"]),
+])
+def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch, known_fails, expected, upstream):
+    from flow_engine_frontend import OwnerSession
+
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": 1, "detail": "Known native author failure"})
+    author = command_row("rtl_authoring")
+    author["tool"] = {"kind": "adapter", "function": "step_rtl_gen"}
+    author["checks"] = []
+    release = command_row("design_release")
+    release["tool"] = {"kind": "adapter", "adapter": "design_release", "destination": "release"}
+    follow = command_row("native_preflight")
+    bad = command_row("native_check", value=2)
+    report = execute(tmp_path, [author, follow, bad, release], known_fails=known_fails)
+    assert [row["status"] for row in report["steps"]] == expected
+    assert not (tmp_path / "release").exists()
+    assert report["pass"] == 0
+    if upstream:
+        assert report["evidence_class"] == "diagnostic"
+        a, b, c, d = report["steps"]
+        assert a["known_fail"] == {"step": "rtl_authoring", **known_fails["rtl_authoring"]}
+        assert a["upstream_known_fails"] == []
+        for row in (b, c, d):
+            assert row["upstream_known_fails"] == [a["known_fail"]]
+            assert row["evidence_class"] == "diagnostic"
+            assert "gate_evidence" not in row
+        assert b["native_result"]["status"] == "PASS"
+        assert c["metrics"][0]["limit"] == 0
+
+
+@pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])
+def test_diagnostic_reader_never_counts_passing_rows(tmp_path, damage):
+    from flow_engine_frontend import native_diagnostics
+    from types import SimpleNamespace
+
+    names = ["structural_rtl_preflight", "rtl_validation_and_lint"]
+    rows = [{"name": name, "status": "PASS", "evidence_class": "diagnostic",
+             "tool_ran": True, "metrics": []} for name in names]
+    if damage == "missing":
+        del rows[0]["evidence_class"]
+    elif damage == "damaged":
+        rows[0]["evidence_class"] = {"truncated": True}
+    elif damage == "stale":
+        stale = {**rows[0], "status": "PASS"}
+        del stale["evidence_class"]
+        engine.write_json(tmp_path / "steps" / names[0] / "result.json", stale)
+        rows[0] = stale
+    elif damage == "zero":
+        rows.clear()
+    else:
+        rows.pop()
+    table = engine.read_json(engine.TABLE)
+    route = {"entry_step": names[0], "verify_through": names[-1],
+             "delivery_target": "rtl", "input_contract": "original"}
+    report = {"evidence_class": "diagnostic", "steps": rows, "pass": len(rows),
+              "selected_names": names, "selected": len(names), "run": len(rows),
+              "features": engine.design_features(tmp_path, route, table)}
+    engine.write_json(tmp_path / "reports/flow_engine.json", report)
+    diagnostics = native_diagnostics(SimpleNamespace(rc=0), [], tmp_path)
+    assert diagnostics.get("native_verdict", diagnostics["status"]) == "NOT_MEASURED"
+    refreshed = engine.refresh_report(tmp_path)
+    assert refreshed["pass"] == 0
+    assert refreshed["evidence_summary"]["counts"]["not_measured"] == len(names)
+    assert all(row["acceptance_status"] == "NOT_MEASURED" for row in refreshed["evidence_summary"]["rows"])
+    assert all(row["readiness_status"] == "INCOMPLETE"
+               for row in refreshed["milestone_readiness"]["milestones"].values())
+
+
 @pytest.mark.parametrize("errors,status", [(0, "PASS"), (1, "FAIL")])
 def test_manufacturability_runs_its_own_screen_before_aggregation(
         tmp_path, monkeypatch, errors, status, physical_step_table):

@@ -102,6 +102,12 @@ def step_report(project: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     engine = _read_json(project / "reports/flow_engine.json")
     owner = _read_json(project.joinpath(*_STEP_REPORT))
     if isinstance(engine, dict) and isinstance(engine.get("steps"), list):
+        from flow_engine_evidence import acceptance_status, diagnostic_report
+        if diagnostic_report(engine):
+            rows = [{**row, "status": acceptance_status(row, diagnostic=True)}
+                    for row in engine["steps"] if isinstance(row, dict) and row.get("name")]
+            return {**engine, "steps": rows, "native_selected_steps": engine.get("selected", 0),
+                    "native_steps_recorded": len(rows)}, None
         rows = list(engine["steps"])
         if isinstance(owner, dict):
             rows += [row for row in owner.get("steps", [])

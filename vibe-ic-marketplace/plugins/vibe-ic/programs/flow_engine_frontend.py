@@ -39,6 +39,7 @@ def phase_main(argv=None, *, scope="all"):
     parser.add_argument("--container")
     parser.add_argument("--from", dest="from_name")
     parser.add_argument("--to", dest="to_name")
+    parser.add_argument("--known-fails", type=Path, help="JSON step registry for a diagnostic run")
     parser.add_argument("--ppa-level", type=int, choices=range(5))
     parser.add_argument("--native-samples", type=int, default=150)
     parser.add_argument("--ppa", action="store_true", help="Request native tool PPA search (Level3)")
@@ -580,7 +581,10 @@ def native_diagnostics(process, argv, project, require_phase2=True):
         if not isinstance(rows, list) or not rows:
             return {"status": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
                     "argv": argv, "rc": process.rc}
-        statuses = [row.get("status") for row in rows if isinstance(row, dict)]
+        from flow_engine_evidence import acceptance_status, diagnostic_report
+        diagnostic = diagnostic_report(engine)
+        statuses = [acceptance_status(row, diagnostic=diagnostic) if isinstance(row, dict)
+                    else "NOT_MEASURED" for row in rows]
         verdict = ("FAIL" if "FAIL" in statuses else "PASS"
                    if statuses and all(status == "PASS" for status in statuses) else "NOT_MEASURED")
         return {"status": "REPORTS_AVAILABLE", "fresh_reports": ["flow_engine.json"],
@@ -654,6 +658,11 @@ def run_public(args):
     complete = scope == "all" and not any(getattr(args, flag, False) for flag in (
         "skip_phase1", "skip_phase2", "skip_phase3", "entry_step", "exit_step", "from_name", "to_name"))
     physical = route["delivery_target"] in {"ip_hardmacro", "gds", "shippable_gds", "foundry_handoff"}
+    registry = getattr(args, "known_fails", None)
+    if registry:
+        if not complete or level:
+            raise ValueError("--known-fails requires a complete run at PPA level 0.")
+        engine_options["known_fails"] = json.loads(registry.read_text()) or {}
     if complete and physical and level:
         from flow_explore import explore_public
         return explore_public(project, level=level, level_source=level_source,
@@ -666,7 +675,7 @@ def run_public(args):
         output = project / "reports/flow_engine.json"
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
-        return 1 if summary.get("fail") else 2 if summary.get("not_measured") else 0
+        return 1 if summary.get("fail") else 2 if summary.get("not_measured") or registry else 0
 
     if (scope == "all" and not any(getattr(args, flag, False)
             for flag in ("skip_phase1", "skip_phase2", "skip_phase3"))):

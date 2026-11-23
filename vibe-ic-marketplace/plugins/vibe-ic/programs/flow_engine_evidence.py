@@ -34,7 +34,25 @@ GROUPS = ("measured_within_limit", "observed_only", "reused_another_step_report"
 MILESTONES = ("prototype", "shuttle", "volume")
 
 
-def row_evidence(result, definition=None):
+def diagnostic_row(row):
+    return "evidence_class" in row or "upstream_known_fails" in row or "known_fail" in row
+
+
+def diagnostic_report(report):
+    return "evidence_class" in report or any(
+        isinstance(row, dict) and diagnostic_row(row) for row in report.get("steps") or ()
+    )
+
+
+def acceptance_status(row, *, diagnostic=False):
+    status = row.get("status", "NOT_MEASURED")
+    if status in {"PASS", "PASS_WITH_WAIVERS"} and (diagnostic or diagnostic_row(row)):
+        return "NOT_MEASURED"
+    return status
+
+
+def row_evidence(result, definition=None, *, diagnostic=False):
+    diagnostic = diagnostic or diagnostic_row(result)
     kind = result.get("tool_kind")
     if not kind and definition:
         kind = definition.get("tool", {}).get("kind")
@@ -55,7 +73,7 @@ def row_evidence(result, definition=None):
             (retained if declared or current else ignored).append(check)
         checks = retained
     native_status = result.get("native_result", {}).get("status", result.get("status", "NOT_MEASURED"))
-    if not result.get("tool_ran") or native_status == "NOT_MEASURED" or any(
+    if diagnostic or not result.get("tool_ran") or native_status == "NOT_MEASURED" or any(
             item.get("status") == "NOT_MEASURED" for item in checks):
         group = "not_measured"
     elif kind in {"native_report", "aggregate"}:
@@ -73,9 +91,10 @@ def row_evidence(result, definition=None):
             "milestone": (definition or {}).get("milestone"),
             "milestone_reference": (definition or {}).get("milestone_reference"),
             "group": group, "native_status": native_status,
-            "acceptance_status": result.get("status", "NOT_MEASURED"),
-            "waived_findings": result.get("waived_findings", 0),
-            "approved_waivers": result.get("approved_waivers", []),
+            "acceptance_status": acceptance_status(result, diagnostic=diagnostic),
+            **({"evidence_class": "diagnostic"} if diagnostic else {}),
+            "waived_findings": 0 if diagnostic else result.get("waived_findings", 0),
+            "approved_waivers": [] if diagnostic else result.get("approved_waivers", []),
             "tool_ran": bool(result.get("tool_ran")), "tool_kind": kind,
             "reused_from": result.get("reused_from") or result.get("review_from")
                            or ((definition or {}).get("tool", {}).get("from") if kind == "native_report"
@@ -89,7 +108,9 @@ def evidence_summary(report, table=None):
     definitions = {item["name"]: item for item in (table or {}).get("steps", [])}
     results = {item["name"]: item for item in report.get("steps", [])}
     names = list(dict.fromkeys([*report.get("selected_names", []), *results]))
-    rows = [row_evidence(results.get(name, {"name": name}), definitions.get(name)) for name in names]
+    diagnostic = diagnostic_report(report)
+    rows = [row_evidence(results.get(name, {"name": name}), definitions.get(name),
+                         diagnostic=diagnostic) for name in names]
     return {"counts": {group: sum(row["group"] == group for row in rows) for group in GROUPS},
             "native_failures": [row["name"] for row in rows if row["native_status"] == "FAIL"],
             "measured_outside_limit": [row["name"] for row in rows
@@ -111,9 +132,11 @@ def milestone_readiness(report, table, predicate):
         if selected:
             applicable.append(item)
     stages = {}
+    diagnostic = diagnostic_report(report)
     for index, stage in enumerate(MILESTONES):
         required = [item for item in applicable if item.get("milestone") in MILESTONES[:index + 1]]
-        rows = [row_evidence(results.get(item["name"], {"name": item["name"]}), item) for item in required]
+        rows = [row_evidence(results.get(item["name"], {"name": item["name"]}), item,
+                             diagnostic=diagnostic) for item in required]
         unknown_scope = [item["name"] for item in unknown
                          if item.get("milestone") in MILESTONES[:index + 1]
                          or item.get("milestone") not in MILESTONES]
@@ -126,7 +149,7 @@ def milestone_readiness(report, table, predicate):
         from signoff_waivers import written_acknowledged
         acknowledgements_missing = [dict(step=row['name'], waiver=entry) for row in rows
                                     for entry in row['approved_waivers'] if not written_acknowledged(entry)] if stage == 'volume' else []
-        incomplete = bool(missing or unknown_scope or missing_tags or acknowledgements_missing)
+        incomplete = bool(diagnostic or missing or unknown_scope or missing_tags or acknowledgements_missing)
         stages[stage] = {"measurement_status": "INCOMPLETE" if incomplete else "COMPLETE",
                          "readiness_status": "INCOMPLETE" if incomplete or unwaived else "READY_WITH_WAIVERS"
                                              if any(row['waived_findings'] for row in rows) else "READY",
@@ -156,7 +179,8 @@ def implementation_decisions(report):
 
 def publishing_text(report):
     summary = report["evidence_summary"]
-    lines = ["Flow evidence", "", *[f"{group.replace('_', '-')}: {summary['counts'][group]}" for group in GROUPS],
+    title = "Diagnostic flow evidence" if diagnostic_report(report) else "Flow evidence"
+    lines = [title, "", *[f"{group.replace('_', '-')}: {summary['counts'][group]}" for group in GROUPS],
              f"Native FAIL: {len(summary['native_failures'])}", "", summary["basis"], ""]
     lines += [f"Implementation decision ({name}): {source}" for name, source in implementation_decisions(report)]
     lines += [""] if implementation_decisions(report) else []
@@ -179,7 +203,10 @@ def publishing_text(report):
 def publishing_html(report):
     esc = html.escape
     summary = report["evidence_summary"]
-    parts = ['<section class="flow-evidence"><dl>']
+    parts = ['<section class="flow-evidence">']
+    if diagnostic_report(report):
+        parts.append('<p>Diagnostic flow evidence</p>')
+    parts.append('<dl>')
     for group in GROUPS:
         parts.append(f'<dt>{esc(group.replace("_", "-"))}</dt><dd>{summary["counts"][group]}</dd>')
     parts.append(f'</dl><p>Native FAIL: {len(summary["native_failures"])}</p>')

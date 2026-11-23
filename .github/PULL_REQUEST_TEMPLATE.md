@@ -19,6 +19,16 @@
     ( cd vibe-ic-marketplace/plugins/vibe-ic && ./run_tests.sh )
 -->
 
+## Native evidence
+
+- Positive result and original limit
+- Negative controls for missing, damaged, stale, zero and short input
+- Chip A/B with run IDs, input fingerprints, image version and tool commits
+
+Use formal acceptance counts from the flow report. Diagnostic results may
+support root-cause analysis. Record them separately, including their upstream
+known failures. Treat missing or invalid diagnostic metadata as unmeasured.
+
 ## Checklist
 
 - [ ] I read [CONTRIBUTING.md](../CONTRIBUTING.md)
