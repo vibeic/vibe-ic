@@ -339,6 +339,12 @@ pads, registers by bus name, combinational). Match the lever to the block that h
   count before adopting a gated arm. On SHA256 IC the cause was a tool defect: the CTS latency
   balancer stopped at the inout clock pad and inserted 0 delay buffers. With the local OpenROAD fork
   fix (fix/cts-latency-balance-through-pad) it inserted 17, and hold dropped to 859 / 2,683.
+- Clock gates sitting directly on the clock net, with CTS sink clustering on: count the gates after CTS,
+  not only after synthesis. Current TritonCTS can split every gate into one copy per sink cluster and size
+  each copy like the root clock buffer (CTS-0233 "Split N clock gates into M copies", CTS-0232 "Resized ...
+  clock gate sinks"). On SHA256 IP, 37 gates became 1,306 dlclkp_2/_4. Clock power rose from 1.0 mW
+  (ideal clock) to 7.3 mW, and the gated block used 10.7 mW against 4.85 mW ungated. Compare the gated arm's
+  post-CTS power with the ungated arm before adopting gating.
 - Input pads take the scenario's activity on the workload basis. A busy bus can make pad power larger
   than OpenSTA's default input activity suggests (SHA256 IC: pads 1.97 → 4.56 mW once annotated).
 
