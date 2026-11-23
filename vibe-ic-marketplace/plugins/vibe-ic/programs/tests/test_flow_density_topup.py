@@ -110,6 +110,19 @@ def test_magic_helpers_merge_current_layout_and_count_every_native_error(driver)
     assert state[DesignFormat.GDS].endswith("source.gds")
 
 
+def test_magic_adopted_layout_and_native_logs_outlive_run_scratch(driver):
+    # The adopted GDS is the state handed to later rows and later runner
+    # invocations; the run scratch is deleted when this process ends.
+    step, state, report = driver
+    report(native_density_report(2) + "Done!\n")
+    views, _ = density.DensityTopUp.run_magic(step, state)
+    adopted = Path(str(views[DesignFormat.GDS])).resolve()
+    step_dir = Path(step.step_dir).resolve()
+    assert adopted.is_relative_to(step_dir)
+    assert not adopted.is_relative_to(Path(density.tempfile.current_run()).resolve())
+    assert {"fill.log", "merge.log", "density.log"} <= {p.name for p in step_dir.iterdir()}
+
+
 @pytest.mark.parametrize("report", ["", "Done!\n", REPORT, "FOM Density: 0.400\nDone!\n"])
 def test_magic_requires_completed_measured_density_report(driver, report):
     step, state, write_report = driver
