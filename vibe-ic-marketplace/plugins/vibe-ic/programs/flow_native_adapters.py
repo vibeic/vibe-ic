@@ -178,32 +178,75 @@ def inputs(project, tool):
     return RTLInputs(files or produced, selected, parameters)
 
 
-def declared_async_input_ports(project) -> dict:
-    """Top ports Phase 1 declared asynchronous, with the declaration's sources.
-
-    Only the structured L9 field counts (``timing_class: asynchronous`` with
-    ``timing_class_sources``); a port name or prose never declares one.
-    ``undeclared`` lists the input ports Phase 1 gave no timing class at all.
-    """
+def declared_async_input_ports(project, netlist) -> dict:
+    """Read Phase 1 asynchronous declarations for the selected native top."""
     from _specrtl_common import _norm_dir
+    from l_doc_consumer_contract import l_doc_fields
+
     path = Path(project) / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
-    ports, undeclared = {}, []
+    design_input = any((project / root).is_dir() for root in ("input", "phase1/input_doc", "input_doc"))
+    problem = None
+    rows = {}
+
+    def unique_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON member {key!r}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"invalid JSON constant {value}")
+
     try:
-        body = json.loads(path.read_text()) if path.is_file() else {}
-    except (OSError, ValueError):
-        body = {}
-    hierarchy = body.get("fields") if isinstance(body.get("fields"), dict) else {}
-    rows = next((value for value in (body.get("top_ports"), hierarchy.get("top_ports"),
-                                     body.get("ports"), hierarchy.get("ports")) if value), [])
-    for port in rows if isinstance(rows, list) else []:
-        if (isinstance(port, dict) and isinstance(port.get("name"), str)
-                and port.get("timing_class") == "asynchronous" and port.get("timing_class_sources")):
-            ports[port["name"]] = port["timing_class_sources"]
-        elif (isinstance(port, dict) and isinstance(port.get("name"), str) and "timing_class" not in port
-              and _norm_dir(str(port.get("direction") or port.get("mode") or port.get("dir") or ""))
-              in {"input", "inout"}):
-            undeclared.append(port["name"])
-    return {"file": str(path) if path.is_file() else None, "ports": ports, "undeclared": undeclared}
+        if path.exists() or design_input:
+            body = json.loads(path.read_text(), object_pairs_hook=unique_members,
+                              parse_constant=invalid_constant)
+            if not isinstance(body, dict):
+                raise ValueError("expected an object")
+            nested = body.get("fields")
+            if isinstance(nested, dict) and {"top_module", "top_ports", "ports"} & body.keys() & nested.keys():
+                raise ValueError("duplicate L9 interface fields")
+            fields = l_doc_fields(body)
+            row_list = fields.get("top_ports", fields.get("ports"))
+            hint = fields.get("top_module")
+            if not design_input and fields.keys() == {"top_module"} and isinstance(hint, str) and hint:
+                # A standalone implemented run can have a logical-top hint
+                # without a Phase 1 timing-class document.
+                return {"file": str(path), "ports": {}, "undeclared": [], "problem": None}
+            if fields.get("top_module") not in (None, netlist.top):
+                raise ValueError(f"top module {fields['top_module']!r} is not {netlist.top!r}")
+            if not isinstance(row_list, list) or not row_list:
+                raise ValueError("missing or empty top port list")
+            for port in row_list:
+                name = port.get("name") if isinstance(port, dict) else None
+                if not isinstance(name, str) or not name or name in rows:
+                    problem = problem or f"missing or duplicate port name {name!r}"
+                    continue
+                sources = port.get("timing_class_sources")
+                if port.get("timing_class") == "asynchronous" and not (isinstance(sources, list) and sources):
+                    problem = problem or f"missing or invalid timing-class sources for {name!r}"
+                    continue
+                rows[name] = port
+    except (OSError, ValueError) as exc:
+        problem = str(exc)
+
+    native_inputs = {name: direction for name, (direction, _) in netlist.ports.items()
+                     if direction in {"input", "inout"}}
+    ports = {name: row["timing_class_sources"] for name, row in rows.items()
+             if row.get("timing_class") == "asynchronous"}
+    if problem is None and rows and not rows.keys() & netlist.ports.keys():
+        problem = "top port list has no ports in the native top"
+    missing = ports.keys() - netlist.ports.keys()
+    if missing and problem is None:
+        problem = f"declared asynchronous ports absent from {netlist.top}: {', '.join(sorted(missing))}"
+    ports = {name: sources for name, sources in ports.items() if name in native_inputs}
+    undeclared = [name for name, row in rows.items() if "timing_class" not in row
+                  and _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
+                  in {"input", "inout"}]
+    return {"file": str(path) if path.is_file() else None, "ports": ports,
+            "undeclared": undeclared, "problem": problem}
 
 
 def cdc(project, directory, tool, commands, *, state=None, config=None):
@@ -330,7 +373,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     crossing, reset = {}, {}
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
                             register_names=not implemented)
-    declared = declared_async_input_ports(project)
+    declared = declared_async_input_ports(project, netlist)
     # Disclosed, not judged: data inputs (not clock/reset roots) with no class.
     roots = {netlist.root(f.clk) for f in netlist.flops} | \
         {netlist.root(f.arst) for f in netlist.flops if f.arst is not None}
@@ -356,6 +399,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                     "synchronisers": native.declared_async_input_synchronisers(
                         netlist, declared["ports"], rejected=rejected) if complete else [],
                     "rejected": rejected, "undeclared_timing_class": undeclared}
+    if declared["problem"]:
+        async_inputs["declaration_problem"] = declared["problem"]
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
                                   "async_input_synchronisers": async_inputs}, indent=2) + "\n")
@@ -392,6 +437,12 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 detail = (f"{len(crossing.get('clock_domains') or [])} clock domain(s) and no register crossing "
                           "between domains: the OpenSTA cross-check and synchroniser MTBF do not apply.")
             metrics["new_unexplained_crossings"] = unexplained
+    if declared["problem"]:
+        # Incomplete intent cannot establish zero. Keep measured violations.
+        metric = "new_unexplained_crossings" if implemented else "unresolved_crossings"
+        if metrics.get(metric) == 0:
+            del metrics[metric]
+        detail += f" L9 asynchronous-input declarations incomplete: {declared['problem']}."
     if undeclared:
         detail += f" {len(undeclared)} input(s) with undeclared timing class: {', '.join(undeclared)}."
     result = commands.result(metrics, reports, detail)
