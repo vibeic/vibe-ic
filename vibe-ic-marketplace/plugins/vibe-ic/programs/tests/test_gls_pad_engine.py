@@ -160,3 +160,58 @@ def test_explicit_benches_leave_nothing_out(tmp_path):
     _replayed_after_release(tmp_path)
     assert testbenches_left_out(tmp_path, {'testbenches': ['a.v']}) == []
     assert len(testbenches_left_out(tmp_path, {})) == 1
+@pytest.mark.parametrize('other', [
+    '%Error: {tb}:3:1: syntax error, unexpected IDENTIFIER',
+    '%Error-UNSUPPORTED: {tb}:7:5: Unsupported: fork statements',
+    "%Error: Cannot find file containing module: 'missing_macro'",
+    '%Error-PINNOTFOUND: {tb}:9:10: Pin not found: \'q\''])
+def test_a_pad_model_rejection_is_waived_only_when_it_is_the_only_compile_error(tmp_path, monkeypatch, other):
+    # The waiver says the compiled arm could not model the PDK pads. A compile
+    # error of anything else (the bench, a missing module, a pin) is the compile's
+    # own failure and must stay a FAIL, not ride along with the pad rejection.
+    benches = declared_project(tmp_path, ['short.v'])
+    folder = tmp_path / 'work/flow/chip'
+    folder.mkdir(parents=True)
+    (folder / 'preparation.json').write_text('{}')
+    (folder / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'chip'}))
+    pads = tmp_path / 'pads.v'
+    pads.write_text('module PAD(input A, output Y); assign Y=A; endmodule')
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
+
+    def simulate(project, directory, tool, commands, *, state, config):
+        compiled = tool.get('simulator') == 'verilator'
+        log = directory / 'compiler.log'
+        log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
+                       + other.format(tb=benches[0]) + '\n%Error: Exiting due to 2 error(s)\n')
+        rows = [{'name': 'Verilator.GLS' if compiled else 'Icarus.GLS', 'testbench': b,
+                 'status': 'FAIL' if compiled else 'PASS', 'ran': True, 'exit_code': 1 if compiled else 0,
+                 'compile_exit_code': 1 if compiled else 0, 'tests': 0 if compiled else 1,
+                 'passed': 0 if compiled else 1} for b in tool['testbenches']]
+        return {'metrics': {'gls_failures': len(rows) if compiled else 0,
+                            'sdf_delays_applied': 0 if compiled else 20, 'sdf_annotation_errors': 0},
+                'reports': [log], 'tool_seconds': 0, 'exit_code': 1 if compiled else 0, 'native_steps': rows}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', simulate)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': list(map(str, benches))},
+        Commands(tmp_path), state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}},
+        config={'DESIGN_NAME': 'chip', 'PAD_VERILOG_MODELS': [str(pads)]})
+    assert result['metrics']['gls_failures'] > 0
+    assert any(r['name'] == 'Verilator.GLS' and r['status'] == 'FAIL' for r in result['native_steps'])
+    assert 'Verilator simulation not run' not in result['detail']
+
+
+def test_the_native_pad_rejection_with_verilators_exit_summary_is_still_waived(tmp_path):
+    # Verilator closes every failed compile with an "Exiting due to N error(s)"
+    # line; that summary is not another error.
+    pads = tmp_path / 'pads.v'
+    pads.write_text('module PAD(input A, output Y); assign Y=A; endmodule')
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
+    log = tmp_path / 'compiler.log'
+    log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
+                   '   85 |   rmos (Y, A, EN);\n      |   ^~~~\n%Error: Exiting due to 1 error(s)\n')
+    rows = [{'status': 'FAIL', 'tests': 0, 'compile_exit_code': 1}]
+    reason = gls_workload._pad_model_rejection(tmp_path, {'nl': str(nl)}, {'PAD_VERILOG_MODELS': [str(pads)]},
+                                               {'native_steps': rows, 'reports': [str(log)]})
+    assert reason and 'rmos' in reason

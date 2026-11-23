@@ -164,9 +164,13 @@ def _pad_model_rejection(project, state, config, result):
         if path.suffix != '.log' or not path.is_file():
             continue
         for line in path.read_text(errors='replace').splitlines():
+            if not re.match(r'%Error\b', line) or re.match(r'%Error: Exiting due to \d+ error', line):
+                continue
             match = re.match(r'%Error-UNSUPPORTED:\s+(.+?):\d+(?::\d+)?:', line)
-            if match and Path(match[1]).resolve() in pads:
-                errors.append(line)
+            if not match or Path(match[1]).resolve() not in pads:
+                # Any other compile error is the compile's own failure: nothing is waived.
+                return None
+            errors.append(line)
     return '\n'.join(dict.fromkeys(errors)) or None
 
 
