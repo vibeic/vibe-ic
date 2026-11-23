@@ -298,9 +298,9 @@ class GlitchNoise(Step):
     id = "VibeIC.GlitchNoise"
     name = "Native static glitch noise on quiet victims"
 
-    def __init__(self, config, *args, **kwargs):
+    def __init__(self, config=None, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
-        self.rcx_config = config
+        self.rcx_config = config if config is not None else self.config
 
     inputs = [DesignFormat.SPEF]
     outputs = []

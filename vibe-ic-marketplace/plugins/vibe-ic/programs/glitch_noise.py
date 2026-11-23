@@ -3011,7 +3011,18 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
                                                unbounded_run, offsets, shifts))
             if stepped:
-                case["near_step_numerics_shadow"] = shadow.near_step_numerics(case, result, stepped)
+                native_alignment = result.get("alignment") or {}
+                offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
+                case["near_step_numerics_shadow"] = shadow.near_step_numerics(
+                    case, result, stepped, near_step_error_fraction,
+                    lambda: replay(diagnostic / "ref_b", shadow.ref_b_runner(unbounded_run),
+                                   offsets, result["shifts"]))
+            if aligned.get("receiver_max_v") is not None:
+                def replay_shadow(offsets, instrument):
+                    return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(unbounded_run),
+                                  offsets, aligned["shifts"])
+
+                judgement_shadow[id(case)] = replay_shadow
         if not two_stage:
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]

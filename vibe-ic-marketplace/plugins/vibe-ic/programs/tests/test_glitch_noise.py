@@ -1069,3 +1069,28 @@ def test_upstream_shadow_reuses_native_pulse_on_the_same_held_pin(tmp_path):
     assert "VS1 vdrv_A 0 PWL(0 1" in text
     assert "+ 8e-09 0.8" in text
     assert "VS2 vdrv_B 0 1" in text
+
+
+@pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])
+def test_shadow_ratio_requires_a_fresh_complete_native_transient(tmp_path, monkeypatch, damage):
+    from glitch_judgement_shadow import linear_waveforms
+
+    folder = tmp_path / "linear"
+    def fake_linear(case, spef, directory, run, period):
+        deck = directory / "window_linear.sp"
+        deck.write_text(f"wrdata {directory / 'window_linear.txt'} v(rx)\n")
+        run(["ngspice", "-b", deck], directory)
+        pytest.fail("incomplete linear waveform reached the ratio calculation")
+
+    def native(argv, cwd):
+        rows = {"damaged": "0 0\n1e-12 broken\n", "short": "0 0\n1e-12 0.1\n", "zero": ""}
+        if damage in rows:
+            (cwd / "window_linear.txt").write_text(rows[damage])
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 3\n", stderr="")
+
+    if damage == "stale":
+        folder.mkdir()
+        (folder / "window_linear.txt").write_text("0 0\n1e-12 0.1\n2e-12 0.2\n")
+    monkeypatch.setattr(glitch, "linear_waveforms", fake_linear)
+    with pytest.raises((ValueError, FileExistsError)):
+        linear_waveforms({}, {}, folder, native, 10e-9)

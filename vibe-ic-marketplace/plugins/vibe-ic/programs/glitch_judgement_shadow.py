@@ -288,7 +288,8 @@ def upstream_candidates(cases, spef, libs):
                              if f"{r['inst']}/{r['pin']}" == key), None)
             measured = ((upstream or {}).get("simulation") or {}).get("receivers_v", {})
             bump = measured.get(key)
-            if receiver is None or not math.isfinite(bump if bump is not None else math.nan):
+            if (receiver is None or not math.isfinite(receiver.get("margin_v") or math.nan)
+                    or not math.isfinite(bump if bump is not None else math.nan)):
                 missing.append(key)
                 continue
             checked.append(key)
