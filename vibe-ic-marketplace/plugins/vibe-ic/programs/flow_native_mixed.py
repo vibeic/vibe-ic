@@ -52,6 +52,57 @@ def _earlier_layout(project):
             and not _current_result_owns(project, LAYOUT_PRODUCER, path)]
 
 
+#: The analog rows; the one that packages the hardmacros (phase3/analog/hardmacro/<block>).
+HARDMACRO_PRODUCER = "analog_characterized_views"
+#: Records the mixed path reads from phase3/analog/<block> (_mixed_signal_current).
+BLOCK_RECORDS = ("a7_post_layout.json", "pre_vs_post.json", "topology.json")
+
+
+def _analog_rel(item):
+    """The phase3/analog/... part of a path, wherever the project was mounted (pure)."""
+    text = Path(str(item)).as_posix()
+    index = text.rfind("phase3/analog/")
+    return text[index:].rstrip("/") if index >= 0 else None
+
+
+def _listed_by(project, rows, path):
+    """Whether a current steps/<row>/result.json of one of `rows` names `path` or a
+    folder that holds it among its reports or outputs."""
+    rel = _analog_rel(path)
+    for row in rows:
+        try:
+            result = json.loads((Path(project) / "steps" / row / "result.json").read_text())
+        except (OSError, ValueError):
+            continue
+        owned = [*(result.get("reports") or []), *(result.get("outputs") or [])] if isinstance(result, dict) else []
+        for item in owned:
+            item = _analog_rel(item) if isinstance(item, str) else None
+            if item and (rel == item or rel.startswith(item + "/")):
+                return True
+    return False
+
+
+def _earlier_analog(project):
+    """Analog records the mixed path reads (the A8 hardmacro views, and the A7/topology/
+    netlist records under phase3/analog/<block>) that no current analog row result
+    owns. A record found there that this run's analog rows did not publish is an
+    earlier run's (no table row writes a7_post_layout.json or pre_vs_post.json); a
+    record the native mixed-signal contract names is a declared input."""
+    from flow_native_analog import NATIVE_STEPS as ANALOG_ROWS
+    root = Path(project) / "phase3/analog"
+    if not root.is_dir():
+        return []
+    hardmacro = root / "hardmacro"
+    candidates = [(path, (HARDMACRO_PRODUCER,)) for path in sorted(hardmacro.rglob("*"))
+                  if path.is_file() and path.suffix in (".gds", ".v")] if hardmacro.is_dir() else []
+    for block in sorted(path for path in root.iterdir() if path.is_dir() and path != hardmacro):
+        names = (*BLOCK_RECORDS, block.name + ".sp")
+        candidates += [(block / name, tuple(ANALOG_ROWS)) for name in names if (block / name).is_file()]
+    declared = _declared_inputs(Path(project)) if candidates else set()
+    return [(path, rows) for path, rows in candidates
+            if path.resolve() not in declared and not _listed_by(project, rows, path)]
+
+
 def _result(name, ran=False, status="NOT_MEASURED", detail="", metrics=None, reports=(), steps=(), elapsed=0):
     code = 1 if status == "FAIL" else 0 if ran else None
     native = list(steps) or [{"name": name, "ran": ran, "exit_code": code,
@@ -306,9 +357,15 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                 return result
             container = tool.get("container") or config.get("VIBEIC_EDA_CONTAINER") or "host"
             earlier = _earlier_layout(project)
+            analog = _earlier_analog(project) if step in ("M02", "M03", "M06", "M07", "M08") else []
             if earlier:
                 result = _result(step, detail=f"The digital layout {earlier[0].parent} is not this run's result of "
                                  f"{LAYOUT_PRODUCER} and is not used.")
+            elif analog:
+                path, rows = analog[0]
+                owner = rows[0] if len(rows) == 1 else "any analog row"
+                result = _result(step, detail=f"The analog record {path} is not this run's result of {owner} "
+                                 f"and is not used ({len(analog)} such record(s)).")
             elif step in ("M02", "M06", "M08"):
                 result = _m3(project, directory, top, container)
             elif step in ("M03", "M07"):
