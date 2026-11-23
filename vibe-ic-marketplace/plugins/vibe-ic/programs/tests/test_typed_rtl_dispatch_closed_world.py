@@ -145,6 +145,24 @@ def test_matching_interface_publishes_the_exact_header(tmp_path, operator):
     assert "assign out = {in[7:0], in[15:8], in[23:16], in[31:24]};" in rtl
 
 
+def test_typed_producer_runtime_failure_is_named_at_author_handoff(tmp_path, monkeypatch):
+    project = _project(tmp_path, {SPEC: VEC_SPEC, OPERATOR: BULLETS})
+    _, label = dispatcher._GENERATORS["vector_op"]
+    calls = []
+
+    def unavailable(spec):
+        calls.append(spec)
+        raise RuntimeError("injected typed producer failure")
+
+    assert dispatcher.declared_headers(_published(project))[0][0] == VEC_SPEC["module"]
+    failing = _project(tmp_path / "failing", {SPEC: VEC_SPEC, OPERATOR: BULLETS})
+    monkeypatch.setitem(dispatcher._GENERATORS, "vector_op", (unavailable, label))
+    detail = _handoff(failing, "vector_op")
+    assert calls == [VEC_SPEC]
+    assert "RuntimeError: injected typed producer failure" in detail
+    assert "Invoke `spec-to-rtl`" in detail
+
+
 def test_fsm_bullets_in_emitted_order_publish(tmp_path):
     operator = ("Implement a module named chip_top.\n - input in\n - input state (2 bits)\n"
                 " - output next_state (2 bits)\n - output out\n")
