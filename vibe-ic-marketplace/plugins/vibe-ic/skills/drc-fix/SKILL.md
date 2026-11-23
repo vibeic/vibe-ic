@@ -320,3 +320,15 @@ name to the documents' maximum for that pin, and only to a maximum not below the
 rail's own nominal (`signoff_inputs.declared_supply_maxima`); a rail no
 declaration names stays NOT_MEASURED. Pin names match as whole tokens, so check
 the exact spelling and case the documents and the netlist use.
+
+## Captured rule — foundry IO cells are pre-verified in Magic DRC, by identity, not by filter
+
+On a pad-ring chip, Magic drc(full) over the vendor IO GDS reports every rule the
+foundry cells' own geometry trips (Subservient IC, SKY130: 150,965 markers, all
+inside sky130_fd_io / ef_io cells). Owner ruling 2026-11-15: a foundry cell's
+interior is the foundry's signoff, through the tool's own mechanism. The chip
+config sets `MAGIC_DRC_PREVERIFIED_GDS` to the PDK pad GDS; LibreLane proves each
+cell geometry-identical before marking it `DRC_PREVERIFIED`, and Magic still
+reports every error that needs our geometry or another cell. Review: the identity
+count (`magic__drc_preverified_cell__count`, mismatch must be 0), the suppressed
+count, and every remaining marker; never edit the report or the deck.

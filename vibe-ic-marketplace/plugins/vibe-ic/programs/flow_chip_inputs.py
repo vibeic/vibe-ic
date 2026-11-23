@@ -1373,6 +1373,10 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
                                    *(native.get("PAD_CDLS") or [])]))
     if pad_spice:
         result["PAD_SPICE_MODELS"] = pad_spice
+    if native.get("PAD_GDS"):
+        # Magic.DRC compares each pad-library cell of the final GDS with the released
+        # PDK GDS and reads only geometrically identical cells as pre-verified.
+        result["MAGIC_DRC_PREVERIFIED_GDS"] = list(native["PAD_GDS"])
     result.update(pdn_settings)
     from flow_clock_geometry import clock_settings
     result.update(clock_settings(native))
