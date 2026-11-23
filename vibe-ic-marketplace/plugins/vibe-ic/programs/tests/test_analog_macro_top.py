@@ -604,8 +604,10 @@ def test_completed_chip_state_is_read_by_the_later_die_rows(tmp_path, monkeypatc
 def _fake_block(nets, pins):
     from types import SimpleNamespace as N
     net_objs = {name: N(getName=lambda name=name: name, getSigType=lambda kind=kind: kind) for name, kind in nets.items()}
-    terms = [N(getNet=lambda n=net_objs[net]: n, getMTerm=lambda kind=kind: N(getSigType=lambda: kind))
-             for net, kind in pins]
+    terms = [N(getNet=lambda n=net_objs[pin[0]]: n,
+               getMTerm=lambda kind=pin[1], name=(pin[2] if len(pin) > 2 else pin[0]):
+               N(getSigType=lambda: kind, getName=lambda: name))
+             for pin in pins]
     return N(getNets=lambda: list(net_objs.values()), getInsts=lambda: [N(getITerms=lambda: terms)])
 
 
@@ -633,3 +635,14 @@ def test_a_supply_net_missing_from_the_intent_refuses_the_final_check(tmp_path, 
     assert ran == []  # never reported as a checked grid
     pdn.check(tmp_path / "x.odb", ["core", "vss", "aux"], tmp_path, "openroad")
     assert len(ran) == 1
+
+
+def test_pg_pins_on_a_rail_of_another_name_are_listed_by_the_final_check():
+    """Leader ruling 2026-11-23: a pad ring's iovss on vss is a design fact; the
+    final check lists it (receipt supply_pin_ties) so the row can state it."""
+    import analog_macro_top_pdn as pdn
+    block = _fake_block({"core": "POWER", "vss": "GROUND"},
+                        [("vss", "GROUND", "iovss"), ("vss", "GROUND", "iovss"), ("vss", "GROUND", "vss"),
+                         ("core", "POWER", "vdd")])
+    assert pdn.supply_pin_ties(block, ["core", "vss"]) == [
+        {"pin": "iovss", "rail": "vss", "count": 2}, {"pin": "vdd", "rail": "core", "count": 1}]
