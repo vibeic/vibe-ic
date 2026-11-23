@@ -231,7 +231,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             status = "FAIL"
         return _result(status, measured.get("reason") or doc.get("reason") or
                        f"native layout: {state}, rc={rc}",
-                       [report, bdir / "layout.mag", bdir / f"{name}.gds"],
+                       [report, bdir / "layout.mag", bdir / f"{name}.gds"] if status == "PASS" else [report],
                        metrics={"layout": measured}, executions=[execution])
     operations = {"A12": "pv", "A13": "extract", "A14": "resim",
                   "A15": "statistics", "A16": "reliability"}

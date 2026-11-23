@@ -440,11 +440,23 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             population = blocks if step in ANALOG_STEPS else [None]
             if step == "A18":
                 population = population[:1]
+            layout_result = (_read(project / "steps/analog_layout/result.json", {}) or {}
+                             if step == "A12" else {})
+            layout_incomplete = layout_result.get("status") in ("FAIL", "NOT_MEASURED")
             for block in population:
                 before = len(commands.records)
-                result = (native._dispatch(step, project, block, options, run) if block is not None
-                          else _branch(name, project, directory, options, run))
                 block_name = block.get("name") or block.get("block") if block is not None else "die"
+                matches = [item for item in layout_result.get("native_steps") or []
+                           if isinstance(item, dict) and item.get("name") == f"A11.{block_name}"]
+                current = (len(matches) == 1 and matches[0].get("status") == "PASS"
+                           and matches[0].get("ran") is True and matches[0].get("reused") is False
+                           and type(matches[0].get("exit_code")) is int and matches[0]["exit_code"] == 0)
+                if layout_incomplete and not current:
+                    result = {"status": "NOT_MEASURED",
+                              "detail": f"{block_name}: the current analog layout result has no completed block layout"}
+                else:
+                    result = (native._dispatch(step, project, block, options, run) if block is not None
+                              else _branch(name, project, directory, options, run))
                 if step == "A18":
                     block_name = "die"
                 row = {"step": step, "block": block_name, **result}

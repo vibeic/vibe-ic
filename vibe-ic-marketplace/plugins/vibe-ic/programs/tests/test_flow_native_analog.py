@@ -510,6 +510,41 @@ def test_public_analog_layout_forwards_block_configuration(tmp_path, monkeypatch
     assert argv[argv.index('--max-row-width-um') + 1] == '350'
 
 
+@pytest.mark.parametrize('bad_layout', [[], [{'status': 'FAIL'}],
+                                      [{'status': 'PASS', 'ran': True, 'reused': True, 'exit_code': 0}],
+                                      [{'status': 'PASS', 'ran': True, 'reused': False, 'exit_code': 0},
+                                       {'status': 'FAIL'}]])
+def test_block_pv_refuses_layout_from_failed_block_and_keeps_other_native_failure(tmp_path, monkeypatch, bad_layout):
+    from flow_engine import ToolResult, evaluate
+
+    project = project_at(tmp_path)
+    docs = project / 'phase1/generated_docs/L5_ADI_SPEC.json'
+    docs.write_text(json.dumps({'analog_blocks': [
+        {'name': 'unit', 'type': 'ldo'}, {'name': 'other', 'type': 'ldo'}]}))
+    old_gds = project / 'phase3/analog/unit/unit.gds'
+    old_gds.parent.mkdir(parents=True)
+    old_gds.write_bytes(b'older layout')
+    layout = project / 'steps/analog_layout/result.json'
+    layout.parent.mkdir(parents=True)
+    layout.write_text(json.dumps({'status': 'FAIL', 'native_steps': [
+        *({'name': 'A11.unit', **row} for row in bad_layout),
+        {'name': 'A11.other', 'status': 'PASS', 'ran': True, 'reused': False, 'exit_code': 0},
+    ]}))
+    seen = []
+
+    def dispatch(step, project, block, options, run):
+        seen.append(block['name'])
+        return {'status': 'FAIL', 'native_ran': True, 'exit_code': 1, 'detail': 'native DRC violation'}
+
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    output = tmp_path / 'output'
+    output.mkdir()
+    result = analog.execute(project, output, {'step': 'analog_block_physical_verification'}, CapturedCommands(output))
+    assert seen == ['other']
+    assert [row['status'] for row in result['native_steps']] == ['NOT_MEASURED', 'FAIL']
+    assert evaluate(ToolResult(**result), []) == 'FAIL'
+
+
 def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monkeypatch):
     project = project_at(tmp_path)
     (project / 'input').mkdir()
