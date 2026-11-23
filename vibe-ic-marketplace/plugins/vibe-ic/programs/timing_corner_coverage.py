@@ -13,7 +13,7 @@ only the corners inside it.
 
 A characterized in-range corner whose Liberty is read by none of the timed
 corners is NOT_MEASURED, naming it. Timed corners are the corners the native
-STA reported (``timing__setup__ws__corner:*``), or before STA has run the
+STA reported (``timing__setup__ws__corner:*``), or at the planning step the
 ``STA_CORNERS`` the native step was given. Without a declared range nothing is
 required here: the missing declaration is already reported by its signoff input.
 
@@ -46,10 +46,9 @@ A corner where OpenSTA black-boxed cells because no Liberty defines them there
 (its own link warning, e.g. pad cells of an IO library not characterized at that
 corner) is not a timed corner: it is NOT_MEASURED, naming the cells and the
 libraries that map no Liberty for it.
-IO-ring fillers in PAD_FILLERS and configured core fill, decap and welltap
-masters whose placed OpenDB view has only power and ground pins remove no
-timing arcs. Their link warnings remain visible in the STA log and per-corner
-observations.
+A placed master and a PDK filler list do not describe the instances linked
+by OpenSTA. Keep its warnings, including warnings about configured fillers,
+when the native report does not prove those instances have no signal connections.
 
     python3 timing_corner_coverage.py <project> --config <resolved config.json>
 """
@@ -58,9 +57,9 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import re
 import sys
-from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
 
@@ -223,37 +222,60 @@ def characterized(config: dict) -> dict[str, list[Path]]:
 
 
 BLACK_BOX = "timing__black_box_cells__corner:"
-FILLER_BLACK_BOX = "timing__black_box_pad_fillers__corner:"
-PHYSICAL_BLACK_BOX = "timing__black_box_physical_cells__corner:"
-_BLACK_BOX = re.compile(r"^Warning(?: \d+)?: .*\bmodule (\S+) not found\. Creating black box", re.M)
+LINK_LOG_CORNERS = "timing__link_log_corners"
+_SETUP_SLACK = "timing__setup__ws__corner:"
+_BLACK_BOX = re.compile(
+    r"Warning(?: \d+)?: .+ line \d+, module (\S+) not found\. Creating black box for (\S+)\."
+)
 
 
 def timed_corners(config: dict, metrics: dict) -> list[str]:
-    """Corners the native STA reported, less those where it black-boxed cells without a Liberty."""
-    reported = [key.split("__corner:", 1)[1] for key in metrics
-                if key.startswith("timing__setup__ws__corner:")]
-    planned = metrics.get(PLANNED) or list(config.get("STA_CORNERS") or [])
-    return [corner for corner in reported or planned if not metrics.get(BLACK_BOX + corner)]
+    """Keep the planner's candidate corners separate from completed STA reports."""
+    if LINK_LOG_CORNERS in metrics:
+        candidates = [corner for corner in metrics[LINK_LOG_CORNERS]
+                      if _measured_slack(metrics.get(_SETUP_SLACK + corner))]
+    else:
+        candidates = [key[len(_SETUP_SLACK):] for key in metrics if key.startswith(_SETUP_SLACK)]
+        candidates = candidates or metrics.get(PLANNED) or list(config.get("STA_CORNERS") or [])
+    return [corner for corner in candidates if not metrics.get(BLACK_BOX + corner)]
 
 
-def _physical_only_black_boxes(odb_path, config: dict, modules: set[str]) -> set[str]:
-    from _pad_ring import def_block
-    from librelane_fill_dfm import cell_patterns
-
-    patterns = [pattern for group in cell_patterns(config).values() for pattern in group]
-    candidates = {name for name in modules
-                  if name == config.get("WELLTAP_CELL")
-                  or any(fnmatchcase(name, pattern) for pattern in patterns)}
-    if not candidates or not isinstance(odb_path, str) or not Path(odb_path).is_file():
-        return set()
+def _measured_slack(value) -> bool:
     try:
-        with def_block(None, odb_path=Path(odb_path)) as block:
-            masters = {master.getName(): master for inst in block.getInsts()
-                       if (master := inst.getMaster()).getName() in candidates}
-            return {name for name, master in masters.items()
-                    if all(str(pin.getSigType()) in {"POWER", "GROUND"} for pin in master.getMTerms())}
-    except (ImportError, OSError, RuntimeError):
-        return set()
+        return value is not True and value is not False and math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _black_box_diagnostics(lines):
+    for line in lines:
+        match = _BLACK_BOX.fullmatch(line)
+        if match and line.count("Warning") == 1 and "Creating black box" not in match[1]:
+            yield f"{match[1]} (instance {match[2]})"
+        elif re.search(r"\bWarning 198:|Creating black box|\bmodule .+ not found", line):
+            # An incomplete or combined diagnostic cannot clear this corner.
+            yield line
+
+
+def _completed_link_log(lines, corner, netlist, design):
+    """Read the top-level link and final report delimiters emitted by LibreLane."""
+    if not netlist or not isinstance(design, str) or not design:
+        return False
+    headers = [line for line in lines if line.startswith((
+        "Reading timing models for corner ", "Reading top-level netlist at ", "Linking design "))]
+    if headers != [f"Reading timing models for corner {corner}…",
+                   f"Reading top-level netlist at '{netlist}'…",
+                   f"Linking design '{design}' from netlist…"]:
+        return False
+    start = "%OL_CREATE_REPORT clock.rpt"
+    end = "%OL_END_REPORT"
+    delimiters = [(index, line) for index, line in enumerate(lines)
+                  if line.startswith(("%OL_CREATE_REPORT ", end))]
+    if [line for _, line in delimiters[-2:]] != [start, end] or lines.count(start) != 1:
+        return False
+    first, last = delimiters[-2][0], delimiters[-1][0]
+    return (lines.index(headers[-1]) < first
+            and any(line.strip() == "report_clock_min_period" for line in lines[first + 1:last]))
 
 
 INSTANTIATED = "timing__instantiated_libraries"
@@ -279,20 +301,22 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         cells = {Path(path) for path in _paths(config.get("CELL_LIBS" if config.get("CELL_LIBS") else "LIB"))}
         metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
                                        if cells & set(files) or used & _cell_names(str(files[0])))
-    fillers = set(config.get("PAD_FILLERS") or [])
-    warnings = {log: set(_BLACK_BOX.findall(log.read_text(errors="replace")))
-                for log in sorted(Path(directory).glob("*/sta.log"))}
-    physical = _physical_only_black_boxes(state.get("odb"), config, set().union(*warnings.values()))
-    for log, modules in warnings.items():
-        if untimed := modules - fillers - physical:
-            metrics[BLACK_BOX + log.parent.name] = sorted(untimed)
+    signoff = Path(directory).name == "openroad_stapostpnr"
+    if signoff:
+        metrics[LINK_LOG_CORNERS] = []
+    for log in sorted(Path(directory).glob("*/sta.log")):
+        try:
+            lines = log.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        corner = log.parent.name
+        if (signoff and corner in metrics.get(PLANNED, [])
+                and _completed_link_log(lines, corner, views[0], config.get("DESIGN_NAME"))):
+            metrics[LINK_LOG_CORNERS].append(corner)
+        if untimed := sorted(set(_black_box_diagnostics(lines))):
+            metrics[BLACK_BOX + corner] = untimed
             reports.append(str(log))
-        if modules & fillers:
-            # IO-ring spacers (place_io_fill) carry no logic; kept visible, they do not untime a corner.
-            metrics[FILLER_BLACK_BOX + log.parent.name] = sorted(modules & fillers)
-        if omitted := modules & physical:
-            metrics[PHYSICAL_BLACK_BOX + log.parent.name] = sorted(omitted)
-    detail = "; ".join(f"{key.split(':', 1)[1]}: OpenSTA black-boxed {len(value)} cell types"
+    detail = "; ".join(f"{key.split(':', 1)[1]}: {len(value)} OpenSTA black-box diagnostics"
                        for key, value in metrics.items() if key.startswith(BLACK_BOX))
     return {"metrics": metrics, "reports": reports, "detail": detail}
 
@@ -516,6 +540,15 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
     """NOT_MEASURED for each signoff corner inside the declared range that no timed corner reads, and
     for each RC corner the PDK ships rules for that no timed corner uses."""
     checks = []
+    if metrics is not None and LINK_LOG_CORNERS in metrics:
+        expected = set(metrics.get(PLANNED, ()))
+        expected.update(key[len(_SETUP_SLACK):] for key in metrics if key.startswith(_SETUP_SLACK))
+        complete = {corner for corner in metrics[LINK_LOG_CORNERS]
+                    if _measured_slack(metrics.get(_SETUP_SLACK + corner))}
+        if not complete or expected - complete:
+            missing = ", ".join(sorted(expected - complete)) or "no corners reported"
+            checks.append({"metric": "timing_link_complete", "operator": "==", "limit": True,
+                           "missing": f"No complete OpenSTA link and setup report: {missing}."})
     for key, modules in sorted((metrics or {}).items()):
         if not key.startswith(BLACK_BOX) or not modules:
             continue
@@ -526,7 +559,7 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
             "unit": "corner", "black_boxed_cells": modules, "libraries_without_corner": libraries,
             "source": {"tool": "OpenSTA link_design", "message": "Warning 198: module ... not found. "
                        "Creating black box"},
-            "missing": (f"Corner {corner} is not timed: OpenSTA found no Liberty for {', '.join(modules)} "
+            "missing": (f"Corner {corner} is not timed: OpenSTA link reported {', '.join(modules)} "
                         f"and black-boxed them, so paths through them are untimed. "
                         + (f"Not characterized at this corner: {', '.join(libraries)}."
                            if libraries else ""))})
