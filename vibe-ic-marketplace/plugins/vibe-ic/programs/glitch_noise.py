@@ -1396,6 +1396,7 @@ def resolve(pending, seconds, simulate, workers=1):
     timings = []
     stage_times = defaultdict(list)
     pass_times = defaultdict(list)
+    pass_by_attempt = defaultdict(lambda: defaultdict(list))
     attempts = defaultdict(int)
     retries = 0
     queued = time.monotonic()
@@ -1425,6 +1426,8 @@ def resolve(pending, seconds, simulate, workers=1):
                     for field in ("ngspice_seconds", "parse_seconds", "rows", "columns", "waveform_bytes"):
                         if item[field] is not None and not item["reused_probe"]:
                             pass_times[field].append(item[field])
+                            name = item["attempt"] + ("_retry" if item["retry"] else "")
+                            pass_by_attempt[name][field].append(item[field])
                 _decide(case, result)
     for case, _ in queue:
         _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
@@ -1440,7 +1443,9 @@ def resolve(pending, seconds, simulate, workers=1):
             "deck_seconds_max": max(timings, default=None),
             "stage_seconds": {name: statistics(values) for name, values in sorted(stage_times.items())},
             "passes": {"attempts": dict(sorted(attempts.items())), "retries": retries,
-                       **{name: statistics(values) for name, values in sorted(pass_times.items())}}}
+                       **{name: statistics(values) for name, values in sorted(pass_times.items())},
+                       "by_attempt": {attempt: {field: statistics(values) for field, values in sorted(fields.items())}
+                                      for attempt, fields in sorted(pass_by_attempt.items())}}}
 
 
 def _decide(case, result):
@@ -2211,10 +2216,16 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
                     f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
     if timing is not None:
         timing["deck_generation"] += time.monotonic() - began
-    process = run(["ngspice", "-b", deck], folder)
+    began = time.monotonic()
+    try:
+        process = run(["ngspice", "-b", deck], folder)
+    finally:
+        if timing is not None:
+            timing["window_linear_ngspice"] = time.monotonic() - began
     if not _transient_complete(process, wave):
         return {"error": "the window linear deck did not complete"}
     began = time.monotonic()
+    cpu_started = time.thread_time()
     rows = []
     for line in wave.read_text().splitlines():
         try:
@@ -2226,6 +2237,9 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
     if timing is not None:
         timing["waveform_read"] += time.monotonic() - began
     if not rows or rows[-1][0] < start + (count - 1) * dt:
+        if timing is not None:
+            timing["window_read_interpolate"] = time.monotonic() - began
+            timing["window_read_interpolate_cpu"] = time.thread_time() - cpu_started
         return {"error": "the window linear deck ended early"}
     h = {}
     for c, (net, node, _) in enumerate(columns):
@@ -2237,6 +2251,9 @@ def linear_waveforms(case, spef, folder, run, period, *, start=1e-9, timing=None
             (t0, v0), (t1, v1) = (rows[j][0], rows[j][c + 1]), (rows[j + 1][0], rows[j + 1][c + 1])
             series.append(v0 if t1 <= t0 else v0 + (v1 - v0) * (min(max(t, t0), t1) - t0) / (t1 - t0))
         h.setdefault(net, {})[node] = series
+    if timing is not None:
+        timing["window_read_interpolate"] = time.monotonic() - began
+        timing["window_read_interpolate_cpu"] = time.thread_time() - cpu_started
     return {"dt": dt, "h": h}
 
 
@@ -2351,7 +2368,8 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
             "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
 
-def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf, stepped=frozenset()):
+def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf, stepped=frozenset(),
+                   *, stage_seconds=None):
     """The all-aligned deck's result, or, where it fails a receiver's margin, the deck at the worst
     instant of window_bound(), which then decides; the window bound is attached to every receiver
     (a simulated bump above it within the margin contradicts it, as for the linear tier).
@@ -2374,7 +2392,15 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
         why = "no linear network (holding resistance from the PDK cell or the constraints)"
     elif found is not None:
         try:  # any failure of the window plan leaves this case on its all-aligned result
-            plan, why = window_bound(case, spef, slews, waveforms(found[1]), reach, stepped)
+            waves = waveforms(found[1])
+            began = time.monotonic()
+            cpu_started = time.thread_time()
+            try:
+                plan, why = window_bound(case, spef, slews, waves, reach, stepped)
+            finally:
+                if stage_seconds is not None:
+                    stage_seconds["window_offset_choice"] = time.monotonic() - began
+                    stage_seconds["window_offset_choice_cpu"] = time.thread_time() - cpu_started
         except Exception as exc:
             plan, why = None, f"window plan: {exc!r}"
     if plan is None:
@@ -2644,7 +2670,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             place_w, run, place, slews, offsets=offsets, shifts=shifts, timing=timing),
             spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
             reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-            stepped=stepped_aggressors(case, spef, libs, ports))
+            stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
         return {**result, "stage_seconds": timing}
 
     return resolve(pending, seconds, simulate, workers)

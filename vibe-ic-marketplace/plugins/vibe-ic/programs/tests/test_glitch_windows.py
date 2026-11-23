@@ -138,8 +138,11 @@ def test_window_deck_decides_only_an_all_aligned_failure_and_carries_the_bound()
     passing = _aligned(0.9)
     assert glitch.window_resolve(case, passing, simulate, _spef("a", "b"), slews,
                                  waveforms=lambda p: waves) is passing and not calls
+    timing = {}
     result = glitch.window_resolve(case, _aligned(1.3), simulate, _spef("a", "b"), slews,
-                                   waveforms=lambda p: waves, reach=5.0)
+                                   waveforms=lambda p: waves, reach=5.0, stage_seconds=timing)
+    assert timing["window_offset_choice"] >= 0
+    assert timing["window_offset_choice_cpu"] >= 0
     assert calls[0][1] == {"a": -1e-12} and set(calls[0][0]) == {"a", "b"}
     assert result["alignment"]["mode"] == "timing_window"
     assert result["alignment"]["all_aligned"]["receiver_max_v"] == 1.3
@@ -225,7 +228,11 @@ def test_linear_waveforms_resample_each_aggressor_response(tmp_path):
         rows = [f"{t:.6g} {0.0} {1e9 * max(0.0, t - 1e-9):.6g}" for t in (stop * i / 100 for i in range(101))]
         Path(wave[1]).write_text("\n".join(rows) + "\n")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
-    waves = glitch.linear_waveforms(case, spef, tmp_path, run, 4 * NS)
+    timing = {"deck_generation": 0.0, "waveform_read": 0.0}
+    waves = glitch.linear_waveforms(case, spef, tmp_path, run, 4 * NS, timing=timing)
+    assert timing["window_linear_ngspice"] >= 0
+    assert timing["window_read_interpolate"] >= timing["waveform_read"]
+    assert timing["window_read_interpolate_cpu"] >= 0
     dt = waves["dt"]
     series = waves["h"]["a"]["u_r:A"]
     assert len(series) == int(math.ceil(4 * NS / dt)) + 1
