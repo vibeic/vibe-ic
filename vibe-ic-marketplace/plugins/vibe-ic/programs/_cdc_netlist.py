@@ -1355,9 +1355,11 @@ def netlist_instance(cell_name: str) -> str:
     return owner[:cut] if cut > 0 else owner
 
 
-def _raw_sinks(nl: Netlist, bit, limit: int = 64) -> List[Tuple[str, str]]:
-    """Every (cell, input pin) reading `bit`, following $buf/$pos only; an
-    output port reading it is ("<port>", name)."""
+def _raw_sinks(nl: Netlist, bit, limit: int = 64) -> Optional[List[Tuple[str, str]]]:
+    """Readers reached through buffers, or None when traversal is incomplete.
+
+    An output port reading the bit is reported as ("<port>", name).
+    """
     sinks: List[Tuple[str, str]] = []
     frontier, seen = [bit], {bit}
     while frontier and limit:
@@ -1378,14 +1380,14 @@ def _raw_sinks(nl: Netlist, bit, limit: int = 64) -> List[Tuple[str, str]]:
                             frontier.append(out)
                 else:
                     sinks.append((cell_name, pin))
-    return sinks
+    return None if frontier else sinks
 
 
 def _only_feeds_d_of(nl: Netlist, bit, flop: Flop) -> bool:
     """`bit` has exactly one raw sink: `flop`'s D, directly or through the data
     arm of a mux whose output in turn feeds only that D."""
     sinks = _raw_sinks(nl, bit)
-    if len(sinks) != 1:
+    if sinks is None or len(sinks) != 1:
         return False
     cell_name, pin = sinks[0]
     if cell_name == flop.name:
