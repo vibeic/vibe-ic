@@ -19,7 +19,8 @@ def project(root, column=True, sdc=None, timing="asynchronous"):
     head, rule = ("| Port | Dir | Width | Timing class | Description |", "|---|---|---|---|---|") if column else \
         ("| Port | Dir | Width | Description |", "|---|---|---|---|")
     cells = {"clk": "clock", "rst_n": "reset", "datum": timing, "sel": "synchronous to `clk`", "quiet": ""}
-    rows = [f"| `{name}` | in | 1 |" + (f" {cells[name]} |" if column else "") + " Input |"
+    notes = {"rst_n": "Active-low asynchronous reset."}
+    rows = [f"| `{name}` | in | 1 |" + (f" {cells[name]} |" if column else "") + f" {notes.get(name, 'Input')} |"
             for name in ("clk", "rst_n", "datum", "sel", "quiet")]
     text = ("# unit external interface\n\n"
             "```verilog\nmodule unit(input clk, rst_n, datum, sel, quiet, output q); endmodule\n```\n\n"

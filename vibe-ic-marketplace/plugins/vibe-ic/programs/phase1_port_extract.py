@@ -1520,7 +1520,8 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
             if cell:
                 add(name, (cell[1] or "").lower() or "synchronous to " + cell[2],
                     [{"file": source, "line": row["line"]}])
-            description = row.get("description") or ""
+            # The row's dedicated column states its class; its prose is not re-read.
+            description = "" if cell else row.get("description") or ""
             match = re.search(r"(?:^|[;(])\s*(?:(?:this\s+)?(?:port|pin|signal)\s+is\s+)?"
                               r"(unused|asynchronous)(?:\s+by\s+(?:this|the)\s+design|"
                               r"\s+(?:input|output|port|signal))?\s*(?=[);.]|$)", description, re.I)
