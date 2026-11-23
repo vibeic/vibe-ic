@@ -715,6 +715,19 @@ NOT_MEASURED by name. Duplicate IDs cannot overwrite an unchecked claim with a
 different passing claim. No numerical target or security result is invented,
 and quantitative inapplicability never removes qualitative obligations.
 
+A delivery route whose integration claims different properties (a chip that ties
+an input off, a hard macro that keeps the full interface) ships its own
+`input/verification/<ic|ip>/security_requirements.json`; the security step reads
+it on that route instead of the shared file. A countermeasure that is outside a
+route's scope goes in `outside_scope` with an id, a reason and a cited source,
+never silently out of the list: the row shows it NOT_APPLICABLE with that reason,
+and one whose cited source is not one of the declaration's
+`documents_reviewed`, with one of that entry's reviewed sections, stays
+NOT_MEASURED. Only a document or an owner
+ruling puts a countermeasure out of scope; a mechanism the requirements keep in
+the RTL (only its input tied) stays a claim: check the tie-off and the mechanism,
+or leave it unmeasured with a reason.
+
 
 ## Captured rule — compose a leaf proof with its actual producer contract
 

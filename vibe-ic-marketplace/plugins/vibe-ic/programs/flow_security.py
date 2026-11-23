@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 
 DECLARATIONS = "input/verification/security_requirements.json"
+ROUTE_DECLARATIONS = {target: f"input/verification/{target}/security_requirements.json" for target in ("ic", "ip")}
 TARGET_CHECK = {"metric": "security_metric_targets", "operator": "within_declared_bounds",
     "limit": None, "when": "requires_security",
     "source": {"file": "flow/flow109.json", "line": 5012},
@@ -101,12 +102,23 @@ def _claim_metric(identifier):
     return "security_property:" + quote(str(identifier), safe="")
 
 
+def declaration_file(project, route=None):
+    """The delivery route's own declaration (input/verification/<ic|ip>/) when
+    the design ships one, else the shared one: a route's integration (an IC chip
+    scope, the hard macro's full interface) can claim different properties."""
+    scoped = ROUTE_DECLARATIONS.get(route_target(route))
+    return scoped if scoped and (Path(project) / scoped).is_file() else DECLARATIONS
+
+
 def declared_checks(project, *, config=None, metrics=None):
     """Apply declared bounds and retain each claimed qualitative property by name."""
     from flow_engine import document_value
 
     project, metrics = Path(project), metrics if metrics is not None else {}
-    declaration = _json(project / DECLARATIONS)
+    # The file the security step read for this route (requirements()).
+    declared = metrics.get("security_declaration_file")
+    declared = declared if declared in ROUTE_DECLARATIONS.values() else DECLARATIONS
+    declaration = _json(project / declared)
     targets = declaration.get("quantitative_targets")
     claims = declaration.get("qualitative_properties")
     claims = claims if isinstance(claims, list) else []
@@ -120,7 +132,7 @@ def declared_checks(project, *, config=None, metrics=None):
         checks = [{**TARGET_CHECK, "applicable": False,
             "documents_reviewed": declaration["documents_reviewed"],
             "no_quantitative_security_target_declared": True,
-            "source": {"file": DECLARATIONS, "field": "quantitative_targets"},
+            "source": {"file": declared, "field": "quantitative_targets"},
             "reason": "The reviewed design documents declare no quantitative security target."}]
     elif reviewed and isinstance(targets, list) and targets:
         checks = []
@@ -139,6 +151,24 @@ def declared_checks(project, *, config=None, metrics=None):
             checks.insert(0, original)
     else:
         checks = [original]
+    # A countermeasure the declaration places outside this route's scope stays in the row, NOT_APPLICABLE
+    # with its reason and source; the source must be a reviewed document and one of its reviewed sections,
+    # otherwise (or without a reason) the entry stays NOT_MEASURED.
+    excluded = declaration.get("outside_scope")
+    for item in excluded if isinstance(excluded, list) else []:
+        item = item if isinstance(item, dict) else {}
+        check = {"metric": _claim_metric(item.get("id", "?")), "operator": "==", "limit": 0,
+                 "when": "requires_security", "property_id": item.get("id"), "reason": item.get("reason"),
+                 "source": item.get("source")}
+        source = item.get("source") if isinstance(item.get("source"), dict) else {}
+        cited = [doc for doc in (declaration["documents_reviewed"] if reviewed else [])
+                 if doc.get("file") == source.get("file") and source.get("section") in doc["sections"]]
+        if item.get("id") and item.get("reason") and _source_exists(project, source) and cited:
+            check["applicable"] = False
+        else:
+            check["missing"] = ("An exclusion needs an id, a reason and a cited source that is one of "
+                                "documents_reviewed, with one of its reviewed sections.")
+        checks.append(check)
     if not claims:
         return checks
     evidence = metrics.get("security_property_checks", {})
@@ -193,7 +223,9 @@ def requirements(project, directory, tool, route=None):
         metric = "scan_debug_access_violations" if implemented else "security_counterexample_failures"
         result["metrics"][metric] = failures
     if not implemented:
-        declaration = _json(project / DECLARATIONS)
+        declared = declaration_file(project, route)
+        result["metrics"]["security_declaration_file"] = declared
+        declaration = _json(project / declared)
         evidence = {}
         claims = declaration.get("qualitative_properties")
         claims = claims if isinstance(claims, list) else []
