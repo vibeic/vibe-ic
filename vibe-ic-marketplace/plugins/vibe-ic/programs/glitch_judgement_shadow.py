@@ -1,6 +1,8 @@
 """Step 70 diagnostics for the next baseline. These results cannot sign off a case."""
 
 import math
+from pathlib import Path
+import re
 
 import glitch_noise as glitch
 
@@ -124,6 +126,35 @@ def alignment_ratios(case, waves, horizon, windows=None):
     return {f"{r['inst']}/{r['pin']}": per_node[r["node"]] for r in case["receivers"]}
 
 
+
+def linear_waveforms(case, spef, folder, run, period):
+    """Require this invocation's complete native waveform before consuming the ratios."""
+    folder.mkdir(parents=True, exist_ok=False)
+
+    def read_native(argv, cwd):
+        process = run(argv, cwd)
+        wave = folder / "window_linear.txt"
+        if not glitch._transient_complete(process, wave):
+            raise ValueError("shadow linear transient did not complete")
+        deck = Path(argv[-1]).read_text()
+        command, = re.findall(r"(?m)^wrdata .+$", deck)
+        columns = command.split()[2:]
+        counts = re.findall(r"(?m)^\s*No\. of Data Rows\s*:\s*(\d+)\s*$", process.stdout)
+        previous, count = 0.0, 0
+        with wave.open() as stream:
+            for count, line in enumerate(stream, 1):
+                row = list(map(float, line.split()))
+                if (len(row) != len(columns) + 1 or not all(map(math.isfinite, row))
+                        or row[0] < previous or (count == 1 and row[0] != 0)
+                        or (columns[-1] == "vibeic_sample" and row[-1] != count - 1)):
+                    raise ValueError("invalid shadow linear waveform sample")
+                previous = row[0]
+        if len(counts) != 1 or count < 2 or count != int(counts[0]):
+            raise ValueError("shadow linear waveform row count mismatch")
+        return process
+
+    return glitch.linear_waveforms(case, spef, folder, read_native, period)
+
 def alignment(case, aligned, spef, slews, waveforms, replay):
     """Record all aligned-PASS pins; re-simulate only pins whose estimate reaches margin."""
     if not case["receivers"] or aligned.get("receiver_max_v") is None:
@@ -195,11 +226,31 @@ def near_step_numerics(case, settled, stepped, base_error_fraction=None, ref_b=N
         return {"status": "NOT_APPLICABLE", "base_error_fraction": base_error_fraction}
     if ref_b is None:
         return {"status": "NOT_MEASURED", "reason": "REF-B replay missing", "receivers": list(needed)}
-    reference = ref_b().get("receivers_level_v") or {}
+    try:
+        native = ref_b()
+        reference = native.get("receivers_level_v") or {}
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        return {"status": "NOT_MEASURED", "reason": str(exc), "receivers": list(needed)}
     failures = [key for key, margin in needed.items() if reference.get(key, -math.inf) > margin]
     missing = [key for key in needed if not math.isfinite(reference.get(key, math.nan))]
     return {"status": "FAIL" if failures else "NOT_MEASURED" if missing else "PASS",
             "failing_receivers": failures, "missing_receivers": missing}
+
+
+
+def ref_b_runner(run):
+    """Use the registered WP5 REF-B controls for the diagnostic deck only."""
+    def simulate(argv, cwd):
+        deck = Path(argv[-1])
+        text = deck.read_text()
+        text, options = re.subn(r"(?m)^\.option method=gear$",
+                               ".option method=gear reltol=1e-5 trtol=1 chgtol=1e-17", text)
+        text, transient = re.subn(r"(?m)^(tran 2p \S+)$", r"\1 0 2p", text)
+        if options != 1 or transient != 1:
+            raise ValueError("unexpected BASE transient settings for REF-B")
+        deck.write_text(text)
+        return run(argv, cwd)
+    return simulate
 
 
 def upstream_candidates(cases, spef, libs):
@@ -247,14 +298,105 @@ def upstream_candidates(cases, spef, libs):
         yield case, checked, matches, missing
 
 
-def report_cases(cases, spef, libs):
-    alignment_rows = [{"net": c["net"], "state": c["state"], **c["alignment_shadow"]}
-                      for c in cases if "alignment_shadow" in c]
+
+def _receiver_pulse(case, receiver, offset, capture):
+    """Read a receiver column from the same successful, indexed transient simulate_case read."""
+    deck = Path(capture[-1])
+    name = glitch._node(receiver["node"])
+    line, = re.findall(r"(?m)^wrdata (.+ vibeic_sample)$", deck.read_text())
+    filename, *columns = line.split()
+    index = columns.index(f"v({name})") + 1
+    switch = 6e-9 - min([0.0, *offset.values()])
+    trace = {}
+    with Path(filename).open() as stream:
+        for line in stream:
+            values = line.split()
+            trace[float(values[0])] = float(values[index])
+    quiet = next(v for t, v in reversed(trace.items()) if t <= switch - 0.5e-9)
+    response = [(t, v - quiet) for t, v in trace.items() if t >= switch - 1e-9]
+    if not response:
+        raise ValueError("upstream receiver pulse is empty")
+    sign = -1 if case["state"] == "high" else 1
+    when, excursion = max(response, key=lambda row: sign * row[1])
+    if sign * excursion <= receiver["margin_v"] / 2:
+        raise ValueError("upstream worst-alignment replay did not reproduce the qualifying pulse")
+    return [(time - when, delta) for time, delta in response]
+
+
+def _input_pulse(pin, offsets, pulse, run):
+    """Put the transferred transient on the held driver input, peaking at the target instant."""
+    switch = 6e-9 - min([0.0, *offsets.values()])
+
+    def inject(argv, cwd):
+        deck = Path(argv[-1])
+        text = deck.read_text()
+        source = re.compile(rf"(?m)^(VS[0-9]+ vdrv_{re.escape(pin)} 0) ([-+.0-9eE]+)$")
+        matches = list(source.finditer(text))
+        if len(matches) != 1 or switch + pulse[0][0] <= 0:
+            raise ValueError("cannot inject the upstream waveform on the victim driver input")
+        match = matches[0]
+        rail = float(match[2])
+        points = "".join(f"\n+ {switch + t:.16g} {rail + delta:.16g}" for t, delta in pulse)
+        text = text[:match.start()] + f"{match[1]} PWL(0 {rail:.16g}{points} )" + text[match.end():]
+        # Preserve the upstream tail when this waveform is longer than the original deck.
+        text = re.sub(r"(?m)^tran (\S+) (\S+)$",
+                      lambda m: f"tran {m[1]} {max(float(m[2]), switch + pulse[-1][0]):.16g}", text, count=1)
+        deck.write_text(text)
+        return run(argv, cwd)
+
+    return inject
+
+
+def _replay_upstream(case, matches, missing, by_net, replays):
+    levels = (case.get("simulation") or {}).get("receivers_level_v") or {}
+    results, errors = [], []
+    for match in matches:
+        upstream = by_net[(match["net"], match["state"])]
+        pin = match["receiver"]
+        try:
+            receiver = next(r for r in upstream["receivers"] if f"{r['inst']}/{r['pin']}" == pin)
+            plan = upstream["alignment_shadow"]["receivers"][pin]
+            offsets = plan["offsets_s"]
+            capture = []
+
+            def record(run):
+                def invoke(argv, cwd):
+                    capture.append(argv[-1])
+                    return run(argv, cwd)
+                return invoke
+
+            actual = replays[id(upstream)](offsets, record)
+            if actual.get("receiver_max_v") is None:
+                raise ValueError(actual.get("error", "upstream deck did not complete"))
+            pulse = _receiver_pulse(upstream, receiver, offsets, capture)
+            for r in case["receivers"]:
+                target = f"{r['inst']}/{r['pin']}"
+                offsets = case["alignment_shadow"]["receivers"][target]["offsets_s"]
+                result = replays[id(case)](
+                    offsets, lambda run: _input_pulse(match["pin"], offsets, pulse, run))
+                level = (result.get("receivers_level_v") or {}).get(target)
+                if level is None or not math.isfinite(level):
+                    raise ValueError(result.get("error", f"no injected measurement at {target}"))
+                worst = max(levels[target], level)
+                results.append({"upstream_receiver": pin, "receiver": target, "injected_level_v": level,
+                                "worst_level_v": worst, "margin_v": r["margin_v"],
+                                "status": "FAIL" if worst > r["margin_v"] else "PASS"})
+        except (KeyError, OSError, RuntimeError, StopIteration, ValueError) as exc:
+            errors.append({"receiver": pin, "reason": str(exc)})
+    status = ("FAIL" if any(r["status"] == "FAIL" for r in results) else
+              "NOT_MEASURED" if missing or errors else "PASS" if results else "MONITOR")
+    return {"replays": results, "replay_errors": errors, "status": status}
+
+
+def report_cases(cases, spef, libs, replays):
+    alignment_rows = [{"net": c["net"], "state": c["state"], "original_status": c["verdict"],
+                       **c["alignment_shadow"]} for c in cases if "alignment_shadow" in c]
     numerics = [{"net": c["net"], "state": c["state"], **c["near_step_numerics_shadow"]}
                 for c in cases if "near_step_numerics_shadow" in c]
+    by_net = {(case["net"], case["state"]): case for case in cases}
     upstream = [{"net": c["net"], "state": c["state"], "checked_inputs": checked,
                  "exceeding_inputs": matches, "missing_inputs": missing,
-                 "status": "NOT_MEASURED" if matches or missing else "MONITOR"}
+                 **_replay_upstream(c, matches, missing, by_net, replays)}
                 for c, checked, matches, missing in upstream_candidates(cases, spef, libs)]
     return {"evidence_class": "diagnostic", "alignment": alignment_rows, "near_step_numerics": numerics,
             "upstream_margin": {"cases": len(upstream), "qualifying_cases": sum(bool(r["exceeding_inputs"])

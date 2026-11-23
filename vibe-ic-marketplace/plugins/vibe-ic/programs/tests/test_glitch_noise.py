@@ -1043,3 +1043,29 @@ def test_shadow_alignment_owner_counterexample_native(tmp_path):
     assert aligned == pytest.approx(0.2257847, abs=1e-6)
     assert delayed == pytest.approx(0.2335977, abs=1e-6)
     assert aligned < 0.230 < delayed
+
+
+def test_near_step_shadow_uses_ref_b_only_inside_calibrated_error():
+    from glitch_judgement_shadow import near_step_numerics
+
+    case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 0.230},
+                          {"inst": "v", "pin": "B", "margin_v": 0.230}]}
+    baseline = {"receivers_level_v": {"u/A": 0.227, "v/B": 0.219}}
+    ref_b = lambda: {"receivers_level_v": {"u/A": 0.231, "v/B": 0.239}}
+    assert near_step_numerics(case, baseline, {"a"})["status"] == "NOT_MEASURED"
+    assert near_step_numerics(case, baseline, {"a"}, 0.01, ref_b)["status"] == "NOT_APPLICABLE"
+    assert near_step_numerics(case, baseline, {"a"}, 0.02, ref_b)["failing_receivers"] == ["u/A"]
+    assert near_step_numerics(case, baseline, {"a"}, 0.02, lambda: {})["status"] == "NOT_MEASURED"
+
+
+def test_upstream_shadow_reuses_native_pulse_on_the_same_held_pin(tmp_path):
+    from glitch_judgement_shadow import _input_pulse
+
+    deck = tmp_path / "aligned.sp"
+    deck.write_text("VS1 vdrv_A 0 1\nVS2 vdrv_B 0 1\n.control\ntran 2p 2e-8\n.endc\n")
+    run = _input_pulse("A", {"slow": -2e-9}, [(-1e-9, 0), (0, -0.2), (1e-9, 0)],
+                       lambda argv, cwd: Path(argv[-1]).read_text())
+    text = run(["ngspice", "-b", deck], tmp_path)
+    assert "VS1 vdrv_A 0 PWL(0 1" in text
+    assert "+ 8e-09 0.8" in text
+    assert "VS2 vdrv_B 0 1" in text

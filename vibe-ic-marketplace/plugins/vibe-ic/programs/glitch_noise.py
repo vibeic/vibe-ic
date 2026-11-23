@@ -2903,7 +2903,7 @@ def reference_decides(case, result, base_error_v):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
-           batch_candidates=False, judgement_shadow=False):
+           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -3000,14 +3000,14 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
-        if judgement_shadow:
+        if judgement_shadow is not None:
             import glitch_judgement_shadow as shadow
 
             diagnostic = place_w.parent / "judgement_shadow"
             replay_numbers = itertools.count()
             case["alignment_shadow"] = shadow.alignment(
                 case, aligned, spef, slews,
-                lambda period: linear_waveforms(case, spef, diagnostic, unbounded_run, period),
+                lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", unbounded_run, period),
                 lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
                                                unbounded_run, offsets, shifts))
             if stepped:
@@ -3177,8 +3177,12 @@ def main(argv=None):
                         help="receiver margins / holding resistance from the PDK cells (convention)")
     parser.add_argument("--judgement-shadow", action="store_true",
                         help="record next-baseline diagnostics without changing the verdict")
+    parser.add_argument("--shadow-near-step-base-error-fraction", type=float,
+                        help="measured BASE/REF-B maximum relative error for the input PDK")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.shadow_near_step_base_error_fraction is not None and not args.judgement_shadow:
+        parser.error("--shadow-near-step-base-error-fraction requires --judgement-shadow")
     if args.workers is None:
         from flow_native_adapters import container_cpus
         args.workers = container_cpus(thread_budget=False)
@@ -3195,12 +3199,14 @@ def main(argv=None):
                         if args.pdk_margins and args.cell_spice and args.tech_dir else None)
     spef, cases, result = analyze_corner(args.spef, libs, subprocess_runner, out, characterization, slews,
                                          pads=pads, design=design, workers=args.workers)
+    shadow_replays = {} if args.judgement_shadow else None
     pending = [(c, ("corner", spef, libs, slews)) for c in cases if c.get("reason") == "pending"]
     if pending and args.cell_spice and args.tech_dir:
         first = result
         tier2 = settle(pending, cell_sources=args.cell_spice, tech_dir=args.tech_dir, power=args.power,
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
-                       seconds=args.seconds, workers=args.workers, judgement_shadow=args.judgement_shadow)
+                       seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
+                       near_step_error_fraction=args.shadow_near_step_base_error_fraction)
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
@@ -3223,7 +3229,8 @@ def main(argv=None):
             break
         settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
                tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
-               run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=args.judgement_shadow)
+               run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
+               near_step_error_fraction=args.shadow_near_step_base_error_fraction)
         first = result
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
@@ -3234,7 +3241,7 @@ def main(argv=None):
         report.update(result)
     if args.judgement_shadow:
         import glitch_judgement_shadow as shadow
-        report["judgement_shadow"] = shadow.report_cases(cases, spef, libs)
+        report["judgement_shadow"] = shadow.report_cases(cases, spef, libs, shadow_replays)
     report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,

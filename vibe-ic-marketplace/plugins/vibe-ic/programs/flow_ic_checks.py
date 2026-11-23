@@ -445,6 +445,8 @@ class GlitchNoise(Step):
         if judgement_shadow is None:
             judgement_shadow = os.environ.get("VIBEIC_GLITCH_JUDGEMENT_SHADOW") == "1"
 
+        shadow_replays = {} if judgement_shadow else None
+
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
 
@@ -508,7 +510,7 @@ class GlitchNoise(Step):
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
-                    batch_candidates=deck_cache is None, judgement_shadow=judgement_shadow, **options)
+                    batch_candidates=deck_cache is None, judgement_shadow=shadow_replays, **options)
 
             if shards is None:
                 result = simulate(selected, on_settled=on_settled)
@@ -586,7 +588,7 @@ class GlitchNoise(Step):
             if judgement_shadow:
                 import glitch_judgement_shadow as shadow
 
-                report["judgement_shadow"]["corners"][entry] = shadow.report_cases(cases, spef, libraries)
+                report["judgement_shadow"]["corners"][entry] = shadow.report_cases(cases, spef, libraries, shadow_replays)
         corners = list(report["corners"].values())
         count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
         report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
