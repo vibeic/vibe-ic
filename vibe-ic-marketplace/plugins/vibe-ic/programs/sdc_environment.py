@@ -70,7 +70,7 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
         "foreach port [all_inputs] {",
         "  set direct 0",
         "  set padded 0",
-        "  set net [[sta::get_port_pin $port] net]",
+        "  set net [[[sta::get_port_pin $port] term] net]",
         "  if {$net ne \"NULL\" && $net ne \"\"} {",
         "    foreach pin [get_pins -of_objects $net] {",
         "      if {[$pin is_top_level_port] || [get_property $pin direction] ni {input bidirect}} {continue}",
