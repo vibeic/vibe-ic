@@ -1384,8 +1384,10 @@ def test_scan_chain_nets_trace_the_buffer_path_and_refuse_anything_else():
     inverted = PAR_NETLIST.replace("SDFF s1 (.D(d1), .SI(q0)", "INV i0 (.I(q0), .ZN(qn));\n  SDFF s1 (.D(d1), .SI(qn)")
     with pytest.raises(ValueError, match="s0 leaves the chain on 0 outputs"):
         grader.scan_chain_nets(inverted, "chip", {**PAR_LOGIC, "INV": {"outputs": {"ZN"}}}, "si", "so", ["s0", "s1"])
-    with pytest.raises(ValueError, match="s1 leaves the chain on 0 outputs"):
-        grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "y_missing", ["s0", "s1"])
+    # an input pad's receiver (output depending on the pad alone) is part of the path
+    padded = PAR_NETLIST.replace(".SI(si)", ".SI(si_core)").replace("endmodule", "  PADIN p0 (.PAD(si), .Y(si_core));\nendmodule")
+    assert grader.scan_chain_nets(padded, "chip", {**PAR_LOGIC, "PADIN": {"outputs": {"Y"}, "reads": {"Y": {"PAD"}}}},
+                                  "si", "so", ["s0", "s1"])[0] == ("si_core", "q0")
 
 
 def test_parallel_plan_reads_load_window_and_unload_from_the_serial_program():

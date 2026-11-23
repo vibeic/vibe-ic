@@ -588,7 +588,7 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
 
 def scan_chain_nets(netlist_text, top, logic, scan_in, scan_out, cells):
     """[(scan-input net, output net)] of each chain cell, scan-in to scan-out, traced through
-    buffer cells only: the net at the pin the chain reaches each cell on, and the cell output
+    cells whose output depends on one input (buffers, an input pad's receiver): the net at the pin the chain reaches each cell on, and the cell output
     net the chain leaves it on. ValueError when the chain is not such a path (an inverter, logic,
     an assign, a pin reached on two nets, a forced net shared by two cells)."""
     _, instances, _, _, _ = _cell_graph(netlist_text, top, logic)
@@ -614,8 +614,10 @@ def scan_chain_nets(netlist_text, top, logic, scan_in, scan_out, cells):
                 if name == target:
                     found.add(net)
                     continue
-                buffers = logic.get(cell, {}).get("buffer_outputs", {})
-                todo += [pins[out] for out, source in buffers.items() if source == pin and out in pins]
+                info = logic.get(cell, {})
+                # an output that depends on this pin alone (a buffer, an input pad's receiver)
+                todo += [pins[out] for out in info.get("outputs", ()) if out in pins and
+                         (info.get("buffer_outputs", {}).get(out) == pin or set((info.get("reads") or {}).get(out) or ()) == {pin})]
         return found
 
     chain, source = [], [scan_in]
@@ -628,7 +630,9 @@ def scan_chain_nets(netlist_text, top, logic, scan_in, scan_out, cells):
         cell, pins = instances[name]
         outputs = [pins[out] for out in sorted(logic.get(cell, {}).get("outputs", ())) if out in pins]
         nxt = cells[index + 1] if index + 1 < len(cells) else None
-        leaving = [net for net in outputs if reach([net], nxt)]
+        # the last cell's one output is what the unload reads (through the output pad); the
+        # parallel fault-free run checks it against every unload strobe
+        leaving = outputs if nxt is None and len(outputs) == 1 else [net for net in outputs if reach([net], nxt)]
         if len(leaving) != 1:
             raise ValueError(f"scan cell {name} leaves the chain on {len(leaving)} outputs")
         chain.append((found.pop(), leaving[0]))
