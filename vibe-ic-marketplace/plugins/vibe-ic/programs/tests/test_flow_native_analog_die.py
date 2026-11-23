@@ -235,3 +235,34 @@ def test_a18_still_produces_when_this_run_has_no_floorplan_state(tmp_path, monke
     import analog_native_flow as native
     _load_plain(monkeypatch, tmp_path)
     assert native._this_run_floorplan(tmp_path, {}) is None
+
+
+@pytest.mark.parametrize("target,deliverable,status", [
+    ("ip_hardmacro", None, "NOT_MEASURED"),        # pad-ring die State is not the IP deliverable
+    ("gds", None, "PASS"),                         # IC route: the die with its pad ring is the deliverable
+    ("ip_hardmacro", "HARDMACRO", "PASS"),         # a hard-macro State is the IP deliverable
+])
+def test_rows_19_20_grade_only_the_routes_deliverable_and_name_the_build(tmp_path, monkeypatch, target, deliverable, status):
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(
+        load=lambda d: SimpleNamespace(metrics=d.get("metrics", {})))))
+    attempt = tmp_path / "reports/native/run" / D31 / "native_x"
+
+    def views(step, project, block, options, run):
+        folder = Path(options["attempt_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state_out.json").write_text(json.dumps({"metrics": {
+            "design__die__area": 1.0, "design__core__area": 1.0, "design__die__bbox": "0 0 1300 1300"}}))
+        (folder / "config.json").write_text("{}")
+        if deliverable:
+            (folder / "analog_macro_top.json").write_text(json.dumps({"deliverable": deliverable}))
+        return {"status": "PASS", "outputs": [], "executions": [{"returncode": 0}]}
+
+    monkeypatch.setattr(native, "_views", views)
+    result = die.physical_rows(D31, tmp_path, attempt, {"route": {"delivery_target": target}}, None)
+    assert result["status"] == status
+    build = "hard macro" if deliverable == "HARDMACRO" else "die with pad ring"
+    assert f"Graded build: {build}" in result["detail"] and "0 0 1300 1300" in result["detail"]
+    if status == "NOT_MEASURED":
+        assert "the pad-ring die State is not the IP deliverable" in result["detail"]

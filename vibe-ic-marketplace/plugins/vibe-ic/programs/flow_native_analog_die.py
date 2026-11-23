@@ -160,10 +160,12 @@ def physical_rows(name, project, directory, options, run):
         import analog_macro_top_run as top_run
         produced = native._views("A18", project, {"name": "die"},
                                  {**options, "attempt_dir": str(directory), "producing_floorplan": True}, run)
-        receipt = project / top_run.RUN_RECORD
-        if receipt.is_file():
-            # A18 reads this run's implementation from beside its State.
-            (directory / "analog_macro_top_run.json").write_text(receipt.read_text())
+        import analog_macro_top_gen as top_gen
+        for source, kept in ((project / top_run.RUN_RECORD, "analog_macro_top_run.json"),
+                             (project / top_gen.RECORD, "analog_macro_top.json")):
+            if source.is_file():
+                # A18 and row 20 read this run's implementation from beside its State.
+                (directory / kept).write_text(source.read_text())
         path = directory / "state_out.json"
         if path.is_file() and (directory / "config.json").is_file():
             state = load(path)
@@ -184,12 +186,30 @@ def physical_rows(name, project, directory, options, run):
                 "exit_code": 1 if (produced or {}).get("status") == "FAIL" else None}
     metrics = dict(getattr(state, "metrics", {}) or {})
     measured = {key: metrics[key] for key in FLOORPLAN_METRICS[name] if key in metrics}
-    detail = ("Native macro-top implementation of this run (A18 producer) published its State here."
-              if produced is not None else "This run's native physical State.")
+    identity = state_identity(path, state)
+    build = state_build(path)
+    named = f"Graded build: {build} (State die box {identity.get('design__die__bbox')})."
+    detail = ("Native macro-top implementation of this run (A18 producer) published its State here. "
+              if produced is not None else "This run's native physical State. ") + named
+    measured["state_identity"] = {**identity, "build": build}
+    if (options.get("route") or {}).get("delivery_target") == "ip_hardmacro" and build != "hard macro":
+        # Leader ruling 2026-11-23: the IP deliverable is the hard macro.
+        return {**_result("The hard-IP macro implementation is not produced on this route yet; the pad-ring die "
+                          "State is not the IP deliverable. " + named, metrics={"state_identity": measured["state_identity"]},
+                          reports=outputs, ran=True, status="NOT_MEASURED"), "exit_code": 0}
     found = any(key in measured for key in FLOORPLAN_METRICS[name])
-    measured["state_identity"] = state_identity(path, state)
     return {**_result(detail, metrics=measured, reports=outputs, ran=True,
                       status="PASS" if found else "NOT_MEASURED"), "exit_code": 0}
+
+
+def state_build(path):
+    """Which build a macro-top State is: the generator record kept beside it
+    says HARDMACRO for a hard macro; otherwise it is the die with its pad ring."""
+    try:
+        record = json.loads(Path(path).with_name("analog_macro_top.json").read_text())
+    except (OSError, ValueError, TypeError):
+        record = {}
+    return "hard macro" if record.get("deliverable") == "HARDMACRO" else "die with pad ring"
 
 
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
