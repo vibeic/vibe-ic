@@ -5,13 +5,6 @@ chip/PDK-AGNOSTIC.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-import phase3_one_shot_runner as R  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # 1. A ROW UNDER A MACRO IS A ROW THE PDN MUST STRAP AND CANNOT.
@@ -30,19 +23,23 @@ import phase3_one_shot_runner as R  # noqa: E402
 # ---------------------------------------------------------------------------
 
 def test_rows_are_cut_under_placed_macros_before_the_pdn():
-    src = R.__file__ and Path(R.__file__).read_text()
-    assert "cut_rows -halo_width_x" in src
-    # and it is GUARDED: an OpenROAD without the command must leave the flow
-    # as it was rather than abort the deck
-    assert "CUT_ROWS_NONFATAL" in src
-    assert "CUT_ROWS_DONE" in src
-    # …and it must sit INSIDE the macro-placement block — between the placer
-    # call and the DEF that block writes — because that block is emitted
-    # before the PDN section of the template. Cutting rows after the PDN has
-    # already been generated repairs nothing.
-    lo = src.index("rtl_macro_placer -halo_width")
-    hi = src.index("macro_placed.def", lo)
-    assert lo < src.index("cut_rows -halo_width_x") < hi
+    from flow_engine import TABLE, choose_tool, read_json
+
+    table = read_json(TABLE)["steps"]
+    floorplan, pdn = (
+        next(index for index, row in enumerate(table) if row["name"] == name)
+        for name in ("die_floorplan_and_macros", "io_pad_ring_and_power_distribution")
+    )
+    assert floorplan < pdn
+    for ic in (True, False):
+        features = {"ic": ic, "analog_physical": False, "digital_physical": True}
+        floorplan_tool = choose_tool(table[floorplan]["tool"], features)
+        pdn_tool = choose_tool(table[pdn]["tool"], features)
+        assert floorplan_tool["kind"] == pdn_tool["kind"] == "librelane"
+        steps = floorplan_tool["steps"] + pdn_tool["steps"]
+        assert steps.count("OpenROAD.CutRows") == steps.count("OpenROAD.GeneratePDN") == 1
+        assert (steps.index("Odb.ManualMacroPlacement") < steps.index("OpenROAD.CutRows")
+                < steps.index("OpenROAD.GeneratePDN")), floorplan_tool["selected_profile"]
 
 
 # ---------------------------------------------------------------------------
