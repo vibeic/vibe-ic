@@ -178,8 +178,8 @@ def left_out_detail(left_out):
     """The row's statement of what automatic discovery left out (pure)."""
     if not left_out:
         return ''
-    return (f' Testbench discovery left out {len(left_out)} file(s) in the full-stack producer\'s run '
-            'directory (its logs and trace dumper, not testbenches): '
+    return (f' Testbench discovery left out {len(left_out)} file(s) the full-stack producer wrote '
+            '(design_release, a later row: case benches, logs and trace dumper): '
             + ', '.join(map(str, left_out)) + '.')
 
 
