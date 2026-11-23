@@ -72,19 +72,23 @@ def test_nominal_sta_cannot_substitute_for_native_si():
 def test_missing_native_si_import_is_not_measured(tmp_path, monkeypatch):
     import flow_native_analog_die as physical
     import flow_native_adapters as adapters
+    import sdc_environment
+
+    native_state = pytest.importorskip("librelane.state")
+    sdc = tmp_path / "candidate.sdc"
+    sdc.write_text("# Input drivers already resolved\n")
 
     def missing(*args, **kwargs):
         raise ImportError("native sta-si unavailable")
 
-    import sdc_environment
-    monkeypatch.setattr(sdc_environment, "complete_input_drivers", lambda *args: None)
+    monkeypatch.setattr(sdc_environment, "complete_input_drivers", lambda *args: str(sdc))
     monkeypatch.setattr(physical, "_native", missing)
     tool = engine.choose_tool(si_row()["tool"], {"analog_physical": False,
         "digital_physical": True, "ic": True, "hard_ip": False, "assembly_only": False})
     assert tool.get("adapter") == "physical_state"
     tmp_path.mkdir(exist_ok=True)
     result = adapters.execute(tmp_path, tmp_path, tool, {"delivery_target": "gds"},
-                             state={}, config={"DESIGN_NAME": "fixture"})
+                             state=native_state.State(), config={"DESIGN_NAME": "fixture"})
     assert engine.evaluate(engine.ToolResult(**result), []) == "NOT_MEASURED"
     assert "sta-si unavailable" in result["detail"]
 
