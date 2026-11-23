@@ -1329,3 +1329,111 @@ def test_scan_only_design_grades_the_same_with_and_without_warm_up(tmp_path, mon
     assert reports["auto"]["per_fault_warm_up"]["run"] is False and reports["warm"]["per_fault_warm_up"]["run"] is True
     assert reports["auto"]["status"] == reports["warm"]["status"] == "PASS"
     assert reports["auto"]["classes"] == reports["warm"]["classes"]
+
+
+# ── parallel scan load: faults graded with the scan state set directly ──
+
+PAR_NETLIST = """module chip (clk, se, si, a, so, y);
+  input clk;
+  input se;
+  input si;
+  input a;
+  output so;
+  output y;
+  SDFF s0 (.D(a), .SI(si), .SE(se), .CLK(clk), .Q(q0));
+  AND2 g0 (.A1(q0), .A2(a), .Z(d1));
+  SDFF s1 (.D(d1), .SI(q0), .SE(se), .CLK(clk), .Q(so));
+  BUF b0 (.I(so), .Z(y));
+endmodule
+"""
+PAR_MODELS = """`timescale 1ns/1ps
+module SDFF (input D, input SI, input SE, input CLK, output reg Q); always @(posedge CLK) Q <= SE ? SI : D; endmodule
+module AND2 (input A1, input A2, output Z); assign Z = A1 & A2; endmodule
+module BUF (input I, output Z); assign Z = I; endmodule
+module DFF (input D, input CLK, output reg Q); always @(posedge CLK) Q <= D; endmodule
+"""
+PAR_LOGIC = {"SDFF": {"outputs": {"Q"}, "sequential": True},
+             "AND2": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {}},
+             "BUF": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {"Z": "I"}}}
+PAR_CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"}
+
+
+def _par_program(cells=("s0", "s1")):
+    def cycle(se, si, a, pulse, so="X", y="X"):
+        pins = [_pin("se", se, ("U" if se == "1" else "D", "'0ns'")), _pin("si", si, ("U" if si == "1" else "D", "'0ns'")),
+                _pin("a", a, ("U" if a == "1" else "D", "'0ns'"))]
+        pins.append(_pin("clk", "P", ("U", "'5ns'"), ("D", "'8ns'")) if pulse else _pin("clk", "0"))
+        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" else _pin(name, "X") for name, level in (("so", so), ("y", y))]
+        return {"period": "'10ns'", "pins": pins}
+    signals = [{"name": f'"{n}"', "role": "In"} for n in ("clk", "se", "si", "a")]
+    signals += [{"name": f'"{n}"', "role": "Out"} for n in ("so", "y")]
+    cycles = [cycle("1", "1", "0", True), cycle("1", "0", "0", True),            # load s1=1, s0=0
+              cycle("0", "0", "1", False, so="H", y="H"),
+              cycle("0", "0", "1", True, so="H", y="H"),                         # capture: s0=1, s1=0
+              cycle("1", "0", "0", True, so="L"), cycle("1", "1", "0", True, so="H"),  # unload; load s0=1, s1=0
+              cycle("0", "0", "1", False, so="L", y="L"),
+              cycle("0", "0", "0", True, so="L", y="L"),                         # capture: s0=0, s1=0
+              cycle("1", "0", "0", True, so="L"), cycle("1", "0", "0", True, so="L")]
+    return {"signals": signals, "cycles": cycles,
+            "scan_chains": [{"name": '"c0"', "scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'],
+                             "length": len(cells), "cells": [f'"{cell}"' for cell in cells]}]}
+
+
+def test_scan_chain_nets_trace_the_buffer_path_and_refuse_anything_else():
+    assert grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"]) == [("si", "q0"), ("q0", "so")]
+    inverted = PAR_NETLIST.replace("SDFF s1 (.D(d1), .SI(q0)", "INV i0 (.I(q0), .ZN(qn));\n  SDFF s1 (.D(d1), .SI(qn)")
+    with pytest.raises(ValueError, match="s0 leaves the chain on 0 outputs"):
+        grader.scan_chain_nets(inverted, "chip", {**PAR_LOGIC, "INV": {"outputs": {"ZN"}}}, "si", "so", ["s0", "s1"])
+    with pytest.raises(ValueError, match="s1 leaves the chain on 0 outputs"):
+        grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "y_missing", ["s0", "s1"])
+
+
+def test_parallel_plan_reads_load_window_and_unload_from_the_serial_program():
+    import serial_scan_stil
+    native = _par_program()
+    ports = [{"name": n, "direction": "input", "left": None, "right": None} for n in ("clk", "se", "si", "a")]
+    ports += [{"name": n, "direction": "output", "left": None, "right": None} for n in ("so", "y")]
+    import tempfile
+    source, facts = grader.bench(native, "chip", ports, ["a"], Path(tempfile.mkdtemp()) / "events.hex")
+    nets = grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"])
+    plan = grader.parallel_scan_plan(native, PAR_CONTROLS, 1, nets, facts["times_ps"], facts["rows"])
+    assert [p["load"] for p in plan["patterns"]] == [[False, True], [True, False]]
+    # the cell next to scan-out is compared by its first unload strobe in the window; s0 directly
+    assert [p["expect"] for p in plan["patterns"]] == [[True, None], [False, None]]
+    times = facts["times_ps"]
+    for pattern in plan["patterns"]:
+        rd, rf, re_ = pattern["rows"]
+        assert rd < rf < re_ and times[re_] % 10000 == 5000      # the window ends at the next shift edge
+
+
+def _grade_par(tmp_path, name, netlist, parallel):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(PAR_MODELS)
+    (tmp_path / f"{name}.v").write_text(netlist)
+    (tmp_path / f"{name}.json").write_text(json.dumps(_par_program()))
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    return grader.grade(tmp_path / f"{name}.v", "chip", [tmp_path / "cells.v"], tmp_path / f"{name}.json",
+                        tmp_path / name, jobs=4, logic=logic,
+                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None)
+
+
+def test_parallel_scan_load_detects_nothing_the_serial_program_does_not(tmp_path):
+    serial = _grade_par(tmp_path, "serial", PAR_NETLIST, False)
+    parallel = _grade_par(tmp_path, "parallel", PAR_NETLIST, True)
+    assert serial["status"] == parallel["status"] == "PASS"
+    assert serial["fault_simulation"]["mode"] == "serial"
+    assert parallel["fault_simulation"]["mode"] == "parallel_scan_load", parallel["fault_simulation"]
+    assert set(parallel["classes"]["detected"]) <= set(serial["classes"]["detected"])
+    # what only the serial program detects is on the load path the parallel bench sets directly
+    for fault in set(serial["classes"]["detected"]) - set(parallel["classes"]["detected"]):
+        assert fault.rsplit(" ", 1)[0] in {"si", "s0.SI", "se", "s0.SE", "s1.SE", "s1.SI"}, fault
+    assert "g0.Z sa0" in parallel["classes"]["detected"] and "g0.Z sa0" in serial["classes"]["detected"]
+
+
+def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path):
+    netlist = PAR_NETLIST.replace("BUF b0 (.I(so), .Z(y));", "BUF b0 (.I(so), .Z(y));\n  DFF n0 (.D(so), .CLK(clk), .Q(held));")
+    report = _grade_par(tmp_path, "nonscan", netlist, True)
+    assert report["fault_simulation"]["mode"] == "serial"
+    assert "n0 (DFF) holds state outside the scan chains" in report["fault_simulation"]["why"]
