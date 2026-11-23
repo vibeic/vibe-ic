@@ -170,14 +170,25 @@ def _pad_model_rejection(project, state, config, result):
     return '\n'.join(dict.fromkeys(errors)) or None
 
 
+def left_out_detail(left_out):
+    """The row's statement of what automatic discovery left out (pure)."""
+    if not left_out:
+        return ''
+    return (f' Testbench discovery left out {len(left_out)} file(s) in the full-stack producer\'s run '
+            'directory (its logs and trace dumper, not testbenches): '
+            + ', '.join(map(str, left_out)) + '.')
+
+
 def run(project, directory, tool, commands, *, state, config):
-    from flow_native_adapters import testbenches
+    from flow_native_adapters import testbenches, testbenches_left_out
     from flow_native_verification import gls
 
     project, directory = Path(project), Path(directory)
     benches = testbenches(project, tool)
+    left_out = testbenches_left_out(project, tool)
     if not benches or not state or not state.get('nl') or not state.get('sdf'):
-        return commands.result(detail='Split GLS needs the native State and existing complete testbench suite.')
+        return commands.result(detail='Split GLS needs the native State and existing complete testbench suite.'
+                               + left_out_detail(left_out))
     reports = []
     try:
         # The documents decide which cases run with SDF. When they declare
@@ -243,6 +254,7 @@ def run(project, directory, tool, commands, *, state, config):
         commands.seconds += result['tool_seconds']
     summary = directory / 'workload.json'
     summary.write_text(json.dumps({'functional_testbenches': list(map(str, benches)),
+        'discovery_left_out': list(map(str, left_out)),
         'timing_testbenches': list(map(str, timing)),
         'timing_suite': ('whole routed chip suite' if chip else 'document-declared cases' if declared else
                          'whole suite' + (f' and {len(produced)} produced directed case(s)' if produced else '')),
@@ -285,7 +297,7 @@ def run(project, directory, tool, commands, *, state, config):
            if results[-1].get('pad_models_unsupported') else
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
-        + ' Failure counts cover completed runs only.')
+        + ' Failure counts cover completed runs only.' + left_out_detail(left_out))
     import gls_synchronizer_convention as first_stage
     relieved, disclosed = first_stage.row_disclosure(rows)
     combined['metrics'].update(relieved)

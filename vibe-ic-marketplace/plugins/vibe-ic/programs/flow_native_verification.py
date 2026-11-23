@@ -1350,11 +1350,15 @@ def gls(project, directory, tool, commands, *, state, config):
     if missing:
         return commands.result(detail="Native SDF files are absent: " + ", ".join(missing))
     benches = testbenches(project, tool)
+    from flow_native_adapters import testbenches_left_out
+    from gls_workload import left_out_detail
+    left_out = testbenches_left_out(project, tool)
     if not benches:
         reused = native.find_reusable_testbench(project, top)
         benches = [reused["path"]] if reused else []
     if not benches or any(not path.is_file() for path in benches):
-        return commands.result(detail="GLS needs the existing functional self-checking testbench suite.")
+        return commands.result(detail="GLS needs the existing functional self-checking testbench suite."
+                               + left_out_detail(left_out))
     executables = list(arm.executables) + (
         ["cocotb-config", "make"] if any(p.suffix == ".py" for p in benches) else [])
     absent = [name for name in executables if not shutil.which(name)]
@@ -2045,6 +2049,7 @@ def gls(project, directory, tool, commands, *, state, config):
         "macro_instances_simulated_from_their_own_netlist": macro_instances,
         "physical_only_types_omitted": physical,
         "selected_corners": selected, "unmeasured_corners": unmeasured,
+        "discovery_left_out": list(map(str, left_out)),
         "suite_fully_launched": not incomplete, "stop_on_failure": stop_on_failure,
         "corner_selection": "explicit tool selection" if requested is not None else "direct owner single-SDF default"},
         indent=2) + "\n")
@@ -2071,4 +2076,5 @@ def gls(project, directory, tool, commands, *, state, config):
         result["detail"] = disclosed + result["detail"]
     if compiled_simulator:
         result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
+    result["detail"] += left_out_detail(left_out)
     return result
