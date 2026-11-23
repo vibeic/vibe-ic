@@ -380,6 +380,7 @@ class DensityTopUp(Density):
         if not pattern.is_file() or not pattern.stat().st_size:
             raise StepException("NOT_MEASURED: native Magic fill left no pattern GDS")
         output = checked_dir / input_gds.name
+        output.unlink(missing_ok=True)
         self.run_subprocess(
             ["klayout", "-b", "-zz", "-r", str(Path(get_script_dir()) / "klayout/insert_cell.py"),
              "-rd", f"input={input_gds}", "-rd", f"insert={pattern}", "-rd", f"output={output}"],
@@ -429,6 +430,11 @@ class DensityTopUp(Density):
         script = Path(__file__).resolve().parent / "klayout_metal_topup.py"
         self.run_pya_script(["python3", str(script)], log_to=work / "topup.log", env=environment, **kwargs)
         if not output.is_file() or not output.stat().st_size or not fill_report.is_file():
-            raise StepException("NOT_MEASURED: metal top-up left no layout or report")
-        return {DesignFormat.GDS: NativePath(str(output))}, check_magic_density(
-            self, output, work / "density.log", environment, **kwargs)
+            return None
+        try:
+            metrics = check_magic_density(self, output, work / "density.log", environment, **kwargs)
+        except StepException:
+            # The unmeasured optional repair cannot supersede the measured
+            # findings on the original combined layout.
+            return None
+        return {DesignFormat.GDS: NativePath(str(output))}, metrics

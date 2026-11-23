@@ -78,6 +78,8 @@ def driver(tmp_path):
                 assert Path(command[4]).name == "insert_cell.py"
                 paths = dict(item.split("=", 1) for item in command if "=" in item)
                 assert Path(paths["input"]).name == Path(paths["output"]).name == "unit.gds"
+                if getattr(self, "simulate_missing_merge", False):
+                    return {"returncode": 0}
                 with gzip.open(paths["insert"], "rb") as stream:
                     Path(paths["output"]).write_bytes(Path(paths["input"]).read_bytes() + stream.read())
                 Path(log_to).write_text("merge test double\n")
@@ -131,6 +133,28 @@ def test_magic_adopted_layout_and_native_logs_outlive_run_scratch(driver):
 def test_magic_requires_completed_measured_density_report(driver, report):
     step, state, write_report = driver
     write_report(report)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+
+def test_stale_combined_layout_cannot_supply_a_magic_pass(driver):
+    step, state, _ = driver
+    stale = Path(step.step_dir) / "checked" / "unit.gds"
+    stale.parent.mkdir()
+    stale.write_bytes(b"layoutpattern")
+    step.simulate_missing_merge = True
+    with pytest.raises(StepException, match="native fill merge left no combined GDS"):
+        density.DensityTopUp.run_magic(step, state)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda text: text.replace("Tile (0, 0):   0.500", "Tile (0, 0):   NaN", 1),
+    lambda text: text.replace("Tile (1, 0):   0.300", "Tile (0, 0):   0.300", 1),
+    lambda text: text.replace("Whole-chip (global) density results:", "Other project output:"),
+])
+def test_malformed_density_report_cannot_clear_native_findings(driver, damage):
+    step, state, write_report = driver
+    write_report(damage(native_density_report(2)) + "Done!\n")
     with pytest.raises(StepException, match="incomplete or unmeasured"):
         density.DensityTopUp.run_magic(step, state)
 
@@ -537,6 +561,18 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     assert layer["keepout_boxes_um"] == [[0, 0, 1, 1]]
     assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
     assert (Path(step.step_dir) / "topup/density.log").is_file()
+
+    check = density.check_magic_density
+
+    def incomplete_recheck(step, source, report, environment, **kwargs):
+        if source.parent.name == "topup":
+            raise StepException("NOT_MEASURED: incomplete recheck")
+        return check(step, source, report, environment, **kwargs)
+
+    monkeypatch.setattr(density, "check_magic_density", incomplete_recheck)
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
 
 
 def test_magic_without_metal_rules_keeps_generator_result(driver, monkeypatch):
