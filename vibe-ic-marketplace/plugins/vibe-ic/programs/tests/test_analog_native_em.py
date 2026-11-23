@@ -842,5 +842,33 @@ def test_pdk_rated_resistor_bodies_keep_a_case_from_passing(measured_case):
     raw=Path(setting['spice']);raw.write_text(raw.read_text().replace(
         '.ends unit__em','Xr1 a b b rppd w=0.5u l=2u\n.ends unit__em'))
     result=grade_with_bodies()
-    assert result['status']=='NOT_MEASURED' and result['numeric_status']=='PASS'
+    # its terminals are ports of the extracted block: outside current is not in the capture
+    assert result['status']=='NOT_MEASURED' and result['numeric_status']=='NOT_MEASURED'
     assert result['resistor_bodies']['rppd']['count']==1 and 'IMRPPD 1.2' in result['detail']
+    assert 'port' in result['resistor_body_results'][0]['detail']
+
+
+SEGMENTS={'r1':(['p','n1'],2e-4),'r2':(['n2','q'],2e-4),'r3':(['n1','n9'],0.)}
+
+
+@pytest.mark.parametrize('line,status,why',[
+    ('Xb n1 n2 vss rppd w=0.5u l=10u','PASS',None),        # 0.2 mA <= 1.2 mA/um x 0.5 um
+    ('Xb n1 n2 vss rppd w=0.1u l=10u','FAIL',None),        # 0.2 mA > 0.12 mA
+    ('Xb n1 n2 vss rppd w=0.5u l=10u m=2','PASS',None),
+    ('Xb n1 n2 vss rhigh w=0.5u l=10u\nXm n2 g s b nmos','NOT_MEASURED','also joins Xm'),
+    ('Xb n1 n2 vss rppd w=0.5u l=10u\nC1 n1 0 1f','PASS',None),  # an OP capacitor carries no current
+])
+def test_body_current_is_the_wire_current_at_its_terminal(line,status,why):
+    spice='.subckt blk p q vss\n'+line+'\n.ends blk\n'
+    got=em.resistor_body_currents(spice,em.parse_device_ratings(DEVICES),SEGMENTS,[],transient=False)
+    assert got[0]['status']==status,got
+    if why:assert why in got[0]['detail']
+    else:
+        assert got[0]['terminal_currents_mA']==pytest.approx([0.2,0.2]) and got[0]['self_test_difference_mA']==0
+        assert got[0]['limit_mA']==pytest.approx((0.6 if 'w=0.5u' in line else 0.12)*(2 if 'm=2' in line else 1))
+
+
+def test_transient_body_current_is_not_measured_while_capacitors_are_unseen():
+    spice='.subckt blk p q vss\nXb n1 n2 vss rppd w=0.5u l=10u\n.ends blk\n'
+    got=em.resistor_body_currents(spice,em.parse_device_ratings(DEVICES),SEGMENTS,[],transient=True)
+    assert got[0]['status']=='NOT_MEASURED' and 'transient' in got[0]['detail']

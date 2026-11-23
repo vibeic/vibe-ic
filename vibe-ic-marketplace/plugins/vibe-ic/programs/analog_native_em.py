@@ -98,6 +98,74 @@ def rated_resistor_bodies(spice_text: str, ratings: dict) -> dict:
     return found
 
 
+def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dict, groups: list, *,
+                           transient: bool) -> list:
+    """Grade each PDK-rated resistor body from its terminals' wire currents.
+
+    The body's first two pins are its terminals. At a terminal node (with
+    every node ideally shorted to it) the current the extracted wire segments
+    deliver is the current entering the body (KCL); the same at the other
+    terminal, negated, is the self-test. The graded current is the larger of
+    the two magnitudes, the limit the PDK's per-um rating times the device's
+    own width (x m). A terminal node that also joins another device, or an OP
+    value that is absent, leaves the body NOT_MEASURED with that reason; in a
+    transient every parasitic capacitor at the node carries current the
+    segments do not show, so a capacitor there does too.
+    """
+    from _analog_a8_extraction_wrapper import logical_lines
+    import analog_a7_post_layout_emit as a7
+    group={node:tuple(g) for g in groups for node in g}
+    lines=[l.split() for l in logical_lines(spice_text)]
+    touching=collections.defaultdict(list)
+    for parts in lines:
+        if parts and parts[0].lower()=='.subckt':
+            # a port also carries current from outside the extracted block
+            for node in parts[2:]:touching[node.lower()].append('port '+node)
+            continue
+        if not parts or parts[0][0].lower() not in 'rcxvlibdeghfmq':continue
+        if parts[0][0].lower()=='x':
+            nodes=[p for p in parts[1:] if '=' not in p][:-1]
+        else:
+            nodes=parts[1:3]
+        for node in nodes:touching[node.lower()].append(parts[0])
+    results=[]
+    for parts in lines:
+        if not parts or not parts[0].lower().startswith('x'):continue
+        tokens=[p for p in parts if '=' not in p];model=tokens[-1].lower()
+        rating=ratings.get(model) or {}
+        if 'value' not in rating:continue
+        params={k.lower():v for k,v in (p.split('=',1) for p in parts if '=' in p)}
+        terminals=[tokens[1].lower(),tokens[2].lower()]
+        entry={'device':parts[0],'model':model,'terminals':terminals,'rule':rating}
+        width=a7.spice_number(params.get('w',''));multiplier=a7.spice_number(params.get('m','1')) or 1
+        reasons=[];currents=[]
+        for node in terminals:
+            members=group.get(node,(node,))
+            others=sorted({e for m in members for e in touching[m]
+                           if e!=parts[0] and (e.startswith('port ') or (e[0].lower()!='r'
+                           and (transient or e[0].lower()!='c')))})
+            if others:reasons.append(f'terminal {node} also joins {", ".join(others[:4])}')
+            wires=[(nodes,value) for name,(nodes,value) in segment_currents.items()
+                   if {n.lower() for n in nodes}&set(members)]
+            if not wires:reasons.append(f'terminal {node} has no extracted wire segment')
+            into=sum((value if nodes[1].lower() in members else 0.)-(value if nodes[0].lower() in members else 0.)
+                     for nodes,value in wires)
+            currents.append(into)
+        if transient:reasons.append('transient body current: parasitic capacitor currents are not in the capture')
+        if not width or width<=0:reasons.append('device width absent')
+        if reasons:
+            results.append({**entry,'status':'NOT_MEASURED','detail':'; '.join(dict.fromkeys(reasons))})
+            continue
+        body=[currents[0],-currents[1]]
+        current=max(abs(body[0]),abs(body[1]))*1000
+        limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier)))
+        results.append({**entry,'status':'PASS' if current<=limit else 'FAIL','current_mA':current,
+                        'limit_mA':limit,'width_um':width*1e6,'m':multiplier,
+                        'terminal_currents_mA':[body[0]*1000,body[1]*1000],
+                        'self_test_difference_mA':(body[0]-body[1])*1000})
+    return results
+
+
 def process_rating_context(text: str) -> dict:
     """Retain the table's stated rating, without deriving a derating law."""
     body=text.split('2.15 Maximum Current Densities',1)[-1].split('2.16 Layer Thickness',1)[0]
@@ -997,6 +1065,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         raise ValueError('exact CIF units differ from recorded native scale')
     bucket=collections.defaultdict(list)
     corrected,ideals,same,ideal_groups=resistor_aliases(header,geometry_rows)
+    segment_currents={}
     for row in geometry_rows:
         if not row['is_contact']:
             for dimension in ('width','length'):
@@ -1144,6 +1213,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                         if [va,vb]!=mapping['voltage_v'] or (va-vb)/resistance!=mapping['current_a']:
                             raise ValueError('current mapping differs from actual native voltage/resistance')
                         value=(va-vb)/resistance;low,high=min(va,vb),max(va,vb)
+                        segment_currents[name]=(nodes,value)
                     bucket[key].pop()
                     del spice[name]
                     span=ranges.setdefault(row['network'],{'min_v':low,'max_v':high,'sampled_endpoints':0})
@@ -1202,7 +1272,13 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                 'violations':[r for r in results if r['status']=='FAIL'],
                 'interconnect_results':results,'rating_context':rating,
                 'provenance_gap':str(exc),'scope':'known DC violations; remaining population unmeasured'},views
-    states=[r['status'] for r in results]
+    # The PDK also rates resistor bodies (current per um of width). A body's
+    # current is the current its terminal node receives from the extracted
+    # wire segments there (KCL); a body not measurable that way is NOT_MEASURED.
+    bodies=rated_resistor_bodies(raw.read_text(),device_ratings or {})
+    body_results=resistor_body_currents(raw.read_text(),device_ratings or {},segment_currents,
+                                        ideal_groups,transient=transient)
+    states=[r['status'] for r in results]+[b['status'] for b in body_results]
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
                     if not states or 'NOT_MEASURED' in states else 'PASS')
     # Convention flow/rtl_conventions.json#analog_em_workload_window: the
@@ -1215,13 +1291,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             if numeric_status=='PASS' and rating['qualification_status']=='PASS' and covered
             else 'NOT_MEASURED')
     workload_detail=None if covered else '; '.join(rule.get('not_covered_because') or [])
-
-    # The PDK also rates resistor bodies (current per um of width). Until a
-    # body's own current is graded, a case holding such a body cannot PASS.
-    bodies=rated_resistor_bodies(raw.read_text(),device_ratings or {})
-    ungraded={m:b for m,b in bodies.items() if 'value' in b['rating']}
-    if ungraded and status=='PASS':
-        status='NOT_MEASURED'
+    ungraded={m:b for m,b in bodies.items() if 'value' in b['rating']
+              and any(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)}
     completion_gap = None
     try:
         roles={}
@@ -1272,9 +1343,10 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         completion_gap = str(exc)
         roles={};feeds={};feed_ranges={};rail_vectors={};stress={};supply_stats={}
     return {'status':status,'numeric_status':numeric_status,'measurement_status':'PASS',
-            'resistor_bodies':bodies,
-            **({'detail':'resistor bodies the PDK rates are not graded: '+', '.join(
-                f"{m} x{b['count']} ({b['rating']['symbol']} {b['rating']['value']} mA/\u00b5m)"
+            'resistor_bodies':bodies,'resistor_body_results':body_results,
+            **({'detail':'resistor bodies the PDK rates are not all graded: '+', '.join(
+                f"{m} {sum(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)} of "
+                f"{b['count']} ({b['rating']['symbol']} {b['rating']['value']} mA/\u00b5m)"
                 for m,b in sorted(ungraded.items()))} if ungraded else {}),
             'receipt':str(receipt_path),'graded_segments':len(results),
             'violations':[r for r in results if r['status']=='FAIL'],
