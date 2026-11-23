@@ -283,9 +283,8 @@ PLANNED = "timing__planned_corners"
 
 
 def corner_report(directory: Path, config: dict, *, project: Path | None = None) -> dict:
-    """Which configured libraries the step's netlist instantiates, and OpenSTA's own link warnings
-    per corner: cells it black-boxed because no Liberty defines them."""
-    metrics, reports = {}, []
+    """Report instantiated libraries and native link diagnostics for each corner."""
+    metrics, reports, incomplete_links = {}, [], []
     try:
         state = json.loads((Path(directory) / "state_in.json").read_text())
     except (OSError, ValueError):
@@ -310,15 +309,23 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         except OSError:
             continue
         corner = log.parent.name
-        if (signoff and corner in metrics.get(PLANNED, [])
-                and _completed_link_log(lines, corner, views[0], config.get("DESIGN_NAME"))):
-            metrics[LINK_LOG_CORNERS].append(corner)
-        if untimed := sorted(set(_black_box_diagnostics(lines))):
+        missing_ports = set()
+        if signoff and corner in metrics.get(PLANNED, []):
+            # OpenSTA warns and omits the named connection from its linked graph.
+            missing_ports = {line for line in lines if re.search(r"\bWarning 201:", line)}
+            if missing_ports:
+                incomplete_links.append(
+                    f"{corner}: {len(missing_ports)} OpenSTA missing instance port diagnostics")
+            elif _completed_link_log(lines, corner, views[0], config.get("DESIGN_NAME")):
+                metrics[LINK_LOG_CORNERS].append(corner)
+        untimed = sorted(set(_black_box_diagnostics(lines)))
+        if untimed:
             metrics[BLACK_BOX + corner] = untimed
+        if untimed or missing_ports:
             reports.append(str(log))
-    detail = "; ".join(f"{key.split(':', 1)[1]}: {len(value)} OpenSTA black-box diagnostics"
-                       for key, value in metrics.items() if key.startswith(BLACK_BOX))
-    return {"metrics": metrics, "reports": reports, "detail": detail}
+    black_boxes = [f"{key.split(':', 1)[1]}: {len(value)} OpenSTA black-box diagnostics"
+                   for key, value in metrics.items() if key.startswith(BLACK_BOX)]
+    return {"metrics": metrics, "reports": reports, "detail": "; ".join(black_boxes + incomplete_links)}
 
 
 def _libraries_without(config: dict, corner: str) -> list[str]:
