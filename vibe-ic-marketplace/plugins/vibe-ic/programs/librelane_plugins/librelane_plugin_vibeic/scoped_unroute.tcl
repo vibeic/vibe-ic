@@ -16,7 +16,9 @@ proc vic_sizing_state {} {
         }
         set ports [list]
         foreach port [$net getBTerms] {lappend ports [$port getName]}
-        lappend nets [list [$net getName] [lsort $pins] [lsort $ports]]
+        set rule [$net getNonDefaultRule]
+        set spacing_rule [expr {$rule eq "NULL" ? "" : [$rule getName]}]
+        lappend nets [list [$net getName] [lsort $pins] [lsort $ports] $spacing_rule]
     }
     return [list [lsort $cells] [lsort $nets]]
 }

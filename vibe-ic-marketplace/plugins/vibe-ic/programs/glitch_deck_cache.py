@@ -349,7 +349,7 @@ def for_project(design_dir):
         request = json.loads((project / REQUEST_REL).read_text())
     except (OSError, ValueError):
         request = {}
-    if request.get("final"):
+    if request.get("final") or request.get("judge_fresh"):
         return None
     try:
         number = len(json.loads((project / LEDGER_REL).read_text()).get("passes") or [])

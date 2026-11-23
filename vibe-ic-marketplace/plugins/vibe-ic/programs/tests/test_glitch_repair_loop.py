@@ -102,11 +102,54 @@ def test_a_new_or_worse_victim_is_a_regression(tmp_path):
     assert request(tmp_path)["final"] is True
 
 
-def test_no_improvement_on_the_same_design_stops_without_another_pass(tmp_path):
+def test_no_improvement_on_the_same_design_tries_buffer_next(tmp_path):
+    loop.begin(tmp_path, ROWS)
+    assert (tmp_path / loop.glitch_deck_cache.CACHE_REL).is_dir()
     loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS)
-    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is False
+    assert loop.glitch_deck_cache.for_project(tmp_path).read
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is True
     assert ledger(tmp_path)["passes"][1]["decision"] == "not adopted: no victim improved"
+    trial = {"victim": "n1", "method": "buffer", "target": "n1", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+
+
+def test_rejected_batch_tries_the_stopped_victim_on_the_adopted_route(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50), ("n2", 1.50)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.46), ("n2", 1.52)],
+                                              netlist="bad"), ROWS)
     assert request(tmp_path) == {"victims": {"n1": 1}}
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.46), ("n2", 1.50), ("n9", 1.41)],
+                                              netlist="still_bad"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    trial = {"victim": "n2", "method": "buffer", "target": "n2", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+
+
+def test_a_small_improvement_stops_upsizing_and_records_two_attempts_per_method(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "_aggressors", lambda report: {"n1": ["a", "b"]})
+
+    def measurement(bump, netlist):
+        value = results(tmp_path, [("n1", bump)], netlist=netlist)
+        value[loop.CHECK]["metrics"].append({"metric": "vyges__timing__hold__ws", "status": "PASS"})
+        return value
+
+    assert loop.after_check(tmp_path, measurement(1.5, "base"), ROWS)
+    assert loop.after_check(tmp_path, measurement(1.495, "upsize"), ROWS)
+    actions = []
+    for method in ("buffer", "spacing", "weaken"):
+        for attempt in (1, 2):
+            selected = request(tmp_path)
+            assert selected["victims"] == {"n1": 1}
+            assert selected["trial"]["method"] == method and selected["trial"]["attempt"] == attempt
+            actions.append((method, selected["trial"]["target"]))
+            assert loop.after_check(tmp_path, measurement(1.496, "rejected"), ROWS)
+    assert actions[-2:] == [("weaken", "a"), ("weaken", "b")]
+    assert request(tmp_path) == {"victims": {"n1": 1}, "final": True}
+    assert not loop.after_check(tmp_path, measurement(1.495, "upsize"), ROWS)
+    recorded = ledger(tmp_path)
+    assert recorded["upsizing_stopped"]["n1"]["previous_v"] == pytest.approx(0.1)
+    assert recorded["upsizing_stopped"]["n1"]["current_v"] == pytest.approx(0.095)
+    assert len(recorded["blockers"]["n1"]) == 9
 
 
 def test_a_run_that_reroutes_drops_the_request_and_one_from_the_producer_keeps_it(tmp_path):

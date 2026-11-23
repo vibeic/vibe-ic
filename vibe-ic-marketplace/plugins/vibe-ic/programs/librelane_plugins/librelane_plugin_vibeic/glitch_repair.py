@@ -22,15 +22,17 @@ CHANGED = "vibeic__glitch_repair__changed"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
 
 
-def requested_victims(design_dir) -> dict:
-    """{net: rank} of the flow's current request; empty without one."""
+def _request(design_dir) -> dict:
     if not design_dir:
         return {}
     path = Path(str(design_dir)) / REQUEST_REL
-    if not path.is_file():
-        return {}
-    victims = json.loads(path.read_text()).get("victims") or {}
-    return {str(net): int(rank) for net, rank in victims.items() if int(rank) > 0}
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def requested_victims(design_dir) -> dict:
+    """{net: rank} of the flow's current request; empty without one."""
+    return {str(net): int(rank) for net, rank in (_request(design_dir).get("victims") or {}).items()
+            if int(rank) > 0}
 
 
 def tcl_pairs(victims: dict) -> str:
@@ -48,11 +50,16 @@ class GlitchVictimRepair(ResizerStep):
         return str(Path(__file__).with_suffix(".tcl"))
 
     def run(self, state_in, **kwargs):
-        victims = requested_victims(self.config.get("DESIGN_DIR"))
-        if not victims:
+        design_dir = self.config.get("DESIGN_DIR")
+        victims = requested_victims(design_dir)
+        edits = _request(design_dir).get("edits") or []
+        if not victims and not edits:
             return {}, {CHANGED: 0}
         kwargs, env = self.extract_env(kwargs)
         env["VIBEIC_GVR_VICTIMS"] = tcl_pairs(victims)
+        env["VIBEIC_GVR_EDITS"] = " ".join(
+            f"{edit['method']} {{{edit['target']}}} {int(edit['attempt'])}" for edit in edits
+        )
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
         if metrics.get(CHANGED) == 0:
