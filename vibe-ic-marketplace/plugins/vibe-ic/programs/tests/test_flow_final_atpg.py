@@ -143,6 +143,7 @@ def test_final_atpg_empty_fill_uses_existing_native_pg_exemption(tmp_path, monke
         {"clock": "clk", "scan_in": "sin", "scan_out": "sout", "scan_enable": "shift",
          "metadata": {"order": ["stage0"]}},
         {"signal": "rst", "shift_value": 0}))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
     # This adapter test supplies the existing native reader's result; the retained
     # SPM run independently exercises the real OpenDB MTerm roles.
     def native_chain(database, config, controls):

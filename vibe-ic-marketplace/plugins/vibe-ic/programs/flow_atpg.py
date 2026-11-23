@@ -128,6 +128,22 @@ def coverage_target(project, metric):
     return max(targets) if targets else None
 
 
+class _CaptureLevelUndeclared(ValueError):
+    pass
+
+
+def _capture_level(project, chain):
+    """The declared functional (capture) level of the scan enable; never assumed."""
+    from flow_dft_steps import functional_level
+
+    level = functional_level(project, chain)
+    if level is None:
+        raise _CaptureLevelUndeclared(
+            f"NOT_MEASURED: L20 test_mode.functional_values does not declare the functional (capture) "
+            f"level of scan enable {chain['scan_enable']!r}; ATPG does not assume one.")
+    return level
+
+
 def _capture_controls(project, clock=None):
     from flow_dft_steps import scan_intent
     from librelane.steps import StepException
@@ -136,7 +152,7 @@ def _capture_controls(project, clock=None):
         chain, reset = scan_intent(project)
     except StepException:
         return {}
-    return {chain["scan_enable"]: 0, chain["scan_in"]: 0,
+    return {chain["scan_enable"]: _capture_level(project, chain), chain["scan_in"]: 0,
             reset["signal"]: reset["shift_value"], **({clock: 0} if clock else {})}
 
 
@@ -314,7 +330,11 @@ def transition(project, directory, *, state, config, canonical_report=True):
         "--max-faults", "0", "--observe-only", "--json", report]
     for library in libraries:
         argv += ["--liberty", library]
-    for name, level in _capture_controls(project, clocks[0]).items():
+    try:
+        controls = _capture_controls(project, clocks[0])
+    except _CaptureLevelUndeclared as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
+    for name, level in controls.items():
         argv += ["--capture-control", f"{name}={level}"]
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
@@ -404,7 +424,8 @@ def stuck_at(project, directory, *, state, config):
     report = directory / "fault_atpg_run.json"
     try:
         chain, reset = scan_intent(project)
-    except StepException as exc:
+        capture = _capture_level(project, chain)
+    except (StepException, _CaptureLevelUndeclared) as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
     targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
                if not check.get("missing") and check.get("limit") is not None]
@@ -413,7 +434,7 @@ def stuck_at(project, directory, *, state, config):
         "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
         "--cell-model-path", " ".join(map(str, models)), "--no-transition", "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
-    argv += ["--bypassing", chain["scan_enable"] + "=0",
+    argv += ["--bypassing", f"{chain['scan_enable']}={capture}",
              "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
@@ -484,6 +505,10 @@ def path_delay(project, directory, *, state, config):
                 "detail": "Path-delay ATPG needs native NL, SDC, SPEF, one clock and the selected corner's Liberty."}
     if any(not Path(path).is_file() for path in selected):
         return {"ran": False, "exit_code": None, "detail": "A selected native timing Liberty is missing."}
+    try:
+        controls = _capture_controls(project, clocks[0])
+    except _CaptureLevelUndeclared as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
     relative = lambda path: os.path.relpath(path, project)
     started = time.perf_counter()
     code, data = producer.run_pdf_atpg(project, netlist_rel=relative(state["nl"]),
@@ -493,7 +518,7 @@ def path_delay(project, directory, *, state, config):
         k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
         timing_source={"corner": corner, "liberties": list(selected)},
-        capture_controls=_capture_controls(project, clocks[0]))
+        capture_controls=controls)
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")
     canonical = project / "reports/phase2/dft/path_delay_coverage.json"

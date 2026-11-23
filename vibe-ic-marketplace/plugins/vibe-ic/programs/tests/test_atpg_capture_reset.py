@@ -24,6 +24,7 @@ def test_capture_controls_bind_the_documented_reset_name_and_level(
         tmp_path, monkeypatch, signal, inactive, clock):
     reset = {"signal": signal, "shift_value": inactive}
     monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (CHAIN, reset))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
 
     expected = {"se": 0, "si": 0, signal: inactive}
     if clock:
@@ -172,6 +173,7 @@ def test_native_loc_from_actual_capture_controls_replays_with_inactive_reset(
         tmp_path, monkeypatch, signal, inactive):
     context = _native_fixture(tmp_path, signal, inactive)
     monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (CHAIN, context.reset))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
     controls = flow_atpg._capture_controls(tmp_path, "clk")
     observed = _native_replay(tmp_path, context, controls, controls)
 
@@ -194,6 +196,7 @@ def test_native_asserted_reset_is_still_a_strict_replay_failure(
         tmp_path, monkeypatch, signal, inactive):
     context = _native_fixture(tmp_path, signal, inactive)
     monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (CHAIN, context.reset))
+    monkeypatch.setattr(flow_dft_steps, "functional_level", lambda project, chain: 0)
     actual_controls = flow_atpg._capture_controls(tmp_path, "clk")
     controls = {**actual_controls, signal: 1 - inactive}
     observed = _native_replay(tmp_path, context, controls, actual_controls)
@@ -209,3 +212,60 @@ def test_native_asserted_reset_is_still_a_strict_replay_failure(
     assert counts["errors"] > 0, observed
     assert observed["native_reset_samples"] == [1 - inactive] * counts["vectors"], observed
     assert "manufacturing pattern mismatch" in observed["simulation_output"], observed
+
+
+def _l20_functional_values(project, values):
+    path = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"fields": {"test_mode": {"functional_values": values}}}))
+
+
+@pytest.mark.parametrize("level", [0, 1])
+def test_capture_uses_the_declared_functional_scan_enable_level(tmp_path, monkeypatch, level):
+    # An active-low scan enable (functional level 1) must capture with se=1;
+    # capturing with an assumed se=0 would grade every pattern in shift mode.
+    reset = {"signal": "rst_n", "shift_value": 1}
+    monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (CHAIN, reset))
+    _l20_functional_values(tmp_path, {"se": level})
+    assert flow_atpg._capture_controls(tmp_path, "clk") == {"se": level, "si": 0, "rst_n": 1, "clk": 0}
+
+
+@pytest.mark.parametrize("declared", [None, {}, {"se": "low"}, {"other": 0}])
+def test_capture_controls_refuse_an_undeclared_functional_scan_enable_level(tmp_path, monkeypatch, declared):
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    if declared is not None:
+        _l20_functional_values(tmp_path, declared)
+    with pytest.raises(ValueError, match="functional_values.*'se'"):
+        flow_atpg._capture_controls(tmp_path, "clk")
+
+
+@pytest.mark.parametrize("engine", ["transition", "stuck_at", "path_delay"])
+def test_atpg_rows_are_not_measured_without_the_declared_capture_level(tmp_path, monkeypatch, engine):
+    import flow_native_adapters
+    import path_delay_fault_atpg_run as pdf
+
+    monkeypatch.setattr(flow_dft_steps, "scan_intent",
+                        lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: (str(tmp_path / "std.lib"),))
+    (tmp_path / "std.lib").write_text("library(std) {}\n")
+    netlist = tmp_path / "final.v"
+    netlist.write_text("module core(input clk,output q); assign q=clk; endmodule\n")
+    model = tmp_path / "cells.v"
+    model.write_text("module UNUSED; endmodule\n")
+    spef = tmp_path / "final.spef"
+    spef.write_text("*SPEF\n")
+
+    def launched(*args, **kwargs):
+        raise AssertionError("no ATPG engine runs on an assumed capture level")
+
+    monkeypatch.setattr(flow_native_adapters.Commands, "run", launched)
+    monkeypatch.setattr(pdf, "run_pdf_atpg", launched)
+    state = {"nl": str(netlist), "sdc": str(netlist), "spef": {"*": str(spef)}}
+    config = {"CLOCK_PORT": "clk", "DESIGN_NAME": "core", "CELL_VERILOG_MODELS": [str(model)],
+              "DEFAULT_CORNER": "nom"}
+    directory = tmp_path / "row"
+    directory.mkdir()
+    result = getattr(flow_atpg, engine)(tmp_path, directory, state=state, config=config)
+    assert result["ran"] is False and result["exit_code"] is None
+    assert "functional_values" in result["detail"] and "'se'" in result["detail"]
