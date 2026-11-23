@@ -1581,7 +1581,8 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
                              tech_lef_text: str, filler: str,
                              filler_ports: Dict[str, List[Tuple[str, Tuple[float, float, float, float]]]],
                              sizes: Dict[str, Tuple[float, float]],
-                             masters: Sequence[str]) -> Dict[str, object]:
+                             masters: Sequence[str], *,
+                             filler_signal_pins: Sequence[str] = ()) -> Dict[str, object]:
     """Which ring tracks of each supply rail one PDK IO master joins in metal.
 
     A ring rail may be drawn as several parallel TRACKS that are one LEF pin
@@ -1662,6 +1663,7 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     if probe is None:
         raise Refusal("RING_TRACKS_UNMEASURED", f"ring filler {filler} has no GDS view in {list(map(str, gds_paths))}")
     tracks: Dict[str, List[List[Tuple[str, Tuple[float, float, float, float]]]]] = {}
+    lef_conductors = set()
     for rail, ports in sorted(filler_ports.items()):
         groups: Dict[object, list] = {}
         for layer, rect in ports:
@@ -1669,9 +1671,34 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
             if key is None:
                 raise Refusal("RING_TRACKS_UNMEASURED",
                               f"{filler}.{rail} LEF port {rect} has no GDS metal on {layer}")
+            lef_conductors.add((rail, layer, key))
             groups.setdefault(key, []).append((layer, rect))
         tracks[rail] = sorted((sorted(g, key=lambda p: (min(p[1][1], p[1][3]), p[0])) for g in groups.values()),
                               key=lambda g: (min(g[0][1][1], g[0][1][3]), g[0][0]))
+    # The filler's GDS labels name conductors independently of its LEF.
+    # Check native net identity on the labelled metal layer, so repeated
+    # labels on one conductor do not inflate the coverage population.
+    gds_conductors = set()
+    filler_cell = layout.cell(filler)
+    routing_layers = {numbers[layer][0]: layer for layer in routing if layer in numbers}
+    for index in layout.layer_indexes():
+        layer = routing_layers.get(layout.get_info(index).layer)
+        if layer is None:
+            continue
+        shapes = filler_cell.begin_shapes_rec(index)
+        while not shapes.at_end():
+            if shapes.shape().is_text():
+                label = shapes.trans() * shapes.shape().text
+                if label.string not in filler_signal_pins:
+                    key = probe(layer, label.x * layout.dbu, label.y * layout.dbu)
+                    gds_conductors.add((label.string, layer, key))
+            shapes.next()
+    if gds_conductors != lef_conductors:
+        missing = sorted(f"{rail} on {layer}" for rail, layer, _ in gds_conductors - lef_conductors)
+        unlabeled = sorted(f"{rail} on {layer}" for rail, layer, _ in lef_conductors - gds_conductors)
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"{filler} LEF/GDS conductor disagreement: "
+                      f"not represented by LEF {missing}, not labelled in GDS {unlabeled}")
     filler_width = sizes[filler][0]
     joins: Dict[str, Dict[str, List[List[int]]]] = {}
     missing: List[str] = []
@@ -1732,7 +1759,8 @@ def ring_track_measurer(*, gds_paths: Sequence[Path], layer_map: Optional[Path],
         result = measure_ring_track_joins(
             list(gds_paths), Path(str(layer_map)).read_text(errors="replace"),
             Path(str(tech_lefs[0])).read_text(errors="replace"),
-            filler, ports, sizes, masters)
+            filler, ports, sizes, masters,
+            filler_signal_pins=pin_ports[filler].keys() - ports.keys())
         result["sources"] = {"gds": [str(p) for p in gds_paths], "layer_map": str(layer_map),
                              "tech_lef": str(tech_lefs[0])}
         return result

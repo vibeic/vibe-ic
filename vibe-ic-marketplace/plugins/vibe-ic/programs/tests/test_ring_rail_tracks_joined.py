@@ -282,6 +282,35 @@ def test_native_ring_measurement_refuses_invalid_io_gds(tmp_path, case):
     assert caught.value.rule == "RING_TRACKS_UNMEASURED"
 
 
+@pytest.mark.parametrize("case", ["intact", "missing-lef-port", "missing-gds-labels", "foreign-label"])
+def test_native_ring_requires_lef_and_gds_conductor_coverage(tmp_path, case):
+    try:
+        import klayout.db as kdb
+    except ImportError:
+        kdb = pytest.importorskip("pya")
+    layout = kdb.Layout()
+    filler = layout.create_cell(FILLER)
+    for gds_layer, y in ((71, 0), (72, 2000)):
+        filler.shapes(layout.layer(gds_layer, 20)).insert(kdb.Box(0, y, 1000, y + 1000))
+        if case != "missing-gds-labels":
+            name = "OTHER" if case == "foreign-label" and gds_layer == 72 else "VSSA"
+            filler.shapes(layout.layer(gds_layer, 5)).insert(kdb.Text(name, 500, y + 500))
+    path = tmp_path / "io.gds"
+    layout.write(str(path))
+    ports = FILLER_PORTS if case != "missing-lef-port" else {"VSSA": FILLER_PORTS["VSSA"][:1]}
+
+    def measure():
+        return G.measure_ring_track_joins([path], LAYER_MAP, TECH_LEF, FILLER, ports,
+                                          {FILLER: (1, 4)}, [FILLER])
+
+    if case == "intact":
+        assert len(measure()["tracks"]["VSSA"]) == 2
+    else:
+        with pytest.raises(G.Refusal, match="LEF/GDS conductor disagreement") as caught:
+            measure()
+        assert caught.value.rule == "RING_TRACKS_UNMEASURED"
+
+
 def test_native_scheduled_master_without_routing_metal_is_unmeasured(tmp_path):
     try:
         import klayout.db as kdb
@@ -292,6 +321,9 @@ def test_native_scheduled_master_without_routing_metal_is_unmeasured(tmp_path):
         cell = layout.create_cell(master)
         cell.shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1000, 1000))
         cell.shapes(layout.layer(72, 20)).insert(kdb.Box(0, 2000, 1000, 3000))
+        if master == FILLER:
+            cell.shapes(layout.layer(71, 5)).insert(kdb.Text("VSSA", 500, 500))
+            cell.shapes(layout.layer(72, 5)).insert(kdb.Text("VSSA", 500, 2500))
     foreign = layout.create_cell(CONN)
     foreign.shapes(layout.layer(123, 20)).insert(kdb.Box(0, 0, 1000, 1000))
     path = tmp_path / "io.gds"
