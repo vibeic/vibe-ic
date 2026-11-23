@@ -371,6 +371,11 @@ def _views(step, project, block, options, run):
             status = evidence.get("component_status", "NOT_MEASURED")
             if status not in STATUSES:
                 status = "NOT_MEASURED"
+            native_outputs = evidence.get("outputs", {})
+            if status == "PASS" and (not native_outputs or not isinstance(native_outputs, (dict, list)) or any(
+                    not Path(path).is_file() for path in native_outputs)):
+                # Same acceptance as a run A18 makes itself: PASS needs its native outputs on disk.
+                status = "FAIL"
             evidence = {**evidence, "detail": (evidence.get("detail") or evidence.get("reason") or "")
                         + f" Consumed this run's floorplan-row State {state_path}."}
             options["a18_result"] = {"status": status, "outputs": outputs,

@@ -148,13 +148,23 @@ def physical_rows(name, project, directory, options, run):
     this run's State. Each row reports the native metrics of that State."""
     project, directory = Path(project), Path(directory)
     rejected, produced = [], None
+    target = (options.get("route") or {}).get("delivery_target")
 
     def load(file):
         from librelane.state import State
         return State.load(json.loads(file.read_text()))
 
     path = earlier_state_path(project, name, rejected)
+    if path is not None and not path.with_name(RECEIPT).is_file():
+        # Only a State the macro-top producer published (its receipt beside
+        # it) is this flow's implementation; any other State is not graded.
+        rejected.append((_state_row(project, path), path))
+        path = None
     state = load(path) if path is not None else None
+    if not target:
+        # As execute() does: without the route's delivery selection no build is the deliverable.
+        return {**_result(("Native physical State has not been produced by earlier steps. " if state is None else "")
+                          + "The public runner's delivery selection is unavailable."), "exit_code": None}
     if state is None and name == "die_floorplan_and_macros":
         import analog_native_flow as native
         import analog_macro_top_run as top_run
@@ -167,7 +177,7 @@ def physical_rows(name, project, directory, options, run):
                 # A18 and row 20 read this run's implementation from beside its State.
                 (directory / kept).write_text(source.read_text())
         path = directory / "state_out.json"
-        if path.is_file() and (directory / "config.json").is_file():
+        if path.is_file() and (directory / "config.json").is_file() and (directory / RECEIPT).is_file():
             state = load(path)
         else:
             path = None
@@ -191,24 +201,58 @@ def physical_rows(name, project, directory, options, run):
     named = f"Graded build: {build} (State die box {identity.get('design__die__bbox')})."
     detail = ("Native macro-top implementation of this run (A18 producer) published its State here. "
               if produced is not None else "This run's native physical State. ") + named
+    receipt = _read_json(path.with_name(RECEIPT))
+    if receipt.get("component_status") == "FAIL":
+        # The producer decides route DRC / disconnected pins after it writes
+        # the State; the row grades its own metrics but says the producer failed.
+        detail += (" The macro-top producer's receipt says FAIL ("
+                   + str(receipt.get("reason") or "no reason given") + "); A18 grades that.")
     measured["state_identity"] = {**identity, "build": build}
-    if (options.get("route") or {}).get("delivery_target") == "ip_hardmacro" and build != "hard macro":
-        # Leader ruling 2026-11-23: the IP deliverable is the hard macro.
-        return {**_result("The hard-IP macro implementation is not produced on this route yet; the pad-ring die "
-                          "State is not the IP deliverable. " + named, metrics={"state_identity": measured["state_identity"]},
+    wanted = DELIVERABLE_BUILD.get(target)
+    if build != wanted:
+        # Leader ruling 2026-11-23: graded only when the State is the route's deliverable.
+        return {**_result(f"The route's deliverable ({target}) is {wanted or 'not an analog physical build'}; "
+                          f"this run's State is {build}, so it is not graded here. " + named,
+                          metrics={"state_identity": measured["state_identity"]},
                           reports=outputs, ran=True, status="NOT_MEASURED"), "exit_code": 0}
     found = any(key in measured for key in FLOORPLAN_METRICS[name])
     return {**_result(detail, metrics=measured, reports=outputs, ran=True,
                       status="PASS" if found else "NOT_MEASURED"), "exit_code": 0}
 
 
-def state_build(path):
-    """Which build a macro-top State is: the generator record kept beside it
-    says HARDMACRO for a hard macro; otherwise it is the die with its pad ring."""
+#: The producer receipt kept beside a macro-top State.
+RECEIPT = "analog_macro_top_run.json"
+#: Which macro-top build each delivery target ships.
+DELIVERABLE_BUILD = {"gds": "die with pad ring", "shippable_gds": "die with pad ring",
+                     "foundry_handoff": "die with pad ring", "ip_hardmacro": "hard macro"}
+
+
+def _state_row(project, path):
+    """The row folder a State was found under (steps/<row>, reports/native/<run>/<row> or the run dir)."""
+    for base, depth in ((Path(project) / "steps", 0), (Path(project) / "reports/native", 1),
+                        (vibeic_temp.current_run(), 0)):
+        try:
+            return path.relative_to(base).parts[depth]
+        except (ValueError, IndexError):
+            continue
+    return path.parent.name
+
+
+def _read_json(path):
     try:
-        record = json.loads(Path(path).with_name("analog_macro_top.json").read_text())
+        value = json.loads(Path(path).read_text())
     except (OSError, ValueError, TypeError):
-        record = {}
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def state_build(path):
+    """Which build a macro-top State is, from the generator record kept beside
+    it: HARDMACRO is a hard macro, any other record the die with its pad ring;
+    without a record the build is unknown."""
+    record = _read_json(Path(path).with_name("analog_macro_top.json"))
+    if not record:
+        return "unknown build (no generator record beside the State)"
     return "hard macro" if record.get("deliverable") == "HARDMACRO" else "die with pad ring"
 
 

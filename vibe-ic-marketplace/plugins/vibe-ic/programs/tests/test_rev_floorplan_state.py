@@ -41,6 +41,11 @@ def _producer(monkeypatch, metrics, status="PASS", publish=True):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "state_out.json").write_text(json.dumps({"metrics": metrics}))
             (folder / "config.json").write_text(json.dumps({"DESIGN_NAME": "top"}))
+            # The real producer writes its receipt and generator record; row 19 keeps them beside the State.
+            (Path(project) / "reports/phase3").mkdir(parents=True, exist_ok=True)
+            (Path(project) / "reports/phase3/analog_macro_top_run.json").write_text(
+                json.dumps({"component_status": status, "outputs": []}))
+            (Path(project) / "reports/phase3/analog_macro_top.json").write_text(json.dumps({"outputs": []}))
         return {"status": status, "detail": "producer " + status, "outputs": [],
                 "executions": [{"returncode": 0 if status == "PASS" else 1}]}
     monkeypatch.setattr(native, "_views", views)
@@ -73,9 +78,9 @@ def _grade(name, result):
 def _rows(tmp_path, monkeypatch, metrics, status="PASS", publish=True):
     calls = _producer(monkeypatch, metrics, status, publish)
     attempt = _attempt(tmp_path, "20261123-now")
-    first = die.physical_rows(D31, tmp_path, attempt, {"features": {}}, None)
+    first = die.physical_rows(D31, tmp_path, attempt, {"features": {}, "route": {"delivery_target": "gds"}}, None)
     _own(tmp_path, D31, attempt)  # the floorplan row's result of this run names its own attempt
-    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}}, None)
+    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}, "route": {"delivery_target": "gds"}}, None)
     return calls, first, second
 
 
