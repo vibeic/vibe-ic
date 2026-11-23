@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import sys
-from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -160,20 +158,32 @@ def test_ir_and_em_take_every_corner_but_the_slow_cold_one(tmp_path):
     assert "nom_ff_125C_5v50" in kept
 
 
+def _sta_log(netlist, diagnostics="", *, corner="tt"):
+    return (f"Reading timing models for corner {corner}…\n"
+            f"Reading top-level netlist at '{netlist}'…\n"
+            "Linking design 'top' from netlist…\n" + diagnostics
+            + "%OL_CREATE_REPORT clock.rpt\n%OL_END_REPORT\n")
+
+
 def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
     config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    config["DESIGN_NAME"] = "top"
     sta = tmp_path / "openroad_stapostpnr"
+    sta.mkdir()
+    (sta / "state_in.json").write_text('{"nl": "/work/x.nl.v"}')
     for corner in config["STA_CORNERS"]:
-        (sta / corner).mkdir(parents=True)
-        text = "Clock core_clock_0\n"
+        (sta / corner).mkdir()
+        text = ""
         if corner.endswith("ss_n40C_4v50"):
             text += ("Warning 198: /work/x.nl.v line 12078, module io_in_c not found. Creating black box for u_pad_0.\n"
                      "Warning 198: /work/x.nl.v line 7478, module io_cor not found. Creating black box for c0.\n"
                      "Warning: There are 64 unclocked register/latch pins.\n")
-        (sta / corner / "sta.log").write_text(text)
+        (sta / corner / "sta.log").write_text(_sta_log("/work/x.nl.v", text, corner=corner))
     report = coverage.corner_report(sta, config)
     assert report["metrics"].pop(coverage.PLANNED) == config["STA_CORNERS"]
-    assert report["metrics"] == {coverage.BLACK_BOX + f"{rc}_ss_n40C_4v50": ["io_cor", "io_in_c"]
+    assert report["metrics"][coverage.LINK_LOG_CORNERS] == sorted(config["STA_CORNERS"])
+    boxed = {key: val for key, val in report["metrics"].items() if key.startswith(coverage.BLACK_BOX)}
+    assert boxed == {coverage.BLACK_BOX + f"{rc}_ss_n40C_4v50": ["io_cor (instance c0)", "io_in_c (instance u_pad_0)"]
                                  for rc in ("nom", "min", "max")}
     metrics = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
     metrics.update(report["metrics"])
@@ -189,62 +199,69 @@ def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
     assert {item["status"] for item in flow_engine.measure(guards, metrics, config, {"ic": True})} == {"NOT_MEASURED"}
 
 
-def test_black_boxed_io_ring_fillers_do_not_untime_a_corner(tmp_path):
-    config = {**_pdk(tmp_path), "PAD_FILLERS": ["io_fill5", "io_fill1"]}
+@pytest.mark.parametrize("state", ["[]", '""', "42", "true", "null", '{"odb":"/old/placed.odb"}'])
+def test_black_box_diagnostics_survive_unusable_state(tmp_path, state):
+    (tmp_path / "state_in.json").write_text(state)
+    corner = tmp_path / "tt"
+    corner.mkdir()
+    (corner / "sta.log").write_text(
+        "Warning 198: x.v line 1, module fill not found. Creating black box for u.\n")
+    report = coverage.corner_report(tmp_path, {"FILL_CELLS": ["fill"]})
+    assert report["metrics"][coverage.BLACK_BOX + "tt"] == ["fill (instance u)"]
+
+
+@pytest.mark.parametrize("reason", [
+    "fill", "decap", "tap", "pad", "wrong-instance", "mixed", "trailing-warning", "truncated",
+    "duplicate-warning", "missing", "empty", "nan", "missing-slack", "infinite", "truncated-log",
+    "duplicate-read", "duplicate-link", "stale-netlist", "other-project", "other-design", "other-corner",
+])
+@pytest.mark.parametrize("violations", [0, 1])
+def test_missing_link_evidence_never_clears_corner_or_native_failure(tmp_path, reason, violations):
     sta = tmp_path / "openroad_stapostpnr"
-    for corner in config["STA_CORNERS"]:
-        (sta / corner).mkdir(parents=True)
-        (sta / corner / "sta.log").write_text(
-            "Warning 198: /work/x.nl.v line 1935, module io_fill5 not found. Creating black box for IO_FILL_0.\n"
-            "Warning 198: /work/x.nl.v line 1941, module io_fill1 not found. Creating black box for IO_FILL_1.\n")
-    (sta / config["STA_CORNERS"][0] / "sta.log").write_text(
-        "Warning 198: /work/x.nl.v line 12, module io_in_c not found. Creating black box for u_pad_0.\n"
-        "Warning 198: /work/x.nl.v line 13, module io_fill5 not found. Creating black box for IO_FILL_0.\n")
-    metrics = coverage.corner_report(sta, config)["metrics"]
-    first, *rest = config["STA_CORNERS"]
-    assert metrics[coverage.BLACK_BOX + first] == ["io_in_c"]
-    assert not any(coverage.BLACK_BOX + corner in metrics for corner in rest)
-    assert metrics[coverage.FILLER_BLACK_BOX + rest[0]] == ["io_fill1", "io_fill5"]
-    reported = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
-    assert coverage.timed_corners(config, {**reported, **metrics}) == rest
-
-
-def test_only_supply_connected_core_fill_and_tap_warnings_are_inert(tmp_path, monkeypatch):
-    import _pad_ring
-
-    odb_path = tmp_path / "placed.odb"
-    odb_path.touch()
-    (tmp_path / "state_in.json").write_text(f'{{"odb": "{odb_path}"}}')
-    inert = {"decap", "fill_1", "tap"}
-    blocked = {"fill_logic", "missing_model", "unclassified"}
-    masters = {name: ["POWER", "GROUND"] for name in inert | {"unclassified"}}
-    masters["fill_logic"] = ["POWER", "SIGNAL"]
-    instances = []
-    for name, uses in masters.items():
-        master = SimpleNamespace(getName=lambda name=name: name,
-                                 getMTerms=lambda uses=uses: [SimpleNamespace(
-                                     getSigType=lambda use=use: use) for use in uses])
-        instances.append(SimpleNamespace(getMaster=lambda master=master: master))
-
-    @contextmanager
-    def placed_db(_, *, odb_path):
-        yield SimpleNamespace(getInsts=lambda: instances)
-
-    monkeypatch.setattr(_pad_ring, "def_block", placed_db)
-    for corner, cells in (("good", inert), ("missing", inert | blocked)):
-        out = tmp_path / corner
-        out.mkdir()
-        (out / "sta.log").write_text("".join(
-            f"Warning 198: netlist line 1, module {cell} not found. Creating black box for u.\n"
-            for cell in sorted(cells)))
-    config = {"STA_CORNERS": ["good", "missing"], "FILL_CELLS": ["fill_*"],
-              "DECAP_CELLS": ["decap", "missing_model"], "WELLTAP_CELL": "tap"}
-    metrics = coverage.corner_report(tmp_path, config)["metrics"]
-    assert coverage.BLACK_BOX + "good" not in metrics
-    assert metrics[coverage.BLACK_BOX + "missing"] == sorted(blocked)
-    assert coverage.timed_corners(config, metrics) == ["good"]
-    odb_path.unlink()
-    assert coverage.corner_report(tmp_path, config)["metrics"][coverage.BLACK_BOX + "good"] == sorted(inert)
+    corner = sta / "tt"
+    corner.mkdir(parents=True)
+    netlist = str(tmp_path / "current.nl.v")
+    (sta / "state_in.json").write_text(f'{{"nl": "{netlist}", "odb": "/old/placed.odb"}}')
+    config = {"STA_CORNERS": ["tt"], "DESIGN_NAME": "top", "FILL_CELLS": ["fill"],
+              "DECAP_CELLS": ["decap"], "WELLTAP_CELL": "tap", "PAD_FILLERS": ["pad"]}
+    master = reason if reason in {"fill", "decap", "tap", "pad"} else "fill"
+    warning = f"Warning 198: {netlist} line 1, module {master} not found. Creating black box for u."
+    cases = {
+        "mixed": warning + " " + warning.replace(master, "missing_logic"),
+        "trailing-warning": warning + " Warning 201: instance u port A not found.",
+        "wrong-instance": warning.replace("for u.", "for another_instance."),
+        "truncated": warning.split(" Creating")[0] + " Creat",
+        "duplicate-warning": f"{warning}\n{warning}",
+    }
+    text = _sta_log(netlist, cases.get(reason, warning) + "\n") if reason in cases or reason == master else _sta_log(netlist)
+    if reason == "empty":
+        text = ""
+    elif reason == "truncated-log":
+        text = text.removesuffix("%OL_END_REPORT\n")
+    elif reason == "duplicate-read":
+        text = text.splitlines()[1] + "\n" + text
+    elif reason == "duplicate-link":
+        text = text.splitlines()[2] + "\n" + text
+    elif reason in {"stale-netlist", "other-project"}:
+        text = text.replace(netlist, f"/retained/{reason}.nl.v")
+    elif reason == "other-design":
+        text = text.replace("'top'", "'other'")
+    elif reason == "other-corner":
+        text = text.replace("corner tt", "corner ss")
+    if reason != "missing":
+        (corner / "sta.log").write_text(text)
+    score = "timing__setup_vio__count__corner:tt"
+    slack = "timing__setup__ws__corner:tt"
+    report = coverage.corner_report(sta, config)
+    metrics = {score: violations, **report["metrics"]}
+    if reason != "missing-slack":
+        metrics[slack] = {"nan": float("nan"), "infinite": float("inf")}.get(reason, 0.1)
+    assert coverage.timed_corners(config, metrics) == []
+    checks = coverage.characterized_corner_checks(tmp_path, config=config, metrics=metrics)
+    checks.append({"metric": score, "operator": "<=", "limit": 0})
+    result = flow_engine.measure(checks, metrics, config, {})
+    assert flow_engine.evaluate(flow_engine.ToolResult(ran=True, exit_code=0), result) == (
+        "FAIL" if violations else "NOT_MEASURED")
 
 
 def test_the_plan_step_reads_the_corners_its_native_step_was_given(tmp_path):
