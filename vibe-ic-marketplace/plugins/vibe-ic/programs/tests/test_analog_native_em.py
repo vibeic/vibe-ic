@@ -531,3 +531,23 @@ def test_a16_integrates_native_em_without_promoting_missing_mission(tmp_path,mon
         '_features':{'requires_thermal':False,'requires_ir':False,'requires_aging':False}})
     assert result['status']==expected
     assert result['metrics']['em']['status']==em_status
+
+
+@pytest.mark.parametrize('magic_value,expected',[(0,'PASS'),(5,'NOT_MEASURED')])
+def test_partition_bound_reads_the_pv_step_result_of_the_block(measured_case,magic_value,expected):
+    """The project's own PV step result holds each block's record under native_metrics."""
+    project,setting,paths=measured_case
+    rows=paths['geometry'].read_text().splitlines();row=json.loads(rows[1]);row['width_grid']=20
+    row['width_um']=20*json.loads(rows[0])['scale_um']
+    paths['geometry'].write_text(rows[0]+'\n'+json.dumps(row)+'\n')
+    mapping=json.loads(paths['currents'].read_text());mapping.update(row)
+    paths['currents'].write_text(json.dumps(mapping)+'\n')
+    engines={'KLayout.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':0}},
+             'Magic.DRC':{'judge':'PASS','metric':{'status':'MEASURED','value':magic_value}}}
+    step=put(project/'steps/analog_block_physical_verification/result.json',{'native_metrics':{
+        'unit':{'drc':{'executed':True,'verdict':'PASS','returncode':0,'native':{'block':'unit','engines':engines}}},
+        'other':{'drc':{}}}})
+    setting['pv_receipt']=str(step)
+    result,_=grade(project,setting)
+    # every engine must count zero: a Magic count the A6 union defers still refuses the bound
+    assert result['status']==expected and result['native_drc_bound_partitions']==(1 if magic_value==0 else 0)

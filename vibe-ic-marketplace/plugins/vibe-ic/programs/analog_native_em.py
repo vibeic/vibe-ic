@@ -673,7 +673,10 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     drc_qualified=False
     if setting.get('pv_receipt') and block is not None:
         pv_path=consume(_path(project,setting['pv_receipt']));pv=_read(pv_path)
-        drc=(pv.get('metrics') or {}).get('drc') or {}
+        # A block PV record (`metrics`) or the step result that holds it per
+        # block (`native_metrics[<block>]`, steps/analog_block_physical_verification).
+        record=(pv.get('native_metrics') or {}).get(block) if 'native_metrics' in pv else pv.get('metrics')
+        drc=(record or {}).get('drc') or {}
         native=drc.get('native') or {};engines=native.get('engines') or {}
         gds=project/f'phase3/analog/{block}/{block}.gds'
         drc_qualified=(drc.get('executed') is True and drc.get('verdict')=='PASS'
