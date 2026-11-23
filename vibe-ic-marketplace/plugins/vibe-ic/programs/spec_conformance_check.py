@@ -2905,6 +2905,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     # A normal skill-authored project has no manifest or L9 binding record.
     # Read its selected interface directly from the existing declaration.
     _projected_groups, _binding_findings = [], []
+    # A bound selected interface is checked on the project's own source RTL.
+    # A chosen file outside phase2/stage1/rtl (the synth dir, or a symlink
+    # that leads out of the project) is refused when step 9 is a LibreLane
+    # synthesis without a verified handoff for this top, or when a published
+    # handoff does not verify. A direct-synthesis run with no handoff keeps
+    # its own synth output as the subject (as before 040b20acee).
+    _source_project = _project_root_of(files, 'phase2/stage1/rtl/SOURCE_MANIFEST.json')
+    if (_source_project is not None and spec_path.suffix == '.json'
+            and 'selected_interface_binding' in (json.loads(spec_raw) or {})):
+        try:
+            Path(chosen).resolve().relative_to(
+                _source_project.resolve() / 'phase2/stage1/rtl')
+        except ValueError:
+            import librelane_contract as _LC
+            import synth_handoff_netlist_check as _handoff
+            _bound = _handoff.bound_handoff(_source_project)
+            _librelane = _LC.selected_mode(_source_project, '9') == 'librelane'
+            if ((_bound is None and _librelane) or _bound is not None and (
+                    _bound['verdict'] != 'PASS'
+                    or Path(_bound['mapped']).name != f"{top or rtl_name}_synth.v")):
+                _why = ('; '.join((_bound or {}).get('findings') or [])
+                        or 'current synthesis handoff is absent')
+                _binding_findings.append(Finding(chosen, 'ERROR',
+                    'selected-interface-binding-invalid', top or rtl_name,
+                    'current selected interface refused: LL_SYNTH_HANDOFF_INVALID: '
+                    f'checked RTL {chosen} is outside the selected source RTL; {_why}'))
     _choice_project = _project_root_of(files, "plugin_output/declaration.json")
     if _choice_project is not None:
         spec.ports = _selected_interface_ports(_choice_project, spec.ports, top or rtl_name)
