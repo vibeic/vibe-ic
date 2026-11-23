@@ -309,6 +309,7 @@ class GlitchNoise(Step):
             raise StepException(f"NOT_MEASURED: glitch analysis did not complete: {exc!r}") from exc
 
     def measure(self, state_in):
+        from concurrent.futures import ThreadPoolExecutor
         import re
         import time
         from flow_native_adapters import Commands, container_cpus
@@ -320,8 +321,6 @@ class GlitchNoise(Step):
         spefs = state_in.get(DesignFormat.SPEF)
         if not isinstance(spefs, dict) or not spefs:
             raise StepException("NOT_MEASURED: the step has no extracted SPEF with coupling capacitance")
-        commands = Commands(root)
-        run = lambda argv, cwd: commands.run(argv, cwd=cwd)  # noqa: E731
         parsed, report, metrics = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}, {}
         default = self.config["DEFAULT_CORNER"]
         # The standard cells' SPICE: the deck and characterisation views of the core logic.
@@ -346,65 +345,86 @@ class GlitchNoise(Step):
         import glitch_deck_cache
         deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR"))
         tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
-        characterized, analysed, spef_paths = {}, [], {}
-        corner_seconds, dc_seconds = {}, {}
         extra = {}
         if design_note.startswith("conflicting"):
             extra["design_margin_conflict"] = 1
-        for corner in self.config["STA_CORNERS"]:
+        groups, spef_paths = {}, {}
+        corners = list(self.config["STA_CORNERS"])
+        for position, corner in enumerate(corners):
             _, libs, _, _ = self.toolbox.get_timing_files_categorized(self.config, corner)
             views = self.toolbox.filter_views(self.config, spefs, corner)
             if not libs or not views:
                 raise StepException(f"NOT_MEASURED: corner {corner} has no Liberty or SPEF view")
             spef_paths[corner] = views[0]
             for path in libs:
-                key = str(path)
-                if key not in parsed:
-                    parsed[key] = glitch.read_liberty(path)
-            libraries = [parsed[str(path)] for path in libs]
+                if str(path) not in parsed:
+                    parsed[str(path)] = glitch.read_liberty(path)
+            groups.setdefault(tuple(map(str, libs)), []).append((position, corner))
+
+        def analyze_group(item):
+            index, (key, members) = item
+            libraries = [parsed[path] for path in key]
             corner_pads = frozenset(pads | {name for lib in libraries if lib["path"] in pad_libs
                                             for name in lib["cells"]})
-            characterization = None
+            characterization, measured = None, None
+            cell_dc_seconds = 0.0
             if cells and tech.is_dir():
-                key = tuple(map(str, libs))
-                if key not in characterized:
-                    folder = root / "pdk_dc" / str(len(characterized))
-                    measure = glitch.characterizer(libraries, cells, tech, self.config["VDD_PIN"],
-                                                   self.config["GND_PIN"], folder, deck_run, decks)
-                    characterized[key] = {}
+                measure = glitch.characterizer(libraries, cells, tech, self.config["VDD_PIN"],
+                                               self.config["GND_PIN"], root / "pdk_dc" / str(index),
+                                               deck_run, workers)
 
-                    def characterization(receivers, drivers, measure=measure, cache=characterized[key]):
-                        if "result" not in cache:
-                            began = time.monotonic()
-                            cache["result"] = measure(receivers, drivers)
-                            dc_seconds[corner] = time.monotonic() - began
-                        return cache["result"]
-                    characterized[key]["call"] = characterization
-                characterization = characterized[key]["call"]
-            began = time.monotonic()
-            slews = None
-            if netlist:
-                (root / corner).mkdir(parents=True, exist_ok=True)
-                slews = glitch.sta_slews(list(map(str, libs)), str(netlist), str(sdc) if sdc else None,
-                                         str(views[0]), self.config["DESIGN_NAME"], libraries[0]["time_s"],
-                                         run, root / corner)
-            sta_seconds = time.monotonic() - began if netlist else None
-            began = time.monotonic()
-            try:
-                spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
-                                                            characterization, slews, pads=corner_pads,
-                                                            design=design, workers=decks,
-                                                            deck_run=deck_run)
-            except RuntimeError as exc:
-                raise StepException(f"NOT_MEASURED: {exc}") from exc
-            characterize_seconds = dc_seconds.get(corner, 0.0)
-            corner_seconds[corner] = {
-                "opensta": sta_seconds, "cell_dc": characterize_seconds,
-                "openroad": result["stage_seconds"]["openroad"], "tighten": result["linear"]["seconds"],
-                "remaining_analysis": time.monotonic() - began - characterize_seconds,
-            }
-            analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
-        report["stage_seconds"] = {"prestage_wall": time.monotonic() - started, "corners": corner_seconds}
+                def characterization(receivers, drivers):
+                    # Match the serial run: the first corner using this Liberty set supplies
+                    # the receiver/driver requests, even when another corner would finish first.
+                    nonlocal measured, cell_dc_seconds
+                    if measured is None:
+                        began = time.monotonic()
+                        measured = measure(receivers, drivers)
+                        cell_dc_seconds = time.monotonic() - began
+                    return measured
+
+            results, timing = {}, {}
+            for position, corner in members:
+                directory = root / corner
+                directory.mkdir(parents=True, exist_ok=True)
+                run = Commands(directory).run
+                path = spef_paths[corner]
+                cell_dc_seconds = 0.0
+                began = time.monotonic()
+                slews = None
+                if netlist:
+                    slews = glitch.sta_slews(key, str(netlist), str(sdc) if sdc else None, str(path),
+                                             self.config["DESIGN_NAME"], libraries[0]["time_s"],
+                                             run, directory)
+                sta_seconds = time.monotonic() - began if netlist else None
+                began = time.monotonic()
+                try:
+                    spef, cases, result = glitch.analyze_corner(path, libraries, run, directory,
+                                                                characterization, slews, pads=corner_pads,
+                                                                design=design, workers=workers,
+                                                                deck_run=deck_run)
+                except RuntimeError as exc:
+                    raise StepException(f"NOT_MEASURED: {exc}") from exc
+                results[position] = (corner, spef, cases, libraries, key, result, slews)
+                timing[corner] = {
+                    "opensta": sta_seconds, "cell_dc": cell_dc_seconds,
+                    "openroad": result["stage_seconds"]["openroad"], "tighten": result["linear"]["seconds"],
+                    "remaining_analysis": time.monotonic() - began - cell_dc_seconds,
+                }
+            return results, timing
+
+        # Each group reserves its share of the CPU grant for DC and linear deck workers.
+        # Reassemble in STA_CORNERS order so tier-2 ties and the report keep their order.
+        group_workers = min(decks, max(1, len(groups)))
+        workers = max(1, decks // group_workers)
+        by_position, corner_seconds = {}, {}
+        with ThreadPoolExecutor(max_workers=group_workers) as pool:
+            for results, timing in pool.map(analyze_group, enumerate(groups.items())):
+                by_position.update(results)
+                corner_seconds.update(timing)
+        analysed = [by_position[position] for position in range(len(corners))]
+        report["stage_seconds"] = {"prestage_wall": time.monotonic() - started,
+                                   "corners": {corner: corner_seconds[corner] for corner in corners}}
         # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
         # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
         pending = [(case, (key, spef, libraries, slews))

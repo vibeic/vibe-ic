@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,3 +112,52 @@ def test_unmeasured_glitch_noise_does_not_pass():
     assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), observed) == "NOT_MEASURED"
     glitch = next(item for item in observed if item["metric"] == "glitch__margin_violation__count")
     assert "glitch__unresolved__count__reason" in glitch["missing"]
+
+
+def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch):
+    pytest.importorskip("librelane")
+    import glitch_noise as glitch
+    from flow_ic_checks import DesignFormat, GlitchNoise
+
+    corner = "nominal"
+    tech = tmp_path / "test_pdk" / "libs.tech" / "ngspice"
+    tech.mkdir(parents=True)
+    owner = SimpleNamespace(
+        step_dir=tmp_path / "step",
+        config={"PDK_ROOT": tmp_path, "PDK": "test_pdk", "DEFAULT_CORNER": corner,
+                "STA_CORNERS": [corner, corner], "CELL_SPICE_MODELS": ["cells.sp"],
+                "VDD_PIN": "VDD", "GND_PIN": "VSS"},
+        toolbox=SimpleNamespace(
+            get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None),
+            filter_views=lambda *_: ["design.spef"],
+        ),
+    )
+    owner.step_dir.mkdir()
+    owner.measure = GlitchNoise.measure.__get__(owner)
+
+    def analyze(*args, **kwargs):
+        return {}, [{"reason": "pending"}], {"stage_seconds": {"openroad": 0}, "linear": {"seconds": 0}}
+
+    def settle(pending, **kwargs):
+        first, repeated = [case for case, _ in pending]
+        # The repeated corner finishes with a violation before the first one finishes.
+        repeated.update(verdict="FAIL", reason="simulated")
+        first.update(verdict="PASS", reason="simulated")
+        return {}
+
+    def summary(cases, voltage):
+        return {"violations": sum(c["verdict"] == "FAIL" for c in cases), "judged": len(cases),
+                "simulated": len(cases), "victims": 1, "peak_max_v": 0.7, "state_changing_violations": 0,
+                "observed": 0, "observed_by_scope": {}, "uncoupled": 0, "safe_by_bound": 0,
+                "not_measured": 0}
+
+    monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": path, "cells": {}, "voltage": 1.8})
+    monkeypatch.setattr(glitch, "analyze_corner", analyze)
+    monkeypatch.setattr(glitch, "settle", settle)
+    monkeypatch.setattr(glitch, "correlate", lambda *args, **kwargs: {})
+    monkeypatch.setattr(glitch, "contradicted_nets", lambda *args: set())
+    monkeypatch.setattr(glitch, "reopen_bound_passes", lambda *args: [])
+    monkeypatch.setattr(glitch, "summary", summary)
+
+    _, metrics = GlitchNoise.run(owner, {DesignFormat.SPEF: {corner: "design.spef"}})
+    assert metrics["glitch__margin_violation__count"] == 1
