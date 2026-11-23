@@ -503,8 +503,8 @@ def _library(native: dict):
 
 def _core_side_supply_pin_layers(chosen: dict, library: dict, power: str, ground: str) -> list[str]:
     """The layers of the supply pads' core-side supply pins: the pin shapes on the cell's core-facing
-    edge (LEF y = 0, the edge a pad row turns toward the core) of each pin tied to the core power or
-    ground net. The core ring connects to these; the IO-ring bus stubs a pad library draws at every
+    edge (LEF y = 0, the edge a pad row turns toward the core), away from the side edges, of each pin
+    tied to the core power or ground net. The core ring connects to these; the IO-ring bus stubs a pad library draws at every
     cell's side edges (SKY130 sky130_fd_io VCCD/VSSD on met4/met5) are not core-side pins, and a
     stripe drawn to one can block the opposite net's ring via (measured: ground grid cut off)."""
     layers = set()
@@ -515,8 +515,12 @@ def _core_side_supply_pin_layers(chosen: dict, library: dict, power: str, ground
             for pin, net in entry.get(key, {}).items():
                 if net not in (power, ground):
                     continue
+                width = library["sizes"][entry["master"]][0]
                 for layer, rect in library["pin_ports"].get(entry["master"], {}).get(pin, []):
-                    if min(rect[1], rect[3]) <= 0.0:
+                    # on the core-facing edge, and not a ring bus rail or stub (those reach a side
+                    # edge, where the ring abuts the neighbouring cell)
+                    if (min(rect[1], rect[3]) <= 0.0 and min(rect[0], rect[2]) > 0.0
+                            and max(rect[0], rect[2]) < width):
                         layers.add(layer)
     return sorted(layers)
 

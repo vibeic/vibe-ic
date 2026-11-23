@@ -2443,11 +2443,13 @@ def test_native_ring_keeps_functional_enable_binding(receiver_ring, monkeypatch,
 
 
 def test_core_ring_connects_only_the_supply_pads_core_side_pin_layers():
-    library = {"pin_ports": {"vssd_pad": {"VSSD": [("met3", (0.5, -0.035, 24.5, 39.565)),
+    library = {"sizes": {"vssd_pad": (75.0, 197.965), "gpio": (80.0, 197.965)},
+               "pin_ports": {"vssd_pad": {"VSSD": [("met3", (0.5, -0.035, 24.5, 39.565)),
                                                    ("met4", (0.0, 39.55, 1.27, 44.2))],
-                                          "VCCD": [("met4", (0.0, 6.85, 1.27, 11.5))]},
+                                          "VCCD": [("met4", (0.0, 6.85, 1.27, 11.5))],
+                                          "VCCHIB": [("met4", (0.0, 0.0, 75.0, 5.45))]},
                              "gpio": {"VCCD": [("met4", (0.0, 6.85, 1.27, 11.5))]}}}
     chosen = {"u_pad_supply_1": {"master": "vssd_pad", "is_supply_pad": True,
-                                 "supply_connections": {"VSSD": "VGND", "VCCD": "VPWR"}},
+                                 "supply_connections": {"VSSD": "VGND", "VCCD": "VPWR", "VCCHIB": "VPWR"}},
               "u_pad_signal_0": {"master": "gpio", "power_connections": {"VCCD": "VPWR"}}}
     assert chip._core_side_supply_pin_layers(chosen, library, "VPWR", "VGND") == ["met3"]
