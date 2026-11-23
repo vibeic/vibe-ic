@@ -29,7 +29,6 @@ import heapq
 import itertools
 import json
 import math
-import os
 import re
 from pathlib import Path
 
@@ -2694,42 +2693,6 @@ def row_verdict(corners, correlation=None, extra_unresolved=None):
     return (None if reasons else 0), reasons
 
 
-def usable_cpus():
-    """The process affinity capped by the tightest inherited Linux CPU quota."""
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        cpus = os.cpu_count() or 1
-    root = Path("/sys/fs/cgroup")
-    try:
-        groups = Path("/proc/self/cgroup").read_text().splitlines()
-    except OSError:
-        groups = ()
-    for group in groups:
-        _, controllers, path = group.split(":", 2)
-        if controllers and "cpu" not in controllers.split(","):
-            continue
-        mount = root / "cpu" if controllers else root
-        current = mount / path.lstrip("/")
-        for directory in (current, *current.parents):
-            try:
-                if controllers:
-                    quota = int((directory / "cpu.cfs_quota_us").read_text())
-                    period = int((directory / "cpu.cfs_period_us").read_text())
-                else:
-                    quota_text, period_text = (directory / "cpu.max").read_text().split()
-                    quota = -1 if quota_text == "max" else int(quota_text)
-                    period = int(period_text)
-            except (OSError, ValueError):
-                pass
-            else:
-                if quota > 0 and period > 0:
-                    cpus = min(cpus, max(1, quota // period))
-            if directory == mount:
-                break
-    return max(1, cpus)
-
-
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2745,7 +2708,7 @@ def main(argv=None):
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--extra-net", action="append", default=[])
     parser.add_argument("--seconds", type=float, default=SIMULATION_SECONDS)
-    parser.add_argument("--workers", type=int, default=usable_cpus())
+    parser.add_argument("--workers", type=int)
     parser.add_argument("--netlist")
     parser.add_argument("--sdc")
     parser.add_argument("--top")
@@ -2753,6 +2716,9 @@ def main(argv=None):
                         help="receiver margins / holding resistance from the PDK cells (convention)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.workers is None:
+        from flow_native_adapters import container_cpus
+        args.workers = container_cpus(thread_budget=False)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     paths = [*args.lib, *[p for p in args.pad_lib if p not in args.lib]]
