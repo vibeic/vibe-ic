@@ -1227,10 +1227,16 @@ def _derive_multi_rail_supply_pair(
             cells[m] = proved
     if library_cells is not None:
         library_cells["primary"] = list(primary_pool)
-        library_cells["cells"] = dict(cells)
+        library_cells["pool"] = list(library_pool)
+        library_cells["cells"] = {}
+        library_cells["declines"] = {}
         for m in library_pool:
-            if m not in pool and (proved := prove(m, [])) is not None:
+            reasons: List[str] = []
+            proved = cells.get(m) or prove(m, reasons)
+            if proved is not None:
                 library_cells["cells"][m] = proved
+            else:
+                library_cells["declines"][m] = "; ".join(reasons) or "bond/fed rail not proved"
 
     def refuse(kind: str, detail: str) -> Refusal:
         return Refusal(
@@ -1630,7 +1636,8 @@ def klayout_layer_map(native: Optional[Dict[str, object]], pdk_root: Optional[st
     return maps[0] if len(maps) == 1 else None
 
 
-def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measure):
+def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measure,
+                      ring_members: Sequence[str] = ()):
     """A ring rail is bonded only when every one of its ring tracks is joined
     to the bond.
 
@@ -1639,7 +1646,11 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
     from its own bond, carries no supply pin the plan does not already bind,
     and whose GDS joins every remaining track is scheduled as a supplemental
     supply pad. Only tracks a scheduled member carries count: a filler port
-    every scheduled cell cuts is not a ring track. Among several, the PDK-declared pool (PAD_PLACE_IO_TERMINALS,
+    every scheduled cell cuts is not a ring track. `ring_members` are the
+    other masters placed on the ring (signal pads): their metal joins tracks
+    too, so it counts for `have`, but they are never bonds. A cell that
+    joins every track by its own metal is preferred over one that needs the
+    ring members' help. Then, among several, the PDK-declared pool (PAD_PLACE_IO_TERMINALS,
     the same preference the core pair uses) wins; still several, or none,
     leaves the rail in `ring_rails_split` -- nothing is picked by order."""
     core = plan["core_rails_on_ring"]
@@ -1652,15 +1663,18 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
                                    + list(plan.get("ring_connectors") or []))))
     allowed = {pin for e in pair for pin, (_d, use) in pin_roles[str(e["master"])].items()
                if use in ("POWER", "GROUND")}
+    members = list(dict.fromkeys([*scheduled, *map(str, ring_members)]))
+    declines = library_cells.get("declines") or {}
+    pool = [m for m in (library_cells.get("pool") or sorted(cells)) if m not in scheduled]
     candidates = sorted(m for m, c in cells.items() if c["fed"] in rails and m not in scheduled)
-    measured = measure(sorted(set(scheduled) | set(candidates)))
+    measured = measure(sorted(set(members) | set(pool) | set(candidates)))
     joins = measured["joins"]
     records: Dict[str, Dict[str, object]] = {}
     for rail in rails:
         tracks = measured["tracks"].get(rail) or []
         if len(tracks) < 2:
             continue
-        have = [g for m in scheduled for g in joins.get(m, {}).get(rail, [])]
+        have = [g for m in members for g in joins.get(m, {}).get(rail, [])]
         # A track no scheduled ring member carries at its abutment edges is
         # cut at every such cell: it is filler metal, not a ring track.
         carried = {i for g in have for i in g}
@@ -1671,7 +1685,7 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
             continue
         record = {"filler": measured["filler"], "tracks": tracks,
                   "carried_tracks": sorted(carried),
-                  "scheduled_joins": {m: joins[m].get(rail, []) for m in scheduled if m in joins}}
+                  "member_joins": {m: joins[m].get(rail, []) for m in members if m in joins}}
         records[rail] = record
         if len(split(have)) == 1:
             record.update(joined=True, basis="the scheduled ring members join every track")
@@ -1679,26 +1693,44 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
         use = next((pin_roles[str(e["master"])][rail][1] for e in pair
                     if rail in pin_roles[str(e["master"])]), None)
         considered, qualified = {}, []
-        for m in candidates:
-            c = cells[m]
-            if c["fed"] != rail or c["use"] != use:
+        for m in sorted(set(pool) | set(candidates)):
+            if rail not in pin_roles.get(m, {}):
                 continue
-            extra = sorted(set(c["uses"]) - allowed - {c["bond"]})
             groups = joins.get(m, {}).get(rail, [])
             left = split(have + groups)
-            if extra:
+            c = cells.get(m)
+            if c is None:
+                considered[m] = (f"bond/fed rail not proved ({declines.get(m, 'no proof')}); "
+                                 f"GDS joins {groups}" if m in joins else
+                                 f"bond/fed rail not proved ({declines.get(m, 'no proof')}); no GDS cell")
+                continue
+            if c["fed"] != rail or c["use"] != use:
+                considered[m] = f"feeds {c['fed']} ({c['use']}), not {rail} ({use})"
+                continue
+            extra = sorted(set(c["uses"]) - allowed - {c["bond"]})
+            if m not in joins:
+                considered[m] = "no GDS cell to measure"
+            elif extra:
                 considered[m] = f"adds supply pin(s) the plan does not bind: {extra}"
             elif len(left) != 1:
                 considered[m] = f"joins {groups}; tracks stay split as {left}"
             else:
-                considered[m] = f"joins {groups}; every track joined"
-                qualified.append(m)
+                alone = len(split(groups)) == 1
+                considered[m] = (f"joins {groups}; every track joined"
+                                 + (" by this cell alone" if alone else " with the ring members"))
+                qualified.append((not alone, m))
+        # A cell whose own metal ties every track at its bond does not depend
+        # on how many signal pads the ring happens to carry; prefer it, then
+        # the PDK-declared pool.
+        qualified = [m for rank, m in sorted(qualified) if rank == min(r for r, _ in qualified)]
         preferred = [m for m in qualified if m in primary] or qualified
         record["candidates"] = considered
         if len(preferred) != 1:
             record.update(joined=False, reason=(
                 f"{len(preferred)} PDK supply cell(s) feed {rail} and join all "
-                f"{len(carried)} carried ring tracks: {preferred}"))
+                f"{len(carried)} carried ring tracks: {preferred}; candidates: "
+                + "; ".join(f"{m}: {why}" for m, why in considered.items()
+                            if not why.startswith("feeds "))))
             continue
         master = preferred[0]
         c = cells[master]
@@ -1757,7 +1789,7 @@ def resolve_supply_pad_pair(
         core_liberty: str = "",
         ring_implementation: Optional[Dict[str, object]] = None,
         verilog_models=(), verilog_defines=(), verilog_include_dirs=(),
-        ring_track_joins=None,
+        ring_track_joins=None, ring_members: Sequence[str] = (),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object],
                    Optional[Dict[str, object]]]:
     """`(pair, plan, core_voltage_record)` for the chip's supply pads.
@@ -1816,7 +1848,8 @@ def resolve_supply_pad_pair(
                 verilog_defines, verilog_include_dirs)
             if ring_track_joins is not None:
                 _join_ring_tracks(pair, plan, pin_roles, library_cells,
-                                  macro_sources, ring_track_joins)
+                                  macro_sources, ring_track_joins,
+                                  ring_members=ring_members)
         except Refusal as multi_rail:
             raise Refusal(
                 "SUPPLY_PAD_PAIR_UNRESOLVED",
@@ -3066,7 +3099,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             verilog_models=model_context[0],
             verilog_defines=model_context[1],
             verilog_include_dirs=model_context[2],
-            ring_track_joins=track_measure)
+            ring_track_joins=track_measure,
+            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}))
         if _core_v is not None:
             rec["supply_core_voltage"] = _core_v
         if track_gap and "core_rails_on_ring" in plan and "ring_track_joins" not in plan:

@@ -199,3 +199,57 @@ def test_flow_records_an_unmeasured_ring_as_not_measured_not_a_pass():
     measured = chip.ring_track_status(plan, None)
     assert measured["status"] == "MEASURED" and measured["split"] == []
     assert measured["joins"]["VSSA"]["added"] == JOINER
+
+
+SIGNAL = "lib__signal_pad"
+SPLIT_TRACKS = {"VSSA": [[["met4", 34.7, 38.15]], [["met5", 34.8, 38.05]], [["met5", 45.7, 54.7]],
+                         [["met4", 45.7, 46.03]], [["met4", 54.37, 54.7]]],
+                "VDDA": TRACKS["VDDA"], "VCCD": TRACKS["VCCD"]}
+
+
+def _split_joins():
+    joins = copy.deepcopy(JOINS)
+    for m in (P, GND):
+        joins[m]["VSSA"] = [[0, 1], [2], [3], [4]]
+    joins[CONN]["VSSA"] = [[0, 1]]
+    joins[SIGNAL] = {"VSSA": [[0, 1], [2, 3, 4]], "VDDA": [[0, 1]]}
+    joins[JOINER]["VSSA"] = [[0, 1, 2, 3, 4]]
+    joins[PARTIAL]["VSSA"] = [[0, 1, 2], [3], [4]]
+    joins[EXTRA_PIN]["VSSA"] = [[0, 1, 2, 3, 4]]
+    return joins
+
+
+def test_a_signal_pad_on_the_ring_merges_filler_track_groups():
+    calls = []
+    plan = _run_with_members(_plan(), _library(JOINER, PARTIAL, EXTRA_PIN),
+                             _measure(tracks=SPLIT_TRACKS, joins=_split_joins(), calls=calls), [SIGNAL])
+    assert SIGNAL in calls[0]
+    record = plan["ring_track_joins"]["VSSA"]
+    assert record["member_joins"][SIGNAL] == [[0, 1], [2, 3, 4]]
+    # PARTIAL joins lower+upper met5 and needs the signal pad for the edge
+    # strips; JOINER ties all five by itself and is preferred.
+    assert "with the ring members" in record["candidates"][PARTIAL]
+    assert "by this cell alone" in record["candidates"][JOINER]
+    assert record["added"] == JOINER
+    assert plan["ring_rails_split"] == []
+
+
+def test_without_the_signal_pad_the_partial_cell_does_not_join():
+    plan = _run_with_members(_plan(), _library(PARTIAL),
+                             _measure(tracks=SPLIT_TRACKS, joins=_split_joins()), [])
+    assert plan["ring_rails_split"] == ["VSSA"]
+    assert f"{PARTIAL}: joins" in plan["ring_track_joins"]["VSSA"]["reason"]
+
+
+def test_unproved_cells_are_named_with_their_reason():
+    library = _library(PARTIAL)
+    library["pool"] = [JOINER, PARTIAL]
+    library["declines"] = {JOINER: "bond terminal not determined (is_pad on no pin)"}
+    plan = _run_with_members(_plan(), library, _measure(tracks=SPLIT_TRACKS, joins=_split_joins()), [])
+    reason = plan["ring_track_joins"]["VSSA"]["reason"]
+    assert f"{JOINER}: bond/fed rail not proved (bond terminal not determined" in reason
+
+
+def _run_with_members(plan, library, measure, members):
+    G._join_ring_tracks(_pair(), plan, PIN_ROLES, library, {}, measure, ring_members=members)
+    return plan
