@@ -54,13 +54,25 @@ proc vic_stronger_masters {inst} {
     return [lsort -integer -index 0 [lsort -index 1 $out]]
 }
 
+# The victim name comes from the glitch report, i.e. the SPEF, which escapes every
+# hierarchy character (u_core\.adapter\.bsel\[1\]); OpenDB keeps the escaped Verilog
+# name with only its brackets escaped (u_core.adapter.bsel\[1\]). The first form the
+# database knows is the net: as written, with only bracket escapes kept, with none.
+proc vic_find_net {name} {
+    foreach cand [list $name [regsub -all {\\([^\[\]])} $name {\1}] [string map [list "\\" ""] $name]] {
+        set net [$::block findNet $cand]
+        if {$net ne "NULL" && $net ne ""} { return $net }
+    }
+    return "NULL"
+}
+
 set_dont_touch_objects
 remove_fillers
 set before [vic_sizing_state]
 set swapped 0
 set refused 0
 foreach {net_name rank} $::env(VIBEIC_GVR_VICTIMS) {
-    set net [$::block findNet $net_name]
+    set net [vic_find_net $net_name]
     if {$net eq "NULL" || [$net isSpecial] || [$net getSigType] in {POWER GROUND CLOCK}
         || [$net isDoNotTouch]} {
         vic_say "GVR_REFUSED net=$net_name: not an editable signal net of this design"

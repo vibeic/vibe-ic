@@ -275,3 +275,29 @@ def test_engine_repairs_remeasures_and_adopts_only_what_got_no_worse(tmp_path, m
         assert status[loop.CHECK] == "FAIL" and status["routed_candidate_physical_checks"] == "PASS"
         assert passes[1]["decision"].startswith("not adopted: routed_candidate_physical_checks")
         assert passes[2]["final"] is True
+
+
+def test_repair_finds_an_escaped_victim_by_its_opendb_name(tmp_path):
+    """The report gives the SPEF name (u_core\\.memory_adapter\\.bsel\\[1\\]); OpenDB stores the escaped
+    Verilog name with only its brackets escaped (probe gspeed-gvrname-cla on Subservient IC)."""
+    import shutil
+    import subprocess
+    tclsh = shutil.which("tclsh") or shutil.which("tclsh8.6")
+    if tclsh is None:
+        pytest.skip("no tclsh")
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    start = text.index("proc vic_find_net")
+    proc = text[start:text.index("\n}\n", start) + 3]
+    script = tmp_path / "t.tcl"
+    script.write_text(
+        'set odb {}\nforeach n {} {}\n'
+        'lappend odb {u_core.memory_adapter.bsel\\[1\\]}\nlappend odb plain_net\n'
+        'lappend odb {bus\\[3\\]}\nlappend odb {flat[2]}\n'
+        'namespace eval blk {}\n'
+        'proc blk::findNet {name} { if {$name in $::odb} { return "NET:$name" } ; return NULL }\n'
+        'proc block {method args} { return [blk::$method {*}$args] }\n'
+        'set ::block block\n' + proc +
+        'foreach n [list {u_core\\.memory_adapter\\.bsel\\[1\\]} plain_net {bus\\[3\\]} {flat\\[2\\]} {missing\\.x}] '
+        '{ puts [vic_find_net $n] }\n')
+    out = subprocess.run([tclsh, str(script)], capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["NET:u_core.memory_adapter.bsel\\[1\\]", "NET:plain_net", "NET:bus\\[3\\]", "NET:flat[2]", "NULL"]
