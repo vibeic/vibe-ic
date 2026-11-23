@@ -236,7 +236,7 @@ def test_capture_controls_refuse_an_undeclared_functional_scan_enable_level(tmp_
                         lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
     if declared is not None:
         _l20_functional_values(tmp_path, declared)
-    with pytest.raises(ValueError, match="functional_values.*'se'"):
+    with pytest.raises(ValueError, match="scan enable 'se'.*functional_values"):
         flow_atpg._capture_controls(tmp_path, "clk")
 
 
