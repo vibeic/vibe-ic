@@ -352,6 +352,15 @@ def test_truth_table_spec_is_published_by_its_program(tmp_path):
      "differs from the emitted header"),
     ({SPEC: TT_SPEC, OPERATOR: "Implement a module named chip_top.\n - input a\n - output y\n" + NAND + "\n"},
      "operator logic_obligations="),
-], ids=["prose-field", "typed-obligation", "non-binary-row", "l9-order", "operator-obligation"])
+    ({SPEC: {**TT_SPEC, "inputs": ["a", "b"], "rows": [{"in": "11", "out": "1"}]}},
+     "leaves 3 input combination(s) unstated and declares no default"),
+], ids=["prose-field", "typed-obligation", "non-binary-row", "l9-order", "operator-obligation",
+        "incomplete-no-default"])
 def test_truth_table_declaring_more_than_the_table_hands_off(tmp_path, files, reason):
     assert reason in _handoff(_project(tmp_path, files), "truth_table")
+
+
+def test_incomplete_truth_table_with_a_declared_default_is_published(tmp_path):
+    from truth_table_rtl_gen import generate
+    spec = {**TT_SPEC, "inputs": ["a", "b"], "rows": [{"in": "11", "out": "1"}], "default": "0"}
+    assert _published(_project(tmp_path, {SPEC: spec})) == generate(spec)

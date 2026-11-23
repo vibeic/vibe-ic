@@ -238,6 +238,12 @@ def _truth_schema(spec):
             raise Handoff(f"truth-table row {row!r} is not a 0/1 in/out pair")
     if "default" in spec and not (isinstance(spec["default"], str) and set(spec["default"]) <= set("01")):
         raise Handoff("truth-table default is not a 0/1 string")
+    if "default" not in spec:
+        # The producer would fill unstated combinations with zeros: a value no input declared.
+        width = sum(int(row.get("width", 1)) if isinstance(row, dict) else 1 for row in spec["inputs"])
+        unstated = 2 ** width - len({row["in"] for row in rows})
+        if unstated > 0:
+            raise Handoff(f"truth-table spec leaves {unstated} input combination(s) unstated and declares no default")
     return {"latency_registered": False}
 
 
