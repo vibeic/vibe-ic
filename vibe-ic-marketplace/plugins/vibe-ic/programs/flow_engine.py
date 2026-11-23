@@ -24,7 +24,7 @@ import vibeic_temp
 from flow_engine_timing import timing_summary
 from _progress_run import Stalled
 from flow_engine_evidence import (
-    acceptance_status, bound_files, diagnostic_report, diagnostic_row, evidence_summary,
+    acceptance_status, bound_files, diagnostic_report, diagnostic_row, diagnostic_rows, evidence_summary,
     milestone_readiness, rtl_inputs,
 )
 
@@ -1786,14 +1786,13 @@ def record_review(project: Path, name: str, seconds: float, finding: str | None 
 def refresh_report(project: Path) -> dict:
     path = project / "reports/flow_engine.json"
     report = read_json(path)
-    names = report.get("selected_names", [row["name"] for row in report["steps"]])
     diagnostic = diagnostic_report(report)
     if diagnostic:
         # The published snapshot is the diagnostic run's population. A previous
         # run's result.json must not fill a hole in it.
-        rows = [{**row, "status": acceptance_status(row, diagnostic=True)}
-                for row in report["steps"] if isinstance(row, dict) and row.get("name")]
+        rows = diagnostic_rows(report)
     else:
+        names = report.get("selected_names", [row["name"] for row in report["steps"]])
         rows = [read_json(project / "steps" / name / "result.json") for name in names]
         rows = [row for row in rows if row]
     report.update(steps=rows, run=len(rows),

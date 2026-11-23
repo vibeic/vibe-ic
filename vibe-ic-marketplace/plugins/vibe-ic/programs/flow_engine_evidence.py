@@ -39,16 +39,23 @@ def diagnostic_row(row):
 
 
 def diagnostic_report(report):
-    return "evidence_class" in report or any(
-        isinstance(row, dict) and diagnostic_row(row) for row in report.get("steps") or ()
+    rows = report.get("steps")
+    return "evidence_class" in report or isinstance(rows, list) and any(
+        isinstance(row, dict) and diagnostic_row(row) for row in rows
     )
 
 
 def acceptance_status(row, *, diagnostic=False):
     status = row.get("status", "NOT_MEASURED")
-    if status in {"PASS", "PASS_WITH_WAIVERS"} and (diagnostic or diagnostic_row(row)):
-        return "NOT_MEASURED"
+    if diagnostic or diagnostic_row(row):
+        return "FAIL" if status == "FAIL" else "NOT_MEASURED"
     return status
+
+
+def diagnostic_rows(report):
+    rows = report.get("steps")
+    return [{**row, "status": acceptance_status(row, diagnostic=True)}
+            for row in rows if isinstance(row, dict) and row.get("name")] if isinstance(rows, list) else []
 
 
 def row_evidence(result, definition=None, *, diagnostic=False):
@@ -246,6 +253,11 @@ def main():
     import flow_engine
     table = json.loads((args.table or flow_engine.TABLE).read_text())
     report = json.loads(args.report.read_text())
+    if diagnostic_report(report):
+        rows = diagnostic_rows(report)
+        failed = sum(row["status"] == "FAIL" for row in rows)
+        report.update(steps=rows, run=len(rows), fail=failed, not_measured=len(rows) - failed,
+                      evidence_class="diagnostic", **{"pass": 0, "pass_with_waivers": 0})
     report["evidence_summary"] = evidence_summary(report, table)
     report["milestone_readiness"] = milestone_readiness(report, table, flow_engine.predicate)
     if args.format == "json":

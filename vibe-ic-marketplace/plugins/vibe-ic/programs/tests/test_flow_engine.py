@@ -176,6 +176,20 @@ def test_diagnostic_reader_never_counts_passing_rows(tmp_path, damage):
                for row in refreshed["milestone_readiness"]["milestones"].values())
 
 
+def test_diagnostic_json_export_clears_stale_pass_counts(tmp_path, monkeypatch, capsys):
+    from flow_engine_evidence import main
+
+    report = tmp_path / "flow_engine.json"
+    row_name = "rtl_authoring"
+    engine.write_json(report, {"evidence_class": "diagnostic", "steps": None,
+                               "selected_names": [row_name], "pass": 1, "pass_with_waivers": 1})
+    monkeypatch.setattr(sys, "argv", ["flow_engine_evidence.py", str(report)])
+    main()
+    published = json.loads(capsys.readouterr().out)
+    assert published["pass"] == published["pass_with_waivers"] == 0
+    assert published["evidence_summary"]["rows"][0]["acceptance_status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("errors,status", [(0, "PASS"), (1, "FAIL")])
 def test_manufacturability_runs_its_own_screen_before_aggregation(
         tmp_path, monkeypatch, errors, status, physical_step_table):
