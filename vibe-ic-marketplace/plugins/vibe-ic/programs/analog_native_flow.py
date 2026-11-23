@@ -249,11 +249,14 @@ def _a18_metrics(project, evidence):
     units = units if isinstance(units, dict) else {}
     routes = evidence.get("route_measurements", [])
     routes = routes if isinstance(routes, list) else []
-    by_net = {row["net"]: row.get("length_um") for row in routes
-              if isinstance(row, dict) and isinstance(row.get("net"), str)}
+    by_net = {}
+    for row in routes:
+        if isinstance(row, dict) and isinstance(row.get("net"), str):
+            by_net.setdefault(row["net"], []).append(row.get("length_um"))
     comparisons = []
-    for net in sorted(nets):
-        value, limits = by_net.get(net), bounds.get(net)
+    lengths = [(net, value) for net in sorted(nets) for value in by_net.get(net, [None])]
+    for net, value in lengths:
+        limits = bounds.get(net)
         result = {"net": net, "value": value, "unit": "um", "status": "NOT_MEASURED"}
         missing = []
         if (not isinstance(value, (int, float)) or isinstance(value, bool)
@@ -281,7 +284,9 @@ def _a18_metrics(project, evidence):
     electrical = _a18_electrical_requirements(
         declaration, {row["net"]: row["value"] for row in comparisons}, extraction)
     if nets or electrical:
-        length_status = _aggregate(comparisons) if valid_population else "NOT_MEASURED"
+        length_status = _aggregate(comparisons)
+        if not valid_population and length_status == "PASS":
+            length_status = "NOT_MEASURED"
         rows[keys[1]] = {"status": _aggregate([{"status": length_status}, *electrical]),
                          "length_status": length_status, "routes": comparisons,
                          "electrical_requirements": electrical,
