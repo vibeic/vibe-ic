@@ -179,7 +179,7 @@ def test_stuck_at_leaves_transition_generation_to_its_native_owner(tmp_path):
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_in": "sin", "scan_out": "q", "scan_enable": "shift", "clock": "clk"}],
-        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}, "functional_values": {"shift": 0}}}}))
     netlist = tmp_path / "native.v"
     netlist.write_text("module unit(clk,rst,sin,shift,d,q);\ninput clk,rst,sin,shift,d;\noutput q;\nwire state;\nDFF ff(.CLK(clk),.D(d),.Q(state));\nBUF b(.A(state),.Y(q));\nendmodule\n")
     model = tmp_path / "cells.v"
