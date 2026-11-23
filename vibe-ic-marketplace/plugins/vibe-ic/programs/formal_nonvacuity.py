@@ -30,6 +30,15 @@ detected here and needs its own reachability cover.
    task's own `timeout` when the proof task declares one (none otherwise:
    no clock is chosen here, vibe-ic#2051).
 
+3. Antecedent reachability (vacuity): the bound assertion's checked expression
+   is split into its disjuncts in the same model (`a || b` is `!a -> b`). For
+   every disjunct, one cover asks for a reachable enabled state in which every
+   other disjunct is false, so that disjunct alone decides the assertion; an
+   assertion that is not a disjunction gets one cover of its enable. The covers
+   run in the proof's own model with the proof task's depth and SMT engine. An
+   unreached cover leaves the requirement NOT_MEASURED: a proof whose
+   antecedent is never reached says nothing about the design.
+
 The control is a measurement, not a verdict: a native FAIL of the bound
 assertion means it constrains the design; PASS, TIMEOUT, UNKNOWN, an error, no
 mutable design cell or a lost assertion leave the requirement NOT_MEASURED.
@@ -177,7 +186,21 @@ def merge_listings(listings: list[Path]) -> tuple[list[str], set[str]]:
     return merged, cone
 
 
-def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -> str:
+def top_module(design_il_text: str) -> str | None:
+    """The module the model marks `top` (pure)."""
+    marked = False
+    for line in design_il_text.splitlines():
+        words = line.split()
+        if words[:2] == ["attribute", "\\top"]:
+            marked = True
+        elif words[:1] == ["module"]:
+            if marked:
+                return words[1]
+            marked = False
+    return None
+
+
+def control_deck(design_il: Path, src: str, mutations: list[str], config: str, top: str | None = None) -> str:
     """The SymbiYosys BMC deck of one control (pure)."""
     options = sby_options(config)
     depth = options["depth"] or 20
@@ -192,9 +215,169 @@ def control_deck(design_il: Path, src: str, mutations: list[str], config: str) -
     lines += ["", "[engines]", engine, "", "[script]", f"read_rtlil {design_il.name}"]
     lines += [f"{mutation} -ctrl {SELECTOR} {width} {index}"
               for index, mutation in enumerate(mutations, 1)]
+    # One mutant per trace: the selector is chosen once and held (an $anyconst), so a
+    # counterexample cannot switch between mutants from one step to the next.
+    if top:
+        # `mutate -ctrl` carries the selector up to the top as an input port; there it becomes one
+        # value held for the whole trace.
+        wire = f"{top.lstrip(chr(92))}/{SELECTOR}"
+        lines += [f"delete -port {wire}", f"setundef -undriven -anyconst {wire}"]
     lines += [f"chformal -assert -remove a:src={src} %n", "chformal -cover -remove",
               "", "[files]", str(design_il), ""]
     return "\n".join(lines)
+
+
+_SIG = re.compile(r"^(?P<name>\S+)(?:\s+\[(?P<hi>\d+)(?::(?P<lo>\d+))?\])?$")
+
+
+def _rtlil_modules(text: str) -> dict:
+    """{module: {"wires": {name: width}, "cells": [{type, name, attrs, conns}]}} of an RTLIL dump (pure)."""
+    modules, module, cell, attrs = {}, None, None, {}
+    for raw in text.splitlines():
+        # A compact dump names objects by alias and writes the readable name after `#`.
+        if not raw.lstrip().startswith("attribute"):
+            raw = re.sub(r"\s+#\s.*$", "", raw)
+        words = raw.split()
+        if not words:
+            continue
+        if words[0] == "attribute" and len(words) >= 3:
+            attrs[words[1]] = raw.split(None, 2)[2].strip().strip('"')
+        elif words[0] == "module":
+            module = modules.setdefault(words[1], {"wires": {}, "cells": []})
+            attrs = {}
+        elif words[0] == "wire" and module is not None:
+            width = int(words[words.index("width") + 1]) if "width" in words else 1
+            module["wires"][words[-1]] = width
+            attrs = {}
+        elif words[0] == "cell" and module is not None and len(words) >= 3:
+            cell = {"type": words[1], "name": words[2], "attrs": attrs, "conns": {}, "params": {}}
+            module["cells"].append(cell)
+            attrs = {}
+        elif words[0] == "parameter" and cell is not None and len(words) >= 3:
+            cell["params"][words[1]] = words[2]
+        elif words[0] == "connect" and cell is not None and len(words) >= 3:
+            cell["conns"][words[1]] = raw.split(None, 2)[2].strip()
+        elif words[0] == "end":
+            if cell is not None:
+                cell = None
+            else:
+                module = None
+    return modules
+
+
+def _width(sig: str, wires: dict) -> int | None:
+    sig = sig.strip()
+    if sig.startswith("{") and sig.endswith("}"):
+        parts = re.findall(r"\S+(?:\s+\[[^\]]+\])?", sig[1:-1])
+        widths = [_width(part, wires) for part in parts]
+        return None if None in widths else sum(widths)
+    constant = re.fullmatch(r"(\d+)'[01xzm-]+", sig)
+    if constant:
+        return int(constant[1])
+    match = _SIG.match(sig)
+    if not match or match["name"] not in wires:
+        return None
+    if match["hi"] is None:
+        return wires[match["name"]]
+    return int(match["hi"]) - int(match["lo"] or match["hi"]) + 1
+
+
+def antecedent_covers(design_il_text: str, src: str) -> tuple[str | None, dict]:
+    """The model with one cover per disjunct of the bound assertion (see step 3), and a record (pure).
+
+    Returns (None, record) when the bound assertion or its signals cannot be read from the model."""
+    modules = _rtlil_modules(design_il_text)
+    found = [(m, c) for m, body in modules.items() for c in body["cells"]
+             if c["type"] in ("$check", "$assert") and c["attrs"].get("\\src") == src
+             and (c["type"] == "$assert" or "assert" in c["params"].get("\\FLAVOR", "assert"))]
+    if len(found) != 1:
+        return None, {"reason": f"{len(found)} assertion cells with src {src} in the model"}
+    module, check = found[0]
+    wires, cells = modules[module]["wires"], modules[module]["cells"]
+    drivers = {c["conns"].get("\\Y"): c for c in cells if c["type"] in ("$logic_or", "$or") and "\\Y" in c["conns"]}
+
+    def terms(sig, depth=0):
+        cell = drivers.get(sig)
+        if cell is None or depth > 64 or (cell["type"] == "$or" and _width(sig, wires) != 1):
+            return [sig]
+        return terms(cell["conns"]["\\A"], depth + 1) + terms(cell["conns"]["\\B"], depth + 1)
+
+    expression, enable = check["conns"].get("\\A"), check["conns"].get("\\EN", "1'1")
+    parts = terms(expression) if expression else []
+    widths = [_width(part, wires) for part in parts]
+    if not parts or None in widths or _width(enable, wires) != 1:
+        return None, {"reason": "the assertion's expression or enable is not readable from the model"}
+    added = []
+    for j, (part, width) in enumerate(zip(parts, widths)):
+        added += [f"  wire \\vibeic_ante_not{j}",
+                  f"  cell $logic_not $vibeic_ante_not{j}", "    parameter \\A_SIGNED 0",
+                  f"    parameter \\A_WIDTH {width}", "    parameter \\Y_WIDTH 1",
+                  f"    connect \\A {part}", f"    connect \\Y \\vibeic_ante_not{j}", "  end"]
+    covers = []
+    for i in range(len(parts) if len(parts) > 1 else 1):
+        others = [f"\\vibeic_ante_not{j}" for j in range(len(parts)) if j != i] if len(parts) > 1 else []
+        name = f"\\vibeic_ante_cover{i}"
+        condition = "1'1"
+        if others:
+            condition = f"\\vibeic_ante_all{i}"
+            added += [f"  wire {condition}", f"  cell $reduce_and $vibeic_ante_and{i}",
+                      "    parameter \\A_SIGNED 0", f"    parameter \\A_WIDTH {len(others)}",
+                      "    parameter \\Y_WIDTH 1", "    connect \\A { " + " ".join(reversed(others)) + " }",
+                      f"    connect \\Y {condition}", "  end"]
+        added += [f"  cell $cover {name}", f"    connect \\A {condition}", f"    connect \\EN {enable}", "  end"]
+        covers.append({"cover": name.lstrip("\\"), "disjunct": parts[i] if len(parts) > 1 else "enable"})
+    lines = design_il_text.splitlines()
+    inside, out = False, []
+    for line in lines:
+        words = line.split()
+        if words[:1] == ["module"]:
+            inside = words[1] == module
+        if inside and line.rstrip() == "end":   # the module's own end (cells' ends are indented)
+            out += added
+            inside = False
+        out.append(line)
+    return "\n".join(out) + "\n", {"module": module, "disjuncts": parts, "covers": covers}
+
+
+def antecedent_deck(model: Path, config: str) -> str:
+    """Cover deck of the antecedent covers: the proof task's depth and SMT engine (pure)."""
+    options = sby_options(config)
+    engine = next((line.strip() for line in config.partition("[engines]")[2].splitlines()
+                   if line.strip().startswith("smtbmc")), "smtbmc yices")
+    timeout = re.search(r"(?m)^timeout[ \t]+(\d+)", config)
+    lines = ["[options]", "mode cover", f"depth {options['depth'] or 20}",
+             *([f"timeout {timeout[1]}"] if timeout else [])]
+    if re.search(r"(?m)^multiclock[ \t]+on", config):
+        lines.append("multiclock on")
+    lines += ["", "[engines]", engine, "", "[script]", f"read_rtlil {model.name}",
+              "chformal -assert -remove", "select t:$check t:$cover %u c:vibeic_ante_cover* %d",
+              "chformal -cover -remove", "select *", "", "[files]", str(model), ""]
+    return "\n".join(lines)
+
+
+def antecedent(commands, work: Path, design_il: Path, src: str, config: str) -> dict:
+    """Run the antecedent covers of one bound assertion; `reached` only when every cover is reached."""
+    text, record = antecedent_covers(design_il.read_text(errors="replace"), src)
+    record["reached"] = False
+    if text is None:
+        record["detail"] = "antecedent not measured: " + record["reason"]
+        return record
+    model = work / "antecedent.il"
+    model.write_text(text)
+    deck = work / "antecedent.sby"
+    deck.write_text(antecedent_deck(model, config))
+    ran = commands.run(["sby", "-f", "-d", work / "antecedent", deck], cwd=work)
+    status = (work / "antecedent/status").read_text().split() if (work / "antecedent/status").is_file() else []
+    record["native_status"] = status[0] if status else None
+    rows = {row["name"].rsplit(".", 1)[-1].lstrip("\\"): row["status"]
+            for row in native_properties(work / "antecedent") if row["kind"] == "COVER"}
+    for cover in record["covers"]:
+        cover["status"] = rows.get(cover["cover"])
+    record["reached"] = bool(ran is not None and status and status[0] == "PASS"
+                             and all(cover["status"] == "PASS" for cover in record["covers"]))
+    record["detail"] = (f"antecedent covers {sum(c['status'] == 'PASS' for c in record['covers'])}/"
+                        f"{len(record['covers'])} reached (SBY {record['native_status']})")
+    return record
 
 
 def control(commands, directory: Path, task: dict, name: str, rtl_files, label: str) -> dict:
@@ -249,7 +432,8 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
                             if dropped else "Yosys listed no mutation of the design cells.")
         return result
     deck = work / "control.sby"
-    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or ""))
+    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or "",
+                                 top_module(design_il.read_text(errors="replace"))))
     native = work / "control"
     ran = commands.run(["sby", "-f", "-d", native, deck], cwd=work)
     result["records"] = list(range(first, len(commands.records)))
@@ -259,6 +443,9 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
     kept = [row for row in rows if row["src"] == src]
     result["falsified"] = bool(ran is not None and word and word[0] == "FAIL" and len(rows) == len(kept) == 1
                                and kept[0]["status"] == "FAIL")
+    if result["falsified"]:
+        result["antecedent"] = antecedent(commands, work, design_il, src, task.get("config") or "")
+        result["records"] = list(range(first, len(commands.records)))
     result["detail"] = ("The bound assertion FAILs on a design mutant." if result["falsified"] else
                         "No design mutant falsified the bound assertion within the control's depth and "
                         "run budget; the proof is not evidence about the design.") + f" Listing: {result['listing']}."

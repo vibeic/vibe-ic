@@ -32,8 +32,13 @@ def test_a_proven_requirement_needs_a_falsifying_design_mutant(tmp_path):
     project, task = _bound_project(tmp_path)
     key = tuple(BINDING.values())
     assert account(project, [task])["requirements"][0]["verdict"] == "PROVEN"
-    falsified = account(project, [task], {key: {"falsified": True, "mutations": 3}})["requirements"][0]
+    falsified = account(project, [task], {key: {"falsified": True, "mutations": 3,
+                                                "antecedent": {"reached": True}}})["requirements"][0]
     assert falsified["verdict"] == "PROVEN"
+    # Falsified, but its antecedent is never reached (or not measured): not credited.
+    for antecedent in ({"reached": False}, None):
+        row = account(project, [task], {key: {"falsified": True, "antecedent": antecedent}})["requirements"][0]
+        assert (row["status"], row["verdict"]) == ("BOUNDED_OR_UNKNOWN", "NOT_MEASURED")
     assert falsified["mutation_control"]["h.a_product"]["falsified"] is True
     for controls in ({key: {"falsified": False, "mutations": 3}}, {}):
         row = account(project, [task], controls)["requirements"][0]
@@ -284,3 +289,86 @@ def test_property_logic_is_never_a_mutant_wherever_it_is_written():
     assert N.formal_only_cells(model) == {("big", c) for c in
                                           ("$not5", "$not6", "$or", "$rhs", "$lhs", "$eq", "$past", "$shared")}
     assert N.mutation_cell("mutate -mode inv -module \\big -cell $eq -port Y -portbit 0") == ("big", "$eq")
+
+
+ANTE_IL = """module \\chk
+  wire input 1 \\clk
+  wire \\en_o
+  wire width 8 \\out_o
+  wire $not_en
+  wire $eq
+  wire $or
+  wire \\guard
+  cell $logic_not $n1
+    parameter \\A_SIGNED 0
+    parameter \\A_WIDTH 1
+    parameter \\Y_WIDTH 1
+    connect \\A \\en_o
+    connect \\Y $not_en
+  end
+  cell $eq $e1
+    connect \\A \\out_o
+    connect \\B 8'10101010
+    connect \\Y $eq
+  end
+  cell $logic_or $o1
+    connect \\A $not_en
+    connect \\B $eq
+    connect \\Y $or
+  end
+  attribute \\src "chk.v:5.3-5.60"
+  cell $check \\a_guard
+    parameter \\FLAVOR "assert"
+    connect \\A $or
+    connect \\EN \\guard
+  end
+end
+"""
+
+
+def test_antecedent_covers_one_per_disjunct_in_the_same_model():
+    text, record = N.antecedent_covers(ANTE_IL, "chk.v:5.3-5.60")
+    assert record["disjuncts"] == ["$not_en", "$eq"]
+    assert [c["cover"] for c in record["covers"]] == ["vibeic_ante_cover0", "vibeic_ante_cover1"]
+    # cover0: every other disjunct ($eq) false, so `!en_o` alone decides; cover1: `!en_o` false (en_o raised).
+    assert "connect \\A { \\vibeic_ante_not1 }" in text and "connect \\A { \\vibeic_ante_not0 }" in text
+    assert text.count("cell $cover") == 2 and text.count("connect \\EN \\guard") == 3
+    assert text.rstrip().endswith("end") and text.index("cell $cover") < text.rindex("end")
+    assert N.antecedent_covers(ANTE_IL, "other.v:1.1-1.2")[0] is None
+    deck = N.antecedent_deck(Path("/w/antecedent.il"), "[options]\nmode prove\ndepth 30\n[engines]\nabc pdr\n")
+    assert "mode cover\ndepth 30\n" in deck and "\nsmtbmc yices\n" in deck
+    assert "chformal -assert -remove" in deck and "c:vibeic_ante_cover* %d" in deck
+
+
+def test_the_mutant_selector_is_held_for_the_whole_trace():
+    assert N.top_module("module \\big\nend\nattribute \\top 1\nmodule \\chk\nend\n") == "\\chk"
+    deck = N.control_deck(Path("/w/design.il"), "s", ["mutate a", "mutate b"], "[options]\nmode prove\n", "\\chk")
+    assert "delete -port chk/vibeic_mutsel\nsetundef -undriven -anyconst chk/vibeic_mutsel\n" in deck
+    assert deck.index("mutate b -ctrl") < deck.index("setundef -undriven -anyconst")
+
+
+COMPACT_IL = """module $pub@1067  # \\chk
+  wire $priv@1077  # $chk.sv:5$logic_or$7_Y
+  wire $pub@1078  # \\a_pair_EN
+  wire $pub@1080  # \\q
+  wire $pub@1081  # \\p
+  wire $priv@1090  # $not_q
+  attribute \\src "chk.sv:5.23-5.46"
+  cell $check $pub@1073  # \\a_pair
+    parameter \\FLAVOR "assert"
+    connect \\EN $pub@1078  # \\EN \\a_pair_EN
+    connect \\A $priv@1077  # \\A $chk.sv:5$logic_or$7_Y
+  end
+  cell $logic_or $priv@1076  # $chk.sv:5$logic_or$7
+    connect \\A $priv@1090  # \\A $not_q
+    connect \\B $pub@1081  # \\B \\p
+    connect \\Y $priv@1077  # \\Y $chk.sv:5$logic_or$7_Y
+  end
+end
+"""
+
+
+def test_antecedent_covers_read_a_compact_aliased_dump():
+    text, record = N.antecedent_covers(COMPACT_IL, "chk.sv:5.23-5.46")
+    assert record["disjuncts"] == ["$priv@1090", "$pub@1081"]
+    assert "connect \\EN $pub@1078" in text and text.count("cell $cover") == 2

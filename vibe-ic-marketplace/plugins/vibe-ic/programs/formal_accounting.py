@@ -400,8 +400,10 @@ def account(project: Path, tasks: list[dict], controls: dict | None = None) -> d
                 bound.append(binding)
                 if controls is not None and row["must_prove"]:
                     checked[binding["name"]] = controls.get(key) or {"falsified": False}
-                    if not checked[binding["name"]].get("falsified"):
-                        # No design mutant falsifies it: the proof says nothing about the design.
+                    control = checked[binding["name"]]
+                    if not control.get("falsified") or not (control.get("antecedent") or {}).get("reached"):
+                        # No design mutant falsifies it, or its antecedent is never reached:
+                        # the proof says nothing about the design.
                         state = "UNKNOWN"
             states.append(state)
         if not linked:
