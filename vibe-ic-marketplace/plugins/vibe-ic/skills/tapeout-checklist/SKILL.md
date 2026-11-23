@@ -45,8 +45,15 @@ core-side pin layers when LibreLane declares it. Review the per-net
 
 ## Captured rule — supply pads are spread around the ring, between signal pads
 
-Review the supply-pad placement of every pad-ring chip: power/ground pads must
-not sit together on one side. `flow_chip_inputs._spread_supply_pads` places each
+Review the supply-pad placement of every pad-ring chip against the condition the
+program applies. Supplies are spread only when the running LibreLane declares
+`PDN_CORE_RING_CONNECT_TO_PAD_LAYERS`, so the core ring connects to the supply
+pads' core-side pins; without it a spread order can cut the ground grid (rule
+above), and the program deliberately keeps main's order: every supply group, in
+order, at the end of the side whose pads are narrowest. On such an image, power
+and ground pads together on one side are the correct order, not a finding. When
+the setting is declared, power/ground pads must not sit together on one side:
+`flow_chip_inputs._spread_supply_pads` places each
 supply group (the core power/ground pair kept adjacent, the IO supply pads, each
 ring connector) on the side whose pads are narrowest so far, at evenly spaced
 positions between that side's signal pads, keeping the signal order. All supplies
