@@ -662,7 +662,8 @@ def _fake_ngspice(stop_at=None, aborted=False, status=0):
                     values.append(0.3 if 6e-9 < t < 7e-9 else 0.0)
             rows.append(" ".join(f"{x:.6g}" for x in [t, *values]))
         Path(wave[1]).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=status, stdout="tran simulation(s) aborted\n" if aborted else "", stderr="")
+        return SimpleNamespace(returncode=status, stdout="tran simulation(s) aborted\n" if aborted else f"No. of Data Rows : {len(rows)}\n",
+                               stderr="")
     return run
 
 
