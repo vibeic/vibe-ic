@@ -2453,3 +2453,25 @@ def test_core_ring_connects_only_the_supply_pads_core_side_pin_layers():
                                  "supply_connections": {"VSSD": "VGND", "VCCD": "VPWR", "VCCHIB": "VPWR"}},
               "u_pad_signal_0": {"master": "gpio", "power_connections": {"VCCD": "VPWR"}}}
     assert chip._core_side_supply_pin_layers(chosen, library, "VPWR", "VGND") == ["met3"]
+
+
+@pytest.mark.parametrize("knows,layers,expected", [
+    (False, ["met3"], None),          # the running LibreLane does not declare the variable: exactly main
+    (True, [], None),                 # no core-side supply pin layer found: exactly main
+    (True, ["met3"], ["met3"])])      # both: the core ring connects to those layers only
+def test_core_ring_pad_layer_setting_is_absent_unless_known_and_found(inputs, monkeypatch, knows, layers, expected):
+    import flow_pdn_current
+    project, config, native, _, _ = inputs
+    native.update(PDN_CORE_RING=True, PDN_CORE_RING_CONNECT_TO_PADS=True,
+                  PDN_CORE_RING_VOFFSET=1, PDN_CORE_RING_HOFFSET=1,
+                  PDN_CORE_RING_VWIDTH=1, PDN_CORE_RING_HWIDTH=1,
+                  PDN_CORE_RING_VSPACING=1, PDN_CORE_RING_HSPACING=1,
+                  PDN_VERTICAL_LAYER="met4", PDN_HORIZONTAL_LAYER="met5")
+    monkeypatch.chdir(project)
+    Path("retained.tcl").write_text("# retained PDN script\n")
+    monkeypatch.setattr(flow_pdn_current, "current_settings", lambda *args: {})
+    monkeypatch.setattr(chip, "_librelane_knows", lambda name: knows)
+    monkeypatch.setattr(chip, "_core_side_supply_pin_layers", lambda *args: list(layers))
+    result = chip.prepare(project, config)
+    assert result.get("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS") == expected
+    assert ("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS" in result) is (expected is not None)
