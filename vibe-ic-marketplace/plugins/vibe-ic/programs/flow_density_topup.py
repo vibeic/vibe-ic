@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import gzip
 import re
+import struct
 import subprocess
 import vibeic_temp as tempfile
 
@@ -13,7 +15,8 @@ from librelane.steps import Step, StepException
 from librelane.steps.klayout import Density
 from librelane.steps.magic import MagicStep
 
-from metal_fill_config_gen import build_metal_fill_config
+from metal_fill_config_gen import (_lef_routing_blocks, _lef_statements, build_metal_fill_config,
+                                   derive_metal_prefix, parse_manufacturing_grid_um)
 
 
 METRIC = "klayout__density_error__count"
@@ -38,6 +41,14 @@ _MAGIC_DENSITY_NUMBER = r"[-+]?\d+(?:\.\d+)?"
 
 
 def _magic_density_count(text, pdk):
+    return len(_magic_density_findings(text, pdk))
+
+
+def _magic_density_findings(text, pdk):
+    """Every native finding as (section, comparison, percent, tile or None).
+
+    The tile is the stepped window the helper reported the finding after;
+    None marks a whole-chip finding."""
     if pdk == "sky130A":
         stepped = global_layers = _MAGIC_DENSITY_SKY130
         rule_names, rule_suffix = {}, ""
@@ -69,23 +80,24 @@ def _magic_density_count(text, pdk):
         line = next(rows, "")
         return match
 
-    def finding(layer):
+    findings = []
+
+    def finding(layer, tile):
         if not line.startswith("***Error:"):
-            return 0
+            return
         label = re.escape(rule_names.get(layer, layer))
-        read(rf"\*\*\*Error: +{label} Density [<>] \d+%{rule_suffix}")
-        return 1
+        match = read(rf"\*\*\*Error: +{label} Density ([<>]) (\d+)%{rule_suffix}")
+        findings.append((layer, match[1], int(match[2]), tile))
 
     read(rf"Side adjustment = {_MAGIC_DENSITY_NUMBER}")
     read(rf"Top adjustment = {_MAGIC_DENSITY_NUMBER}")
-    count = 0
     tiles = None
     for layer in stepped:
         read(rf"{re.escape(layer)} Density:")
         observed = []
         for _ in range(int(header[1])):
             observed.append(read(rf"Tile \((\d+), (\d+)\): +{_MAGIC_DENSITY_NUMBER}").groups())
-            count += finding(layer)
+            finding(layer, tuple(int(v) for v in observed[-1]))
         if tiles is None:
             if len(set(observed)) != len(observed):
                 raise ValueError("duplicate native density tiles")
@@ -95,11 +107,11 @@ def _magic_density_count(text, pdk):
     read(r"Whole-chip \(global\) density results:")
     for layer in global_layers:
         read(rf"{re.escape(layer)} Density: {_MAGIC_DENSITY_NUMBER}")
-        count += finding(layer)
+        finding(layer, None)
     read(r"Done!")
     if line:
         raise ValueError("records after native density completion")
-    return count
+    return findings
 
 
 def check_magic_density(step, source, report, environment, **kwargs):
@@ -115,6 +127,141 @@ def check_magic_density(step, source, report, environment, **kwargs):
     except (OSError, ValueError) as exc:
         raise StepException("NOT_MEASURED: native Magic density report is incomplete or unmeasured") from exc
     return {MAGIC_METRIC: count}
+
+
+def gds_layer_datatypes(path):
+    """(layer, datatype) pairs carrying geometry in a GDS stream (plain or gzip)."""
+    opener = gzip.open if Path(path).read_bytes()[:2] == b"\x1f\x8b" else open
+    with opener(path, "rb") as stream:
+        data = stream.read()
+    pairs, layer, position = set(), None, 0
+    while position + 4 <= len(data):
+        size, kind = struct.unpack(">HB", data[position:position + 3])
+        if size < 4:
+            break
+        body = data[position + 4:position + size]
+        if kind == 0x0D:
+            layer = struct.unpack(">h", body[:2])[0]
+        elif kind in (0x0E, 0x16) and layer is not None:
+            pairs.add((layer, struct.unpack(">h", body[:2])[0]))
+        elif kind == 0x11:
+            layer = None
+        position += size
+    return pairs
+
+
+def drawn_layers(layer_map_text):
+    """Layer name (lower) -> (number, datatype) of the routed-net shapes."""
+    drawn = {}
+    for raw in layer_map_text.splitlines():
+        words = raw.split()
+        if len(words) != 4 or raw.lstrip().startswith("#"):
+            continue
+        if "NET" in words[1].upper().split(",") and words[2].isdigit() and words[3].isdigit():
+            drawn.setdefault(words[0].lower(), (int(words[2]), int(words[3])))
+    return drawn
+
+
+def techlef_fill_rules(text):
+    """Per routing layer: the width, area, spacing and density-window rules.
+
+    A layer missing any of them is left out: nothing is assumed for it."""
+    rules = {}
+    for name, body in _lef_routing_blocks(text).items():
+        found, base, wide = {}, [], []
+        for tokens, ended in _lef_statements(body):
+            field = tokens[0].upper()
+            numbers = []
+            for token in tokens[1:]:
+                try:
+                    numbers.append(float(token))
+                except ValueError:
+                    pass
+            if not ended:
+                continue
+            if field in ("WIDTH", "AREA", "DENSITYCHECKSTEP") and len(tokens) == 2 and numbers:
+                found[field] = numbers[0]
+            elif field == "DENSITYCHECKWINDOW" and len(tokens) == 3 and len(numbers) == 2:
+                found[field] = numbers
+            elif field == "SPACING" and numbers:
+                base.append(numbers[0])
+            elif field == "SPACINGTABLE" and len(tokens) > 1 and tokens[1].upper() == "PARALLELRUNLENGTH":
+                words = [token.upper() for token in tokens]
+                rows = [index for index, word in enumerate(words) if word == "WIDTH"]
+                for start, end in zip(rows, rows[1:] + [len(tokens)]):
+                    values = [float(token) for token in tokens[start + 1:end]]
+                    if len(values) < 2:
+                        continue
+                    if values[0] > 0:
+                        wide.append([values[0], max(values[1:])])
+                    else:
+                        base.append(max(values[1:]))
+        if base and {"WIDTH", "AREA", "DENSITYCHECKSTEP", "DENSITYCHECKWINDOW"} <= set(found):
+            rules[name.lower()] = {
+                "width_um": found["WIDTH"], "area_um2": found["AREA"], "space_um": max(base),
+                "wide_spacing_um": sorted(wide), "window_um": found["DENSITYCHECKWINDOW"],
+                "step_um": found["DENSITYCHECKSTEP"]}
+    return rules
+
+
+def metal_topup_layers(findings, layer_map_text, techlef_text, fill_types):
+    """Fill specs for every metal the native helper reports below its floor.
+
+    Section MET<n> is routing layer <stem><n> of the technology LEF. The fill
+    goes on the datatype the PDK fill generator already used on that layer
+    number, and only into the windows the helper reported (the whole die for a
+    whole-chip finding). A layer without a drawn mapping, a single fill
+    datatype or complete LEF rules is not topped up."""
+    stem = derive_metal_prefix(techlef_text)
+    rules = techlef_fill_rules(techlef_text)
+    drawn = drawn_layers(layer_map_text)
+    wanted = {}
+    for section, comparison, _percent, tile in findings:
+        match = re.fullmatch(r"MET(\d+)", section)
+        if comparison != "<" or not match or not stem:
+            continue
+        wanted.setdefault(f"{stem}{match[1]}".lower(), set()).add(tile)
+    layers = []
+    for name, tiles in sorted(wanted.items()):
+        if name not in rules or name not in drawn:
+            continue
+        number, datatype = drawn[name]
+        fill = {kind for layer, kind in fill_types if layer == number and kind != datatype}
+        if len(fill) != 1:
+            continue
+        spec = {"name": name, "layer": [number, datatype], "fill_datatype": fill.pop(), **rules[name]}
+        if None in tiles:
+            spec["whole_die"] = True
+        else:
+            spec["tiles"] = sorted(list(tile) for tile in tiles)
+        layers.append(spec)
+    return layers
+
+
+def placed_keepout_boxes(config, odb_path, spacing):
+    """Placed pad and macro boxes grown by `spacing` (um); fill stays out."""
+    import odb
+
+    database = odb.dbDatabase.create()
+    odb.read_db(database, str(odb_path))
+    block = database.getChip().getBlock()
+    dbu = block.getDbUnitsPerMicron()
+    pad_masters = set()
+    for path in config.get("PAD_LEFS") or []:
+        pad_masters.update(re.findall(r"^\s*MACRO\s+(\S+)", Path(str(path)).read_text(), re.M))
+    boxes, pads = [], False
+    for instance in block.getInsts():
+        master = instance.getMaster()
+        is_pad = master.isPad() or master.getName() in pad_masters
+        if not (is_pad or master.isBlock()):
+            continue
+        if not instance.isPlaced():
+            raise StepException("NOT_MEASURED: a protected pad or macro has no placement")
+        pads |= is_pad
+        box = instance.getBBox()
+        boxes.append([box.xMin() / dbu - spacing, box.yMin() / dbu - spacing,
+                      box.xMax() / dbu + spacing, box.yMax() / dbu + spacing])
+    return sorted(boxes), pads, block
 
 
 @Step.factory.register()
@@ -136,8 +283,6 @@ class MagicDensity(Density):
 
 def fill_config(config, odb_path):
     """Keep the published recipe's PDK rules and placed pad/macro exclusions."""
-    import odb
-
     layer_map = config.get("KLAYOUT_DEF_LAYER_MAP")
     tech = config.get("TECH_LEFS") or {}
     deck = config.get("KLAYOUT_DENSITY_RUNSET")
@@ -151,26 +296,9 @@ def fill_config(config, odb_path):
         "\n".join(path.read_text() for path in deck_files))
     if not result or result["_derivation"]["density_floor_pct"] is None:
         raise StepException("NOT_MEASURED: no PDK density floor could be derived")
-    database = odb.dbDatabase.create()
-    odb.read_db(database, str(odb_path))
-    block = database.getChip().getBlock()
-    dbu = block.getDbUnitsPerMicron()
     spacing = max(layer["space_to_metal"] for layer in result["layers"])
-    pad_masters = set()
-    for path in config.get("PAD_LEFS") or []:
-        pad_masters.update(re.findall(r"^\s*MACRO\s+(\S+)", Path(str(path)).read_text(), re.M))
-    boxes, pads = [], False
-    for instance in block.getInsts():
-        master = instance.getMaster()
-        is_pad = master.isPad() or master.getName() in pad_masters
-        if not (is_pad or master.isBlock()):
-            continue
-        if not instance.isPlaced():
-            raise StepException("NOT_MEASURED: a protected pad or macro has no placement")
-        pads |= is_pad
-        box = instance.getBBox()
-        boxes.append([box.xMin() / dbu - spacing, box.yMin() / dbu - spacing,
-                      box.xMax() / dbu + spacing, box.yMax() / dbu + spacing])
+    boxes, pads, block = placed_keepout_boxes(config, odb_path, spacing)
+    dbu = block.getDbUnitsPerMicron()
     result["keepout_boxes_um"] = sorted(boxes)
     if pads:
         die, core = block.getDieArea(), block.getCoreArea()
@@ -259,5 +387,48 @@ class DensityTopUp(Density):
         if not output.is_file() or not output.stat().st_size:
             raise StepException("NOT_MEASURED: native fill merge left no combined GDS")
         report = work / "density.log"
+        metrics = check_magic_density(self, output, report, environment, **kwargs)
+        if metrics[MAGIC_METRIC]:
+            topped = self.top_up_metals(state_in, output, pattern, report, environment, **kwargs)
+            if topped is not None:
+                return topped
+        return {DesignFormat.GDS: NativePath(str(output))}, metrics
+
+    def top_up_metals(self, state_in, filled, pattern, report, environment, **kwargs):
+        """Fill the metal windows the PDK generator left below the native floor.
+
+        The PDK generator keeps its slots well clear of routing; the room it
+        leaves between routes is still legal at the technology's own minimum
+        width, area and spacing. Returns None when no metal finding can be
+        topped up from the PDK's declared rules, so the generator's result
+        stands as measured."""
+        layer_map, tech = self.config.get("KLAYOUT_DEF_LAYER_MAP"), self.config.get("TECH_LEFS") or {}
+        findings = _magic_density_findings(report.read_text(), self.config.get("PDK"))
+        if not layer_map or not tech or state_in.get(DesignFormat.ODB) is None:
+            return None
+        techlef = "\n".join(Path(str(path)).read_text() for path in tech.values())
+        layers = metal_topup_layers(findings, Path(str(layer_map)).read_text(), techlef,
+                                    gds_layer_datatypes(pattern))
+        grid = parse_manufacturing_grid_um(techlef)
+        if not layers or not grid:
+            return None
+        spacing = max(max([layer["space_um"], *(s for _, s in layer["wide_spacing_um"])])
+                      for layer in layers)
+        boxes, _, _ = placed_keepout_boxes(self.config, state_in[DesignFormat.ODB], spacing)
+        for layer in layers:
+            layer["keepout_boxes_um"] = boxes
+        work = Path(self.step_dir) / "topup"
+        work.mkdir(exist_ok=True)
+        name = self.config["DESIGN_NAME"]
+        config_path, output, fill_report = work / "config.json", work / f"{name}.gds", work / "fill_report.json"
+        config_path.write_text(json.dumps({"mfg_grid_um": grid, "layers": layers}, indent=2) + "\n")
+        output.unlink(missing_ok=True)
+        fill_report.unlink(missing_ok=True)
+        environment = {**environment, "TOPUP_GDS": str(filled), "TOPUP_CONFIG": str(config_path),
+                       "TOPUP_OUT": str(output), "TOPUP_REPORT": str(fill_report), "TOPUP_CELL": name}
+        script = Path(__file__).resolve().parent / "klayout_metal_topup.py"
+        self.run_pya_script(["python3", str(script)], log_to=work / "topup.log", env=environment, **kwargs)
+        if not output.is_file() or not output.stat().st_size or not fill_report.is_file():
+            raise StepException("NOT_MEASURED: metal top-up left no layout or report")
         return {DesignFormat.GDS: NativePath(str(output))}, check_magic_density(
-            self, output, report, environment, **kwargs)
+            self, output, work / "density.log", environment, **kwargs)

@@ -2,6 +2,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -63,6 +64,9 @@ def driver(tmp_path):
 
         def run_magic(self, *args, **kwargs):
             return density.DensityTopUp.run_magic(self, *args, **kwargs)
+
+        def top_up_metals(self, *args, **kwargs):
+            return density.DensityTopUp.top_up_metals(self, *args, **kwargs)
 
         def extract_env(self, kwargs):
             return kwargs, os.environ.copy()
@@ -374,3 +378,170 @@ def test_density_rejects_orphan_findings_and_indented_duplicate_headers(driver, 
     write_report(prefix + REPORT + "Done!\n")
     with pytest.raises(StepException, match="incomplete or unmeasured"):
         density.MagicDensity.run(step, state)
+
+
+SKY130_LIKE_TLEF = """
+MANUFACTURINGGRID 0.005 ;
+LAYER li1
+  TYPE ROUTING ;
+  WIDTH 0.17 ;
+  SPACING 0.17 ;
+  AREA 0.0561 ;
+END li1
+LAYER met1
+  TYPE ROUTING ;
+  WIDTH 0.14 ;
+  SPACINGTABLE
+     PARALLELRUNLENGTH 0
+     WIDTH 0 0.14
+     WIDTH 3 0.28 ;
+  AREA 0.083 ;
+  DENSITYCHECKWINDOW 700 700 ;
+  DENSITYCHECKSTEP 70 ;
+END met1
+LAYER met2
+  TYPE ROUTING ;
+  WIDTH 0.14 ;
+  SPACINGTABLE
+     PARALLELRUNLENGTH 0
+     WIDTH 0 0.14
+     WIDTH 3 0.28 ;
+  AREA 0.0676 ;
+  DENSITYCHECKWINDOW 700 700 ;
+  DENSITYCHECKSTEP 70 ;
+END met2
+LAYER met3
+  TYPE ROUTING ;
+  WIDTH 0.3 ;
+  SPACING 0.3 ;
+  AREA 0.24 ;
+END met3
+"""
+
+SKY130_LIKE_MAP = """
+met1    LEFPIN,NET,SPNET,PIN,VIA 68  20
+met1    LEFPIN,PIN               68  16
+met2    LEFPIN,NET,SPNET,PIN,VIA 69  20
+met3    LEFPIN,NET,SPNET,PIN,VIA 70  20
+"""
+
+
+def metal_report(failures, whole=()):
+    """Native report with MET<n> findings at the given tiles."""
+    layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
+    tiles = [(x, 0) for x in range(3)]
+    rows = [f"Stepped area density results (total tiles = {len(tiles)}):",
+            "Side adjustment = 1.000", "Top adjustment = 1.000"]
+    for layer in layers:
+        rows.append(f"{layer} Density:")
+        for tile in tiles:
+            low = (layer, tile) in failures
+            rows.append(f"Tile ({tile[0]}, {tile[1]}):   " + ("0.330" if low else "0.500"))
+            if low:
+                rows.append(f"***Error:  {layer} Density < 35%")
+    rows.append("Whole-chip (global) density results:")
+    for layer in layers:
+        rows.append(f"{layer} Density: " + ("0.300" if layer in whole else "0.500"))
+        if layer in whole:
+            rows.append(f"***Error:  {layer} Density < 35%")
+    return "\n".join(rows) + "\nDone!\n"
+
+
+def test_native_findings_keep_section_floor_and_window():
+    text = metal_report({("MET2", (1, 0)), ("MET2", (2, 0))}, whole=("MET1",))
+    assert density._magic_density_findings(text, "sky130A") == [
+        ("MET2", "<", 35, (1, 0)), ("MET2", "<", 35, (2, 0)), ("MET1", "<", 35, None)]
+    assert density._magic_density_count(text, "sky130A") == 3
+
+
+def test_techlef_fill_rules_read_minimum_width_area_spacing_and_density_window():
+    rules = density.techlef_fill_rules(SKY130_LIKE_TLEF)
+    assert rules["met1"] == {"width_um": 0.14, "area_um2": 0.083, "space_um": 0.14,
+                             "wide_spacing_um": [[3.0, 0.28]], "window_um": [700.0, 700.0],
+                             "step_um": 70.0}
+    assert rules["met2"]["area_um2"] == 0.0676
+    # No declared density window: nothing is assumed for the layer.
+    assert "met3" not in rules and "li1" not in rules
+
+
+def gds_bytes(pairs):
+    record = lambda kind, data_type, body=b"": struct.pack(">HBB", 4 + len(body), kind, data_type) + body
+    out = record(0x00, 0x02, struct.pack(">h", 600))
+    for layer, data_type in pairs:
+        out += (record(0x08, 0x00) + record(0x0D, 0x02, struct.pack(">h", layer))
+                + record(0x0E, 0x02, struct.pack(">h", data_type))
+                + record(0x10, 0x03, struct.pack(">10i", *([0] * 10))) + record(0x11, 0x00))
+    return out + record(0x04, 0x00)
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_gds_layer_datatypes_read_plain_and_gzip_streams(tmp_path, compressed):
+    data = gds_bytes([(68, 99), (69, 99), (68, 99)])
+    path = tmp_path / ("p.gds.gz" if compressed else "p.gds")
+    path.write_bytes(gzip.compress(data) if compressed else data)
+    assert density.gds_layer_datatypes(path) == {(68, 99), (69, 99)}
+
+
+def test_metal_topup_layers_fill_reported_windows_on_generator_datatype():
+    findings = [("MET2", "<", 35, (25, 3)), ("MET2", "<", 35, (24, 3)), ("MET1", "<", 35, None),
+                ("FOM", "<", 33, (1, 1)), ("MET3", "<", 35, (0, 0))]
+    layers = density.metal_topup_layers(findings, SKY130_LIKE_MAP, SKY130_LIKE_TLEF,
+                                        {(68, 99), (69, 99), (65, 99)})
+    assert [layer["name"] for layer in layers] == ["met1", "met2"]
+    met1, met2 = layers
+    assert met1["whole_die"] and "tiles" not in met1
+    assert met2["tiles"] == [[24, 3], [25, 3]]
+    assert met2["layer"] == [69, 20] and met2["fill_datatype"] == 99
+    assert met2["space_um"] == 0.14 and met2["wide_spacing_um"] == [[3.0, 0.28]]
+    # A generator that left no single fill datatype on the layer: no top-up.
+    assert density.metal_topup_layers(findings, SKY130_LIKE_MAP, SKY130_LIKE_TLEF,
+                                      {(69, 99), (69, 98)}) == []
+
+
+def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_path, monkeypatch):
+    step, state, _ = driver
+    tlef, layer_map = tmp_path / "tech.tlef", tmp_path / "layers.map"
+    tlef.write_text(SKY130_LIKE_TLEF)
+    layer_map.write_text(SKY130_LIKE_MAP)
+    step.config = {**step.config, "TECH_LEFS": {"nom_*": str(tlef)}, "KLAYOUT_DEF_LAYER_MAP": str(layer_map)}
+    odb_path = tmp_path / "unit.odb"
+    odb_path.write_bytes(b"odb")
+    state = State({DesignFormat.GDS: state[DesignFormat.GDS], DesignFormat.ODB: NativePath(str(odb_path))},
+                  metrics={density.MAGIC_METRIC: 2})
+    helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
+    (helpers / "check_density.py").write_text(
+        "import pathlib, sys\n"
+        "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
+        f"print({metal_report({('MET2', (1, 0))})!r} if data == b'layoutpattern' else {metal_report(set())!r})\n")
+    monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
+    monkeypatch.setattr(density, "placed_keepout_boxes", lambda config, path, spacing: ([[0, 0, 1, 1]], True, None))
+    seen = {}
+
+    def run_pya_script(command, log_to, env, **kwargs):
+        seen.update(json.loads(Path(env["TOPUP_CONFIG"]).read_text()))
+        assert Path(command[-1]).name == "klayout_metal_topup.py"
+        Path(env["TOPUP_OUT"]).write_bytes(Path(env["TOPUP_GDS"]).read_bytes() + b"topup")
+        Path(env["TOPUP_REPORT"]).write_text("{}\n")
+        Path(log_to).write_text("top-up test double\n")
+        return {"returncode": 0}
+
+    step.run_pya_script = run_pya_script
+    views, metrics = density.DensityTopUp.run(step, state)
+    adopted = Path(str(views[DesignFormat.GDS]))
+    assert adopted.read_bytes() == b"layoutpatterntopup"
+    assert adopted.parent == Path(step.step_dir) / "topup"
+    assert metrics == {density.MAGIC_METRIC: 0}
+    assert seen["mfg_grid_um"] == 0.005
+    (layer,) = seen["layers"]
+    assert layer["name"] == "met2" and layer["tiles"] == [[1, 0]]
+    assert layer["keepout_boxes_um"] == [[0, 0, 1, 1]]
+    assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
+    assert (Path(step.step_dir) / "topup/density.log").is_file()
+
+
+def test_magic_without_metal_rules_keeps_generator_result(driver, monkeypatch):
+    step, state, report = driver
+    report(native_density_report(2) + "Done!\n")
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
