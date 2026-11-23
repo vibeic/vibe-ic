@@ -27,7 +27,7 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_in": "sin", "scan_out": "sout", "scan_enable": "shift", "clock": "clk"}],
-        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}, "functional_values": {"shift": 0}}}}))
     if declared is not None:
         (docs / "L22_VERIFICATION_PLAN.json").write_text(json.dumps({"fields": {"coverage_goals": [{
             "name": "Stuck-at fault coverage", "target_pct": declared, "signoff_gate": True}]}}))
