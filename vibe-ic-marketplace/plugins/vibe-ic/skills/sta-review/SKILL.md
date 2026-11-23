@@ -815,10 +815,12 @@ driver). The repair loop acts on every victim the judge fails on any basis it
 decides with, Liberty included; a basis the judge cannot use stops the loop with
 its reason on the row.
 
-## Captured rule — black-boxed IO-ring fillers do not untime a corner
+## Captured rule — OpenSTA black boxes leave their corners untimed
 
-A module OpenSTA black-boxes untimes its corner (NOT_MEASURED), except a master
-named exactly in the step's own `PAD_FILLERS`: ring spacers with an empty model
-and no Liberty carry no timing arc (`timing_corner_coverage.py`). Any other black
-box, alone or beside fillers, still untimes the corner. Never add a module to
-`PAD_FILLERS` to time a corner.
+An unresolved OpenSTA link diagnostic leaves its corner NOT_MEASURED. The
+placed LEF master and the PDK's filler lists describe physical implementation.
+Safety requires checking every instance of the master in the netlist OpenSTA
+linked, including instances omitted from the warning. The current reader
+preserves the warning. Final electrical analysis requires a completed native
+link log and finite setup slack for each planned corner. Any measured electrical
+violation still determines FAIL.
