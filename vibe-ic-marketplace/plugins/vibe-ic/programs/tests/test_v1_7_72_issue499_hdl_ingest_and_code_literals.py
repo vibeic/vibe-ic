@@ -384,7 +384,7 @@ def _run(prog: str, *args: str) -> subprocess.CompletedProcess:
 def dropped_doc_project(tmp_path_factory) -> Path:
     proj = _project_with_unreadable_document(
         tmp_path_factory.mktemp("dropped"))
-    _run("phase1_one_shot_runner.py", str(proj), "--ic-name", "widget")
+    _phase1(proj)
     return proj
 
 
@@ -426,7 +426,7 @@ def test_vacuous_pass_survives_when_the_input_was_fully_read(
     # owner route rule 2026-09-28 (ICROUTE)
     from _route_fixture import stage_owner_route
     stage_owner_route(proj, "ic")
-    _run("phase1_one_shot_runner.py", str(proj), "--ic-name", "widget")
+    _phase1(proj)
     assert II.input_fully_read(proj) is True
 
     r = _run(f"{gate}.py", str(proj))
@@ -534,7 +534,9 @@ def _phase1(proj: Path) -> None:
     # owner route rule 2026-09-28 (ICROUTE)
     from _route_fixture import stage_owner_route
     stage_owner_route(proj, "ic")
-    _run("phase1_one_shot_runner.py", str(proj), "--ic-name", "widget")
+    result = _run("phase1_one_shot_runner.py", str(proj),
+                  "--ic-name", "widget", "--mode", "docs", "--route", "ic")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _l(proj: Path, name: str) -> dict:
