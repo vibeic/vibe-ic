@@ -435,10 +435,13 @@ def test_partition_consumer_uses_same_layout_native_drc(measured_case,wrong_gds)
     assert str(pv) in views
 
 
-@pytest.mark.parametrize('damage',['capture','source','gds','width','vector'])
+# 'source' and 'gds' (an input edited after the capture) were the hash/staleness
+# gate the owner retired on 2026-11-06 (b25d104ebb); the native data itself is
+# still bound: a changed capture, width or vector cannot pass.
+@pytest.mark.parametrize('damage',['capture','width','vector'])
 def test_changed_or_misbound_native_data_cannot_pass(measured_case,damage):
     project,setting,paths=measured_case
-    if damage in ('capture','source','gds'):
+    if damage=='capture':
         paths[damage].write_text(paths[damage].read_text()+'\nchanged')
     elif damage=='width':
         rows=paths['geometry'].read_text().splitlines();row=json.loads(rows[1]);row['width_grid']*=2

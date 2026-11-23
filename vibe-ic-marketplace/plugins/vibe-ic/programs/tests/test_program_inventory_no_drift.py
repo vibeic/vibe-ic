@@ -123,8 +123,11 @@ def test_the_artefact_ships_no_list_of_program_names():
         f"{len(leaked)} program name(s) leaked into the inventory artefact, "
         f"which makes them read as referenced by every name-searching wiring "
         f"detector: {leaked[:8]}")
-    # non-vacuity: the probe must have had a real population to search.
-    assert len(list(GEN.parent.glob("*.py"))) > 1000, "the stem probe found no corpus"
+    # non-vacuity: the probe searched the program directory itself (it holds the
+    # generator) and found programs other than the generator. Drift of the exact
+    # count is the consistency tests' job, so no fixed corpus size is asserted.
+    probed = set(GEN.parent.glob("*.py"))
+    assert GEN in probed and len(probed) > 1, "the stem probe found no corpus"
 
 
 @pytest.mark.consistency

@@ -143,7 +143,7 @@ def test_closed_world_hands_off_unaccounted_sentences(tmp_path, sentence, entry)
         _assert_handoff_stages_author_inputs_only(tmp_path, before, result)
     else:
         assert_program_candidate(result, prompt)
-        assert Path(result.output_files[0]).read_text() == K.synth(_KMAP_2IN, 'chip_top')
+        assert Path(result.output_files[0]).read_text() == K.synth(_KMAP_2IN, 'TopModule')
 
 
 @pytest.mark.parametrize('sentence', [
@@ -174,7 +174,7 @@ def test_closed_world_complete_interface_and_function_keep_exact_rtl(tmp_path):
     source.write_text(_KMAP_2IN)
     result = runner.step_rtl_gen(ordinary, '__neutral_logic__', force_regen=True)
     assert result.status == 'PASS', result.detail
-    assert Path(result.output_files[0]).read_text() == K.synth(_KMAP_2IN, 'chip_top')
+    assert Path(result.output_files[0]).read_text() == K.synth(_KMAP_2IN, 'TopModule')
 
 
 @pytest.mark.parametrize('extra', [
