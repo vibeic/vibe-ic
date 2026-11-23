@@ -208,6 +208,7 @@ FILLER_PORTS = {"VSSA": [("met4", (0, 0, 1, 1)), ("met5", (0, 2, 1, 3))]}
         ("truncated-tech-lef", "interleave"),
         ("duplicate-tech-layer", "interleave"),
         ("empty-port-geometry", "empty or non-finite"),
+        ("duplicated-port-geometry", "duplicate LEF port geometry"),
         ("nan-port-coordinate", "empty or non-finite"),
         ("nan-filler-width", "no valid LEF width"),
     ],
@@ -242,6 +243,8 @@ def test_incomplete_input_cannot_erase_a_ring_track(tmp_path, case, detail):
         tech_lef = tech_lef.replace("met5", "met4")
     elif case == "empty-port-geometry":
         ports = {**ports, "VDDA": []}
+    elif case == "duplicated-port-geometry":
+        ports = {**ports, "VSSA": [*ports["VSSA"], ports["VSSA"][0]]}
     elif case == "nan-port-coordinate":
         ports = {"VSSA": [("met4", (0, 0, float("nan"), 1))]}
     elif case == "nan-filler-width":

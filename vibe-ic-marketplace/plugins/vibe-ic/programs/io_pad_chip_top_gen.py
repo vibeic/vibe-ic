@@ -1615,6 +1615,8 @@ def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
     for rail, ports in filler_ports.items():
         if not ports or any(not all(math.isfinite(value) for value in rect) for _, rect in ports):
             raise Refusal("RING_TRACKS_UNMEASURED", f"{filler}.{rail} has empty or non-finite LEF geometry")
+        if len(set(ports)) != len(ports):
+            raise Refusal("RING_TRACKS_UNMEASURED", f"{filler}.{rail} has duplicate LEF port geometry")
     if filler not in sizes or not math.isfinite(sizes[filler][0]) or sizes[filler][0] <= 0:
         raise Refusal("RING_TRACKS_UNMEASURED", f"{filler} has no valid LEF width")
     if not gds_paths:
