@@ -352,3 +352,32 @@ def test_implemented_cdc_clock_ancestry_uses_native_library_latch(tmp_path, kind
         assert model.root(bit) == bit
         assert model.root(bit, clock=True) == model.ports["clk_i"][1][0]
         assert native.reg_crossing_findings(model, calibrate=False) == []
+
+
+@pytest.mark.parametrize(("source", "detail"), [
+    (None, "No such file"),
+    ("", "Expecting value"),
+    ('{"modules":', "Expecting value"),
+    ('{"modules":{"other":{"ports":{},"cells":{},"netnames":{}}}}', "unit"),
+    ('{"modules":{"unit":{}}}', "ports"),
+    ('{"modules":{"unit":{"ports":{"a":{"direction":"input","bits":[NaN]}},'
+     '"cells":{},"netnames":{}}}}', "NaN"),
+    ('{"modules":{"unit":{"ports":{},"cells":{"capture":{}},"cells":{},'
+     '"netnames":{}}}}', "duplicate member 'cells'"),
+])
+def test_cdc_loader_refuses_missing_or_invalid_native_graph(tmp_path, source, detail):
+    import _cdc_netlist as native
+
+    path = tmp_path / "graph.json"
+    if source is not None:
+        path.write_text(source)
+    with pytest.raises(native.Refusal, match=detail):
+        native.load(path, "unit")
+
+
+def test_cdc_loader_accepts_a_complete_combinational_graph(tmp_path):
+    import _cdc_netlist as native
+
+    path = tmp_path / "graph.json"
+    path.write_text('{"modules":{"unit":{"ports":{},"cells":{},"netnames":{}}}}')
+    assert native.load(path, "unit").flops == []

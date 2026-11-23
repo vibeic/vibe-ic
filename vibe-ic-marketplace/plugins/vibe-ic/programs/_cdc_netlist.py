@@ -600,8 +600,20 @@ def _aload_binary_value(nl: Netlist, bits: List[object],
 
 def load(path: Path, top: Optional[str] = None) -> Netlist:
     """Read a Yosys JSON netlist (JsonHeader shape) into the CDC model."""
+    def unique_members(pairs):
+        members = {}
+        for key, value in pairs:
+            if key in members:
+                raise ValueError(f"duplicate member {key!r}")
+            members[key] = value
+        return members
+
+    def reject_constant(token):
+        raise ValueError(f"invalid JSON constant {token}")
+
     try:
-        doc = json.loads(Path(path).read_text())
+        doc = json.loads(Path(path).read_text(), object_pairs_hook=unique_members,
+                         parse_constant=reject_constant)
     except (OSError, ValueError) as exc:
         raise Refusal("CDC_NETLIST_UNREADABLE", f"{path}: {exc}") from exc
     mods = doc.get("modules") if isinstance(doc, dict) else None
@@ -619,6 +631,9 @@ def load(path: Path, top: Optional[str] = None) -> Netlist:
     if top not in mods:
         raise Refusal("CDC_NETLIST_TOP_MISSING", f"{path}: {top}")
     mod = mods[top]
+    for field in ("ports", "cells", "netnames"):
+        if not isinstance(mod, dict) or not isinstance(mod.get(field), dict):
+            raise Refusal("CDC_NETLIST_UNREADABLE", f"{path}: missing or invalid {field} for {top}")
     ports = {n: (p.get("direction", ""), list(p.get("bits", [])))
              for n, p in mod.get("ports", {}).items()}
     names: Dict[object, str] = {}
