@@ -66,6 +66,38 @@ def parse_process_limits(text: str) -> dict:
     return dict(rules)
 
 
+def parse_device_ratings(text: str) -> dict:
+    """Body current-density ratings the PDK states in its own device sections.
+
+    SG13G2 process spec 2.8 Rppd "Max. Current Density IMRPPD mA/um 1.2 11
+    years @105C", 2.9 Rhigh IMRHIGH 0.6, and 2.7 Rsil "is limited by
+    contacts". Keyed by the section's device name (the PDK's model name)."""
+    ratings={};section=None
+    for line in text.splitlines():
+        title=re.match(r'^\s*2\.\d+\s+([A-Za-z][\w-]*)\s*$',line)
+        if title:
+            section=title.group(1).lower();continue
+        row=re.search(r'Max\.\s*Current Density\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+([\d.]+)\s+(\d+)\s*years\s*@\s*(\d+)',line)
+        if section and row:
+            ratings[section]={'symbol':row[1],'unit':'mA/\u00b5m','value':row[2],'years':row[3],
+                              'temperature_c':row[4],'source_row':line.strip()}
+        elif section and re.search(r'Max\.\s*Current Density\s+is limited by contacts',line):
+            ratings[section]={'limited_by':'contacts','source_row':line.strip()}
+    return ratings
+
+
+def rated_resistor_bodies(spice_text: str, ratings: dict) -> dict:
+    """Extracted device instances whose model the PDK rates for body current."""
+    found={}
+    for line in __import__('_analog_a8_extraction_wrapper').logical_lines(spice_text):
+        parts=line.split()
+        if not parts or not parts[0].lower().startswith('x'):continue
+        model=[p for p in parts if '=' not in p][-1].lower()
+        if model in ratings:
+            entry=found.setdefault(model,{'count':0,'rating':ratings[model]});entry['count']+=1
+    return found
+
+
 def process_rating_context(text: str) -> dict:
     """Retain the table's stated rating, without deriving a derating law."""
     body=text.split('2.15 Maximum Current Densities',1)[-1].split('2.16 Layer Thickness',1)[0]
@@ -851,7 +883,8 @@ def mos_stress(source: str, topology: dict, block: str, raw: str,
 
 
 def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known: set,
-               block: str|None=None, rating_context: dict|None=None) -> tuple[dict,dict]:
+               block: str|None=None, rating_context: dict|None=None,
+               device_ratings: dict|None=None) -> tuple[dict,dict]:
     """Grade one native case against the source current-density table.
 
     The table is SG13G2 process spec 2.15 "Maximum Current Densities (11 years
@@ -1183,6 +1216,12 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             else 'NOT_MEASURED')
     workload_detail=None if covered else '; '.join(rule.get('not_covered_because') or [])
 
+    # The PDK also rates resistor bodies (current per um of width). Until a
+    # body's own current is graded, a case holding such a body cannot PASS.
+    bodies=rated_resistor_bodies(raw.read_text(),device_ratings or {})
+    ungraded={m:b for m,b in bodies.items() if 'value' in b['rating']}
+    if ungraded and status=='PASS':
+        status='NOT_MEASURED'
     completion_gap = None
     try:
         roles={}
@@ -1233,6 +1272,10 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         completion_gap = str(exc)
         roles={};feeds={};feed_ranges={};rail_vectors={};stress={};supply_stats={}
     return {'status':status,'numeric_status':numeric_status,'measurement_status':'PASS',
+            'resistor_bodies':bodies,
+            **({'detail':'resistor bodies the PDK rates are not graded: '+', '.join(
+                f"{m} x{b['count']} ({b['rating']['symbol']} {b['rating']['value']} mA/\u00b5m)"
+                for m,b in sorted(ungraded.items()))} if ungraded else {}),
             'receipt':str(receipt_path),'graded_segments':len(results),
             'violations':[r for r in results if r['status']=='FAIL'],
             'interconnect_results':results,'provenance_gap':completion_gap,
@@ -1334,6 +1377,7 @@ def run(project: Path, block: str, setting: dict, *, container: str='', output_d
         document,extraction_views=_limit_document_text(pdf,work)
         views.update(extraction_views)
         limits=parse_process_limits(document)
+        device_ratings=parse_device_ratings(document)
         rating=process_rating_context(document)
         if rating:rating.update(source_pdf=str(pdf))
         technology,source_views=read_technology(project,setting.get('magic_tech'),container,work)
@@ -1342,7 +1386,8 @@ def run(project: Path, block: str, setting: dict, *, container: str='', output_d
         if not aliases:raise ValueError('native material mapping absent')
         for item in setting.get('cases') or []:
             try:
-                case,bound=grade_case(project,item,limits,aliases,known,block=block,rating_context=rating)
+                case,bound=grade_case(project,item,limits,aliases,known,block=block,rating_context=rating,
+                                      device_ratings=device_ratings)
                 views.update(bound);case['name']=item.get('name',Path(item.get('receipt','')).parent.name);cases.append(case)
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 cases.append({'status':'NOT_MEASURED','name':item.get('name'),'detail':str(exc)})

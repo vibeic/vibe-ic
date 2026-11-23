@@ -818,3 +818,29 @@ def test_rev2_case_bench_must_be_the_bench_the_producer_ran(measured_case):
     setting['testbench']=str(put(Path(rec['deck']).parent/'bench_short.sp',
                                  '* substituted\nxdut a b unit\n.tran .001 2\n.end\n'))
     assert grade(project,setting)[0]['status']!='PASS'
+
+
+DEVICES='''2.7   Rsil
+Max. Current Density          is limited by contacts, please refer chapter 2.9
+2.8   Rppd
+Max. Current Density         IMRPPD       mA/μm                     1.2            11 years @105°C
+2.9   Rhigh
+Max. Current Density         IMRHIGH        mA/μm                        0.6            11 years @105°C
+'''
+
+
+def test_pdk_rated_resistor_bodies_keep_a_case_from_passing(measured_case):
+    project,setting,paths=measured_case
+    ratings=em.parse_device_ratings(DEVICES)
+    assert ratings['rppd']['value']=='1.2' and ratings['rhigh']['symbol']=='IMRHIGH'
+    assert ratings['rsil']=={'limited_by':'contacts','source_row':ratings['rsil']['source_row']}
+    aliases,known=em.material_map(TECH)
+    def grade_with_bodies():
+        return em.grade_case(project,setting,em.parse_process_limits(TABLE),aliases,known,block='unit',
+                             rating_context=em.process_rating_context(TABLE),device_ratings=ratings)[0]
+    assert grade_with_bodies()['status']=='PASS'  # no rated body in this extraction
+    raw=Path(setting['spice']);raw.write_text(raw.read_text().replace(
+        '.ends unit__em','Xr1 a b b rppd w=0.5u l=2u\n.ends unit__em'))
+    result=grade_with_bodies()
+    assert result['status']=='NOT_MEASURED' and result['numeric_status']=='PASS'
+    assert result['resistor_bodies']['rppd']['count']==1 and 'IMRPPD 1.2' in result['detail']
