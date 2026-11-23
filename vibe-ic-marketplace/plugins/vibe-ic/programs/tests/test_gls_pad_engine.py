@@ -131,3 +131,32 @@ def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeyp
     assert result['metrics']['gls_failures'] == 0
     assert all(r['name'] == 'Icarus.GLS' and r['status'] == 'PASS' for r in result['native_steps'])
     assert 'Verilator simulation not run' in result['detail']
+
+
+def test_the_gls_row_names_what_discovery_left_out(tmp_path, monkeypatch):
+    # Leaving a file out of the suite is a decision about the population the
+    # row judges; the row states it with the exact paths (detail and workload.json).
+    _, _, trace = _replayed_after_release(tmp_path)
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); assign y=a; endmodule')
+
+    def simulate(project, directory, tool, commands, *, state, config):
+        rows = [{'name': 'Icarus.GLS', 'testbench': b, 'status': 'PASS', 'ran': True, 'exit_code': 0,
+                 'compile_exit_code': 0, 'tests': 1, 'passed': 1} for b in tool['testbenches']]
+        return {'metrics': {'gls_failures': 0, 'sdf_delays_applied': 20, 'sdf_annotation_errors': 0},
+                'reports': [], 'tool_seconds': 0, 'exit_code': 0, 'native_steps': rows}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', simulate)
+    result = gls_workload.run(tmp_path, tmp_path, {}, Commands(tmp_path),
+        state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}}, config={'DESIGN_NAME': 'chip'})
+    assert str(trace) in result['detail'] and 'left out 1 file(s)' in result['detail']
+    summary = json.loads((tmp_path / 'workload.json').read_text())
+    assert summary['discovery_left_out'] == [str(trace)]
+    assert all(r['testbench'] != str(trace) for r in result['native_steps'])
+
+
+def test_explicit_benches_leave_nothing_out(tmp_path):
+    from flow_native_adapters import testbenches_left_out
+    _replayed_after_release(tmp_path)
+    assert testbenches_left_out(tmp_path, {'testbenches': ['a.v']}) == []
+    assert len(testbenches_left_out(tmp_path, {})) == 1

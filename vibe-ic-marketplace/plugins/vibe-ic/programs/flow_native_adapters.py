@@ -393,21 +393,33 @@ def testbenches(project, tool):
         # Explicit producer/consumer paths include generated directed benches in
         # the current run directory. Only automatic discovery is project-bounded.
         return paths
+    return _discovered(project)[0]
+
+
+def testbenches_left_out(project, tool):
+    """Files automatic discovery found and left out (the full-stack producer's
+    run directories), for the row to name; none when the benches are explicit."""
+    return [] if tool.get("testbenches") else _discovered(project)[1]
+
+
+def _discovered(project):
+    """(benches, left out) of automatic discovery."""
     from testbench_gen import is_unit_tb
     from full_stack_functional_tb import case_run_dir
     # The full-stack producer's per-case run directories hold its logs and
     # trace dumper (a second top, not a testbench).
     runs = case_run_dir(project).resolve()
-    paths = []
+    paths, skipped = [], []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):
         root = project / "phase2/stage1" / name
         for pattern in ("*.v", "*.sv", "tb*.py"):
-            paths.extend(p for p in sorted(root.rglob(pattern))
-                         if p.resolve().is_relative_to(project.resolve())
-                         and not p.resolve().is_relative_to(runs)
-                         and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
-                         and (p.name.startswith("tb") or is_unit_tb(p)))
-    return list(dict.fromkeys(paths))
+            for p in sorted(root.rglob(pattern)):
+                if not (p.resolve().is_relative_to(project.resolve())
+                        and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
+                        and (p.name.startswith("tb") or is_unit_tb(p))):
+                    continue
+                (skipped if p.resolve().is_relative_to(runs) else paths).append(p)
+    return list(dict.fromkeys(paths)), list(dict.fromkeys(skipped))
 
 
 _INCLUDE_RE = re.compile(r'(?<![\w$])`include\s+"([^"]+)"')
