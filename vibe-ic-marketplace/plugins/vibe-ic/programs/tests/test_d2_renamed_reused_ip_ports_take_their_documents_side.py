@@ -381,9 +381,13 @@ def test_l9_staged_binding_keeps_current_interface_mismatch_refusals(tmp_path, c
 
 
 @pytest.mark.parametrize("control", ["mandatory", "direction", "width"])
-def test_issue3067_l9_native_failure_preserves_prior_document(tmp_path, control):
-    """Real regeneration must finish binding before replacing a prior L9."""
+def test_issue3067_l9_native_failure_retires_prior_document(tmp_path, control):
+    """A failed interface bind must leave no old port roster for downstream tools."""
+    from types import SimpleNamespace
+
     import phase1_doc_one_shot_runner as D
+    from flow_native_adapters import declared_async_input_ports
+
     proj = _selected_project(tmp_path, missing_mandatory=control == "mandatory",
                              wrong_width=control == "width")
     source_doc = proj / "input/docs/L3_external_interface.md"
@@ -402,13 +406,16 @@ def test_issue3067_l9_native_failure_preserves_prior_document(tmp_path, control)
     switch.parent.mkdir(parents=True, exist_ok=True)
     switch.write_text(json.dumps({"steps": {"9": "librelane"}}))
     extracted = {p.name: p.read_text() for p in (proj / "input/docs").glob("*.md")}
-    before = path.read_bytes()
     ok, result = D._v1_6_580_run_step_with_watchdog(
         lambda: D.gen_l9_integration_spec(proj, extracted, {}),
         step_name="L9_INTEGRATION_SPEC", layer_name="L9_INTEGRATION_SPEC",
         project=proj)
     assert (ok, result) == (False, None)
-    assert path.read_bytes() == before
+    failed = json.loads(path.read_text())
+    assert failed["phase1_step_error"] is True
+    assert not {"top_ports", "ports"} & failed.keys()
+    graph = SimpleNamespace(top="core", ports={"clk": ("input", [2])})
+    assert declared_async_input_ports(proj, graph)["problem"] == "missing or empty top port list"
     outcome = D._pl.report_path(proj, "phase1/L9_INTEGRATION_SPEC_step_outcome.json")
     status = json.loads(outcome.read_text())
     assert status["phase1_step_error"] is True
@@ -452,8 +459,8 @@ def test_issue3067_first_optional_binding_needs_no_native_handoff(tmp_path):
     assert not body.get("phase1_step_error")
 
 
-def test_issue3067_watchdog_current_failure_survives_preserved_document(tmp_path):
-    """A previous real document cannot hide this call's failure or recovery."""
+def test_issue3067_watchdog_publishes_l9_failure_and_recovery(tmp_path):
+    """The failed canonical outcome is replaced by the next successful publication."""
     import phase1_doc_one_shot_runner as D
     project = tmp_path / "proj"
     document = D._pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
@@ -466,13 +473,17 @@ def test_issue3067_watchdog_current_failure_survives_preserved_document(tmp_path
     ok, result = D._v1_6_580_run_step_with_watchdog(
         fail, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
     assert (ok, result) == (False, None)
-    assert document.read_bytes() == before
+    assert json.loads(document.read_text())["phase1_step_error"] is True
     first = json.loads(outcome.read_text())
     assert first["phase1_step_error"] is True
     assert first["error_message"] == "neutral current binding failure"
     sentinel = object()
+    def recover():
+        document.write_bytes(before)
+        return sentinel
+
     ok, result = D._v1_6_580_run_step_with_watchdog(
-        lambda: sentinel, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
+        recover, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
     assert ok is True and result is sentinel
     current = json.loads(outcome.read_text())
     assert current["phase1_step_error"] is False

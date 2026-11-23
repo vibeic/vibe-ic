@@ -418,8 +418,8 @@ def _v1_6_580_write_failure_stub(
         ) -> None:
     """v1.6.580 — for #396 P2. Write a stub `<layer>.json` under
     `<project>/generated_docs/` carrying the failure metadata.
-    Keeps a real (non-stub) L-doc; the separate current-step outcome
-    still records the failure. Chip-AGNOSTIC."""
+    Keep a prior non-stub document for layers other than L9. A failed L9
+    cannot publish its prior interface as the current port roster."""
     _v1_6_580_write_step_outcome(project, layer_name, payload)
     try:
         gd = _pl.generated_docs_dir(project)
@@ -427,7 +427,7 @@ def _v1_6_580_write_failure_stub(
     except Exception:
         return
     stub_path = gd / f"{layer_name}.json"
-    if stub_path.is_file():
+    if layer_name != "L9_INTEGRATION_SPEC" and stub_path.is_file():
         # Don't clobber a successful run.
         try:
             existing = json.loads(stub_path.read_text(
@@ -56282,8 +56282,8 @@ def gen_l9_integration_spec(project: Path,
     _czl9_emit_interface_prose(content, extracted)
 
     # Phase 1 runs before L19 and the selected synthesis producer. Bind only
-    # the current staged RTL interface before publishing the document, so a
-    # genuine binding refusal cannot replace a previous successful L9.
+    # the current staged RTL interface before publishing the port roster.
+    # A binding refusal is published by the watchdog as an L9 failure stub.
     # Implementation readers still validate their full synthesis handoff.
     bound = _stgtop.bind_selected_interface(
         project, content, include_synthesis_handoff=False)
