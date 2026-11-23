@@ -327,6 +327,14 @@ def _a18_io_supply(project):
         return {"status": "NOT_MEASURED", "reason": "pad supply characterization unavailable: " + str(exc)}
 
 
+def _this_run_floorplan(project, options):
+    """This run's floorplan-row implementation, unless A18 is itself producing it."""
+    if options.get("producing_floorplan"):
+        return None
+    from flow_native_analog_die import this_run_implementation
+    return this_run_implementation(project)
+
+
 def _views(step, project, block, options, run):
     name = block.get("name") or block.get("block")
     directory = layout.analog_dir(project) / name
@@ -353,6 +361,20 @@ def _views(step, project, block, options, run):
             evidence = result["native_evidence"]
             status = result["status"]
             outputs = result["outputs"]
+        elif _this_run_floorplan(project, options) is not None:
+            # The floorplan row produced this run's macro-top implementation;
+            # A18 consumes that same State instead of running a second one.
+            state_path, evidence = _this_run_floorplan(project, options)
+            generated = _read(project / top.RECORD)
+            outputs = list((generated or {}).get("outputs", [])) + [str(state_path)]
+            execution = {"returncode": 0, "missing_outputs": [], "outputs": [], "reused_state": str(state_path)}
+            status = evidence.get("component_status", "NOT_MEASURED")
+            if status not in STATUSES:
+                status = "NOT_MEASURED"
+            evidence = {**evidence, "detail": (evidence.get("detail") or evidence.get("reason") or "")
+                        + f" Consumed this run's floorplan-row State {state_path}."}
+            options["a18_result"] = {"status": status, "outputs": outputs,
+                                     "executions": [execution], "native_evidence": evidence}
         else:
             try:
                 generated = top.generate(project)
@@ -388,8 +410,18 @@ def _views(step, project, block, options, run):
         acceptance = _a18_metrics(project, evidence)
         # A pad supply the PDK does not characterize leaves the row NOT_MEASURED.
         status = _aggregate([{"status": status}, acceptance, supply])
+        reused = (execution or {}).get("reused_state")
+        own = Path(options["attempt_dir"]) / "state_out.json" if options.get("attempt_dir") else None
+        identity_path = Path(reused) if reused else own if own is not None and own.is_file() else None
+        identity = None
+        if identity_path is not None and identity_path.is_file():
+            metrics = (_read(identity_path, {}) or {}).get("metrics") or {}
+            identity = {"state": str(identity_path),
+                        **{key: metrics.get(key) for key in ("design__die__bbox", "design__core__bbox")}}
         result = {"status": status, "detail": (evidence.get("detail") or evidence.get("reason")
                   or "A18 native implementation receipt absent") + supply_reason, "outputs": outputs,
+                  **({"state_identity": identity} if identity else {}),
+                  **({"reused_native": True} if reused else {}),
                   "executions": [execution], "native_evidence": evidence,
                   "measurements": acceptance, "io_supply_characterization": supply}
         return result

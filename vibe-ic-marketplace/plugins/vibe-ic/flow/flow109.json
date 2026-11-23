@@ -8639,10 +8639,10 @@
           "execution_status": "IMPLEMENTED_NATIVE_COMPONENT",
           "dispatch": {
             "kind": "native_adapter",
-            "adapter": "flow109_analog_floorplan",
+            "adapter": "analog",
             "native_step_id": "flow109.D31",
-            "producer": "flow109_analog_floorplan.py:native produce",
-            "consumer": "flow109_analog_floorplan.py:native consume",
+            "producer": "flow_native_analog_die.py:physical_rows (the A18 macro-top producer analog_macro_top_gen.generate + analog_macro_top_run.execute, run once per run at this row)",
+            "consumer": "flow_native_analog_die.py:physical_rows (State die/core area); A18 consumes the same State",
             "engine_families": [
               "klayout"
             ],
@@ -8655,8 +8655,9 @@
               ]
             },
             "native_required_outputs": [
-              "floorplan.gds",
-              "consume.json"
+              "state_out.json",
+              "config.json",
+              "analog_macro_top_run.json"
             ],
             "admission_policy": "source_owned_existing_native",
             "acceptance_scope": "existing_native_component_only",
@@ -8836,12 +8837,12 @@
           ],
           "execution_status": "EXISTING_COMPONENT_DISPATCH_NOT_109_ACCEPTANCE",
           "dispatch": {
-            "adapter": "pad_ring_gen",
+            "adapter": "analog",
             "native_step_id": "flow109.D32",
             "admission_policy": "source_owned_existing_native",
             "acceptance_scope": "existing_native_component_only",
-            "producer": "pad_ring_gen.py:execute existing pad ring",
-            "consumer": "pad_ring_check.py:main and native IO/net readback",
+            "producer": "flow_native_analog_die.py:physical_rows (this run's floorplan-row State)",
+            "consumer": "flow_native_analog_die.py:physical_rows (design__power_grid_violation__count of that State)",
             "engine_families": [
               "python3",
               "openroad",

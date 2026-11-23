@@ -374,6 +374,9 @@ def _branch(name, project, directory, options, run):
                           "No native post-layout SPICE comparison was produced by the earlier analog step.",
                 "metrics": {"max_delta_pct": max(deltas) if deltas else None, "blocks": rows},
                 "outputs": outputs, "reused_native": bool(deltas)}
+    if name in ("die_floorplan_and_macros", "io_pad_ring_and_power_distribution"):
+        from flow_native_analog_die import physical_rows
+        return physical_rows(name, project, directory, options, run)
     from flow_native_analog_die import execute as die
     return die(name, project, directory, run, state=options["state"],
                config=options["native_config"], route=options["route"])
@@ -461,6 +464,8 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                                      "reused": result.get("reused_native", False),
                                      "reason": result.get("detail", "")})
                 reports.extend(result.get("outputs") or [])
+                if step == "A18" and result.get("state_identity"):
+                    metrics["state_identity"] = result["state_identity"]
                 if step == "A18" and ran:
                     measurements = result.get("measurements", {}).get("metrics", {})
                     metrics.update({key: item["value"] for key, item in measurements.items()
