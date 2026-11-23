@@ -619,7 +619,8 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
         source, bridges = bridge_bench_inputs(source, top, "dut", input_pads, netlist_text)
         if bridges.keys() != input_pads.keys():
             raise ValueError("The native DUT input pad bridge is incomplete")
-    facts = {"pins": index, "rows": len(times), "duration_ns": float(end)}
+    checks = sum(code in (3, 4) for row in rows.values() for code in row.values())
+    facts = {"pins": index, "rows": len(times), "checks": checks, "duration_ns": float(end)}
     if input_pads:
         facts["bridged_pads"] = sorted(input_pads)
     return source, facts
@@ -712,24 +713,29 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             rows.append(row)
             continue
         transcript = run.stdout + run.stderr
-        match = re.search(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", transcript)
+        summaries = [line for line in transcript.splitlines() if line.startswith("STIL_TIMED_REPLAY")]
+        match = (re.fullmatch(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", summaries[0])
+                 if len(summaries) == 1 else None)
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         nonzero = native.sdf_nonzero_delays(transcript)
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         fatal = len(native._FATAL_LINE_RE.findall(transcript))
-        complete = bool(match) and int(match[1]) == facts["rows"]
-        mismatches = int(match[3]) if match else None
-        status = ("FAIL" if run.returncode or errors or fatal or mismatches else
+        complete = bool(match) and int(match[1]) == facts["rows"] and 0 < int(match[2]) == facts["checks"]
+        mismatches = int(match[3]) if match and 0 <= int(match[3]) <= int(match[2]) <= facts["checks"] else None
+        if re.search(r"^STIL_REPLAY_MISMATCH row=\d+ pin=\d+ expected=[01] actual=[01xz] time=\d+$", transcript, re.M):
+            mismatches = max(mismatches or 0, 1)
+        violations = sum(line.startswith("Timing violation:") for line in transcript.splitlines())
+        status = ("FAIL" if run.returncode or errors or fatal or mismatches or violations else
                   "PASS" if complete and nonzero and mismatches == 0 else "NOT_MEASURED")
         row.update(ran=True, exit_code=run.returncode, status=status, sdf=str(sdf), mtm=mtm,
                    rows=int(match[1]) if match else None, checks=int(match[2]) if match else None,
                    mismatches=mismatches, sdf_delays_applied=applied, sdf_nonzero_delays_applied=nonzero,
-                   sdf_errors=errors,
+                   sdf_errors=errors, timing_violations=violations, fatal=fatal,
                    detail=("" if complete else "The STIL bench did not walk every native row. ")
                           + ("" if applied else "Icarus reported no applied SDF delay records. ")
                           + ("" if nonzero or not applied else
                              "Icarus applied only zero SDF delays (a zero-delay simulation). ")
-                          + "Icarus applies SDF delays but runs no timing checks.")
+                          + f"Icarus reported {violations} timing violation(s).")
         if dump and status == "PASS" and trace.is_file():
             # The replay's own switching, scoped to the chip, for test-mode power and IR.
             from sim_activity_dump import vcd_scopes
@@ -742,8 +748,10 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     summary.write_text(json.dumps({"runs": rows, "bench": facts["rows"], "duration_ns": facts["duration_ns"],
                                    "cell_models": closure}, indent=2) + "\n")
     metrics = {}
-    if rows and all(row["status"] in ("PASS", "FAIL") for row in rows):
+    if rows and (any(row["status"] == "FAIL" for row in rows)
+                 or all(row["status"] == "PASS" for row in rows)):
         metrics["stil_timed_replay_errors"] = sum((row.get("mismatches") or 0) + row.get("sdf_errors", 0)
+                                                  + row.get("timing_violations", 0) + row.get("fatal", 0)
                                                   + int(bool(row["exit_code"]) and not row.get("mismatches"))
                                                   for row in rows)
         metrics["sdf_delays_applied"] = sum(row.get("sdf_delays_applied", 0) for row in rows)
@@ -751,7 +759,6 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     result = commands.result(metrics, [*reports, summary],
         f"STIL timed replay at the chip pins on corners {list(sdfs)}: "
         + ", ".join(f"{row['corner']} {row['status']} ({row.get('checks')} strobes, {row.get('mismatches')} mismatches)"
-                    for row in rows) + ". Setup/hold during the STIL replay: NOT_MEASURED "
-        "(timing-checking simulator not yet qualified for SDF replay).")
+                    for row in rows) + ". Timing-check coverage is not established by the violation count.")
     result["native_steps"] = rows
     return result

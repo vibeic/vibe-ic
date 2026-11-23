@@ -114,11 +114,49 @@ def test_timed_bench_transcribes_every_native_event_at_its_time(tmp_path):
     rows = (tmp_path / "events.hex").read_text().split()
     waits = (tmp_path / "events.waits").read_text().split()
     assert facts["rows"] == len(rows) == len(waits)
+    assert facts["checks"] == 4
     assert sum(int(wait, 16) for wait in waits) == (8 * 10 + 8) * 1000  # ps; last strobe of the ninth cycle
     pins = facts["pins"]
     first_strobe = next(int(word, 16) for word in rows if (int(word, 16) >> 4 * pins["so"]) & 15 in (3, 4))
     assert (first_strobe >> 4 * pins["so"]) & 15 == 3   # the first L/H strobe on so: the capture-frame L
     assert "chip dut(" in bench and "check(so," in bench and "ORACLE_TB_DONE" in bench
+
+
+@pytest.mark.parametrize("summary, extra, status", [
+    ("STIL_TIMED_REPLAY rows=2 checks=2 errors=0", "", "PASS"),
+    ("STIL_TIMED_REPLAY rows=2 checks=0 errors=0", "", "NOT_MEASURED"),
+    ("STIL_TIMED_REPLAY rows=2 checks=1 errors=0", "", "NOT_MEASURED"),
+    ("STIL_TIMED_REPLAY rows=2 checks=2 errors=NaN", "", "NOT_MEASURED"),
+    ("STIL_TIMED_REPLAY rows=2 checks=2 errors=0suffix", "", "NOT_MEASURED"),
+    ("STIL_TIMED_REPLAY rows=2 checks=2 errors=0\nSTIL_TIMED_REPLAY rows=2 checks=2 errors=0", "", "NOT_MEASURED"),
+    ("", "STIL_REPLAY_MISMATCH row=1 pin=0 expected=1 actual=0 time=1000", "FAIL"),
+    ("STIL_TIMED_REPLAY rows=2 checks=1 errors=1", "", "FAIL"),
+])
+def test_timed_replay_requires_every_native_compare(tmp_path, monkeypatch, summary, extra, status):
+    from flow_native_adapters import Commands
+
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip (); endmodule\n")
+    sdf = tmp_path / "chip.sdf"
+    sdf.write_text("(DELAYFILE)\n")
+    expanded = tmp_path / "expanded.json"
+    expanded.write_text("{}")
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    monkeypatch.setattr(subject, "timed_bench",
+                        lambda *args: ("module stil_timed_replay_tb; endmodule\n",
+                                       {"rows": 2, "checks": 2, "duration_ns": 2}))
+
+    def run(commands, argv, *args, **kwargs):
+        transcript = ("SDF INFO: x.sdf:1: Putting delay: 1.000000 for index 0\n"
+                      + summary + "\n" + extra + "\n") if argv[0] == "vvp" else ""
+        return SimpleNamespace(returncode=0, stdout=transcript, stderr="")
+
+    monkeypatch.setattr(Commands, "run", run)
+    result = subject.timed_replay(tmp_path, tmp_path / "native", expanded,
+        state={"nl": str(netlist), "sdf": {"nom_tt": str(sdf)}},
+        config={"DESIGN_NAME": "chip"}, context=SimpleNamespace(ports=[], chain=SimpleNamespace(supplies={})))
+    assert [row["status"] for row in result["native_steps"]] == [status]
+    assert result["metrics"].get("stil_timed_replay_errors") == {"PASS": 0, "FAIL": 1}.get(status)
 
 
 @pytest.mark.parametrize("change", ["race", "missing_pin", "two_chains", "wrong_scan_in"])

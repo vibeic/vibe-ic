@@ -21,6 +21,7 @@ from pathlib import Path
 
 _NEXT = {"s": "ms", "ms": "us", "us": "ns", "ns": "ps", "ps": "fs"}
 _RESULT = re.compile(r"REPLAY_RESULT checks=(\d+) mismatches=(\d+)")
+_MISMATCH = re.compile(r"REPLAY_MISMATCH t=\s*\d+ bit=(\d+) want=([01]) got=([01xz])")
 MODULE = "vibeic_ate_replay"
 
 
@@ -229,8 +230,14 @@ def run(project, directory, *, state, config, route=None) -> dict:
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound = {}
+    rows, prepared = [], []
     for corner, path in sdfs.items():
-        source = Path(path).read_text()
+        try:
+            source = Path(path).read_text()
+        except (OSError, ValueError) as exc:
+            rows.extend({"case": pattern["case"], "corner": corner, "status": "NOT_MEASURED", "detail": str(exc)}
+                        for pattern in ate["patterns"])
+            continue
         text_bound = native.bind_sdf_model_scopes(source, sources)
         if text_bound != source:
             target = directory / "sdf" / corner / Path(path).name
@@ -239,11 +246,21 @@ def run(project, directory, *, state, config, route=None) -> dict:
             path = str(target)
         bound[corner] = path
     models = [str(simulated), *closure["files"], str(stub_file)]
-    rows, prepared = [], []
     for pattern in ate["patterns"]:
         case = pattern["case"]
         header_path = project / pattern["path"]
-        header = json.loads(header_path.read_text())
+        try:
+            header = json.loads(header_path.read_text())
+            vectors = project / header["vectors_file"]["path"]
+            if header["case"] != case or vectors.resolve() != header_path.with_suffix(".vec.gz").resolve():
+                raise ValueError("header does not name the vectors emitted for this pattern")
+            generated = replay_events(header, vectors)
+            if not 0 < sum(event[2] == "A" for event in generated) == pattern["vector_count"]:
+                raise ValueError("vector count does not match the emitted pattern")
+        except (EOFError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+            rows.append({"case": case, "status": "NOT_MEASURED",
+                         "detail": f"Cannot read emitted ATE pattern: {exc}"})
+            continue
         work = directory / case
         work.mkdir(parents=True, exist_ok=True)
         if header.get("dut_module") != top:
@@ -251,9 +268,12 @@ def run(project, directory, *, state, config, route=None) -> dict:
                          "detail": f"pattern DUT {header.get('dut_module')!r} is not the final netlist top {top!r}"})
             continue
         events = work / "events.txt"
+        expected_checks = 0
         with events.open("w") as stream:
-            for event in replay_events(header, project / header["vectors_file"]["path"]):
+            for event in generated:
                 stream.write(f"{event[2]} {event[0]} " + " ".join(event[3:]) + "\n")
+                if event[2] == "C":
+                    expected_checks += event[3].count("0") + event[3].count("1")
         bench = work / "replay_tb.v"
         try:
             text_bench = replay_bench(header, events, top, ports)
@@ -274,32 +294,57 @@ def run(project, directory, *, state, config, route=None) -> dict:
             rows.append({"case": case, "status": "NOT_MEASURED", "detail": "the replay bench did not compile",
                          "log": str(work / "command_1.log")})
             continue
-        prepared.append((case, pattern, work))
+        expect_width = sum(column["width"] for column in header["columns"].get("expect") or [])
+        prepared.append((case, pattern, work, expected_checks, expect_width))
 
     def simulate(item):
-        (case, pattern, work), (index, (corner, sdf)) = item
+        (case, pattern, work, expected_checks, expect_width), (index, (corner, sdf)) = item
         mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
         place = work / f"corner_{index + 1}"
         place.mkdir(exist_ok=True)
         done = Commands(place).run(["vvp", work / "replay.vvp", "-sdf-info", f"+FLOW_SDF={sdf}",
                                     f"+FLOW_SDF_MTM={mtm}"], cwd=place)
         transcript = (done.stdout + done.stderr) if done is not None else ""
-        found = _RESULT.search(transcript)
+        lines = transcript.splitlines()
+        result_lines = [line for line in lines if line.startswith("REPLAY_RESULT")]
+        found = _RESULT.fullmatch(result_lines[0]) if len(result_lines) == 1 else None
+        first_mismatches = []
+        malformed_mismatch = False
+        for line in lines:
+            if not line.startswith("REPLAY_MISMATCH"):
+                continue
+            mismatch = _MISMATCH.fullmatch(line)
+            if mismatch and int(mismatch[1]) < expect_width and mismatch[2] != mismatch[3]:
+                first_mismatches.append(line)
+            else:
+                malformed_mismatch = True
         applied = len(native._SDF_APPLIED_RE.findall(transcript))
         errors = len(native._SDF_ERROR_RE.findall(transcript))
         row = {"case": case, "corner": corner, "pattern": pattern["path"],
                "exit_code": done.returncode if done is not None else None,
                "sdf_delays_applied": applied, "sdf_errors": errors}
-        if done is None or done.returncode or not found or not applied or errors:
+        checks, mismatches = map(int, found.groups()) if found else (0, 0)
+        valid_count = 0 <= mismatches <= checks <= expected_checks
+        violations = sum(line.startswith("Timing violation:") for line in lines)
+        observed = max(mismatches if valid_count else 0, int(bool(first_mismatches)))
+        if violations or (applied and not errors and expected_checks and observed):
+            row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),
+                       expected_checks=expected_checks, mismatches=observed,
+                       timing_violations=violations, first_mismatches=first_mismatches[:5])
+            if checks != expected_checks or not found or done.returncode or not valid_count:
+                row["detail"] = f"Observed at least {observed} mismatches with an incomplete replay result."
+        elif done is None or done.returncode or not found or not native.sdf_nonzero_delays(transcript) or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")
-        elif int(found[1]) == 0:
-            row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0,
-                       mismatches=int(found[2]))
+        elif malformed_mismatch:
+            row.update(status="NOT_MEASURED", detail="malformed native mismatch record")
+        elif checks == mismatches == expected_checks == 0:
+            row.update(status="NOT_MEASURED", detail="the pattern compares no output bit", checks=0, mismatches=0)
+        elif valid_count and checks == expected_checks:
+            row.update(status="PASS", checks=checks, mismatches=0, expected_checks=expected_checks)
         else:
-            row.update(status="PASS" if int(found[2]) == 0 else "FAIL", checks=int(found[1]),
-                       mismatches=int(found[2]),
-                       first_mismatches=re.findall(r"REPLAY_MISMATCH .*", transcript)[:5])
+            row.update(status="NOT_MEASURED", checks=checks, expected_checks=expected_checks,
+                       detail="invalid or incomplete native compare count")
         return row
 
     jobs = [(p, c) for p in prepared for c in enumerate(bound.items())]
@@ -318,7 +363,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
                             for r in rows]
     out["metrics"].update(shipped_patterns_replayed=len(prepared),
                           shipped_pattern_replay_checks=sum(r["checks"] for r in measured),
-                          shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured))
+                          shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured),
+                          shipped_pattern_replay_timing_violations=sum(r.get("timing_violations", 0) for r in measured))
     unmeasured = [r for r in rows if r["status"] == "NOT_MEASURED"]
     out["status"] = "NOT_MEASURED" if unmeasured or not measured else "MEASURED"
     out["detail"] = (f"Shipped ATE patterns ({', '.join(p['case'] for p in ate['patterns'])}) replayed on the "

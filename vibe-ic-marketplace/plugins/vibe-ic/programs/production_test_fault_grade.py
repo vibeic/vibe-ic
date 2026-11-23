@@ -544,7 +544,7 @@ def _behaviourless_modules(model_texts):
 
 
 def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source, facts, directory, flags,
-                         netlist, iverilog, run, bench_run):
+                         netlist, iverilog, run, bench_run, *, timed=False):
     """Switch `bench_run` to the parallel scan-load bench when it applies and its fault-free run
     matches every compare it makes; the fault_simulation record either way."""
     controls, shift_value = parallel_scan["controls"], parallel_scan["shift_value"]
@@ -577,6 +577,10 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     bench_run.update(binary=binary, finish=re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)"),
                      prefix="parallel")
     code, golden = run((-1, -1))
+    if timed and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
+                                 (directory / "parallel_-1_-1.log").read_text().splitlines()):
+        bench_run.update(previous)
+        return {**record, "why": "the parallel control had a native SDF error or timing violation"}
     if code or not golden or int(golden[0][6]) or not int(golden[0][5]):
         bench_run.update(previous)
         return {**record, "why": "the parallel scan-load fault-free run does not match every compare it makes "
@@ -1338,6 +1342,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
+    if sdf and any(line.startswith("Timing violation:") for line in log.splitlines()):
+        report.update(status="FAIL", detail="Native timing violation in fault-free SDF replay; no fault is graded.")
+        return report
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
@@ -1355,7 +1362,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if parallel_scan and not fresh:
         report["fault_simulation"] = _parallel_scan_bench(
             parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
-            iverilog, run, bench_run)
+            iverilog, run, bench_run, timed=bool(sdf))
     # The mode, and a serial fallback's reason, are on disk before the first fault runs.
     (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
     print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)

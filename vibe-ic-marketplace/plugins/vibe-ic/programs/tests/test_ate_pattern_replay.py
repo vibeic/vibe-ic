@@ -3,6 +3,8 @@ import gzip
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ate_pattern_replay as R  # noqa: E402
@@ -69,11 +71,22 @@ def test_shipped_mismatches_add_to_the_good_machine_errors_and_never_relax_them(
     result = _final(monkeypatch, measured)
     assert result["metrics"]["final_pattern_good_machine_errors"] == 3
     assert result["metrics"]["shipped_pattern_replay_checks"] == 9
-    # A base row that was not measured stays not measured.
-    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, measured, errors=None)["metrics"]
-    # A shipped pattern that could not be replayed leaves the count unmeasured.
+    # A known mismatch still fails when the other population is incomplete.
+    assert _final(monkeypatch, measured, errors=None)["metrics"]["final_pattern_good_machine_errors"] == 3
     unmeasured = {**measured, "status": "NOT_MEASURED"}
-    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, unmeasured)["metrics"]
+    assert _final(monkeypatch, unmeasured, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 5
+    assert _final(monkeypatch, unmeasured)["metrics"]["final_pattern_good_machine_errors"] == 3
+    # A zero from the completed subset does not prove the full result.
+    no_mismatches = {**unmeasured, "metrics": {"shipped_pattern_replay_mismatches": 0}}
+    assert "final_pattern_good_machine_errors" not in _final(monkeypatch, no_mismatches)["metrics"]
+    assert _final(monkeypatch, no_mismatches, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 2
+    no_mismatches["status"] = "MEASURED"
+    assert _final(monkeypatch, no_mismatches)["metrics"]["final_pattern_good_machine_errors"] == 0
+    for bad_count in (None, "", float("nan"), False, -1):
+        bad = {**measured, "metrics": {"shipped_pattern_replay_mismatches": bad_count}}
+        assert "final_pattern_good_machine_errors" not in _final(monkeypatch, bad)["metrics"]
+        assert _final(monkeypatch, bad, errors=2)["metrics"]["final_pattern_good_machine_errors"] == 2
+        assert _final(monkeypatch, measured, errors=bad_count)["metrics"]["final_pattern_good_machine_errors"] == 3
     # No declared seed: the row is unchanged.
     none = {"status": "NONE", "metrics": {}, "native_steps": [], "reports": [], "detail": ""}
     assert _final(monkeypatch, none, errors=2)["metrics"] == {"final_pattern_good_machine_errors": 2}
@@ -110,10 +123,77 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     assert R.tie_non_column_inputs(bench, "chip", NETLIST, None)[1] == ["scan_en", "scan_in"]
 
 
+@pytest.mark.parametrize("wants, transcript, status", [
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", "PASS"),
+    (["1", "0"], "", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=NaN", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0truncated", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=1 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=1 mismatches=1", "FAIL"),
+    (["1", "0"], "REPLAY_RESULT checks=3 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_RESULT checks=2 mismatches=3", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t= 1500 bit=0 want=1 got=x", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=NaN", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0\n"
+     "REPLAY_RESULT checks=2 mismatches=0", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0", "FAIL"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=1 want=1 got=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=1", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=1 want=1 got=0\nREPLAY_RESULT checks=2 mismatches=0", "NOT_MEASURED"),
+    (["1", "0"], "REPLAY_MISMATCH t=1500 bit=0 want=1 got=x\nREPLAY_MISMATCH t=1500 bit=1 want=\n"
+     "REPLAY_RESULT checks=2 mismatches=0", "FAIL"),
+])
+def test_shipped_replay_requires_the_native_strobe_population(tmp_path, monkeypatch, wants, transcript, status):
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, wants, transcript)
+    assert [row["status"] for row in rows] == [status]
+    assert out["status"] == ("NOT_MEASURED" if status == "NOT_MEASURED" else "MEASURED")
+    if status == "FAIL":
+        assert out["metrics"]["shipped_pattern_replay_mismatches"] == 1
+
+
 def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_path, monkeypatch):
     # (reviewer rev-shipreplay) A bench that strobes no 0/1 expect bit (all-x
     # expects, a strobe clock that never rises, strobes before the first row)
     # reports checks=0: silence clears nothing, so that replay is NOT_MEASURED.
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["x", "x"], "REPLAY_RESULT checks=0 mismatches=0")
+    assert [(r["status"], r["detail"]) for r in rows] == [("NOT_MEASURED", "the pattern compares no output bit")]
+    assert out["metrics"].get("shipped_pattern_replay_checks") == 0
+    assert out["status"] != "MEASURED"
+
+
+@pytest.mark.parametrize("damaged", [
+    "missing-header", "wrong-header", "missing-vectors", "empty-vectors",
+    "truncated-vectors", "short-vectors", "duplicated-row", "foreign-vectors",
+])
+def test_shipped_replay_refuses_unreadable_or_incomplete_pattern_files(tmp_path, monkeypatch, damaged):
+    rows, out = _run_shipped_replay(
+        tmp_path, monkeypatch, ["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", damaged=damaged,
+    )
+    assert [row["status"] for row in rows] == ["NOT_MEASURED"]
+    assert rows[0]["detail"].startswith("Cannot read emitted ATE pattern:")
+    assert out["metrics"]["shipped_pattern_replay_checks"] == 0
+
+
+@pytest.mark.parametrize("summary", ["", "REPLAY_RESULT checks=2 mismatches=0", "REPLAY_RESULT checks=NaN mismatches=0"])
+def test_shipped_replay_preserves_native_timing_violation(tmp_path, monkeypatch, summary):
+    rows, out = _run_shipped_replay(
+        tmp_path, monkeypatch, ["1", "0"], "Timing violation: bench.dut.u $setup at 1000\n" + summary,
+    )
+    assert [row["status"] for row in rows] == ["FAIL"]
+    assert out["metrics"]["shipped_pattern_replay_mismatches"] == 0
+    assert out["metrics"]["shipped_pattern_replay_timing_violations"] == 1
+    assert _final(monkeypatch, out, errors=None)["metrics"]["final_pattern_good_machine_errors"] == 1
+
+
+def test_shipped_replay_reports_missing_corner_under_the_pattern_name(tmp_path, monkeypatch):
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"], "", damaged="missing-sdf")
+    assert [(row["case"], row["status"]) for row in rows] == [("t", "NOT_MEASURED")]
+    assert out["status"] == "NOT_MEASURED"
+
+
+def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None):
     import json as _json
     import types
     import flow_native_adapters
@@ -123,7 +203,7 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
             pass
 
         def run(self, cmd, cwd=None):
-            out = "SDF INFO: x: Putting delay: 1\nREPLAY_RESULT checks=0 mismatches=0\n"
+            out = f"SDF INFO: x.sdf:1: Putting delay: 1.000000 for index 0\n{transcript}\n"
             return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(flow_native_adapters, "Commands", FakeCommands)
@@ -131,20 +211,40 @@ def test_documents_a_pattern_that_compares_nothing_is_not_a_measured_zero(tmp_pa
     (tmp_path / "chip.v").write_text("module chip (clk, y); input clk; output y;\n"
                                      "  REVBUF u1 (.A(clk), .Y(y));\nendmodule\n")
     (tmp_path / "chip.sdf").write_text("(DELAYFILE)\n")
-    vec = _vec(tmp_path, ["0 0 x -", "1000 1 x -", "2000 0 x -"])
-    header = {"timescale": "1ps", "dut_module": "chip", "vectors_file": {"path": str(vec)},
+    vec = _vec(tmp_path, ["0 0 x -", f"1000 1 {wants[0]} -", "2000 0 x -", f"3000 1 {wants[1]} -"])
+    header = {"case": "t", "timescale": "1ps", "dut_module": "chip",
+              "vectors_file": {"path": str(vec)},
               "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
                           "bidir": []},
               "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}}}
-    (tmp_path / "t.json").write_text(_json.dumps(header))
-    ate = {"patterns": [{"case": "t", "path": str(tmp_path / "t.json")}], "not_converted": [], "excluded": []}
+    header_path = tmp_path / "p.json"
+    header_path.write_text(_json.dumps(header))
+    ate = {"patterns": [{"case": "t", "path": str(header_path), "vector_count": 4}],
+           "not_converted": [], "excluded": []}
+    if damaged == "missing-sdf":
+        (tmp_path / "chip.sdf").rename(tmp_path / "absent.sdf")
+    elif damaged == "missing-header":
+        header_path.rename(tmp_path / "absent.json")
+    elif damaged == "wrong-header":
+        header_path.write_text(_json.dumps({**header, "case": "old"}))
+    elif damaged == "missing-vectors":
+        vec.rename(tmp_path / "absent.vec.gz")
+    elif damaged == "empty-vectors":
+        vec.write_bytes(b"")
+    elif damaged == "truncated-vectors":
+        vec.write_bytes(vec.read_bytes()[:-1])
+    elif damaged == "short-vectors":
+        _vec(tmp_path, ["0 0 x -", "1000 1 1 -"])
+    elif damaged == "duplicated-row":
+        _vec(tmp_path, ["0 0 x -", "1000 1 1 -", "1000 1 1 -", "2000 0 x -", "3000 1 0 -"])
+    elif damaged == "foreign-vectors":
+        other = tmp_path / "another.vec.gz"
+        other.write_bytes(vec.read_bytes())
+        header_path.write_text(_json.dumps({**header, "vectors_file": {"path": str(other)}}))
     monkeypatch.setattr(R, "_shipped_patterns", lambda *a, **k: (ate, [], None))
     project = tmp_path / "project"
     project.mkdir()
     out = R.run(project, tmp_path / "work", state={"nl": str(tmp_path / "chip.v"),
                                                    "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
                 config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
-    rows = _json.loads(Path(out["reports"][0]).read_text())["rows"]
-    assert [(r["status"], r["detail"]) for r in rows] == [("NOT_MEASURED", "the pattern compares no output bit")]
-    assert out["metrics"].get("shipped_pattern_replay_checks") == 0
-    assert out["status"] != "MEASURED", "0 compares reported as MEASURED with 0 mismatches"
+    return _json.loads(Path(out["reports"][0]).read_text())["rows"], out
