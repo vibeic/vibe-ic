@@ -501,6 +501,39 @@ def _library(native: dict):
             "pg_pins": pg_pins, "pin_ports": pin_ports, "tech_lefs": tech_lefs}
 
 
+def _core_side_supply_pin_layers(chosen: dict, library: dict, power: str, ground: str) -> list[str]:
+    """The layers of the supply pads' core-side supply pins: the pin shapes on the cell's core-facing
+    edge (LEF y = 0, the edge a pad row turns toward the core), away from the side edges, of each pin
+    tied to the core power or ground net. The core ring connects to these; the IO-ring bus stubs a pad library draws at every
+    cell's side edges (SKY130 sky130_fd_io VCCD/VSSD on met4/met5) are not core-side pins, and a
+    stripe drawn to one can block the opposite net's ring via (measured: ground grid cut off)."""
+    layers = set()
+    for entry in chosen.values():
+        if not entry.get("is_supply_pad"):
+            continue
+        for key in ("power_connections", "supply_connections"):
+            for pin, net in entry.get(key, {}).items():
+                if net not in (power, ground):
+                    continue
+                width = library["sizes"][entry["master"]][0]
+                for layer, rect in library["pin_ports"].get(entry["master"], {}).get(pin, []):
+                    # on the core-facing edge, and not a ring bus rail or stub (those reach a side
+                    # edge, where the ring abuts the neighbouring cell)
+                    if (min(rect[1], rect[3]) <= 0.0 and min(rect[0], rect[2]) > 0.0
+                            and max(rect[0], rect[2]) < width):
+                        layers.add(layer)
+    return sorted(layers)
+
+
+def _librelane_knows(name: str) -> bool:
+    """True when the running LibreLane declares the configuration variable."""
+    try:
+        from librelane.steps.openroad import GeneratePDN
+    except ImportError:
+        return False
+    return any(variable.name == name for variable in GeneratePDN.config_vars)
+
+
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -1323,6 +1356,9 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
 ''')
         result["MAGICRC"] = str(magicrc)
     if native.get("PDN_CORE_RING") and native.get("PDN_CORE_RING_CONNECT_TO_PADS"):
+        pad_layers = _core_side_supply_pin_layers(chosen, library, power, ground)
+        if pad_layers and _librelane_knows("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS"):
+            result["PDN_CORE_RING_CONNECT_TO_PAD_LAYERS"] = pad_layers
         ring_layers = {native.get(f"PDN_CORE_{axis}_LAYER") or native[f"PDN_{axis}_LAYER"]
                        for axis in ("VERTICAL", "HORIZONTAL")}
         connected_layers = ring_layers | {native[f"PDN_{axis}_LAYER"]
