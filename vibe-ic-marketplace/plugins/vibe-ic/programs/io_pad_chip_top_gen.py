@@ -1135,9 +1135,45 @@ def netlist_bond_terminals(subckts, master: str,
 
 
 def agreed_netlist_bond_terminals(views, master, roles, ring_rails):
-    """A Liberty-less pad needs the same unique bond in every PDK definition."""
-    proofs = [netlist_bond_terminals({master: view}, master, roles, ring_rails)
-              for view in views]
+    """Check every pad definition with its immediate PDK subcircuits."""
+    def usable(view):
+        ports, body = view
+        if not ports or len(ports) != len({port.casefold() for port in ports}):
+            return False
+        resistors = [line for line in body if line[0][0].lower() == "r"]
+        names = {line[0].casefold() for line in resistors}
+        return len(names) == len(resistors) and all(
+            len(line) >= 4 and not any(
+                re.fullmatch(r"[+-]?(?:nan|inf(?:inity)?)", arg.rsplit("=", 1)[-1], re.I)
+                for arg in line[3:])
+            for line in resistors)
+
+    possible_bonds = {port for port, (_, use) in roles.items()
+                      if port not in ring_rails and use in ("POWER", "GROUND")}
+    proofs = []
+    for view in views.get(master.casefold(), []):
+        if not usable(view):
+            return {}
+        _, body = view
+        circuits = {master: view}
+        for line in body:
+            if line[0][0].lower() != "x":
+                continue
+            nodes = [token for token in line[1:] if "=" not in token]
+            if not nodes:
+                return {}
+            child = nodes[-1]
+            definitions = views.get(child.casefold(), [])
+            if not definitions or child.casefold() == master.casefold():
+                if possible_bonds.intersection(nodes[:-1]):
+                    return {}
+                continue
+            child_ports, _ = definitions[0]
+            if (len(child_ports) != len(nodes) - 1 or not usable(definitions[0])
+                    or any(definition != definitions[0] for definition in definitions)):
+                return {}
+            circuits[child] = definitions[0]
+        proofs.append(netlist_bond_terminals(circuits, master, roles, ring_rails))
     if proofs and all(proof == proofs[0] for proof in proofs):
         return proofs[0]
     return {}
@@ -1236,7 +1272,7 @@ def _derive_multi_rail_supply_pair(
                                   for attribute in pin.children)})
             if not pads and not views_of(m) and ring_rails:
                 proofs = agreed_netlist_bond_terminals(
-                    (bond_netlist_views or {}).get(m, []), m, roles, ring_rails)
+                    bond_netlist_views or {}, m, roles, ring_rails)
                 if len(proofs) == 1:
                     (bond, rail), = proofs.items()
                     return {"bond": bond, "use": uses[bond], "fed": rail,

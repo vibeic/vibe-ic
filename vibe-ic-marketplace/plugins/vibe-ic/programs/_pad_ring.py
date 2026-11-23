@@ -504,7 +504,7 @@ def parse_spice_subckts(text: str, *, preserve_parameters: bool = False,
                         ) -> Dict[str, Tuple[List[str], List[List[str]]]]:
     """`{subckt: (ports, element_token_lines)}` from a SPICE / CDL netlist.
 
-    When requested, collect every definition for callers that need consensus.
+    When requested, collect every definition by case-insensitive name.
     An unfinished definition contributes an empty view.
     """
     joined = re.sub(r"\n[ \t]*\+", " ", text)
@@ -520,7 +520,7 @@ def parse_spice_subckts(text: str, *, preserve_parameters: bool = False,
         head = toks[0].lower()
         if head == ".subckt" and len(toks) >= 2:
             if cur is not None and views is not None:
-                views.setdefault(cur, []).append(([], []))
+                views.setdefault(cur.casefold(), []).append(([], []))
             cur, body = toks[1], []
             ports = list(toks[2:]) if preserve_parameters else [t for t in toks[2:] if "=" not in t]
         elif head == ".ends":
@@ -529,13 +529,13 @@ def parse_spice_subckts(text: str, *, preserve_parameters: bool = False,
                     raise ValueError("DUPLICATE_SPICE_SUBCIRCUIT: " + cur)
                 if views is not None:
                     complete = len(toks) == 1 or toks[1].casefold() == cur.casefold()
-                    views.setdefault(cur, []).append((ports, body) if complete else ([], []))
+                    views.setdefault(cur.casefold(), []).append((ports, body) if complete else ([], []))
                 out.setdefault(cur, (ports, body))
             cur = None
         elif cur is not None:
             body.append(toks)
     if cur is not None and views is not None:
-        views.setdefault(cur, []).append(([], []))
+        views.setdefault(cur.casefold(), []).append(([], []))
     return out
 
 

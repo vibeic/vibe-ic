@@ -439,8 +439,42 @@ def test_netlist_only_bond_requires_all_same_master_definitions_to_agree(kind):
     for netlist in inputs:
         PR.parse_spice_subckts(netlist, views=views)
     proofs = G.agreed_netlist_bond_terminals(
-        views[JOINER], JOINER, _roles("VSSA_PAD", "GROUND"), RING)
+        views, JOINER, _roles("VSSA_PAD", "GROUND"), RING)
     assert proofs == ({"VSSA_PAD": "VSSA"} if kind == "agree" else {})
+
+
+@pytest.mark.parametrize("kind", [
+    "companion-view", "missing", "empty", "truncated", "conflicting-duplicate",
+    "foreign-master", "stale-base", "wrong-instance-arity", "duplicate-ports",
+    "truncated-resistor", "nan-resistor", "duplicate-resistor", "case-variant-duplicate",
+])
+def test_netlist_only_bond_uses_the_wrappers_pdk_subcircuit(kind):
+    import _pad_ring as PR
+
+    wrapper = (f".SUBCKT {JOINER} VSSA_PAD {' '.join(sorted(RING))}\n"
+               "Xpad VSSA VSSA_PAD ground_base\n.ENDS\n")
+    base = ".SUBCKT ground_base G_CORE G_PAD\nR1 G_PAD G_CORE metal w=1 l=1\n.ENDS\n"
+    companion = {
+        "companion-view": base,
+        "missing": "",
+        "empty": ".SUBCKT ground_base G_CORE G_PAD\n.ENDS\n",
+        "truncated": base.removesuffix(".ENDS\n"),
+        "conflicting-duplicate": base + base.replace("G_PAD G_CORE metal", "G_PAD open metal"),
+        "case-variant-duplicate": base + base.replace("ground_base", "GROUND_BASE")
+        .replace("G_PAD G_CORE metal", "G_PAD open metal"),
+        "foreign-master": base.replace("ground_base", "different_base"),
+        "stale-base": base.replace("G_PAD G_CORE metal", "G_PAD old_core metal"),
+        "wrong-instance-arity": base.replace("G_CORE G_PAD\n", "G_CORE G_PAD OTHER\n"),
+        "duplicate-ports": base.replace("G_CORE G_PAD\n", "G_PAD G_PAD\n"),
+        "truncated-resistor": base.replace(" metal w=1 l=1", ""),
+        "nan-resistor": base.replace("w=1", "w=NaN"),
+        "duplicate-resistor": base.replace(".ENDS", "R1 G_PAD old_core metal\n.ENDS"),
+    }[kind]
+    views = {}
+    for source in (wrapper, companion):
+        PR.parse_spice_subckts(source, views=views)
+    proofs = G.agreed_netlist_bond_terminals(views, JOINER, _roles("VSSA_PAD", "GROUND"), RING)
+    assert proofs == ({"VSSA_PAD": "VSSA"} if kind == "companion-view" else {})
 
 
 def test_a_liberty_less_ring_master_reaches_synthesis_as_its_pdk_ports(tmp_path):
