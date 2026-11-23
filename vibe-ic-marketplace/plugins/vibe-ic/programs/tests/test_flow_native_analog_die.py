@@ -160,3 +160,43 @@ def test_without_a_producer_result_no_native_state_is_read(tmp_path, monkeypatch
     _load_plain(monkeypatch, tmp_path)
     _publish(tmp_path, "20261117-old", "native_a")
     assert die._earlier_state(tmp_path, "stream_out") == (None, {})
+
+
+D31, D32 = "die_floorplan_and_macros", "io_pad_ring_and_power_distribution"
+
+
+def test_the_floorplan_row_produces_this_runs_state_and_the_supply_row_reads_it(tmp_path, monkeypatch):
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    loaded = SimpleNamespace(metrics={"design__die__area": 547600.0, "design__core__area": 547600.0,
+                                      "design__power_grid_violation__count": 0})
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(load=lambda d: loaded)))
+    attempt = tmp_path / "reports/native/20261123-now" / D31 / "native_x"
+    attempt.mkdir(parents=True)
+    calls = []
+
+    def views(step, project, block, options, run):
+        calls.append((step, options["attempt_dir"]))
+        (Path(options["attempt_dir"]) / "state_out.json").write_text("{}")
+        (Path(options["attempt_dir"]) / "config.json").write_text(json.dumps({"DESIGN_NAME": "top"}))
+        return {"status": "NOT_MEASURED", "outputs": [], "native_evidence": {"component_status": "PASS"}}
+
+    monkeypatch.setattr(native, "_views", views)
+    first = die.physical_rows(D31, tmp_path, attempt, {"features": {}}, None)
+    assert calls == [("A18", str(attempt))]
+    assert first["status"] == "PASS" and first["metrics"] == {"design__die__area": 547600.0, "design__core__area": 547600.0}
+    (attempt / "analog_results.json").write_text("{}")
+    _result_d31 = tmp_path / "steps" / D31
+    _result_d31.mkdir(parents=True)
+    (_result_d31 / "result.json").write_text(json.dumps({"status": "PASS", "reports": [str(attempt / "analog_results.json")]}))
+    second = die.physical_rows(D32, tmp_path, tmp_path / "d32", {"features": {}}, None)
+    assert calls == [("A18", str(attempt))]  # the supply row reads this run's State, it does not run the producer
+    assert second["metrics"] == {"design__power_grid_violation__count": 0}
+
+
+def test_a_failed_producer_leaves_the_floorplan_row_failed_with_its_reason(tmp_path, monkeypatch):
+    import analog_native_flow as native
+    _load_plain(monkeypatch, tmp_path)
+    monkeypatch.setattr(native, "_views", lambda *a, **k: {"status": "FAIL", "detail": "A18 PDN failed", "outputs": []})
+    result = die.physical_rows(D31, tmp_path, tmp_path / "a", {"features": {}}, None)
+    assert result["status"] == "FAIL" and result["detail"].startswith("A18 PDN failed")

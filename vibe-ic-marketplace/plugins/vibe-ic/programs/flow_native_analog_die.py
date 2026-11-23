@@ -113,6 +113,52 @@ def _power(project):
     return _result("No native analog delivery supply-current waveform or document-derived mission/load measurement was produced by earlier steps.")
 
 
+#: The analog die/macro rows before A18 report these native State metrics.
+FLOORPLAN_METRICS = {
+    "die_floorplan_and_macros": ("design__die__area", "design__core__area"),
+    "io_pad_ring_and_power_distribution": ("design__power_grid_violation__count",),
+}
+
+
+def physical_rows(name, project, directory, options, run):
+    """Floorplan and supply rows of an analog-only die or hard macro.
+
+    flow109 places these rows before A18 and makes A18 depend on them, but
+    the only native producer of the analog physical State is the A18
+    macro-top flow (floorplan, pad ring when a die, supply grid, routing).
+    The floorplan row therefore runs that producer for this run and
+    publishes its State in its own row folder; the supply row and A18 read
+    this run's State. Each row reports the native metrics of that State."""
+    from librelane.state import State
+    project, directory = Path(project), Path(directory)
+    rejected, produced = [], None
+    state, config = _earlier_state(project, name, rejected)
+    if state is None and name == "die_floorplan_and_macros":
+        import analog_native_flow as native
+        produced = native._views("A18", project, {"name": "die"}, {**options, "attempt_dir": str(directory)}, run)
+        path = directory / "state_out.json"
+        if path.is_file() and (directory / "config.json").is_file():
+            state = State.load(json.loads(path.read_text()))
+            config = json.loads((directory / "config.json").read_text())
+    outputs = (produced or {}).get("outputs") or []
+    if state is None:
+        stale = sorted({row for row, _ in rejected})
+        detail = ((produced or {}).get("detail") or
+                  "Native physical State has not been produced by earlier steps; analog macro views, placement "
+                  "and routing remain unavailable.")
+        return {**_result(detail + (" A State from an earlier run of " + ", ".join(stale)
+                                    + " is not this run's result of that row and is not used." if stale else ""),
+                          reports=outputs, ran=produced is not None,
+                          status="FAIL" if (produced or {}).get("status") == "FAIL" else "NOT_MEASURED"),
+                "exit_code": 1 if (produced or {}).get("status") == "FAIL" else None}
+    metrics = dict(getattr(state, "metrics", {}) or {})
+    measured = {key: metrics[key] for key in FLOORPLAN_METRICS[name] if key in metrics}
+    detail = ("Native macro-top implementation of this run (A18 producer) published its State here."
+              if produced is not None else "This run's native physical State.")
+    return {**_result(detail, metrics=measured, reports=outputs, ran=True,
+                      status="PASS" if measured else "NOT_MEASURED"), "exit_code": 0}
+
+
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
     project, directory = Path(project), Path(directory)
     config, route = config or {}, route or {}
