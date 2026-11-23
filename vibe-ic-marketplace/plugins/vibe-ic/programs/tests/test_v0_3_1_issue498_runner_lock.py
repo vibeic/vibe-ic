@@ -69,6 +69,7 @@ def _dead_pid() -> int:
 
 
 def _write_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
+    """A lock FILE as a run that ended (or a copied project) leaves it."""
     path = project / LOCK_NAME
     path.write_text(json.dumps({
         "pid": pid,
@@ -76,6 +77,22 @@ def _write_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
         "runner": runner,
     }) + "\n")
     return path
+
+
+def _hold_lock(project: Path, pid: int, runner: str = "some_runner") -> Path:
+    """A LIVE run holding the lock whose file records ``pid``."""
+    from _lock_holder_fixture import hold
+    path = project / LOCK_NAME
+    hold(path, json.dumps({"pid": pid, "timestamp": "2026-06-06T00:00:00Z",
+                           "runner": runner}) + "\n")
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _release_holders():
+    yield
+    from _lock_holder_fixture import release_all
+    release_all()
 
 
 # ==========================================================================
@@ -109,7 +126,7 @@ def test_acquire_refuses_when_live_holder(tmp_path, capsys):
     project = tmp_path / "proj"
     project.mkdir()
     live = os.getpid()  # this test process is, definitionally, alive
-    _write_lock(project, live, runner="orphaned_runner")
+    _hold_lock(project, live, runner="orphaned_runner")
     lock = _runner_lock.acquire(project)
     assert lock is None
     err = capsys.readouterr().err
@@ -149,14 +166,14 @@ def test_acquire_cleans_unparseable_lock(tmp_path, capsys):
 
 
 def test_release_only_removes_own_lock(tmp_path):
-    """release() must not delete a lock another runner legitimately re-took."""
+    """release() must not delete a lock file that is no longer the one it holds."""
     project = tmp_path / "proj"
     project.mkdir()
     lock = _runner_lock.acquire(project)
-    # Simulate another runner stealing the file after a stale-cleanup race.
+    # Someone replaced the file (a new inode) while we held the old one.
+    (project / LOCK_NAME).unlink()
     _write_lock(project, 999999, runner="other_runner")
     lock.release()
-    # Our release saw a foreign pid → it must leave the file intact.
     assert (project / LOCK_NAME).is_file()
 
 
@@ -171,12 +188,20 @@ def test_pid_alive_self_true_and_dead_false(tmp_path):
 # 驗收 — end-to-end against the real runner entry point.
 # ==========================================================================
 def _run_runner(project: Path, timeout: int = 60):
-    """Invoke the runner verbatim: python3 programs/vibe_ic_one_shot_runner.py
-    <proj> --skip-phase1 --skip-analog --skip-phase3."""
+    """Invoke a public entry verbatim on a project with design input. Since
+    253940d6ef every entry reaches flow_engine.run, which holds the lock; the
+    Phase-1 entry keeps the run to document extraction (no EDA)."""
+    prompt = project / "input" / "phase1_prompt.md"
+    if not prompt.is_file():
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        prompt.write_text("Implement a module named TopModule.\n - input a\n - output y\n"
+                          "y is the logical inverse of a.\n")
+    env = dict(os.environ)
+    env.pop(_runner_lock.REENTRANCY_ENV, None)
     return _pr.run(
-        [sys.executable, str(RUNNER), str(project),
-         "--route", "ic", "--skip-phase1", "--skip-analog", "--skip-phase3"],
-        capture_output=True, text=True, cwd=str(PROGRAMS_DIR),
+        [sys.executable, str(PROGRAMS_DIR / "phase1_one_shot_runner.py"), str(project),
+         "--route", "ic"],
+        capture_output=True, text=True, cwd=str(PROGRAMS_DIR), env=env,
     )
 
 
@@ -186,7 +211,7 @@ def test_acceptance_live_lock_refuses_second_invocation(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
     live = os.getpid()  # stand-in for the still-running first invocation
-    _write_lock(project, live, runner="vibe_ic_one_shot_runner")
+    _hold_lock(project, live, runner="vibe_ic_one_shot_runner")
 
     cp = _run_runner(project)
     # echo exit=$? → non-zero
@@ -194,8 +219,10 @@ def test_acceptance_live_lock_refuses_second_invocation(tmp_path):
     combined = cp.stdout + cp.stderr
     assert "CONCURRENT_RUN_REFUSED" in combined
     assert str(live) in combined, "holder pid must be named in the message"
-    # The live holder's lock must survive the refused invocation.
+    # The live holder's lock must survive the refused invocation, and the
+    # refused run wrote no step.
     assert (project / LOCK_NAME).is_file()
+    assert not (project / "steps").exists()
 
 
 def test_acceptance_dead_lock_cleaned_and_runner_starts(tmp_path):
@@ -203,22 +230,15 @@ def test_acceptance_dead_lock_cleaned_and_runner_starts(tmp_path):
     starts normally (proceeds past the lock; no CONCURRENT_RUN_REFUSED)."""
     project = tmp_path / "proj"
     project.mkdir()
-    # owner route rule 2026-09-28 (ICROUTE)
-    from _route_fixture import stage_owner_route
-    stage_owner_route(project, "ic")
     dead = _dead_pid()
     _write_lock(project, dead, runner="crashed_runner")
 
     cp = _run_runner(project)
     combined = cp.stdout + cp.stderr
-    # Stale lock was cleaned (named note), and the runner did NOT refuse.
     assert "STALE_RUNNER_LOCK" in combined
     assert "CONCURRENT_RUN_REFUSED" not in combined
-    # The runner proceeded into the flow and emitted its aggregate report
-    # (it FAILs at phase2 on an empty project — that's the normal path,
-    # proving the lock did not block startup).
-    rep = (project / "reports" / "orchestrator" / "vibe_ic_one_shot.json")
-    assert rep.is_file(), "runner must have proceeded past the lock"
+    # The run proceeded past the lock into the flow and wrote its record.
+    assert (project / "reports" / "flow_engine.json").is_file(), combined[-2000:]
     # On normal exit the runner releases its own lock.
     assert not (project / LOCK_NAME).exists()
 
@@ -227,15 +247,10 @@ def test_acceptance_clean_project_runs_and_releases(tmp_path):
     """A clean project (no prior lock) runs and releases its lock on exit."""
     project = tmp_path / "proj"
     project.mkdir()
-    # owner route rule 2026-09-28 (ICROUTE)
-    from _route_fixture import stage_owner_route
-    stage_owner_route(project, "ic")
     cp = _run_runner(project)
     combined = cp.stdout + cp.stderr
     assert "CONCURRENT_RUN_REFUSED" not in combined
-    rep = (project / "reports" / "orchestrator" / "vibe_ic_one_shot.json")
-    assert rep.is_file()
-    # Lock released on normal exit.
+    assert (project / "reports" / "flow_engine.json").is_file(), combined[-2000:]
     assert not (project / LOCK_NAME).exists()
 
 

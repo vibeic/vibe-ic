@@ -9,42 +9,37 @@ both concurrently wrote run logs / manifests / provenance into the same
 mechanism to refuse a second concurrent invocation on a project already
 being driven.
 
-WHAT this module provides: a best-effort, PID-based project lock.
+WHAT this module provides: an OS advisory project lock.
 
-  - ``acquire(project, runner_name)`` writes ``<project>/.runner.lock``
-    containing the holder pid + an ISO-8601 timestamp + the runner name.
-      * If the lock already exists and its pid is ALIVE → print a named
-        ``CONCURRENT_RUN_REFUSED`` message (naming the holder pid) and
+  - ``acquire(project, runner_name)`` opens ``<project>/.runner.lock`` and
+    takes ``flock(LOCK_EX|LOCK_NB)`` on the open descriptor for the life of
+    the run. The holder pid + ISO-8601 timestamp + runner name written into
+    the file are DIAGNOSTICS only.
+      * Another live process holds the flock -> print a named
+        ``CONCURRENT_RUN_REFUSED`` message (naming the recorded holder) and
         return None. The caller exits non-zero.
-      * If the lock exists but its pid is DEAD (stale lock left by a
-        crashed / killed runner) → print a named ``STALE_RUNNER_LOCK``
-        note, remove the stale file, and proceed to take the lock.
-  - The lock is released on normal exit AND best-effort on
-    signal (SIGINT / SIGTERM) and ``atexit``.
+      * The file exists but nobody holds the flock (the run ended or was
+        killed, or the project was copied from another run, host or
+        container) -> print a ``STALE_RUNNER_LOCK`` note and take it. A
+        leftover file or a recorded pid never refuses a run.
+  - Release removes the file while still holding the lock, then closes the
+    descriptor; a crash or SIGKILL drops the lock with the process.
+  - A child process of the holder re-enters through the
+    ``VIBE_IC_RUNNER_LOCK_TOKEN`` env var only when the token names this
+    project, the lock is held now, the file records that pid, and that pid
+    is an ancestor of the child.
 
 This is the deterministic enforcement of the field-agent-loop
 **single-driver principle**: at most one runner drives a given project
 directory at a time. It is chip-AGNOSTIC — it keys only on the project
-path and the OS pid; nothing about any chip / vendor / SKU.
-
-DESIGN NOTES
-  - Liveness is probed with ``os.kill(pid, 0)`` (POSIX): no signal is
-    delivered, but ESRCH means the process is gone and EPERM means it
-    exists but is owned by another user (still ALIVE for our purposes).
-  - The lock is advisory: it is NOT a kernel flock, so a truly racing
-    pair that both pass the existence check in the same microsecond
-    could both proceed. That window is negligible for the human/agent
-    orchestration cadence this guards (seconds-to-minutes), and the
-    primary failure mode (#498) — an abandoned long-lived runner versus
-    a brand-new one — is fully covered: the abandoned runner's lock is
-    present and its pid is alive, so the newcomer is refused by name.
-  - Best-effort throughout: any filesystem error while reading/writing
-    the lock degrades to "proceed" rather than crashing the flow, so the
-    lock can never itself become a hard outage.
+path; nothing about any chip / vendor / SKU. The lock follows the kernel's
+flock semantics for the filesystem holding the project (local and bind-
+mounted directories: every process on the host sees it).
 """
 from __future__ import annotations
 
 import atexit
+import fcntl
 import json
 import os
 import signal
@@ -115,43 +110,83 @@ def _read_lock(path: Path) -> Optional[dict]:
 
 
 class RunnerLock:
-    """A held project lock. Use via :func:`acquire`; release via
-    :meth:`release` (also fired automatically on exit/signal)."""
+    """A held project lock: an OS advisory lock (``flock``) on an open file
+    descriptor, held for the life of this process. The kernel drops it when
+    the process dies, and it means nothing in a copy of the project, so a
+    leftover lock FILE or a recorded pid can never refuse a run. The pid,
+    runner and time written into the file are diagnostics only."""
 
-    def __init__(self, project: Path, runner_name: str):
+    def __init__(self, project: Path, runner_name: str, fd: int = -1):
         self.project = Path(project)
         self.runner_name = runner_name
         self.pid = os.getpid()
         self.path = _lock_path(self.project)
+        self.fd = fd
         self._released = False
 
     def _write(self) -> None:
-        payload = {
+        payload = json.dumps({
             "pid": self.pid,
             "timestamp": _now_iso(),
             "runner": self.runner_name,
-        }
-        self.path.write_text(json.dumps(payload, indent=2) + "\n")
+        }, indent=2) + "\n"
+        os.ftruncate(self.fd, 0)
+        os.pwrite(self.fd, payload.encode(), 0)
 
     def release(self) -> None:
-        """Remove our lock file if (and only if) it is still OURS."""
+        """Remove the file while still holding the lock, then drop the lock."""
         global _HELD
         if self._released:
             return
         self._released = True
         try:
-            data = _read_lock(self.path)
-            # Only delete a lock we still own — never one another runner
-            # legitimately re-took after a stale-cleanup race.
-            if data is not None and int(data.get("pid", -1)) == self.pid:
+            if self.fd >= 0 and _same_file(self.fd, self.path):
                 self.path.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
-        except Exception:
-            # Best-effort release — never raise out of cleanup.
+        try:
+            if self.fd >= 0:
+                os.close(self.fd)  # closing the descriptor drops the flock
+        except OSError:
             pass
         if _HELD is self:
             _HELD = None
+
+
+def _same_file(fd: int, path: Path) -> bool:
+    try:
+        held, named = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
+
+
+def _held_by_someone(path: Path) -> bool:
+    """True when some live process holds the flock on ``path`` now."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _ancestors(pid: int) -> set:
+    """Parent pids of ``pid`` up to init, read from /proc (empty if absent)."""
+    seen = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return seen
 
 
 class ReentrantLock:
@@ -219,7 +254,7 @@ def _install_release_handlers(lock: RunnerLock) -> None:
 
 
 def acquire(project: Path, runner_name: str = "vibe_ic_one_shot_runner",
-            stream=None) -> Optional[RunnerLock]:
+            stream=None, declined: str = "") -> Optional[RunnerLock]:
     """Acquire the single-driver lock for ``project``.
 
     Returns a :class:`RunnerLock` on success, or ``None`` when the
@@ -238,59 +273,49 @@ def acquire(project: Path, runner_name: str = "vibe_ic_one_shot_runner",
         stream = sys.stderr
     project = Path(project)
     path = _lock_path(project)
-
-    if path.exists():
-        data = _read_lock(path)
-        holder_pid = -1
-        if data is not None:
-            try:
-                holder_pid = int(data.get("pid", -1))
-            except (TypeError, ValueError):
-                holder_pid = -1
-        if data is not None and holder_pid > 0 and _pid_alive(holder_pid):
-            holder_runner = data.get("runner", "?")
-            holder_ts = data.get("timestamp", "?")
+    while True:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as exc:
+            # Best-effort: an unwritable project cannot be locked; proceed.
+            print(f"RUNNER_LOCK_WRITE_FAILED: could not open {path} ({exc}); "
+                  f"proceeding WITHOUT a lock.", file=stream)
+            lock = RunnerLock(project, runner_name)
+            lock._released = True
+            return lock
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            data = _read_lock(path) or {}
+            os.close(fd)
             print(
                 f"CONCURRENT_RUN_REFUSED: project {project} is already "
-                f"being driven by a live runner (holder pid={holder_pid}, "
-                f"runner={holder_runner}, since={holder_ts}, "
+                f"being driven by a live run that holds the lock on {path} "
+                f"(recorded holder pid={data.get('pid', '?')}, "
+                f"runner={data.get('runner', '?')}, since={data.get('timestamp', '?')}, "
                 f"lock={path}). Single-driver principle: at most one "
                 f"runner per project directory. Kill or wait for the "
-                f"holder before re-invoking.",
+                f"holder before re-invoking."
+                + (f" Re-entry declined: {declined}; a delegated sub-run "
+                   f"carries {REENTRANCY_ENV}=<holder pid>:<project>."
+                   if declined else ""),
                 file=stream,
             )
             return None
-        # Stale lock: garbage file, or dead/unknown holder pid.
-        reason = ("unparseable lock file" if data is None
-                  else f"holder pid={holder_pid} is not alive")
-        print(
-            f"STALE_RUNNER_LOCK: removing stale {path} ({reason}); "
-            f"proceeding.",
-            file=stream,
-        )
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        except Exception:
-            # Could not remove — fall through and overwrite on _write().
-            pass
-
-    lock = RunnerLock(project, runner_name)
+        if _same_file(fd, path):
+            break
+        os.close(fd)  # the holder removed the file between open and flock: retry
+    stale = _read_lock(path) if os.fstat(fd).st_size else None
+    if os.fstat(fd).st_size:
+        reason = ("unparseable lock file" if stale is None
+                  else f"holder pid={stale.get('pid', '?')} no longer holds it")
+        print(f"STALE_RUNNER_LOCK: {path} was left by a run that ended or by a copied "
+              f"project ({reason}); taking it.", file=stream)
+    lock = RunnerLock(project, runner_name, fd)
     try:
         lock._write()
-    except Exception as exc:
-        # If we cannot even write the lock, degrade to "proceed without
-        # lock" rather than blocking the flow — the lock is best-effort.
-        # Return the holder anyway so the caller proceeds; release() is a
-        # no-op when no file was written.
-        print(
-            f"RUNNER_LOCK_WRITE_FAILED: could not write {path} ({exc}); "
-            f"proceeding WITHOUT a lock.",
-            file=stream,
-        )
-        lock._released = True  # nothing to clean up
-        return lock
+    except OSError:
+        pass  # the flock is what guards; the text is diagnostic
     _HELD = lock
     _install_release_handlers(lock)
     return lock
@@ -327,7 +352,8 @@ def acquire_or_reenter(project: Path,
             file=stream,
         )
         return ReentrantLock(project, runner_name, holder_pid)
-    return acquire(project, runner_name, stream=stream)
+    return acquire(project, runner_name, stream=stream,
+                   declined=reentry_decision(project)[1])
 
 
 def reentrant_holder_pid(project: Path) -> Optional[int]:
@@ -360,7 +386,10 @@ def reentry_decision(project: Path) -> Tuple[Optional[int], str]:
                       f"not {project.resolve()}")
     if holder_pid <= 0 or not _pid_alive(holder_pid):
         return None, f"{REENTRANCY_ENV} names pid {holder_pid}, not alive"
-    data = _read_lock(_lock_path(project))
+    path = _lock_path(project)
+    if not _held_by_someone(path):
+        return None, "no live run holds the lock on this project"
+    data = _read_lock(path)
     if data is None:
         return None, "the lock file is absent or unreadable"
     try:
@@ -370,4 +399,7 @@ def reentry_decision(project: Path) -> Tuple[Optional[int], str]:
     if lock_pid != holder_pid:
         return None, (f"{REENTRANCY_ENV} names pid {holder_pid}, but the "
                       f"lock is held by pid {lock_pid}")
+    if Path("/proc").is_dir() and holder_pid not in _ancestors(os.getpid()):
+        return None, (f"{REENTRANCY_ENV} names pid {holder_pid}, which is not "
+                      f"an ancestor of this process")
     return holder_pid, f"{REENTRANCY_ENV} names the lock holder pid {holder_pid}"

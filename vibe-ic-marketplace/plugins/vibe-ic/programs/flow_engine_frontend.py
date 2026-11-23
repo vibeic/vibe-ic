@@ -57,8 +57,12 @@ def phase_main(argv=None, *, scope="all"):
                 args.public_arguments.append(action.option_strings[0])
         elif value is not None:
             args.public_arguments.extend((action.option_strings[0], str(value)))
+    import flow_engine
     try:
         return run_public(args)
+    except flow_engine.ConcurrentRunRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
