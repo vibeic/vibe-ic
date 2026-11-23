@@ -73,7 +73,7 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
         "  set net [[sta::get_port_pin $port] net]",
         "  if {$net ne \"NULL\" && $net ne \"\"} {",
         "    foreach pin [get_pins -of_objects $net] {",
-        "      if {[get_property $pin direction] ni {input inout}} {continue}",
+        "      if {[$pin is_top_level_port] || [get_property $pin direction] ni {input bidirect}} {continue}",
         "      set lib_pin [$pin liberty_port]",
         '      if {$lib_pin ne "NULL" && $lib_pin ne "" && '
         '[get_property [get_property [get_property $lib_pin lib_cell] library] filename] in $pad_libs} {',

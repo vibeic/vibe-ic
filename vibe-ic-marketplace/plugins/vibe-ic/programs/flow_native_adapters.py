@@ -1720,7 +1720,7 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
             from librelane.state import State
             state = State(state, overrides={'odb': None}, metrics=state.metrics)
         if tool["step"] == "candidate_signal_integrity" and "VibeIC.GlitchNoise" in tool.get("steps", []):
-            from librelane.common import Toolbox
+            from librelane.common import Path as NativePath, Toolbox
             from librelane.state import DesignFormat, State
             from sdc_environment import complete_input_drivers
 
@@ -1729,7 +1729,7 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
                 sdc = complete_input_drivers(state, config, toolbox, directory, commands)
             except (OSError, ValueError, KeyError) as exc:
                 return {**commands.result(detail=str(exc)), "ran": False, "exit_code": None}
-            state = State(state, overrides={DesignFormat.SDC: sdc}, metrics=state.metrics)
+            state = State(state, overrides={DesignFormat.SDC: NativePath(sdc)}, metrics=state.metrics)
         result = _native(project, directory, tool, route, state, config)
         preparation = commands.result()
         return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
