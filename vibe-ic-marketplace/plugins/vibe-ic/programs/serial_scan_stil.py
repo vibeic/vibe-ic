@@ -730,6 +730,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
         if re.search(r"^STIL_REPLAY_MISMATCH row=\d+ pin=\d+ expected=[01] actual=[01xz] time=\d+$", transcript, re.M):
             mismatches = max(mismatches or 0, 1)
         violations = sum(line.startswith("Timing violation:") for line in transcript.splitlines())
+        native.record_split_timing_violations(row, transcript, mtm, split_checks)
         annotation_issue = native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row) if split_checks else ""
         status = ("FAIL" if run.returncode or errors or fatal or mismatches or violations else
                   "PASS" if complete and nonzero and mismatches == 0 and not annotation_issue else "NOT_MEASURED")

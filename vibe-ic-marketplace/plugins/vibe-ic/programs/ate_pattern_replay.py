@@ -333,6 +333,9 @@ def run(project, directory, *, state, config, route=None) -> dict:
         checks, mismatches = map(int, found.groups()) if found else (0, 0)
         valid_count = 0 <= mismatches <= checks <= expected_checks
         violations = sum(line.startswith("Timing violation:") for line in lines)
+        native.record_split_timing_violations(row, transcript, mtm, split_checks)
+        annotation_issue = (native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row)
+                            if split_checks else "")
         observed = max(mismatches if valid_count else 0, int(bool(first_mismatches)))
         if violations or (applied and not errors and expected_checks and observed):
             row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),
@@ -340,8 +343,10 @@ def run(project, directory, *, state, config, route=None) -> dict:
                        timing_violations=violations, first_mismatches=first_mismatches[:5])
             if checks != expected_checks or not found or done.returncode or not valid_count:
                 row["detail"] = f"Observed at least {observed} mismatches with an incomplete replay result."
-        elif split_checks and (issue := native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row)):
-            row.update(status="NOT_MEASURED", detail=issue)
+            if annotation_issue:
+                row["detail"] = f"{row.get('detail', '')} {annotation_issue}".strip()
+        elif annotation_issue:
+            row.update(status="NOT_MEASURED", detail=annotation_issue)
         elif done is None or done.returncode or not found or not native.sdf_nonzero_delays(transcript) or errors:
             row.update(status="NOT_MEASURED", detail="no result line, no applied SDF delay, an SDF error "
                        "or a nonzero exit")

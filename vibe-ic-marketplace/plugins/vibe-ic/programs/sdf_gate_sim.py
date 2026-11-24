@@ -2833,12 +2833,19 @@ def gf180_timing_families(cells):
 
 def sdf_split_binding(run, path, mtm, inventory, *, vvp, binary, scope_root):
     """Use the deciding binary's actual compiled declarations on the signed deck."""
-    from sdf_timing_limits import verify_native_split_bindings
+    from sdf_timing_limits import selected_changes, split_binding_probe, verify_native_split_bindings
 
     path = Path(path)
+    if not inventory["changes"]:
+        return "", None
     try:
         signed = path.with_suffix(".signed.sdf")
-        result = run([vvp, binary, "-sdf-verbose", f"+FLOW_SDF={signed}", f"+FLOW_SDF_MTM={mtm}",
+        text = signed.read_text()
+        probe, additional = split_binding_probe(text, inventory, mtm)
+        if additional:
+            signed = path.with_suffix(".split-probe.sdf")
+            signed.write_text(probe)
+        result = run([vvp, binary, "-sdf-verbose", "-sdf-info", f"+FLOW_SDF={signed}", f"+FLOW_SDF_MTM={mtm}",
                       "+FLOW_SDF_ANNOTATION_ONLY"])
         if result is None or result.returncode:
             raise ValueError("Icarus could not probe the original signed limits")
@@ -2850,18 +2857,19 @@ def sdf_split_binding(run, path, mtm, inventory, *, vvp, binary, scope_root):
         transcript = re.sub(
             r"^SDF WARNING: [^\n]+:\d+: \$sdf_annotate ignores the config_file and log_file arguments\.$",
             "", transcript, count=1, flags=re.M)
-        verify_native_split_bindings(transcript, signed, mtm, inventory, scope_root=scope_root)
-        return _sdf_split_annotation(signed, mtm, transcript, inventory)
+        verify_native_split_bindings(transcript, signed, mtm, inventory, scope_root=scope_root, additional=additional)
+        zeros = {(item["line"], item["kind"]) for item in (*selected_changes(inventory, mtm), *additional)}
+        return _sdf_split_annotation(signed, mtm, transcript, inventory, zero_override=zeros)
     except (OSError, KeyError, ValueError, TypeError) as exc:
         return f"Cannot qualify the original GF180 split timing-check binding: {exc}.", None
 
 
-def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=None):
+def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=None, zero_override=None):
     """Read the simulator's object census and selected per-record limit reports."""
     from collections import Counter
     from math import isfinite
 
-    from sdf_timing_limits import native_timing_reconciliation, selected_changes
+    from sdf_timing_limits import native_timing_census, selected_changes
 
     path = Path(path)
     try:
@@ -2870,34 +2878,48 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
         if not expected or len(expected) != len(records):
             raise ValueError("SDF timing-check line inventory is empty or ambiguous")
         zero = {(item["line"], item["kind"]) for item in selected_changes(inventory, mtm)}
+        if zero_override is not None:
+            zero = zero_override
         if not zero <= expected:
             raise ValueError("SDF change has no matching timing check")
 
+        expected_lines = {line for line, _ in expected}
         limits = {}
+        foreign_updates = 0
         for deck, line, kind, value in _SDF_SPLIT_INFO.findall(transcript):
             if deck != str(path):
                 raise ValueError("Icarus reported a timing update from another SDF deck")
             check = int(line), kind
             if check not in expected:
+                if int(line) in expected_lines:
+                    raise ValueError(f"Icarus reported the wrong timing check kind at {line}")
+                foreign_updates += 1
                 continue
             limit = float(value)
             if not isfinite(limit) or (check in zero and limit != 0):
                 raise ValueError(f"Icarus reported an invalid timing limit at {line}")
             limits.setdefault(check, Counter())[limit] += 1
-        if limits.keys() != expected:
-            raise ValueError(f"Icarus did not apply {len(expected - limits.keys())} GF180 timing checks")
-        if re.search(r"^SDF WARNING:", transcript, re.M):
-            raise ValueError("Icarus reported SDF binding warnings or unsupplied timing limits")
-
-        counts, objects = native_timing_reconciliation(transcript, path, mtm, inventory, skipped=skipped)
+        built, executed, retained = native_timing_census(transcript)
+        supplied = sum(sum(values.values()) for values in limits.values())
+        zeroed = sum(sum(values.values()) for check, values in limits.items() if check in zero)
+        missing = [item for item in records if (item["line"], item["kind"]) not in limits]
+        warnings = [line for line in transcript.splitlines() if line.startswith("SDF WARNING:")]
+        retained_checks = [line for line in transcript.splitlines() if line.startswith("TCHK RETAINED:")]
+        counts = {"built": built, "executed": executed, "original_applied": supplied - zeroed,
+                  "zeroed_applied": zeroed, "retained": retained, "retained_checks": retained_checks,
+                  "skipped": skipped,
+                  "unmatched_lines": [item["line"] for item in missing],
+                  "unmatched_checks": missing}
         if row is not None:
             row["sdf_timing_reconciliation"] = counts
-        if counts["retained"] or counts["skipped"] or counts["unmatched_lines"]:
-            raise ValueError(f"Incomplete native timing-check reconciliation: {counts}")
+        if retained or retained_checks or skipped or missing or warnings:
+            raise ValueError(f"Incomplete native timing-check reconciliation: {counts}; {warnings}")
+        if supplied + foreign_updates != built - retained:
+            raise ValueError("Native timing update records disagree with the simulator census")
         for (line, kind), values in limits.items():
-            if objects[line] != sum(values.values()) or (kind not in {"WIDTH", "PERIOD"} and objects[line] != 1):
-                raise ValueError(f"Incomplete or duplicate Icarus {kind} update at {path}:{line}")
-        return "", (limits, objects)
+            if kind not in {"WIDTH", "PERIOD"} and sum(values.values()) != 1:
+                raise ValueError(f"Duplicate Icarus {kind} update at {path}:{line}")
+        return "", limits
     except (KeyError, TypeError, ValueError) as exc:
         return f"Cannot reconcile the prepared GF180 SDF: {exc}.", None
 
@@ -2906,9 +2928,26 @@ def sdf_split_annotation_issue(path, mtm, transcript, inventory, binding, *, ski
     issue, population = _sdf_split_annotation(path, mtm, transcript, inventory, skipped=skipped, row=row)
     if issue:
         return issue
-    if binding is None or population != binding:
+    from sdf_timing_limits import selected_changes
+
+    selected = {(item["line"], item["kind"]) for item in selected_changes(inventory, mtm)}
+    probe_only = {(item["line"], item["kind"]) for item in inventory["changes"]} - selected
+    if not inventory["changes"]:
+        return ""
+    if binding is None or population.keys() != binding.keys() or any(
+        (sum(values.values()) != sum(binding[check].values()) if check in probe_only
+         else values != binding[check])
+        for check, values in population.items()
+    ):
         return "Icarus applied different timing-check objects or limits to the signed and prepared decks."
     return ""
+
+
+def record_split_timing_violations(row, transcript, mtm, inventory):
+    if inventory and "Timing violation:" in transcript:
+        from sdf_timing_limits import timing_violation_dispositions
+
+        row["sdf_timing_violations"] = timing_violation_dispositions(transcript, mtm, inventory)
 
 
 def _check_sdf_state_owner(project, path, netlist, corner, raw):
@@ -2959,9 +2998,9 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
 
 def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None,
                            source=None, fill_first=False, project=None, netlist=None):
-    """Return the annotation deck and whether standalone negative limits were edited."""
+    """Return the annotation deck and any GF180 timing checks to reconcile."""
     from hashlib import sha256
-    from sdf_timing_limits import normalize_gf180_sdf
+    from sdf_timing_limits import check_sdf_operating_point, normalize_gf180_sdf
 
     path, output = Path(path), Path(output)
     raw = path.read_bytes().decode()
@@ -2978,6 +3017,7 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
             raise ValueError(f"GF180 SDF does not name the State corner {corner!r}: {path}")
         if project is not None:
             _check_sdf_state_owner(project, path, netlist, corner, raw)
+        check_sdf_operating_point(raw, corner, path.with_name("sta.log"))
         # Main refuses an ambiguous omitted selected value. Check the input before
         # zeroing can make unequal outer components appear equal.
         fill_sdf_triples(raw, mtm or corner_mtm(corner) or "TYPICAL")
@@ -2999,8 +3039,7 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
     prepared = bind_sdf_model_scopes(prepared, models)
     if mtm and not fill_first:
         prepared = fill_sdf_triples(prepared, mtm)
-    edited = bool(ledger and ledger["changes"])
-    if edited:
+    if ledger is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         ledger["annotated_sha256"] = sha256(prepared.encode()).hexdigest()
         if mtm and fill_first:
@@ -3017,10 +3056,10 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
             (".timing.sha256", (sha256(encoded).hexdigest() + "\n").encode()),
         ):
             output.with_suffix(suffix).write_bytes(data)
-    if prepared != raw:
+    if annotation is not None or prepared != raw:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(prepared.encode())
-        return output, annotation if edited else None
+        return output, annotation
     return path, None
 
 

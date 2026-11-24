@@ -1351,6 +1351,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                           sdf_error_lines=[line for line in log.splitlines() if line.startswith("SDF ERROR:")][:20])
             return report
         report["sdf_delays_applied"] += report.get("sdf_interconnects_on_pin_wires", 0)
+        native_sdf.record_split_timing_violations(report, log, sdf["mtm"], split_checks)
         if any(line.startswith("Timing violation:") for line in log.splitlines()):
             report.update(status="FAIL", detail="Native timing violation in fault-free SDF replay; no fault is graded.")
             return report

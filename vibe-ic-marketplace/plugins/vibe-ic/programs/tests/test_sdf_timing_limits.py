@@ -89,22 +89,15 @@ def test_icarus_split_binding_targets_exact_native_instance():
 
 
 def test_native_reconciliation_counts_each_width_object_with_its_limit():
-    from sdf_timing_limits import native_timing_reconciliation
+    from sdf_timing_limits import native_timing_census
 
-    path = "/work/normalized.sdf"
-    _, ledger = normalize(deck(SETUP + "\n" + HOLD + "\n" + WIDTH))
-    setup, hold, width = [row["line"] for row in ledger["timing_checks"]]
-    compiled = [f"VIBEIC_TCHK_BUILT 0x{i}" for i in range(1, 5)]
-    updates = [f"VIBEIC_TCHK_ANNOTATED 0x{i} {path}:{line}" for i, line in enumerate((setup, hold, width, width), 1)]
-    result, _ = native_timing_reconciliation("\n".join(compiled + updates), path, "MINIMUM", ledger, skipped=0)
-    assert result == {"original_applied": 3, "zeroed_applied": 1, "retained": 0, "skipped": 0, "unmatched_lines": []}
-    partial, _ = native_timing_reconciliation("\n".join(compiled + updates[:-1]), path, "MINIMUM", ledger, skipped=0)
-    assert partial["retained"] == 1
-    assert partial["unmatched_lines"] == []
-    for bad in (compiled + updates + updates[:1], compiled[1:] + updates,
-                compiled + [update.replace("normalized.sdf", "foreign.sdf") for update in updates]):
+    summary = "TCHK SUMMARY: built=4 executed=2 retained=1"
+    assert native_timing_census(summary) == (4, 2, 1)
+    for bad in ("", summary[:-1], summary + "\n" + summary, summary.replace("4", "0"),
+                summary.replace("retained=1", "retained=5"),
+                summary.replace("executed=2", "executed=NaN")):
         with pytest.raises(ValueError):
-            native_timing_reconciliation("\n".join(bad), path, "MINIMUM", ledger, skipped=0)
+            native_timing_census(bad)
 
 
 def test_mixed_sdf_preserves_unrelated_positive_timing_checks():
@@ -170,13 +163,10 @@ def test_prepared_deck_requires_actual_bindings_and_object_population(tmp_path):
 
     def log(path):
         return (
-            "VIBEIC_TCHK_BUILT 0x1\nVIBEIC_TCHK_BUILT 0x2\nVIBEIC_TCHK_BUILT 0x3\n"
+            "TCHK SUMMARY: built=3 executed=1 retained=0\n"
             f"SDF INFO: {path}:{hold}: HOLD D -> CLK limit 0\n"
             f"SDF INFO: {path}:{width}: WIDTH CLK limit 40\n"
             f"SDF INFO: {path}:{width}: WIDTH CLK limit 40\n"
-            f"VIBEIC_TCHK_ANNOTATED 0x1 {path}:{hold}\n"
-            f"VIBEIC_TCHK_ANNOTATED 0x2 {path}:{width}\n"
-            f"VIBEIC_TCHK_ANNOTATED 0x3 {path}:{width}\n"
         )
 
     config_warning = ("SDF WARNING: /work/annotated_tb.v:11: "
@@ -201,15 +191,109 @@ def test_prepared_deck_requires_actual_bindings_and_object_population(tmp_path):
     transcript = log(sdf)
     assert not native.sdf_split_annotation_issue(sdf, "TYPICAL", transcript, inventory, binding)
     for malformed in ("", transcript[:-2], transcript + transcript,
-                      transcript + "VIBEIC_TCHK_BUILT 0x4\n",
+                      transcript.replace("built=3", "built=4"),
+                      transcript.replace("retained=0", "retained=1"),
                       transcript.replace("limit 0", "limit NaN"),
                       transcript.replace("limit 40", "limit 9"),
                       transcript.replace(str(sdf), str(sdf.with_name("foreign.sdf"))),
-                      transcript.replace("VIBEIC_TCHK_BUILT 0x3\n", "")
-                                .replace(f"VIBEIC_TCHK_ANNOTATED 0x3 {sdf}:{width}\n", "")
+                      transcript.replace("built=3", "built=2")
                                 .replace(f"SDF INFO: {sdf}:{width}: WIDTH CLK limit 40\n", "", 1)):
         assert native.sdf_split_annotation_issue(sdf, "TYPICAL", malformed, inventory, binding)
 
     # The sidecar is a report of the writer's in-memory reconciliation.
     sdf.with_suffix(".timing.json").write_text("{}")
     assert not native.sdf_split_annotation_issue(sdf, "TYPICAL", transcript, inventory, binding)
+
+
+def test_positive_only_deck_still_reconciles_a_missing_native_hold(tmp_path):
+    import sdf_gate_sim as native
+
+    raw = tmp_path / "chip__nom_tt.sdf"
+    raw.write_text(deck(SETUP))
+    output, inventory = native.prepare_sdf_annotation(
+        raw, tmp_path / "run" / raw.name, {}, top="chip",
+        cells={FAMILY + "__dffq_1"}, corner="nom_tt", mtm="TYPICAL")
+    assert not inventory["changes"]
+    line = inventory["timing_checks"][0]["line"]
+    transcript = (f"SDF INFO: {output}:{line}: SETUP D -> CLK limit 30\n"
+                  "TCHK SUMMARY: built=2 executed=1 retained=1")
+    row = {}
+    issue = native.sdf_split_annotation_issue(output, "TYPICAL", transcript, inventory, None, row=row)
+    assert "Incomplete native timing-check reconciliation" in issue
+    assert row["sdf_timing_reconciliation"]["retained"] == 1
+    assert not native.sdf_split_annotation_issue(
+        output, "TYPICAL", transcript.replace("built=2", "built=1").replace("retained=1", "retained=0"),
+        inventory, None)
+
+
+def test_unselected_negative_component_requires_native_split_binding(tmp_path):
+    from types import SimpleNamespace
+
+    import sdf_gate_sim as native
+
+    raw = tmp_path / "chip__nom_tt.sdf"
+    raw.write_text(deck(HOLD.replace("(-0.020::+0.040)", "(-1:5:5)")))
+    output, inventory = native.prepare_sdf_annotation(
+        raw, tmp_path / "run" / raw.name, {}, top="chip",
+        cells={FAMILY + "__dffq_1"}, corner="nom_tt", mtm="TYPICAL")
+    path = output.with_suffix(".split-probe.sdf")
+    line = inventory["timing_checks"][0]["line"]
+
+    def run(argv, standalone):
+        assert f"+FLOW_SDF={path}" in argv and "(-1:-1:-1)" in path.read_text()
+        message = (f"SDF ERROR: {path}:{line}: negative HOLD limit on standalone HOLD "
+                   "in tb.dut.block.u(0); using zero.\n") if standalone else ""
+        return SimpleNamespace(returncode=0, stdout=(
+            message + f"SDF INFO: {path}:{line}: HOLD D -> CLK limit 0\n"
+            "FLOW_SDF_ANNOTATION_COMPLETE\nTCHK SUMMARY: built=1 executed=0 retained=0\n"), stderr="")
+
+    for standalone in (False, True):
+        issue, binding = native.sdf_split_binding(
+            lambda argv: run(argv, standalone), output, "TYPICAL", inventory,
+            vvp="vvp", binary="run.vvp", scope_root="tb.dut")
+        if not standalone:
+            assert "Missing or duplicated native standalone bindings" in issue
+        else:
+            assert not issue
+            assert not native.sdf_split_annotation_issue(
+                output, "TYPICAL", f"SDF INFO: {output}:{line}: HOLD D -> CLK limit 5\n"
+                "TCHK SUMMARY: built=1 executed=1 retained=0", inventory, binding)
+
+
+def test_native_signed_window_dispositions():
+    from sdf_timing_limits import timing_violation_dispositions
+
+    setup = "(SETUP (posedge D) (posedge CLK) (80:80:80))"
+    hold = "(HOLD (posedge D) (posedge CLK) (-20:-20:-20))"
+    _, inventory = normalize(deck(setup + "\n" + hold))
+    lines = [
+        f"Timing violation: $setup at 1000 (module units), interval={interval} limit=80, model.v:20, scope=tb.block.u(0)"
+        for interval in (50, 10)
+    ]
+    lines.append("Timing violation: $setup at model.v:20, scope=tb.block.u(0)")
+    result = timing_violation_dispositions("\n".join(lines), "TYPICAL", inventory)
+    assert [item["disposition"] for item in result] == [
+        "original-window violation", "added-window violation, check endpoint timing margin",
+        "zeroed arc, window not determined",
+    ]
+    assert all(item["sidecar_arc"]["kind"] == "HOLD" for item in result)
+
+
+@pytest.mark.parametrize(("header", "wrong"), [
+    ('(VOLTAGE 5.000::5.000)', '(VOLTAGE 4.500::4.500)'),
+    ('(TEMPERATURE 25.000::25.000)', '(TEMPERATURE NaN::125.000)'),
+    ('(PROCESS "1.000::1.000")', '(PROCESS "1.000::1.100")'),
+])
+def test_sdf_header_uses_opensta_corner_operating_point(tmp_path, header, wrong):
+    from sdf_timing_limits import check_sdf_operating_point
+
+    liberty = tmp_path / "tt.lib"
+    liberty.write_text("library (tt) {\n  default_operating_conditions : tt;\n"
+                       "  operating_conditions (tt) {\n    process : 1.0;\n    voltage : 5.0;\n"
+                       "    temperature : 25.0;\n  }\n}\n")
+    log = tmp_path / "sta.log"
+    log.write_text(f"Reading cell library for the 'nom_tt' corner at '{liberty}'…\n")
+    check_sdf_operating_point(f"(DELAYFILE {header})", "nom_tt", log)
+    for damage in (wrong, header + " " + header):
+        with pytest.raises(ValueError):
+            check_sdf_operating_point(f"(DELAYFILE {damage})", "nom_tt", log)
