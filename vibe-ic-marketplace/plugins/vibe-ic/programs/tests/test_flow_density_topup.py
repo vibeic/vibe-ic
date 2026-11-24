@@ -40,6 +40,13 @@ def native_density_report(errors=0):
 REPORT = native_density_report()
 
 
+def density_report_id(value):
+    # Preserve existing test IDs when the native fixture gains grid dimensions.
+    if isinstance(value, str) and value.startswith("XTILES:"):
+        return value.split("\n", 2)[2]
+    return None
+
+
 @pytest.fixture
 def driver(tmp_path):
     helpers = tmp_path / "sky130A/libs.tech/magic"
@@ -133,7 +140,8 @@ def test_magic_adopted_layout_and_native_logs_outlive_run_scratch(driver):
     assert {"fill.log", "merge.log", "density.log"} <= {p.name for p in step_dir.iterdir()}
 
 
-@pytest.mark.parametrize("report", ["", "Done!\n", REPORT, "FOM Density: 0.400\nDone!\n"])
+@pytest.mark.parametrize("report", ["", "Done!\n", REPORT, "FOM Density: 0.400\nDone!\n"],
+                         ids=density_report_id)
 def test_magic_requires_completed_measured_density_report(driver, report):
     step, state, write_report = driver
     write_report(report)
@@ -258,7 +266,8 @@ def test_positive_magic_result_keeps_filled_candidate_and_native_failure(driver)
     assert observed[0]["value"] == 98 and observed[0]["limit"] == 0
 
 
-@pytest.mark.parametrize("report,exit_code", [("Done!\n", 0), (REPORT + "Done!\n", 1)])
+@pytest.mark.parametrize("report,exit_code", [("Done!\n", 0), (REPORT + "Done!\n", 1)],
+                         ids=density_report_id)
 def test_incomplete_or_failed_magic_repair_remains_unmeasured(driver, report, exit_code):
     step, state, write_report = driver
     state = State(state, metrics={density.METRIC: 2})
@@ -360,7 +369,7 @@ def test_configured_klayout_producer_missing_count_cannot_use_magic_count(driver
     REPORT.replace("MET1 Density:\nTile (0, 0):   0.500\n", "MET1 Density:\n"),
     REPORT.replace("MET2 Density:\nTile (0, 0)", "MET2 Density:\nTile (48, 12)"),
     REPORT.replace("MET3 Density: 0.500\n", "MET3 Density: 0.300\n***Erro: MET3 Density < 35%\n"),
-])
+], ids=density_report_id)
 def test_completed_but_incomplete_or_malformed_report_cannot_pass(driver, body):
     step, state, write_report = driver
     write_report(body + "Done!\n")
