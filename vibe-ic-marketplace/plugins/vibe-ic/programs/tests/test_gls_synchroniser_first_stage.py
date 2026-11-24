@@ -195,6 +195,30 @@ def test_a_failed_or_incomplete_cdc_row_exempts_nothing(tmp_path):
     assert convention.qualified_first_stages(other)["records"] == []
 
 
+@pytest.mark.parametrize("bad", ["NaN", "1", "\"true\"", "false", "null", "{}"])
+def test_traversal_requires_json_true(tmp_path, bad):
+    _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
+    report = tmp_path / "cdc.json"
+    report.write_text(report.read_text().replace('"traversal_complete": true', f'"traversal_complete": {bad}'))
+    assert convention.qualified_first_stages(tmp_path)["records"] == []
+
+
+@pytest.mark.parametrize("first,last", [("FAIL", "PASS"), ("PASS", "FAIL"), ("PASS", "PASS")])
+def test_duplicate_status_exempts_nothing(tmp_path, first, last):
+    _cdc_row(tmp_path, last, {"traversal_complete": True, "synchronisers": [RECORD]})
+    result = tmp_path / "steps" / convention.CDC_ROW / "result.json"
+    result.write_text('{"status": ' + json.dumps(first) + ", " + result.read_text()[1:])
+    assert convention.qualified_first_stages(tmp_path)["records"] == []
+
+
+@pytest.mark.parametrize("duplicate", [RECORD, {**RECORD, "port": "different_port"}])
+@pytest.mark.parametrize("chip_scope", [{}, {"stage1_data_pin": "D", "stage1_clock_pin": "CLK"}])
+def test_duplicate_first_stage_refuses_the_roster(tmp_path, duplicate, chip_scope):
+    _cdc_row(tmp_path, "PASS", {"traversal_complete": True,
+                               "synchronisers": [{**RECORD, **chip_scope}, {**duplicate, **chip_scope}]})
+    assert convention.qualified_first_stages(tmp_path)["records"] == []
+
+
 def test_m2_only_the_d_pin_reaching_the_port_is_listed(tmp_path):
     _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
@@ -414,9 +438,15 @@ def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     ("first_q", "output first_q;", ""),
     ("debug", "output [3:0] debug;", "buf_cell debug_buf (.I(first_q), .Z(debug[2]));"),
     ("debug", "inout debug;", "buf_cell debug_buf (.I(first_q), .Z(debug));"),
-], ids=["buffered_output", "direct_output", "bus_bit", "inout"])
+    (r"\debug.port ", r"output \debug.port ;", r"buf_cell debug_buf (.I(first_q), .Z(\debug.port ));"),
+    (r"\debug,port ", r"inout wire \debug,port ;", r"buf_cell debug_buf (.I(first_q), .Z(\debug,port ));"),
+    (r"\debug.port ", r"output [3:0] \debug.port ;", r"buf_cell debug_buf (.I(first_q), .Z(\debug.port [2]));"),
+    (r"\first.q ", r"output \first.q ;", ""),
+], ids=["buffered_output", "direct_output", "bus_bit", "inout",
+        "escaped_output", "escaped_inout", "escaped_bus_bit", "direct_escaped_output"])
 def test_ip_binding_refuses_first_stage_with_a_top_level_reader(port, declaration, reader):
-    netlist = GATES.replace(r"\sclk_sync[0] ", "first_q").replace(
+    first_q = port if port.startswith(r"\first") else "first_q"
+    netlist = GATES.replace(r"\sclk_sync[0] ", first_q).replace(
         "spi_sclk, q);", f"spi_sclk, q, {port});",
     ).replace("endmodule", f" {declaration}\n {reader}\nendmodule")
     selection = convention.bind({"records": [RECORD]}, netlist, None)
@@ -425,6 +455,14 @@ def test_ip_binding_refuses_first_stage_with_a_top_level_reader(port, declaratio
 
 def test_input_control_still_traces_through_a_buffer():
     assert convention.feeds_only(GATES, "_2138_", "D", "_2139_")
+
+
+def test_existing_output_reader_is_preserved_for_dollar_named_alias():
+    routed = GATES.replace(r"\sclk_sync[0] ", "first_q").replace(
+        "spi_sclk, q);", "spi_sclk, q, first_q$debug);",
+    ).replace("endmodule", " wire first_q;\n output first_q$debug;\n assign first_q$debug = first_q;\nendmodule")
+    selection = convention.bind({"records": [RECORD]}, routed, None)
+    assert not selection["records"] and len(selection["unbound"]) == 1
 
 
 def test_stale_chip_record_cannot_hide_a_real_output_pad_reader(tie_models, tmp_path):
