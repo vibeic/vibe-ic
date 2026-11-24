@@ -68929,6 +68929,20 @@ def _clear_invocation_ic_name(fn):
     return _wrapped
 
 
+def _refuse_block_multiplicity(project: Path, detail: str) -> int:
+    """Withdraw a prior L9 when the run stops before its producer."""
+    layer = "L9_INTEGRATION_SPEC"
+    if (_pl.generated_docs_dir(project) / f"{layer}.json").is_file():
+        _v1_6_580_write_failure_stub(project, layer, {
+            "phase1_step_error": True,
+            "step_name": layer,
+            "error_class": _BlockMultiplicityRefusal.__name__,
+            "error_message": detail,
+        })
+    print(f"ERROR: {detail}", file=sys.stderr)
+    return 2
+
+
 @_clear_invocation_ic_name
 def main() -> int:
     p = argparse.ArgumentParser(
@@ -69017,6 +69031,8 @@ def main() -> int:
     try:
         _l13_operator_contract(project)
         typed_block_multiplicity = _typed_block_multiplicity(project)
+    except _BlockMultiplicityRefusal as exc:
+        return _refuse_block_multiplicity(project, str(exc))
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -69029,8 +69045,7 @@ def main() -> int:
     block_multiplicity_refusal = _typed_block_multiplicity_refusal(
         typed_block_multiplicity, extracted)
     if block_multiplicity_refusal:
-        print(f"ERROR: {block_multiplicity_refusal}", file=sys.stderr)
-        return 2
+        return _refuse_block_multiplicity(project, block_multiplicity_refusal)
     # Steps 2-14: L1-L23 generators
     results: List[LDocResult] = []
     # ORGANIC-20260522 — route every L-doc generator through the per-step
@@ -69162,8 +69177,7 @@ def main() -> int:
         _run_layer("[6/15]", "L5_ADI_SPEC",
                    lambda: gen_l5_adi_spec(project, extracted))
     except _BlockMultiplicityRefusal as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return _refuse_block_multiplicity(project, str(exc))
     _run_layer("[7/15]", "L6_CONTROL_LOGIC",
                lambda: gen_l6_control_logic(project, extracted))
 

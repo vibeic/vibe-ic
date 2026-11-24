@@ -229,6 +229,39 @@ def test_fatal_refusal_keeps_prior_l5(tmp_path, monkeypatch, capsys):
     assert l5.read_bytes() == before
 
 
+@pytest.mark.parametrize("refusal", [{"pll": 0}, {"ldo": 1}])
+def test_fatal_block_refusal_clears_prior_l9(tmp_path, monkeypatch, refusal):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    spec = docs / "spec.md"
+    interface = "module neutral(input clk, input data, output flag);\nendmodule\n"
+    spec.write_text(interface)
+    monkeypatch.setattr("sys.argv", ["phase1_doc_one_shot_runner", str(tmp_path)])
+    assert runner.main() == 0
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    previous = json.loads(l9.read_text())
+    assert previous["top_ports"]
+    spec.write_text(interface + "\n" + HEADING)
+    _answers(tmp_path, refusal)
+    assert runner.main() == 2
+    current = json.loads(l9.read_text())
+    assert current["phase1_step_error"] is True
+    assert not current.get("top_ports")
+
+
+def test_phase1_doc_cli_overrides_are_cleared_on_early_exit(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "_CLI_IC_NAME_OVERRIDE", None)
+    monkeypatch.setattr(runner, "_CLI_PDK", None)
+    monkeypatch.setattr("sys.argv", [
+        "phase1_doc_one_shot_runner", str(tmp_path),
+        "--ic-name", "neutral", "--pdk", "gf180mcuD",
+    ])
+
+    assert runner.main() == 2  # No input/docs directory.
+    assert runner._CLI_IC_NAME_OVERRIDE is None
+    assert runner._CLI_PDK is None
+
+
 @pytest.mark.parametrize("provenance", [["x"], "invalid", 5])
 def test_malformed_provenance_is_a_named_refusal(tmp_path, provenance):
     _answers(tmp_path, {"pll": 6})
