@@ -39,6 +39,8 @@ _MAGIC_DENSITY_SKY130 = ("FOM", "POLY", "LI", *_MAGIC_DENSITY_METALS)
 _MAGIC_DENSITY_IHP_STEPPED = ("Active (Diffusion)", *_MAGIC_DENSITY_METALS)
 _MAGIC_DENSITY_IHP_GLOBAL = ("Active (Diffusion)", "POLY", *_MAGIC_DENSITY_METALS, "TOP1", "TOP2")
 _MAGIC_DENSITY_NUMBER = r"[-+]?\d+(?:\.\d+)?"
+_MAGIC_DENSITY_TOTAL = re.compile(r"Done! Density violations: (0|[1-9]\d*)")
+_MAGIC_DENSITY_INPUT = "Running density checks on file "
 
 
 class _NativeDensityTotalMismatch(ValueError):
@@ -54,6 +56,22 @@ def _magic_density_count(text, pdk, *, source=None):
         # The original limit is zero. Keep a native positive witness when the
         # details and total disagree, but do not use the details to guide fill.
         return error.observed
+    except ValueError:
+        # The upgraded helper's positive total still violates the limit when a
+        # detail record is damaged. Only retain it for the named current input.
+        if pdk == "sky130A" and source is not None:
+            lines = text.rstrip().splitlines()
+            inputs = [line for line in lines if line.startswith(_MAGIC_DENSITY_INPUT)]
+            if lines and inputs == [f"{_MAGIC_DENSITY_INPUT}{source.absolute()}"]:
+                totals = []
+                for line in reversed(lines):
+                    match = _MAGIC_DENSITY_TOTAL.fullmatch(line)
+                    if match is None:
+                        break
+                    totals.append(int(match[1]))
+                if max(totals, default=0) > 0:
+                    return max(totals)
+        raise
 
 
 def _magic_density_findings(text, pdk, *, source=None):
@@ -84,7 +102,7 @@ def _magic_density_findings(text, pdk, *, source=None):
     expected_grid = None
     with_total = False
     if pdk == "sky130A":
-        prefix = "Running density checks on file "
+        prefix = _MAGIC_DENSITY_INPUT
         inputs = [line[len(prefix):] for line in lines[:header_index] if line.startswith(prefix)]
         if source is not None and inputs not in ([source.name], [str(source.absolute())]):
             raise ValueError("native density report does not name the current layout")
@@ -150,7 +168,7 @@ def _magic_density_findings(text, pdk, *, source=None):
     if with_total:
         tail = [line, *rows]
         totals = [int(match[1]) for record in tail
-                  if (match := re.fullmatch(r"Done! Density violations: (0|[1-9]\d*)", record))]
+                  if (match := _MAGIC_DENSITY_TOTAL.fullmatch(record))]
         if len(tail) != 1 or totals != [len(findings)]:
             observed = max(totals, default=0)
             if findings or observed:

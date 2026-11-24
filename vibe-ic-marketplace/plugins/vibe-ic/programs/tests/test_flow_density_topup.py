@@ -214,6 +214,26 @@ def test_magic_resolves_the_native_footer_before_publishing_zero(driver):
     assert metrics == {density.MAGIC_METRIC: 0}
 
 
+@pytest.mark.parametrize("damage", [
+    lambda text: text.replace("Tile (0, 0):   0.500", "Tile (0, 0):   NaN", 1),
+    lambda text: text.replace("Tile (0, 0):   0.500\n", "", 1),
+    lambda text: text.replace("Tile (0, 0):   0.500\n", "Tile (0, 0):   0.500\n" * 2, 1),
+], ids=["nan", "short", "duplicate"])
+def test_damaged_density_details_preserve_current_native_positive_total(driver, damage):
+    step, state, write_report = driver
+    for footer in (
+        "Done! Density violations: 2\n",
+        "Done! Density violations: 0\nDone! Density violations: 2\n",
+        "Done! Density violations: 2\nDone! Density violations: 0\n",
+    ):
+        write_report(damage(REPORT) + footer, absolute_source=True)
+        _, metrics = density.DensityTopUp.run_magic(step, state)
+        assert metrics == {density.MAGIC_METRIC: 2}
+    write_report(damage(REPORT) + "Done! Density violations: 0\n", absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+
 @pytest.mark.parametrize("missing", ["PDK_ROOT", "check_density.py"])
 def test_no_density_backend_remains_unmeasured(driver, missing):
     step, state, _ = driver
