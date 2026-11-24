@@ -274,8 +274,9 @@ def library_body_elements(post: Path, skip=()) -> dict:
             if not active:continue
             if low[0]=='.lib' and len(t)>=3:read(path.parent/t[1].strip('\'"'),low[2]);continue
             if low[0] in ('.include','.inc'):
-                if len(t)>=2 and low[1]:
-                    read(path.parent/t[1].strip('\'"'))
+                source=path.parent/t[1].strip('\'"') if len(t)>=2 and low[1] else None
+                if source is not None and source.is_file():
+                    read(source)
                 elif current:
                     complete=False
                 continue
