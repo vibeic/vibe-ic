@@ -743,53 +743,65 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         statistics=window_statistics(capture,window,
             [(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound])
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
+    mapping_gap=None
     try:
-        for line in currents[0].open():
-            mapping=json.loads(line)
-            key=(mapping['node_a'],mapping['node_b'],mapping['type'],mapping['resistance_ohm'])
-            if not bucket[key]:raise ValueError('current has no native geometry row')
-            row=bucket[key].pop()
-            nodes,resistance=spice.pop(mapping['spice_resistor'].lower())
-            if nodes!=mapping['spice_nodes'] or resistance!=mapping['spice_resistance_ohm'] or resistance<=0:
-                raise ValueError('current mapping differs from native SPICE resistor')
-            if not ((same(nodes[0],row['node_a']) and same(nodes[1],row['node_b'])) or
-                    (same(nodes[1],row['node_a']) and same(nodes[0],row['node_b']))):
-                raise ValueError('native resistor endpoints differ from geometry')
-            native_mohm=struct.unpack('f',struct.pack('f',(0 if corrected else .5)+header['resist_scale']*row['ext_resistance_value']))[0]
-            if float(format(native_mohm/1000,'.6g'))!=resistance:
-                raise ValueError('native SPICE resistance differs from emitted EXT geometry row')
-            if resolver is not None and [resolver(n) for n in nodes]!=mapping['voltage_vectors']:
-                raise ValueError('native voltage vectors do not address the actual resistor endpoints')
-            if transient:
-                current_stats=native_stats[mapping['spice_resistor'].lower()]
-                if current_stats!=mapping.get('current_statistics_a'):
-                    raise ValueError('current statistics differ from the actual native time grid')
-                value=current_stats['peak_abs']
-                va,vb=[voltage_stats[v.lower()] for v in mapping['voltage_vectors']]
-                low,high=min(va['min'],vb['min']),max(va['max'],vb['max'])
-            else:
-                va,vb=[voltages[v.lower()] for v in mapping['voltage_vectors']]
-                if [va,vb]!=mapping['voltage_v'] or (va-vb)/resistance!=mapping['current_a']:
-                    raise ValueError('current mapping differs from actual native voltage/resistance')
-                value=(va-vb)/resistance;low,high=min(va,vb),max(va,vb)
-            span=ranges.setdefault(row['network'],{'min_v':low,'max_v':high,'sampled_endpoints':0})
-            span['min_v']=min(span['min_v'],low);span['max_v']=max(span['max_v'],high);span['sampled_endpoints']+=2
-            material=aliases.get(row['type']) or aliases.get(row.get('type_long'))
-            if not material:
-                if row['type'] not in known:raise ValueError('native material is not declared by extraction technology')
-                excluded[row['type']]+=1;continue
-            if material not in limits:raise ValueError('foundry interconnect current limit absent: '+material)
-            width=None if row['is_contact'] else row.get('width_grid',0)*scale
-            verdict=evaluate_row(dict(row,current_a=value),limits[material],width,
-                                 drc_qualified=drc_qualified)
-            if transient:
-                verdict['current_statistics_a']=current_stats
-                verdict['current_scope']='measured transient window; peak comparison is a sufficient DC-capacity upper bound only'
-                if verdict['status']=='FAIL':
-                    verdict['numeric_peak_comparison']='ABOVE_DC_TABLE'
-                    verdict['status']='NOT_MEASURED'
-                    verdict['detail']='peak exceeds the DC table; no source AC/lifetime derating rule is supplied'
-            results.append(dict(verdict,material=material,resistor=mapping['spice_resistor'],network=row['network']))
+        with currents[0].open('rb') as stream:
+            for lineno,line in enumerate(stream,1):
+                try:
+                    mapping=json.loads(line)
+                    key=(mapping['node_a'],mapping['node_b'],mapping['type'],mapping['resistance_ohm'])
+                    if not bucket[key]:raise ValueError('current has no native geometry row')
+                    row=bucket[key][-1]
+                    name=mapping['spice_resistor']
+                    if not isinstance(name,str):raise ValueError('current mapping has no native resistor name')
+                    name=name.lower()
+                    nodes,resistance=spice[name]
+                    if nodes!=mapping['spice_nodes'] or resistance!=mapping['spice_resistance_ohm'] or resistance<=0:
+                        raise ValueError('current mapping differs from native SPICE resistor')
+                    if not ((same(nodes[0],row['node_a']) and same(nodes[1],row['node_b'])) or
+                            (same(nodes[1],row['node_a']) and same(nodes[0],row['node_b']))):
+                        raise ValueError('native resistor endpoints differ from geometry')
+                    native_mohm=struct.unpack('f',struct.pack('f',(0 if corrected else .5)+header['resist_scale']*row['ext_resistance_value']))[0]
+                    if float(format(native_mohm/1000,'.6g'))!=resistance:
+                        raise ValueError('native SPICE resistance differs from emitted EXT geometry row')
+                    if resolver is not None and [resolver(n) for n in nodes]!=mapping['voltage_vectors']:
+                        raise ValueError('native voltage vectors do not address the actual resistor endpoints')
+                    if transient:
+                        current_stats=native_stats[name]
+                        if current_stats!=mapping.get('current_statistics_a'):
+                            raise ValueError('current statistics differ from the actual native time grid')
+                        value=current_stats['peak_abs']
+                        va,vb=[voltage_stats[v.lower()] for v in mapping['voltage_vectors']]
+                        low,high=min(va['min'],vb['min']),max(va['max'],vb['max'])
+                    else:
+                        va,vb=[voltages[v.lower()] for v in mapping['voltage_vectors']]
+                        if [va,vb]!=mapping['voltage_v'] or (va-vb)/resistance!=mapping['current_a']:
+                            raise ValueError('current mapping differs from actual native voltage/resistance')
+                        value=(va-vb)/resistance;low,high=min(va,vb),max(va,vb)
+                    bucket[key].pop()
+                    del spice[name]
+                    span=ranges.setdefault(row['network'],{'min_v':low,'max_v':high,'sampled_endpoints':0})
+                    span['min_v']=min(span['min_v'],low);span['max_v']=max(span['max_v'],high);span['sampled_endpoints']+=2
+                    material=aliases.get(row['type']) or aliases.get(row.get('type_long'))
+                    if not material:
+                        if row['type'] not in known:raise ValueError('native material is not declared by extraction technology')
+                        excluded[row['type']]+=1;continue
+                    if material not in limits:raise ValueError('foundry interconnect current limit absent: '+material)
+                    width=None if row['is_contact'] else row.get('width_grid',0)*scale
+                    verdict=evaluate_row(dict(row,current_a=value),limits[material],width,
+                                         drc_qualified=drc_qualified)
+                    if transient:
+                        verdict['current_statistics_a']=current_stats
+                        verdict['current_scope']='measured transient window; peak comparison is a sufficient DC-capacity upper bound only'
+                        if verdict['status']=='FAIL':
+                            verdict['numeric_peak_comparison']='ABOVE_DC_TABLE'
+                            verdict['status']='NOT_MEASURED'
+                            verdict['detail']='peak exceeds the DC table; no source AC/lifetime derating rule is supplied'
+                    results.append(dict(verdict,material=material,resistor=mapping['spice_resistor'],network=row['network']))
+                except (ValueError,KeyError,TypeError) as exc:
+                    if mapping_gap is None:
+                        mapping_gap=f'invalid current mapping at line {lineno}: {exc}'
+        if mapping_gap is not None:raise ValueError(mapping_gap)
         if spice or any(bucket.values()):raise ValueError('native resistor/geometry/current multiplicity differs')
         for row in ideals:
             material=aliases.get(row['type']) or aliases.get(row.get('type_long'))
