@@ -716,6 +716,41 @@ def test_non_repeating_bitstream_current_by_the_half_rule(measured_case,unit,sta
         assert [c['status'] for c in row['half_average_comparisons']]==['FAIL','PASS']
 
 
+
+
+@pytest.mark.parametrize('mutation', ['truncated','duplicate','stale-half','foreign-resistor'])
+@pytest.mark.parametrize('damage_first', [False,True])
+@pytest.mark.parametrize('amplitude,expected',[(.0005,'NOT_MEASURED'),(.003,'FAIL')])
+def test_mapping_damage_keeps_sustained_transient_wire_failure(
+        measured_case, monkeypatch, mutation, damage_first, amplitude, expected):
+    project,setting=bitstream_case(measured_case,amplitude,BITS)
+    source=Path(setting['receipt']).parent/'currents.jsonl'
+    valid=source.read_bytes()
+    changed=json.loads(valid)
+    if mutation=='truncated':
+        damaged=valid[:len(valid)//2]+b'\n'
+    else:
+        if mutation=='stale-half':
+            changed['current_statistics_halves_a'][0]['avg']=0
+        elif mutation=='foreign-resistor':
+            changed['spice_resistor']='Rother'
+        damaged=(json.dumps(changed)+'\n').encode()
+    source.write_bytes(damaged+valid if damage_first else valid+damaged)
+    pdf=put(project/'current-density.pdf','source-owned limit bytes')
+    limits=put(project/'current-density-source.json',{'copy':str(pdf)})
+    converted=type('Converted',(),{'stdout':TABLE})()
+    monkeypatch.setattr(em.subprocess,'run',lambda *a,**k:converted)
+    monkeypatch.setattr(em,'read_technology',lambda *a,**k:(TECH,{}))
+    result=em.run(project,'unit',{'limits_source':str(limits),'magic_tech':'source.tech','cases':[setting]})
+    case=result['cases'][0]
+    assert result['status']==expected,result
+    if expected=='FAIL':
+        assert case['measurement_status']=='NOT_MEASURED'
+        assert [row['resistor'] for row in case['violations']]==['R0']
+        row=case['violations'][0]
+        assert all(c['status']=='FAIL' for c in [row['average_comparison'],*row['half_average_comparisons']])
+
+
 @pytest.mark.parametrize('unit,expected',[(.0005,'NOT_MEASURED'),(.003,'FAIL')])
 def test_a_window_short_of_one_common_period_cannot_pass_but_its_fail_stands(measured_case,unit,expected):
     project,setting=bitstream_case(measured_case,unit,BITS,covered=False)
