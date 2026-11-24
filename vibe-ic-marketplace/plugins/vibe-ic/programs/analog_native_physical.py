@@ -748,6 +748,21 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
     corners = data.get("corners") or []
     if not corners:
         return _result("NOT_MEASURED", "A13 measured no extraction corner")
+    # Repeated entries share one simulation path. Run an identical entry once
+    # to preserve a measured failure, but never choose between conflicting inputs.
+    unique_corners, duplicate_corners, conflicting_corners = {}, set(), set()
+    for corner in corners:
+        slug = a7._style_slug(corner["style"])
+        if slug in unique_corners:
+            duplicate_corners.add(slug)
+            if unique_corners[slug] != corner:
+                conflicting_corners.add(slug)
+        else:
+            unique_corners[slug] = corner
+    corners = [corner for slug, corner in unique_corners.items() if slug not in conflicting_corners]
+    if not corners:
+        return _result("NOT_MEASURED", "A13 extraction corners conflict",
+                       metrics={"duplicate_extraction_corners": sorted(duplicate_corners)})
     pre, pre_state = _pre_layout_measurements(project, name, cfg)
     if not pre:
         return _result(pre_state.get("status", "NOT_MEASURED"), pre_state["detail"], metrics={"pre": pre_state})
@@ -942,13 +957,16 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         drift_target = document_value(project, {"metric": "pre_post_max_delta_pct"})
     measured_failure = any(c["violations"] for c in records) or (drift_target is not None and any(
         d > drift_target for d in deltas))
-    incomplete = any(c["missing"] or c["missing_pre"] or c["not_comparable"] or
-                     c["lost_post"] for c in records) or not rows or incomplete_context or bool(primary_state.get("incomplete_studies"))
+    incomplete = (bool(duplicate_corners) or incomplete_context or bool(primary_state.get("incomplete_studies"))
+                  or not rows or any(c["missing"] or c["missing_pre"] or c["not_comparable"] or c["lost_post"]
+                                     for c in records))
     status = "FAIL" if measured_failure else "NOT_MEASURED" if incomplete else "PASS"
     return _result(status, "post-layout native performance and pre/post comparison",
                    outputs, metrics={"pre": {**primary_state, "measurements": primary_pre},
                                      "corners": records, "specs": rows,
                                      "max_delta_pct": max(deltas) if deltas else None,
+                                     **({"duplicate_extraction_corners": sorted(duplicate_corners)}
+                                        if duplicate_corners else {}),
                                      "missing_document_targets": ["pre_post_delta_pct"] if drift_target is None else []},
                    **({"native_inputs": _portable_native_views(project, consumed_inputs)}
                       if study_pre or declared_pre else {}))
