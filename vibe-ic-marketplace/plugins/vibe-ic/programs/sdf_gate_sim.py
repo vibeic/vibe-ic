@@ -2767,7 +2767,7 @@ def classify_sdf_errors(transcript: str, *, compile_log: str, sdf_text: str,
             "unexplained_samples": unexplained[:5]}
 
 
-def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str]) -> str:
+def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str], *, bound_scopes=None) -> str:
     """Bind physical-cell timing to a PDK's transparent simulation wrapper.
 
     Some PDK physical masters contain only a pin-for-pin instance of the
@@ -2817,7 +2817,10 @@ def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str]) -> str:
         if target is None:
             return match[0]
         master, instance = target
-        return match[1] + master + match[3] + match[4] + separator + instance + match[5]
+        scope = match[4] + separator + instance
+        if bound_scopes is not None:
+            bound_scopes[match[2], match[4]] = scope
+        return match[1] + master + match[3] + scope + match[5]
 
     return header.sub(bind, sdf_text)
 
@@ -3028,23 +3031,34 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
             for field in ("timing_checks", "changes"):
                 if without_line(annotation[field]) != without_line(ledger[field]):
                     raise ValueError("Interconnect folding changed GF180 timing checks")
-        ledger["annotation_checks"] = annotation["timing_checks"]
-        ledger["annotation_changes"] = annotation["changes"]
     if mtm and fill_first:
         prepared = fill_sdf_triples(prepared, mtm)
-    prepared = bind_sdf_model_scopes(prepared, models)
+    bound_scopes = {} if ledger is not None else None
+    prepared = bind_sdf_model_scopes(prepared, models, bound_scopes=bound_scopes)
     if mtm and not fill_first:
         prepared = fill_sdf_triples(prepared, mtm)
     if ledger is not None:
+        annotation = dict(annotation)
+        for field, ledger_field in (("timing_checks", "annotation_checks"), ("changes", "annotation_changes")):
+            annotation[field] = [
+                dict(item, instance=bound_scopes.get((item["celltype"], item["instance"]), item["instance"]))
+                for item in annotation[field]
+            ]
+            ledger[ledger_field] = annotation[field]
         output.parent.mkdir(parents=True, exist_ok=True)
         ledger["annotated_sha256"] = sha256(prepared.encode()).hexdigest()
+        probe, additional = split_binding_probe(signed, annotation, mtm or corner_mtm(corner) or "TYPICAL")
         if mtm and fill_first:
             signed = fill_sdf_triples(signed, mtm)
         signed = bind_sdf_model_scopes(signed, models)
         if mtm and not fill_first:
             signed = fill_sdf_triples(signed, mtm)
-        probe, additional = split_binding_probe(signed, annotation, mtm or corner_mtm(corner) or "TYPICAL")
         if additional:
+            if mtm and fill_first:
+                probe = fill_sdf_triples(probe, mtm)
+            probe = bind_sdf_model_scopes(probe, models)
+            if mtm and not fill_first:
+                probe = fill_sdf_triples(probe, mtm)
             output.with_suffix(".split-probe.sdf").write_text(probe)
             annotation["probe_additional"] = additional
         encoded = (json.dumps(ledger, indent=2) + "\n").encode()
