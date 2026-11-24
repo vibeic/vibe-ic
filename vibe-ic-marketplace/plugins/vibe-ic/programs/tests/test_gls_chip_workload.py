@@ -18,7 +18,7 @@ def test_both_simulators_receive_the_routed_chip_and_pad_models(tmp_path, monkey
     config = {'DESIGN_NAME': 'chip', 'PAD_VERILOG_MODELS': ['native_pads.v']}
     launched = []
 
-    def simulate(project, directory, tool, commands, *, state, config):
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         launched.append((tool.get('simulator', 'icarus'), state.copy(), config.copy()))
         return {'metrics': {'gls_failures': 0}, 'reports': [], 'tool_seconds': 0,
                 'native_steps': [{'name': 'GLS', 'ran': True, 'status': 'PASS', 'exit_code': 0}]}

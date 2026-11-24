@@ -219,9 +219,12 @@ def run(project, directory, tool, commands, *, state, config):
     base = {key: value for key, value in tool.items() if key != 'functional_simulator'}
     timing_dir = directory / 'timing'
     timing_dir.mkdir(exist_ok=True)
+    from gls_synchronizer_convention import qualified_first_stages
+
     timing_result = gls(project, timing_dir,
                         {**base, 'testbenches': list(map(str, timing))},
-                        type(commands)(timing_dir), state=state, config=config)
+                        type(commands)(timing_dir), state=state, config=config,
+                        first_stage_selection=qualified_first_stages(project))
     results = [timing_result]
     if any(row['status'] == 'FAIL' for row in timing_result.get('native_steps', [])):
         results.append({'metrics': {}, 'reports': [], 'tool_seconds': 0,
