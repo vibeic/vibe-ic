@@ -189,8 +189,8 @@ def pad_interfaces(directory, reads, pins, commands):
 
 
 _SKIPPED_TIMING_CHECK_RE = re.compile(
-    r"^(?P<file>[^\n:]+):(?P<line>\d+): warning: (?P<check>\$\w+) timestamp/timecheck conditions are not "
-    r"currently supported; skipping this timing check\.$", re.M)
+    r"^(?P<file>[^\r\n]+?):(?P<line>\d+): warning: (?P<check>\$\w+) timestamp/timecheck conditions are not "
+    r"currently supported; skipping this timing check\.\r?$", re.M)
 
 
 def skipped_conditioned_timing_checks(transcript):

@@ -1,4 +1,6 @@
 """Icarus skips conditioned $setuphold/$recrem declarations (sky130 cell and pad models); the GLS row names them."""
+import pytest
+
 from flow_native_verification import _skipped_timing_check_note, skipped_conditioned_timing_checks
 
 SKY130 = "/pdk/sky130_fd_sc_hd.v"
@@ -19,6 +21,18 @@ def test_skipped_declarations_are_named_once_and_every_warning_is_counted():
 def test_no_skipped_check_leaves_the_row_unchanged():
     assert skipped_conditioned_timing_checks("compile ok\n") is None
     assert _skipped_timing_check_note([{"status": "PASS"}]) == ""
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", ""])
+def test_skipped_check_preserves_colons_in_the_model_path(ending):
+    model = "/work/models/rev:12: warning: gf180:slow.v"
+    diagnostic = ("warning: $setuphold timestamp/timecheck conditions are not "
+                  "currently supported; skipping this timing check.")
+    log = f"unrelated output\n{model}:34: {diagnostic}{ending}"
+    assert skipped_conditioned_timing_checks(log) == {
+        "warnings": 1,
+        "declarations": [f"{model}:34 $setuphold"],
+    }
 
 
 def test_row_note_names_the_skipped_declarations():
