@@ -3719,3 +3719,23 @@ A smallest fix enters the plugin or a skill only if it is also general and no-ch
 it holds for any design meeting the same condition, names no benchmark, problem, design or testbench, and takes
 nothing from a testbench, reference answer, scorer or score. A design-specific fix belongs in that design, not in
 the product.
+
+### Skill: a selected RTL producer reports its runtime failure at author hand-off
+
+Name the selected producer and its failure in the ordinary author hand-off.
+In a regression, raise an exception inside a matching typed producer and check
+that the public entry supplies a named hand-off without publishing candidate
+RTL. Repeat with a successful producer to verify the normal path (`6fd22302`).
+
+### Skill: match timed test replay to its emitted compares
+
+Take the expected count from the emitter's current known-bit strobes and require
+the complete case and compare population from the timed replay. A native
+mismatch or good-machine timing violation remains a measured failure even with
+a missing, malformed or contradictory summary. Review SDF annotation and
+required timing-check coverage separately from compare completeness.
+
+For regression, remove an entire compare while leaving a valid summary, repeat
+the summary, and pair an incomplete summary with a real violation. Require
+missing evidence for each clean incomplete run and a measurable failure for
+the run with a violation (`8cda4bf0`).

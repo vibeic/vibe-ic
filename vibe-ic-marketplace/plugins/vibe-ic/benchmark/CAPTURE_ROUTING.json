@@ -73,6 +73,12 @@
       ],
       "bucket_B_skill_file": "skills/phase1-output-verify/SKILL.md"
     },
+    "phase1.l9_producer": {
+      "description": "Review the live integration interface after a selected-interface or block-count refusal.",
+      "bucket_A_program": "programs/phase1_doc_one_shot_runner.py",
+      "bucket_B_skill_file": "agents/lessons/ic_expert_L9.md",
+      "bucket_B_section_anchor": "Withdraw the L9 port roster on a current refusal"
+    },
     "phase1.integration_contract": {
       "description": "Capture subtype for L9 implementation presence and L19 constraint-policy carry-through from layered design inputs; does not add a flow step.",
       "bucket_A_program": "programs/l9_l19_contract_carrythrough.py",
@@ -698,7 +704,9 @@
     "requirements_and_delivery_route": [
       "skills/phase1-output-verify/SKILL.md",
       "skills/phase1-completeness-deep-review/SKILL.md",
-      "skills/spec-review/SKILL.md"
+      "skills/spec-review/SKILL.md",
+      "agents/lessons/ic_expert_L9.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "submission_and_implementation_interface": [
       "skills/phase3-backend-verify/SKILL.md"
@@ -740,7 +748,8 @@
     ],
     "rtl_authoring": [
       "skills/spec-to-rtl/SKILL.md",
-      "skills/catalog-glue-author/SKILL.md"
+      "skills/catalog-glue-author/SKILL.md",
+      "agents/ic-expert-agent.md"
     ],
     "structural_rtl_preflight": [
       "skills/rtl-review/SKILL.md"
@@ -836,11 +845,13 @@
       "skills/mixed-signal-cosim/SKILL.md"
     ],
     "die_floorplan_and_macros": [
-      "skills/ppa-predict/SKILL.md"
+      "skills/ppa-predict/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "io_pad_ring_and_power_distribution": [
       "skills/tapeout-checklist/SKILL.md",
-      "skills/ir-drop-triage/SKILL.md"
+      "skills/ir-drop-triage/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "mixed_signal_power_domains": [
       "skills/mixed-signal-cosim/SKILL.md"
@@ -867,7 +878,8 @@
       "skills/drc-fix/SKILL.md"
     ],
     "analog_top_interconnect_pads_and_power": [
-      "skills/analog-layout/SKILL.md"
+      "skills/analog-layout/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "post_route_timing_repair": [
       "skills/sta-review/SKILL.md"
@@ -877,30 +889,39 @@
       "skills/lvs-triage/SKILL.md"
     ],
     "antenna_checks": [
-      "skills/drc-fix/SKILL.md"
+      "skills/drc-fix/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "final_adopted_netlist_equivalence": [
       "skills/equivalence-check/SKILL.md"
     ],
     "implemented_netlist_cdc_and_rdc": [
-      "skills/rtl-review/SKILL.md"
+      "skills/rtl-review/SKILL.md",
+      "agents/lessons/ic_expert_L9.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "implemented_power_intent_consistency": [],
     "candidate_parasitic_extraction": [
       "skills/sta-review/SKILL.md"
     ],
     "candidate_signal_integrity": [
-      "skills/sta-review/SKILL.md"
+      "skills/sta-review/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "candidate_timing_closure": [
       "skills/sta-review/SKILL.md"
     ],
     "path_delay_atpg": [],
-    "small_delay_defect_atpg": [],
+    "small_delay_defect_atpg": [
+      "agents/ic-expert-agent.md",
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
     "final_test_patterns_and_test_activity": [],
     "candidate_gate_level_simulation": [
       "skills/phase3-backend-verify/SKILL.md",
-      "skills/testbench-gen/SKILL.md"
+      "skills/testbench-gen/SKILL.md",
+      "skills/rtl-review/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "post_layout_spice_correlation": [
       "skills/sta-review/SKILL.md"
@@ -958,19 +979,26 @@
       "skills/sta-review/SKILL.md"
     ],
     "final_electrical_analysis": [
-      "skills/sta-review/SKILL.md"
+      "skills/sta-review/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "design_for_manufacturability": [
       "skills/drc-fix/SKILL.md"
     ],
     "final_sdf_gate_level_replay": [
       "skills/phase3-backend-verify/SKILL.md",
-      "skills/testbench-gen/SKILL.md"
+      "skills/testbench-gen/SKILL.md",
+      "skills/rtl-review/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
     ],
     "final_geometry_mixed_signal_scenarios": [
       "skills/mixed-signal-cosim/SKILL.md"
     ],
-    "final_test_pattern_replay": [],
+    "final_test_pattern_replay": [
+      "agents/ic-expert-agent.md",
+      "skills/phase3-backend-verify/SKILL.md",
+      "skills/gatekeeper-loop/SKILL.md"
+    ],
     "implemented_security_and_debug_access": [
       "skills/formal-verify/SKILL.md"
     ],

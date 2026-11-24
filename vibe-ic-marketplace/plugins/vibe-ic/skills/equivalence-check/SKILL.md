@@ -271,3 +271,11 @@ Keep the assertions, assumptions and native witness validation unchanged.
 A validated partition counterexample still needs classification.
 This repairs witness replay only; the complete row still requires zero
 unproved obligations.
+
+## Captured rule — Keep functional masters in the native equivalence model
+
+Classify masters from native views and retain functional CORE cells in the
+equivalence comparison. Exercise the actual adapter with identical logic and
+then a wrong constant behind the same functional master whose name resembles a
+physical-only cell. Require the native comparison to distinguish them
+(`bd790db4`).
