@@ -452,6 +452,51 @@ def test_changed_or_misbound_native_data_cannot_pass(measured_case,damage):
     with pytest.raises(ValueError):grade(project,setting)
 
 
+@pytest.mark.parametrize('damage',[
+    'missing', 'empty', 'truncated', 'invalid-utf8', 'nan', 'duplicate',
+    'stale-current', 'other-resistor', 'other-vector',
+])
+@pytest.mark.parametrize('over_limit', [False, True])
+@pytest.mark.parametrize('damage_first', [False, True])
+def test_wire_mapping_damage_does_not_hide_an_independent_failure(
+        measured_case, monkeypatch, damage, over_limit, damage_first):
+    project,case,paths=measured_case
+    voltage=.001 if over_limit else .0001
+    paths['capture'].write_text(paths['capture'].read_text().replace('0.0001',str(voltage)))
+    record=json.loads(paths['currents'].read_text())
+    record.update(voltage_v=[voltage,0],current_a=voltage/1.0005)
+    valid=(json.dumps(record)+'\n').encode()
+    mutations={
+        'truncated': valid[:len(valid)//2]+b'\n',
+        'invalid-utf8': b'\xff\n',
+        'nan': (json.dumps(dict(record,current_a=float('nan')))+'\n').encode(),
+        'duplicate': valid,
+        'stale-current': (json.dumps(dict(record,current_a=.0002/1.0005))+'\n').encode(),
+        'other-resistor': (json.dumps(dict(record,spice_resistor='Rother'))+'\n').encode(),
+        'other-vector': (json.dumps(dict(record,voltage_vectors=['other','b']))+'\n').encode(),
+    }
+    if damage=='missing':
+        paths['currents'].unlink()
+    elif damage=='empty':
+        paths['currents'].write_bytes(b'')
+    else:
+        damaged=mutations[damage]
+        paths['currents'].write_bytes(damaged+valid if damage_first else valid+damaged)
+    pdf=put(project/'current-density.pdf','source-owned limit bytes')
+    source=put(project/'current-density-source.json',{'copy':str(pdf)})
+    converted=type('Converted',(),{'stdout':TABLE})()
+    monkeypatch.setattr(em.subprocess,'run',lambda *a,**k:converted)
+    monkeypatch.setattr(em,'read_technology',lambda *a,**k:(TECH,{}))
+    result=em.run(project,'unit',{'limits_source':str(source),
+                                  'magic_tech':'source.tech','cases':[case]})
+    expected='FAIL' if over_limit and damage not in {'missing','empty'} else 'NOT_MEASURED'
+    assert result['status']==expected,result
+    if expected=='FAIL':
+        graded=result['cases'][0]
+        assert graded['measurement_status']=='NOT_MEASURED'
+        assert [r['resistor'] for r in graded['violations']]==['R0']
+
+
 def test_native_residual_failure_keeps_fail_precedence(measured_case):
     project,setting,paths=measured_case
     paths['log'].write_text(';;RESIDUAL_FAIL native equations invalid\n')
