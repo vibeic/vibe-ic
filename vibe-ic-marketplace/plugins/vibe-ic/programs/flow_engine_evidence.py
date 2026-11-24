@@ -34,6 +34,11 @@ GROUPS = ("measured_within_limit", "observed_only", "reused_another_step_report"
 MILESTONES = ("prototype", "shuttle", "volume")
 
 
+def diagnostic_path(path):
+    path = Path(path)
+    return ".flow-diagnostics" in path.parts or ".flow-diagnostics" in path.resolve().parts
+
+
 def diagnostic_row(row):
     return "evidence_class" in row or "upstream_known_fails" in row or "known_fail" in row
 
@@ -113,9 +118,14 @@ def row_evidence(result, definition=None, *, diagnostic=False):
 
 def evidence_summary(report, table=None):
     definitions = {item["name"]: item for item in (table or {}).get("steps", [])}
-    results = {item["name"]: item for item in report.get("steps", [])}
-    names = list(dict.fromkeys([*report.get("selected_names", []), *results]))
     diagnostic = diagnostic_report(report)
+    observed = diagnostic_rows(report) if diagnostic else report.get("steps", [])
+    results = {item["name"]: item for item in observed}
+    if diagnostic:
+        for item in observed:
+            if item["status"] == "FAIL":
+                results[item["name"]] = item
+    names = list(dict.fromkeys([*report.get("selected_names", []), *results]))
     rows = [row_evidence(results.get(name, {"name": name}), definitions.get(name),
                          diagnostic=diagnostic) for name in names]
     return {"counts": {group: sum(row["group"] == group for row in rows) for group in GROUPS},
@@ -184,8 +194,8 @@ def implementation_decisions(report):
     return found
 
 
-def publishing_text(report):
-    summary = report["evidence_summary"]
+def publishing_text(report, table=None):
+    summary = evidence_summary(report, table) if diagnostic_report(report) else report["evidence_summary"]
     title = "Diagnostic flow evidence" if diagnostic_report(report) else "Flow evidence"
     lines = [title, "", *[f"{group.replace('_', '-')}: {summary['counts'][group]}" for group in GROUPS],
              f"Native FAIL: {len(summary['native_failures'])}", "", summary["basis"], ""]
@@ -207,9 +217,9 @@ def publishing_text(report):
     return "\n".join(lines) + "\n"
 
 
-def publishing_html(report):
+def publishing_html(report, table=None):
     esc = html.escape
-    summary = report["evidence_summary"]
+    summary = evidence_summary(report, table) if diagnostic_report(report) else report["evidence_summary"]
     parts = ['<section class="flow-evidence">']
     if diagnostic_report(report):
         parts.append('<p>Diagnostic flow evidence</p>')
@@ -253,7 +263,7 @@ def main():
     import flow_engine
     table = json.loads((args.table or flow_engine.TABLE).read_text())
     report = json.loads(args.report.read_text())
-    if diagnostic_report(report):
+    if diagnostic_path(args.report) or diagnostic_report(report):
         rows = diagnostic_rows(report)
         failed = sum(row["status"] == "FAIL" for row in rows)
         report.update(steps=rows, run=len(rows), fail=failed, not_measured=len(rows) - failed,
@@ -263,9 +273,9 @@ def main():
     if args.format == "json":
         print(json.dumps(report, indent=2))
     elif args.format == "markdown":
-        print(publishing_text(report), end="")
+        print(publishing_text(report, table), end="")
     else:
-        print(publishing_html(report), end="")
+        print(publishing_html(report, table), end="")
 
 
 if __name__ == "__main__":

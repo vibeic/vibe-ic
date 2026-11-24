@@ -113,10 +113,9 @@ def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch,
     from flow_engine_frontend import OwnerSession
 
     monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
-        "ran": True, "exit_code": 1, "detail": "Known native author failure"})
+        "ran": True, "exit_code": 0, "metrics": {"errors": 2}})
     author = command_row("rtl_authoring")
     author["tool"] = {"kind": "adapter", "function": "step_rtl_gen"}
-    author["checks"] = []
     release = command_row("design_release")
     release["tool"] = {"kind": "adapter", "adapter": "design_release", "destination": "release"}
     follow = command_row("native_preflight")
@@ -127,6 +126,13 @@ def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch,
     assert report["pass"] == 0
     if upstream:
         assert report["evidence_class"] == "diagnostic"
+        diagnostic = Path(report["diagnostic_project"])
+        assert diagnostic.parent == tmp_path.parent / ".flow-diagnostics"
+        assert (diagnostic / "reports/flow_engine.json").is_file()
+        assert not (tmp_path / "reports/flow_engine.json").exists()
+        assert not (tmp_path / "steps").exists()
+        with pytest.raises(ValueError, match="outside the diagnostic run"):
+            execute(diagnostic, [author, follow, bad, release])
         a, b, c, d = report["steps"]
         assert a["known_fail"] == {"step": "rtl_authoring", **known_fails["rtl_authoring"]}
         assert a["upstream_known_fails"] == []
@@ -136,6 +142,41 @@ def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch,
             assert "gate_evidence" not in row
         assert b["native_result"]["status"] == "PASS"
         assert c["metrics"][0]["limit"] == 0
+
+
+def test_diagnostic_run_preserves_formal_result_and_cannot_be_resumed(tmp_path):
+    rows = [command_row("measure"), command_row("finish")]
+    formal = execute(tmp_path, rows)
+    formal_path = tmp_path / "reports/flow_engine.json"
+    original = formal_path.read_bytes()
+    registry = {"measure": {"ticket": "#7", "reason_code": "PREEXISTING"}}
+
+    diagnostic = execute(tmp_path, rows, known_fails=registry)
+    work = Path(diagnostic["diagnostic_project"])
+    assert not work.is_relative_to(tmp_path)
+    assert formal_path.read_bytes() == original
+    (work / "reports/flow_engine.json").unlink()
+
+    with pytest.raises(ValueError, match="outside the diagnostic run"):
+        execute(work, rows, from_name="finish")
+    resumed = execute(tmp_path, rows, from_name="finish")
+    assert formal["pass"] == 2
+    assert resumed["pass"] == 1
+
+
+@pytest.mark.parametrize("exit_code,metrics", [(-11, {}), (0, {}), (1, {"errors": 0})])
+def test_registered_author_error_without_measured_failure_stops(tmp_path, monkeypatch, exit_code, metrics):
+    from flow_engine_frontend import OwnerSession
+
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": exit_code, "metrics": metrics})
+    author = command_row("rtl_authoring")
+    author["tool"] = {"kind": "adapter", "function": "step_rtl_gen"}
+    registry = {"rtl_authoring": {"ticket": "#7", "reason_code": "PREEXISTING"}}
+
+    result = execute(tmp_path, [author, command_row("later")], known_fails=registry)
+    assert [row["name"] for row in result["steps"]] == ["rtl_authoring"]
+    assert result["known_fail_attempts"] == {}
 
 
 @pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])

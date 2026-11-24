@@ -571,6 +571,10 @@ def run_owner(project, route, directory, kind, *, rerun=False):
 
 
 def native_diagnostics(process, argv, project, require_phase2=True):
+    from flow_engine_evidence import acceptance_status, diagnostic_path, diagnostic_report
+
+    diagnostic_requested = diagnostic_path(project) or any(
+        arg == "--known-fails" or arg.startswith("--known-fails=") for arg in argv)
     engine_path = Path(project) / "reports/flow_engine.json"
     if engine_path.is_file():
         try:
@@ -581,14 +585,16 @@ def native_diagnostics(process, argv, project, require_phase2=True):
         if not isinstance(rows, list) or not rows:
             return {"status": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
                     "argv": argv, "rc": process.rc}
-        from flow_engine_evidence import acceptance_status, diagnostic_report
-        diagnostic = diagnostic_report(engine)
-        statuses = [acceptance_status(row, diagnostic=diagnostic) if isinstance(row, dict)
-                    else "NOT_MEASURED" for row in rows]
+        diagnostic = diagnostic_requested or diagnostic_report(engine)
+        statuses = ([acceptance_status(row, diagnostic=True) for row in rows if isinstance(row, dict)]
+                    if diagnostic else [row.get("status") for row in rows if isinstance(row, dict)])
         verdict = ("FAIL" if "FAIL" in statuses else "PASS"
                    if statuses and all(status == "PASS" for status in statuses) else "NOT_MEASURED")
         return {"status": "REPORTS_AVAILABLE", "fresh_reports": ["flow_engine.json"],
                 "argv": argv, "rc": process.rc, "native_verdict": verdict}
+    if diagnostic_requested:
+        return {"status": "NOT_MEASURED", "reason": "No diagnostic engine report was supplied.",
+                "argv": argv, "rc": process.rc}
     name = "phase2_one_shot.json" if require_phase2 else "phase1_one_shot.json"
     path = Path(project) / "reports/orchestrator" / name
     if not path.is_file():
@@ -609,7 +615,11 @@ def native_diagnostics(process, argv, project, require_phase2=True):
 def run_public(args):
     """Forward the public entry's selected Router window to the native engine."""
     import flow_engine
+    from flow_engine_evidence import diagnostic_path
     from flow_ppa_variants import selected_level
+
+    if diagnostic_path(args.project):
+        raise ValueError("Start from the design project, outside the diagnostic run directory.")
     project = args.project.resolve()
     requested = getattr(args, "ppa_level", None)
     if requested is None and getattr(args, "ppa", False):
@@ -662,7 +672,7 @@ def run_public(args):
     if registry:
         if not complete or level:
             raise ValueError("--known-fails requires a complete run at PPA level 0.")
-        engine_options["known_fails"] = json.loads(registry.read_text()) or {}
+        engine_options["known_fails"] = flow_engine.read_known_fails(registry)
     if complete and physical and level:
         from flow_explore import explore_public
         return explore_public(project, level=level, level_source=level_source,
@@ -672,9 +682,13 @@ def run_public(args):
 
     def finish(summary):
         summary.update(ppa_level=level, ppa_level_source=level_source)
-        output = project / "reports/flow_engine.json"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+        if registry:
+            output = Path(summary["diagnostic_project"]) / "reports/flow_engine.json"
+            flow_engine.write_json(output, summary)
+        else:
+            output = project / "reports/flow_engine.json"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
         return 1 if summary.get("fail") else 2 if summary.get("not_measured") or registry else 0
 
     if (scope == "all" and not any(getattr(args, flag, False)

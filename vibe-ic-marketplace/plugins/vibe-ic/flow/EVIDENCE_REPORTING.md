@@ -68,12 +68,18 @@ than replacing its categories with the compatibility PASS count.
 
 Run the complete Router selection at PPA level 0 with
 `vibe_ic_one_shot_runner.py PROJECT --ppa-level 0 --known-fails FILE`.
-Use a separate project copy. The JSON file maps each registered row name to a
+The engine prints the new run directory in the `.flow-diagnostics/` directory beside the project.
+Read its `reports/flow_engine.json` for the diagnostic result. The original
+project remains available for formal execution. Start subsequent runs from
+the original project. The JSON file maps each registered row name to a
 ticket and reason code, for example
 `{"rtl_authoring":{"ticket":"#42","reason_code":"AUTHOR_FAILED"}}`.
-A registration activates only when the named row actually reports FAIL.
+Duplicate keys are rejected. Only a measured FAIL with all required metrics
+can activate a registration.
 The engine retains the failure and continues through the later measurement
-steps. Missing artifacts follow the usual native input handling.
+steps. `known_fail_attempts` retains the first registered FAIL and any later
+observations of that row in execution order. Missing artifacts follow the
+usual native input handling.
 
 The run and each published row carry `evidence_class: diagnostic`. Each row
 also carries `upstream_known_fails` with the earlier failed steps, tickets and
