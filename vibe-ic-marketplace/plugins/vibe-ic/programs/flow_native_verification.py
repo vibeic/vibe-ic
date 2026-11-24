@@ -2090,9 +2090,7 @@ def gls(project, directory, tool, commands, *, state, config):
             if arm.owns_timing and tool.get("metric", "gls_failures") in (
                     "gls_failures", "final_gls_function_timing_errors"):
                 from gls_synchronizer_convention import VIOLATION_PREFIX
-                violations = transcript.count(VIOLATION_PREFIX)
-                if not split_checks or not split_checks["changes"]:
-                    violations -= convention.get("first_stage_violations", 0)
+                violations = transcript.count(VIOLATION_PREFIX) - convention.get("first_stage_violations", 0)
                 row["unexcused_timing_violations"] = violations
             native.record_split_timing_violations(row, transcript, mtm_spec, split_checks)
             skipped = (row.get("skipped_conditioned_timing_checks") or {}).get("warnings", 0)
