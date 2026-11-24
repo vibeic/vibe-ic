@@ -1,4 +1,5 @@
 import gzip
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -574,7 +575,10 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     step.config = {**step.config, "TECH_LEFS": {"nom_*": str(tlef)}, "KLAYOUT_DEF_LAYER_MAP": str(layer_map)}
     odb_path = tmp_path / "unit.odb"
     odb_path.write_bytes(b"odb")
-    state = State({DesignFormat.GDS: state[DesignFormat.GDS], DesignFormat.ODB: NativePath(str(odb_path))},
+    def_path = tmp_path / "unit.def"
+    def_path.write_text("DESIGN unit ;\n")
+    state = State({DesignFormat.GDS: state[DesignFormat.GDS], DesignFormat.ODB: NativePath(str(odb_path)),
+                   DesignFormat.DEF: NativePath(str(def_path))},
                   metrics={density.MAGIC_METRIC: 2})
     helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
     (helpers / "check_density.py").write_text(
@@ -583,7 +587,11 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
         f"print({metal_report({('MET2', (1, 0))})!r} if data == b'layoutpattern' else {metal_report(set())!r})\n")
     monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
     block = SimpleNamespace(getName=lambda: "unit")
-    monkeypatch.setattr(density, "placed_keepout_boxes", lambda config, path, spacing: ([[0, 0, 1, 1]], True, block))
+    def keepouts(config, path, spacing, *, streamed_def):
+        assert Path(str(streamed_def)) == def_path
+        return [[0, 0, 1, 1]], True, block
+
+    monkeypatch.setattr(density, "placed_keepout_boxes", keepouts)
     seen = {}
 
     def run_pya_script(command, log_to, env, **kwargs):
@@ -607,6 +615,13 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
     assert (Path(step.step_dir) / "topup/density.log").is_file()
 
+    without_def = State({DesignFormat.GDS: state[DesignFormat.GDS],
+                         DesignFormat.ODB: state[DesignFormat.ODB]}, metrics=state.metrics)
+    views, metrics = density.DensityTopUp.run(step, without_def)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert "needs the stream-out DEF" in step.warning
+
     check = density.check_magic_density
 
     def incomplete_recheck(step, source, report, environment, **kwargs):
@@ -626,6 +641,44 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
     assert metrics == {density.MAGIC_METRIC: 1}
     assert "does not name the current design" in step.warning
+
+
+@pytest.mark.parametrize("replacement", ["missing", "moved", "foreign", "matching"])
+def test_topup_uses_the_streamed_pad_placement(tmp_path, monkeypatch, replacement):
+    import _pad_ring
+
+    odb_path = tmp_path / "unit.odb"
+    odb_path.write_bytes(b"odb")
+    def_path = tmp_path / "unit.def"
+    active_box = ("pad", True, (10.0, 10.0, 11.0, 11.0))
+    replacements = {
+        "missing": {},
+        "moved": {"pad0": ("pad", True, (11.0, 10.0, 12.0, 11.0))},
+        "foreign": {"pad1": active_box},
+        "matching": {"pad0": active_box},
+    }
+    routed = SimpleNamespace(getName=lambda: "unit", placements=replacements[replacement])
+    streamed = SimpleNamespace(getName=lambda: "unit", placements={"pad0": active_box})
+    database = SimpleNamespace(getChip=lambda: SimpleNamespace(getBlock=lambda: routed))
+    monkeypatch.setitem(sys.modules, "odb", SimpleNamespace(
+        read_db=lambda database, path: None,
+        dbDatabase=SimpleNamespace(create=lambda: database),
+    ))
+    monkeypatch.setattr(density, "protected_placements", lambda config, block: block.placements)
+
+    @contextmanager
+    def read_def(path, *, tech_lefs, lefs):
+        assert path == def_path
+        yield streamed
+
+    monkeypatch.setattr(_pad_ring, "def_block", read_def)
+    config = {"TECH_LEFS": {"*": "tech.lef"}}
+    if replacement == "matching":
+        boxes, pads, _ = density.placed_keepout_boxes(config, odb_path, 0.25, streamed_def=def_path)
+        assert pads and boxes == [[9.75, 9.75, 11.25, 11.25]]
+    else:
+        with pytest.raises(StepException, match="placements disagree"):
+            density.placed_keepout_boxes(config, odb_path, 0.25, streamed_def=def_path)
 
 
 @pytest.mark.parametrize("error", [StepError("top-up tool failed"), OSError("missing technology LEF")])

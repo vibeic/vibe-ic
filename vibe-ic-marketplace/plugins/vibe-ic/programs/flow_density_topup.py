@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from fnmatch import fnmatch
 from pathlib import Path
 import gzip
 import re
@@ -257,18 +258,12 @@ def metal_topup_layers(findings, layer_map_text, techlef_text, fill_types):
     return layers
 
 
-def placed_keepout_boxes(config, odb_path, spacing):
-    """Placed pad and macro boxes grown by `spacing` (um); fill stays out."""
-    import odb
-
-    database = odb.dbDatabase.create()
-    odb.read_db(database, str(odb_path))
-    block = database.getChip().getBlock()
-    dbu = block.getDbUnitsPerMicron()
+def protected_placements(config, block):
     pad_masters = set()
     for path in config.get("PAD_LEFS") or []:
         pad_masters.update(re.findall(r"^\s*MACRO\s+(\S+)", Path(str(path)).read_text(), re.M))
-    boxes, pads = [], False
+    placements = {}
+    dbu = block.getDbUnitsPerMicron()
     for instance in block.getInsts():
         master = instance.getMaster()
         is_pad = master.isPad() or master.getName() in pad_masters
@@ -276,10 +271,48 @@ def placed_keepout_boxes(config, odb_path, spacing):
             continue
         if not instance.isPlaced():
             raise StepException("NOT_MEASURED: a protected pad or macro has no placement")
-        pads |= is_pad
         box = instance.getBBox()
-        boxes.append([box.xMin() / dbu - spacing, box.yMin() / dbu - spacing,
-                      box.xMax() / dbu + spacing, box.yMax() / dbu + spacing])
+        placements[instance.getName()] = (
+            master.getName(), is_pad,
+            (box.xMin() / dbu, box.yMin() / dbu, box.xMax() / dbu, box.yMax() / dbu),
+        )
+    return placements
+
+
+def placed_keepout_boxes(config, odb_path, spacing, *, streamed_def=None):
+    """Placed pad and macro boxes grown by `spacing` (um); fill stays out."""
+    import odb
+
+    if not Path(str(odb_path)).stat().st_size:
+        raise StepException("Density top-up ODB is empty.")
+    database = odb.dbDatabase.create()
+    try:
+        odb.read_db(database, str(odb_path))
+        block = database.getChip().getBlock()
+    except (AttributeError, RuntimeError) as exc:
+        raise StepException("Density top-up could not read the routed ODB.") from exc
+    placements = protected_placements(config, block)
+    if streamed_def is not None:
+        from _pad_ring import def_block
+        from flow_chip_inputs import _paths
+
+        tech = [path for pattern, path in config["TECH_LEFS"].items()
+                if fnmatch(config.get("DEFAULT_CORNER", ""), pattern)]
+        lefs = [path for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS", "MACRO_LEFS")
+                for path in _paths(config.get(key))]
+        for macro in (config.get("MACROS") or {}).values():
+            lefs.extend(_paths(macro.get("lef") if isinstance(macro, dict) else macro.lef))
+        try:
+            with def_block(streamed_def, tech_lefs=tech, lefs=lefs) as streamed:
+                matches = (streamed.getName() == block.getName()
+                           and protected_placements(config, streamed) == placements)
+        except (AttributeError, RuntimeError) as exc:
+            raise StepException("Density top-up could not read the stream-out DEF.") from exc
+        if not matches:
+            raise StepException("Density top-up pad and macro placements disagree with the stream-out DEF.")
+    boxes = [[x1 - spacing, y1 - spacing, x2 + spacing, y2 + spacing]
+             for _, _, (x1, y1, x2, y2) in placements.values()]
+    pads = any(is_pad for _, is_pad, _ in placements.values())
     return sorted(boxes), pads, block
 
 
@@ -438,7 +471,11 @@ class DensityTopUp(Density):
             return None
         spacing = max(max([layer["space_um"], *(s for _, s in layer["wide_spacing_um"])])
                       for layer in layers)
-        boxes, _, block = placed_keepout_boxes(self.config, state_in[DesignFormat.ODB], spacing)
+        streamed_def = state_in.get(DesignFormat.DEF)
+        if streamed_def is None:
+            raise StepException("Density top-up needs the stream-out DEF for pad and macro placements.")
+        boxes, _, block = placed_keepout_boxes(
+            self.config, state_in[DesignFormat.ODB], spacing, streamed_def=streamed_def)
         if block.getName() != self.config["DESIGN_NAME"]:
             raise StepException("The density top-up ODB does not name the current design.")
         for layer in layers:
