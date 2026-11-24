@@ -994,9 +994,15 @@ def _functional_pattern_replay(project, directory, *, state, config):
     rows = [row for row in result.get("native_steps", []) if row.get("corner") == traced]
     traces = [row.get("port_trace") for row in rows]
     work = directory / "functional_production_grade"
-    if result["metrics"].get("final_pattern_good_machine_errors") != 0 or not rows or not all(traces):
-        step["detail"] = ("Functional pattern set not graded: the fault-free replay at corner "
-                          f"{traced} did not pass with a chip-pin trace for every bench.")
+    replay_errors = result["metrics"].get("final_pattern_good_machine_errors")
+    if replay_errors != 0 or not rows or not all(traces):
+        if replay_errors is None:
+            reason = "the all-corner good-machine replay is unmeasured"
+        elif replay_errors:
+            reason = f"the all-corner good-machine replay reported {replay_errors} errors"
+        else:
+            reason = f"corner {traced} is missing a chip-pin trace for at least one bench"
+        step["detail"] = f"Functional pattern set not graded: {reason}."
         graded, steps, detail = {}, [step], step["detail"]
     else:
         try:
