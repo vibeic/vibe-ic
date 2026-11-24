@@ -48,6 +48,13 @@ _SIMPLE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 _INSTANCE_RE = re.compile(r"^\s*([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;",
                           re.MULTILINE | re.DOTALL)
 _CONN_RE = re.compile(r"\.\s*(\\\S+|[A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
+_PORT_NAME = r"(?:\\\S+|[A-Za-z_][\w$]*)"
+_OUTPUT_PORT_DECL = re.compile(
+    r"\b(?:output|inout)\b\s*"
+    r"(?:(?:reg|wire|logic|signed|unsigned|var|bit|byte|shortint|int|longint|integer|time)\b\s*)*"
+    r"(?:(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*\s+)?"
+    r"(?:(\[[^\]]*\])\s*)?"
+    rf"({_PORT_NAME}(?:\s*,\s*(?!(?:input|output|inout)\b){_PORT_NAME})*)")
 _SUPPLIES = {"VDD", "VSS", "VNW", "VPW", "VPWR", "VGND", "VPB", "VNB", "vccd1", "vssd1", "vdd", "vss"}
 
 
@@ -64,31 +71,61 @@ def _plain(name: str) -> str:
     return name[1:].rstrip() if name.startswith("\\") else name
 
 
+def _unique_members(pairs):
+    members = {}
+    for key, value in pairs:
+        if key in members:
+            raise ValueError(f"duplicate CDC JSON member {key!r}")
+        members[key] = value
+    return members
+
+
 def qualified_first_stages(project: Path) -> Dict[str, object]:
     """The CDC row's qualified first-stage records, or why there are none."""
     result_path = Path(project) / "steps" / CDC_ROW / "result.json"
     try:
-        result = json.loads(result_path.read_text())
+        result = json.loads(result_path.read_text(), object_pairs_hook=_unique_members)
+        if not isinstance(result, dict):
+            raise ValueError("invalid CDC result")
     except (OSError, ValueError):
         return {"records": [], "reason": f"no {CDC_ROW} result"}
     if result.get("status") != "PASS":
         return {"records": [], "reason": f"{CDC_ROW} is {result.get('status')}, not PASS",
                 "cdc_result": str(result_path)}
-    reports = [Path(p) for p in result.get("reports", []) if str(p).endswith("cdc.json")]
+    paths = result.get("reports")
+    if not isinstance(paths, list):
+        paths = []
+    reports = [Path(p) for p in paths if isinstance(p, str) and p.endswith("cdc.json")]
     report = next((p for p in reports if p.is_file()), None)
     if report is None:
         return {"records": [], "reason": f"{CDC_ROW} cdc.json is not available",
                 "cdc_result": str(result_path)}
     try:
-        section = json.loads(report.read_text()).get("async_input_synchronisers") or {}
+        document = json.loads(report.read_text(), object_pairs_hook=_unique_members)
+        section = document.get("async_input_synchronisers") if isinstance(document, dict) else None
     except (OSError, ValueError):
         section = {}
-    if not section.get("traversal_complete"):
+    if not isinstance(section, dict) or section.get("traversal_complete") is not True:
         return {"records": [], "reason": "the CDC record has no complete asynchronous-input traversal",
                 "cdc_result": str(result_path), "cdc_report": str(report)}
-    records = [r for r in section.get("synchronisers", [])
-               if isinstance(r, dict) and r.get("stage1_cell") and len(r.get("stage2_cells") or []) == 1
-               and r.get("declaration_sources")]
+    roster = section.get("synchronisers")
+    if not isinstance(roster, list):
+        roster = []
+    records = []
+    seen = set()
+    for record in roster:
+        if not isinstance(record, dict) or not record.get("stage1_cell"):
+            continue
+        cell = record.get("stage1_instance") or record["stage1_cell"]
+        if not isinstance(cell, str):
+            continue
+        if _plain(cell) in seen:
+            return {"records": [], "reason": "the CDC report repeats a first-stage instance",
+                    "cdc_result": str(result_path), "cdc_report": str(report)}
+        seen.add(_plain(cell))
+        stage2 = record.get("stage2_cells")
+        if isinstance(stage2, list) and len(stage2) == 1 and record.get("declaration_sources"):
+            records.append(record)
     return {"records": records, "reason": None if records else
             "the CDC row qualified no synchroniser on a declared asynchronous input",
             "cdc_result": str(result_path), "cdc_report": str(report),
@@ -244,10 +281,14 @@ def feeds_only(netlist_text: str, instance: str, data: str, stage2: str, *,
 
     inputs = {_plain(name) for decl in re.findall(r"\binput\b\s*(?:wire\s*)?(?:\[[^\]]*\]\s*)?([^;]+);", netlist_text)
               for name in decl.split(",")}
+    source = strip_comments(netlist_text)
     output_ports = {name.strip(): declaration[2]
-                    for declaration in _PORT_DECL.finditer(strip_comments(netlist_text))
+                    for declaration in _PORT_DECL.finditer(source)
                     if declaration[1] in {"output", "inout"}
                     for name in declaration[3].split(",")}
+    escaped_outputs = {_plain(name): width
+                       for width, names in _OUTPUT_PORT_DECL.findall(source)
+                       for name in re.findall(_PORT_NAME, names) if name.startswith("\\")}
 
     def terminals(net: str) -> Optional[set]:
         """Readers reached through single-input cells, or None upon reaching an input."""
@@ -257,7 +298,10 @@ def feeds_only(netlist_text: str, instance: str, data: str, stage2: str, *,
             if current in inputs:
                 return None
             bus, bit, _ = current.partition("[")
-            if current in output_ports or (bit and output_ports.get(bus.rstrip())):
+            escaped_bus, escaped_bit, _ = current.rpartition("[")
+            if (current in output_ports or (bit and output_ports.get(bus.rstrip()))
+                    or current in escaped_outputs
+                    or (escaped_bit and escaped_outputs.get(escaped_bus.rstrip()))):
                 found.add(("port", current))
             for name in by_net.get(current, ()):
                 if name in seen_cells:
