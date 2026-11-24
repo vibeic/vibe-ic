@@ -1002,6 +1002,15 @@ def _publish_chip_l9(project, destination, core, top, core_ports, package_ports)
     except (OSError, ValueError):
         fields = {}
     declared = fields.get("top_ports", fields.get("ports"))
+    alternatives = [fields[key] for key in ("ports", "top_module_pins")
+                    if key in fields and fields[key] != declared]
+    if alternatives:
+        # A disagreeing alias cannot establish a complete interface. Keep any
+        # async declaration so the existing walker can still report a violation.
+        declared = list(declared) if isinstance(declared, list) else []
+        declared.extend(row for alternative in alternatives if isinstance(alternative, list)
+                        for row in alternative if isinstance(row, dict)
+                        and row.get("timing_class") == "asynchronous" and row not in declared)
     package = {port["name"]: port for port in package_ports}
     logical = {port["name"]: port for port in core_ports}
     rows = []
@@ -1019,7 +1028,8 @@ def _publish_chip_l9(project, destination, core, top, core_ports, package_ports)
                    if isinstance(row, dict) and isinstance(row.get("name"), str)}
         rows.extend(port for name, port in package.items() if name not in logical and name not in present)
     publication = {"schema_version": 2, "doc_class": "integration_spec",
-                   "top_module": top if logical_top == core else None, "top_ports": rows}
+                   "top_module": top if logical_top == core and not alternatives else None,
+                   "top_ports": rows}
     # Replace the prior publication, including after a failed declaration read.
     write_json(destination / L9_INTERFACE, publication)
     return publication
