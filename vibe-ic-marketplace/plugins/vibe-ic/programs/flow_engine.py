@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from uuid import uuid4
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
@@ -1377,7 +1378,9 @@ def diagnostic_project(project):
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink():
         raise ValueError("The diagnostic run directory must not be a symbolic link.")
-    destination = Path(vibeic_temp.mkdtemp(prefix=f"{project.name}-", dir=root))
+    # This is a project results directory. The execution scratch is removed on exit.
+    destination = root / f"{project.name}-{uuid4().hex}"
+    destination.mkdir(mode=0o700)
     # Copy design inputs and the authored RTL seed. Native outputs, State, and
     # cached reports from the source project cannot seed this run.
     for name in ("input", "input_doc", "docs", "doc", "rtl", "waivers.json",

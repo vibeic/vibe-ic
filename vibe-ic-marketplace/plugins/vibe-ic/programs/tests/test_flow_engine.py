@@ -144,22 +144,24 @@ def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch,
         assert c["metrics"][0]["limit"] == 0
 
 
-def test_diagnostic_run_preserves_formal_result_and_cannot_be_resumed(tmp_path):
+def test_diagnostic_run_preserves_formal_result_and_cannot_be_resumed(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
+    project = tmp_path / "formal"
     rows = [command_row("measure"), command_row("finish")]
-    formal = execute(tmp_path, rows)
-    formal_path = tmp_path / "reports/flow_engine.json"
+    formal = execute(project, rows)
+    formal_path = project / "reports/flow_engine.json"
     original = formal_path.read_bytes()
     registry = {"measure": {"ticket": "#7", "reason_code": "PREEXISTING"}}
 
-    diagnostic = execute(tmp_path, rows, known_fails=registry)
+    diagnostic = execute(project, rows, known_fails=registry)
     work = Path(diagnostic["diagnostic_project"])
-    assert not work.is_relative_to(tmp_path)
+    assert work.parent == tmp_path / ".flow-diagnostics"
     assert formal_path.read_bytes() == original
     (work / "reports/flow_engine.json").unlink()
 
     with pytest.raises(ValueError, match="outside the diagnostic run"):
         execute(work, rows, from_name="finish")
-    resumed = execute(tmp_path, rows, from_name="finish")
+    resumed = execute(project, rows, from_name="finish")
     assert formal["pass"] == 2
     assert resumed["pass"] == 1
 
