@@ -1340,18 +1340,24 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             return report
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
+    annotation_issue = ""
     if sdf:
         # As the STIL timed replay: any refused SDF record fails the grading; a partly annotated
         # run (a clock arc left at zero) would credit small delays silicon does not fail.
         import sdf_gate_sim as native_sdf
         report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
         report["sdf_errors"] = len(native_sdf._SDF_ERROR_RE.findall(log))
+        native_sdf.record_split_timing_violations(report, log, sdf["mtm"], split_checks)
+        if split_checks:
+            annotation_issue = native_sdf.sdf_split_annotation_issue(
+                sdf_file, sdf["mtm"], log, split_checks, binding, row=report)
+            if annotation_issue:
+                report["sdf_annotation_issue"] = annotation_issue
         if report["sdf_errors"]:
             report.update(status="FAIL", detail=f"Icarus refused {report['sdf_errors']} SDF records; no fault is graded.",
                           sdf_error_lines=[line for line in log.splitlines() if line.startswith("SDF ERROR:")][:20])
             return report
         report["sdf_delays_applied"] += report.get("sdf_interconnects_on_pin_wires", 0)
-        native_sdf.record_split_timing_violations(report, log, sdf["mtm"], split_checks)
         if any(line.startswith("Timing violation:") for line in log.splitlines()):
             report.update(status="FAIL", detail="Native timing violation in fault-free SDF replay; no fault is graded.")
             return report
@@ -1361,18 +1367,25 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
-            r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
+            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", log, re.M)
+        if int(m[1]) < facts["rows"] and int(m[2]) < len(facts["pin_names"]) and m[3] != m[4]][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
+    if split_checks and report["fault_free_mismatches"]:
+        report.update(status="FAIL", detail="Native functional mismatch in fault-free SDF replay; no fault is graded.")
+        return report
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
+        return report
+    if split_checks and not int(golden[0][5]) and not int(golden[0][6]):
+        report.update(status="NOT_MEASURED", detail="The fault-free SDF replay reported zero functional compares.")
         return report
     if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
         return report
-    if split_checks and (issue := native_sdf.sdf_split_annotation_issue(sdf_file, sdf["mtm"], log, split_checks, binding, row=report)):
-        report.update(status="NOT_MEASURED", detail=issue)
+    if annotation_issue:
+        report.update(status="NOT_MEASURED", detail=annotation_issue)
         return report
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")
