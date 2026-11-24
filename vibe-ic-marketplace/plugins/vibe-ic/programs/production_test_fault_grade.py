@@ -567,7 +567,8 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     binary = directory / "grade_parallel.vvp"
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
-    (directory / "compile_parallel.log").write_text(built.stdout + built.stderr)
+    compile_transcript = built.stdout + built.stderr
+    (directory / "compile_parallel.log").write_text(compile_transcript)
     record = {"mode": "serial", "patterns": len(plan["patterns"]), "scan_cells": len(nets),
               "launch_capture_ps": plan["launch_capture_ps"],
               "launch_capture_source": "the serial program's own capture cycles (expanded STIL), replayed unchanged"}
@@ -576,6 +577,12 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     previous = dict(bench_run)
     bench_run.update(binary=binary, finish=re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)"),
                      prefix="parallel")
+    if "skipped" in bench_run:
+        from flow_native_verification import skipped_conditioned_timing_checks
+
+        bench_run["skipped"] = skipped_conditioned_timing_checks(compile_transcript)
+        if bench_run["skipped"]:
+            record["skipped_conditioned_timing_checks"] = bench_run["skipped"]
     code, golden = run((-1, -1))
     if timed and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
                                  (directory / "parallel_-1_-1.log").read_text().splitlines()):
@@ -1276,7 +1283,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     binary = directory / "grade.vvp"
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
-    (directory / "compile.log").write_text(built.stdout + built.stderr)
+    compile_transcript = built.stdout + built.stderr
+    (directory / "compile.log").write_text(compile_transcript)
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
               "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
               "input_pin_branches": len(branches),
@@ -1309,6 +1317,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     crashes = []
 
     bench_run = {"binary": binary, "finish": finish, "prefix": "vvp"}
+    skipped = None
+    if split_checks:
+        from flow_native_verification import skipped_conditioned_timing_checks
+
+        skipped = skipped_conditioned_timing_checks(compile_transcript)
+        bench_run["skipped"] = skipped
+        if skipped:
+            report["skipped_conditioned_timing_checks"] = skipped
     binding = None
 
     def run(span):
@@ -1323,7 +1339,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
         if split_checks and span == (-1, -1) and bench_run["prefix"] == "parallel":
             transcript = process.stdout + process.stderr
-            if native_sdf.sdf_split_annotation_issue(sdf_file, sdf["mtm"], transcript, split_checks, binding):
+            parallel_skipped = bench_run["skipped"]
+            if native_sdf.sdf_split_annotation_issue(
+                    sdf_file, sdf["mtm"], transcript, split_checks, binding,
+                    skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
                 return process.returncode, []
         return process.returncode, _completed_vvp_records(process, span, bench_run["finish"])
 
@@ -1350,7 +1369,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         native_sdf.record_split_timing_violations(report, log, sdf["mtm"], split_checks)
         if split_checks:
             annotation_issue = native_sdf.sdf_split_annotation_issue(
-                sdf_file, sdf["mtm"], log, split_checks, binding, row=report)
+                sdf_file, sdf["mtm"], log, split_checks, binding,
+                skipped=skipped["warnings"] if skipped else 0, row=report)
             if annotation_issue:
                 report["sdf_annotation_issue"] = annotation_issue
         if report["sdf_errors"]:

@@ -180,7 +180,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
     SDF delay, no result line) or compared no output bit there."""
     import sdf_gate_sim as native
     from flow_native_adapters import Commands, container_cpus
-    from flow_native_verification import hierarchy_netlist
+    from flow_native_verification import hierarchy_netlist, skipped_conditioned_timing_checks
     from concurrent.futures import ThreadPoolExecutor
 
     project, directory = Path(project), Path(directory) / "shipped_patterns"
@@ -292,10 +292,11 @@ def run(project, directory, *, state, config, route=None) -> dict:
                          "log": str(work / "command_1.log")})
             continue
         expect_width = sum(column["width"] for column in header["columns"].get("expect") or [])
-        prepared.append((case, pattern, work, expected_checks, expect_width))
+        skipped = skipped_conditioned_timing_checks(built.stdout + built.stderr)
+        prepared.append((case, pattern, work, expected_checks, expect_width, skipped))
 
     def simulate(item):
-        (case, pattern, work, expected_checks, expect_width), (index, (corner, sdf)) = item
+        (case, pattern, work, expected_checks, expect_width, skipped), (index, (corner, sdf)) = item
         mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0], "TYPICAL")
         split_checks = split_corners.get(corner)
         place = work / f"corner_{index + 1}"
@@ -334,8 +335,12 @@ def run(project, directory, *, state, config, route=None) -> dict:
         valid_count = 0 <= mismatches <= checks <= expected_checks
         violations = sum(line.startswith("Timing violation:") for line in lines)
         native.record_split_timing_violations(row, transcript, mtm, split_checks)
-        annotation_issue = (native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row)
-                            if split_checks else "")
+        annotation_issue = ""
+        if split_checks:
+            if skipped:
+                row["skipped_conditioned_timing_checks"] = skipped
+            annotation_issue = native.sdf_split_annotation_issue(
+                sdf, mtm, transcript, split_checks, binding, skipped=skipped["warnings"] if skipped else 0, row=row)
         observed = max(mismatches if valid_count else 0, int(bool(first_mismatches)))
         if violations or (applied and not errors and expected_checks and observed):
             row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),

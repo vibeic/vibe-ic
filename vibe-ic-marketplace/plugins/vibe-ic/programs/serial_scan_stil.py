@@ -640,7 +640,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     import shlex
     import sdf_gate_sim as native
     from flow_native_adapters import Commands
-    from flow_native_verification import hierarchy_netlist
+    from flow_native_verification import hierarchy_netlist, skipped_conditioned_timing_checks
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -676,6 +676,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     binary = directory / "sim.vvp"
     built = commands.run(["iverilog", *shlex.split(native._IVERILOG_FLAGS), "-s", module, "-o", binary,
                           tb, simulated, *closure["files"], stub_file])
+    skipped = skipped_conditioned_timing_checks(built.stdout + built.stderr) if built is not None else None
     rows, reports = [], [tb, stub_file, directory / "stil_events.hex"]
     for corner, path in sdfs.items():
         row = {"name": "Icarus.STILReplay", "corner": corner, "ran": False, "exit_code": None,
@@ -731,7 +732,12 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
             mismatches = max(mismatches or 0, 1)
         violations = sum(line.startswith("Timing violation:") for line in transcript.splitlines())
         native.record_split_timing_violations(row, transcript, mtm, split_checks)
-        annotation_issue = native.sdf_split_annotation_issue(sdf, mtm, transcript, split_checks, binding, row=row) if split_checks else ""
+        annotation_issue = ""
+        if split_checks:
+            if skipped:
+                row["skipped_conditioned_timing_checks"] = skipped
+            annotation_issue = native.sdf_split_annotation_issue(
+                sdf, mtm, transcript, split_checks, binding, skipped=skipped["warnings"] if skipped else 0, row=row)
         status = ("FAIL" if run.returncode or errors or fatal or mismatches or violations else
                   "PASS" if complete and nonzero and mismatches == 0 and not annotation_issue else "NOT_MEASURED")
         row.update(ran=True, exit_code=run.returncode, status=status, sdf=str(sdf), mtm=mtm,
