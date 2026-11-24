@@ -1005,7 +1005,8 @@ def _publish_chip_l9(project, destination, core, top, core_ports, package_ports)
     package = {port["name"]: port for port in package_ports}
     logical = {port["name"]: port for port in core_ports}
     rows = []
-    if fields.get("top_module") == core and isinstance(declared, list) and declared:
+    logical_top = fields.get("top_module")
+    if logical_top in (None, core) and isinstance(declared, list) and declared:
         for row in declared:
             name = row.get("name") if isinstance(row, dict) else None
             if isinstance(name, str) and name in package:
@@ -1018,7 +1019,7 @@ def _publish_chip_l9(project, destination, core, top, core_ports, package_ports)
                    if isinstance(row, dict) and isinstance(row.get("name"), str)}
         rows.extend(port for name, port in package.items() if name not in logical and name not in present)
     publication = {"schema_version": 2, "doc_class": "integration_spec",
-                   "top_module": top, "top_ports": rows}
+                   "top_module": top if logical_top == core else None, "top_ports": rows}
     # Replace the prior publication, including after a failed declaration read.
     write_json(destination / L9_INTERFACE, publication)
 

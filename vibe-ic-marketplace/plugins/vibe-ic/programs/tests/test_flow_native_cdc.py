@@ -559,7 +559,8 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
 @pytest.mark.parametrize("damage", [
     "none", "missing", "empty", "nan", "truncated", "short", "missing_top",
     "duplicate_member", "duplicate_first", "duplicate_last", "wrong_top", "foreign",
-    "stale_after_refusal", "stale_width", "short_normalized", "foreign_register", "opaque_pad",
+    "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
+    "short_normalized", "foreign_register", "opaque_pad",
 ])
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch, damage, unsafe):
@@ -607,6 +608,13 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         canonical.write_text('{"top_module":')
         _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
         assert json.loads(publication.read_text())["top_ports"] == []
+    elif damage in {"missing_core_top", "short_core_l9"}:
+        if damage == "missing_core_top":
+            authored.pop("top_module")
+        else:
+            authored["top_ports"].pop()
+        canonical.write_text(json.dumps(authored))
+        _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
     elif damage in {"short", "missing_top", "duplicate_first", "duplicate_last", "wrong_top", "stale_width"}:
         if damage == "short":
             published["top_ports"].pop()
