@@ -87,6 +87,11 @@ def test_no_scan_replay_covers_every_native_sdf_corner(tmp_path, slow_delay, err
     assert "other native SDF corners unmeasured: []" in result["detail"]
     assert result["metrics"].get("final_pattern_good_machine_errors") == errors, result
     assert {row["corner"]: row["status"] for row in rows}["max_slow"] == ("PASS" if errors == 0 else "FAIL")
+    if errors:
+        assert {row["corner"]: row["status"] for row in rows}["nom"] == "PASS"
+        grading = result["native_steps"][-1]
+        assert grading["status"] == "NOT_MEASURED"
+        assert f"all-corner good-machine replay reported {errors} errors" in grading["detail"]
 
 
 LIBERTY = """library (toy) {
