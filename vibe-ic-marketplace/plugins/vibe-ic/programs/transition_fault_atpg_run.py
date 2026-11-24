@@ -172,6 +172,8 @@ TDF_LOGIC_FLOOR_DEFAULT = None
 DEFAULT_MAX_FAULTS = 0
 DECLARATION_FILE = "input/transition_atpg.json"
 _SETUP_MARKER = "VIBEICTDF_SETUP_DONE"
+_END_MARKER = "VIBEICTDF_BATCH_DONE"
+_FAULT_MARKER = re.compile(r"^VIBEICTDF (\S+) (\S+)$", re.M)
 
 # ── external CDCL SAT solver for the ATPG prove (fork enhancement) ───────────
 # The built-in ezMiniSAT (MiniSAT-2.2, 2008-era) that yosys `sat` uses by
@@ -1442,7 +1444,8 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
                         select_solver: str = "", *, model_directory: str | None = None,
                         show_signals: list[str] | None = None,
                         capture_controls: dict[str, int] | None = None,
-                        per_fault_sat_seconds: int | None = None) -> _NativeBatch:
+                        per_fault_sat_seconds: int | None = None,
+                        first_fault: int = 0) -> _NativeBatch:
     """Solve each requested fault in one native SAT batch.
 
     No per-fault clock unless the project declared `per_fault_sat_seconds`."""
@@ -1469,10 +1472,10 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
     ]
     selection_directory = Path(model_directory) / "sites" if model_directory else Path(miter_rel).with_suffix(".sites")
     selection_files, selections = {}, {}
-    for index, (net, kind, stuck, init) in enumerate(faults):
+    for index, (net, kind, stuck, init) in enumerate(faults, start=first_fault):
         raw = net.removeprefix("\\")
         if raw not in selections:
-            relative = (selection_directory / f"{len(selections):06d}.sel").as_posix()
+            relative = (selection_directory / f"{index:06d}.sel").as_posix()
             selections[raw] = relative
             selection_files[relative] = f"miter/fb.{raw}\n"
         export = f" -dump_json /work/{model_directory}/{index:06d}.json" if model_directory else ""
@@ -1486,7 +1489,7 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
             "sat -prove trig 0 "
             f"{sel}-set fb.{raw} {stuck} -set f1.{raw} {init} {controls} {show}{export}".rstrip(),
         ]
-    return _NativeBatch("\n".join(L) + "\n", selection_files)
+    return _NativeBatch("\n".join([*L, f"log {_END_MARKER}"]) + "\n", selection_files)
 
 
 _TIME_SAT_RE = re.compile(r"(\d+)x\s+sat\s+\((\d+)\s+sec\)")
@@ -1562,8 +1565,7 @@ def _parse_batch_log(log: str, faults: list, prim_in_names: list[str]):
     `setup_done` is True iff the one-time flatten/setup marker was emitted (the
     miter flattened and at least the first fault block began). Pure."""
     setup_done = _SETUP_MARKER in (log or "")
-    marker = re.compile(r'VIBEICTDF (\S+) (\S+)')
-    hits = list(marker.finditer(log))
+    hits = list(_FAULT_MARKER.finditer(log))
     results = {}
     example = None
     for i, m in enumerate(hits):
@@ -1583,6 +1585,20 @@ def _parse_batch_log(log: str, faults: list, prim_in_names: list[str]):
         raw = net.removeprefix("\\")
         out.append((raw, kind, results.get((raw, kind), "UNREACHED")))
     return out, example, setup_done
+
+
+def _read_sat_batch(log, faults, prim_in_names):
+    results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
+    expected = [(net.removeprefix("\\"), kind) for net, kind, _, _ in faults]
+    body, end, tail = log.partition(f"\n{_END_MARKER}\n")
+    blocks = _FAULT_MARKER.split(body)
+    complete = (setup_done and bool(end) and not _FAULT_MARKER.search(tail)
+                and list(zip(blocks[1::3], blocks[2::3])) == expected
+                and all(sum(block.count(terminal) for terminal in (
+                    "model found: FAIL!", "no model found: SUCCESS!",
+                    "Interrupted SAT solver: TIMEOUT!", "Timeout reached while solving.",
+                )) == 1 for block in blocks[3::3]))
+    return results, example, complete
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1779,23 +1795,6 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
     declared = declared_atpg(project)
     sat_budget = declared.get("per_fault_sat_seconds")
 
-    def _run_batch(sample, tag):
-        batch = _build_batch_script(flat_rel, miter_rel, _top, sample,
-                                    prim_in_names, model_directory=model_directory,
-                                    show_signals=_loc_model_signals(model_ports),
-                                    capture_controls=capture_controls,
-                                    per_fault_sat_seconds=sat_budget)
-        for relative, contents in batch.selection_files.items():
-            path = project / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
-        batch_rel = f"phase2/stage2/dft/tdf/_tdf_{tag}.ys"
-        (project / batch_rel).write_text(_local_script(project, batch.script, pdk_dir))
-        t0 = time.time()
-        ec, out, err = _run_in_docker(project, "yosys " + shlex.quote(f"/work/{batch_rel}"),
-                                      timeout=timeout, pdk_dir=pdk_dir)
-        return ec, (out + "\n" + err), time.time() - t0
-
     if "fault_sample" in declared:
         faults, applied = declared_sample(all_faults, declared["fault_sample"])
         base["fault_sample"] = {**declared["fault_sample"], "source": declared["source"],
@@ -1806,16 +1805,55 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                                 if applied else {"source": "full fault list", "applied": False})
     if sat_budget:
         base["per_fault_sat_budget"] = {"seconds": sat_budget, "source": declared["source"]}
-    real_ec, log, real_elapsed = _run_batch(faults, "batch")
-    (tdf_dir / "sat_run.log").write_text(log)
-    results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
+    from flow_native_adapters import container_cpus
+
+    workers = max(1, min(len(faults), container_cpus(thread_budget=False)))
+    ranges = [(i * len(faults) // workers, (i + 1) * len(faults) // workers)
+              for i in range(workers)]
+    scripts = ["{", "pids=''"]
+    for start, stop in ranges:
+        batch = _build_batch_script(
+            flat_rel, miter_rel, _top, faults[start:stop], prim_in_names,
+            model_directory=model_directory, show_signals=_loc_model_signals(model_ports),
+            capture_controls=capture_controls, per_fault_sat_seconds=sat_budget,
+            first_fault=start)
+        for relative, contents in batch.selection_files.items():
+            path = project / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+        stem = f"{model_directory}/batch-{start:06d}"
+        (project / f"{stem}.ys").write_text(_local_script(project, batch.script, pdk_dir))
+        script = shlex.quote(f"/work/{stem}.ys")
+        log_path = shlex.quote(f"/work/{stem}.log")
+        scripts.extend((f"yosys {script} > {log_path} 2>&1 &", 'pids="$pids $!"'))
+    # Supervise one process group (or container) with the existing CPU and
+    # memory scope. Waiting for every PID also propagates a failed worker.
+    scripts.extend(("rc=0", 'for pid in $pids; do wait "$pid" || rc=$?; done', 'exit "$rc"', "}"))
+    print(f"[dft] Yosys transition ATPG: {len(faults)} faults in {workers} batches", flush=True)
+    started = time.monotonic()
+    real_ec, out, err = _run_in_docker(project, "\n".join(scripts), timeout=timeout, pdk_dir=pdk_dir)
+    real_elapsed = time.monotonic() - started
+    results, example, diagnostics = [], None, [out, err]
+    complete = True
+    with (tdf_dir / "sat_run.log").open("w") as combined_log:
+        for start, stop in ranges:
+            shard = project / model_directory / f"batch-{start:06d}.log"
+            log = shard.read_text() if shard.is_file() else ""
+            combined_log.write(log)
+            graded, pattern, finished = _read_sat_batch(log, faults[start:stop], prim_in_names)
+            complete &= finished
+            results.extend(graded)
+            example = example or pattern
+            diagnostics.append(_fatal_tool_message(log))
+        combined_log.write(out + "\n" + err)
     model_ports.update(_native_model_files(project, [
         {"net": n, "kind": k, "path": f"{model_directory}/{index:06d}.json"}
         for index, (n, k, verdict) in enumerate(results) if verdict == "DET"]))
     base["native_two_pattern_models"] = model_ports
 
     tool_err = [(n, k) for n, k, v in results if v == "TOOL_ERROR"]
-    if tool_err or real_ec:
+    fatal_message = _fatal_tool_message("\n".join(diagnostics))
+    if tool_err or real_ec or fatal_message:
         nets = ", ".join(f"{n}/{k}" for n, k in tool_err[:4])
         more = f" (+{len(tool_err) - 4} more)" if len(tool_err) > 4 else ""
         base.update({
@@ -1832,7 +1870,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                 f"about the design's testability -- do NOT read it as a "
                 f"coverage result and do NOT raise --timeout (the batch did not "
                 f"run out of time; it died).",
-                _fatal_tool_message(log)]})
+                fatal_message or err.strip()]})
         return 1, base
 
     graded = [(n, k, v) for n, k, v in results if v != "UNREACHED"]
@@ -1841,18 +1879,17 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
     red = sum(1 for _, _, v in graded if v == "RED")
     abort = sum(1 for _, _, v in graded if v == "ABORT")
 
-    if unreached:
+    if unreached or not complete:
         base.update({"verdict": "NOT_MEASURED", "status": "NOT_MEASURED",
                      "tdf_faults_sampled": len(faults), "tdf_faults_graded": len(graded),
                      "ungraded_faults": unreached,
-                     "reasons": [f"Native SAT left {unreached} of {len(faults)} requested faults ungraded."]})
+                     "reasons": [f"Incomplete native SAT batch output; {unreached} of "
+                                 f"{len(faults)} requested faults had no verdict block."]})
         return 2, base
 
     if det + red + abort == 0:
         base.update({"verdict": "ERROR", "status": "ERROR",
-                     "reasons": [f"ATPG produced no gradeable verdicts (yosys "
-                                 f"exit {real_ec}, setup_done={setup_done})",
-                                 (log[-400:] or "").strip()]})
+                     "reasons": ["ATPG produced no gradeable verdicts."]})
         return 1, base
 
     cov = coverage_math(det, red, abort)

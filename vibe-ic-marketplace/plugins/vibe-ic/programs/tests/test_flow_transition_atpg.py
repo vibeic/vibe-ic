@@ -52,7 +52,8 @@ def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch
     (0, None, None, "RED", 0, "NOT_MEASURED"),
     (0, None, None, "DET", 1, "ERROR"),
 ])
-def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, floor, grade, native_code, expected):
+@pytest.mark.parametrize("cpus", [1, 4])
+def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, floor, grade, native_code, expected, cpus):
     flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
             "wire n0;\nwire n1;\nwire n2;\nassign n0=d&f0;\nassign n1=d|f0;\nassign n2=d^f0;\n"
             "assign q=f0;\nassign \\f0.d =d;\nendmodule\n")
@@ -68,6 +69,7 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     monkeypatch.setattr(tdf, "_ensure_cut", lambda *a, **k: (True, "native cut"))
     monkeypatch.setattr(tdf, "_selected_sequential_cells", lambda *a, **k: (None, "test library"))
     monkeypatch.setattr(tdf, "_detect_sat_solver", lambda *a, **k: "")
+    monkeypatch.setattr("flow_native_adapters.container_cpus", lambda **kwargs: cpus)
 
     def flatten(project, cut, liberty, top, output, *args, **kwargs):
         path = project / output
@@ -79,24 +81,27 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     inventories = []
 
     def run(project, command, **kwargs):
-        script = project / command.split("/work/", 1)[1]
-        text = script.read_text()
         import re
-        if "write_json" in text:
+        if "\n" not in command:
+            text = (project / command.split("/work/", 1)[1]).read_text()
             destination = re.search(r"(?m)^write_json (.+)$", text).group(1)
             destination = tdf._CE.localise_mounted_paths(destination, [("/work", str(project))])
             Path(destination).write_text(json.dumps({"modules": {"core": native_module}}))
             inventories.append(destination)
             return 0, "native bit inventory", ""
-        faults = re.findall(r"log VIBEICTDF (\S+) (STR|STF)", text)
-        batches.append(faults)
-        log = tdf._SETUP_MARKER + "\n"
         answer = {"DET": "SAT proof finished - model found: FAIL!",
                   "RED": "SAT proof finished - no model found: SUCCESS!",
                   "ABORT": "Timeout reached while solving."}[grade]
-        for net, kind in faults[:stop_after]:
-            log += f"VIBEICTDF {net} {kind}\n{answer}\n"
-        return native_code, log, ""
+        for script, output in re.findall(r"(?m)^yosys /work/(\S+) > /work/(\S+) 2>&1 &$", command):
+            text = (project / script).read_text()
+            faults = re.findall(r"log VIBEICTDF (\S+) (STR|STF)", text)
+            batches.append(faults)
+            log = [tdf._SETUP_MARKER]
+            count = min(stop_after, len(faults) - 1) if stop_after is not None and len(batches) == 1 else len(faults)
+            for net, kind in faults[:count]:
+                log.extend([f"VIBEICTDF {net} {kind}", answer])
+            (project / output).write_text("\n".join([*log, tdf._END_MARKER, ""]))
+        return native_code, "", ""
 
     monkeypatch.setattr(tdf, "_gate_levelise", flatten)
     monkeypatch.setattr(tdf, "_run_in_docker", run)
@@ -106,13 +111,21 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     assert code == {"PASS": 0, "FAIL": 1, "ERROR": 1, "NOT_MEASURED": 2}[expected]
     assert report["tdf_faults_total"] == 6
     assert len(inventories) == 1
-    assert len(batches) == 1
-    assert len(batches[0]) == (maximum or 6)
+    assert len(batches) == min(cpus, maximum or 6)
+    requested = [(f"n{index}", kind) for index in range(3) for kind in ("STR", "STF")]
+    if maximum:
+        requested = requested[::3]
+    assert [identity for batch in batches for identity in batch] == requested
     if stop_after is not None or native_code:
         assert "tdf_test_coverage_pct" not in report
     else:
         assert report["tdf_faults_graded"] == (maximum or 6)
         assert report["ge_floor"] == (None if floor is None else grade == "DET")
+        if grade == "DET":
+            models = report["native_two_pattern_models"]["missing_models"]
+            assert [(model["net"], model["kind"]) for model in models] == requested
+            assert [Path(model["path"]).name for model in models] == [
+                f"{index:06d}.json" for index in range(len(requested))]
 
 
 @pytest.mark.parametrize("failure", ["missing", "malformed", "wrong_top", "native_nonzero"])
