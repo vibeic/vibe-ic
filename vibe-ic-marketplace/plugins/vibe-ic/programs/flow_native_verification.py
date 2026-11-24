@@ -205,6 +205,43 @@ def skipped_conditioned_timing_checks(transcript):
             "declarations": [f"{name}:{line} {check}" for name, line, check in sorted(set(found))]}
 
 
+_TIMING_CHECK_LIMIT = re.compile(r"\(\s*(?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD)\b")
+_TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)(?: retained=(\d+))?$", re.M)
+
+
+def gls_dynamic_timing(transcript, skipped, *, required, compile_failed):
+    annotated = len(re.findall(
+        r"^SDF INFO: .*: (?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD) .* (?:limit |annotated$)",
+        transcript, re.M))
+    unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$\w+ timing check\(s\) under .* have no SDF limit", transcript)
+    unmatched = len(re.findall(
+        r"^SDF (?:ERROR|WARNING): [^\n]+?:\d+: (?:"
+        r"Unable to match (?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b"
+        r"|(?:SETUP(?:HOLD)?|HOLD|RECOVERY|REMOVAL|RECREM|WIDTH|PERIOD)\b[^\n]*executes no )",
+        transcript, re.M))
+    summary = _TIMING_CHECK_SUMMARY.findall(transcript)
+    built, executed, retained = (None, None, None)
+    if len(summary) == transcript.count("TCHK SUMMARY:") == 1:
+        built, executed, retained = (int(value) if value else None for value in summary[0])
+        if executed > built or (retained is not None and retained > built):
+            built = executed = retained = None
+    result = {"status": "NOT_MEASURED", "annotated_limits": annotated, "skipped": skipped,
+              "unmatched_sdf_checks": unmatched, "disabled_without_sdf_limit": sum(map(int, unsupplied)),
+              "built": built, "executed": executed, "retained_declared_limits": retained}
+    if skipped or "TIMINGCHECK not supported" in transcript:
+        result["reason"] = "gls_timing_checks_skipped"
+    elif compile_failed:
+        result["reason"] = "gls_timing_checks_not_run"
+    elif executed:
+        result["status"] = "OBSERVED"
+    elif required or built or (built is None and "TCHK SUMMARY:" in transcript):
+        result["reason"] = ("gls_timing_check_counts_unavailable" if built is None
+                            else "gls_timing_checks_not_executed")
+    elif built == 0:
+        result["status"] = "NOT_APPLICABLE"
+    return result
+
+
 def _skipped_timing_check_note(rows):
     declarations = sorted({item for row in rows
                            for item in (row.get("skipped_conditioned_timing_checks") or {}).get("declarations", [])})
@@ -1383,6 +1420,8 @@ def gls(project, directory, tool, commands, *, state, config):
     project, directory = Path(project), Path(directory)
     simulator = tool.get("simulator", "icarus")
     arm = GLS_ARMS[simulator]  # Every engine must declare its role.
+    enforce_timing_coverage = tool.get("metric", "gls_failures") in (
+        "gls_failures", "final_gls_function_timing_errors")
     compiled_simulator = simulator == "verilator"
     top = config.get("DESIGN_NAME")
     netlist = state.get("nl") if state is not None else None
@@ -1438,10 +1477,12 @@ def gls(project, directory, tool, commands, *, state, config):
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
     unreadable_sdfs = {}
+    required_timing_checks = {}
     if arm.owns_timing:
         bound_sdfs = {}
         for corner, path in sdfs.items():
             source = Path(path).read_text()
+            required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(source))
             bound = native.bind_sdf_model_scopes(source, model_sources)
             if native.corner_mtm(corner):
                 try:
@@ -2057,21 +2098,31 @@ def gls(project, directory, tool, commands, *, state, config):
                            f"$setup/$hold notifiers off on {convention['instances_applied']} CDC-qualified "
                            f"first-stage synchroniser flop(s) ({convention['first_stage_violations']} "
                            "timing-check violation(s) observed there). ")
-            if compiled_simulator:
-                timing = "Compiled functional replay; SDF is checked by the separate Icarus arm."
-            elif "TIMINGCHECK not supported" in transcript:
-                timing = "This Icarus does not execute SDF timing checks; setup/hold remain STA checks."
-            elif errors:
-                timing = (f"Icarus executes timing checks, but {errors} SDF annotation error(s) leave "
-                          "some checks without their SDF limit.")
-            else:
-                annotated = len(re.findall(r"^SDF INFO: .*: (?:SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .* limit ",
-                                           transcript, re.M))
-                unsupplied = re.findall(r"SDF WARNING: .*?: (\d+) \$(\w+) timing check\(s\) under .* have no SDF limit", transcript)
-                timing = ((f"Icarus annotated {annotated} timing-check limit(s) from the SDF"
-                           + (" (checks without an SDF limit disabled: "
-                              + ", ".join(f"{n} ${k}" for n, k in unsupplied) + ")" if unsupplied else "") + ".")
-                          if annotated else "Icarus SDF timing replay; the annotator reported no timing-check limit.")
+            timing = "Compiled functional replay; SDF is checked by the separate Icarus arm."
+            if arm.owns_timing:
+                row["delay_and_functional_replay"] = status
+                if completed.returncode and row.get("compile_exit_code"):
+                    row["delay_and_functional_replay"] = "NOT_MEASURED"
+                skipped = (row.get("skipped_conditioned_timing_checks") or {}).get("warnings", 0)
+                coverage = gls_dynamic_timing(transcript, skipped, required=required_timing_checks[corner],
+                                              compile_failed=bool(row.get("compile_exit_code")))
+                if reason := coverage.get("reason"):
+                    row["reason"] = reason
+                    if status == "PASS" and enforce_timing_coverage and (
+                        reason == "gls_timing_checks_skipped"
+                        or (coverage["built"] and coverage["executed"] == 0)
+                    ):
+                        status = "NOT_MEASURED"
+                row["dynamic_timing_checks"] = coverage
+                row.setdefault("synchroniser_first_stage", {"applied": False})
+                timing = (f"Icarus reported {coverage['annotated_limits']} annotated timing-check limit(s), "
+                          f"{coverage['skipped']} skipped check(s), "
+                          f"{coverage['unmatched_sdf_checks']} unmatched SDF check(s), and "
+                          f"{coverage['disabled_without_sdf_limit']} check(s) disabled without SDF limits. "
+                          f"Dynamic timing: {coverage['status']} "
+                          f"(built={coverage['built']}, executed={coverage['executed']}, "
+                          f"retained={coverage['retained_declared_limits']}). "
+                          + (coverage.get("reason") or ""))
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
                        passed=passed, failures=failures, detail=detail + timing)
             if activity := row.get("activity"):
@@ -2145,7 +2196,9 @@ def gls(project, directory, tool, commands, *, state, config):
         + ("Observed failure counts cover completed runs only; remaining suite coverage is NOT_MEASURED. "
          if incomplete else "The full existing suite is replayed. ")
         + "No timing annotation means NOT_MEASURED."
-        + _skipped_timing_check_note(rows))
+        + _skipped_timing_check_note(rows)
+        + (" Dynamic timing is NOT_MEASURED: gls_timing_checks_skipped."
+           if any(row.get("reason") == "gls_timing_checks_skipped" for row in rows) else ""))
     result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
     if not compiled_simulator:
         import gls_synchronizer_convention as first_stage

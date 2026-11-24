@@ -234,3 +234,72 @@ def test_python_functional_gls_accepts_zero_delay_library_models(tmp_path, diffe
     row = result["native_steps"][0]
     assert row["status"] == ("FAIL" if different else "PASS"), result
     assert row["tests"] == 1 and row["failures"] == int(different), result
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_skipped_timing_check_keeps_functional_verdict_separate(tmp_path, different):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'verilator')):
+        pytest.skip('Native simulators are required')
+
+    class SkipWarningCommands(Commands):
+        def run(self, command, *args, **kwargs):
+            completed = super().run(command, *args, **kwargs)
+            if completed is not None and command[0] == "iverilog" and not completed.returncode:
+                completed.stderr += (
+                    "cell.v:5: warning: $setuphold timestamp/timecheck conditions are not "
+                    "currently supported; skipping this timing check.\n")
+            return completed
+
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project, different=different)
+    result = gls(project, directory, {'functional_simulator': 'verilator'},
+                 SkipWarningCommands(directory), state=state, config=config)
+    timed, = [row for row in result['native_steps'] if row['name'] == 'Icarus.GLS']
+    assert timed['delay_and_functional_replay'] == ('FAIL' if different else 'PASS')
+    assert timed['status'] == ('FAIL' if different else 'NOT_MEASURED')
+    assert timed['dynamic_timing_checks']['skipped'] == 1
+    assert timed['dynamic_timing_checks']['reason'] == 'gls_timing_checks_skipped'
+    assert ('gls_failures' in result['metrics']) == different
+    assert 'gls_timing_checks_skipped' in result['detail']
+
+
+@pytest.mark.parametrize("summary,expected,reason", [
+    ("", "PASS", "gls_timing_check_counts_unavailable"),
+    ("TCHK SUMMARY: built=2 executed=0 retained=0\n", "NOT_MEASURED",
+     "gls_timing_checks_not_executed"),
+])
+def test_clean_timed_replay_uses_native_execution_counts_when_available(tmp_path, summary, expected, reason):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+
+    class TimingTranscriptCommands(Commands):
+        def run(self, command, *args, **kwargs):
+            completed = super().run(command, *args, **kwargs)
+            if completed is not None and command[0] == "vvp":
+                stock_lines = (line for line in completed.stdout.splitlines(keepends=True)
+                               if not line.startswith("TCHK SUMMARY:"))
+                completed.stdout = "".join(stock_lines) + summary
+            return completed
+
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = Path(config["CELL_VERILOG_MODELS"][0])
+    model.write_text(model.read_text().replace(
+        "endspecify", "$width(posedge a, 1); $period(posedge a, 1); endspecify"))
+    sdf = Path(state["sdf"]["nom_tt"])
+    sdf.write_text(sdf.read_text().replace(
+        "(INSTANCE gate)", "(INSTANCE gate) "
+        "(TIMINGCHECK (WIDTH (posedge a) (2:2:2)) (PERIOD (posedge a) (4:4:4)))"))
+
+    result = gls(project, directory, {}, TimingTranscriptCommands(directory), state=state, config=config)
+    timed, = result["native_steps"]
+    assert timed["delay_and_functional_replay"] == "PASS", timed
+    assert timed["status"] == expected
+    assert timed["dynamic_timing_checks"]["annotated_limits"] == 2
+    assert timed["dynamic_timing_checks"]["skipped"] == 0
+    assert timed["dynamic_timing_checks"]["status"] == "NOT_MEASURED"
+    assert timed["dynamic_timing_checks"]["reason"] == reason
+    assert reason in timed["detail"]
+    assert result["metrics"].get("gls_failures") == (0 if expected == "PASS" else None)
