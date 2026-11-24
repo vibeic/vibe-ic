@@ -1,6 +1,8 @@
 """Without scan, the final pattern replay counts the functional suite's own good-machine errors."""
 import json
+import re
 import shutil
+from pathlib import Path
 
 import flow_atpg
 import flow_engine
@@ -67,6 +69,31 @@ def test_no_scan_replay_reports_native_good_machine_errors(tmp_path, inverted, m
     assert check["value"] == errors and check["limit"] == 0 and check["status"] == status
     # The undeclared coverage floors still keep the row open; a good-machine error still fails it.
     assert finished["status"] == ("FAIL" if status == "FAIL" else "NOT_MEASURED")
+
+
+def test_no_scan_grade_stays_open_after_an_unexcused_timing_violation(tmp_path, monkeypatch):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    from flow_native_adapters import Commands
+
+    run = Commands.run
+
+    def with_violation(self, command, *args, **kwargs):
+        completed = run(self, command, *args, **kwargs)
+        if command[0] == "vvp" and completed is not None and not completed.returncode:
+            completed.stderr += "Timing violation: $width\n"
+        return completed
+
+    monkeypatch.setattr(Commands, "run", with_violation)
+    project, state, config = _project(tmp_path, inverted=False)
+    result = flow_atpg.final_patterns(project, tmp_path / "work", state=state, config=config)
+    replay, grade = result["native_steps"]
+    assert replay["failures"] == 0
+    assert replay["unexcused_timing_violations"] == 1
+    assert replay["status"] == "FAIL"
+    assert result["metrics"]["final_pattern_good_machine_errors"] == 1
+    assert grade["status"] == "NOT_MEASURED"
+    assert not grade["ran"]
 
 
 @pytest.mark.parametrize("slow_delay,errors", [(1, 0), (8, 2)])
@@ -141,6 +168,43 @@ def _clocked(tmp_path, *, b_values):
     state = {"nl": str(netlist), "sdf": {"nom": str(sdf)}, "sdc": str(sdc)}
     config = {"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(models)], "DEFAULT_CORNER": "nom", "LIB": [str(liberty)]}
     return project, state, config
+
+
+@pytest.mark.parametrize("summary", [
+    "", "TCHK SUMMARY: built=2", "TCHK SUMMARY: built=0 executed=0 retained=0",
+], ids=["missing", "truncated", "zero-built"])
+def test_no_scan_grade_requires_a_census_when_sdf_defines_timing_checks(tmp_path, monkeypatch, summary):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    from flow_native_adapters import Commands
+
+    project, state, config = _clocked(tmp_path, b_values=(0, 1))
+    sdf = Path(state["sdf"]["nom"])
+    text = sdf.read_text().rstrip().removesuffix("))")
+    sdf.write_text(text + " (TIMINGCHECK (SETUP D (posedge CLK) (1:1:1)))))\n")
+    model = Path(config["CELL_VERILOG_MODELS"][0])
+    model.write_text(model.read_text().replace(
+        "specify (posedge CLK", "specify $setup(D, posedge CLK, 1); (posedge CLK"))
+
+    run = Commands.run
+
+    def with_incomplete_census(self, command, *args, **kwargs):
+        completed = run(self, command, *args, **kwargs)
+        if command[0] == "vvp" and completed is not None and not completed.returncode:
+            completed.stdout = re.sub(r"^TCHK SUMMARY: .*?$", "", completed.stdout, flags=re.M)
+            completed.stderr = re.sub(r"^TCHK SUMMARY: .*?$", "", completed.stderr, flags=re.M)
+            completed.stderr += f"\n{summary}\n"
+        return completed
+
+    monkeypatch.setattr(Commands, "run", with_incomplete_census)
+    result = flow_atpg.final_patterns(project, tmp_path / "work", state=state, config=config)
+    replay, grade = result["native_steps"]
+    assert replay["tests"] == replay["passed"] == 4
+    assert replay["port_trace"]
+    assert replay["delay_and_functional_replay"] == "PASS"
+    assert replay["dynamic_timing_checks"]["status"] == replay["status"] == "NOT_MEASURED"
+    assert "final_pattern_good_machine_errors" not in result["metrics"]
+    assert grade["status"] == "NOT_MEASURED" and not grade["ran"]
 
 
 @pytest.mark.parametrize("b_values,complete", [((0, 1), True), ((1,), False)])

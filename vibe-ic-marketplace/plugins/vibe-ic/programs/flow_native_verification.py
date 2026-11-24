@@ -1420,8 +1420,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     project, directory = Path(project), Path(directory)
     simulator = tool.get("simulator", "icarus")
     arm = GLS_ARMS[simulator]  # Every engine must declare its role.
-    enforce_timing_coverage = tool.get("metric", "gls_failures") in (
-        "gls_failures", "final_gls_function_timing_errors")
+    replay_metric = tool.get("metric", "gls_failures")
+    enforce_timing_coverage = replay_metric in (
+        "gls_failures", "final_gls_function_timing_errors", "final_pattern_good_machine_errors")
     compiled_simulator = simulator == "verilator"
     top = config.get("DESIGN_NAME")
     netlist = state.get("nl") if state is not None else None
@@ -2088,8 +2089,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             errors = len(native._SDF_ERROR_RE.findall(transcript))
             convention = row.get("synchroniser_first_stage") or {}
             violations = 0
-            if arm.owns_timing and tool.get("metric", "gls_failures") in (
-                    "gls_failures", "final_gls_function_timing_errors"):
+            if arm.owns_timing and enforce_timing_coverage:
                 from gls_synchronizer_convention import VIOLATION_PREFIX
                 violations = transcript.count(VIOLATION_PREFIX) - convention.get("first_stage_violations", 0)
                 row["unexcused_timing_violations"] = violations
@@ -2126,13 +2126,15 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 if completed.returncode and row.get("compile_exit_code"):
                     row["delay_and_functional_replay"] = "NOT_MEASURED"
                 skipped = (row.get("skipped_conditioned_timing_checks") or {}).get("warnings", 0)
-                coverage = gls_dynamic_timing(transcript, skipped, required=required_timing_checks[corner],
+                timing_required = required_timing_checks[corner]
+                coverage = gls_dynamic_timing(transcript, skipped, required=timing_required,
                                               compile_failed=bool(row.get("compile_exit_code")))
                 if reason := coverage.get("reason"):
                     row["reason"] = reason
                     if status == "PASS" and enforce_timing_coverage and (
                         reason == "gls_timing_checks_skipped"
                         or (coverage["built"] and coverage["executed"] == 0)
+                        or (replay_metric == "final_pattern_good_machine_errors" and timing_required)
                     ):
                         status = "NOT_MEASURED"
                 row["dynamic_timing_checks"] = coverage
