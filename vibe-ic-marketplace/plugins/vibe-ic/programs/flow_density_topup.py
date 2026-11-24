@@ -41,8 +41,19 @@ _MAGIC_DENSITY_IHP_GLOBAL = ("Active (Diffusion)", "POLY", *_MAGIC_DENSITY_METAL
 _MAGIC_DENSITY_NUMBER = r"[-+]?\d+(?:\.\d+)?"
 
 
+class _NativeDensityTotalMismatch(ValueError):
+    def __init__(self, findings, total):
+        super().__init__("native density violation total disagrees with the detailed findings")
+        self.observed = max(findings, total)
+
+
 def _magic_density_count(text, pdk):
-    return len(_magic_density_findings(text, pdk))
+    try:
+        return len(_magic_density_findings(text, pdk))
+    except _NativeDensityTotalMismatch as error:
+        # The original limit is zero. Keep a native positive witness when the
+        # details and total disagree, but do not use the details to guide fill.
+        return error.observed
 
 
 def _magic_density_findings(text, pdk):
@@ -128,9 +139,14 @@ def _magic_density_findings(text, pdk):
     for layer in global_layers:
         read(rf"{re.escape(layer)} Density: {_MAGIC_DENSITY_NUMBER}")
         finding(layer, None)
+    total = None
+    if pdk == "sky130A" and line.startswith("Density violations:"):
+        total = int(read(r"Density violations: (0|[1-9]\d*)")[1])
     read(r"Done!")
     if line:
         raise ValueError("records after native density completion")
+    if total is not None and total != len(findings):
+        raise _NativeDensityTotalMismatch(len(findings), total)
     return findings
 
 

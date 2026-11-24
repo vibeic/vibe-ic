@@ -178,6 +178,23 @@ def test_magic_clean_report_produces_magic_zero(driver):
     assert metrics == {"magic__density_error__count": 0}
 
 
+def test_sky130_reconciles_native_density_total():
+    report = native_density_report(2)
+    finding = "***Error:  FOM Density < 33%\n"
+    footer = "Density violations: 2\nDone!\n"
+    assert density._magic_density_count(report + footer, "sky130A") == 2
+    assert density._magic_density_count(REPORT + "Density violations: 0\nDone!\n", "sky130A") == 0
+    for omitted in (1, 2):
+        damaged = report.replace(finding, "", omitted) + footer
+        assert density._magic_density_count(damaged, "sky130A") == 2
+        with pytest.raises(ValueError, match="violation total disagrees"):
+            density._magic_density_findings(damaged, "sky130A")
+    assert density._magic_density_count(report + "Density violations: 0\nDone!\n", "sky130A") == 2
+    for bad_footer in ("Density violations: NaN\n", "Density violations: 2\nDensity violations: 2\n"):
+        with pytest.raises(ValueError, match="unexpected native density record"):
+            density._magic_density_count(report + bad_footer + "Done!\n", "sky130A")
+
+
 @pytest.mark.parametrize("missing", ["PDK_ROOT", "check_density.py"])
 def test_no_density_backend_remains_unmeasured(driver, missing):
     step, state, _ = driver
