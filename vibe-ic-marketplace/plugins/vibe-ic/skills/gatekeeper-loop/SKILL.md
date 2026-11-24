@@ -144,3 +144,23 @@ that exercises it:
   wrong mode. The level comes from the native netlist and Liberty test_cell
   (`flow_atpg._capture_level`; shift = NOT capture); a declared level that
   disagrees, or neither source, is NOT_MEASURED. Test active-low and refusal.
+- a missing, truncated, empty, short, repeated or otherwise unusable native
+  population that appears as zero. Remove one whole record while leaving the
+  remaining lines valid, then add a real failure alongside that missing record.
+  Require incomplete evidence in the first run and preserve the observed failure
+  in the second. See `db7e81a4`, `8cda4bf0` and `670d6a52`.
+- a duplicate key that overwrites a measured violation. Reverse the order of
+  an over-limit and a within-limit measurement for the same object. Both orders
+  must retain the violation (`cf4cb828`).
+- a producer refusal paired with data from an earlier invocation or another
+  project. Leave an old successful report and make the producer refuse with
+  exit zero, then present another project's report at the same relative path.
+  Review the current refusal and the current project's producer output
+  (`a0190f7c`, `c5b08040`).
+- a passing fixture that reaches a retired entry point or a permissive
+  substitute. Run the public entry with an explicit route and assert its exit
+  before reading artifacts. Remove a required shipped input or reverse the
+  relevant tool order in just one profile and confirm the test catches it.
+  Compare shipped copies against their masters. Run path checks on a fresh
+  temporary file before and after inserting a personal path
+  (`61d82d11`, `2b2d7a57`, `0b17eac1`, `b787e7e7`, `8824718b`).

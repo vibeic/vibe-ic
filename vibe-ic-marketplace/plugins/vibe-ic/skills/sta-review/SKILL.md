@@ -815,12 +815,31 @@ driver). The repair loop acts on every victim the judge fails on any basis it
 decides with, Liberty included; a basis the judge cannot use stops the loop with
 its reason on the row.
 
-## Captured rule — OpenSTA black boxes leave their corners untimed
+## Captured rule — OpenSTA black boxes and dropped connections leave corners untimed
 
-An unresolved OpenSTA link diagnostic leaves its corner NOT_MEASURED. The
-placed LEF master and the PDK's filler lists describe physical implementation.
-Safety requires checking every instance of the master in the netlist OpenSTA
-linked, including instances omitted from the warning. The current reader
-preserves the warning. Final electrical analysis requires a completed native
-link log and finite setup slack for each planned corner. Any measured electrical
-violation still determines FAIL.
+Require complete timing and link reports for each required operating point.
+Check whether a black box is physically inert from native connectivity and
+master class across every instance in the linked netlist. A matching configured name alone gives no credit. A dropped
+named connection such as OpenSTA Warning 201 leaves that corner untimed even
+if its slack table looks clean. Preserve measured violations elsewhere.
+
+For regression, use a supply-only physical filler control, then put a signal
+on an unresolved master with the same configured name. Drop a named port from
+a separate timing model, or omit one corner's slack report while retaining
+the others. Check that each affected corner loses coverage and a measured
+violation in another corner survives (`c35f6911`, `f0db42b4`).
+
+## Captured rule — Account for completed signal-integrity work
+
+Compare completed spot checks with the already selected population and retain
+any confirmed counterexample. A clean subset cannot supply a complete result.
+Test by removing one selected measurement and then repeat with a confirmed
+violation elsewhere (`db7e81a4`).
+
+For a performance-only change, compare the native waveforms, case population,
+peaks and decisions with unchanged decks and settings. Report elapsed stages
+as measurements, outside result identity. Reuse waveforms from the same case
+only while the probe and aligned deck are identical. Exercise coincident and
+shifted edges to catch accidental reuse. With one thread per small deck,
+compare an inherited CPU grant with an explicit worker setting and verify that
+unrelated startup directives survive (`de52548d`, `8dbc9fac`).

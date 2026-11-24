@@ -21,3 +21,12 @@ The output JSON **must** have exactly these top-level keys, in this order:
 | `instantiation_order` | dict (keys: description, order) |
 
 **Forbidden**: do NOT add extra top-level keys (e.g., `compliance`, `references`, `channels`, `power_domains`, `notes`, `top_module`). The extractor expects this exact schema.
+
+## Captured rule — Withdraw the L9 port roster on a current refusal
+
+A failed selected-interface bind or an early fatal block-count refusal must
+withdraw an earlier L9 port roster so downstream CDC cannot read it as current.
+Read the current outcome and live L9 together. In a regression, produce L9,
+repeat with an invalid interface or refused block count, and confirm that the
+refusal leaves no usable port list. Recover through the same entry point with
+a valid input (`2baf63a4`, `fba0c6ba`).

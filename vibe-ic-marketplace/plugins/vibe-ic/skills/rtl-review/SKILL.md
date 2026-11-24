@@ -152,3 +152,18 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 **What to do**: partition the RTL into per-clock always blocks, clocking each block on the clock its spec sentence binds to that side (and resetting it with that side's named reset); for a single-cycle event or attribute crossing between the two domains, pass it through a synchronizer / held level rather than letting it be sampled directly on the far clock.
 
 **Why this is GENERAL**: assigning each block to the clock the spec names for it, and synchronizing the crossings, is baseline multi-clock discipline applicable to any bridge with named per-side clocks. *`why_not_bucket_a`*: a program can count clock inputs but cannot decide WHICH logic belongs to WHICH clock — the binding lives only in the prose description of each clock ("this clock is for that side"), so partitioning the design across the named clocks requires reading and matching those sentences, a semantic judgment, not a structural rule.
+
+## Captured rule — Bind asynchronous inputs and their actual readers
+
+Trace a declared asynchronous input from an input of the implemented top to
+the first capture stage and check that stage's Q reaches only its lane-matched
+second-stage D. Trace through pad mappings and transparent buffers on the
+implemented graph. An output of the top cannot satisfy an input declaration.
+An incomplete reader walk supplies no first-stage qualification for CDC or for
+the timed simulator's notifier convention. Retain any independently measured
+unsafe crossing.
+
+For regression, change the declared port to an output, add a reader behind a
+buffer, then truncate the reader walk while it can still see the expected
+second stage. Each variant must lose the claimed qualification. Keep a complete
+private two-stage chain as the control (`c611bc3a`, `1d55db8c`, `5b1955f1`).

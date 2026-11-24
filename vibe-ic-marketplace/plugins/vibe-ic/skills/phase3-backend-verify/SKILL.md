@@ -721,3 +721,30 @@ applies no cell delay and logs every interconnect as `Putting delay: 0`, so the
 run is zero-delay. Select the slot that holds the corner's values (or fill typical
 when min equals max) and confirm non-zero annotated delays in the native log or
 a probed IOPATH before crediting any SDF result.
+
+## Captured rule — Account for native SDF timing checks
+
+Read delay annotation and functional comparison separately from the simulator's
+timing checks. Preserve a reported timing violation even when Q remains known
+or another case is incomplete. Apply the existing first-stage synchronizer
+convention only to its qualified scope, pin and check. For a nominally clean
+replay inspect skipped or unsupported checks, unmatched annotations and the
+native population of built, executed and retained checks when available. The
+absence of a census leaves those counts unavailable. Use the native line and
+severity suffix when reading a compiler diagnostic because paths can contain
+colons.
+
+For the approved standalone signed-limit preparation, use the arc actually
+bound by the simulator and preserve paired checks and all unrelated SDF data.
+Reconcile the native populations and retain the source, prepared deck and edit
+sidecar as evidence. Use the original and prepared windows when explaining
+a violation. A simulator flag that disables unsupplied checks defeats this
+comparison.
+
+Test a violation with clean functional output, an explicit skip in a path
+containing a colon, a built population with no comparisons, and a missing
+mandatory annotation. For signed limits, place a paired check next to a split
+check and exercise edges within and outside the original and prepared windows.
+Only the qualified standalone check can be prepared. Repeat with a qualified
+first-stage check and an additional reader to verify the existing convention's
+scope (`04926c15`, `ccba55d4`, `5438a2ad`).
