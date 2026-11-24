@@ -266,6 +266,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     raw, graph = directory / "graph_raw.json", directory / "graph.json"
     script = directory / "elaborate.ys"
     pad_types = set()
+    chip_cells, chip_liberties = {}, set()
     if implemented:
         import fnmatch
         from lec_post_layout_check import _NETLIST_MODULE_RE
@@ -296,8 +297,13 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
                         continue
                     with path.open(encoding="utf8") as stream:
                         library = LibertyParser(stream).ast
-                    cell_rosters[path] = {str(cell.args[0]).strip('"') for cell in
-                        ([library] if library.id == "cell" else library.children) if cell.id == "cell"}
+                    cells = [cell for cell in ([library] if library.id == "cell" else library.children)
+                             if cell.id == "cell"]
+                    cell_rosters[path] = {str(cell.args[0]).strip('"') for cell in cells}
+                    if chip_l9 is not None and key != "PAD_LIBS" and path not in chip_liberties:
+                        chip_liberties.add(path)
+                        for cell in cells:
+                            chip_cells.setdefault(str(cell.args[0]).strip('"'), []).append(cell)
                     if key not in {"PAD_LIBS", "EXTRA_LIBS"} or used.intersection(cell_rosters[path]):
                         selected.append(path)
                 values = selected
@@ -382,6 +388,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
                             register_names=not implemented)
     declared = declared_async_input_ports(project, netlist, chip_l9=chip_l9)
+    elaborated = None
     if chip_l9 is not None:
         try:
             elaborated = native.load(raw, top)
@@ -416,10 +423,20 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     complete = bool(crossing.get("traversal_complete") and reset.get("cycle_detection_complete")
                     and not unresolved)
     rejected = []
+    pin_scope = None
+    if elaborated is not None and not declared["problem"]:
+        from gls_synchronizer_convention import chip_pin_scope
+        from sdf_gate_sim import _instances
+
+        mapped = _instances(text)
+        source_flops = {flop.name: flop for flop in elaborated.flops}
+
+        def pin_scope(flop, index):
+            return chip_pin_scope(elaborated, mapped, chip_cells, source_flops[flop.name], index)
     async_inputs = {"declaration": declared["file"], "traversal_complete": complete,
                     "netlist": str(state.get("nl")) if implemented and state is not None else None,
                     "synchronisers": native.declared_async_input_synchronisers(
-                        netlist, declared["ports"], rejected=rejected) if complete else [],
+                        netlist, declared["ports"], rejected=rejected, pin_scope=pin_scope) if complete else [],
                     "rejected": rejected, "undeclared_timing_class": undeclared}
     if declared["problem"]:
         if chip_l9 is not None:

@@ -48,7 +48,7 @@ def test_only_the_documents_select_the_benches_replayed_with_sdf(tmp_path):
 
 
 def fake_gls(launched):
-    def native(project, directory, tool, commands, *, state, config):
+    def native(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         launched.append([Path(path).name for path in tool['testbenches']])
         corners = ['slow', 'fast'] if tool.get('simulator') != 'verilator' else [None]
         return {'metrics': {'gls_failures': 0}, 'reports': [], 'tool_seconds': 0, 'exit_code': 0,

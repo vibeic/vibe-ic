@@ -217,6 +217,154 @@ def test_r1_bind_rejects_a_first_stage_that_fans_out_in_the_simulated_netlist(tm
     assert selection["records"] == [] and selection["unbound"][0]["gls_data_pin"] is None
 
 
+CHIP_GATES = """module chip_top (clk, rst_n, spi_sclk, external, q);
+ input clk, rst_n, spi_sclk, external;
+ output q;
+ pad clk_pad (.PAD(clk), .PU(1'b0), .PD(1'b0), .Y(core_clk));
+ pad rst_pad (.PAD(rst_n), .PU(1'b0), .PD(1'b0), .Y(core_rst));
+ pad data_pad (.PAD(spi_sclk), .PU(1'b0), .PD(data_pull), .Y(core_data));
+ tie data_tie (.Y(data_pull));
+ buf_cell clkbuf (.I(core_clk), .Z(clock_leaf));
+ buf_cell resetbuf (.I(core_rst), .Z(reset_leaf));
+ dff _2138_ (.CLK(clock_leaf), .D(core_data), .RN(reset_leaf), .Q(stage1_q));
+ buf_cell hold (.I(stage1_q), .Z(stage2_d));
+ dff _2139_ (.CLK(clock_leaf), .D(stage2_d), .RN(reset_leaf), .Q(q));
+endmodule
+"""
+
+TIE_MODEL = "module tie(output Y); assign Y = 1'b0; endmodule\n"
+LOAD_MODELS = ("module pad(input PAD, PU, PD, output Y); endmodule\n"
+               "module gate(input PAD, PU, PD, output Y); endmodule\n")
+
+
+@pytest.fixture
+def tie_models(tmp_path):
+    model = tmp_path / "cells.v"
+    model.write_text(TIE_MODEL + LOAD_MODELS + "module antenna(input I); endmodule\n"
+                     "module and2(input A, B, output Y); endmodule\n")
+    return (model,)
+
+
+@pytest.mark.parametrize("extra", [
+    "",
+    "logic_gate reader (.A(stage1_q), .B(core_rst), .Y(extra));",
+    "scan_ff successor (.D(core_data), .SI(stage1_q), .CLK(clock_leaf), .Q(extra));",
+], ids=["delivered_shape", "second_reader", "scan_successor"])
+def test_chip_binding_crosses_tied_cells_and_keeps_q_exclusive(extra, tie_models):
+    netlist = CHIP_GATES.replace("endmodule", f" {extra}\nendmodule")
+    for pad, literal in (("clk_pad", "clk"), ("rst_pad", "rst_n")):
+        netlist = netlist.replace(
+            f"{pad} (.PAD({literal}), .PU(1'b0)",
+            f"{pad} (.PAD({literal}), .PU({pad}_pull)",
+        ).replace("endmodule", f" tie {pad}_tie (.Y({pad}_pull));\nendmodule")
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    selection = convention.bind({"records": [record]}, netlist, None, tie_models)
+    if not extra:
+        assert [r["gls_data_pin"] for r in selection["records"]] == ["D"]
+    else:
+        assert not selection["records"] and len(selection["unbound"]) == 1
+
+
+def test_chip_binding_matches_literal_and_tied_gate_input(tie_models):
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    tied = CHIP_GATES.replace("pad data_pad", "gate data_logic")
+    literal = tied.replace(".PD(data_pull)", ".PD(1'b0)").replace(" tie data_tie (.Y(data_pull));\n", "")
+    for netlist in (tied, literal):
+        selection = convention.bind({"records": [record]}, netlist, None, tie_models)
+        assert [r["gls_data_pin"] for r in selection["records"]] == ["D"]
+
+
+@pytest.mark.parametrize("replace, replacement, extra", [
+    ("tie data_tie (.Y(data_pull));", "antenna protection (.I(data_pull));",
+     "buf_cell load (.I(data_pull), .Z(leaf));"),
+    ("external, q);\n input clk, rst_n, spi_sclk, external;",
+     "external, data_pull, q);\n input clk, rst_n, spi_sclk, external, data_pull;", ""),
+    (".PU(1'b0), .PD(data_pull)", ".PU(data_pull), .PD(data_pull)", ""),
+], ids=["antenna_with_three_connections", "module_port", "same_tie_read_by_two_pins"])
+def test_chip_binding_does_not_walk_through_non_tie_nets(replace, replacement, extra, tie_models):
+    netlist = CHIP_GATES.replace(replace, replacement).replace("endmodule", f" {extra}\nendmodule")
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    selection = convention.bind({"records": [record]}, netlist, None, tie_models)
+    assert not selection["records"] and len(selection["unbound"]) == 1
+
+
+@pytest.mark.parametrize("fault", [
+    "gated_data", "q_reader_on_port", "q_reader_with_antenna_load", "assigned_data_with_antenna_load",
+    "q_reader_with_wired_or_output",
+])
+def test_chip_binding_keeps_the_setup_finding_through_a_multi_input_gate(fault, tie_models):
+    if fault == "gated_data":
+        netlist = CHIP_GATES.replace(
+            "pad data_pad (.PAD(spi_sclk), .PU(1'b0), .PD(data_pull), .Y(core_data));",
+            "gate data_logic (.A(spi_sclk), .B(external), .Y(core_data));",
+        )
+    elif fault == "assigned_data_with_antenna_load":
+        netlist = CHIP_GATES.replace(
+            "pad data_pad (.PAD(spi_sclk), .PU(1'b0), .PD(data_pull), .Y(core_data));",
+            "wire data_pull;\n assign data_pull = external;\n"
+            " gate data_logic (.A(spi_sclk), .B(data_pull), .Y(core_data));",
+        ).replace("tie data_tie (.Y(data_pull));", "antenna protection (.I(data_pull));")
+    else:
+        reader = " gate extra_reader (.A(stage1_q), .B(external), .Y(extra));\n"
+        if fault == "q_reader_with_antenna_load":
+            reader += " antenna protection (.I(extra));\n"
+        elif fault == "q_reader_with_wired_or_output":
+            reader = (" wor extra;\n and2 extra_reader (.A(stage1_q), .B(external), .Y(extra));\n"
+                      " tie other_driver (.Y(extra));\n")
+        netlist = CHIP_GATES.replace(".RN(reset_leaf), .Q(stage1_q)", ".RN(q), .Q(stage1_q)").replace(
+            "endmodule", reader + "endmodule",
+        )
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    selection = convention.bind({"records": [record]}, netlist, None, tie_models)
+    assert not selection["records"] and len(selection["unbound"]) == 1
+    finding = "Timing violation: $setup at 10 (module units), interval=0.1 limit=1, test.v:7, scope=tb.dut._2138_"
+    observed = convention.observe(finding, selection, [], None)
+    assert finding.count(convention.VIOLATION_PREFIX) - observed.get("first_stage_violations", 0) == 1
+
+
+@pytest.mark.parametrize("model_source", [
+    None, "", "module other(output Y); endmodule",
+    "module tie(input Y); endmodule",
+    "module tie(output Y, input A); endmodule",
+    "module tie(output Z); endmodule",
+    "module tie(output Y);",
+    "module tie(output Y); endmodule\nmodule tie(input Y); endmodule",
+], ids=["missing", "empty", "absent_module", "input_pin", "unconnected_input",
+        "other_pin", "truncated", "duplicate"])
+def test_chip_binding_requires_a_zero_input_driver(tmp_path, model_source):
+    path = tmp_path / "cells.v"
+    if model_source is not None:
+        path.write_text(LOAD_MODELS + "\n" + model_source)
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    for models in ((), (path,)):
+        selection = convention.bind({"records": [record]}, CHIP_GATES, None, models)
+        assert not selection["records"] and len(selection["unbound"]) == 1
+
+
+@pytest.mark.parametrize("model_source", [
+    None, "", "NaN", "module other(input PD); endmodule",
+    "module pad(output PD); endmodule",
+    "module pad(inout PD); endmodule",
+    "module pad(input OTHER); endmodule",
+    "module pad(input PD);",
+    "module pad(input PD); endmodule\nmodule pad(output PD); endmodule",
+    "module pad(output PD); endmodule\nmodule pad(input PD); endmodule",
+], ids=["missing", "empty", "nan", "foreign_cell", "output", "inout", "other_pin",
+        "truncated", "duplicate_input_first", "duplicate_input_last"])
+def test_chip_binding_requires_a_model_input_at_the_other_end(tmp_path, model_source):
+    tie = tmp_path / "tie.v"
+    tie.write_text(TIE_MODEL)
+    load = tmp_path / "load.v"
+    if model_source is not None:
+        load.write_text(model_source)
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    selection = convention.bind({"records": [record]}, CHIP_GATES, None, (tie, load))
+    assert not selection["records"] and len(selection["unbound"]) == 1
+    finding = "Timing violation: $setup at 10 (module units), interval=0.1 limit=1, test.v:7, scope=tb.dut._2138_"
+    observed = convention.observe(finding, selection, [], None)
+    assert finding.count(convention.VIOLATION_PREFIX) - observed.get("first_stage_violations", 0) == 1
+
+
 def test_observation_and_row_disclosure(tmp_path):
     _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
@@ -259,3 +407,53 @@ def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     row = convention.observe(transcript, selection, [scope], tmp_path / "l.txt")
     assert transcript.count(convention.VIOLATION_PREFIX) == 6
     assert row["first_stage_violations"] == 3
+
+
+@pytest.mark.parametrize("port, declaration, reader", [
+    ("debug", "output debug;", "buf_cell debug_buf (.I(first_q), .Z(debug));"),
+    ("first_q", "output first_q;", ""),
+    ("debug", "output [3:0] debug;", "buf_cell debug_buf (.I(first_q), .Z(debug[2]));"),
+    ("debug", "inout debug;", "buf_cell debug_buf (.I(first_q), .Z(debug));"),
+], ids=["buffered_output", "direct_output", "bus_bit", "inout"])
+def test_ip_binding_refuses_first_stage_with_a_top_level_reader(port, declaration, reader):
+    netlist = GATES.replace(r"\sclk_sync[0] ", "first_q").replace(
+        "spi_sclk, q);", f"spi_sclk, q, {port});",
+    ).replace("endmodule", f" {declaration}\n {reader}\nendmodule")
+    selection = convention.bind({"records": [RECORD]}, netlist, None)
+    assert not selection["records"] and len(selection["unbound"]) == 1
+
+
+def test_input_control_still_traces_through_a_buffer():
+    assert convention.feeds_only(GATES, "_2138_", "D", "_2139_")
+
+
+def test_stale_chip_record_cannot_hide_a_real_output_pad_reader(tie_models, tmp_path):
+    model, = tie_models
+    model.write_text(model.read_text() + "module output_pad(input A, OE, inout PAD); endmodule\n")
+    routed = CHIP_GATES.replace("external, q);", "external, q, debug);").replace(
+        ".Q(q)", ".Q(second_q)",
+    ).replace(
+        "endmodule",
+        " output debug;\n"
+        " output_pad normal (.A(second_q), .OE(normal_enable), .PAD(q));\n"
+        " output_pad debug_pad (.A(second_q), .OE(debug_enable), .PAD(debug));\n"
+        " tie normal_tie (.Y(normal_enable));\n"
+        " tie debug_tie (.Y(debug_enable));\nendmodule",
+    )
+    record = {**RECORD, "stage1_data_pin": "D", "stage1_clock_pin": "CLK"}
+    _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [record]})
+    selected = convention.qualified_first_stages(tmp_path)
+    assert [r["gls_data_pin"] for r in convention.bind(selected, routed, None, tie_models)["records"]] == ["D"]
+
+    changed = routed.replace("debug_pad (.A(second_q)", "debug_pad (.A(stage1_q)")
+    bound = convention.bind(selected, changed, None, tie_models)
+    list_path = tmp_path / "list.txt"
+    names = convention.write_list(bound["records"], "tb", "dut", list_path)
+    finding = "Timing violation: $setup at 10 (module units), interval=0.1 limit=1, test.v:7, scope=tb.dut._2138_"
+    transcript = finding + " (notifier off)\n" if names else finding + "\n"
+    if names:
+        transcript += ("TCHK INFO: notifier off for 1 $setup/$hold check(s) in "
+                       f"1 of 1 listed instance(s) from {list_path}\n")
+    observed = convention.observe(transcript, bound, names, list_path)
+    assert transcript.count(convention.VIOLATION_PREFIX) - observed.get("first_stage_violations", 0) == 1
+    assert not bound["records"]

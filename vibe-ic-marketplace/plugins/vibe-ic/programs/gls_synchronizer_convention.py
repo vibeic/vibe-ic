@@ -17,11 +17,12 @@ implemented-netlist CDC row wrote in its cdc.json `async_input_synchronisers`
 (an L9 port declared ``timing_class: asynchronous``, captured by exactly one
 flop in the domain, whose Q feeds only the D of one second-stage flop), from a
 CDC row that PASSed with a complete traversal. Each record is bound to the
-simulated netlist structurally: the listed pin is the one pin of that instance
-whose net reaches the declared port through single-input cells, and exactly one
-other pin reaches only the recorded second-stage instance. Bus ports never bind
-(the record names the port, the simulated net names a bit), so they are never
-relieved. Without that
+simulated netlist structurally. On the chip route the CDC row records the
+pins it found through the elaborated pad and the D-pin setup/hold groups must
+reference only the capture clock in shipped Liberty. For other records the
+binder derives the data pin through single-input cells. In either case the
+first-stage output must feed only the recorded second stage. Bus ports do not
+bind. Without that
 evidence nothing is exempted. A simulator without the option prints no
 acknowledgement; the run is then exactly the unexempted run and is reported so.
 """
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -99,8 +101,94 @@ def _instances(netlist_text: str) -> Dict[str, Dict[str, str]]:
             for m in _INSTANCE_RE.finditer(netlist_text)}
 
 
-def data_pin(netlist_text: str, instance: str, port: str, depth: int = 8) -> Optional[str]:
-    """The one pin of `instance` whose net reaches `port` through single-input cells."""
+def chip_pin_scope(graph, mapped, library_cells, flop, index):
+    """Map the elaborated flop's bit identities back to shipped Liberty pins."""
+    from _cdc_netlist import netlist_instance
+    from cdc_signoff import _attr, _groups, _text
+
+    instance = netlist_instance(flop.name)
+    master, conns = mapped.get(instance, (None, {}))
+    cells = library_cells.get(master, [])
+    if len(cells) != 1:
+        return None
+    pins = [pin for pin in _groups(cells[0], "pin") if pin.args]
+    names = [_text(pin.args[0]) for pin in pins]
+    if len(names) != len(set(names)):
+        return None
+
+    def matching(bit, direction):
+        return [pin for pin, name in zip(pins, names)
+                if name in conns and _attr(pin, "direction") == direction
+                and graph.named_bits.get(f"{instance}.{name}") == [bit]]
+
+    data = matching(flop.d[index], "input")
+    clock = matching(flop.clk, "input")
+    if len(data) != 1 or len(clock) != 1 or data == clock:
+        return None
+    clock_name = _text(clock[0].args[0])
+    groups = _groups(data[0], "timing")
+    types = [[_text(item.value) for item in group.children if item.id == "timing_type"]
+             for group in groups]
+    if any(len(kind) > 1 for kind in types):
+        return None
+    checks = [group for group, kind in zip(groups, types)
+              if kind and kind[0].startswith(("setup_", "hold_"))]
+    if not checks or any([_text(item.value) for item in group.children if item.id == "related_pin"]
+                         != [clock_name] for group in checks):
+        return None
+    return {"stage1_data_pin": _text(data[0].args[0]), "stage1_clock_pin": clock_name}
+
+
+def _tie_off_nets(netlist_text: str, ports: set, models=()) -> frozenset:
+    """Internal two-pin nets joining a constant driver to one model input."""
+    from _specrtl_common import _PORT_DECL
+    from sdf_gate_sim import _MODULE_BODY_RE, strip_comments
+
+    if not models:
+        return frozenset()
+    connections = defaultdict(list)
+    single_pins = []
+    for instance in _INSTANCE_RE.finditer(netlist_text):
+        pins = [(_plain(pin), _plain(net)) for pin, net in _CONN_RE.findall(instance[3]) if net.strip()]
+        for pin, net in pins:
+            connections[net].append((instance[1], pin))
+        if len(pins) == 1:
+            pin, net = pins[0]
+            single_pins.append((instance[1], pin, net))
+    candidates = [(cell, pin, net) for cell, pin, net in single_pins
+                  if len(connections[net]) == 2 and net not in ports
+                  and net.partition("[")[0].rstrip() not in ports]
+    cell_types = {cell for _, _, net in candidates for cell, _ in connections[net]}
+    inputs = {}
+    outputs = {}
+    duplicates = set()
+    for path in models:
+        try:
+            source = strip_comments(Path(path).read_text())
+        except (OSError, UnicodeError):
+            continue
+        for kind, cell, body in _MODULE_BODY_RE.findall(source):
+            if kind != "module" or cell not in cell_types:
+                continue
+            if cell in outputs:
+                duplicates.add(cell)
+            inputs[cell] = {
+                name.strip() for declaration in _PORT_DECL.finditer(body) if declaration[1] == "input"
+                for name in declaration[3].split(",")
+            }
+            outputs[cell] = set() if re.search(r"\binput\b", body) else {
+                name.strip() for declaration in _PORT_DECL.finditer(body) if declaration[1] == "output"
+                for name in declaration[3].split(",")
+            }
+    return frozenset(net for cell, pin, net in candidates
+                     if cell not in duplicates and pin in outputs.get(cell, ())
+                     and any(load_cell not in duplicates and load_pin in inputs.get(load_cell, ())
+                             for load_cell, load_pin in connections[net]))
+
+
+def data_pin(netlist_text: str, instance: str, port: str, depth: int = 8, *,
+             tied: frozenset = frozenset()) -> Optional[str]:
+    """The one pin reaching the port through single-input cells."""
     cells = _instances(netlist_text)
     pins = cells.get(instance)
     if not pins:
@@ -120,7 +208,7 @@ def data_pin(netlist_text: str, instance: str, port: str, depth: int = 8) -> Opt
                 for name, conns in by_net.get(current, ()):
                     if name == instance:
                         continue
-                    signals = {n for n in conns.values() if n not in _SUPPLIES and not re.fullmatch(r"\d*'[bh][01xz]+|[01]", n)}
+                    signals = _signal_nets(conns, tied)
                     if len(signals) == 2 and current in signals:
                         other = next(iter(signals - {current}))
                         if other not in seen:
@@ -133,14 +221,18 @@ def data_pin(netlist_text: str, instance: str, port: str, depth: int = 8) -> Opt
     return found[0] if len(found) == 1 else None
 
 
-def _signal_nets(conns: Dict[str, str]) -> set:
-    return {n for n in conns.values() if n not in _SUPPLIES and not re.fullmatch(r"\d*'[bh][01xz]+|[01]", n)}
+def _signal_nets(conns: Dict[str, str], tied: frozenset = frozenset()) -> set:
+    return {n for n in conns.values() if n not in _SUPPLIES and not re.fullmatch(r"\d*'[bh][01xz]+|[01]", n)} - tied
 
 
-def feeds_only(netlist_text: str, instance: str, data: str, stage2: str) -> bool:
+def feeds_only(netlist_text: str, instance: str, data: str, stage2: str, *,
+               tied: frozenset = frozenset()) -> bool:
     """Exactly one non-data pin of `instance` reaches, through single-input
-    cells, exactly one other instance: `stage2` (the first stage's Q feeds only
+    cells, exactly one reader: `stage2` (the first stage's Q feeds only
     the second stage in the simulated netlist)."""
+    from _specrtl_common import _PORT_DECL
+    from sdf_gate_sim import strip_comments
+
     cells = _instances(netlist_text)
     pins = cells.get(instance)
     if not pins or stage2 not in cells:
@@ -152,19 +244,26 @@ def feeds_only(netlist_text: str, instance: str, data: str, stage2: str) -> bool
 
     inputs = {_plain(name) for decl in re.findall(r"\binput\b\s*(?:wire\s*)?(?:\[[^\]]*\]\s*)?([^;]+);", netlist_text)
               for name in decl.split(",")}
+    output_ports = {name.strip(): declaration[2]
+                    for declaration in _PORT_DECL.finditer(strip_comments(netlist_text))
+                    if declaration[1] in {"output", "inout"}
+                    for name in declaration[3].split(",")}
 
-    def terminals(net: str) -> set:
-        """Instances reached through single-input cells; None if an input port is reached."""
+    def terminals(net: str) -> Optional[set]:
+        """Readers reached through single-input cells, or None upon reaching an input."""
         seen_nets, seen_cells, found, frontier = {net}, {instance}, set(), [net]
         while frontier:
             current = frontier.pop()
             if current in inputs:
                 return None
+            bus, bit, _ = current.partition("[")
+            if current in output_ports or (bit and output_ports.get(bus.rstrip())):
+                found.add(("port", current))
             for name in by_net.get(current, ()):
                 if name in seen_cells:
                     continue
                 seen_cells.add(name)
-                signals = _signal_nets(cells[name])
+                signals = _signal_nets(cells[name], tied)
                 if len(signals) == 2 and current in signals:
                     other = next(iter(signals - {current}))
                     if other not in seen_nets:
@@ -186,15 +285,40 @@ def instance_path(tb_module: str, dut_instance: str, cell: str) -> str:
     return f"{tb_module}.{dut_instance.lstrip(chr(92)).strip()}.{leaf}"
 
 
-def bind(selection: Dict[str, object], netlist_text: str, netlist_path: Optional[Path]) -> Dict[str, object]:
+def bind(selection: Dict[str, object], netlist_text: str, netlist_path: Optional[Path],
+         models=()) -> Dict[str, object]:
     """Bind each record to the simulated netlist; unbound records are not exempted."""
+    from _specrtl_common import _PORT_DECL
+    from sdf_gate_sim import strip_comments
+
     bound, unbound = [], []
+    scalar_inputs = None
     for record in selection.get("records", []):
         cell = record.get("stage1_instance") or record["stage1_cell"]
-        pin = data_pin(netlist_text, cell, record["port"])
+        if "stage1_data_pin" in record:
+            if scalar_inputs is None:
+                source = strip_comments(netlist_text)
+                declarations = list(_PORT_DECL.finditer(source))
+                scalar_inputs = {name.strip() for declaration in declarations
+                                 if declaration[1] in {"input", "inout"} and declaration[2] is None
+                                 for name in declaration[3].split(",")}
+                ports = {name.strip() for declaration in declarations for name in declaration[3].split(",")}
+                tied = _tie_off_nets(source, ports, models)
+            data = record.get("stage1_data_pin")
+            clock = record.get("stage1_clock_pin")
+            pins = _instances(source).get(cell, {})
+            pin = data if (record["port"] in scalar_inputs
+                           and all(isinstance(name, str) and name in pins for name in (data, clock))
+                           and data != clock
+                           and data == data_pin(source, cell, record["port"], tied=tied)) else None
+        else:
+            pin = data_pin(netlist_text, cell, record["port"])
         stage2 = (record.get("stage2_instances") or record["stage2_cells"])[0]
-        if pin and not feeds_only(netlist_text, cell, pin, stage2):
-            pin = None  # the simulated netlist does not show the recorded single second stage
+        if pin:
+            single_stage2 = (feeds_only(source, cell, pin, stage2, tied=tied)
+                             if "stage1_data_pin" in record else feeds_only(netlist_text, cell, pin, stage2))
+            if not single_stage2:
+                pin = None  # the simulated netlist does not show the recorded single second stage
         (bound if pin else unbound).append({**record, "gls_instance": cell, "gls_data_pin": pin})
     return {**selection, "records": bound, "unbound": unbound,
             "gls_netlist": str(netlist_path) if netlist_path else None,

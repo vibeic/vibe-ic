@@ -24,7 +24,7 @@ def test_only_native_chip_pad_rejection_uses_complete_icarus_population(tmp_path
     config = {'DESIGN_NAME': 'chip' if chip else 'unit', 'PAD_VERILOG_MODELS': [str(pads)]}
     launched = []
 
-    def simulate(project, directory, tool, commands, *, state, config):
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         compiled = tool.get('simulator') == 'verilator'
         launched.append((compiled, [Path(b).name for b in tool['testbenches']]))
         log = directory / 'compiler.log'
@@ -105,7 +105,7 @@ def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeyp
     nl = tmp_path / 'chip.v'
     nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
 
-    def simulate(project, directory, tool, commands, *, state, config):
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         compiled = tool.get('simulator') == 'verilator'
         log = directory / 'compiler.log'
         log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n')
@@ -149,7 +149,7 @@ def test_the_gls_row_names_what_discovery_left_out(tmp_path, monkeypatch):
     nl = tmp_path / 'chip.v'
     nl.write_text('module chip(input a,output y); assign y=a; endmodule')
 
-    def simulate(project, directory, tool, commands, *, state, config):
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         rows = [{'name': 'Icarus.GLS', 'testbench': b, 'status': 'PASS', 'ran': True, 'exit_code': 0,
                  'compile_exit_code': 0, 'tests': 1, 'passed': 1} for b in tool['testbenches']]
         return {'metrics': {'gls_failures': 0, 'sdf_delays_applied': 20, 'sdf_annotation_errors': 0},
@@ -192,7 +192,7 @@ def test_a_pad_model_rejection_is_waived_only_when_it_is_the_only_compile_error(
     nl = tmp_path / 'chip.v'
     nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
 
-    def simulate(project, directory, tool, commands, *, state, config):
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         compiled = tool.get('simulator') == 'verilator'
         log = directory / 'compiler.log'
         log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'

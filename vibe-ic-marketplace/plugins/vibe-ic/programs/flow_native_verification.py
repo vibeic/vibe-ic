@@ -1409,7 +1409,7 @@ def canonical_gls_sdc(directory, state, config, sdc, commands=None):
     return Path(str(output[DesignFormat.SDC]))
 
 
-def gls(project, directory, tool, commands, *, state, config):
+def gls(project, directory, tool, commands, *, state, config, first_stage_selection=None):
     if tool.get("functional_simulator") == "verilator":
         from gls_workload import run
         return run(project, directory, tool, commands, state=state, config=config)
@@ -2026,9 +2026,10 @@ def gls(project, directory, tool, commands, *, state, config):
                 first_stages, first_stage_list = {}, None
                 if arm.owns_timing and not compiled_simulator and instance:
                     import gls_synchronizer_convention as first_stage
-                    first_stages = first_stage.qualified_first_stages(project)
+                    first_stages = (first_stage_selection if first_stage_selection is not None
+                                    else first_stage.qualified_first_stages(project))
                     if first_stages["records"]:
-                        first_stages = first_stage.bind(first_stages, signal_text, Path(signal_netlist))
+                        first_stages = first_stage.bind(first_stages, signal_text, Path(signal_netlist), tuple(models))
                     if first_stages["records"]:
                         first_stage_list = work / "synchroniser_first_stages.txt"
                         first_stages["names"] = first_stage.write_list(

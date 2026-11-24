@@ -1400,7 +1400,8 @@ def _only_feeds_d_of(nl: Netlist, bit, flop: Flop) -> bool:
 
 def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
                                        lookup: Optional[_LookupSnapshot] = None,
-                                       rejected: Optional[List[dict]] = None) -> List[dict]:
+                                       rejected: Optional[List[dict]] = None, *,
+                                       pin_scope=None) -> List[dict]:
     """Two-flop synchronisers on input ports the design declares asynchronous.
 
     `declared` maps a top-level port name to the sources of its structured
@@ -1455,9 +1456,12 @@ def declared_async_input_synchronisers(nl: Netlist, declared: Dict[str, list],
                 if reason:
                     rejected.append({**where, "stage1_cell": flop.name, "reason": reason})
                     continue
+                scope = pin_scope(flop, index) if pin_scope is not None else {}
+                if scope is None:
+                    continue
                 second = stage2[0][0]
                 records.append({
-                    "port": name, "port_bit_index": port_index, "to_domain": domain,
+                    **scope, "port": name, "port_bit_index": port_index, "to_domain": domain,
                     "stage1_cell": flop.name, "stage1_instance": netlist_instance(flop.name),
                     "stage1_d_index": index, "stage1_label": lookup.label(flop),
                     "stage2_cells": [second.name], "stage2_instances": [netlist_instance(second.name)],
