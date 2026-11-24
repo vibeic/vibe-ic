@@ -560,7 +560,7 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "none", "missing", "empty", "nan", "truncated", "short", "missing_top",
     "duplicate_member", "duplicate_first", "duplicate_last", "wrong_top", "foreign",
     "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
-    "short_normalized", "foreign_register", "opaque_pad",
+    "short_normalized", "foreign_register", "opaque_pad", "stale_package_copy", "missing_handoff",
 ])
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch, damage, unsafe):
@@ -583,38 +583,40 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
               "timing_class_sources": [{"file": "input/interface.md", "line": 2}]}
     authored = {"top_module": "unit", "top_ports": [ports[0], timing, ports[2]]}
     canonical.write_text(json.dumps(authored))
-    _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
+    active = _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
     assert json.loads(canonical.read_text()) == authored
     published = json.loads(publication.read_text())
-    assert published["top_module"] == "unit_chip"
+    assert active == published and published["top_module"] == "unit_chip"
     assert published["top_ports"][1] == timing
 
     if damage == "missing":
-        publication.unlink()
+        canonical.unlink()
     elif damage == "empty":
-        publication.write_text("")
+        canonical.write_text("")
     elif damage == "nan":
-        publication.write_text('{"top_module":NaN}')
+        canonical.write_text('{"top_module":NaN}')
     elif damage == "truncated":
-        publication.write_text('{"top_module":')
+        canonical.write_text('{"top_module":')
     elif damage == "duplicate_member":
-        publication.write_text('{"top_module":"unit_chip",' + json.dumps(published)[1:])
+        canonical.write_text('{"top_module":"unit",' + json.dumps(authored)[1:])
     elif damage == "foreign":
         outside = tmp_path.parent / (tmp_path.name + "-other-project-L9.json")
-        outside.write_text(json.dumps(published))
-        publication.unlink()
-        publication.symlink_to(outside)
+        outside.write_text(json.dumps(authored))
+        canonical.unlink()
+        canonical.symlink_to(outside)
     elif damage == "stale_after_refusal":
         canonical.write_text('{"top_module":')
-        _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
-        assert json.loads(publication.read_text())["top_ports"] == []
+    elif damage == "stale_package_copy":
+        published["top_ports"][1] = {**ports[1], "timing_class": "synchronous"}
+        publication.write_text(json.dumps(published))
+    elif damage == "missing_handoff":
+        active = None
     elif damage in {"missing_core_top", "short_core_l9"}:
         if damage == "missing_core_top":
             authored.pop("top_module")
         else:
             authored["top_ports"].pop()
         canonical.write_text(json.dumps(authored))
-        _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
     elif damage in {"short", "missing_top", "duplicate_first", "duplicate_last", "wrong_top", "stale_width"}:
         if damage == "short":
             published["top_ports"].pop()
@@ -627,7 +629,14 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         else:
             index = 1 if damage == "duplicate_first" else 2
             published["top_ports"].insert(index, {**ports[1], "timing_class": "synchronous"})
-        publication.write_text(json.dumps(published))
+        active = published
+
+    broken_source = {"missing", "empty", "nan", "truncated", "duplicate_member", "foreign",
+                     "stale_after_refusal", "missing_core_top", "short_core_l9"}
+    if damage in broken_source:
+        active = _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
+    if damage == "stale_after_refusal":
+        assert json.loads(publication.read_text())["top_ports"] == []
 
     def flop(data, output):
         return {"type": "$_DFF_P_", "connections": {"C": [2], "D": [data], "Q": [output]},
@@ -639,7 +648,7 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     cells = {"capture": flop(3 if unsafe else 2, 4), "other": flop(2, 5)}
     # An independent native violation remains observable when L9 can't be read.
     if unsafe and damage in {"missing", "empty", "nan", "truncated", "duplicate_member",
-                            "wrong_top", "foreign", "stale_after_refusal"}:
+                            "wrong_top", "foreign", "stale_after_refusal", "missing_handoff"}:
         native_ports["external_async"] = {"direction": "input", "bits": [6]}
         cells["capture"] = flop(6, 4)
     if damage == "opaque_pad":
@@ -671,7 +680,8 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     liberty.write_text("library(example) {}\n")
     result = execute(tmp_path, tmp_path / "reports", {"adapter": "implemented_cdc"},
                      {"delivery_target": "gds"}, state={"nl": str(routed)},
-                     config={"DESIGN_NAME": "unit_chip", "PAD_LIBS": [str(liberty)]})
+                     config={"DESIGN_NAME": "unit_chip", "PAD_LIBS": [str(liberty)]},
+                     chip_l9=active)
     assert commands_run == ["elaborate.ys", "normalize.ys"], result
     verdict = result["metrics"].get("new_unexplained_crossings")
-    assert verdict == (1 if unsafe else 0 if damage == "none" else None), result
+    assert verdict == (1 if unsafe else 0 if damage in {"none", "stale_package_copy"} else None), result

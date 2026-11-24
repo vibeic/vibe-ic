@@ -1022,6 +1022,7 @@ def _publish_chip_l9(project, destination, core, top, core_ports, package_ports)
                    "top_module": top if logical_top == core else None, "top_ports": rows}
     # Replace the prior publication, including after a failed declaration read.
     write_json(destination / L9_INTERFACE, publication)
+    return publication
 
 
 def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict,
@@ -1353,7 +1354,7 @@ def _platform_fanout_default(project: Path, core_config: dict[str, Any]):
     return native_defaults(owner.config).get("MAX_FANOUT_CONSTRAINT")
 
 
-def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dict[str, Any]:
+def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None) -> dict[str, Any]:
     """Return a native Chip config, with all generated inputs under work/flow/chip."""
     project = Path(project).resolve()
     destination = project / "work/flow/chip"
@@ -1507,5 +1508,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               ]}
     (destination / "preparation.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     (destination / "config.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
-    _publish_chip_l9(project, destination, core_config["DESIGN_NAME"], top, core_ports, chip_ports)
+    interface = _publish_chip_l9(project, destination, core_config["DESIGN_NAME"], top, core_ports, chip_ports)
+    if on_chip_l9 is not None:
+        on_chip_l9(interface)
     return result

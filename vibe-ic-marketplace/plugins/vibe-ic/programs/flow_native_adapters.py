@@ -184,20 +184,19 @@ def inputs(project, tool):
 
 
 def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
-    """Read Phase 1 asynchronous declarations for the selected native top."""
+    """Use the current chip declaration or read Phase 1 for the logical top."""
     from _specrtl_common import _norm_dir
     from l_doc_consumer_contract import L9_INTERFACE, generated_docs_dir, read_l9_interface
 
-    path = chip_l9 if chip_l9 is not None else generated_docs_dir(Path(project)) / L9_INTERFACE
+    path = ((project / "work/flow/chip") if chip_l9 is not None
+            else generated_docs_dir(Path(project))) / L9_INTERFACE
     design_input = any((project / root).is_dir() for root in ("input", "phase1/input_doc", "input_doc"))
     problem = None
     rows = {}
 
     try:
         if chip_l9 is not None or path.exists() or design_input:
-            if chip_l9 is not None and not path.resolve().is_relative_to(Path(project).resolve()):
-                raise ValueError("L9 is outside this project")
-            fields = read_l9_interface(path)
+            fields = chip_l9 if chip_l9 is not None else read_l9_interface(path)
             row_list = fields.get("top_ports", fields.get("ports"))
             hint = fields.get("top_module")
             if chip_l9 is None and not design_input and fields.keys() == {"top_module"} and isinstance(hint, str) and hint:
@@ -1803,7 +1802,7 @@ Path(sys.argv[5]).write_text(json.dumps(result))
     return result
 
 
-def execute(project, directory, tool, route, *, state=None, config=None):
+def execute(project, directory, tool, route, *, state=None, config=None, chip_l9=None):
     project, directory = Path(project).resolve(), Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     parent = tempfile.current_run("adapter", directory.name) / directory.name
@@ -1963,10 +1962,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return getattr(flow_native_verification, tool["adapter"])(
             project, work, tool, commands, state=state, config=config or {})
     if tool.get("adapter") in {"implemented_cdc", "cdc"}:
-        from l_doc_consumer_contract import L9_INTERFACE
-        chip_l9 = (project / "work/flow/chip" / L9_INTERFACE
-                   if tool["adapter"] == "implemented_cdc"
-                   and route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"} else None)
+        chip_route = (tool["adapter"] == "implemented_cdc"
+                      and route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"})
+        chip_l9 = (chip_l9 or {}) if chip_route else None
         return cdc(project, work, tool, commands, state=state, config=config or {}, chip_l9=chip_l9)
     adapter = ADAPTERS.get(tool.get("adapter"))
     if adapter is None:
