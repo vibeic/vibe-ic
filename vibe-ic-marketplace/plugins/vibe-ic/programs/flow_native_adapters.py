@@ -217,9 +217,11 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
                     if (chip_l9 is None or not isinstance(name, str) or name not in rows
                             or port.get("timing_class") != "asynchronous"):
                         continue
+                timing_class = port.get("timing_class")
                 sources = port.get("timing_class_sources")
-                if port.get("timing_class") == "asynchronous" and not (isinstance(sources, list) and sources):
-                    problem = problem or f"missing or invalid timing-class sources for {name!r}"
+                if ("timing_class" in port or "timing_class_sources" in port) and not (
+                        isinstance(timing_class, str) and timing_class and isinstance(sources, list) and sources):
+                    problem = problem or f"incomplete timing-class record for {name!r}"
                     continue
                 rows[name] = port
             if chip_l9 is not None:

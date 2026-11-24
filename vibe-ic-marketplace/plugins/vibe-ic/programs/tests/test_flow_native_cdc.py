@@ -472,7 +472,7 @@ def test_cdc_loader_accepts_a_complete_combinational_graph(tmp_path):
 @pytest.mark.parametrize("l9_case", [
     "current", "current_no_async", "standalone_top_hint", "missing", "empty", "nan", "truncated",
     "duplicate_key", "duplicate_port", "duplicate_interface_field", "not_an_object", "missing_ports",
-    "empty_ports", "empty_sources", "other_top", "other_interface", "absent_async_port",
+    "empty_ports", "empty_sources", "short_timing_record", "other_top", "other_interface", "absent_async_port",
 ])
 @pytest.mark.parametrize("synchronised", [False, True])
 def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_case, synchronised):
@@ -508,6 +508,8 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
         doc["top_ports"] = []
     elif l9_case == "empty_sources":
         data["timing_class_sources"] = []
+    elif l9_case == "short_timing_record":
+        data.pop("timing_class")
     elif l9_case == "other_top":
         doc["top_module"] = "other"
     elif l9_case == "other_interface":
@@ -562,6 +564,7 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
     "short_normalized", "foreign_register", "opaque_pad", "stale_package_copy", "missing_handoff",
     "stale_top_ports_alias", "stale_ports_alias", "stale_top_module_pins_alias",
+    "short_timing_record", "empty_timing_sources",
 ])
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch, damage, unsafe):
@@ -623,6 +626,13 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         else:
             authored["top_ports"] = authored["ports"] = authored["top_module_pins"] = rows[:-1]
         canonical.write_text(json.dumps(authored))
+    elif damage in {"short_timing_record", "empty_timing_sources"}:
+        port = published["top_ports"][1]
+        if damage == "short_timing_record":
+            port.pop("timing_class")
+        else:
+            port["timing_class_sources"] = []
+        active = published
     elif damage in {"short", "missing_top", "duplicate_first", "duplicate_last", "wrong_top", "stale_width"}:
         if damage == "short":
             published["top_ports"].pop()
@@ -657,6 +667,10 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
                             "wrong_top", "foreign", "stale_after_refusal", "missing_handoff"}:
         native_ports["external_async"] = {"direction": "input", "bits": [6]}
         cells["capture"] = flop(6, 4)
+    if damage in {"short_timing_record", "empty_timing_sources"}:
+        native_ports["event"] = {"direction": "input", "bits": [6]}
+        active["top_ports"].append({**timing, "name": "event"})
+        cells["capture"] = flop(6 if unsafe else 2, 4)
     if damage == "opaque_pad":
         cells["pad"] = {"type": "opaque_pad", "connections": {"PAD": [3], "Y": [7]},
                         "port_directions": {"PAD": "input", "Y": "output"}}
