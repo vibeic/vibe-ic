@@ -262,6 +262,12 @@ def test_incomplete_sat_batch_cannot_be_graded():
         "zero faults": setup + end,
         "truncated": setup + detected + redundant,
         "missing setup": detected + redundant + end,
+        "late setup": detected + redundant + end + setup,
+        "setup after first fault": detected + setup + redundant + end,
+        "duplicate setup": setup + setup + detected + redundant + end,
+        "duplicate completion": setup + detected + redundant + end + end,
+        "conflicting duplicate": setup + detected + redundant + detected.replace(
+            "model found: FAIL!", "no model found: SUCCESS!") + end,
         "NaN verdict": setup + detected + "VIBEICTDF wire0 STF\nNaN\n" + end,
         "missing whole record": setup + detected + end,
         "duplicate": setup + detected + redundant + redundant + end,

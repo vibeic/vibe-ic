@@ -1588,11 +1588,14 @@ def _parse_batch_log(log: str, faults: list, prim_in_names: list[str]):
 
 
 def _read_sat_batch(log, faults, prim_in_names):
-    results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
+    results, example, _ = _parse_batch_log(log, faults, prim_in_names)
     expected = [(net.removeprefix("\\"), kind) for net, kind, _, _ in faults]
     body, end, tail = log.partition(f"\n{_END_MARKER}\n")
     blocks = _FAULT_MARKER.split(body)
-    complete = (setup_done and bool(end) and not _FAULT_MARKER.search(tail)
+    boundaries = re.findall(rf"^(?:{_SETUP_MARKER}|{_END_MARKER})$", log, re.M)
+    complete = (boundaries == [_SETUP_MARKER, _END_MARKER]
+                and bool(re.search(rf"^{_SETUP_MARKER}$", blocks[0], re.M))
+                and bool(end) and not _FAULT_MARKER.search(tail)
                 and list(zip(blocks[1::3], blocks[2::3])) == expected
                 and all(sum(block.count(terminal) for terminal in (
                     "model found: FAIL!", "no model found: SUCCESS!",
