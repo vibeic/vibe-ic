@@ -35,15 +35,15 @@ def _invoke(tmp_path, *, generate=False, crlf=False):
     runner.write_text("""import json, pathlib, sys
 sys.path.insert(0, %r)
 p = pathlib.Path(sys.argv[1])
-if sys.argv[2] == 'generate':
+if %r:
     (p/'phase2/stage1/rtl/neutral.v').write_text(%r)
 (p/'reports/orchestrator/phase2_one_shot.json').write_text(json.dumps(
     {'steps': [{'name': 'rtl_gen', 'status': 'PASS', 'detail': 'fresh neutral report'}]}))
 print('complete neutral stdout')
 print('bounded neutral rc1', file=sys.stderr)
 raise SystemExit(1)
-""" % (str(Path(__file__).resolve().parents[1]), WIRE))
-    argv = [sys.executable, str(runner), str(project), "generate" if generate else "fresh"]
+""" % (str(Path(__file__).resolve().parents[1]), generate, WIRE))
+    argv = [sys.executable, str(runner), str(project)]
     process = bd._RunnerBudget(1, 1, 0).run(argv)
     assert process.rc == 1 and process.error is None
     return project, process, argv

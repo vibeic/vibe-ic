@@ -726,3 +726,85 @@ def test_public_em_failure_returns_native_failure_without_replay(tmp_path, monke
     assert frontend.run_public(args) == 1
     assert len(observed) == 1
     assert native["steps"][0]["native_metrics"] == {"em_violations": 2}
+
+
+_DIAGNOSTIC_OPTION = "--with-known-fails"
+
+
+@pytest.mark.parametrize("option", [_DIAGNOSTIC_OPTION[:length]
+                                   for length in range(3, len(_DIAGNOSTIC_OPTION) + 1)])
+@pytest.mark.parametrize("equals", [False, True])
+def test_diagnostic_collector_uses_public_parser_for_every_registry_spelling(
+        tmp_path, monkeypatch, option, equals):
+    import flow_engine
+
+    registry = tmp_path / "known.json"
+    registry.write_text('{"measure":{"ticket":"#1","reason_code":"KNOWN"}}')
+    report = tmp_path / "reports/flow_engine.json"
+    flow_engine.write_json(report, {"steps": [{"name": "measure", "status": "PASS"}]})
+    option_args = [f"{option}={registry}"] if equals else [option, str(registry)]
+    args = [str(tmp_path), *option_args]
+    requested = []
+
+    def run_public(options):
+        requested.append(options.known_fails)
+        return 2
+
+    monkeypatch.setattr(frontend, "run_public", run_public)
+    rc = frontend.phase_main(args)
+    assert requested == [registry]
+    process = SimpleNamespace(rc=rc)
+    for argv, argv_start in ((args, 0), ([sys.executable, "vibe_ic_one_shot_runner.py", *args], 2)):
+        result = frontend.native_diagnostics(process, argv, tmp_path,
+                                             parser=frontend.PUBLIC_PARSER, argv_start=argv_start)
+        assert result["status"] == "NOT_MEASURED"
+        assert "fresh_reports" not in result
+
+
+@pytest.mark.parametrize("option", ["--f=", "--t"])
+def test_diagnostic_collector_uses_the_direct_engine_run_parser(tmp_path, monkeypatch, option):
+    import flow_engine as engine
+
+    report = tmp_path / "reports/flow_engine.json"
+    engine.write_json(report, {"steps": [{"status": "PASS"}]})
+    registry = tmp_path / "known.json"
+    registry.write_text('{"measure":{"ticket":"#1","reason_code":"KNOWN"}}')
+    window = [option] if option.endswith("=") else [option, ""]
+    argv = [sys.executable, "flow_engine.py", "run", "--project", str(tmp_path), "--w", str(registry), *window]
+    monkeypatch.setattr(sys, "argv", argv[1:])
+
+    def run(project, *, from_name, to_name, known_fails, **kwargs):
+        assert project == tmp_path
+        assert known_fails == {"measure": {"ticket": "#1", "reason_code": "KNOWN"}}
+        assert (from_name, to_name) == (("", None) if option == "--f=" else (None, ""))
+        return {"evidence_class": "diagnostic"}
+
+    monkeypatch.setattr(engine, "run", run)
+    rc = engine.main()
+    assert rc == 2
+    result = frontend.native_diagnostics(SimpleNamespace(rc=rc), argv, tmp_path,
+                                         parser=engine.RUN_PARSER, argv_start=3)
+    assert result["status"] == "NOT_MEASURED"
+    assert "No diagnostic engine report" in result["reason"]
+    assert "fresh_reports" not in result
+
+
+@pytest.mark.parametrize("entry,options,exit_on_error", [
+    ("public", ["--t", ""], True), ("engine", ["--unrecognized"], True),
+    ("public", ["--help"], True), ("engine", ["--help"], True),
+    ("public", ["--native-samples=bad"], False), ("engine", ["--w"], False),
+])
+def test_unparsable_invocation_does_not_collect_old_reports(
+        tmp_path, monkeypatch, entry, options, exit_on_error):
+    import flow_engine as engine
+
+    engine.write_json(tmp_path / "reports/flow_engine.json", {"steps": [{"status": "PASS"}]})
+    if entry == "public":
+        parser, args = frontend.PUBLIC_PARSER, [str(tmp_path), *options]
+    else:
+        parser, args = engine.RUN_PARSER, ["--project", str(tmp_path), *options]
+    monkeypatch.setattr(parser, "exit_on_error", exit_on_error)
+    result = frontend.native_diagnostics(SimpleNamespace(rc=2), args, tmp_path, parser=parser)
+    assert result["status"] == "NOT_MEASURED"
+    assert "native_verdict" not in result
+    assert "fresh_reports" not in result

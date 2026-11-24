@@ -103,6 +103,174 @@ def test_unfinished_rtl_authoring_stops_before_native_preparation(tmp_path, monk
         assert detail in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("known_fails,expected,upstream", [
+    (None, ["FAIL"], []),
+    ({"native_preflight": {"ticket": "#7", "reason_code": "PREEXISTING"}}, ["FAIL"], []),
+    ({"rtl_authoring": {"ticket": "#7", "reason_code": "PREEXISTING"}},
+     ["FAIL", "NOT_MEASURED", "FAIL", "NOT_MEASURED"], ["rtl_authoring"]),
+])
+def test_registered_author_failure_runs_later_diagnostics(tmp_path, monkeypatch, known_fails, expected, upstream):
+    from flow_engine_frontend import OwnerSession
+
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": 0, "metrics": {"errors": 2}})
+    author = command_row("rtl_authoring")
+    author["tool"] = {"kind": "adapter", "function": "step_rtl_gen"}
+    release = command_row("design_release")
+    release["tool"] = {"kind": "adapter", "adapter": "design_release", "destination": "release"}
+    follow = command_row("native_preflight")
+    bad = command_row("native_check", value=2)
+    report = execute(tmp_path, [author, follow, bad, release], known_fails=known_fails)
+    assert [row["status"] for row in report["steps"]] == expected
+    assert not (tmp_path / "release").exists()
+    assert report["pass"] == 0
+    if upstream:
+        assert report["evidence_class"] == "diagnostic"
+        diagnostic = Path(report["diagnostic_project"])
+        assert diagnostic.parent == tmp_path.parent / ".flow-diagnostics"
+        assert (diagnostic / "reports/flow_engine.json").is_file()
+        assert not (tmp_path / "reports/flow_engine.json").exists()
+        assert not (tmp_path / "steps").exists()
+        with pytest.raises(ValueError, match="outside the diagnostic run"):
+            execute(diagnostic, [author, follow, bad, release])
+        a, b, c, d = report["steps"]
+        assert a["known_fail"] == {"step": "rtl_authoring", **known_fails["rtl_authoring"]}
+        assert a["upstream_known_fails"] == []
+        for row in (b, c, d):
+            assert row["upstream_known_fails"] == [a["known_fail"]]
+            assert row["evidence_class"] == "diagnostic"
+            assert "gate_evidence" not in row
+        assert b["native_result"]["status"] == "PASS"
+        assert c["metrics"][0]["limit"] == 0
+
+
+@pytest.mark.parametrize("flag,value,key,expected", [
+    ("--project", "design", "project", Path("design")),
+    ("--from", "first", "from_name", "first"),
+    ("--to", "last", "to_name", "last"),
+    ("--pdk", "auto", "pdk", "auto"),
+    ("--keep-temp", None, "keep_temp", True),
+    ("--help", None, "help", None),
+    ("-h", None, "help", None),
+])
+def test_run_preserves_main_option_prefixes(monkeypatch, capsys, flag, value, key, expected):
+    # On main, --p is ambiguous between --project and --pdk.
+    shortest = 4 if flag in {"--project", "--pdk"} else 3 if flag.startswith("--") else 2
+
+    def run(project, **options):
+        observed.update(project=project, **options)
+        return {"pass": 1}
+
+    monkeypatch.setattr(engine, "run", run)
+    for length in range(shortest, len(flag) + 1):
+        observed = {}
+        argv = ["flow_engine.py", "run"]
+        if key != "project":
+            argv += ["--project", "design"]
+        argv.append(flag[:length])
+        if value is not None:
+            argv.append(value)
+        monkeypatch.setattr(sys, "argv", argv)
+        if key == "help":
+            with pytest.raises(SystemExit) as exc:
+                engine.main()
+            assert exc.value.code == 0
+            assert capsys.readouterr().out.startswith("usage:")
+        else:
+            assert engine.main() == 0
+            assert observed[key] == expected
+
+
+def test_diagnostic_run_preserves_formal_result_and_cannot_be_resumed(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
+    project = tmp_path / "formal"
+    rows = [command_row("measure"), command_row("finish")]
+    formal = execute(project, rows)
+    formal_path = project / "reports/flow_engine.json"
+    original = formal_path.read_bytes()
+    registry = {"measure": {"ticket": "#7", "reason_code": "PREEXISTING"}}
+
+    diagnostic = execute(project, rows, known_fails=registry)
+    work = Path(diagnostic["diagnostic_project"])
+    assert work.parent == tmp_path / ".flow-diagnostics"
+    assert formal_path.read_bytes() == original
+    (work / "reports/flow_engine.json").unlink()
+
+    with pytest.raises(ValueError, match="outside the diagnostic run"):
+        execute(work, rows, from_name="finish")
+    resumed = execute(project, rows, from_name="finish")
+    assert formal["pass"] == 2
+    assert resumed["pass"] == 1
+
+
+@pytest.mark.parametrize("exit_code,metrics", [(-11, {}), (0, {}), (1, {"errors": 0})])
+def test_registered_author_error_without_measured_failure_stops(tmp_path, monkeypatch, exit_code, metrics):
+    from flow_engine_frontend import OwnerSession
+
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": exit_code, "metrics": metrics})
+    author = command_row("rtl_authoring")
+    author["tool"] = {"kind": "adapter", "function": "step_rtl_gen"}
+    registry = {"rtl_authoring": {"ticket": "#7", "reason_code": "PREEXISTING"}}
+
+    result = execute(tmp_path, [author, command_row("later")], known_fails=registry)
+    assert [row["name"] for row in result["steps"]] == ["rtl_authoring"]
+    assert result["known_fail_attempts"] == {}
+
+
+@pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])
+def test_diagnostic_reader_never_counts_passing_rows(tmp_path, damage):
+    from flow_engine_frontend import native_diagnostics
+    from types import SimpleNamespace
+
+    names = ["structural_rtl_preflight", "rtl_validation_and_lint"]
+    rows = [{"name": name, "status": "PASS", "evidence_class": "diagnostic",
+             "tool_ran": True, "metrics": []} for name in names]
+    if damage == "missing":
+        del rows[0]["evidence_class"]
+    elif damage == "damaged":
+        rows[0]["evidence_class"] = {"truncated": True}
+    elif damage == "stale":
+        stale = {**rows[0], "status": "PASS"}
+        del stale["evidence_class"]
+        engine.write_json(tmp_path / "steps" / names[0] / "result.json", stale)
+        rows[0] = stale
+    elif damage == "zero":
+        rows.clear()
+    else:
+        rows.pop()
+    table = engine.read_json(engine.TABLE)
+    route = {"entry_step": names[0], "verify_through": names[-1],
+             "delivery_target": "rtl", "input_contract": "original"}
+    report = {"evidence_class": "diagnostic", "steps": rows, "pass": len(rows),
+              "selected_names": names, "selected": len(names), "run": len(rows),
+              "features": engine.design_features(tmp_path, route, table)}
+    engine.write_json(tmp_path / "reports/flow_engine.json", report)
+    diagnostics = native_diagnostics(SimpleNamespace(rc=0), ["--project", str(tmp_path)],
+                                     tmp_path, parser=engine.RUN_PARSER)
+    assert diagnostics.get("native_verdict", diagnostics["status"]) == "NOT_MEASURED"
+    refreshed = engine.refresh_report(tmp_path)
+    assert refreshed["pass"] == 0
+    assert refreshed["evidence_summary"]["counts"]["not_measured"] == len(names)
+    assert all(row["acceptance_status"] == "NOT_MEASURED" for row in refreshed["evidence_summary"]["rows"])
+    assert all(row["readiness_status"] == "INCOMPLETE"
+               for row in refreshed["milestone_readiness"]["milestones"].values())
+
+
+def test_diagnostic_json_export_clears_stale_pass_counts(tmp_path, monkeypatch, capsys):
+    from flow_engine_evidence import main
+
+    report = tmp_path / "flow_engine.json"
+    row_name = "rtl_authoring"
+    engine.write_json(report, {"evidence_class": "diagnostic", "steps": None,
+                               "selected_names": [row_name], "pass": 1, "pass_with_waivers": 1})
+    monkeypatch.setattr(sys, "argv", ["flow_engine_evidence.py", str(report)])
+    main()
+    published = json.loads(capsys.readouterr().out)
+    assert published["pass"] == published["pass_with_waivers"] == 0
+    assert published["evidence_summary"]["rows"][0]["acceptance_status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("errors,status", [(0, "PASS"), (1, "FAIL")])
 def test_manufacturability_runs_its_own_screen_before_aggregation(
         tmp_path, monkeypatch, errors, status, physical_step_table):

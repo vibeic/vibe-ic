@@ -382,8 +382,9 @@ def _runner_diagnostics(process: _ProcessOutcome, argv: list[str],
                         project: Path, *, require_phase2: bool = True) -> dict | None:
     if process.retained_rtl_diagnostic is not None:
         return process.retained_rtl_diagnostic
-    from flow_engine_frontend import native_diagnostics
-    return native_diagnostics(process, argv, project, require_phase2)
+    from flow_engine_frontend import PUBLIC_PARSER, native_diagnostics
+    return native_diagnostics(process, argv, project, require_phase2,
+                              parser=PUBLIC_PARSER, argv_start=2)
 
 
 def _collect_runner_result(process: _ProcessOutcome, argv: list[str],

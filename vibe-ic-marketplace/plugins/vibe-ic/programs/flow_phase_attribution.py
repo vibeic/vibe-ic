@@ -100,6 +100,14 @@ def step_report(project: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     """Read the native engine's selected window and the frontend's RTL result."""
     project = Path(project)
     engine = _read_json(project / "reports/flow_engine.json")
+    from flow_engine_evidence import diagnostic_path, diagnostic_report, diagnostic_rows
+    if diagnostic_path(project) or isinstance(engine, dict) and diagnostic_report(engine):
+        if not isinstance(engine, dict):
+            return None, "The diagnostic runner reported no native tool results."
+        rows = diagnostic_rows(engine)
+        return {**engine, "steps": rows, "pass": 0, "pass_with_waivers": 0,
+                "native_selected_steps": engine.get("selected", 0),
+                "native_steps_recorded": len(rows)}, None
     owner = _read_json(project.joinpath(*_STEP_REPORT))
     if isinstance(engine, dict) and isinstance(engine.get("steps"), list):
         rows = list(engine["steps"])
