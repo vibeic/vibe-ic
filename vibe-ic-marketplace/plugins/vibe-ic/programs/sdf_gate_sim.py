@@ -2833,18 +2833,14 @@ def gf180_timing_families(cells):
 
 def sdf_split_binding(run, path, mtm, inventory, *, vvp, binary, scope_root):
     """Use the deciding binary's actual compiled declarations on the signed deck."""
-    from sdf_timing_limits import selected_changes, split_binding_probe, verify_native_split_bindings
+    from sdf_timing_limits import selected_changes, verify_native_split_bindings
 
     path = Path(path)
     if not inventory["changes"]:
         return "", None
     try:
-        signed = path.with_suffix(".signed.sdf")
-        text = signed.read_text()
-        probe, additional = split_binding_probe(text, inventory, mtm)
-        if additional:
-            signed = path.with_suffix(".split-probe.sdf")
-            signed.write_text(probe)
+        additional = inventory.get("probe_additional", ())
+        signed = path.with_suffix(".split-probe.sdf" if additional else ".signed.sdf")
         result = run([vvp, binary, "-sdf-verbose", "-sdf-info", f"+FLOW_SDF={signed}", f"+FLOW_SDF_MTM={mtm}",
                       "+FLOW_SDF_ANNOTATION_ONLY"])
         if result is None or result.returncode:
@@ -3000,7 +2996,7 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
                            source=None, fill_first=False, project=None, netlist=None):
     """Return the annotation deck and any GF180 timing checks to reconcile."""
     from hashlib import sha256
-    from sdf_timing_limits import check_sdf_operating_point, normalize_gf180_sdf
+    from sdf_timing_limits import check_sdf_operating_point, normalize_gf180_sdf, split_binding_probe
 
     path, output = Path(path), Path(output)
     raw = path.read_bytes().decode()
@@ -3047,6 +3043,10 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
         signed = bind_sdf_model_scopes(signed, models)
         if mtm and not fill_first:
             signed = fill_sdf_triples(signed, mtm)
+        probe, additional = split_binding_probe(signed, annotation, mtm or corner_mtm(corner) or "TYPICAL")
+        if additional:
+            output.with_suffix(".split-probe.sdf").write_text(probe)
+            annotation["probe_additional"] = additional
         encoded = (json.dumps(ledger, indent=2) + "\n").encode()
         for suffix, data in (
             (".original.sdf", raw.encode()),
