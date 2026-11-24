@@ -567,7 +567,8 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     binary = directory / "grade_parallel.vvp"
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
-    (directory / "compile_parallel.log").write_text(built.stdout + built.stderr)
+    compile_transcript = built.stdout + built.stderr
+    (directory / "compile_parallel.log").write_text(compile_transcript)
     record = {"mode": "serial", "patterns": len(plan["patterns"]), "scan_cells": len(nets),
               "launch_capture_ps": plan["launch_capture_ps"],
               "launch_capture_source": "the serial program's own capture cycles (expanded STIL), replayed unchanged"}
@@ -576,6 +577,12 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     previous = dict(bench_run)
     bench_run.update(binary=binary, finish=re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)"),
                      prefix="parallel")
+    if "skipped" in bench_run:
+        from flow_native_verification import skipped_conditioned_timing_checks
+
+        bench_run["skipped"] = skipped_conditioned_timing_checks(compile_transcript)
+        if bench_run["skipped"]:
+            record["skipped_conditioned_timing_checks"] = bench_run["skipped"]
     code, golden = run((-1, -1))
     if timed and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
                                  (directory / "parallel_-1_-1.log").read_text().splitlines()):
@@ -1251,21 +1258,23 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         warm_up, warm_up_why = not warm_up_why[0], warm_up_why[1]
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
                           pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model, warm_up=warm_up)
-    flags, plusargs = ["-g2012"], []
+    flags, plusargs, split_checks = ["-g2012"], [], None
     if sdf:
         import sdf_gate_sim as native_sdf
-        source = native_sdf.inject_sdf_annotation(source, "production_fault_grade_tb", "dut", "", runtime=True)
+        cells = native_sdf.netlist_used_cells(text)
+        source = native_sdf.inject_sdf_annotation(source, "production_fault_grade_tb", "dut", "", runtime=True,
+                                                  probe=bool(native_sdf.gf180_timing_families(cells)))
         flags = native_sdf._IVERILOG_FLAGS.split()
-        text_sdf = Path(sdf["path"]).read_text()
+        corner = sdf.get("corner", Path(sdf["path"]).stem)
         try:
-            filled = fill_sdf_triples(sdf_rest if model == "transition" else text_sdf, sdf["mtm"])
-        except ValueError as exc:
+            sdf_file, split_checks = native_sdf.prepare_sdf_annotation(
+                sdf["path"], directory / Path(sdf["path"]).name,
+                {str(path): Path(path).read_text() for path in models}, top=top,
+                cells=cells, corner=corner, mtm=sdf["mtm"],
+                source=sdf_rest if model == "transition" else None, fill_first=True,
+                project=sdf.get("project"), netlist=sdf.get("netlist"))
+        except (OSError, ValueError) as exc:
             return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
-        bound = native_sdf.bind_sdf_model_scopes(filled, {str(path): Path(path).read_text() for path in models})
-        sdf_file = Path(sdf["path"])
-        if bound != text_sdf:
-            sdf_file = directory / Path(sdf["path"]).name
-            sdf_file.write_text(bound)
         plusargs = ["-sdf-info", f"+FLOW_SDF={sdf_file}", f"+FLOW_SDF_MTM={sdf['mtm']}"]
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
@@ -1274,7 +1283,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     binary = directory / "grade.vvp"
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
-    (directory / "compile.log").write_text(built.stdout + built.stderr)
+    compile_transcript = built.stdout + built.stderr
+    (directory / "compile.log").write_text(compile_transcript)
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
               "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
               "input_pin_branches": len(branches),
@@ -1307,6 +1317,15 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     crashes = []
 
     bench_run = {"binary": binary, "finish": finish, "prefix": "vvp"}
+    skipped = None
+    if split_checks:
+        from flow_native_verification import skipped_conditioned_timing_checks
+
+        skipped = skipped_conditioned_timing_checks(compile_transcript)
+        bench_run["skipped"] = skipped
+        if skipped:
+            report["skipped_conditioned_timing_checks"] = skipped
+    binding = None
 
     def run(span):
         first, last = span
@@ -1318,39 +1337,75 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                 break
             # The simulator died by a signal: run the same span once more, and keep the record.
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
+        if split_checks and span == (-1, -1) and bench_run["prefix"] == "parallel":
+            transcript = process.stdout + process.stderr
+            parallel_skipped = bench_run["skipped"]
+            if native_sdf.sdf_split_annotation_issue(
+                    sdf_file, sdf["mtm"], transcript, split_checks, binding,
+                    skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
+                return process.returncode, []
         return process.returncode, _completed_vvp_records(process, span, bench_run["finish"])
 
+    if split_checks:
+        def probe(command):
+            result = subprocess.run(command, capture_output=True, text=True)
+            (directory / "sdf_signed_annotation.log").write_text(result.stdout + result.stderr)
+            return result
+
+        issue, binding = native_sdf.sdf_split_binding(
+            probe, sdf_file, sdf["mtm"], split_checks, vvp=vvp, binary=binary, scope_root="production_fault_grade_tb.dut")
+        if issue:
+            report.update(status="NOT_MEASURED", detail=issue)
+            return report
     golden_exit, golden = run((-1, -1))
     log = (directory / "vvp_-1_-1.log").read_text()
+    annotation_issue = ""
     if sdf:
         # As the STIL timed replay: any refused SDF record fails the grading; a partly annotated
         # run (a clock arc left at zero) would credit small delays silicon does not fail.
         import sdf_gate_sim as native_sdf
         report["sdf_delays_applied"] = len(native_sdf._SDF_APPLIED_RE.findall(log))
         report["sdf_errors"] = len(native_sdf._SDF_ERROR_RE.findall(log))
+        native_sdf.record_split_timing_violations(report, log, sdf["mtm"], split_checks)
+        if split_checks:
+            annotation_issue = native_sdf.sdf_split_annotation_issue(
+                sdf_file, sdf["mtm"], log, split_checks, binding,
+                skipped=skipped["warnings"] if skipped else 0, row=report)
+            if annotation_issue:
+                report["sdf_annotation_issue"] = annotation_issue
         if report["sdf_errors"]:
             report.update(status="FAIL", detail=f"Icarus refused {report['sdf_errors']} SDF records; no fault is graded.",
                           sdf_error_lines=[line for line in log.splitlines() if line.startswith("SDF ERROR:")][:20])
             return report
         report["sdf_delays_applied"] += report.get("sdf_interconnects_on_pin_wires", 0)
+        if any(line.startswith("Timing violation:") for line in log.splitlines()):
+            report.update(status="FAIL", detail="Native timing violation in fault-free SDF replay; no fault is graded.")
+            return report
         if not report["sdf_delays_applied"]:
             report.update(status="NOT_MEASURED", detail="Icarus reported no applied SDF delay; no fault is graded.")
             return report
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
-            r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
+            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", log, re.M)
+        if int(m[1]) < facts["rows"] and int(m[2]) < len(facts["pin_names"]) and m[3] != m[4]][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
-    if sdf and any(line.startswith("Timing violation:") for line in log.splitlines()):
-        report.update(status="FAIL", detail="Native timing violation in fault-free SDF replay; no fault is graded.")
+    if split_checks and report["fault_free_mismatches"]:
+        report.update(status="FAIL", detail="Native functional mismatch in fault-free SDF replay; no fault is graded.")
         return report
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
+    if split_checks and not int(golden[0][5]) and not int(golden[0][6]):
+        report.update(status="NOT_MEASURED", detail="The fault-free SDF replay reported zero functional compares.")
+        return report
     if int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+        return report
+    if annotation_issue:
+        report.update(status="NOT_MEASURED", detail=annotation_issue)
         return report
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")

@@ -189,8 +189,8 @@ def pad_interfaces(directory, reads, pins, commands):
 
 
 _SKIPPED_TIMING_CHECK_RE = re.compile(
-    r"^(?P<file>[^\n:]+):(?P<line>\d+): warning: (?P<check>\$\w+) timestamp/timecheck conditions are not "
-    r"currently supported; skipping this timing check\.$", re.M)
+    r"^(?P<file>[^\r\n]+?):(?P<line>\d+): warning: (?P<check>\$\w+) timestamp/timecheck conditions are not "
+    r"currently supported; skipping this timing check\.\r?$", re.M)
 
 
 def skipped_conditioned_timing_checks(transcript):
@@ -1476,26 +1476,22 @@ def gls(project, directory, tool, commands, *, state, config):
     signal_netlist, signal_text, physical = Path(simulated), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
-    unreadable_sdfs = {}
-    required_timing_checks = {}
+    split_corners, unreadable_sdfs, required_timing_checks = {}, {}, {}
     if arm.owns_timing:
         bound_sdfs = {}
         for corner, path in sdfs.items():
-            source = Path(path).read_text()
-            required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(source))
-            bound = native.bind_sdf_model_scopes(source, model_sources)
-            if native.corner_mtm(corner):
-                try:
-                    bound = native.fill_sdf_triples(bound, native.corner_mtm(corner))
-                except ValueError as exc:
-                    unreadable_sdfs[corner] = str(exc)
-            if bound != source:
-                output = directory / "sdf" / corner / Path(path).name
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_text(bound)
-                bound_sdfs[corner] = str(output)
-            else:
-                bound_sdfs[corner] = path
+            bound_sdfs[corner] = path
+            try:
+                bound, split_inventory = native.prepare_sdf_annotation(
+                    path, directory / "sdf" / corner / Path(path).name, model_sources,
+                    top=top, cells=used, corner=corner, mtm=native.corner_mtm(corner),
+                    project=project, netlist=netlist)
+                bound_sdfs[corner] = str(bound)
+                required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(bound.read_text()))
+                if split_inventory:
+                    split_corners[corner] = split_inventory
+            except (OSError, ValueError) as exc:
+                unreadable_sdfs[corner] = str(exc)
         sdfs = bound_sdfs
     stubs = native.missing_empty_cell_stubs(signal_text, used, model_text)
     unresolved = sorted(set(closure["unresolved"]) - set(stubs))
@@ -1558,6 +1554,7 @@ def gls(project, directory, tool, commands, *, state, config):
 
     def prepare_case(corner, sdf, bench, index):
         mtm_spec = native.corner_mtm(corner)
+        split_checks = split_corners.get(corner)
         work = directory / ("corner_" + str(index + 1))
         work.mkdir(parents=True, exist_ok=True)
         row = {"corner": corner, "testbench": str(bench), "status": "NOT_MEASURED",
@@ -1681,7 +1678,7 @@ def gls(project, directory, tool, commands, *, state, config):
                                    if dump_activity else ''))
                         wrapper = wrapper.replace("\nendmodule\n", dump + "\nendmodule\n", 1)
             shim.write_text(wrapper if not arm.owns_timing else native.inject_sdf_annotation(
-                wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
+                wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True, probe=bool(split_checks)))
             simulator = "verilator" if compiled_simulator else "icarus"
             if compiled_simulator:
                 compile_flags += " --no-timing -DUNIT_DELAY="
@@ -1698,6 +1695,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 "include $(shell cocotb-config --makefiles)/Makefile.sim\n"
                 + ("COMPILE_ARGS := $(filter-out --public-flat-rw,$(COMPILE_ARGS))\n" if interface else ""))
             def simulate():
+                binding = None
                 def build_python():
                     binary = "build/Vtop" if compiled_simulator else "build/sim.vvp"
                     built = commands.run(["make", "-f", makefile, f"-j{min(4, container_cpus())}", binary], cwd=work)
@@ -1709,6 +1707,12 @@ def gls(project, directory, tool, commands, *, state, config):
                     skipped = skipped_conditioned_timing_checks((built.stdout or "") + (built.stderr or ""))
                     if skipped:
                         row["skipped_conditioned_timing_checks"] = skipped
+                if split_checks and built is not None and not built.returncode:
+                    issue, binding = native.sdf_split_binding(lambda argv: commands.run(argv, cwd=work),
+                        sdf, mtm_spec, split_checks, vvp="vvp", binary=binary, scope_root="flow_sdf_tb.dut")
+                    if issue:
+                        row["annotation_issue"] = issue
+                        return None, True, None, None, None, None
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
                 completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
@@ -1745,7 +1749,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 passed = verdict["passed"] if verdict else None
                 total = verdict["tests"] if verdict else None
                 reports.extend([shim, makefile, work / "results.xml"])
-                return completed, clock_unmeasured, failures, passed, total
+                return completed, clock_unmeasured, failures, passed, total, binding
         else:
             import arith_oracle_tb_gen as arithmetic
             tb_text = native.strip_comments(bench.read_text())
@@ -1968,8 +1972,9 @@ def gls(project, directory, tool, commands, *, state, config):
                 header = r"(?m)^(\s*module\s+" + re.escape(module[1]) + r"\b[^;]*;)"
                 tb_text = re.sub(header, lambda match: match[0] + probe, tb_text, count=1)
             injected.write_text(tb_text if not arm.owns_timing else native.inject_sdf_annotation(
-                tb_text, module[1], instance, str(sdf), runtime=True))
+                tb_text, module[1], instance, str(sdf), runtime=True, probe=bool(split_checks)))
             def simulate():
+                binding = None
                 def build_hdl():
                     from flow_native_adapters import simulation_sources
                     sources, include_dirs = simulation_sources(
@@ -2010,6 +2015,12 @@ def gls(project, directory, tool, commands, *, state, config):
                     if skipped:
                         row["skipped_conditioned_timing_checks"] = skipped
                 reports.append(injected)
+                if split_checks and built is not None and not built.returncode:
+                    issue, binding = native.sdf_split_binding(lambda argv: commands.run(argv, cwd=work),
+                        sdf, mtm_spec, split_checks, vvp="vvp", binary=binary, scope_root=f"{module[1]}.{instance}")
+                    if issue:
+                        row["annotation_issue"] = issue
+                        return None, True, None, None, None, None
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])
                 first_stages, first_stage_list = {}, None
@@ -2033,6 +2044,8 @@ def gls(project, directory, tool, commands, *, state, config):
                 verdict = native.parse_l10_case_stdout(transcript)
                 passed, total = verdict["passed"], verdict["total"]
                 failures = total - passed if verdict["verdict"] else None
+                if split_checks and total == passed == 0:
+                    failures = None
                 unmeasured = False
                 if clock_trace:
                     if observe_clock_trace:
@@ -2058,11 +2071,12 @@ def gls(project, directory, tool, commands, *, state, config):
                                                "sdc": str(sdc) if sdc else None}
                         if observe_clock_trace:
                             row["clock_observation"]["trace"] = str(compressed)
-                return completed, unmeasured, failures, passed, total
+                return completed, unmeasured, failures, passed, total, binding
         def execute_case():
-            completed, clock_unmeasured, failures, passed, total = simulate()
+            completed, clock_unmeasured, failures, passed, total, binding = simulate()
             if completed is None:
-                row["detail"] = "A native GLS compiler, SystemVerilog converter or simulator executable is unavailable."
+                row["detail"] = row.get("annotation_issue") or (
+                    "A native GLS compiler, SystemVerilog converter or simulator executable is unavailable.")
                 return row, reports, commands
             transcript = completed.stdout + completed.stderr
             severity_errors = len(native._FATAL_LINE_RE.findall(transcript))
@@ -2078,11 +2092,18 @@ def gls(project, directory, tool, commands, *, state, config):
                 from gls_synchronizer_convention import VIOLATION_PREFIX
                 violations = transcript.count(VIOLATION_PREFIX) - convention.get("first_stage_violations", 0)
                 row["unexcused_timing_violations"] = violations
+            native.record_split_timing_violations(row, transcript, mtm_spec, split_checks)
+            skipped = (row.get("skipped_conditioned_timing_checks") or {}).get("warnings", 0)
+            annotation_issue = (native.sdf_split_annotation_issue(sdf, mtm_spec, transcript, split_checks, binding, skipped=skipped, row=row)
+                                if split_checks else "")
             status = ("FAIL" if completed.returncode or errors or failures or violations else
-                      "PASS" if (nonzero or not arm.owns_timing) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
+                      "PASS" if (nonzero or not arm.owns_timing) and failures == 0
+                      and not clock_unmeasured and not annotation_issue else "NOT_MEASURED")
             detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else
                       "Icarus applied only zero SDF delays (a zero-delay simulation). "
                       if not nonzero and arm.owns_timing else "")
+            if annotation_issue:
+                detail += annotation_issue + " "
             if clock_unmeasured:
                 detail += ("The Python suite has no supported setting for every native SDC clock. "
                            if bench.suffix == ".py" else
@@ -2182,9 +2203,8 @@ def gls(project, directory, tool, commands, *, state, config):
     metrics = {"sdf_delays_applied": sum(row.get("sdf_delays_applied", 0) for row in rows),
                "sdf_annotation_errors": sum(row.get("sdf_errors", 0) for row in rows)} if (
                    any(row["ran"] for row in rows) and arm.owns_timing) else {}
-    if rows and ((failed and incomplete)
-                 or any(row.get("unexcused_timing_violations") for row in rows)
-                 or all(row["status"] in {"PASS", "FAIL"} for row in rows)):
+    if rows and (any(row["status"] == "FAIL" for row in rows)
+                 or all(row["status"] == "PASS" for row in rows)):
         failures = sum((row.get("failures") or 0) + row.get("sdf_errors", 0)
                        + row.get("unexcused_timing_violations", 0)
                        + int(bool(row["exit_code"]) and not row.get("failures")) for row in rows)

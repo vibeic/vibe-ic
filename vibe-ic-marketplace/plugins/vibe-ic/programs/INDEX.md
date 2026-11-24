@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 741
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 741)
+- **Total programs (excluding helpers / shims):** 742
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 742)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 740 |
+| `any` | 741 |
 
 ## Alphabetical listing
 
@@ -631,6 +631,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdc_syntax_check` | any | — | Deterministic compliance check for constraint-gen. |
 | `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to... |
 | `sdf_gate_sim` | any | — | REAL SDF-annotated gate-level simulation (canonical Step 29). |
+| `sdf_timing_limits` | any | — | Conservative SDF timing-limit preparation for GF180 split timing checks. |
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
 | `semantic_spec_floor_check` | any | — | SEMANTIC dataset-defect floor detection. |
 | `sent_protocol_synth` | any | — | Single Edge Nibble Transmission (SENT) protocol synth helper. |
@@ -793,7 +794,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (740 programs)
+### `any` (741 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1400,6 +1401,7 @@ _(no programs in this group)_
 - `sdc_syntax_check` — Deterministic compliance check for constraint-gen.
 - `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to...
 - `sdf_gate_sim` — REAL SDF-annotated gate-level simulation (canonical Step 29).
+- `sdf_timing_limits` — Conservative SDF timing-limit preparation for GF180 split timing checks.
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
 - `semantic_spec_floor_check` — SEMANTIC dataset-defect floor detection.
 - `sent_protocol_synth` — Single Edge Nibble Transmission (SENT) protocol synth helper.

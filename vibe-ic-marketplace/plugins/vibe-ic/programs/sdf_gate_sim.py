@@ -710,7 +710,7 @@ def find_reusable_testbench(project: Path, top: str) -> Optional[Dict[str, objec
 
 def inject_sdf_annotation(tb_text: str, tb_module: str, dut_instance: str,
                           sdf_path: str, *, mtm_spec: Optional[str] = None,
-                          runtime: bool = False) -> str:
+                          runtime: bool = False, probe: bool = False) -> str:
     """Inject one SDF annotation initial block into an existing testbench."""
     pat = re.compile(r"(?m)^(\s*module\s+" + re.escape(tb_module)
                      + r"\b[^;]*;)")
@@ -723,7 +723,11 @@ def inject_sdf_annotation(tb_text: str, tb_module: str, dut_instance: str,
             '    if (!$value$plusargs("FLOW_SDF=%s", flow_sdf_file))\n'
             '      $fatal(1, "Native SDF file argument is absent");\n'
             '    if (!$value$plusargs("FLOW_SDF_MTM=%s", flow_sdf_mtm)) flow_sdf_mtm="TYPICAL";\n'
-            f'    $sdf_annotate(flow_sdf_file, {dut_instance},,,flow_sdf_mtm);\n  end')
+            f'    $sdf_annotate(flow_sdf_file, {dut_instance},,,flow_sdf_mtm);\n'
+            + ('    if ($test$plusargs("FLOW_SDF_ANNOTATION_ONLY")) begin\n'
+               '      $display("FLOW_SDF_ANNOTATION_COMPLETE");\n'
+               '      $finish;\n    end\n' if probe else "")
+            + '  end')
     out, count = pat.subn(r"\1" + statement, tb_text, count=1)
     if count != 1:
         raise ValueError(f"testbench module declaration not found: {tb_module}")
@@ -2763,7 +2767,7 @@ def classify_sdf_errors(transcript: str, *, compile_log: str, sdf_text: str,
             "unexplained_samples": unexplained[:5]}
 
 
-def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str]) -> str:
+def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str], *, bound_scopes=None) -> str:
     """Bind physical-cell timing to a PDK's transparent simulation wrapper.
 
     Some PDK physical masters contain only a pin-for-pin instance of the
@@ -2813,9 +2817,264 @@ def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str]) -> str:
         if target is None:
             return match[0]
         master, instance = target
-        return match[1] + master + match[3] + match[4] + separator + instance + match[5]
+        scope = match[4] + separator + instance
+        if bound_scopes is not None:
+            bound_scopes[match[2], match[4]] = scope
+        return match[1] + master + match[3] + scope + match[5]
 
     return header.sub(bind, sdf_text)
+
+
+_SDF_SPLIT_INFO = re.compile(
+    r"^SDF INFO: (.+\.sdf):(\d+): (SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .+ limit (\S+)$", re.M)
+
+
+def gf180_timing_families(cells):
+    return {name.split("__", 1)[0] for name in cells if
+            re.fullmatch(r"gf180mcu_fd_sc_[A-Za-z0-9]+__.+", name)}
+
+
+def sdf_split_binding(run, path, mtm, inventory, *, vvp, binary, scope_root):
+    """Use the deciding binary's actual compiled declarations on the signed deck."""
+    from sdf_timing_limits import selected_changes, verify_native_split_bindings
+
+    path = Path(path)
+    if not inventory["changes"]:
+        return "", None
+    try:
+        additional = inventory.get("probe_additional", ())
+        signed = path.with_suffix(".split-probe.sdf" if additional else ".signed.sdf")
+        result = run([vvp, binary, "-sdf-verbose", "-sdf-info", f"+FLOW_SDF={signed}", f"+FLOW_SDF_MTM={mtm}",
+                      "+FLOW_SDF_ANNOTATION_ONLY"])
+        if result is None or result.returncode:
+            raise ValueError("Icarus could not probe the original signed limits")
+        transcript = result.stdout + result.stderr
+        if transcript.splitlines().count("FLOW_SDF_ANNOTATION_COMPLETE") != 1:
+            raise ValueError("Icarus did not complete the signed annotation probe")
+        # With verbose diagnostics Icarus reports the two empty optional
+        # arguments in the existing $sdf_annotate call before processing the deck.
+        transcript = re.sub(
+            r"^SDF WARNING: [^\n]+:\d+: \$sdf_annotate ignores the config_file and log_file arguments\.$",
+            "", transcript, count=1, flags=re.M)
+        verify_native_split_bindings(transcript, signed, mtm, inventory, scope_root=scope_root, additional=additional)
+        zeros = {(item["line"], item["kind"]) for item in (*selected_changes(inventory, mtm), *additional)}
+        return _sdf_split_annotation(signed, mtm, transcript, inventory, zero_override=zeros)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        return f"Cannot qualify the original GF180 split timing-check binding: {exc}.", None
+
+
+def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=None, zero_override=None):
+    """Read the simulator's object census and selected per-record limit reports."""
+    from collections import Counter
+    from math import isfinite
+
+    from sdf_timing_limits import native_timing_census, selected_changes
+
+    path = Path(path)
+    try:
+        records = inventory["timing_checks"]
+        expected = {(item["line"], item["kind"]) for item in records}
+        if not expected or len(expected) != len(records):
+            raise ValueError("SDF timing-check line inventory is empty or ambiguous")
+        zero = {(item["line"], item["kind"]) for item in selected_changes(inventory, mtm)}
+        if zero_override is not None:
+            zero = zero_override
+        if not zero <= expected:
+            raise ValueError("SDF change has no matching timing check")
+
+        expected_lines = {line for line, _ in expected}
+        limits = {}
+        foreign_updates = 0
+        for deck, line, kind, value in _SDF_SPLIT_INFO.findall(transcript):
+            if deck != str(path):
+                raise ValueError("Icarus reported a timing update from another SDF deck")
+            check = int(line), kind
+            if check not in expected:
+                if int(line) in expected_lines:
+                    raise ValueError(f"Icarus reported the wrong timing check kind at {line}")
+                foreign_updates += 1
+                continue
+            limit = float(value)
+            if not isfinite(limit) or (check in zero and limit != 0):
+                raise ValueError(f"Icarus reported an invalid timing limit at {line}")
+            limits.setdefault(check, Counter())[limit] += 1
+        built, executed, retained = native_timing_census(transcript)
+        supplied = sum(sum(values.values()) for values in limits.values())
+        zeroed = sum(sum(values.values()) for check, values in limits.items() if check in zero)
+        missing = [item for item in records if (item["line"], item["kind"]) not in limits]
+        warnings = [line for line in transcript.splitlines() if line.startswith("SDF WARNING:")]
+        retained_checks = [line for line in transcript.splitlines() if line.startswith("TCHK RETAINED:")]
+        counts = {"built": built, "executed": executed, "original_applied": supplied - zeroed,
+                  "zeroed_applied": zeroed, "retained": retained, "retained_checks": retained_checks,
+                  "skipped": skipped,
+                  "unmatched_lines": [item["line"] for item in missing],
+                  "unmatched_checks": missing}
+        if row is not None:
+            row["sdf_timing_reconciliation"] = counts
+        if retained or retained_checks or skipped or missing or warnings:
+            raise ValueError(f"Incomplete native timing-check reconciliation: {counts}; {warnings}")
+        if supplied + foreign_updates != built - retained:
+            raise ValueError("Native timing update records disagree with the simulator census")
+        for (line, kind), values in limits.items():
+            if kind not in {"WIDTH", "PERIOD"} and sum(values.values()) != 1:
+                raise ValueError(f"Duplicate Icarus {kind} update at {path}:{line}")
+        return "", limits
+    except (KeyError, TypeError, ValueError) as exc:
+        return f"Cannot reconcile the prepared GF180 SDF: {exc}.", None
+
+
+def sdf_split_annotation_issue(path, mtm, transcript, inventory, binding, *, skipped=0, row=None):
+    issue, population = _sdf_split_annotation(path, mtm, transcript, inventory, skipped=skipped, row=row)
+    if issue:
+        return issue
+    from sdf_timing_limits import selected_changes
+
+    selected = {(item["line"], item["kind"]) for item in selected_changes(inventory, mtm)}
+    probe_only = {(item["line"], item["kind"]) for item in inventory["changes"]} - selected
+    if not inventory["changes"]:
+        return ""
+    if binding is None or population.keys() != binding.keys() or any(
+        (sum(values.values()) != sum(binding[check].values()) if check in probe_only
+         else values != binding[check])
+        for check, values in population.items()
+    ):
+        return "Icarus applied different timing-check objects or limits to the signed and prepared decks."
+    return ""
+
+
+def record_split_timing_violations(row, transcript, mtm, inventory):
+    if inventory and "Timing violation:" in transcript:
+        from sdf_timing_limits import timing_violation_dispositions
+
+        row["sdf_timing_violations"] = timing_violation_dispositions(transcript, mtm, inventory)
+
+
+def _check_sdf_state_owner(project, path, netlist, corner, raw):
+    """Read the existing native State and result from the step that wrote the deck."""
+    def unique_members(pairs):
+        members = dict(pairs)
+        if len(members) != len(pairs):
+            raise ValueError("Duplicate JSON member in native SDF producer")
+        return members
+
+    def invalid_constant(value):
+        raise ValueError(f"Invalid JSON constant in native SDF producer: {value}")
+
+    try:
+        steps = (Path(project) / "steps").resolve()
+        step = steps / path.resolve().relative_to(steps).parts[0]
+        producer, state = (
+            json.loads((step / name).read_text(), object_pairs_hook=unique_members, parse_constant=invalid_constant)
+            for name in ("result.json", "state_out.json")
+        )
+        selected = state["sdf"]
+        sdfile = selected.get(corner) if isinstance(selected, dict) else selected
+        reports = producer["reports"]
+        log = path.with_name("sta.log")
+        if (producer.get("name") != step.name or producer.get("tool_ran") is not True
+                or type(producer.get("tool_exit_code")) is not int or producer["tool_exit_code"] != 0
+                or not isinstance(reports, list) or reports.count(str(path)) != 1
+                or str(log) not in reports or sdfile != str(path)
+                or state["nl"] != str(netlist)):
+            raise ValueError("State or native producer result does not publish this netlist and SDF")
+        # OpenSTA writes the corner SDF and its native log in the same invocation.
+        # Use the flow's existing publication-time comparison in both directions.
+        from datetime import datetime
+        from _path_layout import FRESHNESS_TOLERANCE_S, published_here
+
+        dates = re.findall(r'^\s*\(DATE\s+"([^"\n]+)"\)', raw, re.M)
+        if len(dates) != 1:
+            raise ValueError("Native SDF has no unique OpenSTA DATE header")
+        written_at = datetime.strptime(dates[0], "%a %b %d %H:%M:%S %Y").timestamp()
+        native_log = log.stat()
+        if (not native_log.st_size or abs(int(native_log.st_mtime) - written_at) > FRESHNESS_TOLERANCE_S
+                or not published_here(path, native_log.st_mtime)
+                or not published_here(log, path.stat().st_mtime)):
+            raise ValueError("SDF does not belong to the current corner STA invocation")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise ValueError(f"No current producer for {path}: {exc}") from exc
+
+
+def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None,
+                           source=None, fill_first=False, project=None, netlist=None):
+    """Return the annotation deck and any GF180 timing checks to reconcile."""
+    from hashlib import sha256
+    from sdf_timing_limits import check_sdf_operating_point, normalize_gf180_sdf, split_binding_probe
+
+    path, output = Path(path), Path(output)
+    raw = path.read_bytes().decode()
+    prepared = raw if source is None else source
+    families = gf180_timing_families(cells)
+    ledger = annotation = None
+    if families:
+        if len(families) != 1 or not prepared:
+            raise ValueError("GF180 SDF requires a concrete standard-cell family and deck")
+        family = next(iter(families))
+        # Interconnect folding, where required by the fault grader, precedes
+        # annotation. Normalize the original too so folding cannot hide bad input.
+        if corner != "default" and path.name != f"{top}__{corner}.sdf":
+            raise ValueError(f"GF180 SDF does not name the State corner {corner!r}: {path}")
+        if project is not None:
+            _check_sdf_state_owner(project, path, netlist, corner, raw)
+        check_sdf_operating_point(raw, corner, path.with_name("sta.log"))
+        # Main refuses an ambiguous omitted selected value. Check the input before
+        # zeroing can make unequal outer components appear equal.
+        fill_sdf_triples(raw, mtm or corner_mtm(corner) or "TYPICAL")
+        normalized, ledger = normalize_gf180_sdf(raw, design=top, family=family, corner=corner, allow_foreign=True)
+        signed = prepared
+        if prepared == raw:
+            prepared, annotation = normalized, ledger
+        else:
+            prepared, annotation = normalize_gf180_sdf(prepared, design=top, family=family, corner=corner, allow_foreign=True)
+            def without_line(records):
+                return [{key: value for key, value in item.items() if key != "line"} for item in records]
+            for field in ("timing_checks", "changes"):
+                if without_line(annotation[field]) != without_line(ledger[field]):
+                    raise ValueError("Interconnect folding changed GF180 timing checks")
+    if mtm and fill_first:
+        prepared = fill_sdf_triples(prepared, mtm)
+    bound_scopes = {} if ledger is not None else None
+    prepared = bind_sdf_model_scopes(prepared, models, bound_scopes=bound_scopes)
+    if mtm and not fill_first:
+        prepared = fill_sdf_triples(prepared, mtm)
+    if ledger is not None:
+        annotation = dict(annotation)
+        for field, ledger_field in (("timing_checks", "annotation_checks"), ("changes", "annotation_changes")):
+            annotation[field] = [
+                dict(item, instance=bound_scopes.get((item["celltype"], item["instance"]), item["instance"]))
+                for item in annotation[field]
+            ]
+            ledger[ledger_field] = annotation[field]
+        output.parent.mkdir(parents=True, exist_ok=True)
+        ledger["annotated_sha256"] = sha256(prepared.encode()).hexdigest()
+        probe, additional = split_binding_probe(signed, annotation, mtm or corner_mtm(corner) or "TYPICAL")
+        if mtm and fill_first:
+            signed = fill_sdf_triples(signed, mtm)
+        signed = bind_sdf_model_scopes(signed, models)
+        if mtm and not fill_first:
+            signed = fill_sdf_triples(signed, mtm)
+        if additional:
+            if mtm and fill_first:
+                probe = fill_sdf_triples(probe, mtm)
+            probe = bind_sdf_model_scopes(probe, models)
+            if mtm and not fill_first:
+                probe = fill_sdf_triples(probe, mtm)
+            output.with_suffix(".split-probe.sdf").write_text(probe)
+            annotation["probe_additional"] = additional
+        encoded = (json.dumps(ledger, indent=2) + "\n").encode()
+        for suffix, data in (
+            (".original.sdf", raw.encode()),
+            (".signed.sdf", signed.encode()),
+            (".normalized.sdf", normalized.encode()),
+            (".timing.json", encoded),
+            (".timing.sha256", (sha256(encoded).hexdigest() + "\n").encode()),
+        ):
+            output.with_suffix(suffix).write_bytes(data)
+    if annotation is not None or prepared != raw:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(prepared.encode())
+        return output, annotation
+    return path, None
 
 
 def _module_defs(path: Path) -> Dict[str, bool]:
