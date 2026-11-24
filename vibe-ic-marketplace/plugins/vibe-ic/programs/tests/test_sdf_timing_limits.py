@@ -127,7 +127,9 @@ def test_preparation_requires_routed_state_and_valid_original_mtm(tmp_path):
     header = f'(DELAYFILE (DESIGN "chip")\n (DATE "{ctime(log.stat().st_mtime)}")'
     source = deck(HOLD).replace('(DELAYFILE (DESIGN "chip")', header)
     sdf.write_text(source.replace("(-0.020::+0.040)", "(-1::-3)"))
-    (owner / "state_out.json").write_text(json.dumps({"nl": str(netlist), "sdf": {corner: str(sdf)}}))
+    state_path = owner / "state_out.json"
+    state = {"nl": str(netlist), "sdf": {corner: str(sdf)}}
+    state_path.write_text(json.dumps(state))
     result = {"name": "sta", "tool_ran": True, "tool_exit_code": 0, "reports": [str(sdf), str(log)]}
     (owner / "result.json").write_text(json.dumps(result))
     output = tmp_path / "run" / "chip__nom_tt.sdf"
@@ -136,6 +138,16 @@ def test_preparation_requires_routed_state_and_valid_original_mtm(tmp_path):
     with pytest.raises(ValueError, match="no TYPICAL"):
         native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
     assert not output.exists()
+    sdf.write_text(source.replace("(-0.020::+0.040)", "(-1:-2:-3)"))
+    state["metrics"] = {f"timing__setup_r2r__ws__corner:{corner}": float("inf")}
+    state_path.write_text(json.dumps(state))
+    native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
+    assert output.is_file()
+    output.unlink()
+    state_path.write_text(json.dumps({**state, "nl": float("inf")}))
+    with pytest.raises(ValueError, match="No current producer"):
+        native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
+    state_path.write_text(json.dumps(state))
     older_header = header.replace(ctime(log.stat().st_mtime), ctime(log.stat().st_mtime - 60))
     sdf.write_text(source.replace(header, older_header).replace("(-0.020::+0.040)", "(-1:-2:-3)"))
     earlier = log.stat().st_mtime - 60
