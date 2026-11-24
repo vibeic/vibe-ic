@@ -1381,8 +1381,8 @@ def diagnostic_project(project):
     # This is a project results directory. The execution scratch is removed on exit.
     destination = root / f"{project.name}-{uuid4().hex}"
     destination.mkdir(mode=0o700)
-    # Copy design inputs and the authored RTL seed. Native outputs, State, and
-    # cached reports from the source project cannot seed this run.
+    # Copy design inputs and authored seeds. Native outputs, State, and cached
+    # reports from the source project cannot seed this run.
     for name in ("input", "input_doc", "docs", "doc", "rtl", "waivers.json",
                  "rig_topology.json", "phase1/generated_docs", "phase2/stage1/rtl",
                  "phase2/stage1/ai_backup_author.json", "declaration.json",
@@ -1391,6 +1391,12 @@ def diagnostic_project(project):
         if source.is_dir():
             shutil.copytree(source, target)
         elif source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    # The professional producer keeps its authored model beside generated outputs.
+    for source in project.glob("phase2/stage1/sim_professional/*/expert_reference_tb.py"):
+        if source.is_file() and source.resolve().is_relative_to(project):
+            target = destination / source.relative_to(project)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
     return destination

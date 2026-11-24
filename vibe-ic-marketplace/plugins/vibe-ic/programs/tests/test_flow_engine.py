@@ -181,6 +181,39 @@ def test_run_preserves_main_option_prefixes(monkeypatch, capsys, flag, value, ke
             assert observed[key] == expected
 
 
+def test_diagnostic_project_stages_only_authored_professional_reference(tmp_path):
+    from professional_tb_gen import reference_model_identity
+
+    project = tmp_path / "formal"
+    model = Path("phase2/stage1/sim_professional/top/expert_reference_tb.py")
+    source = project / model
+    source.parent.mkdir(parents=True)
+    source.write_text('import cocotb\n'
+                      '@cocotb.test()\n'
+                      'async def check(dut):\n'
+                      '    assert int(dut.data.value) == 0\n'
+                      '    print("PROFESSIONAL_TB PASS")\n')
+    prior_outputs = [
+        model.with_name("tb_top.py"), model.with_name("Makefile"),
+        model.with_name("verification_plan.json"), model.with_name("results.xml"),
+        model.parent / "sim_build/sim.vvp", Path("steps/rtl_authoring/state_out.json"),
+        Path("steps/rtl_authoring/result.json"), Path("reports/flow_engine.json"), Path("release/top.gds"),
+    ]
+    for relative in prior_outputs:
+        output = project / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("prior run output")
+
+    diagnostic = engine.diagnostic_project(project)
+
+    assert (diagnostic / model).read_bytes() == source.read_bytes()
+    identity = reference_model_identity(source.parent)
+    assert identity is not None
+    assert reference_model_identity((diagnostic / model).parent) == identity
+    assert all(not (diagnostic / relative).exists() for relative in prior_outputs)
+    assert all((project / relative).read_text() == "prior run output" for relative in prior_outputs)
+
+
 def test_diagnostic_run_preserves_formal_result_and_cannot_be_resumed(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
     project = tmp_path / "formal"
