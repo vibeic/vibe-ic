@@ -2968,7 +2968,8 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
         # LibreLane serializes no-path slack as Infinity in State metrics. The
         # producer binding uses the State's design views, whose JSON stays strict.
         state = json.loads((step / "state_out.json").read_text(), object_pairs_hook=unique_members)
-        state.pop("metrics", None)
+        if isinstance(state.get("metrics"), dict):
+            state.pop("metrics")
         json.dumps(state, allow_nan=False)
         selected = state["sdf"]
         sdfile = selected.get(corner) if isinstance(selected, dict) else selected

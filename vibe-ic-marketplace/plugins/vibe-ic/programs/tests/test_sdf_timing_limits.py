@@ -144,6 +144,13 @@ def test_preparation_requires_routed_state_and_valid_original_mtm(tmp_path):
     native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
     assert output.is_file()
     output.unlink()
+    for token in ("NaN", "Infinity", "-Infinity"):
+        number = json.loads(token)
+        for damaged_metrics in (number, [number]):
+            state_path.write_text(json.dumps({**state, "metrics": damaged_metrics}))
+            with pytest.raises(ValueError, match="No current producer"):
+                native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
+            assert not output.exists()
     state_path.write_text(json.dumps({**state, "nl": float("inf")}))
     with pytest.raises(ValueError, match="No current producer"):
         native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
