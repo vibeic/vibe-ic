@@ -554,3 +554,116 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     expected = (None if invalid else 0) if synchronised else 1
     assert observed == expected, result
     assert ("L9 asynchronous-input declarations incomplete" in result["detail"]) is invalid
+
+
+@pytest.mark.parametrize("damage", [
+    "none", "missing", "empty", "nan", "truncated", "short", "missing_top",
+    "duplicate_member", "duplicate_first", "duplicate_last", "wrong_top", "foreign",
+    "stale_after_refusal", "stale_width", "short_normalized", "foreign_register", "opaque_pad",
+])
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch, damage, unsafe):
+    import sys
+    from types import SimpleNamespace
+
+    from flow_chip_inputs import _publish_chip_l9
+    from flow_native_adapters import Commands
+    from l_doc_consumer_contract import L9_INTERFACE
+
+    core_docs = tmp_path / "phase1/generated_docs"
+    core_docs.mkdir(parents=True)
+    canonical = core_docs / L9_INTERFACE
+    chip = tmp_path / "work/flow/chip"
+    chip.mkdir(parents=True)
+    publication = chip / L9_INTERFACE
+    ports = [{"name": name, "direction": direction, "width": 1}
+             for name, direction in (("clk", "input"), ("datum", "input"), ("q", "output"))]
+    timing = {**ports[1], "timing_class": "asynchronous",
+              "timing_class_sources": [{"file": "input/interface.md", "line": 2}]}
+    authored = {"top_module": "unit", "top_ports": [ports[0], timing, ports[2]]}
+    canonical.write_text(json.dumps(authored))
+    _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
+    assert json.loads(canonical.read_text()) == authored
+    published = json.loads(publication.read_text())
+    assert published["top_module"] == "unit_chip"
+    assert published["top_ports"][1] == timing
+
+    if damage == "missing":
+        publication.unlink()
+    elif damage == "empty":
+        publication.write_text("")
+    elif damage == "nan":
+        publication.write_text('{"top_module":NaN}')
+    elif damage == "truncated":
+        publication.write_text('{"top_module":')
+    elif damage == "duplicate_member":
+        publication.write_text('{"top_module":"unit_chip",' + json.dumps(published)[1:])
+    elif damage == "foreign":
+        outside = tmp_path.parent / (tmp_path.name + "-other-project-L9.json")
+        outside.write_text(json.dumps(published))
+        publication.unlink()
+        publication.symlink_to(outside)
+    elif damage == "stale_after_refusal":
+        canonical.write_text('{"top_module":')
+        _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
+        assert json.loads(publication.read_text())["top_ports"] == []
+    elif damage in {"short", "missing_top", "duplicate_first", "duplicate_last", "wrong_top", "stale_width"}:
+        if damage == "short":
+            published["top_ports"].pop()
+        elif damage == "missing_top":
+            published.pop("top_module")
+        elif damage == "wrong_top":
+            published["top_module"] = "another_chip"
+        elif damage == "stale_width":
+            published["top_ports"][2]["width"] = 2
+        else:
+            index = 1 if damage == "duplicate_first" else 2
+            published["top_ports"].insert(index, {**ports[1], "timing_class": "synchronous"})
+        publication.write_text(json.dumps(published))
+
+    def flop(data, output):
+        return {"type": "$_DFF_P_", "connections": {"C": [2], "D": [data], "Q": [output]},
+                "port_directions": {"C": "input", "D": "input", "Q": "output"}}
+
+    native_ports = {"clk": {"direction": "input", "bits": [2]},
+                    "datum": {"direction": "input", "bits": [3]},
+                    "q": {"direction": "output", "bits": [4]}}
+    cells = {"capture": flop(3 if unsafe else 2, 4), "other": flop(2, 5)}
+    # An independent native violation remains observable when L9 can't be read.
+    if unsafe and damage in {"missing", "empty", "nan", "truncated", "duplicate_member",
+                            "wrong_top", "foreign", "stale_after_refusal"}:
+        native_ports["external_async"] = {"direction": "input", "bits": [6]}
+        cells["capture"] = flop(6, 4)
+    if damage == "opaque_pad":
+        cells["pad"] = {"type": "opaque_pad", "connections": {"PAD": [3], "Y": [7]},
+                        "port_directions": {"PAD": "input", "Y": "output"}}
+
+    commands_run = []
+
+    def provide_graph(self, argv):
+        commands_run.append(Path(argv[-1]).name)
+        raw = Path(argv[-1]).name == "elaborate.ys"
+        graph_cells = dict(cells)
+        if not raw and damage in {"short_normalized", "foreign_register"}:
+            removed = graph_cells.pop("other")
+            if damage == "foreign_register":
+                graph_cells["other_instance"] = removed
+        graph = {"modules": {"unit_chip": {"ports": native_ports, "cells": graph_cells, "netnames": {}}}}
+        (self.directory / ("graph_raw.json" if raw else "graph.json")).write_text(json.dumps(graph))
+        return SimpleNamespace(returncode=0)
+
+    pad = SimpleNamespace(id="cell", args=["opaque_pad"], children=[])
+    library = SimpleNamespace(id="library", children=[pad])
+    monkeypatch.setitem(sys.modules, "libparse",
+                        SimpleNamespace(LibertyParser=lambda _: SimpleNamespace(ast=library)))
+    monkeypatch.setattr(Commands, "run", provide_graph)
+    routed = tmp_path / "routed.v"
+    routed.write_text("module unit_chip;\n  opaque_pad p (.PAD(datum), .Y(pin));\nendmodule\n")
+    liberty = tmp_path / "pads.lib"
+    liberty.write_text("library(example) {}\n")
+    result = execute(tmp_path, tmp_path / "reports", {"adapter": "implemented_cdc"},
+                     {"delivery_target": "gds"}, state={"nl": str(routed)},
+                     config={"DESIGN_NAME": "unit_chip", "PAD_LIBS": [str(liberty)]})
+    assert commands_run == ["elaborate.ys", "normalize.ys"], result
+    verdict = result["metrics"].get("new_unexplained_crossings")
+    assert verdict == (1 if unsafe else 0 if damage == "none" else None), result

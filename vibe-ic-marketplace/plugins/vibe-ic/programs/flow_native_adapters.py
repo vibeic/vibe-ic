@@ -183,57 +183,52 @@ def inputs(project, tool):
     return RTLInputs(files or produced, selected, parameters)
 
 
-def declared_async_input_ports(project, netlist) -> dict:
+def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     """Read Phase 1 asynchronous declarations for the selected native top."""
     from _specrtl_common import _norm_dir
-    from l_doc_consumer_contract import l_doc_fields
+    from l_doc_consumer_contract import L9_INTERFACE, generated_docs_dir, read_l9_interface
 
-    path = Path(project) / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    path = chip_l9 if chip_l9 is not None else generated_docs_dir(Path(project)) / L9_INTERFACE
     design_input = any((project / root).is_dir() for root in ("input", "phase1/input_doc", "input_doc"))
     problem = None
     rows = {}
 
-    def unique_members(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"duplicate JSON member {key!r}")
-            result[key] = value
-        return result
-
-    def invalid_constant(value):
-        raise ValueError(f"invalid JSON constant {value}")
-
     try:
-        if path.exists() or design_input:
-            body = json.loads(path.read_text(), object_pairs_hook=unique_members,
-                              parse_constant=invalid_constant)
-            if not isinstance(body, dict):
-                raise ValueError("expected an object")
-            nested = body.get("fields")
-            if isinstance(nested, dict) and {"top_module", "top_ports", "ports"} & body.keys() & nested.keys():
-                raise ValueError("duplicate L9 interface fields")
-            fields = l_doc_fields(body)
+        if chip_l9 is not None or path.exists() or design_input:
+            if chip_l9 is not None and not path.resolve().is_relative_to(Path(project).resolve()):
+                raise ValueError("L9 is outside this project")
+            fields = read_l9_interface(path)
             row_list = fields.get("top_ports", fields.get("ports"))
             hint = fields.get("top_module")
-            if not design_input and fields.keys() == {"top_module"} and isinstance(hint, str) and hint:
+            if chip_l9 is None and not design_input and fields.keys() == {"top_module"} and isinstance(hint, str) and hint:
                 # A standalone implemented run can have a logical-top hint
                 # without a Phase 1 timing-class document.
                 return {"file": str(path), "ports": {}, "undeclared": [], "problem": None}
-            if fields.get("top_module") not in (None, netlist.top):
-                raise ValueError(f"top module {fields['top_module']!r} is not {netlist.top!r}")
+            if hint != netlist.top:
+                if hint is not None:
+                    raise ValueError(f"top module {hint!r} is not {netlist.top!r}")
+                if chip_l9 is not None:
+                    problem = "missing chip top module"
             if not isinstance(row_list, list) or not row_list:
                 raise ValueError("missing or empty top port list")
             for port in row_list:
                 name = port.get("name") if isinstance(port, dict) else None
                 if not isinstance(name, str) or not name or name in rows:
                     problem = problem or f"missing or duplicate port name {name!r}"
-                    continue
+                    if (chip_l9 is None or not isinstance(name, str) or name not in rows
+                            or port.get("timing_class") != "asynchronous"):
+                        continue
                 sources = port.get("timing_class_sources")
                 if port.get("timing_class") == "asynchronous" and not (isinstance(sources, list) and sources):
                     problem = problem or f"missing or invalid timing-class sources for {name!r}"
                     continue
                 rows[name] = port
+            if chip_l9 is not None:
+                shape = {name: (_norm_dir(str(row.get("direction") or "")), row.get("width"))
+                         for name, row in rows.items()}
+                if (shape != {name: (direction, len(bits)) for name, (direction, bits) in netlist.ports.items()}
+                        or any(type(width) is not int for _, width in shape.values())):
+                    problem = problem or "incomplete chip top port list"
     except (OSError, ValueError) as exc:
         problem = str(exc)
 
@@ -252,10 +247,13 @@ def declared_async_input_ports(project, netlist) -> dict:
                   and _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
                   in {"input", "inout"}]
     return {"file": str(path) if path.is_file() else None, "ports": ports,
-            "undeclared": undeclared, "problem": problem}
+            "undeclared": undeclared, "problem": problem,
+            **({"classified": {name for name, row in rows.items()
+                                if name in native_inputs and row.get("timing_class")}}
+               if chip_l9 is not None else {})}
 
 
-def cdc(project, directory, tool, commands, *, state=None, config=None):
+def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=None):
     import _cdc_netlist as native
     from cdc_async_input_check import is_probable_async_port
     config = config or {}
@@ -266,6 +264,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         return commands.result(detail="Produced RTL and the declared top module are required.")
     raw, graph = directory / "graph_raw.json", directory / "graph.json"
     script = directory / "elaborate.ys"
+    pad_types = set()
     if implemented:
         import fnmatch
         from lec_post_layout_check import _NETLIST_MODULE_RE
@@ -348,6 +347,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                                 ports.append(f"{bits[0][1].lower()} [{hi}:{lo}] \\{name} ")
                             pad_stubs[master] = f"(* blackbox *) module \\{master} (" + ", ".join(ports) + "); endmodule"
                             defined.add(master)
+        if chip_l9 is not None:
+            pad_types = set(pad_stubs).union(*(cell_rosters.get(path, ()) for path in pad_liberty))
         stubs = missing_empty_cell_stubs(text, used - defined, "")
         models = []
         if stubs or pad_stubs:
@@ -356,7 +357,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 *(f"module {name} (); endmodule" for name in stubs)]) + "\n")
             models.append("read_verilog -lib " + _word(physical))
         script.write_text("\n".join([
-            *["read_liberty" + (" -lib" if path in pad_liberty else "")
+            *["read_liberty" + (" -lib" if path in pad_liberty and chip_l9 is None else "")
               + " -ignore_miss_func -ignore_miss_dir " + _word(path) for path in liberty],
             *models,
             "read_verilog -sv " + _word(netlist), "hierarchy -check -top " + top,
@@ -379,7 +380,21 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     crossing, reset = {}, {}
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
                             register_names=not implemented)
-    declared = declared_async_input_ports(project, netlist)
+    declared = declared_async_input_ports(project, netlist, chip_l9=chip_l9)
+    if chip_l9 is not None:
+        try:
+            elaborated = native.load(raw, top)
+        except (native.Refusal, AttributeError, KeyError, TypeError, ValueError) as exc:
+            declared["problem"] = declared["problem"] or str(exc)
+        else:
+            registers = {(flop.name, len(flop.q)) for flop in netlist.flops}
+            if registers != {(flop.name, len(flop.q)) for flop in elaborated.flops}:
+                declared["problem"] = declared["problem"] or "CDC graph normalization changed registers"
+        classified_bits = {bit for name in declared["classified"] for bit in netlist.ports[name][1]}
+        opaque_bits = {bit for cell in netlist.cells.values() if cell["type"] in pad_types
+                       for bits in cell["connections"].values() for bit in bits}
+        if classified_bits & opaque_bits:
+            declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
     # Disclosed, not judged: data inputs (not clock/reset roots) with no class.
     roots = {netlist.root(f.clk) for f in netlist.flops} | \
         {netlist.root(f.arst) for f in netlist.flops if f.arst is not None}
@@ -406,6 +421,9 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                         netlist, declared["ports"], rejected=rejected) if complete else [],
                     "rejected": rejected, "undeclared_timing_class": undeclared}
     if declared["problem"]:
+        if chip_l9 is not None:
+            async_inputs["traversal_complete"] = False
+            async_inputs["synchronisers"] = []
         async_inputs["declaration_problem"] = declared["problem"]
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
@@ -1945,7 +1963,11 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return getattr(flow_native_verification, tool["adapter"])(
             project, work, tool, commands, state=state, config=config or {})
     if tool.get("adapter") in {"implemented_cdc", "cdc"}:
-        return cdc(project, work, tool, commands, state=state, config=config or {})
+        from l_doc_consumer_contract import L9_INTERFACE
+        chip_l9 = (project / "work/flow/chip" / L9_INTERFACE
+                   if tool["adapter"] == "implemented_cdc"
+                   and route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"} else None)
+        return cdc(project, work, tool, commands, state=state, config=config or {}, chip_l9=chip_l9)
     adapter = ADAPTERS.get(tool.get("adapter"))
     if adapter is None:
         return commands.result(detail=f"No native adapter for {tool.get('adapter')!r}.")
