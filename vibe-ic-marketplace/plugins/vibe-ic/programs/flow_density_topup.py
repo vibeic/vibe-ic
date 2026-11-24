@@ -43,20 +43,17 @@ _MAGIC_DENSITY_TOTAL = re.compile(r"Done! Density violations: (0|[1-9]\d*)")
 _MAGIC_DENSITY_INPUT = "Running density checks on file "
 
 
-class _NativeDensityTotalMismatch(ValueError):
-    def __init__(self, findings, total):
-        super().__init__("native density violation total disagrees with the detailed findings")
-        self.observed = max(findings, total)
+class _IncompleteNativeDensity(ValueError):
+    def __init__(self, message, observed):
+        super().__init__(message)
+        self.observed = observed
 
 
 def _magic_density_count(text, pdk, *, source=None):
     try:
         return len(_magic_density_findings(text, pdk, source=source))
-    except _NativeDensityTotalMismatch as error:
-        # The original limit is zero. Keep a native positive witness when the
-        # details and total disagree, but do not use the details to guide fill.
-        return error.observed
-    except ValueError:
+    except ValueError as error:
+        observed = error.observed if isinstance(error, _IncompleteNativeDensity) else 0
         # The upgraded helper's positive total still violates the limit when a
         # detail record is damaged. Only retain it for the named current input.
         if pdk == "sky130A" and source is not None:
@@ -69,8 +66,9 @@ def _magic_density_count(text, pdk, *, source=None):
                     if match is None:
                         break
                     totals.append(int(match[1]))
-                if max(totals, default=0) > 0:
-                    return max(totals)
+                observed = max([observed, *totals])
+        if observed:
+            return observed
         raise
 
 
@@ -121,16 +119,22 @@ def _magic_density_findings(text, pdk, *, source=None):
         expected_grid = tuple(dimensions)
     rows = iter(line for line in lines[header_index + 1:] if line.strip())
     line = next(rows, "")
+    findings = []
+
+    def reject(message):
+        # Only a finding read from the current absolute input is attributable
+        # when the report ends before its independent terminal total.
+        if with_total and source is not None and findings:
+            raise _IncompleteNativeDensity(message, len(findings))
+        raise ValueError(message)
 
     def read(pattern):
         nonlocal line
         match = re.fullmatch(pattern, line)
         if not match:
-            raise ValueError("unexpected native density record")
+            reject("unexpected native density record")
         line = next(rows, "")
         return match
-
-    findings = []
 
     def finding(layer, tile):
         if not line.startswith("***Error:"):
@@ -152,15 +156,15 @@ def _magic_density_findings(text, pdk, *, source=None):
             finding(layer, tile)
         if tiles is None:
             if len(set(observed)) != len(observed):
-                raise ValueError("duplicate native density tiles")
+                reject("duplicate native density tiles")
             width = max(x for x, _ in observed) + 1
             height = max(y for _, y in observed) + 1
             if len(observed) != width * height or (
                     expected_grid is not None and (width, height) != expected_grid):
-                raise ValueError("incomplete native density tile grid")
+                reject("incomplete native density tile grid")
             tiles = observed
         elif observed != tiles:
-            raise ValueError("inconsistent native density tiles")
+            reject("inconsistent native density tiles")
     read(r"Whole-chip \(global\) density results:")
     for layer in global_layers:
         read(rf"{re.escape(layer)} Density: {_MAGIC_DENSITY_NUMBER}")
@@ -172,7 +176,9 @@ def _magic_density_findings(text, pdk, *, source=None):
         if len(tail) != 1 or totals != [len(findings)]:
             observed = max(totals, default=0)
             if findings or observed:
-                raise _NativeDensityTotalMismatch(len(findings), observed)
+                raise _IncompleteNativeDensity(
+                    "native density violation total disagrees with the detailed findings",
+                    max(len(findings), observed))
             raise ValueError("missing or invalid native density total")
     else:
         read(r"Done!")

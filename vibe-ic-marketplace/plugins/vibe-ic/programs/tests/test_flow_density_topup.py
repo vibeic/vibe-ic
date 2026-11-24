@@ -214,6 +214,29 @@ def test_magic_resolves_the_native_footer_before_publishing_zero(driver):
     assert metrics == {density.MAGIC_METRIC: 0}
 
 
+def test_truncated_density_report_preserves_only_current_observed_violations(driver):
+    step, state, write_report = driver
+    global_header = "Whole-chip (global) density results:"
+    truncated = native_density_report(2).split(global_header)[0]
+    write_report(truncated, absolute_source=True)
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+    layout = Path(str(views[DesignFormat.GDS]))
+    assert layout == Path(step.step_dir) / "checked" / "unit.gds"
+    with pytest.raises(ValueError, match="unexpected native density record"):
+        density._magic_density_findings(
+            (Path(step.step_dir) / "density.log").read_text(), "sky130A", source=layout)
+
+    write_report(REPORT.split(global_header)[0], absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+    foreign = layout.parent.parent / "other_project" / layout.name
+    report = f"Running density checks on file {foreign}\n{truncated}"
+    with pytest.raises(ValueError, match="does not name the current layout"):
+        density._magic_density_count(report, "sky130A", source=layout)
+
+
 @pytest.mark.parametrize("damage", [
     lambda text: text.replace("Tile (0, 0):   0.500", "Tile (0, 0):   NaN", 1),
     lambda text: text.replace("Tile (0, 0):   0.500\n", "", 1),
