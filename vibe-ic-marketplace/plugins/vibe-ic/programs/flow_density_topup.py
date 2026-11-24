@@ -47,16 +47,16 @@ class _NativeDensityTotalMismatch(ValueError):
         self.observed = max(findings, total)
 
 
-def _magic_density_count(text, pdk):
+def _magic_density_count(text, pdk, *, source=None):
     try:
-        return len(_magic_density_findings(text, pdk))
+        return len(_magic_density_findings(text, pdk, source=source))
     except _NativeDensityTotalMismatch as error:
         # The original limit is zero. Keep a native positive witness when the
         # details and total disagree, but do not use the details to guide fill.
         return error.observed
 
 
-def _magic_density_findings(text, pdk):
+def _magic_density_findings(text, pdk, *, source=None):
     """Every native finding as (section, comparison, percent, tile or None).
 
     The tile is the stepped window the helper reported the finding after;
@@ -82,7 +82,15 @@ def _magic_density_findings(text, pdk):
     if any(line.lstrip().startswith("***Error:") for line in lines[:header_index]):
         raise ValueError("native finding before stepped density header")
     expected_grid = None
+    with_total = False
     if pdk == "sky130A":
+        prefix = "Running density checks on file "
+        inputs = [line[len(prefix):] for line in lines[:header_index] if line.startswith(prefix)]
+        if source is not None and inputs not in ([source.name], [str(source.absolute())]):
+            raise ValueError("native density report does not name the current layout")
+        # The upgraded helper records the absolute input when asked for a total.
+        # The installed legacy helper ignores the option and echoes the basename.
+        with_total = len(inputs) == 1 and Path(inputs[0]).is_absolute()
         dimensions = []
         for axis in ("XTILES", "YTILES"):
             records = [line.strip().partition(":")[2].strip() for line in lines[:header_index]
@@ -139,27 +147,36 @@ def _magic_density_findings(text, pdk):
     for layer in global_layers:
         read(rf"{re.escape(layer)} Density: {_MAGIC_DENSITY_NUMBER}")
         finding(layer, None)
-    total = None
-    if pdk == "sky130A" and line.startswith("Density violations:"):
-        total = int(read(r"Density violations: (0|[1-9]\d*)")[1])
-    read(r"Done!")
-    if line:
-        raise ValueError("records after native density completion")
-    if total is not None and total != len(findings):
-        raise _NativeDensityTotalMismatch(len(findings), total)
+    if with_total:
+        tail = [line, *rows]
+        totals = [int(match[1]) for record in tail
+                  if (match := re.fullmatch(r"Done! Density violations: (0|[1-9]\d*)", record))]
+        if len(tail) != 1 or totals != [len(findings)]:
+            observed = max(totals, default=0)
+            if findings or observed:
+                raise _NativeDensityTotalMismatch(len(findings), observed)
+            raise ValueError("missing or invalid native density total")
+    else:
+        read(r"Done!")
+        if line:
+            raise ValueError("records after native density completion")
     return findings
 
 
 def check_magic_density(step, source, report, environment, **kwargs):
     helper = magic_helpers(step.config, "check_density.py") / "check_density.py"
+    pdk = step.config.get("PDK")
+    command = ["python3", str(helper.resolve()), source.name]
+    if pdk == "sky130A":
+        command.append("-report-total")
     report.unlink(missing_ok=True)
     result = step.run_subprocess(
-        ["python3", str(helper.resolve()), source.name],
+        command,
         log_to=report, env=environment, **{**kwargs, "cwd": str(source.parent), "check": False})
     try:
         if result["returncode"]:
             raise ValueError("PDK density helper failed")
-        count = _magic_density_count(report.read_text(), step.config.get("PDK"))
+        count = _magic_density_count(report.read_text(), pdk, source=source)
     except (OSError, ValueError) as exc:
         raise StepException("NOT_MEASURED: native Magic density report is incomplete or unmeasured") from exc
     return {MAGIC_METRIC: count}
@@ -476,7 +493,7 @@ class DensityTopUp(Density):
         topped up from the PDK's declared rules, so the generator's result
         stands as measured."""
         layer_map, tech = self.config.get("KLAYOUT_DEF_LAYER_MAP"), self.config.get("TECH_LEFS") or {}
-        findings = _magic_density_findings(report.read_text(), self.config.get("PDK"))
+        findings = _magic_density_findings(report.read_text(), self.config.get("PDK"), source=filled)
         if not layer_map or not tech or state_in.get(DesignFormat.ODB) is None:
             return None
         techlef = "\n".join(Path(str(path)).read_text() for path in tech.values())

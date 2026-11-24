@@ -102,13 +102,14 @@ def driver(tmp_path):
                     result.check_returncode()
                 return {"returncode": result.returncode}
 
-    def check_report(report, exit_code=0):
+    def check_report(report, exit_code=0, *, absolute_source=False):
         (helpers / "check_density.py").write_text(
             "import pathlib, sys\n"
-            "assert len(sys.argv) == 2\n"
+            "assert len(sys.argv) == 3 and sys.argv[2] == '-report-total'\n"
             "source = pathlib.Path(sys.argv[1])\n"
             "assert source.name == 'unit.gds' and not source.is_absolute()\n"
             "assert source.read_bytes() == (b'layout' if source.is_symlink() else b'layoutpattern')\n"
+            f"print('Running density checks on file', source.absolute() if {absolute_source!r} else source)\n"
             f"print({report!r})\n"
             f"sys.exit({exit_code})\n")
 
@@ -178,21 +179,39 @@ def test_magic_clean_report_produces_magic_zero(driver):
     assert metrics == {"magic__density_error__count": 0}
 
 
-def test_sky130_reconciles_native_density_total():
+def test_sky130_reconciles_native_density_total(tmp_path):
+    layout = tmp_path / "current" / "unit.gds"
+    header = f"Running density checks on file {layout}\n"
     report = native_density_report(2)
     finding = "***Error:  FOM Density < 33%\n"
-    footer = "Density violations: 2\nDone!\n"
-    assert density._magic_density_count(report + footer, "sky130A") == 2
-    assert density._magic_density_count(REPORT + "Density violations: 0\nDone!\n", "sky130A") == 0
+    footer = "Done! Density violations: 2\n"
+    clean = "Done! Density violations: 0\n"
+    assert density._magic_density_count(header + report + footer, "sky130A", source=layout) == 2
+    assert density._magic_density_count(header + REPORT + clean, "sky130A", source=layout) == 0
     for omitted in (1, 2):
-        damaged = report.replace(finding, "", omitted) + footer
-        assert density._magic_density_count(damaged, "sky130A") == 2
+        damaged = header + report.replace(finding, "", omitted) + footer
+        assert density._magic_density_count(damaged, "sky130A", source=layout) == 2
         with pytest.raises(ValueError, match="violation total disagrees"):
-            density._magic_density_findings(damaged, "sky130A")
-    assert density._magic_density_count(report + "Density violations: 0\nDone!\n", "sky130A") == 2
-    for bad_footer in ("Density violations: NaN\n", "Density violations: 2\nDensity violations: 2\n"):
-        with pytest.raises(ValueError, match="unexpected native density record"):
-            density._magic_density_count(report + bad_footer + "Done!\n", "sky130A")
+            density._magic_density_findings(damaged, "sky130A", source=layout)
+    for bad_footer in ("", "Done!\n", "Done! Density violations: NaN\n", clean + clean):
+        with pytest.raises(ValueError, match="missing or invalid native density total"):
+            density._magic_density_count(header + REPORT + bad_footer, "sky130A", source=layout)
+        assert density._magic_density_count(header + report + bad_footer, "sky130A", source=layout) == 2
+    for duplicate in (clean + footer, footer + clean):
+        assert density._magic_density_count(header + REPORT + duplicate, "sky130A", source=layout) == 2
+    for bad_header in ("", header + header, header.replace("/current/", "/foreign/")):
+        with pytest.raises(ValueError, match="does not name the current layout"):
+            density._magic_density_count(bad_header + REPORT + clean, "sky130A", source=layout)
+
+
+def test_magic_resolves_the_native_footer_before_publishing_zero(driver):
+    step, state, write_report = driver
+    write_report(REPORT + "Done!\n", absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+    write_report(REPORT + "Done! Density violations: 0\n", absolute_source=True)
+    _, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 0}
 
 
 @pytest.mark.parametrize("missing", ["PDK_ROOT", "check_density.py"])
@@ -600,6 +619,7 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
     (helpers / "check_density.py").write_text(
         "import pathlib, sys\n"
+        "print('Running density checks on file', sys.argv[1])\n"
         "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
         f"print({metal_report({('MET2', (1, 0))})!r} if data == b'layoutpattern' else {metal_report(set())!r})\n")
     monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
