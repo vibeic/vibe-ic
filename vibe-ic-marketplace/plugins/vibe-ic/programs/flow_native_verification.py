@@ -205,7 +205,7 @@ def skipped_conditioned_timing_checks(transcript):
             "declarations": [f"{name}:{line} {check}" for name, line, check in sorted(set(found))]}
 
 
-_TIMING_CHECK_LIMIT = re.compile(r"\(\s*(?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL)\b")
+_TIMING_CHECK_LIMIT = re.compile(r"\(\s*(?:SETUPHOLD|SETUP|HOLD|RECREM|RECOVERY|REMOVAL|WIDTH|PERIOD)\b")
 _TIMING_CHECK_SUMMARY = re.compile(r"^TCHK SUMMARY: built=(\d+) executed=(\d+)(?: retained=(\d+))?$", re.M)
 
 
@@ -2108,7 +2108,10 @@ def gls(project, directory, tool, commands, *, state, config):
                                               compile_failed=bool(row.get("compile_exit_code")))
                 if reason := coverage.get("reason"):
                     row["reason"] = reason
-                    if status == "PASS" and enforce_timing_coverage:
+                    if status == "PASS" and enforce_timing_coverage and (
+                        reason == "gls_timing_checks_skipped"
+                        or (coverage["built"] and coverage["executed"] == 0)
+                    ):
                         status = "NOT_MEASURED"
                 row["dynamic_timing_checks"] = coverage
                 row.setdefault("synchroniser_first_stage", {"applied": False})
