@@ -980,20 +980,72 @@ def _identifier(name: str) -> str:
     return name if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9$]*", name) else "\\" + name.lstrip("\\") + " "
 
 
+def _package_ports(ports, chosen, library):
+    # Receiver bonds follow the direction of the pad model's terminal.
+    bidirectional = {entry["port"] for entry in chosen.values() if entry.get("core_pin")
+                     and library["cells"][entry["master"]][entry["terminal"]]["direction"] == "inout"}
+    return [{**port, "direction": "inout"}
+            if port["direction"] == "input" and bidirectional.intersection(_bits(port)) else port
+            for port in ports]
+
+
+def _publish_chip_l9(project, destination, core, top, core_ports, package_ports):
+    from _atomic_artefact import write_json
+    from _specrtl_common import _norm_dir
+    from l_doc_consumer_contract import L9_INTERFACE, generated_docs_dir, read_l9_interface
+
+    source = generated_docs_dir(project) / L9_INTERFACE
+    try:
+        if not source.resolve().is_relative_to(project):
+            raise ValueError("L9 is outside this project")
+        fields = read_l9_interface(source)
+    except (OSError, ValueError):
+        fields = {}
+    declared = fields.get("top_ports", fields.get("ports"))
+    alternatives = [fields[key] for key in ("ports", "top_module_pins")
+                    if key in fields and fields[key] != declared]
+    if alternatives:
+        # A disagreeing alias cannot establish a complete interface. Keep any
+        # async declaration so the existing walker can still report a violation.
+        declared = list(declared) if isinstance(declared, list) else []
+        declared.extend(row for alternative in alternatives if isinstance(alternative, list)
+                        for row in alternative if isinstance(row, dict)
+                        and row.get("timing_class") == "asynchronous" and row not in declared)
+    package = {port["name"]: port for port in package_ports}
+    logical = {port["name"]: port for port in core_ports}
+    rows = []
+    logical_top = fields.get("top_module")
+    if logical_top in (None, core) and isinstance(declared, list) and declared:
+        for row in declared:
+            name = row.get("name") if isinstance(row, dict) else None
+            if isinstance(name, str) and name in package:
+                original = logical.get(name, package[name])
+                direction = _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
+                if direction == original["direction"]:
+                    row = {**row, "direction": package[name]["direction"]}
+            rows.append(row)
+        present = {row.get("name") for row in rows
+                   if isinstance(row, dict) and isinstance(row.get("name"), str)}
+        rows.extend(port for name, port in package.items() if name not in logical and name not in present)
+    publication = {"schema_version": 2, "doc_class": "integration_spec",
+                   "top_module": top if logical_top == core and not alternatives else None,
+                   "top_ports": rows}
+    # Replace the prior publication, including after a failed declaration read.
+    write_json(destination / L9_INTERFACE, publication)
+    return publication
+
+
 def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict,
-             supplies: list[str], native: dict, library: dict, *, test_ports=()) -> str:
-    chip_ports = [*ports, *test_ports]
+             supplies: list[str], native: dict, library: dict, *, test_ports=(), chip_ports=None) -> str:
+    if chip_ports is None:
+        chip_ports = _package_ports([*ports, *test_ports], chosen, library)
     ties = {}
     for level, key in ((1, "SYNTH_TIEHI_CELL"), (0, "SYNTH_TIELO_CELL")):
         master, pin = str(_required(native, key)).rsplit("/", 1)
         ties[level] = {"master": master, "pin": pin}
     aux, used = electrical._auxiliary_pin_signal_connections(chosen, ties)
     ranges = lambda port: f"[{port['msb']}:{port['lsb']}] " if port["indexed"] else ""
-    # Receiver ports must accept the pad model's bidirectional connection.
-    # Logical outputs stay outputs; they have no external timing driver.
-    bidirectional = {entry["port"] for entry in chosen.values() if entry.get("core_pin")
-                     and library["cells"][entry["master"]][entry["terminal"]]["direction"] == "inout"}
-    declarations = [f"    {'inout' if port['direction'] == 'input' and bidirectional.intersection(_bits(port)) else port['direction']} wire "
+    declarations = [f"    {port['direction']} wire "
                     f"{ranges(port)}{_identifier(port['name'])}" for port in chip_ports]
     declarations += [f"    inout wire {_identifier(name)}" for name in supplies]
     lines = [f"module {_identifier(top)} (", ",\n".join(declarations), ");"]
@@ -1312,7 +1364,7 @@ def _platform_fanout_default(project: Path, core_config: dict[str, Any]):
     return native_defaults(owner.config).get("MAX_FANOUT_CONSTRAINT")
 
 
-def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dict[str, Any]:
+def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None) -> dict[str, Any]:
     """Return a native Chip config, with all generated inputs under work/flow/chip."""
     project = Path(project).resolve()
     destination = project / "work/flow/chip"
@@ -1350,8 +1402,9 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     die, core, geometry = _floorplan(native, chosen, ordered, library, area, placement, pdn_settings)
     top = core_config["DESIGN_NAME"] + "_chip"
     wrapper = destination / "wrapper.v"
+    chip_ports = _package_ports(ports, chosen, library)
     wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, core_ports, chosen, ordered,
-                                supplies, native, library, test_ports=test_ports))
+                                supplies, native, library, chip_ports=chip_ports))
     sdc = destination / "constraints.sdc"
     sdc_config = {**native, **core_config}
     sdc_declared = set(core_config)
@@ -1465,4 +1518,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               ]}
     (destination / "preparation.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     (destination / "config.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
+    interface = _publish_chip_l9(project, destination, core_config["DESIGN_NAME"], top, core_ports, chip_ports)
+    if on_chip_l9 is not None:
+        on_chip_l9(interface)
     return result

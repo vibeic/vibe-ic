@@ -149,6 +149,32 @@ def l_doc_fields(doc: Optional[dict]) -> dict:
     return doc
 
 
+L9_INTERFACE = "L9_INTEGRATION_SPEC.json"
+
+
+def read_l9_interface(path: Path) -> dict:
+    """Read the L9 interface without silently choosing between duplicate fields."""
+    def unique_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON member {key!r}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"invalid JSON constant {value}")
+
+    body = json.loads(path.read_text(), object_pairs_hook=unique_members,
+                      parse_constant=invalid_constant)
+    if not isinstance(body, dict):
+        raise ValueError("expected an object")
+    nested = body.get("fields")
+    if isinstance(nested, dict) and {"top_module", "top_ports", "ports"} & body.keys() & nested.keys():
+        raise ValueError("duplicate L9 interface fields")
+    return l_doc_fields(body)
+
+
 # --------------------------------------------------------------------------
 # L9's top-level port contract — ONE accessor, because there are FOUR keys.
 #

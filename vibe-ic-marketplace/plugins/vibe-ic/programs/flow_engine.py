@@ -544,12 +544,16 @@ class NativeChain:
         self.pdk = pdk
         self.owner = self.state = self.toolbox = None
         self.config: dict = {}
+        self.chip_l9: dict | None = None
         self.preparation_runs: list[dict] = []
         self.preparation_accounted = 0
         self.initialization_error: Exception | None = None
 
     def observe_preparation(self, run):
         self.preparation_runs.append(run)
+
+    def accept_chip_l9(self, interface: dict):
+        self.chip_l9 = interface
 
     def initialize(self):
         if self.initialization_error is not None:
@@ -562,7 +566,8 @@ class NativeChain:
         kind = "Chip" if self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
-                              **({"on_tool_run": self.observe_preparation} if kind == "Chip" else {}))
+                              **({"on_tool_run": self.observe_preparation,
+                                  "on_chip_l9": self.accept_chip_l9} if kind == "Chip" else {}))
         from flow_native_adapters import container_cpus
         os.environ["_OPENLANE_MAX_CORES"] = str(min(8, container_cpus()))
         self.owner = create_native_flow(kind, config, design_dir=str(self.project),
@@ -1679,7 +1684,11 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     "status": "NOT_MEASURED", "detail": refusal}])
             else:
                 try:
-                    native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
+                    adapter_inputs = {}
+                    if tool["adapter"] == "implemented_cdc" and chain.chip_l9 is not None:
+                        adapter_inputs["chip_l9"] = chain.chip_l9
+                    native = ToolResult(**execute(project, directory, tool, route, state=chain.state,
+                                                  config=chain.config, **adapter_inputs))
                 except Stalled as exc:
                     native = stalled_result(exc)
                 if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
