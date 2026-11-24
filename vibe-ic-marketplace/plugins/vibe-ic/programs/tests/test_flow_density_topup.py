@@ -481,6 +481,17 @@ def test_native_findings_keep_section_floor_and_window():
     assert density._magic_density_count(text, "sky130A") == 3
 
 
+def test_density_rejects_the_same_missing_interior_tile_in_every_layer():
+    text = metal_report({("MET2", (1, 0))})
+    short = text.replace("total tiles = 3", "total tiles = 2").replace(
+        "Tile (1, 0):   0.330\n***Error:  MET2 Density < 35%\n", "").replace(
+        "Tile (1, 0):   0.500\n", "")
+
+    assert density._magic_density_count(text, "sky130A") == 1
+    with pytest.raises(ValueError, match="incomplete native density tile grid"):
+        density._magic_density_count(short, "sky130A")
+
+
 def test_techlef_fill_rules_read_minimum_width_area_spacing_and_density_window():
     rules = density.techlef_fill_rules(SKY130_LIKE_TLEF)
     assert rules["met1"] == {"width_um": 0.14, "area_um2": 0.083, "space_um": 0.14,

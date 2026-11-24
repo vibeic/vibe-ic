@@ -96,11 +96,17 @@ def _magic_density_findings(text, pdk):
         read(rf"{re.escape(layer)} Density:")
         observed = []
         for _ in range(int(header[1])):
-            observed.append(read(rf"Tile \((\d+), (\d+)\): +{_MAGIC_DENSITY_NUMBER}").groups())
-            finding(layer, tuple(int(v) for v in observed[-1]))
+            x, y = read(rf"Tile \((\d+), (\d+)\): +{_MAGIC_DENSITY_NUMBER}").groups()
+            tile = (int(x), int(y))
+            observed.append(tile)
+            finding(layer, tile)
         if tiles is None:
             if len(set(observed)) != len(observed):
                 raise ValueError("duplicate native density tiles")
+            width = max(x for x, _ in observed) + 1
+            height = max(y for _, y in observed) + 1
+            if len(observed) != width * height:
+                raise ValueError("incomplete native density tile grid")
             tiles = observed
         elif observed != tiles:
             raise ValueError("inconsistent native density tiles")
