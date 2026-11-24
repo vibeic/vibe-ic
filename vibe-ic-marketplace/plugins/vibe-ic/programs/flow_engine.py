@@ -19,11 +19,15 @@ import subprocess
 import sys
 import time
 from typing import Any
+from uuid import uuid4
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
 from _progress_run import Stalled
-from flow_engine_evidence import bound_files, evidence_summary, milestone_readiness, rtl_inputs
+from flow_engine_evidence import (
+    acceptance_status, bound_files, diagnostic_path, diagnostic_report, diagnostic_rows, evidence_summary,
+    milestone_readiness, rtl_inputs,
+)
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -1135,7 +1139,7 @@ def preverified_drc_disclosure(metrics, config) -> str:
 
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
-                previous=None, workload_result=None, selection=None):
+                previous=None, workload_result=None, selection=None, diagnostic=False):
     finishing = time.perf_counter()
     directory = project / "steps" / row["name"]
     kind = tool["kind"]
@@ -1307,11 +1311,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                       approved_waivers=native.metrics.get("approved_waivers", []),
                       native_result={"status": status, "metrics": observed,
                                      "native_steps": native.native_steps, "tool_exit_code": native.exit_code})
-    if row["name"] == "design_release" and result["status"] != "FAIL":
+    if not diagnostic and row["name"] == "design_release" and result["status"] != "FAIL":
         verdict, reason = release_dependency_verdict(project, row, selection)
         if verdict:
             result.update(status=verdict, detail=(result["detail"] + " " + reason).strip())
-    if row["name"] == "design_release" and tool.get("destination"):
+    if not diagnostic and row["name"] == "design_release" and tool.get("destination"):
         from signoff_waivers import release_record
         destination = project / tool["destination"]
         gds = destination / (config.get("DESIGN_NAME", "") + ".gds")
@@ -1356,10 +1360,83 @@ def keep_author_failure(directory: Path) -> None:
             shutil.copyfile(source, destination / source.name)
 
 
+def read_known_fails(path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate known-fail registry key {key!r}.")
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(), object_pairs_hook=unique_object) or {}
+
+
+def diagnostic_project(project):
+    # A sibling stays outside formal tools' recursive project searches.
+    root = project.parent / ".flow-diagnostics"
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink():
+        raise ValueError("The diagnostic run directory must not be a symbolic link.")
+    # This is a project results directory. The execution scratch is removed on exit.
+    destination = root / f"{project.name}-{uuid4().hex}"
+    destination.mkdir(mode=0o700)
+    # Copy design inputs and the authored RTL seed. Native outputs, State, and
+    # cached reports from the source project cannot seed this run.
+    for name in ("input", "input_doc", "docs", "doc", "rtl", "waivers.json",
+                 "rig_topology.json", "phase1/generated_docs", "phase2/stage1/rtl",
+                 "phase2/stage1/ai_backup_author.json", "declaration.json",
+                 "plugin_output/declaration.json", "plugin_output/declaration.provenance.json"):
+        source, target = project / name, destination / name
+        if source.is_dir():
+            shutil.copytree(source, target)
+        elif source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    return destination
+
+
+def known_fail_registry(registry, table):
+    if registry is None:
+        return {}
+    names = {row["name"] for row in table["steps"]}
+    if not isinstance(registry, dict) or not registry:
+        raise ValueError("Known fails must map step names to ticket and reason_code.")
+    for name, entry in registry.items():
+        if (name not in names or not isinstance(entry, dict)
+                or any(not isinstance(entry.get(key), str) or not entry[key].strip()
+                       for key in ("ticket", "reason_code"))):
+            raise ValueError(f"Invalid known-fail registration for {name!r}.")
+    return registry
+
+
+def measured_failure(result):
+    native_steps = [item for item in result["native_steps"]
+                    if not (item.get("native_config_disabled") or item.get("native_no_change"))]
+    return (result["status"] == "FAIL" and result["tool_ran"]
+            and (result["tool_exit_code"] is None or result["tool_exit_code"] >= 0)
+            and not any(item.get("status") == "NOT_MEASURED" or item.get("ran") is False
+                        for item in [*result["metrics"], *native_steps])
+            and (any(item["status"] == "FAIL" for item in result["metrics"])
+                 or any(item.get("status") == "FAIL" and item.get("exit_code") in (0, None)
+                        for item in native_steps)))
+
+
 def run(project: Path | str, *, table: dict | None = None, route: dict | None = None,
         from_name: str | None = None, to_name: str | None = None,
-        pdk: str | None = None, keep_temp: bool = False) -> dict:
+        pdk: str | None = None, keep_temp: bool = False, known_fails: dict | None = None) -> dict:
+    if diagnostic_path(project):
+        raise ValueError("Start from the design project, outside the diagnostic run directory.")
     project = Path(project).resolve()
+    registered = {}
+    if known_fails is not None:
+        table = table or read_json(TABLE)
+        registered = known_fail_registry(known_fails, table)
+        if from_name or to_name:
+            raise ValueError("Known-fail diagnostics require the complete Router-selected run.")
+        route = route or select_route(project)
+        project = diagnostic_project(project)
+        print(f"Diagnostic project: {project}", flush=True)
     import _runner_lock
     # One driver per project for the whole run (#498/#588): every public entry
     # reaches this function, so the lock lives here once. A child process of the
@@ -1378,7 +1455,7 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
                                    destination=project / "reports/native") as work:
             try:
                 result = _run(project, table=table, route=route,
-                              from_name=from_name, to_name=to_name, pdk=pdk)
+                              from_name=from_name, to_name=to_name, pdk=pdk, registered=registered)
             finally:
                 if work.publish() is not None:
                     vibeic_temp.relocate_project(project, work.mapping)
@@ -1398,11 +1475,13 @@ class ConcurrentRunRefused(RuntimeError):
 
 def _run(project: Path | str, *, table: dict | None = None, route: dict | None = None,
         from_name: str | None = None, to_name: str | None = None,
-        pdk: str | None = None) -> dict:
+        pdk: str | None = None, registered: dict | None = None) -> dict:
     project = Path(project).resolve()
     memory_budget_stop()  # kills before this run belong to no row of it
     table = table or read_json(TABLE)
     route = route or select_route(project)
+    diagnostic = bool(registered)
+    encountered, attempts = {}, {}
     from flow_engine_frontend import OwnerSession
     owner_route = route
     if from_name and route.get("input_contract") == "original":
@@ -1475,8 +1554,11 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
 
     def write_summary():
         nonlocal summary
-        rows = [read_json(step_root / name / "result.json") for name in sorted(results, key=positions.get)]
+        rows = [attempts[name][0] if name in attempts else read_json(step_root / name / "result.json")
+                for name in sorted(results.keys() | attempts.keys(), key=positions.get)]
         summary = {"route": route, "features": features, "feature_sources": feature_sources,
+                   **({"evidence_class": "diagnostic", "diagnostic_project": str(project),
+                       "known_fail_attempts": attempts} if diagnostic else {}),
                    "implementation_decisions": implementation_decisions,
                    "selected": len(selected), "selected_names": [row["name"] for row in selected],
                    "not_selected": [{"name": row["name"], "condition": row["when"],
@@ -1510,39 +1592,64 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         result = finish_step(project, row, tool, native, context["config"], features,
             elapsed=context["elapsed"], preparation=context["preparation"],
             previous=context.get("previous"), workload_result=workload_result,
-            selection={item["name"] for item in complete_selection})
-        try:
-            current_rtl = rtl_inputs(project)
-            measured_rtl = context["rtl_inputs"]
-            if tool.get("function") == "step_rtl_gen":
-                measured_rtl = current_rtl  # This row produces, not measures, RTL.
-            inherited = {}
-            if tool["kind"] == "native_report" and context.get("previous"):
-                prior = context["previous"].get("gate_evidence", {})
-                measured_rtl = prior.get("rtl")
-                inherited = prior.get("reports", {})
-            artifacts = bound_files(project, result["reports"])
-            if (measured_rtl is not None and measured_rtl == current_rtl
-                    and all(artifacts.get(path) == digest for path, digest in inherited.items())
-                    and (native.measured_inputs is None or all(
-                        current_rtl.get(path) == digest
-                        for path, digest in native.measured_inputs.items()))
-                    and (native.measured_reports is None or all(
-                        artifacts.get(path) == digest
-                        for path, digest in native.measured_reports.items()))):
-                result["gate_evidence"] = {"rtl": measured_rtl, "reports": artifacts,
-                                           "tool_inputs": native.measured_inputs}
-        except (OSError, ValueError, TypeError):
-            pass  # Keep the native result; no unbound row can authorize export.
-        write_json(step_root / row["name"] / "result.json", result)
+            diagnostic=diagnostic, selection={item["name"] for item in complete_selection})
+        status = result["status"]
+        registered_failure = False
+        if diagnostic:
+            result["evidence_class"] = "diagnostic"
+            result["upstream_known_fails"] = [entry for name, entry in encountered.items()
+                                               if positions[name] < positions[row["name"]]]
+            result.setdefault("native_result", {"status": status})
+            name = row["name"]
+            registered_failure = name in registered and measured_failure(result)
+            if registered_failure:
+                result["known_fail"] = encountered.setdefault(name, {
+                    "step": name, "ticket": registered[name]["ticket"],
+                    "reason_code": registered[name]["reason_code"],
+                })
+                attempts.setdefault(name, [])
+            result["status"] = acceptance_status(result)
+        else:
+            try:
+                current_rtl = rtl_inputs(project)
+                measured_rtl = context["rtl_inputs"]
+                if tool.get("function") == "step_rtl_gen":
+                    measured_rtl = current_rtl  # This row produces, not measures, RTL.
+                inherited = {}
+                if tool["kind"] == "native_report" and context.get("previous"):
+                    prior = context["previous"].get("gate_evidence", {})
+                    measured_rtl = prior.get("rtl")
+                    inherited = prior.get("reports", {})
+                artifacts = bound_files(project, result["reports"])
+                if (measured_rtl is not None and measured_rtl == current_rtl
+                        and all(artifacts.get(path) == digest for path, digest in inherited.items())
+                        and (native.measured_inputs is None or all(
+                            current_rtl.get(path) == digest
+                            for path, digest in native.measured_inputs.items()))
+                        and (native.measured_reports is None or all(
+                            artifacts.get(path) == digest
+                            for path, digest in native.measured_reports.items()))):
+                    result["gate_evidence"] = {"rtl": measured_rtl, "reports": artifacts,
+                                               "tool_inputs": native.measured_inputs}
+            except (OSError, ValueError, TypeError):
+                pass  # Keep the native result; no unbound row can authorize export.
+        result_path = step_root / row["name"] / "result.json"
+        write_json(result_path, result)
+        if row["name"] in attempts:
+            attempts[row["name"]].append(read_json(result_path))
         if row["name"] in selected_names:
             results[row["name"]] = result
         waived = f" ({result['waived_findings']} waived findings)" if result['status'] == 'PASS_WITH_WAIVERS' else ''
-        print(f"第 {positions[row['name']]} 步 {row['title']}: {result['status']}{waived}", flush=True)
+        label = f"DIAGNOSTIC {status}" if diagnostic else result["status"]
+        print(f"第 {positions[row['name']]} 步 {row['title']}: {label}{waived}", flush=True)
         write_summary()
+        return status, registered_failure
 
     def previous_result(tool):
-        return read_json(step_root / tool["from"] / "result.json")
+        item = read_json(step_root / tool["from"] / "result.json")
+        if diagnostic and tool["from"] in results:
+            return {**item, "status": item["native_result"]["status"]}
+        return item
 
     def reused_report(tool, previous):
         return ToolResult(bool(previous.get("tool_ran")), None, previous.get("native_metrics", {}),
@@ -1571,7 +1678,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                                if positions[item["name"]] < positions[row["name"]]]
                     previous = {item["name"]: read_json(step_root / item["name"] / "result.json") for item in earlier}
                     statuses = {name: (item.get("native_result", {}).get("status", "NOT_MEASURED")
-                                       if item.get("status") == "PASS_WITH_WAIVERS" else item.get("status", "NOT_MEASURED"))
+                                       if item.get("status") == "PASS_WITH_WAIVERS" or diagnostic and name in results
+                                       else item.get("status", "NOT_MEASURED"))
                                 for name, item in previous.items()}
                     path = step_root / row["name"] / "aggregate.json"
                     native = ToolResult(True, 0, {"non_passing_steps": sum(value not in {"PASS", "PASS_WITH_WAIVERS"}
@@ -1654,7 +1762,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             if kind == "aggregate" or tool["from"] in selected_names and tool["from"] not in results:
                 deferred.append(context)
                 continue
-        if row["name"] in prepared:
+        if diagnostic and tool.get("adapter") == "design_release":
+            native = ToolResult(detail="A diagnostic run does not export a release package.")
+        elif row["name"] in prepared:
             native = prepared[row["name"]][0]
         elif tool.get("function") == "step_rtl_gen":
             native = ToolResult(**owner_session.result(directory, "rtl_gen"))
@@ -1699,11 +1809,11 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         else:
             native = ToolResult(detail=tool.get("gap", "Native adapter is not available"))
         context.update(config=chain.config, elapsed=time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1])
-        publish(context, native)
-        if refresh_author and results[row["name"]]["status"] != "PASS":
+        status, registered_failure = publish(context, native)
+        if refresh_author and status != "PASS" and not registered_failure:
             print(native.detail, flush=True)
             return write_summary()
-        if row["name"] == glitch_loop.CHECK and repair_rows:
+        if row["name"] == glitch_loop.CHECK and repair_rows and not registered_failure:
             # The check named victims to repair (or an adopted design to regenerate): re-run
             # the producer from its own routed input and every selected row up to the check.
             producer_input = next((step_root / item["name"] for item in reversed(
@@ -1736,9 +1846,19 @@ def record_review(project: Path, name: str, seconds: float, finding: str | None 
 def refresh_report(project: Path) -> dict:
     path = project / "reports/flow_engine.json"
     report = read_json(path)
-    names = report.get("selected_names", [row["name"] for row in report["steps"]])
-    rows = [read_json(project / "steps" / name / "result.json") for name in names]
-    rows = [row for row in rows if row]
+    diagnostic = diagnostic_path(project) or diagnostic_report(report)
+    if diagnostic:
+        if not report:
+            raise ValueError(f"No diagnostic report at {path}.")
+        # The published snapshot is the diagnostic run's population. A previous
+        # run's result.json must not fill a hole in it.
+        rows = diagnostic_rows(report)
+    else:
+        names = report.get("selected_names", [row["name"] for row in report["steps"]])
+        rows = [read_json(project / "steps" / name / "result.json") for name in names]
+        rows = [row for row in rows if row]
+    if diagnostic:
+        report["evidence_class"] = "diagnostic"
     report.update(steps=rows, run=len(rows),
                   **{key: sum(row["status"] == value for row in rows)
                      for key, value in (("pass", "PASS"), ("pass_with_waivers", "PASS_WITH_WAIVERS"),
@@ -1754,23 +1874,26 @@ def refresh_report(project: Path) -> dict:
     return report
 
 
+_CLI_PARSER = argparse.ArgumentParser(description=__doc__)
+_COMMANDS = _CLI_PARSER.add_subparsers(dest="action", required=True)
+RUN_PARSER = _COMMANDS.add_parser("run")
+RUN_PARSER.add_argument("--project", type=Path, required=True)
+RUN_PARSER.add_argument("--from", dest="from_name")
+RUN_PARSER.add_argument("--to", dest="to_name")
+RUN_PARSER.add_argument("--pdk")
+RUN_PARSER.add_argument("--keep-temp", action="store_true")
+RUN_PARSER.add_argument("--with-known-fails", dest="known_fails", type=Path, help="JSON step registry for a diagnostic run")
+_REVIEW_PARSER = _COMMANDS.add_parser("review")
+_REVIEW_PARSER.add_argument("--project", type=Path, required=True)
+_REVIEW_PARSER.add_argument("--step", required=True)
+_REVIEW_PARSER.add_argument("--seconds", type=float, required=True)
+_REVIEW_PARSER.add_argument("--finding")
+_REPORT_PARSER = _COMMANDS.add_parser("report")
+_REPORT_PARSER.add_argument("--project", type=Path, required=True)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    command = sub.add_parser("run")
-    command.add_argument("--project", type=Path, required=True)
-    command.add_argument("--from", dest="from_name")
-    command.add_argument("--to", dest="to_name")
-    command.add_argument("--pdk")
-    command.add_argument("--keep-temp", action="store_true")
-    review = sub.add_parser("review")
-    review.add_argument("--project", type=Path, required=True)
-    review.add_argument("--step", required=True)
-    review.add_argument("--seconds", type=float, required=True)
-    review.add_argument("--finding")
-    report = sub.add_parser("report")
-    report.add_argument("--project", type=Path, required=True)
-    args = parser.parse_args()
+    args = _CLI_PARSER.parse_args()
     try:
         if args.action == "review":
             record_review(args.project, args.step, args.seconds, args.finding)
@@ -1778,11 +1901,13 @@ def main() -> int:
         if args.action == "report":
             print(json.dumps(refresh_report(args.project), default=str))
             return 0
-        result = run(args.project, from_name=args.from_name, to_name=args.to_name, pdk=args.pdk, keep_temp=args.keep_temp)
+        result = run(args.project, from_name=args.from_name, to_name=args.to_name,
+                     pdk=args.pdk, keep_temp=args.keep_temp,
+                     known_fails=read_known_fails(args.known_fails) if args.known_fails else None)
     except (ValueError, FileNotFoundError, KeyError) as exc:
         print(f"NOT_MEASURED: {exc}", file=sys.stderr)
         return 2
-    return 1 if result.get("fail") else 2 if result.get("not_measured") else 0
+    return 1 if result.get("fail") else 2 if diagnostic_report(result) or result.get("not_measured") else 0
 
 
 if __name__ == "__main__":

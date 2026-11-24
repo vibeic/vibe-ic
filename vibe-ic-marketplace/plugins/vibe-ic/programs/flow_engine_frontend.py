@@ -15,8 +15,7 @@ import vibeic_temp as tempfile
 import time
 
 
-def phase_main(argv=None, *, scope="all"):
-    """Parse the public interface shared by all phase entries."""
+def _public_parser():
     parser = argparse.ArgumentParser(description="Run the Router-selected step table.")
     parser.add_argument("project", type=Path)
     parser.add_argument("--route", choices=("ic", "ip"))
@@ -39,16 +38,25 @@ def phase_main(argv=None, *, scope="all"):
     parser.add_argument("--container")
     parser.add_argument("--from", dest="from_name")
     parser.add_argument("--to", dest="to_name")
+    parser.add_argument("--with-known-fails", dest="known_fails", type=Path, help="JSON step registry for a diagnostic run")
     parser.add_argument("--ppa-level", type=int, choices=range(5))
     parser.add_argument("--native-samples", type=int, default=150)
     parser.add_argument("--ppa", action="store_true", help="Request native tool PPA search (Level3)")
     parser.add_argument("--spool", nargs=2, type=Path, metavar=("OUTPUT", "RESULTS"))
-    args = parser.parse_args(argv)
+    return parser
+
+
+PUBLIC_PARSER = _public_parser()
+
+
+def phase_main(argv=None, *, scope="all"):
+    """Parse the public interface shared by all phase entries."""
+    args = PUBLIC_PARSER.parse_args(argv)
     if args.native_samples < 1:
-        parser.error("--native-samples must be positive")
+        PUBLIC_PARSER.error("--native-samples must be positive")
     args.scope = scope
     args.public_arguments = []
-    for action in parser._actions:
+    for action in PUBLIC_PARSER._actions:
         if action.dest in {"project", "help", "ppa_level", "ppa", "spool", "native_samples"}:
             continue
         value = getattr(args, action.dest)
@@ -569,7 +577,18 @@ def run_owner(project, route, directory, kind, *, rerun=False):
     return OwnerSession(project, route).result(directory, kind, rerun=rerun)
 
 
-def native_diagnostics(process, argv, project, require_phase2=True):
+def native_diagnostics(process, argv, project, require_phase2=True, *, parser, argv_start=0):
+    """Collect a native verdict using the invoked entry's parser and argument slice."""
+    from flow_engine_evidence import acceptance_status, diagnostic_path, diagnostic_report
+
+    try:
+        options = parser.parse_args(argv[argv_start:])
+    except (Exception, SystemExit):
+        return {"status": "NOT_MEASURED", "reason": "Could not parse the invoked runner arguments.",
+                "argv": argv, "rc": process.rc}
+    if options.known_fails is not None or diagnostic_path(project):
+        return {"status": "NOT_MEASURED", "reason": "No diagnostic engine report was supplied.",
+                "argv": argv, "rc": process.rc}
     engine_path = Path(project) / "reports/flow_engine.json"
     if engine_path.is_file():
         try:
@@ -580,7 +599,9 @@ def native_diagnostics(process, argv, project, require_phase2=True):
         if not isinstance(rows, list) or not rows:
             return {"status": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
                     "argv": argv, "rc": process.rc}
-        statuses = [row.get("status") for row in rows if isinstance(row, dict)]
+        diagnostic = diagnostic_report(engine)
+        statuses = ([acceptance_status(row, diagnostic=True) for row in rows if isinstance(row, dict)]
+                    if diagnostic else [row.get("status") for row in rows if isinstance(row, dict)])
         verdict = ("FAIL" if "FAIL" in statuses else "PASS"
                    if statuses and all(status == "PASS" for status in statuses) else "NOT_MEASURED")
         return {"status": "REPORTS_AVAILABLE", "fresh_reports": ["flow_engine.json"],
@@ -605,7 +626,11 @@ def native_diagnostics(process, argv, project, require_phase2=True):
 def run_public(args):
     """Forward the public entry's selected Router window to the native engine."""
     import flow_engine
+    from flow_engine_evidence import diagnostic_path
     from flow_ppa_variants import selected_level
+
+    if diagnostic_path(args.project):
+        raise ValueError("Start from the design project, outside the diagnostic run directory.")
     project = args.project.resolve()
     requested = getattr(args, "ppa_level", None)
     if requested is None and getattr(args, "ppa", False):
@@ -654,6 +679,11 @@ def run_public(args):
     complete = scope == "all" and not any(getattr(args, flag, False) for flag in (
         "skip_phase1", "skip_phase2", "skip_phase3", "entry_step", "exit_step", "from_name", "to_name"))
     physical = route["delivery_target"] in {"ip_hardmacro", "gds", "shippable_gds", "foundry_handoff"}
+    registry = getattr(args, "known_fails", None)
+    if registry:
+        if not complete or level:
+            raise ValueError("--with-known-fails requires a complete run at PPA level 0.")
+        engine_options["known_fails"] = flow_engine.read_known_fails(registry)
     if complete and physical and level:
         from flow_explore import explore_public
         return explore_public(project, level=level, level_source=level_source,
@@ -663,10 +693,14 @@ def run_public(args):
 
     def finish(summary):
         summary.update(ppa_level=level, ppa_level_source=level_source)
-        output = project / "reports/flow_engine.json"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
-        return 1 if summary.get("fail") else 2 if summary.get("not_measured") else 0
+        if registry:
+            output = Path(summary["diagnostic_project"]) / "reports/flow_engine.json"
+            flow_engine.write_json(output, summary)
+        else:
+            output = project / "reports/flow_engine.json"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+        return 1 if summary.get("fail") else 2 if summary.get("not_measured") or registry else 0
 
     if (scope == "all" and not any(getattr(args, flag, False)
             for flag in ("skip_phase1", "skip_phase2", "skip_phase3"))):

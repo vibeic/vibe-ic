@@ -192,11 +192,11 @@ def test_structured_route_reentry_reads_native_phase1(tmp_path, monkeypatch):
     (json.dumps({"steps": [{"name": "rtl_validate", "status": "PASS"}]}), "REPORTS_AVAILABLE"),
 ])
 def test_owner_fallback_handles_unreadable_or_incomplete_reports(tmp_path, payload, expected):
-    from flow_engine_frontend import native_diagnostics
     report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
     report.parent.mkdir(parents=True)
     report.write_text(payload)
-    result = native_diagnostics(dispatch._ProcessOutcome(0, stdout="", stderr=""), [], tmp_path)
+    argv = dispatch._solver_argv(Path("vibe_ic_one_shot_runner.py"), tmp_path, "1", "2")
+    result = dispatch._runner_diagnostics(dispatch._ProcessOutcome(0, stdout="", stderr=""), argv, tmp_path)
     assert result["status"] == expected
     if expected == "REPORTS_AVAILABLE":
         assert result["native_verdict"] == "NOT_MEASURED"
