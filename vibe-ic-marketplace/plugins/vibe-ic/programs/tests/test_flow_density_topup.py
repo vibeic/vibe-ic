@@ -22,7 +22,8 @@ import flow_engine as engine
 def native_density_report(errors=0):
     layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
     tiles = max(1, errors)
-    rows = [f"Stepped area density results (total tiles = {tiles}):",
+    rows = [f"XTILES: {tiles + 9}", "YTILES: 10",
+            f"Stepped area density results (total tiles = {tiles}):",
             "Side adjustment = 1.000", "Top adjustment = 1.000"]
     for layer in layers:
         rows.append(f"{layer} Density:")
@@ -457,7 +458,8 @@ def metal_report(failures, whole=()):
     """Native report with MET<n> findings at the given tiles."""
     layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
     tiles = [(x, 0) for x in range(3)]
-    rows = [f"Stepped area density results (total tiles = {len(tiles)}):",
+    rows = [f"XTILES: {len(tiles) + 9}", "YTILES: 10",
+            f"Stepped area density results (total tiles = {len(tiles)}):",
             "Side adjustment = 1.000", "Top adjustment = 1.000"]
     for layer in layers:
         rows.append(f"{layer} Density:")
@@ -490,6 +492,25 @@ def test_density_rejects_the_same_missing_interior_tile_in_every_layer():
     assert density._magic_density_count(text, "sky130A") == 1
     with pytest.raises(ValueError, match="incomplete native density tile grid"):
         density._magic_density_count(short, "sky130A")
+
+
+def test_density_rejects_a_missing_edge_with_a_smaller_summary_total():
+    text = metal_report({("MET2", (2, 0))})
+    short = text.replace("total tiles = 3", "total tiles = 2").replace(
+        "Tile (2, 0):   0.330\n***Error:  MET2 Density < 35%\n", "").replace(
+        "Tile (2, 0):   0.500\n", "")
+
+    assert density._magic_density_count(text, "sky130A") == 1
+    with pytest.raises(ValueError, match="incomplete native density tile grid"):
+        density._magic_density_count(short, "sky130A")
+
+
+@pytest.mark.parametrize("bad_width", ["", "XTILES: NaN\n", "XTILES: 0\n",
+                                        "XTILES: 12\nXTILES: 12\n"])
+def test_density_refuses_invalid_native_grid_dimensions(bad_width):
+    text = metal_report(set()).replace("XTILES: 12\n", bad_width)
+    with pytest.raises(ValueError, match="invalid native density tile dimensions"):
+        density._magic_density_count(text, "sky130A")
 
 
 def test_techlef_fill_rules_read_minimum_width_area_spacing_and_density_window():

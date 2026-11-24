@@ -69,6 +69,18 @@ def _magic_density_findings(text, pdk):
         raise ValueError("malformed stepped density header")
     if any(line.lstrip().startswith("***Error:") for line in lines[:header_index]):
         raise ValueError("native finding before stepped density header")
+    expected_grid = None
+    if pdk == "sky130A":
+        dimensions = []
+        for axis in ("XTILES", "YTILES"):
+            records = [line.strip().partition(":")[2].strip() for line in lines[:header_index]
+                       if line.lstrip().startswith(f"{axis}:")]
+            if len(records) != 1 or not re.fullmatch(r"[1-9]\d+", records[0]) or int(records[0]) < 10:
+                raise ValueError("invalid native density tile dimensions")
+            # The PDK helper aggregates ten Magic samples along each axis
+            # into one stepped window, starting at every complete offset.
+            dimensions.append(int(records[0]) - 9)
+        expected_grid = tuple(dimensions)
     rows = iter(line for line in lines[header_index + 1:] if line.strip())
     line = next(rows, "")
 
@@ -105,7 +117,8 @@ def _magic_density_findings(text, pdk):
                 raise ValueError("duplicate native density tiles")
             width = max(x for x, _ in observed) + 1
             height = max(y for _, y in observed) + 1
-            if len(observed) != width * height:
+            if len(observed) != width * height or (
+                    expected_grid is not None and (width, height) != expected_grid):
                 raise ValueError("incomplete native density tile grid")
             tiles = observed
         elif observed != tiles:
