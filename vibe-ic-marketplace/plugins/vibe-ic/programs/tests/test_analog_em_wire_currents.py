@@ -457,3 +457,43 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
     graded = _grade(project, result['case'])
     assert graded['workload_rule']['covers_declared_conversion'] is False, graded
     assert graded['status'] == expected, graded
+
+
+@pytest.mark.parametrize('damage', ['missing-source', 'empty-source', 'short-source', 'missing-declaration',
+                                   'nonfinite-count', 'foreign-declaration', 'other-instance'])
+@pytest.mark.parametrize('wire_scale,expected', [(1, 'NOT_MEASURED'), (20, 'FAIL')])
+def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
+    project, monkeypatch, tmp_path_factory, damage, wire_scale, expected
+):
+    fake_tools(monkeypatch, {})
+    source = put(project / 'input/docs/spec.md', DOC)
+    tb = put(project / 'phase3/analog/unit/tb_clk.sp', CLOCKED_TB)
+    out = tmp_path_factory.mktemp('em')
+    extraction = producer.extract(project, 'unit', container='c', pdk_root='/pdk', out_dir=out / 'x')
+    _fake_transient(monkeypatch, 10e-6, (3e-6, 4e-6, 0.5e-6), wire_scale=wire_scale)
+    result = producer.measure_tran(project, 'unit', extraction, testbench=tb, temperature_c=105,
+                                   workload=declared(), container='c', out_dir=out / 'tran')
+    case = result['case']
+    baseline = _grade(project, case)
+    assert baseline['status'] == ('FAIL' if wire_scale > 1 else 'PASS'), baseline
+    assert baseline['workload_rule']['covers_declared_conversion'], baseline
+    if damage == 'missing-source':
+        source.unlink()
+    elif damage == 'empty-source':
+        put(source, '')
+    elif damage == 'short-source':
+        put(source, DOC.splitlines()[0] + '\n')
+    elif damage == 'missing-declaration':
+        case.pop('workload')
+    elif damage == 'nonfinite-count':
+        case['workload']['periods'] = float('nan')
+    elif damage == 'foreign-declaration':
+        put(source.with_name('older.md'), DOC)
+        case['workload']['source'] = 'input/docs/older.md:1'
+    else:
+        case['workload']['reset'] = {**case['workload']['reset'], 'node': 'some_other_instance.rst'}
+    graded = _grade(project, case)
+    assert graded['status'] == expected, graded
+    assert not graded['workload_covered'], graded
+    if expected == 'FAIL':
+        assert graded['violations'] == baseline['violations'], graded

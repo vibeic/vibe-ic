@@ -999,30 +999,38 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         capture=NativeRaw(captures[0])
         reset_trace=None
         declared=setting.get('workload') or {}
-        if isinstance(declared.get('reset'),dict):
-            reset_trace=_reset_trace(capture,rec,outputs,declared['reset'],geometry,resolver_for=(project,block,raw))
-            for path in reset_trace[2]:consume(path)
-            reset_trace=reset_trace[:2] if reset_trace[0] is not None else None
+        executed_workload=analysis.get('workload') or {}
+        bench_text=bench_path.read_text()
+        declaration_gap=None
         try:
-            workload=transient_workload(deck_text,bench_path.read_text(),declared,
+            if declared!=executed_workload:
+                raise ValueError('case workload differs from the executed settings')
+            if isinstance(declared.get('reset'),dict):
+                reset_trace=_reset_trace(capture,rec,outputs,declared['reset'],geometry,resolver_for=(project,block,raw))
+                for path in reset_trace[2]:consume(path)
+                reset_trace=reset_trace[:2] if reset_trace[0] is not None else None
+            workload=transient_workload(deck_text,bench_text,declared,
                                         project=project,reset_trace=reset_trace)
-        except ValueError as exc:
-            return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
-                    'detail':'declared workload refused: '+str(exc)},views
+        except (OSError,ValueError) as exc:
+            declaration_gap='declared workload refused: '+str(exc)
+            workload=transient_workload(deck_text,bench_text,{'clock_source':executed_workload.get('clock_source')})
+            workload['workload_rule']['covers_workload']=False
+            workload['workload_rule']['not_covered_because'].append(declaration_gap)
         window=workload['window_s']
         producer_window=analysis.get('window_s')
         if window!=producer_window:
             rule=workload['workload_rule']
             conversion=rule.get('conversion') or {}
-            clock=workload_frame(deck_text,declared.get('clock_source'))['clock'] if conversion.get('applies') else None
-            # A logged conversion can lose its reset correspondence before grading.
+            clock=workload_frame(deck_text,executed_workload.get('clock_source'))['clock'] if (
+                conversion.get('applies') or declaration_gap) else None
+            # A logged conversion can lose its declaration or reset correspondence before grading.
             # Keep its in-deck observation for rechecking current, without granting coverage.
             if (clock and not rule['covers_declared_conversion']
                     and isinstance(producer_window,list) and len(producer_window)==2
                     and all(type(t) in (int,float) and math.isfinite(t) for t in producer_window)
                     and window[0]<=producer_window[0]<producer_window[1]<=rule['stop_s']
                     and round((Fraction(producer_window[1])-Fraction(producer_window[0]))/
-                              clock['period'])==conversion['periods']):
+                              clock['period'])==executed_workload.get('periods')):
                 window=producer_window
             else:
                 return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
