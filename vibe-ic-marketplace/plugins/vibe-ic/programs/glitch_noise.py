@@ -70,6 +70,26 @@ HOLD_STATES = ("low", "high")
 #: ngspice answers, however long this host needs. A caller that DECLARES a budget passes seconds;
 #: a victim whose decks are stopped at that declared budget stays NOT_MEASURED (deck_timeout).
 SIMULATION_SECONDS = None
+#: Two-stage tier-2 numerics (owner step-70 plan r2, §8 D4 with WP5.6/5.7), per PDK where the
+#: pre-registered criteria were met on measured data. A candidate transient (a larger maximum step
+#: and Gear tolerances, both passes, crossing times interpolated) runs first; it decides only a PASS
+#: whose every receiver is farther than the guard band, max(2 x `candidate_error_v`, 1 % of that
+#: receiver's margin), below its margin, with no bump above a bound and no retry. Every other case runs
+#: the original `tran 2p` decks, which decide. `candidate_error_v` and `base_error_v` are the largest
+#: |level - REF-B level| of the candidate (both arms) and of the original (`tran 2p`) over the tuning,
+#: outlier and held-out sets; where `base_error_v` exceeds 1 % of a receiver's margin, an original PASS closer to that margin
+#: than `base_error_v` is decided by REF-B (`tran 2p`, REFERENCE_OPTIONS). A PDK not listed runs the
+#: original decks only.
+TWO_STAGE = {
+    "gf180mcuD": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
+                  "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3,
+                  "evidence": ["grop-wp5-spmdft-matrix-150-059 (tuning, SPM-DFT IC)",
+                               "d4-wp5-spmdft-c1-outliers-s0/s1-059, d4-wp5-spmdft-c234-outliers-s0/s1-059 "
+                               "(40 largest |C1 - tran 2p| cases, all near-step)",
+                               "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the full "
+                               "SPM-DFT A/B d4-ab-spmdft-step70-c2-059 + 5.7526 mV)"]},
+}
+REFERENCE_OPTIONS = "reltol=1e-5 trtol=1 chgtol=1e-17"
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
 HOLD_DEVIATION = 0.6
 
@@ -1398,6 +1418,7 @@ def resolve(pending, seconds, simulate, workers=1):
     pass_times = defaultdict(list)
     pass_by_attempt = defaultdict(lambda: defaultdict(list))
     attempts = defaultdict(int)
+    decided_by = defaultdict(int)
     retries = 0
     queued = time.monotonic()
 
@@ -1428,6 +1449,8 @@ def resolve(pending, seconds, simulate, workers=1):
                             pass_times[field].append(item[field])
                             name = item["attempt"] + ("_retry" if item["retry"] else "")
                             pass_by_attempt[name][field].append(item[field])
+                if "numerics" in result:
+                    decided_by[result["numerics"]] += 1
                 _decide(case, result)
     for case, _ in queue:
         _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
@@ -1438,6 +1461,7 @@ def resolve(pending, seconds, simulate, workers=1):
                 "total": sum(values), "max": values[-1], "samples": count}
 
     return {"pending": len(ordered), "simulated_decks": len(timings), "not_reached": len(queue),
+            **({"decided_by_numerics": dict(sorted(decided_by.items()))} if decided_by else {}),
             "workers": max(1, workers), "victim_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
             "deck_seconds_max": max(timings, default=None),
@@ -1517,14 +1541,16 @@ def _transient_complete(process, wave):
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False, offsets=None, shifts=None, timing=None):
+                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
     capacitors) the edges are aligned by construction and one pass runs. The peak deviation of every victim node from its settled value is measured.
     `offsets` {aggressor net: s} moves aggressor edges off the common instant
     (window_bound): the aligned pass is lengthened so the earliest edge stays at the
-    original switching time; `shifts` from an earlier probe of the same case skip the probe."""
+    original switching time; `shifts` from an earlier probe of the same case skip the probe.
+    `numerics` {"tmax", "options"} (TWO_STAGE) runs `tran 2p <end> 0 <tmax>` with those Gear
+    options and interpolates the 50 % crossings; None is the original transient."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
@@ -1566,9 +1592,12 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                 timing["deck_generation"] += time.monotonic() - began
         else:
             wave = directory / f"{attempt}.txt"
+            transient = f"tran 2p {end:.9g}" + (f" 0 {numerics['tmax']}" if numerics else "")
             body = text + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n" \
-                f"tran 2p {end:.9g}\nlet vibeic_sample = vector(length(time))\nwrdata {wave} " \
+                f"{transient}\nlet vibeic_sample = vector(length(time))\nwrdata {wave} " \
                 + " ".join(f"v({c})" for c in columns) + " vibeic_sample\n.endc\n.end\n"
+            if numerics:
+                body = body.replace(".option method=gear\n", f".option method=gear {numerics['options']}\n")
             deck_path = directory / f"{attempt}.sp"
             deck_path.write_text(body)
             wave.unlink(missing_ok=True)  # only this ngspice invocation can supply its waveform
@@ -1625,7 +1654,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         crossing = {}
         for k, agg in enumerate(case["aggressors"]):
             series = [(t, v[len(watch) + k]) for t, v in rows]
-            hit = next((t for (t0, a), (t, b) in zip(series, series[1:])
+            hit = next((t0 + (t - t0) * (vdd / 2 - a) / (b - a) if numerics else t
+                        for (t0, a), (t, b) in zip(series, series[1:])
                         if t > t_switch - 3e-9 and (a - vdd / 2) * (b - vdd / 2) <= 0 and a != b), None)
             if hit is not None:
                 crossing[agg["net"]] = hit
@@ -2622,10 +2652,45 @@ def bounded(run, deadline):
     return call
 
 
-def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers):
+def candidate_decides(case, result, two_stage):
+    """A candidate-numerics result decides only a clear PASS (TWO_STAGE): no retry, and every receiver
+    measured, farther than the guard band below its margin, its bump within its bound."""
+    if result.get("receiver_max_v") is None or not case["receivers"]:
+        return False
+    if any(item["retry"] for item in result.get("passes", ())):
+        return False
+    level, bump = result.get("receivers_level_v") or {}, result.get("receivers_v") or {}
+    for r in case["receivers"]:
+        key = f"{r['inst']}/{r['pin']}"
+        if key not in level or key not in bump or r.get("margin_v") is None:
+            return False
+        if level[key] >= r["margin_v"] - max(2 * two_stage["candidate_error_v"], 0.01 * r["margin_v"]):
+            return False
+        # The candidate's bump, raised by its own error, must stay within the bound: otherwise tran 2p could
+        # contradict the bound, and that net's bound passes in every corner must be re-opened (fail closed).
+        if r.get("bound_v") is not None and r["bound_v"] * (1 + 1e-6) < bump[key] + 2 * two_stage["candidate_error_v"]:
+            return False
+    return True
+
+
+def reference_decides(case, result, base_error_v):
+    """An original PASS closer to a receiver's margin than the original numerics' own error, where that
+    error exceeds 1 % of the margin, is decided by REF-B (TWO_STAGE, WP5.7)."""
+    level = result.get("receivers_level_v") or {}
+    if result.get("receiver_max_v") is None:
+        return False
+    pairs = [(r, level.get(f"{r['inst']}/{r['pin']}")) for r in case["receivers"]]
+    if any(v is None or r.get("margin_v") is None or v > r["margin_v"] for r, v in pairs):
+        return False
+    return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
+
+
+def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers, two_stage=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
-    are stopped `seconds` after that victim starts (its own budget, never a shared deadline)."""
+    are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
+    `two_stage` (a TWO_STAGE entry) first runs the candidate numerics; each simulated case records
+    in `numerics` which setting decided it."""
     import threading
     folder = Path(folder)
     unbounded_run = run
@@ -2662,6 +2727,14 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 return execute(argv, cwd)
             finally:
                 timing["ngspice"] += time.monotonic() - began
+        spent = []
+        if two_stage:
+            trial = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                  folder / f"deck_{number:04d}" / "candidate", run, place, slews,
+                                  timing=timing, numerics=two_stage)
+            spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
+            if candidate_decides(case, trial, two_stage):
+                return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 folder / f"deck_{number:04d}", run, place, slews, timing=timing)
         place_w = folder / f"deck_{number:04d}" / "window"
@@ -2671,7 +2744,21 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
             reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
             stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
-        return {**result, "stage_seconds": timing}
+        if not two_stage:
+            return {**result, "stage_seconds": timing}
+        passes = [*spent, *result.get("passes", ())]
+        if not reference_decides(case, result, two_stage["base_error_v"]):
+            return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
+        offsets = (result.get("alignment") or {}).get("offsets_s") if (
+            result.get("alignment") or {}).get("mode") == "timing_window" else None
+        reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                  folder / f"deck_{number:04d}" / "reference", run, place, slews,
+                                  offsets=offsets, shifts=result.get("shifts"), timing=timing,
+                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
+        passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
+        decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
+        return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
+                "original_receivers_level_v": result.get("receivers_level_v")}
 
     return resolve(pending, seconds, simulate, workers)
 

@@ -430,11 +430,13 @@ class GlitchNoise(Step):
         pending = [(case, (key, spef, libraries, slews))
                    for corner, spef, cases, libraries, key, _, slews in analysed
                    for case in cases if case.get("reason") == "pending"]
+        # Two-stage numerics only where the PDK met the pre-registered criteria (glitch.TWO_STAGE).
+        two_stage = glitch.TWO_STAGE.get(str(self.config.get("PDK")))
         if cells and tech.is_dir():
             report["tier2"] = glitch.settle(
                 pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
                 ground=self.config["GND_PIN"], folder=root / "tier2",
-                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)
+                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage)
         else:
             extra["no_cell_spice"] = len(pending)
         for corner, spef, cases, libraries, key, _, slews in analysed:
@@ -465,7 +467,7 @@ class GlitchNoise(Step):
             report.setdefault("tier2_reopened", []).append({"nets": sorted(nets), **glitch.settle(
                 reopened, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
                 ground=self.config["GND_PIN"], folder=root / f"tier2_reopen_{rounds}",
-                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)})
+                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage)})
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
             for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
@@ -519,6 +521,26 @@ class GlitchNoise(Step):
                 metrics["glitch__spice__min_bound_over_simulated"] = correlation["min_ratio"]
         if deck_cache:
             report["deck_cache"] = deck_cache.summary(root)
+        if two_stage:
+            # Every simulated case names the numerics that decided it (candidate, original or REF-B).
+            report["two_stage"] = {**two_stage, "reference_options": glitch.REFERENCE_OPTIONS,
+                                   "cases": "glitch_numerics.jsonl"}
+            decided = {}
+            with (root / "glitch_numerics.jsonl").open("w") as stream:
+                for corner, _, cases, *_ in analysed:
+                    for case in cases:
+                        simulation = case.get("simulation") or {}
+                        if "numerics" in simulation:
+                            decided[simulation["numerics"]] = decided.get(simulation["numerics"], 0) + 1
+                            stream.write(json.dumps({
+                                "corner": corner, "net": case["net"], "state": case["state"],
+                                "verdict": case.get("verdict"), "reason": case.get("reason"),
+                                "numerics": simulation["numerics"],
+                                "receivers_level_v": simulation.get("receivers_level_v"),
+                                "margins_v": {f"{r['inst']}/{r['pin']}": r.get("margin_v") for r in case["receivers"]},
+                            }, default=str) + "\n")
+            for name, number in decided.items():
+                metrics[f"glitch__tier2__decided_by:{name}"] = number
         (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return {}, metrics
 

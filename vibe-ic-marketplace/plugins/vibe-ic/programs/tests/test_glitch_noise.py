@@ -889,3 +889,35 @@ def test_tier1_bound_holds_for_any_edge_and_never_drops_below_the_resistive_valu
     case = {"sinks": [{"node": "v:2"}], "aggressors": [{"net": "a0", "cc_f": 1e-15, "swing_v": 1.6, "ramp_s": 1e-9}]}
     assert glitch.charge_sharing_bound(case, entry, 1.6) == pytest.approx(1.6 * 1e-15 / 1.1e-15)
     assert glitch.rc_bound(case, entry, 1000.0, 1.6)["nodes"]["v:2"] == pytest.approx(1.6 * 1e-15 / 1.1e-15)
+
+
+# ------------------------------------------- two-stage tier-2 numerics (owner step-70 plan D4)
+def _two_stage_case(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    return case, (parsed, libs, "cells.sp", "models.sp", "VDD", "VSS", ports)
+
+
+def test_original_numerics_deck_is_unchanged_and_candidate_only_adds_step_and_options(tmp_path):
+    case, args = _two_stage_case(tmp_path)
+    decks = {}
+
+    def run(argv, cwd):
+        decks[argv[-1]] = Path(argv[-1]).read_text()
+        return _fake_ngspice()(argv, cwd)
+    original = glitch.simulate_case(case, *args, tmp_path / "o", run, tmp_path)
+    candidate = glitch.simulate_case(case, *args, tmp_path / "c", run, tmp_path,
+                                     numerics=glitch.TWO_STAGE["gf180mcuD"])
+    texts = {Path(k).parent.name + "/" + Path(k).name: v for k, v in decks.items()}
+    base, cand = texts["o/probe.sp"], texts["c/probe.sp"]
+    assert re.search(r"(?m)^tran 2p \S+$", base) and "\n.option method=gear\n" in base
+    entry = glitch.TWO_STAGE["gf180mcuD"]
+    assert re.search(rf"(?m)^tran 2p \S+ 0 {entry['tmax']}$", cand)
+    assert f"\n.option method=gear {entry['options']}\n" in cand
+    # the two decks differ only in those two lines and the output folder
+    strip = lambda t: re.sub(r"(?m)^(tran .*|\.option method=gear.*|wrdata \S+)", "", t)  # noqa: E731
+    assert strip(base) == strip(cand)
+    assert original["receiver_max_v"] == pytest.approx(candidate["receiver_max_v"])
