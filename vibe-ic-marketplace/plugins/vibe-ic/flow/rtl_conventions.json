@@ -165,7 +165,51 @@
           "path_delay_atpg",
           "small_delay_defect_atpg"
         ],
-        "convention": null,
+        "convention": {
+          "value": {
+            "scan_required": {
+              "stuck_at": 95,
+              "transition": "none_stated",
+              "path_delay": "none_stated",
+              "small_delay": "none_stated"
+            },
+            "scan_required_automotive": {
+              "stuck_at": 98,
+              "transition": "none_stated",
+              "path_delay": "none_stated",
+              "small_delay": "none_stated"
+            },
+            "no_dft": {
+              "stuck_at": "none_stated",
+              "transition": "none_stated",
+              "path_delay": "none_stated",
+              "small_delay": "none_stated"
+            }
+          },
+          "condition": "Applies per fault model only when no design-document sentence names that model or states a test/fault coverage at all (a hedged, conflicting or redirected statement is not silence and stays a question), no owner answer exists, and dft_intent resolves to scan_required or no_dft (otherwise it stays a question). scan_required takes scan_required_automotive when an unnegated sentence states the product is automotive or AEC-Q100 (the AEC-Q100-007 test-method citation alone does not). The 97 % of AEC-Q100-007 6.2.3 needs IDDQ in the delivered test set, which the documents cannot show; the stricter 98 % is used.",
+          "observations": {
+            "transition": {
+              "recommended_test_coverage_percent": 80,
+              "basis": "AEC-Q100-007 Rev-B 6.2.4, reported as an observation, never a check"
+            }
+          },
+          "release_note": {
+            "no_dft": "No production-test coverage signoff: the design has no scan chain, so coverage is measured and reported only. The IC expert recommends test insertion if the chip is meant for volume production."
+          },
+          "source": [
+            {
+              "document": "ESA/ESTEC WDN/PS/700 Issue 2 (October 1994), ASIC Design and Manufacturing Requirements, clause 3.2.1 Testability Requirements",
+              "url": "https://microelectronics.esa.int/vhdl/doc/DesignReq.pdf",
+              "statement": "The base fault coverage for Gate Logic shall be minimum 95.0 % (98.0 % if explicitly required);",
+              "label": "Published base figure for gate logic in an ESA ASIC requirement (space, 1994); not a commercial standard. Current ECSS-Q-ST-60-02C leaves the figure to the project."
+            },
+            {
+              "document": "AEC-Q100-007 Rev-B, Fault Simulation and Test Grading, 6.2.2 / 6.2.3 / 6.2.4",
+              "statement": "Automotive: stuck-at test coverage of the test set for all parts delivered (6.2.2), lower figure only with IDDQ (6.2.3), transition coverage recommended (6.2.4)."
+            }
+          ],
+          "ruling": "Leader ruling 2026-11-25 (owner: the IC expert applies the convention and discloses it; it does not hand the decision back)."
+        },
         "question": "What production-test fault coverage is required for each fault model (stuck-at, transition, path-delay, small-delay)?"
       },
       "iddq_requirement": {

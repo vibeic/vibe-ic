@@ -35,6 +35,9 @@ _REDIRECT = (r"\b(?:preceding|following|above|previous|supersed\w*|obsolete|illu
 _REDIRECTED = r"\b(?:requirements?|figures?|floors?|targets?|obligations?|coverage|values?|statements?)\b|\d\s*%"
 _OTHER_COVERAGE = (r"\b(?:code|functional|statement|line|branch|toggle|requirements?|fsm|condition|expression|"
                    r"assertion)\s+coverage\b")
+#: The question the program records for a model nothing answered (an authored
+#: expert question replaces it).
+DEFAULT_QUESTION = "What production-test coverage floor, if any, applies to {model} for this delivery?"
 _HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+(.*)|(=+|-+)\s*$)")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 
@@ -120,6 +123,25 @@ def stated_targets(project: Path):
     return result
 
 
+def mentioned_models(project: Path) -> set:
+    """Fault models the design documents say anything about: a sentence that
+    names the model, or one that speaks of coverage other than code / functional
+    / ... coverage without naming a model (that speaks to every model). A model outside this set is silent and
+    may take a listed convention; anything else the reader could not read stays
+    a question."""
+    from signoff_inputs import sentences
+
+    found = set()
+    for _document, _line, text, _ in sentences(Path(project)):
+        named = {model for model, pattern in _MODEL_NAMES.items() if re.search(pattern, text, re.I)}
+        # Any other coverage statement (once code / functional / ... coverage phrases are taken
+        # out) may state a fault-coverage figure in other words: it speaks to every model.
+        if not named and re.search(r"\bcoverage\b", re.sub(_OTHER_COVERAGE, " ", text, flags=re.I), re.I):
+            named = set(MODELS)
+        found |= named
+    return found
+
+
 def citation_is_current(project, citation):
     if not isinstance(citation, dict):
         return False
@@ -184,7 +206,7 @@ def reviewed_targets(project: Path):
         result[model] = {
             "declaration": "QUESTION",
             "question": question if isinstance(question, str) and question.strip() else
-            f"What production-test coverage floor, if any, applies to {model} for this delivery?",
+            DEFAULT_QUESTION.format(model=model),
             "citations": citations if valid else [],
         }
     return result

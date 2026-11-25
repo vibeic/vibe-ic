@@ -1522,7 +1522,9 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
         lower, upper = metrics.get(low_key), metrics.get(high_key)
         check = {"metric": low_key, "operator": "within_declared_bounds", "limit": {"min": target},
                  "source": {"citations": [cite for cite in record["citations"] if cite["model"] == model],
-                            "fault_model": model}}
+                            "fault_model": model,
+                            **({"convention": record["convention_models"][model]}
+                               if model in record.get("convention_models", {}) else {})}}
         if not (_coverage_number(lower) and _coverage_number(upper)):
             check.update(limit=None, missing=_ungraded_reason(metrics, project) if model == "stuck_at"
                          else f"Production {model} pattern fault grading did not complete; see the "
