@@ -310,3 +310,26 @@ def test_a_read_back_mismatch_fails_the_row(tmp_path, monkeypatch):
     monkeypatch.setattr(subject, "export", lambda *a, **k: [(tmp_path / "s.stil", readback, facts)])
     _, steps = flow_atpg._serial_stil(tmp_path, tmp_path, state={}, config={})
     assert [(step["status"], step["exit_code"]) for step in steps] == [("FAIL", 1)]
+
+
+@pytest.mark.parametrize("damage", ["pin", "conflicting-pin", "reverse-conflicting-pin",
+                                    "event", "event-and-fail"])
+def test_duplicate_pin_records_or_events_fail_readback(damage):
+    failing_output = damage in ("conflicting-pin", "reverse-conflicting-pin", "event-and-fail")
+    native = _native(po=("L", "L")) if failing_output else _native()
+    pins = native["cycles"][4]["pins"]
+    if damage.endswith("pin"):
+        passing_pin = copy.deepcopy(_native()["cycles"][4]["pins"][-2])
+        if damage == "reverse-conflicting-pin":
+            pins.insert(0, passing_pin)
+        else:
+            pins.append(passing_pin)
+    else:
+        pin = pins[-1] if failing_output else pins[-2]
+        pin["events"].append(copy.deepcopy(pin["events"][0]))
+
+    result = _check(_document(), native)
+    assert result["duplicate_pin_records_or_events"] == 1
+    assert result["errors"] >= 1
+    if failing_output:
+        assert any(item["kind"] == "frame0_output" for item in result["mismatches"])

@@ -669,8 +669,10 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
     cells = rebuilt["cells"]
     if len(cells) != len(chain_nets):
         raise ValueError("the chain trace and the native ScanCells differ")
+    if rebuilt["duplicate_pin_records_or_events"]:
+        raise ValueError("Duplicate native pin records or same-time events")
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
-    timeline, _, _ = serial_scan_stil._timeline(native, roles)
+    timeline, *_ = serial_scan_stil._timeline(native, roles)
     clock, enable = controls["clock"], controls["scan_enable"]
     active = "U" if shift_value else "D"
     level, edges, falls = {}, [], []
