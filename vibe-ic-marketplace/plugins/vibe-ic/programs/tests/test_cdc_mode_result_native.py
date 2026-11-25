@@ -108,6 +108,10 @@ def test_selected_result_preserves_functional_capture_or_untied_row(tmp_path, ca
         logs = [Path(p) for p in row["reports"] if p.endswith(".log")]
         assert [p.name for p in logs] == ["command_1.log", "command_2.log", "command_1.log"]
         assert logs[-1].parent.name == "functional_mode"
+        # Both analyses' pin-level graphs are listed for the GLS binder.
+        pin_graphs = [str(graph.parent.parent / "graph_raw.json"), str(graph.parent / "graph_functional_pins.json")]
+        assert [p for p in row["reports"] if p in pin_graphs] == pin_graphs
+        assert all(Path(p).is_file() for p in pin_graphs)
     elif case == "no_declared_async":
         assert (current_bytes, graph.read_bytes()) == (main_bytes, base_graph.read_bytes())
         assert not (graph.parent / "functional_mode").exists()
