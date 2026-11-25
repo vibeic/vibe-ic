@@ -67,6 +67,30 @@ def test_actual_single_cut_and_conservative_array_bound(cuts,current,status):
     if cuts>1:assert result['current_scope']=='whole-array upper bound only'
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('cuts,extra_limit,current,expected', [
+    (1, '0.8', .0001, 'NOT_MEASURED'),
+    (1, '0.8', .00045, 'NOT_MEASURED'),
+    (1, '0.8', .0009, 'FAIL'),
+    (1, '0.4', .00045, 'FAIL'),
+    (4, '0.8', .0001, 'NOT_MEASURED'),
+])
+def test_duplicate_cut_ratings_cannot_grant_pass(reverse, cuts, extra_limit, current, expected):
+    original = 'Via1 JMAXVIA1 mA/Via 0.4 A.v'
+    duplicate = f'Via1 JMAXVIA1 mA/Via {extra_limit} A.v'
+    tables = em.parse_process_limits(TABLE.replace(original, original + '\n' + duplicate))
+    rules = tables['via1']
+    if reverse:
+        rules.reverse()
+    result = em.evaluate_row(
+        {'current_a': current, 'is_contact': True, 'cuts_x': cuts, 'cuts_y': 1},
+        rules, None,
+    )
+    assert result['status'] == expected
+    assert result['limit_mA'] == float(extra_limit)
+    assert result['cuts'] == [cuts, 1]
+
+
 @pytest.mark.parametrize('drc,current,status',[(False,.0001,'NOT_MEASURED'),
                                              (True,.0001,'PASS'),
                                              (True,.0003,'NOT_MEASURED')])
