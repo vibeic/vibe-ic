@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _atomic_artefact import write_json  # noqa: E402
+from ate_pattern_gen import sha256_file  # noqa: E402
 
 MANIFEST = "activity.json"
 DUMP_TOP = "vibeic_vcd_dump"
@@ -470,7 +471,7 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
     manifest = {"status": "PASS" if verified else "FAIL",
                 "vcd": str(vcd), "scope": scope, "dut_module": dut_module,
                 "tb": str(tb), "vvp_rc": rc, "scope_verified": verified,
-                "vcd_sha256": hashlib.sha256(vcd.read_bytes()).hexdigest()}
+                "vcd_sha256": sha256_file(vcd)}
     if observe_checks:
         ended = re.findall(r"^VIBEIC_ACTIVITY_END_S=(\S+)$", out, re.M)
         manifest.update(simulation_end_s=ended[0] if len(ended) == 1 else None,

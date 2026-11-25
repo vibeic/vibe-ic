@@ -23,6 +23,7 @@ wrongly instead of raising.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -183,7 +184,7 @@ _VCD = ("$timescale 1ps $end\n$scope module tb_top $end\n"
         "$upscope $end\n$enddefinitions $end\n#0\n0!\n#5\n1!\n")
 
 
-def test_the_dump_names_the_scope_it_found_in_the_vcd(tmp_path):
+def test_the_dump_names_the_scope_it_found_in_the_vcd(tmp_path, monkeypatch):
     sad = _load("sim_activity_dump.py", "sad_t91")
     rtl = tmp_path / "core.v"
     rtl.write_text("module core(input clk); endmodule\n")
@@ -202,10 +203,18 @@ def test_the_dump_names_the_scope_it_found_in_the_vcd(tmp_path):
             (Path(cwd) / "tb_top.vcd").write_text(_VCD)
         return 0, "", ""
 
+    read_bytes = Path.read_bytes
+
+    def refuse_full_trace_read(path):
+        assert path.suffix != ".vcd", "Activity hashing must stream the VCD."
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_full_trace_read)
     got = sad.dump([str(rtl)], [str(other), str(tb)], "core",
                    tmp_path / "activity", exec_fn=_exec)
     assert got["status"] == "PASS" and got["scope"] == "tb_top/u_core"
     assert got["scope_verified"] is True
+    assert got["vcd_sha256"] == hashlib.sha256(_VCD.encode()).hexdigest()
     assert json.loads((tmp_path / "activity/activity.json").read_text()) == got
     assert "-s" in seen[0] and "vibeic_vcd_dump" in seen[0]
 
