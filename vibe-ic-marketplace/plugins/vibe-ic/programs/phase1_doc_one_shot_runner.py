@@ -57072,6 +57072,62 @@ def _harvest_test_cases_from_input_tables(
     return out
 
 
+# A command protocol that EXPLICITLY declares it returns nothing ("There is no
+# response payload."). Only a sentence that is exactly that statement counts: a
+# document that is silent about responses keeps the opcode-derived reply/no-wake
+# cases exactly as before, and a sentence that qualifies the silence before or
+# after it ("If the CRC check fails, there is no response frame.", "There are no
+# response bytes when the address is unmapped.", "Write commands are posted:
+# there is no response payload.") describes a case, not the protocol.
+_NO_RESPONSE_DECLARATION_RE = re.compile(
+    r"(?i)\bthere\s+(?:is|are)\s+no\s+(?:response|reply)\s+"
+    r"(?:payloads?|frames?|bytes?|data|messages?)\b"
+    r"|\b(?:response|reply)\s+payload\s*[:=]\s*(?:none|n/?a)\b"
+    r"|\bno\s+(?:response|reply)\s+(?:payloads?|frames?)\s+(?:is|are)\s+"
+    r"(?:defined|sent|returned|transmitted)\b")
+_SENTENCE_BREAK_RE = re.compile(r"[.!?;\n]")
+_NEGATION_RE = re.compile(r"(?i)\b(?:no|not|never|without|none)\b")
+_RESPONSE_WORD_RE = re.compile(r"(?i)\b(?:responses?|responds?|repl(?:y|ies))\b")
+
+
+def _l10_declared_no_response(l3: dict,
+                              extracted: Dict[str, str]) -> Optional[str]:
+    """The verbatim unconditional sentence by which L3 / the input documents
+    declare that the command protocol has no response, or None. None as well
+    when any document sentence affirmatively declares a response."""
+    docs = [str(v) for v in (extracted or {}).values()]
+    for text in docs:
+        for sentence in _SENTENCE_BREAK_RE.split(text):
+            if (_RESPONSE_WORD_RE.search(sentence)
+                    and not _NEGATION_RE.search(sentence)):
+                return None
+    for text in [str(l3.get("payload_semantics") or "")] + docs:
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
+            whole = sentence.strip(" \t\"'`").rstrip(".!?").strip(" \"'`")
+            # A sentence starts with a capital; "i.e. there is no ..." is a clause.
+            if whole[:1].isupper() and _NO_RESPONSE_DECLARATION_RE.fullmatch(whole):
+                return whole
+    return None
+
+
+def _l10_declared_wake_protocol(project: Path, l3: dict,
+                                extracted: Dict[str, str]) -> bool:
+    """True when a wake / pre-wake protocol is declared: an opcode allowed
+    before wake, L2's wake_required_pre_command, or the wake-pulse prose the
+    L2 extractor reads."""
+    if any(isinstance(op, dict) and op.get("pre_wake_allowed")
+           for op in (l3.get("opcodes") or [])):
+        return True
+    l2 = _try_load_l_doc(project, "L2_FRS") or {}
+    proto = l2.get("protocol_overview") if isinstance(l2, dict) else None
+    if (isinstance(proto, dict) and proto.get("wake_required_pre_command")) or (
+            isinstance(l2, dict) and l2.get("wake_required_pre_command")):
+        return True
+    return any(re.search(r"(?i)\bwake[-\s]?(?:up\s+)?(?:pulse|required|sequence|"
+                         r"command|protocol)\b|\bpre[-\s]?wake\b", str(v))
+               for v in (extracted or {}).values())
+
+
 def gen_l10_test_cases(project: Path,
                        extracted: Dict[str, str],
                        l3: dict) -> LDocResult:
@@ -57103,6 +57159,15 @@ def gen_l10_test_cases(project: Path,
     cpu_isa = (_no_wake_protocol
                and _v1_6_331_provisional_class_path(project, extracted) == 'processor_cpu'
                and bool(l1.get('isa_base') or l1.get('isa_extensions')))
+    # A protocol the documents declare to have NO response (and no wake
+    # protocol) cannot be tested by "DUT replies per response_payload_template"
+    # or "DUT silent (no response frame)": the first contradicts the input and
+    # the second is the declared behaviour of every frame. Such opcodes stay
+    # covered by the input's own scenarios. Silence keeps the cases.
+    _no_response_decl = (None if cpu_isa
+                         else _l10_declared_no_response(l3, extracted))
+    _skip_no_wake_cases = bool(_no_response_decl) and not _l10_declared_wake_protocol(
+        project, l3, extracted)
     for op in opcodes:
         if not isinstance(op, dict) or op.get("hex") == "__TODO__":
             continue
@@ -57197,6 +57262,27 @@ def gen_l10_test_cases(project: Path,
             "literal": f"{op_hex} {op.get('name','')}",
             "label": "opcode → happy + negative test-cases",
         })
+
+    if _no_response_decl:
+        # An opcode whose own response bytes the document states keeps its cases.
+        _declared_reply = {op.get("hex") for op in opcodes
+                           if isinstance(op, dict)
+                           and op.get("response_payload_template_extracted")}
+        _contradicted = [c for c in cases
+                         if c.get("opcode_hex") not in _declared_reply
+                         and (c.get("kind") == "happy_path"
+                         or (c.get("kind") in ("addr_max", "len_max")
+                             and c.get("polarity") == "positive_boundary")
+                         or (c.get("kind") == "pre_wake_false"
+                             and _skip_no_wake_cases))]
+        cases = [c for c in cases if c not in _contradicted]
+        for c in _contradicted:
+            evidence.setdefault("not_derived_from_L3", []).append({
+                "literal": c["name"],
+                "label": (f"not emitted: the input declares {_no_response_decl!r}"
+                          + (" and no wake protocol" if _skip_no_wake_cases
+                             else "")),
+            })
 
     # v0.1.77 — harvest functional test vectors from input verification-plan
     # tables (covers non-command-driven datapaths whose L3 has no opcodes but
