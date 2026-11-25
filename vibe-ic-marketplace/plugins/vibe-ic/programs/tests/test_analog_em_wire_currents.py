@@ -461,7 +461,9 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
 
 @pytest.mark.parametrize('damage', ['missing-source', 'empty-source', 'short-source', 'missing-declaration',
                                    'nonfinite-count', 'foreign-declaration', 'other-instance',
-                                   'missing-bench', 'empty-bench'])
+                                   'missing-bench', 'empty-bench', 'short-bench', 'duplicate-bench',
+                                   'stale-bench', 'other-bench-instance', 'nonfinite-bench',
+                                   'truncated-tran', 'foreign-bench'])
 @pytest.mark.parametrize('wire_scale,expected', [(1, 'NOT_MEASURED'), (20, 'FAIL')])
 def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
     project, monkeypatch, tmp_path_factory, damage, wire_scale, expected
@@ -495,6 +497,20 @@ def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
         tb.unlink()
     elif damage == 'empty-bench':
         put(tb, '')
+    elif damage == 'short-bench':
+        put(tb, CLOCKED_TB.replace('vref r 0 0.5\n', ''))
+    elif damage == 'duplicate-bench':
+        put(tb, CLOCKED_TB.replace('xdut a 0 unit', 'xdut a 0 unit\nxdut a 0 unit'))
+    elif damage == 'stale-bench':
+        put(tb, CLOCKED_TB.replace('30u', '5u'))
+    elif damage == 'other-bench-instance':
+        put(tb, CLOCKED_TB.replace('xdut a 0 unit', 'xother a 0 unit'))
+    elif damage == 'nonfinite-bench':
+        put(tb, CLOCKED_TB.replace('vref r 0 0.5', 'vref r 0 NaN'))
+    elif damage == 'truncated-tran':
+        put(tb, CLOCKED_TB.replace('tran 5n 30u', 'tran 5n 3e-'))
+    elif damage == 'foreign-bench':
+        case['testbench'] = str(put(out / 'other-project' / tb.name, CLOCKED_TB))
     else:
         case['workload']['reset'] = {**case['workload']['reset'], 'node': 'some_other_instance.rst'}
     graded = _grade(project, case)

@@ -988,24 +988,37 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             raise ValueError('transient analysis differs from the executed native deck')
         if rating['native_temperature_c'] is not None and rating['native_temperature_c']!=analysis.get('temperature_c'):
             raise ValueError('transient temperature differs from the native transcript')
-        # The case's bench must be the bench this run executed (R6).
         ran=(rec.get('source_binding') or {}).get('source_testbench')
         bench=setting.get('testbench')
-        if not bench or not ran or _path(project,bench)!=_path(project,ran) \
-                or str(_path(project,ran)) not in {str(Path(p).resolve()) for p in rec.get('inputs_before',{})}:
-            return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
-                    'detail':'the case bench is not the testbench the native run executed'},views
-        bench_path=consume(_path(project,bench))
         capture=NativeRaw(captures[0])
         reset_trace=None
         declared=setting.get('workload') or {}
         executed_workload=analysis.get('workload') or {}
-        bench_text=''
         declaration_gap=None
         try:
+            if not bench or not ran or _path(project,bench)!=_path(project,ran) \
+                    or str(_path(project,ran)) not in {str(Path(p).resolve()) for p in rec.get('inputs_before',{})}:
+                raise ValueError('the case bench is not the testbench the native run executed')
+            bench_path=consume(_path(project,bench))
             bench_text=bench_path.read_text()
             if not bench_text.strip():
                 raise ValueError('source testbench is empty')
+            if executed_workload:
+                # Reuse the producer's circuit projection: a path match alone
+                # does not prove the currently supplied bench drove this capture.
+                from analog_em_wire_currents import tran_deck
+                if block is None:
+                    raise ValueError('conversion testbench has no source block')
+                rebuilt, rebuilt_analysis=tran_deck(
+                    project,block,bench_path,deck_path.parent/'post.sp',analysis['temperature_c'],
+                    step_s=analysis['step_s'],clock_source=executed_workload.get('clock_source'),
+                    workload=executed_workload)
+                # Body save cards follow .save all; they do not drive the DUT.
+                save='\n.save all\n'
+                if (save not in deck_text or rebuilt.split(save,1)[0]!=deck_text.split(save,1)[0]
+                        or rebuilt_analysis['workload_rule']['bench_stop_s']
+                        !=(analysis.get('workload_rule') or {}).get('bench_stop_s')):
+                    raise ValueError('source testbench differs from the executed conversion deck')
             if declared!=executed_workload:
                 raise ValueError('case workload differs from the executed settings')
             if isinstance(declared.get('reset'),dict):
@@ -1016,7 +1029,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                                         project=project,reset_trace=reset_trace)
         except (OSError,ValueError) as exc:
             declaration_gap='declared workload refused: '+str(exc)
-            workload=transient_workload(deck_text,bench_text,{'clock_source':executed_workload.get('clock_source')})
+            workload=transient_workload(deck_text,workload={'clock_source':executed_workload.get('clock_source')})
             workload['workload_rule']['covers_workload']=False
             workload['workload_rule']['not_covered_because'].append(declaration_gap)
         window=workload['window_s']
