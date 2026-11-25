@@ -277,6 +277,12 @@ def test_incomplete_sat_batch_cannot_be_graded():
     }
     for name, log in damaged_logs.items():
         assert not tdf._read_sat_batch(log, faults, [])[2], name
+    aborted = "VIBEICTDF wire0 STF\nTimeout reached while solving.\n"
+    extra_verdict = "SAT proof finished - model found: FAIL!\n"
+    results, _, complete = tdf._read_sat_batch(
+        setup + detected + aborted + end + extra_verdict, faults, [])
+    assert not complete
+    assert [verdict for _, _, verdict in results] == ["DET", "ABORT"]
 
 
 # ── #154 FLATTEN-ONCE batch shape ─────────────────────────────────────────
