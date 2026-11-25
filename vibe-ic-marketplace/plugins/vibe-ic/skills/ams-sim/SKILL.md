@@ -156,6 +156,24 @@ its rating temperature; a case at another temperature is NOT_MEASURED, never
 derated by hand. An OP current is the DC point only; a clocked block's switching
 current needs a transient window.
 
+A deck with any time-varying source (a clock, PWL, SIN, `dc 0 pulse(...)`, a
+testbench subcircuit or B-source of time) is a clocked/time-varying case: run
+`analog_em_wire_currents.py ... --tran` (`measure_tran`), never the OP, whose
+t=0 state is the clock frozen. The transient is the bench's own stimulus with
+its DC sources brought up by its own power-on ramp. Its window must be the
+workload (convention `flow/rtl_conventions.json#analog_em_workload_window`):
+the bench's own declared stop, or one complete conversion of an incremental
+block -- only when the case file declares both the conversion length
+(`workload.periods` + `source` path:line stating it) and the per-conversion
+reset (`workload.reset`: node, active low|high, `source` path:line naming it)
+and every input/reference is held DC; the window then runs reset slot to reset
+slot in the capture. Never derive a count (no OSR from bandwidth). A window
+short of both, with a source still changing, or a caller period budget
+(`--tran-periods`) is an observation: it can FAIL, never PASS. The grader
+recomputes everything from the executed deck, the bench the run executed (pass
+it as the case's `testbench`) and the case's declared `workload`; a PASS holds
+for the recorded input condition only.
+
 ## Captured rule — Calibrate a measurement bench on an independent ideal reference
 
 A calibration feeds the measuring chain a stimulus whose answer is known

@@ -460,6 +460,243 @@ def supply_wave_statistics(capture,window,deck: str,supplies: dict,external: dic
     return result
 
 
+TIME_FUNCTION=re.compile(r'(?i)\b(pwl|pulse|sin|exp|sffm|am|trrandom|trnoise)\s*\(([^)]*)\)')
+_SOURCE_LINE=re.compile(r'(?i)^([vi]\S*)\s+(\S+)\s+(\S+)\s+(.*)$')
+_SUFFIX=(('meg',Fraction(10**6)),('mil',Fraction(254,10**7)),('t',Fraction(10**12)),('g',Fraction(10**9)),
+         ('k',Fraction(1000)),('m',Fraction(1,1000)),('u',Fraction(1,10**6)),('n',Fraction(1,10**9)),
+         ('p',Fraction(1,10**12)),('f',Fraction(1,10**15)),('a',Fraction(1,10**18)))
+
+
+def exact_number(token: str) -> Fraction:
+    """A SPICE number as an exact fraction (`1000n` -> 1/1000000)."""
+    m=re.match(r'^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z]*)$',token.strip().strip('\'"'),re.I)
+    if not m:raise ValueError(f'not a SPICE number: {token}')
+    suffix=m.group(2).lower()
+    return Fraction(m.group(1))*next((k for s,k in _SUFFIX if suffix.startswith(s)),Fraction(1))
+
+
+def deck_sources(text: str) -> list:
+    """Top-level independent V/I sources: (name, function or None, argument tokens, value text)."""
+    from _analog_a8_extraction_wrapper import logical_lines
+    found=[];depth=0;control=False
+    for line in logical_lines(text):
+        s=line.strip()
+        if re.match(r'(?i)^\.control\b',s):control=True
+        if control:
+            control=not re.match(r'(?i)^\.endc\b',s);continue
+        if re.match(r'(?i)^\.subckt\b',s):depth+=1
+        elif re.match(r'(?i)^\.ends\b',s):depth-=1
+        m=_SOURCE_LINE.match(s)
+        if depth or not m:continue
+        f=TIME_FUNCTION.search(m.group(4))
+        found.append((m.group(1),f.group(1).lower() if f else None,
+                      [a for a in re.split(r'[\s,]+',f.group(2).strip()) if a] if f else [],m.group(4)))
+    return found
+
+
+def deck_tran(text: str):
+    """(step, stop or None) exact, from the deck's first .tran (or .control tran) line."""
+    from _analog_a8_extraction_wrapper import logical_lines
+    for line in logical_lines(text):
+        parts=line.split()
+        if parts and parts[0].lower() in ('.tran','tran') and len(parts)>=2:
+            return exact_number(parts[1]),(exact_number(parts[2]) if len(parts)>=3 else None)
+    return None
+
+
+def workload_frame(deck_text: str, clock_source: str|None=None) -> dict:
+    """Ramp end, running PULSE sources, their common period and the clock."""
+    sources=deck_sources(deck_text);ramps=[];pulses=[]
+    for name,function,args,_ in sources:
+        if function=='pwl' and len(args)>=4:
+            pairs=[(exact_number(args[i]),exact_number(args[i+1])) for i in range(0,len(args)-1,2)]
+            ramps.append(next((t for t,v in pairs[1:] if v!=0),Fraction(0)) if pairs[0][1]==0 else Fraction(0))
+        if function=='pulse' and len(args)>=7 and exact_number(args[0])!=exact_number(args[1]):
+            pulses.append({'source':name,'start':exact_number(args[2]),'period':exact_number(args[6])})
+    if any(q['period']<=0 for q in pulses):raise ValueError('PULSE source without a positive period')
+    common=None
+    if pulses:
+        d=math.lcm(*[q['period'].denominator for q in pulses])
+        common=Fraction(math.lcm(*[int(q['period']*d) for q in pulses]),d)
+    clocks=[q for q in pulses if clock_source is None or q['source'].lower()==clock_source.lower()]
+    return {'sources':sources,'ramp':max(ramps,default=Fraction(0)),'pulses':pulses,'common':common,
+            'begin':max([max(ramps,default=Fraction(0)),*[q['start'] for q in pulses]]),
+            'clock':clocks[0] if len(clocks)==1 else None}
+
+
+def declared_line(project: Path, source: str, needle: str) -> str:
+    """The text of a declared `path:line` inside the project; it must state `needle`."""
+    if not isinstance(source,str) or ':' not in source:raise ValueError(f'declared source is not path:line: {source!r}')
+    path,line=source.rsplit(':',1)
+    target=(Path(project)/path).resolve()
+    if not line.isdigit() or not target.is_file() or Path(project).resolve() not in target.parents:
+        raise ValueError(f'declared source does not exist in the project: {source}')
+    lines=target.read_text(errors='replace').splitlines()
+    if not 1<=int(line)<=len(lines):raise ValueError(f'declared source line does not exist: {source}')
+    text=lines[int(line)-1]
+    if not re.search(r'(?<![\w.])'+re.escape(str(needle))+r'(?![\w])',text):
+        raise ValueError(f'declared source {source} does not state {needle}')
+    return text
+
+
+def reset_slot_starts(times, values, active: str, begin: float, stop: float) -> list:
+    """Start times of the declared reset's active slots in [begin, stop].
+
+    The logic level is the midpoint of the node's own measured swing there;
+    a slot already active at `begin` is a start-up partial and is skipped.
+    Each start is the linear crossing of that midpoint between two samples."""
+    import numpy as np
+    t=np.asarray(times,dtype=float);v=np.asarray(values,dtype=float)
+    keep=(t>=begin)&(t<=stop);t,v=t[keep],v[keep]
+    if len(t)<2 or not np.all(np.isfinite(v)) or v.max()==v.min():return []
+    mid=(v.max()+v.min())/2
+    on=v<mid if active=='low' else v>mid
+    starts=[]
+    for i in np.nonzero(~on[:-1]&on[1:])[0]:
+        starts.append(float(t[i]+(mid-v[i])/(v[i+1]-v[i])*(t[i+1]-t[i])))
+    return starts
+
+
+def transient_workload(deck_text: str, bench_text: str|None=None, workload: dict|None=None, *,
+                       project: Path|None=None, reset_trace=None) -> dict:
+    """The graded window and whether it covers the workload, from decks and
+    the declared case only (convention flow/rtl_conventions.json#analog_em_workload_window).
+
+    The periodic window starts once the power-on ramp is over and every running
+    PULSE has started, and spans the largest whole number of their common period
+    before the executed stop. It covers the workload when every running PULSE
+    fits, no source still changes after it (PWL change or repeat, SIN/EXP/...),
+    and the run reaches the bench's own declared stop.
+    Conversion rule (both declared, each `source` = project path:line stating
+    it): workload = {periods, source, reset: {node, active: low|high, source}},
+    applicable only when every source other than the one running clock is
+    held DC after the ramp. Then the window is one complete conversion as the
+    DUT's own reset defines it: from the first reset-slot start after `begin`
+    to the next one (reset_trace = (times, values) of the reset node from the
+    native capture). No such pair in the run -> not covered.
+    """
+    workload=workload or {}
+    frame=workload_frame(deck_text,(workload.get('clock_source')))
+    executed=deck_tran(deck_text)
+    if executed is None or executed[1] is None:raise ValueError('executed deck has no transient analysis')
+    stop=executed[1];begin=frame['begin'];common=frame['common']
+    if stop<=begin:raise ValueError('workload ends before the power-on ramp and every periodic source have started')
+    whole=math.floor((stop-begin)/common) if common else None
+    end=begin+whole*common if whole else stop
+    reasons=[];held=[]
+    clock=frame['clock']
+    for name,function,args,value in frame['sources']:
+        if clock and name==clock['source']:continue
+        if function in ('sin','exp','sffm','am','trrandom','trnoise'):
+            reasons.append(f'{name}: {function} source');held.append({'source':name,'held':False})
+        elif function=='pulse':
+            held.append({'source':name,'held':exact_number(args[0])==exact_number(args[1]),
+                         'value':float(exact_number(args[0]))})
+        elif function=='pwl':
+            if re.search(r'(?i)\br\s*=',value):reasons.append(f'{name}: repeating PWL')
+            pairs=[(exact_number(args[i]),exact_number(args[i+1])) for i in range(0,len(args)-1,2)]
+            before=[v for t_,v in pairs if t_<=end]
+            at_end=before[-1] if before else pairs[0][1]
+            moving=any(t_>end and v!=at_end for t_,v in pairs)
+            if moving:reasons.append(f'{name}: PWL still changing after the window end')
+            late=any(t_>=frame['ramp'] and v!=pairs[-1][1] for t_,v in pairs) or bool(re.search(r'(?i)\br\s*=',value))
+            held.append({'source':name,'held':not late and not moving,'value':float(pairs[-1][1])})
+        else:
+            number=re.sub(r'(?i)^dc\s+','',value.strip()).split()
+            try:held.append({'source':name,'held':True,'value':float(exact_number(number[0]))})
+            except (ValueError,IndexError):held.append({'source':name,'held':False})
+    if whole is not None and whole<1:reasons.insert(0,'window shorter than one common period of the running PULSE sources')
+    bench=deck_tran(bench_text) if bench_text else None
+    reaches=bench is not None and bench[1] is not None and stop>=bench[1]
+    conversion=None
+    count,origin,reset=workload.get('periods'),workload.get('source'),workload.get('reset')
+    if count is not None or reset is not None:
+        if isinstance(count,bool) or not isinstance(count,int) or count<1:
+            raise ValueError('declared workload periods must be a positive integer')
+        if not isinstance(reset,dict) or reset.get('active') not in ('low','high') or not reset.get('node'):
+            raise ValueError('declared workload needs its reset: {node, active: low|high, source}')
+        if project is None:raise ValueError('declared workload sources need the project to resolve them')
+        declared_line(project,origin,count);declared_line(project,reset.get('source'),reset['node'])
+        if clock is None:raise ValueError('declared conversion needs exactly one running PULSE clock (or clock_source)')
+        conversion={'periods':count,'source':origin,'reset':reset,
+                    'inputs_held_dc':all(h['held'] for h in held)}
+        if not conversion['inputs_held_dc']:
+            conversion['applies']=False
+        else:
+            conversion['applies']=True
+            starts=reset_slot_starts(*reset_trace,reset['active'],float(begin),float(stop)) if reset_trace else []
+            conversion['reset_slot_starts_s']=starts[:4]
+            if len(starts)>=2:
+                measured=(Fraction(starts[1])-Fraction(starts[0]))/clock['period']
+                conversion['measured_conversion_periods']=float(measured)
+                # R9: the reset must repeat at the declared conversion length
+                # (whole clock periods); another spacing (a faster reset, a
+                # glitch on the node) is not the declared conversion.
+                conversion['reset_spacing_matches_declared']=round(measured)==count
+                if conversion['reset_spacing_matches_declared']:
+                    begin,end=Fraction(starts[0]),Fraction(starts[1])
+                    reasons=[r for r in reasons if not r.startswith('window shorter than one common period')]
+    covered_conversion=bool(conversion and conversion.get('applies') and conversion.get('reset_spacing_matches_declared'))
+    if conversion and conversion.get('applies') and not covered_conversion:
+        reasons.append('no complete conversion (two reset-slot starts of the declared reset) in the run'
+                       if len(conversion.get('reset_slot_starts_s',[]))<2 else
+                       f"reset repeats every {conversion['measured_conversion_periods']:.6g} clock periods, not the "
+                       f'declared {count}')
+    if not (reaches or covered_conversion):
+        reasons.append('workload length not declared: the run stops before the bench\'s own stop and holds no '
+                       'complete declared conversion')
+    rule={'stop_s':float(stop),'bench_stop_s':float(bench[1]) if bench and bench[1] is not None else None,
+          'reaches_bench_stop':reaches,'conversion':conversion,'covers_declared_conversion':covered_conversion,
+          'input_condition':held,
+          'periodic_sources':[{'source':q['source'],'period_s':float(q['period']),'start_s':float(q['start'])}
+                              for q in frame['pulses']],
+          'common_period_s':float(common) if common else None,'window_common_periods':whole,
+          'covers_workload':not reasons,'not_covered_because':reasons}
+    return {'window_s':[float(begin),float(end)],'workload_rule':rule}
+
+
+def _reset_trace(capture, rec: dict, outputs, reset: dict, geometry: Path, *, resolver_for):
+    """(times, values, consumed paths) of the declared reset node in the capture.
+
+    netgen's own node correspondence (the `matching` query after LVS of the
+    unresistored extraction against the A3 source, recorded in the run's
+    netgen_reset.log with its LVS verdict) names the layout net; any node of
+    that net's resistor network in the capture carries the reset."""
+    logs=[Path(p) for p in outputs if Path(p).name=='netgen_reset.log']
+    if len(logs)!=1 or logs[0].resolve().parent!=capture.path.resolve().parent:
+        return None,None,[]
+    try:
+        text=logs[0].read_text(errors='replace')
+    except OSError:
+        return None,None,[]
+    source=reset.get('node','').split('.',1)[-1]
+    matches=[net for name,net in re.findall(r'^VIBEIC_MATCH (\S+) (\S+)[ \t]*$',text,re.M)
+             if name==source]
+    returncodes=re.findall(r'^netgen rc=(\d+)[ \t]*$',text,re.M)
+    # R10: only netgen's own top-level verdict counts, never a sub-block match.
+    finals=re.findall(r'^[ \t]*Final result:[ \t]*(.*)$',text,re.M)
+    unique=r'(?:Circuits|Netlists) match uniquely(?: with port errors)?\.'
+    if len(matches)!=1 or returncodes!=['0'] or not finals or not all(
+            re.fullmatch(unique,f.strip(),re.I) for f in finals):
+        return None,None,[logs[0]]
+    net=matches[0]
+    # Magic writes a generated (unlabelled) net name with a trailing '#';
+    # its resistance extraction names that network without it.
+    networks={net,net.rstrip('#')};names=set(networks)
+    with geometry.open() as src:
+        next(src)
+        for line in src:
+            row=json.loads(line)
+            if row.get('network') in networks:names.update((row['node_a'],row['node_b']))
+    resolver,_=_vector_resolver(*resolver_for[:2],rec,resolver_for[2])
+    for node in sorted(names):
+        vector=resolver(node).lower()
+        if vector in capture.index:
+            values=np.asarray(capture.values[:,capture.index[vector]])
+            return np.asarray(capture.values[:,0]),values,[logs[0]]
+    return None,None,[logs[0]]
+
+
 def evaluate_row(row: dict, rules: list, width: Fraction|None, *, drc_qualified=False) -> dict:
     current=abs(row['current_a'])*1000
     if not math.isfinite(current): return {'status':'FAIL','detail':'nonfinite native current'}
@@ -615,6 +852,23 @@ def mos_stress(source: str, topology: dict, block: str, raw: str,
 
 def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known: set,
                block: str|None=None, rating_context: dict|None=None) -> tuple[dict,dict]:
+    """Grade one native case against the source current-density table.
+
+    The table is SG13G2 process spec 2.15 "Maximum Current Densities (11 years
+    @105 C)", measurement condition A.v: "The maximum current density is
+    determined via electromigration measurements as part of the process
+    qualification procedure. The current density values given were estimated
+    to reach less than 0.01% failure in 11years of operation at 105 C". The
+    text names no waveform; reading it as a DC (average-current)
+    electromigration rating is ours, not the PDK's words. An OP current is compared
+    directly. In a transient window every segment's peak within the limit is
+    PASS (the average cannot exceed the peak; a peak bound needs no
+    stationarity). A net average above the limit over the window AND over each
+    of its two halves is FAIL (a start-up transient alone cannot produce it).
+    Anything else above the limit (one half only, or peak above with average
+    within) is NOT_MEASURED (the source states no AC/peak rule), with the
+    whole and half-window numbers recorded.
+    """
     import analog_real_corner_sweep as sweep
     receipt_path=_path(project,setting.get('receipt'));rec=_read(receipt_path)
     views={}
@@ -726,14 +980,80 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             raise ValueError('transient analysis differs from its source settings')
         deck_path=Path(rec.get('deck') or next((p for p in rec.get('inputs_before',{}) if Path(p).name=='op.sp'),''))
         from _analog_a8_extraction_wrapper import logical_lines
-        commands=[line.split()[1:] for line in logical_lines(deck_path.read_text())
+        deck_text=deck_path.read_text()
+        commands=[line.split()[1:] for line in logical_lines(deck_text)
                   if line.lower().startswith('.tran ')]
         expected=[analysis[key] for key in ('step_s','stop_s','start_s')]
         if len(commands)!=1 or list(map(float,commands[0]))!=expected:
             raise ValueError('transient analysis differs from the executed native deck')
         if rating['native_temperature_c'] is not None and rating['native_temperature_c']!=analysis.get('temperature_c'):
             raise ValueError('transient temperature differs from the native transcript')
-        capture=NativeRaw(captures[0]);voltages=capture.row();window=analysis['window_s']
+        ran=(rec.get('source_binding') or {}).get('source_testbench')
+        bench=setting.get('testbench')
+        capture=NativeRaw(captures[0])
+        reset_trace=None
+        declared=setting.get('workload') or {}
+        executed_workload=analysis.get('workload') or {}
+        declaration_gap=None
+        try:
+            if not bench or not ran or _path(project,bench)!=_path(project,ran) \
+                    or str(_path(project,ran)) not in {str(Path(p).resolve()) for p in rec.get('inputs_before',{})}:
+                raise ValueError('the case bench is not the testbench the native run executed')
+            bench_path=consume(_path(project,bench))
+            bench_text=bench_path.read_text()
+            if not bench_text.strip():
+                raise ValueError('source testbench is empty')
+            if executed_workload:
+                # Reuse the producer's circuit projection: a path match alone
+                # does not prove the currently supplied bench drove this capture.
+                from analog_em_wire_currents import tran_deck
+                if block is None:
+                    raise ValueError('conversion testbench has no source block')
+                rebuilt, rebuilt_analysis=tran_deck(
+                    project,block,bench_path,deck_path.parent/'post.sp',analysis['temperature_c'],
+                    step_s=analysis['step_s'],clock_source=executed_workload.get('clock_source'),
+                    workload=executed_workload)
+                # Body save cards follow .save all; they do not drive the DUT.
+                save='\n.save all\n'
+                if (save not in deck_text or rebuilt.split(save,1)[0]!=deck_text.split(save,1)[0]
+                        or rebuilt_analysis['workload_rule']['bench_stop_s']
+                        !=(analysis.get('workload_rule') or {}).get('bench_stop_s')):
+                    raise ValueError('source testbench differs from the executed conversion deck')
+            if declared!=executed_workload:
+                raise ValueError('case workload differs from the executed settings')
+            if isinstance(declared.get('reset'),dict):
+                reset_trace=_reset_trace(capture,rec,outputs,declared['reset'],geometry,resolver_for=(project,block,raw))
+                for path in reset_trace[2]:consume(path)
+                reset_trace=reset_trace[:2] if reset_trace[0] is not None else None
+            workload=transient_workload(deck_text,bench_text,declared,
+                                        project=project,reset_trace=reset_trace)
+        except (OSError,ValueError) as exc:
+            declaration_gap='declared workload refused: '+str(exc)
+            workload=transient_workload(deck_text,workload={'clock_source':executed_workload.get('clock_source')})
+            workload['workload_rule']['covers_workload']=False
+            workload['workload_rule']['not_covered_because'].append(declaration_gap)
+        window=workload['window_s']
+        producer_window=analysis.get('window_s')
+        if window!=producer_window:
+            rule=workload['workload_rule']
+            conversion=rule.get('conversion') or {}
+            clock=workload_frame(deck_text,executed_workload.get('clock_source'))['clock'] if (
+                conversion.get('applies') or declaration_gap) else None
+            # A logged conversion can lose its declaration or reset correspondence before grading.
+            # Keep its in-deck observation for rechecking current, without granting coverage.
+            if (clock and not rule['covers_declared_conversion']
+                    and isinstance(producer_window,list) and len(producer_window)==2
+                    and all(type(t) in (int,float) and math.isfinite(t) for t in producer_window)
+                    and window[0]<=producer_window[0]<producer_window[1]<=rule['stop_s']
+                    and round((Fraction(producer_window[1])-Fraction(producer_window[0]))/
+                              clock['period'])==executed_workload.get('periods')):
+                window=producer_window
+            else:
+                return {'status':'NOT_MEASURED','receipt':str(receipt_path),'workload_covered':False,
+                        'workload_rule':rule,'producer_window_s':producer_window,
+                        'detail':'producer window differs from the executed deck\'s workload window '
+                                 +str(window)},views
+        voltages=capture.row()
         voltage_names=[name for name in capture.names if name!='time']
         voltage_stats=dict(zip(voltage_names,window_statistics(capture,window,
                            [(name,'0',1) for name in voltage_names])))
@@ -748,9 +1068,13 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     spice={parts[0].lower():(parts[1:3],resistance) for parts,_,resistance in bound}
     if transient:
         if resolver is None:raise ValueError('transient current requires its native hierarchy resolver')
-        statistics=window_statistics(capture,window,
-            [(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound])
+        expressions=[(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound]
+        middle=(window[0]+window[1])/2
+        statistics,first,second=window_statistics_many(
+            capture,[tuple(window),(window[0],middle),(middle,window[1])],expressions)
+        halves=zip(first,second)
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
+        native_halves={parts[0].lower():list(pair) for (parts,_,_),pair in zip(bound,halves)}
     mapping_gap=None
     try:
         with currents[0].open('rb') as stream:
@@ -776,7 +1100,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                         raise ValueError('native voltage vectors do not address the actual resistor endpoints')
                     if transient:
                         current_stats=native_stats[name]
-                        if current_stats!=mapping.get('current_statistics_a'):
+                        half_stats=native_halves[name]
+                        if current_stats!=mapping.get('current_statistics_a') or half_stats!=mapping.get('current_statistics_halves_a'):
                             raise ValueError('current statistics differ from the actual native time grid')
                         value=current_stats['peak_abs']
                         va,vb=[voltage_stats[v.lower()] for v in mapping['voltage_vectors']]
@@ -800,11 +1125,30 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                                          drc_qualified=drc_qualified)
                     if transient:
                         verdict['current_statistics_a']=current_stats
+                        verdict['current_statistics_halves_a']=half_stats
                         verdict['current_scope']='measured transient window; peak comparison is a sufficient DC-capacity upper bound only'
                         if verdict['status']=='FAIL':
                             verdict['numeric_peak_comparison']='ABOVE_DC_TABLE'
-                            verdict['status']='NOT_MEASURED'
-                            verdict['detail']='peak exceeds the DC table; no source AC/lifetime derating rule is supplied'
+                            averages=[evaluate_row(dict(row,current_a=stats['avg']),limits[material],width,
+                                                   drc_qualified=drc_qualified)
+                                      for stats in (current_stats,*half_stats)]
+                            keys=('status','current_mA','limit_mA','current_scope')
+                            verdict['average_comparison']={k:averages[0].get(k) for k in keys}
+                            verdict['half_average_comparisons']=[{k:a.get(k) for k in keys} for a in averages[1:]]
+                            if averages[0].get('limit_mA'):
+                                verdict['average_ratio']=averages[0]['current_mA']/averages[0]['limit_mA']
+                            verdict['peak_ratio']=verdict['current_mA']/verdict['limit_mA']
+                            verdict['rms_mA']=current_stats['rms']*1000
+                            if all(a['status']=='FAIL' for a in averages):
+                                # The source rating (2.15, measurement condition A.v) is an
+                                # electromigration DC rating; the net average above it over
+                                # the window and over each of its halves is a measured
+                                # violation that no start-up transient alone produces.
+                                verdict['detail']='window and half-window average currents exceed the source electromigration rating'
+                            else:
+                                verdict['status']='NOT_MEASURED'
+                                verdict['detail']=('peak exceeds the DC table and the average does not exceed it over the '
+                                                   'window and both halves; no source AC/lifetime derating rule is supplied')
                     results.append(dict(verdict,material=material,resistor=mapping['spice_resistor'],network=row['network']))
                 except (ValueError,KeyError,TypeError) as exc:
                     if mapping_gap is None:
@@ -828,9 +1172,17 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     states=[r['status'] for r in results]
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
                     if not states or 'NOT_MEASURED' in states else 'PASS')
+    # Convention flow/rtl_conventions.json#analog_em_workload_window: the
+    # window and its coverage are recomputed above from the executed deck,
+    # the bench and the case's declared workload. A window that does not
+    # cover the workload can FAIL (a measured violation stands), never PASS.
+    rule=workload['workload_rule'] if transient else {}
+    covered=not transient or rule.get('covers_workload') is True
     status=('FAIL' if numeric_status=='FAIL' else 'PASS'
-            if numeric_status=='PASS' and rating['qualification_status']=='PASS'
+            if numeric_status=='PASS' and rating['qualification_status']=='PASS' and covered
             else 'NOT_MEASURED')
+    workload_detail=None if covered else '; '.join(rule.get('not_covered_because') or [])
+
     completion_gap = None
     try:
         roles={}
@@ -897,6 +1249,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                  'current_statistics_file':str(currents[0]),
                  'integration':'piecewise-linear integration on actual adaptive native time points'} if transient else {}),
             'mos_stress':stress,
+            **({'workload_covered':covered,'workload_rule':rule,
+                **({'detail':workload_detail} if workload_detail else {})} if transient else {}),
             'scope':rec.get('scope','selected native DC case')},views
 
 

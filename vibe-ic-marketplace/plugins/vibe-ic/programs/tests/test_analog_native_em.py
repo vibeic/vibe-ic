@@ -396,18 +396,24 @@ def transient_case(measured_case,scale):
     matrix=np.array([[0,-scale,0],[.1,-.8*scale,0],[1,scale,0],[2,3*scale,0]],dtype='<f8')
     raw.write_bytes(b'Title: native fixture\nPlotname: Transient Analysis\nFlags: real\nNo. Variables: 3\nNo. Points: 4\nVariables:\n0 time time\n1 v(a) voltage\n2 v(b) voltage\nBinary:\n'+matrix.tobytes())
     stats=em.window_statistics(em.NativeRaw(raw),analysis['window_s'],[('a','b',1.0005)])[0]
+    w0,w1=analysis['window_s']
+    halves=[em.window_statistics(em.NativeRaw(raw),w,[('a','b',1.0005)])[0] for w in ((w0,(w0+w1)/2),((w0+w1)/2,w1))]
     mapping=json.loads(paths['currents'].read_text());mapping.pop('current_a');mapping.pop('voltage_v')
-    mapping['current_statistics_a']=stats;paths['currents'].write_text(json.dumps(mapping)+'\n')
+    mapping['current_statistics_a']=stats;mapping['current_statistics_halves_a']=halves
+    paths['currents'].write_text(json.dumps(mapping)+'\n')
     settings=put(work/'settings.json',{'analysis':analysis})
     deck=work/'op.sp';deck.write_text('xdut a b unit\n.tran .001 2 0\n.end\n')
+    bench=put(work/'bench.sp','* the bench declares its own stop\nxdut a b unit\n.tran .001 2\n.end\n')
+    setting['testbench']=str(bench)
     rec=em._read(paths['receipt']);rec.update(analysis=analysis,deck=str(deck))
+    rec['source_binding']={'source_testbench':str(bench)};rec['inputs_before'].append(str(bench))
     rec['inputs_before'].append(str(settings))
     rec['outputs'].remove(str(paths['capture']));rec['outputs'].append(str(raw))
     put(paths['receipt'],rec)
     return project,setting,paths,stats
 
 
-@pytest.mark.parametrize('scale,expected',[(.0001,'PASS'),(.001,'NOT_MEASURED')])
+@pytest.mark.parametrize('scale,expected',[(.0001,'PASS'),(.0003,'NOT_MEASURED'),(.001,'NOT_MEASURED')])
 def test_native_transient_current_uses_integrals_and_peak_excess_is_not_lifetime_fail(measured_case,scale,expected):
     project,setting,_,statistics=transient_case(measured_case,scale)
     result,_=grade(project,setting)
@@ -418,9 +424,17 @@ def test_native_transient_current_uses_integrals_and_peak_excess_is_not_lifetime
     assert result['feed_voltages']=={'a':3*scale,'b':0.}
     assert result['analysis']['window_s']==[0,2]
     if expected=='NOT_MEASURED':
+        # peak 0.9 mA above the 0.6 mA rule, window average 0.3 mA within it
         assert result['violations']==[]
-        assert result['unmeasured'][0]['numeric_peak_comparison']=='ABOVE_DC_TABLE'
-        assert result['unmeasured'][0]['current_statistics_a']==statistics
+        row=result['unmeasured'][0]
+        assert row['numeric_peak_comparison']=='ABOVE_DC_TABLE'
+        assert row['current_statistics_a']==statistics and len(row['current_statistics_halves_a'])==2
+        assert row['peak_ratio']>1
+        if scale==.001:
+            # the whole-window average 1 mA is above 0.6 mA but the first half
+            # (the ramp up from negative) is not: one half only stays NOT_MEASURED
+            assert row['average_comparison']['status']=='FAIL'
+            assert row['half_average_comparisons'][0]['status']=='PASS'
 
 
 @pytest.mark.parametrize('damage',['statistics','settings','deck','native-failure'])
@@ -647,3 +661,160 @@ def test_a_pv_record_outside_the_project_does_not_qualify_the_bound(measured_cas
     assert result['drc_qualification']['qualified'] is False and 'outside' in result['drc_qualification']['detail']
     setting['pv_receipt']=str(put(project/'steps/analog_block_physical_verification/result.json',doc))
     assert grade(project,setting)[0]['native_drc_bound_partitions']==1  # the same record inside the project
+def bitstream_case(measured_case,unit,bits,startup=None,covered=True):
+    """A non-repeating bitstream current: period k carries unit*bit_k for its
+    first half (or a start-up level) and unit/10 for its second half."""
+    import numpy as np
+    project,setting,paths=measured_case;work=paths['receipt'].parent
+    n=len(bits);analysis={'kind':'TRAN','step_s':.001,'stop_s':float(n),'start_s':0,'temperature_c':105,
+                          'window_s':[0,float(n)]}
+    rows=[]
+    for k,bit in enumerate(bits):
+        level=startup[k] if startup and k<len(startup) else unit*bit
+        rows+=[[k,level*1.0005,0],[k+.5,level*1.0005,0],[k+.5+1e-6,unit*.1*1.0005,0],[k+1-1e-6,unit*.1*1.0005,0]]
+    rows.append([n,unit*.1*1.0005,0])
+    raw=work/'tran.raw';matrix=np.array(rows,dtype='<f8')
+    raw.write_bytes(('Title: f\nPlotname: Transient Analysis\nFlags: real\nNo. Variables: 3\nNo. Points: %d\n'
+                     'Variables:\n0 time time\n1 v(a) voltage\n2 v(b) voltage\nBinary:\n'%len(rows)).encode()+matrix.tobytes())
+    native=em.NativeRaw(raw);expr=[('a','b',1.0005)]
+    stats=em.window_statistics(native,analysis['window_s'],expr)[0]
+    halves=[em.window_statistics(native,w,expr)[0] for w in ((0,n/2),(n/2,n))]
+    mapping=json.loads(paths['currents'].read_text());mapping.pop('current_a');mapping.pop('voltage_v')
+    mapping.update(current_statistics_a=stats,current_statistics_halves_a=halves)
+    paths['currents'].write_text(json.dumps(mapping)+'\n')
+    put(work/'settings.json',{'analysis':analysis})
+    deck=work/'op.sp';deck.write_text(f'xdut a b unit\n.tran .001 {float(n)!r} 0\n.end\n')
+    # covered=False: a caller budget that stops before the bench's own stop
+    bench_stop=float(n) if covered else float(2*n)
+    bench=put(work/'bench.sp',f'xdut a b unit\n.tran .001 {bench_stop!r}\n.end\n')
+    setting['testbench']=str(bench)
+    rec=em._read(paths['receipt']);rec.update(analysis=analysis,deck=str(deck))
+    rec['inputs_before'].append(str(work/'settings.json'))
+    rec['source_binding']={'source_testbench':str(bench)};rec['inputs_before'].append(str(bench))
+    rec['outputs'].remove(str(paths['capture']));rec['outputs'].append(str(raw))
+    put(paths['receipt'],rec)
+    return project,setting
+
+
+BITS=[1,0,1,1,0,1,0,0,1,1,1,0,1,0,1,1]  # density 10/16, no period repeats
+
+
+@pytest.mark.parametrize('unit,startup,expected',[
+    (.0005,None,'PASS'),              # every peak 0.5 mA <= 0.6 mA
+    (.003,None,'FAIL'),               # average ~1.1 mA > 0.6 mA on the window and on each half
+    (.001,None,'NOT_MEASURED'),       # peak 1 mA over, average ~0.36 mA within
+    (.0005,[.004]*6,'NOT_MEASURED'),  # start-up 4 mA: average over on the first half only
+])
+def test_non_repeating_bitstream_current_by_the_half_rule(measured_case,unit,startup,expected):
+    project,setting=bitstream_case(measured_case,unit,BITS,startup)
+    result,_=grade(project,setting)
+    assert result['status']==expected,result
+    row=result['interconnect_results'][0]
+    if expected=='FAIL':
+        assert all(c['status']=='FAIL' for c in [row['average_comparison'],*row['half_average_comparisons']])
+    if startup:
+        assert [c['status'] for c in row['half_average_comparisons']]==['FAIL','PASS']
+
+
+
+
+@pytest.mark.parametrize('mutation', ['truncated','duplicate','stale-half','foreign-resistor'])
+@pytest.mark.parametrize('damage_first', [False,True])
+@pytest.mark.parametrize('amplitude,expected',[(.0005,'NOT_MEASURED'),(.003,'FAIL')])
+def test_mapping_damage_keeps_sustained_transient_wire_failure(
+        measured_case, monkeypatch, mutation, damage_first, amplitude, expected):
+    project,setting=bitstream_case(measured_case,amplitude,BITS)
+    source=Path(setting['receipt']).parent/'currents.jsonl'
+    valid=source.read_bytes()
+    changed=json.loads(valid)
+    if mutation=='truncated':
+        damaged=valid[:len(valid)//2]+b'\n'
+    else:
+        if mutation=='stale-half':
+            changed['current_statistics_halves_a'][0]['avg']=0
+        elif mutation=='foreign-resistor':
+            changed['spice_resistor']='Rother'
+        damaged=(json.dumps(changed)+'\n').encode()
+    source.write_bytes(damaged+valid if damage_first else valid+damaged)
+    pdf=put(project/'current-density.pdf','source-owned limit bytes')
+    limits=put(project/'current-density-source.json',{'copy':str(pdf)})
+    converted=type('Converted',(),{'stdout':TABLE})()
+    monkeypatch.setattr(em.subprocess,'run',lambda *a,**k:converted)
+    monkeypatch.setattr(em,'read_technology',lambda *a,**k:(TECH,{}))
+    result=em.run(project,'unit',{'limits_source':str(limits),'magic_tech':'source.tech','cases':[setting]})
+    case=result['cases'][0]
+    assert result['status']==expected,result
+    if expected=='FAIL':
+        assert case['measurement_status']=='NOT_MEASURED'
+        assert [row['resistor'] for row in case['violations']]==['R0']
+        row=case['violations'][0]
+        assert all(c['status']=='FAIL' for c in [row['average_comparison'],*row['half_average_comparisons']])
+
+
+@pytest.mark.parametrize('unit,expected',[(.0005,'NOT_MEASURED'),(.003,'FAIL')])
+def test_a_window_short_of_one_common_period_cannot_pass_but_its_fail_stands(measured_case,unit,expected):
+    project,setting=bitstream_case(measured_case,unit,BITS,covered=False)
+    result,_=grade(project,setting)
+    assert result['status']==expected and result['workload_covered'] is False
+    assert 'workload length not declared' in result['workload_rule']['not_covered_because'][-1]
+    assert result['numeric_status']==('PASS' if expected=='NOT_MEASURED' else 'FAIL')
+
+
+# --- reviewer rev-adc-em adversarial probes ---
+
+def test_rev_tampered_half_statistics_fail(measured_case):
+    project,setting,paths,_=transient_case(measured_case,.0001)
+    row=json.loads(paths['currents'].read_text());row['current_statistics_halves_a'][1]['avg']=0
+    paths['currents'].write_text(json.dumps(row)+'\n')
+    with pytest.raises(ValueError):grade(project,setting)
+
+
+def test_rev_grader_recomputes_window_and_coverage_from_executed_deck(measured_case):
+    """A producer that shrinks window_s (receipt + settings consistently) and
+    claims coverage must not be believed: the grader has the executed deck."""
+    project,setting,paths,_=transient_case(measured_case,.0003)
+    assert grade(project,setting)[0]['status']=='NOT_MEASURED'  # honest window: peak .9 mA > .6 mA
+    rec=em._read(paths['receipt'])
+    for target in (rec['analysis'],):
+        target['window_s']=[0,.05]
+        target['workload_rule']={'covers_every_periodic_source':True}
+    # .05 s of a 2 s declared stop: the executed deck still says .tran .001 2 0
+    put(paths['receipt'],rec)
+    settings=[p for p in rec['inputs_before'] if Path(p).name=='settings.json'][0]
+    put(Path(settings),{'analysis':rec['analysis']})
+    row=json.loads(paths['currents'].read_text())
+    raw=em.NativeRaw(Path([p for p in rec['outputs'] if p.endswith('tran.raw')][0]))
+    row['current_statistics_a']=em.window_statistics(raw,[0,.05],[('a','b',1.0005)])[0]
+    row['current_statistics_halves_a']=[em.window_statistics(raw,w,[('a','b',1.0005)])[0] for w in ((0,.025),(.025,.05))]
+    paths['currents'].write_text(json.dumps(row)+'\n')
+    result,_=grade(project,setting)
+    assert result['status']!='PASS',result
+
+
+# --- reviewer rev-adc-em r2 probes (expected to FAIL on 4a452871ce) ---
+
+def _clocked_short_of_bench(measured_case):
+    """Executed run of 2 s (two 1 s clock periods) on a bench that declares 100 s."""
+    project,setting,paths,_=transient_case(measured_case,.0001)
+    rec=em._read(paths['receipt'])
+    Path(rec['deck']).write_text('vclk c 0 pulse(0 1 0 1n 1n .4 1)\nxdut a b unit\n.tran .001 2 0\n.end\n')
+    long_bench=put(Path(rec['deck']).parent/'bench_long.sp',
+                   '* own bench\nvclk c 0 pulse(0 1 0 1n 1n .4 1)\nxdut a b unit\n.tran .001 100\n.end\n')
+    setting['testbench']=str(long_bench)
+    rec.setdefault('source_binding',{})['source_testbench']=str(long_bench);put(paths['receipt'],rec)
+    assert grade(project,setting)[0]['status']=='NOT_MEASURED'  # honest: short of the bench, no declared conversion
+    return project,setting,paths
+
+
+def test_rev2_declared_workload_source_must_exist_and_state_the_count(measured_case):
+    project,setting,_=_clocked_short_of_bench(measured_case)
+    setting['workload']={'periods':2,'source':'no/such/document.md:1'}
+    assert grade(project,setting)[0]['status']!='PASS'
+
+
+def test_rev2_case_bench_must_be_the_bench_the_producer_ran(measured_case):
+    project,setting,paths=_clocked_short_of_bench(measured_case)
+    rec=em._read(paths['receipt'])
+    setting['testbench']=str(put(Path(rec['deck']).parent/'bench_short.sp',
+                                 '* substituted\nxdut a b unit\n.tran .001 2\n.end\n'))
+    assert grade(project,setting)[0]['status']!='PASS'
