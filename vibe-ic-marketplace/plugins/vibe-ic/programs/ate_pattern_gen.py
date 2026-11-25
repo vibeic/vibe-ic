@@ -61,6 +61,14 @@ whole pattern and is not applied); the bench's high time must then be
 constant. An input whose declared arrival reaches the next rising edge is
 refused: the pin would change in the following cycle.
 
+Asynchronous inputs: an input the design declares asynchronous (its L9 port
+`timing_class`, read by `flow_native_adapters.declared_async_input_ports`, the
+reader Step 67 judges synchronisers with) has no arrival relative to the clock.
+Its tester change is placed at the bench time without the SDC input arrival,
+and refused only when it falls on a capturing (rising) clock edge. The header
+records the class and its sources. An input whose class cannot be read keeps
+the synchronous rule above.
+
 Output strobe: given the same SDC, each output is compared at its declared
 deadline after every rising edge of the tester clock, the capturing edge
 minus its `set_output_delay` (`sdc_constraints.bench_output_deadline`, the
@@ -255,7 +263,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 undeclared: Optional[Dict[str, str]] = None,
                 timemap: Optional[Callable[[int], Fraction]] = None,
                 edges: Optional[List[int]] = None,
-                ties: Optional[Dict[str, Dict[str, Any]]] = None) -> Iterator[str]:
+                ties: Optional[Dict[str, Dict[str, Any]]] = None,
+                asynchronous: Optional[Dict[str, str]] = None) -> Iterator[str]:
     """One text row per timestamp at which a PORT changed:
     `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
     joined by `_` (MSB first, `-` for an empty column).
@@ -267,6 +276,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     ValueError. Each trace timestamp is first mapped by `timemap` (the delays
     are added after); ValueError when that is not a whole number, or when a
     delayed change would reach the next of the mapped rising clock `edges`.
+    A change of an `asynchronous` id {id: port} is applied at its mapped time
+    with no delay; ValueError when that time is one of the rising `edges`.
 
     A 1-bit drive column whose value is 'z' (the bench does not drive it) ships
     its `ties` {port: {"level"}} level instead, counted in that entry's "rows";
@@ -275,6 +286,7 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     'z' on a chip input."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
+    asynchronous = asynchronous or {}
     timemap = timemap or Fraction
     edges = edges or []
     state: Dict[str, str] = {}
@@ -325,6 +337,12 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
         yield from due(t)
         now: Dict[str, str] = {}
         for vid, val in changes.items():
+            if not first and vid in asynchronous:
+                if t in edges:
+                    raise ValueError(f"asynchronous input {asynchronous[vid]!r} changes at {t}, on a "
+                                     f"capturing clock edge")
+                now[vid] = val
+                continue
             if not first and vid in undeclared:
                 raise ValueError(f"input {undeclared[vid]!r} changes at {t} without one declared SDC input arrival")
             if delays.get(vid) and not first:
@@ -454,8 +472,13 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   vec_path: Path, *, sdc: Optional[Path] = None,
                   sdf_texts: List[str] = (),
                   launched_ns: Optional[Dict[str, Any]] = None,
-                  undriven_levels: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+                  undriven_levels: Optional[Dict[str, Dict[str, Any]]] = None,
+                  asynchronous_ports: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
+
+    `asynchronous_ports` {port: timing_class_sources} are the inputs the design
+    declares asynchronous: with `sdc`, their changes are placed at the bench
+    time without an arrival (see the module docstring).
 
     `launched_ns` {port: ns} is the arrival a bench already applied to an input
     (its Step-5 observation's input_delays_ns): that much of the declared
@@ -480,6 +503,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         return {"status": "REFUSED", "reason": why}
     delays: Dict[str, int] = {}
     undeclared: Dict[str, str] = {}
+    asynchronous: Dict[str, str] = {}
     arrival = clock = strobe = None
     timemap, edges = None, []
     if sdc is not None:
@@ -510,6 +534,11 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         for name, vid, _w in cols["drive"]:
             if name in declared["clocks"]:
                 continue
+            if name in (asynchronous_ports or {}):
+                asynchronous[vid] = name
+                arrival["ports"][name] = {"timing_class": "asynchronous", "placed": "bench time, no arrival",
+                                          "timing_class_sources": asynchronous_ports[name]}
+                continue
             if name not in declared["arrival_ns"]:
                 undeclared[vid] = name
                 continue
@@ -536,7 +565,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
             delays[vid] = int(units)
             arrival["ports"][name] = entry
         read = [vid for v in cols.values() for _n, vid, _w in v]
-        if any(read.count(vid) > 1 for vid in [*delays, *undeclared]):
+        if any(read.count(vid) > 1 for vid in [*delays, *undeclared, *asynchronous]):
             return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
     n = 0
     ties = {name: dict(level) for name, level in (undriven_levels or {}).items()}
@@ -544,7 +573,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties):
+                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties, asynchronous):
                     gz.write(row.encode())
                     n += 1
     except UndrivenInput as exc:
@@ -590,6 +619,35 @@ def load_step5(project: Path) -> Optional[dict]:
         return json.loads((Path(project) / STEP5_RECORD_REL).read_text())
     except (OSError, ValueError):
         return None
+
+
+def declared_asynchronous_inputs(project: Path, rec: dict, vcd: Path, scope: str) -> Dict[str, Any]:
+    """{port: timing_class_sources} of the DUT inputs the design declares
+    asynchronous, by the reader Step 67 uses (the chip publication of L9 for a
+    pad-ring DUT, Phase-1 L9 otherwise). {} when it cannot be read: such inputs
+    keep the synchronous arrival rule."""
+    from types import SimpleNamespace
+    from flow_native_adapters import declared_async_input_ports
+    from l_doc_consumer_contract import L9_INTERFACE, read_l9_interface
+    top = rec.get("full_stack_top") or {}
+    ports = rec.get("dut_ports")
+    if not isinstance(top.get("module"), str) or not isinstance(ports, list):
+        return {}
+    try:
+        _ts, names = vcd_header(vcd, scope)
+        chip_l9 = (read_l9_interface(Path(project) / "work/flow/chip" / L9_INTERFACE)
+                   if top.get("pad_ring") else None)
+        # The simulation model also carries its supply pins as inouts; the L9
+        # interface lists logic ports only. A logic inout makes the shapes
+        # differ, and the reader then reports a problem (synchronous rule kept).
+        netlist = SimpleNamespace(top=top["module"], ports={
+            str(p["name"]): (str(p.get("direction")), list(range(names[p["name"]][1])))
+            for p in ports if isinstance(p, dict) and p.get("name") in names
+            and p.get("direction") in ("input", "output")})
+        declared = declared_async_input_ports(Path(project), netlist, chip_l9=chip_l9)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {} if declared.get("problem") else dict(declared.get("ports") or {})
 
 
 def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] = None,
@@ -653,7 +711,9 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
         launched = (case.get("observation") or {}).get("input_delays_ns") or {}
         doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts,
                             launched_ns=launched if isinstance(launched, dict) else {},
-                            undriven_levels=levels)
+                            undriven_levels=levels,
+                            asynchronous_ports=(declared_asynchronous_inputs(project, rec, vcd, str(tr.get("scope")))
+                                                if sdc is not None else None))
         if doc.get("status") != "WROTE":
             res["not_converted"].append({"case": seed, "reason": doc.get("reason"),
                                          **({"undriven_input": doc["undriven_input"]}
