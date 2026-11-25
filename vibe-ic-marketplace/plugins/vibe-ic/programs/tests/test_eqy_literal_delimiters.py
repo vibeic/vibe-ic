@@ -8,6 +8,29 @@ import pytest
 
 from flow_native_adapters import Commands
 from flow_native_verification import eqy, eqy_partitions
+from librelane_eqy import failed_partition_merges
+
+
+@pytest.mark.parametrize("bad_listing", ["", "unit result : y\n", "unit result : y\nother foreign : p\n"])
+def test_unusable_native_partition_listing_keeps_disproof(tmp_path, bad_listing):
+    listing = tmp_path / "partition.list"
+    listing.write_text("unit result : y\nunit producer : p\n")
+    partitions = tmp_path / "partitions"
+    partitions.mkdir()
+    for name, inputs, outputs in (("result", {"p": [0]}, {"y": [0]}),
+                                  ("producer", {}, {"p": [0]})):
+        (partitions / f"{name}.json").write_text(json.dumps({
+            "partition": {"name": name, "inbits": inputs, "outbits": outputs},
+        }))
+        status = tmp_path / "strategies" / name / "sat" / "status"
+        status.parent.mkdir(parents=True)
+        status.write_text("FAIL\n" if name == "result" else "PASS\n")
+
+    assert "merge /^y$/ /^p$/" in failed_partition_merges(tmp_path)
+
+    listing.write_text(bad_listing)
+    assert eqy_partitions(tmp_path)[:2] == ("FAIL", 1)
+    assert failed_partition_merges(tmp_path) == ""
 
 
 def _proof(project, gold_text, gate_text, *, slang, pads=False):

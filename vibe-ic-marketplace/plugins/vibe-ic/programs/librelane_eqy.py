@@ -113,6 +113,9 @@ def failed_partition_merges(scratch: Path) -> str:
                if len(fields := line.partition(":")[0].split()) >= 2}
     partitions = {part["name"]: part for path in sorted((scratch / "partitions").glob("*.json"))
                   if (part := json.loads(path.read_text()).get("partition")) is not None}
+    if not partitions.keys() <= modules.keys():
+        # The observed disproof remains authoritative when no merge can be derived.
+        return ""
     producers = {}
     for name, part in partitions.items():
         for wire, bits in part["outbits"].items():
