@@ -468,7 +468,15 @@ def evaluate_row(row: dict, rules: list, width: Fraction|None, *, drc_qualified=
         nx,ny=row.get('cuts_x'),row.get('cuts_y')
         if not supported or any(isinstance(n,bool) or not isinstance(n,int) or n<1 for n in (nx,ny)):
             return {'status':'NOT_MEASURED','detail':'actual contact count or source cut limit absent'}
-        rule=supported[0];limit=float(rule['value']);single=nx*ny==1
+        single=nx*ny==1
+        if len(supported)>1:
+            # Ambiguous rows cannot qualify a cut, but exceeding every
+            # reported limit still proves a single-cut overload.
+            upper_limit=max(float(rule['value']) for rule in supported)
+            return {'status':'FAIL' if single and current>upper_limit else 'NOT_MEASURED',
+                    'current_mA':current,'limit_mA':upper_limit,'source_rules':supported,
+                    'detail':'multiple source cut limits','cuts':[nx,ny]}
+        rule=supported[0];limit=float(rule['value'])
         # A whole-array current under one cut's limit is a conservative
         # upper-bound proof. An excess bound is inconclusive for an array.
         status='PASS' if current<=limit else 'FAIL' if single else 'NOT_MEASURED'
