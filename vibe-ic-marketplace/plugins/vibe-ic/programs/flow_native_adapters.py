@@ -254,16 +254,39 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
                if chip_l9 is not None else {})}
 
 
+def _cdc_functional_scan_mode(project, native):
+    from l20_dft_scan_topology_extract import _scan_topology
+
+    # Read the same current design inputs as the L20 producer. A retained L20
+    # report can predate a changed or withdrawn declaration in a bounded run.
+    intent = _scan_topology(project) or {}
+    chains = intent.get("scan_chains") or []
+    if (intent.get("dft_intent_status") != "REQUIRED" or intent.get("scan_required") is not True
+            or len(chains) != 1):
+        return None
+    port = chains[0].get("scan_enable")
+    level = intent.get("test_mode", {}).get("functional_values", {}).get(port)
+    if (type(level) is not int or level not in (0, 1)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", port or "")):
+        return None
+    direction, bits = native.ports.get(port, (None, []))
+    if (direction != "input" or len(bits) != 1 or type(bits[0]) is not int
+            or bits[0] in native.drivers
+            or any(name != port and bits[0] in other
+                   for name, (_, other) in native.ports.items())):
+        return None
+    return port, level, native.top
+
+
 def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=None):
     import _cdc_netlist as native
-    from cdc_async_input_check import is_probable_async_port
     config = config or {}
     implemented = tool.get("adapter") == "implemented_cdc"
     native_top = (config or {}).get("DESIGN_NAME") if implemented else None
     files, top, parameters = ([], native_top, {}) if native_top else inputs(project, tool)
     if not top or (not implemented and not files):
         return commands.result(detail="Produced RTL and the declared top module are required.")
-    raw, graph = directory / "graph_raw.json", directory / "graph.json"
+    raw = directory / "graph_raw.json"
     script = directory / "elaborate.ys"
     pad_types = set()
     chip_cells, chip_liberties = {}, set()
@@ -374,15 +397,61 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     built = commands.run(["yosys", "-s", script])
     if built is None or built.returncode or not raw.is_file():
         return commands.result(reports=[script], detail="Native CDC elaboration did not produce its graph.")
+    base, declared = _cdc_analyze(project, directory, commands, raw, top, implemented,
+                                  config, state, chip_l9, pad_types, chip_cells,
+                                  text if chip_l9 is not None else None)
+    if not implemented or declared is None or not declared["ports"]:
+        return base
+
+    try:
+        elaborated = native.load(raw, top)
+        mode = _cdc_functional_scan_mode(project, elaborated)
+        if mode is None:
+            return base
+        overlay_directory = directory / "functional_mode"
+        overlay_directory.mkdir()
+        overlay_commands = Commands(overlay_directory)
+        overlay, measured = _cdc_analyze(
+            project, overlay_directory, overlay_commands, raw, top, implemented,
+            config, state, chip_l9, pad_types, chip_cells, text,
+            mode=mode, base_ports={name: elaborated.ports[name] for name in declared["ports"]},
+        )
+        if measured is None:
+            return base
+    except Exception:
+        return base
+
+    port, level, _ = mode
+    overlay["detail"] += f" Functional-mode analysis used with {port} = {level}."
+    overlay["reports"][:0] = [record["log"] for record in commands.records]
+    overlay["tool_seconds"] += base["tool_seconds"]
+    return overlay
+
+
+def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
+                 state, chip_l9, pad_types, chip_cells, text, *, mode=None, base_ports=None):
+    import _cdc_netlist as native
+    from cdc_async_input_check import is_probable_async_port
+
+    graph = directory / "graph.json"
     script = directory / "normalize.ys"
-    script.write_text(native.normalization_script(raw, graph) + "\n")
+    pin_graph = raw
+    if mode is None:
+        script.write_text(native.normalization_script(raw, graph) + "\n")
+    else:
+        port, level, module = mode
+        pin_graph = directory / "graph_functional_pins.json"
+        passes = [f"read_json {raw}", f"connect -set \\{port} 1'b{level} {module}",
+                  native.CONSTANT_NORMALIZATION_PASSES[0], f"json -o {pin_graph}",
+                  *native.CONSTANT_NORMALIZATION_PASSES[1:], f"json -o {graph}"]
+        script.write_text("; ".join(passes) + "\n")
     normalized = commands.run(["yosys", "-s", script])
     if normalized is None or normalized.returncode or not graph.is_file():
-        return commands.result(reports=[raw, script], detail="Native CDC graph normalization did not complete.")
+        return commands.result(reports=[raw, script], detail="Native CDC graph normalization did not complete."), None
     try:
         netlist = native.load(graph, top)
     except native.Refusal as exc:
-        return commands.result(reports=[raw, graph, script], detail=str(exc))
+        return commands.result(reports=[raw, graph, script], detail=str(exc)), None
     native._load_combinational_clock_gates(project, netlist, config)
     crossing, reset = {}, {}
     findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
@@ -391,7 +460,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     elaborated = None
     if chip_l9 is not None:
         try:
-            elaborated = native.load(raw, top)
+            elaborated = native.load(pin_graph, top)
         except (native.Refusal, AttributeError, KeyError, TypeError, ValueError) as exc:
             declared["problem"] = declared["problem"] or str(exc)
         else:
@@ -409,9 +478,10 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     undeclared = [name for name in declared["undeclared"]
                   if not (name in netlist.ports and set(netlist.ports[name][1]) <= roots)]
     # A port the design declares asynchronous is checked whatever its name.
+    async_findings = {} if mode is not None else None
     findings += native.judge(netlist, "async_input",
                              lambda name: name in declared["ports"] or is_probable_async_port(name),
-                             calibrate=False, require_private_stage=implemented)
+                             calibrate=False, require_private_stage=implemented, metadata=async_findings)
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
     unresolved = [r for r in findings if r.get("rule") == "RESET_ROLE_UNRESOLVED"]
@@ -443,6 +513,23 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
             async_inputs["traversal_complete"] = False
             async_inputs["synchronisers"] = []
         async_inputs["declaration_problem"] = declared["problem"]
+    if mode is not None:
+        if not complete or declared["problem"] or declared["ports"].keys() != base_ports.keys():
+            return None, None
+        # Yosys can renumber bits between passes. The elaborated port lanes
+        # give the population, and the tied graph's bits identify its evidence.
+        required = set()
+        for name, (direction, base_bits) in base_ports.items():
+            tied_direction, bits = netlist.ports[name]
+            if (direction != tied_direction or not bits or len(bits) != len(base_bits)
+                    or len(set(bits)) != len(bits) or any(type(bit) is not int for bit in bits)):
+                return None, None
+            required.update((name, bit) for bit in bits)
+        represented = async_findings.get("port_bits", set())
+        represented.update((row["port"], netlist.ports[row["port"]][1][row["port_bit_index"]])
+                           for row in async_inputs["synchronisers"])
+        if not required <= represented:
+            return None, None
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset,
                                   "async_input_synchronisers": async_inputs}, indent=2) + "\n")
@@ -490,7 +577,10 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     result = commands.result(metrics, reports, detail)
     if native_steps:
         result["native_steps"] = native_steps
-    return result
+    measured = (complete and not declared["problem"]
+                and all(record["exit_code"] == 0 for record in commands.records)
+                and all(step["status"] == "PASS" for step in native_steps))
+    return result, declared if measured else None
 
 
 def testbenches(project, tool):

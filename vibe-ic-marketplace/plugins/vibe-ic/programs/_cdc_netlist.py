@@ -1304,7 +1304,7 @@ def reg_crossing_findings(nl: Netlist,
 
 def async_input_findings(nl: Netlist, is_candidate,
                          lookup: Optional[_LookupSnapshot] = None, *, calibrate: bool = True,
-                         require_private_stage: bool = False) -> List[dict]:
+                         require_private_stage: bool = False, metadata: Optional[dict] = None) -> List[dict]:
     """A top-level async input port sampled without a 2-flop synchroniser.
 
     `is_candidate(name)` is the regex gate's own port-name classifier; the
@@ -1337,6 +1337,8 @@ def async_input_findings(nl: Netlist, is_candidate,
                     "ASYNC_INPUT_NO_SYNC", "ERROR",
                     f"async input port '{name}' reaches flop '{label}' {reason}",
                     port=name, flop=label, direct=direct))
+                if metadata is not None:
+                    metadata.setdefault("port_bits", set()).add((name, bit))
                 break
     return findings
 
@@ -1628,7 +1630,7 @@ def judge(nl: Netlist, rule: str, is_candidate=None, *,
     if rule == "async_input":
         return async_input_findings(
             nl, is_candidate or (lambda _n: False), lookup, calibrate=calibrate,
-            require_private_stage=require_private_stage)
+            require_private_stage=require_private_stage, metadata=metadata)
     if rule == "reset_dependency":
         return reset_dependency_findings(nl, lookup, metadata=metadata, reset_roles=reset_roles,
                                         calibrate=calibrate, require_reset_roles=require_reset_roles)
