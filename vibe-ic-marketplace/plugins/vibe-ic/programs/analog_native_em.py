@@ -1000,9 +1000,12 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         reset_trace=None
         declared=setting.get('workload') or {}
         executed_workload=analysis.get('workload') or {}
-        bench_text=bench_path.read_text()
+        bench_text=''
         declaration_gap=None
         try:
+            bench_text=bench_path.read_text()
+            if not bench_text.strip():
+                raise ValueError('source testbench is empty')
             if declared!=executed_workload:
                 raise ValueError('case workload differs from the executed settings')
             if isinstance(declared.get('reset'),dict):

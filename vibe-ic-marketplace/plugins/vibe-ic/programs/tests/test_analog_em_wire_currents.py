@@ -460,7 +460,8 @@ def test_unusable_reset_log_does_not_erase_observed_wire_failure(
 
 
 @pytest.mark.parametrize('damage', ['missing-source', 'empty-source', 'short-source', 'missing-declaration',
-                                   'nonfinite-count', 'foreign-declaration', 'other-instance'])
+                                   'nonfinite-count', 'foreign-declaration', 'other-instance',
+                                   'missing-bench', 'empty-bench'])
 @pytest.mark.parametrize('wire_scale,expected', [(1, 'NOT_MEASURED'), (20, 'FAIL')])
 def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
     project, monkeypatch, tmp_path_factory, damage, wire_scale, expected
@@ -490,6 +491,10 @@ def test_lost_workload_declaration_does_not_erase_observed_wire_failure(
     elif damage == 'foreign-declaration':
         put(source.with_name('older.md'), DOC)
         case['workload']['source'] = 'input/docs/older.md:1'
+    elif damage == 'missing-bench':
+        tb.unlink()
+    elif damage == 'empty-bench':
+        put(tb, '')
     else:
         case['workload']['reset'] = {**case['workload']['reset'], 'node': 'some_other_instance.rst'}
     graded = _grade(project, case)
