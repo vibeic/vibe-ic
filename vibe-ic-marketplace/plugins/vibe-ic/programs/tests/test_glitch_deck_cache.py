@@ -208,13 +208,13 @@ def test_first_official_and_final_rounds_never_read(tmp_path):
     assert cache_mod.for_project(project) is None
 
 
-def _result(project, cases, hits, netlist="a"):
+def _result(project, cases, hits, netlist="a", cache=None):
     folder = project / "native_tmp" / loop.CHECK / "vibeic_glitchnoise"
     folder.mkdir(parents=True, exist_ok=True)
     report = {"corners": {"c": {"violation_list": [
         {"net": n, "simulated_v": v, "margin_v": 1.4, "margin_basis": loop.glitch.CONVENTION_LABEL}
         for n, v in cases], "unresolved_list": [], "not_measured": 0}},
-        "verdict": {"unresolved_by_reason": {}}, "deck_cache": {"hits": hits}}
+        "verdict": {"unresolved_by_reason": {}}, "deck_cache": {"hits": hits, **(cache or {})}}
     (folder / "glitch_noise.json").write_text(json.dumps(report))
     return {loop.PRODUCER: {"status": "PASS", "power_netlist_sha256": netlist, "native_metrics": {loop.CHANGED: 1}},
             loop.CHECK: {"status": "FAIL" if cases else "PASS",
@@ -235,6 +235,42 @@ def test_loop_ending_on_a_cached_round_judges_again_without_the_cache(tmp_path):
     assert not (tmp_path / cache_mod.CACHE_REL).exists()
     ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
     assert "without the cache" in ledger["passes"][1]["decision"] and ledger["passes"][2]["final"]
+
+
+def test_a_round_whose_self_audit_differed_is_run_again_without_the_cache_before_any_decision(tmp_path):
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)  # round 0: repair
+    asked = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
+    c = cache_mod.for_project(tmp_path)
+    assert c.read
+    # Round 1 served 300 hits, then a self-audit differed: the cache is disabled mid-round.
+    c.disable("self-audit: fresh ngspice differs")
+    differed = {"disabled": True, "self_audit": {"different": [{"key": "k", "identical": False}]}}
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 300, cache=differed), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert len(ledger["passes"]) == 1 and ledger["adopted"] == 0  # not judged: no adopt / no-adopt decision
+    assert "not judged" in ledger["discarded"][0]["decision"]
+    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) == asked  # the same request again
+    rerun = cache_mod.for_project(tmp_path)
+    assert rerun.disabled and not rerun.read and not rerun.write  # that round runs without the cache
+    # The re-run round (cache off, so no hits) is judged as usual.
+    assert not loop.after_check(tmp_path, _result(tmp_path, [], 0, cache={"disabled": True}), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert len(ledger["passes"]) == 2 and ledger["adopted"] == 1
+
+
+def test_a_round_without_a_glitch_report_removes_the_cache(tmp_path):
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert (tmp_path / cache_mod.CACHE_REL).is_dir()
+    assert not loop.after_check(tmp_path, {loop.PRODUCER: {"status": "PASS"}, loop.CHECK: {"reports": []}}, rows)
+    assert not (tmp_path / cache_mod.CACHE_REL).exists()
+
+
+def test_summary_reports_the_cache_disk_size(tmp_path):
+    prime(tmp_path)
+    assert cache(tmp_path, read=True, round_=1).summary()["disk_bytes"] > 0
 
 
 def test_loop_ending_on_an_uncached_round_ends_as_before(tmp_path):

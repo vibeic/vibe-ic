@@ -138,6 +138,10 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "unrepairable": unrepairable(report),
             "unresolved": sum(((report.get("verdict") or {}).get("unresolved_by_reason") or {}).values()),
             "cache_hits": (report.get("deck_cache") or {}).get("hits", 0),
+            # The cache was switched off during this pass (a self-audit found a stored waveform that
+            # differs from a fresh ngspice run) after it had already served hits.
+            "cache_disabled": bool((report.get("deck_cache") or {}).get("disabled")
+                                   or ((report.get("deck_cache") or {}).get("self_audit") or {}).get("different")),
             "status": {name: (results.get(name) or {}).get("status") for name in rows},
             "checks": {name: _checks(results.get(name) or {}) for name in rows},
             "report": str(reports[-1])}
@@ -191,7 +195,18 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     request = _read(project / REQUEST_REL)
     now = measure(project, results, rows, request)
     if now is None:
+        shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
         return False
+    if now["cache_hits"] and now["cache_disabled"]:
+        # WP4.2 "有不同就整輪停用": a round that served cached decks before its self-audit found a
+        # difference is not judged at all; the same request runs the round again, the cache now off
+        # (DISABLED.json), so every deck of that round is simulated afresh.
+        ledger.setdefault("discarded", []).append({**now, "decision": "not judged: the deck cache was "
+                                                   "disabled by a self-audit difference during this pass; "
+                                                   "the same request runs again without the cache"})
+        _write(project / REQUEST_REL, request or {})
+        _write(folder / "ledger.json", ledger)
+        return True
     number = len(ledger["passes"])
     copy = folder / f"pass_{number}_glitch_noise.json"
     copy.parent.mkdir(parents=True, exist_ok=True)

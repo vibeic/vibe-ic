@@ -309,6 +309,13 @@ class DeckCache:
             return process
         return call
 
+    def disk_bytes(self):
+        """Bytes the cache folder holds now (stored waveforms and their metadata)."""
+        try:
+            return sum(p.stat().st_size for p in self.folder.rglob("*") if p.is_file())
+        except OSError:
+            return None
+
     def summary(self, root=None):
         """Counts for glitch_noise.json; the per-deck hit list (source run and key) goes to
         `root`/deck_cache.json when given."""
@@ -320,7 +327,7 @@ class DeckCache:
                "self_audit": {"seed": self.seed, "fraction": AUDIT_FRACTION, "audited": len(self.audits),
                               "identical": sum(a["identical"] for a in self.audits),
                               "different": [a for a in self.audits if not a["identical"]]},
-               "disabled": self.disabled}
+               "disabled": self.disabled, "disk_bytes": self.disk_bytes()}
         if root is not None:
             path = Path(root) / "deck_cache.json"
             path.write_text(json.dumps({**out, "hit_list": self.hits, "audit_list": self.audits},
