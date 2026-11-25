@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 742
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 742)
+- **Total programs (excluding helpers / shims):** 743
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 743)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 741 |
+| `any` | 742 |
 
 ## Alphabetical listing
 
@@ -354,6 +354,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `general_precheck` | any | — | the tape-out precheck for a design with NO operator. |
 | `general_synth` | any | — | Emit input-specified arithmetic structures, or return None. |
 | `gf_synth` | any | — | Emit input-specified finite-field multiplication structures, or return None. |
+| `glitch_deck_cache` | any | — | Tier-2 deck reuse between the intermediate rounds of the glitch repair loop (step-70 plan D3). |
 | `glitch_noise` | any | — | Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty. |
 | `glitch_repair_loop` | any | — | Closed loop from the glitch check back into post-route repair. |
 | `gls_synchronizer_convention` | any | — | First-stage synchroniser flops in SDF gate-level simulation (convention). |
@@ -794,7 +795,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (741 programs)
+### `any` (742 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1124,6 +1125,7 @@ _(no programs in this group)_
 - `general_precheck` — the tape-out precheck for a design with NO operator.
 - `general_synth` — Emit input-specified arithmetic structures, or return None.
 - `gf_synth` — Emit input-specified finite-field multiplication structures, or return None.
+- `glitch_deck_cache` — Tier-2 deck reuse between the intermediate rounds of the glitch repair loop (step-70 plan D3).
 - `glitch_noise` — Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 - `glitch_repair_loop` — Closed loop from the glitch check back into post-route repair.
 - `gls_synchronizer_convention` — First-stage synchroniser flops in SDF gate-level simulation (convention).
