@@ -363,3 +363,92 @@ def test_duplicate_pin_records_or_events_fail_readback(damage):
     assert result["errors"] >= 1
     if failing_output:
         assert any(item["kind"] == "frame0_output" for item in result["mismatches"])
+
+
+def _compact(native):
+    table = []
+    indices = []
+    for cycle in native["cycles"]:
+        if cycle not in table:
+            table.append(cycle)
+        indices.append(table.index(cycle))
+    return {**native, "cycle_table": table, "cycles": indices}
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "nan", "truncated", "duplicate-key",
+                                    "missing-table", "bad-index", "stale"])
+def test_compact_measure_requires_current_complete_native_output(tmp_path, monkeypatch, damage):
+    from flow_native_adapters import Commands
+
+    decoded = tmp_path / "native_stil_expanded.json"
+    compact = _compact(_native())
+    valid = json.dumps(compact)
+    if damage == "stale":
+        decoded.write_text(valid)
+    broken = {
+        "missing": None, "empty": "", "nan": json.dumps({**compact, "cycles": [float("nan")]}),
+        "truncated": valid[:-1], "duplicate-key": valid[:-1] + ', "cycles": [0]}',
+        "missing-table": json.dumps(_native()), "bad-index": json.dumps({**compact, "cycles": [-1]}),
+        "stale": None,
+    }[damage]
+
+    def run(self, argv):
+        if argv[1] == "--help":
+            return subprocess.CompletedProcess(argv, 0, "Usage: openstil-read --expand-compact --input")
+        assert argv[1] == "--expand-compact"
+        assert not decoded.exists()
+        if broken is not None:
+            decoded.write_text(broken)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subject.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(Commands, "run", run)
+    result = subject.measure(subject.expected_stuck_at(_document(), PAIRS), tmp_path / "test.stil",
+                             CONTROLS, tmp_path, model="stuck_at")
+    assert not result["measured"]
+    assert "errors" not in result
+
+
+@pytest.mark.parametrize("case", ["clean", "short", "short-and-failing", "foreign-instance", "foreign-pattern"])
+def test_compact_readback_keeps_the_existing_mismatch_count(tmp_path, case):
+    from native_stil_readback import read_expanded
+
+    native = _native(cells=("r0", "r1")) if case == "foreign-instance" else _native()
+    if case in ("foreign-pattern", "short-and-failing"):
+        native["cycles"][4] = _native(po=("L", "L"))["cycles"][4]
+    if case in ("short", "short-and-failing"):
+        del native["cycles"][7]
+    path = tmp_path / "compact.json"
+    path.write_text(json.dumps(_compact(native)))
+    flat = _check(_document(), native)
+    assert _check(_document(), read_expanded(path, compact_required=True)) == flat
+    assert (flat["errors"] == 0) == (case == "clean")
+    if case == "short-and-failing":
+        assert any(item["kind"] == "frame0_output" for item in flat["mismatches"])
+
+
+@pytest.mark.parametrize("damage", ["pin", "conflicting-pin", "reverse-conflicting-pin",
+                                    "event", "event-and-fail"])
+def test_compact_duplicate_pin_records_or_events_fail_readback(tmp_path, damage):
+    failing_output = damage in ("conflicting-pin", "reverse-conflicting-pin", "event-and-fail")
+    native = _native(po=("L", "L")) if failing_output else _native()
+    pins = native["cycles"][4]["pins"]
+    if damage.endswith("pin"):
+        passing_pin = copy.deepcopy(_native()["cycles"][4]["pins"][-2])
+        if damage == "reverse-conflicting-pin":
+            pins.insert(0, passing_pin)
+        else:
+            pins.append(passing_pin)
+    else:
+        pin = pins[-1] if failing_output else pins[-2]
+        pin["events"].append(copy.deepcopy(pin["events"][0]))
+
+    from native_stil_readback import read_expanded
+
+    path = tmp_path / "compact.json"
+    path.write_text(json.dumps(_compact(native)))
+    result = _check(_document(), read_expanded(path, compact_required=True))
+    assert result["duplicate_pin_records_or_events"] == 1
+    assert result["errors"] >= 1
+    if failing_output:
+        assert any(item["kind"] == "frame0_output" for item in result["mismatches"])

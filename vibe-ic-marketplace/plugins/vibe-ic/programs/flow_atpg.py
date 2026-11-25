@@ -12,6 +12,8 @@ import sys
 import time
 from types import SimpleNamespace
 
+from native_stil_readback import read_expanded
+
 
 def _coverage_number(value):
     return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 100
@@ -748,7 +750,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     except (StepException, OSError, ValueError, KeyError) as exc:
         step["detail"] = f"Native SDD fault simulation has no tester pattern set: {exc}"
         return {}, [step], step["detail"]
-    chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", [])
+    chain = [cell for item in read_expanded(expanded[0]).get("scan_chains", [])
              for cell in item.get("cells", [])]
     # Faults are graded with the scan state set directly where the design allows it (the serial
     # program's fault-free replay still proves the tester file); otherwise on the serial program.
@@ -887,7 +889,7 @@ def _grade_pad_faults(directory, pads, expanded, *, state, config, untested=None
         detail = f"Pad parametric grading (ngspice) not measured: {exc}."
         return detail, {"name": "Pad parametric grading (ngspice)", "ran": True, "exit_code": None,
                         "status": "NOT_MEASURED", "detail": detail}
-    measured = pad_parametric.measured_statements(json.loads(expanded.read_text()))
+    measured = pad_parametric.measured_statements(read_expanded(expanded))
     content = pad_parametric.classify(pads, grading, measured)
     content["iddq_fault_free_prediction"] = pad_parametric.design_leakage(Path(str(state["nl"])).read_text(), config)
     content["pad_cells_without_parametric_data"] = untested or {}
@@ -1079,7 +1081,7 @@ def _functional_pad_parametric(work, traces, ports, sdc, clocks, *, state, confi
     if read is None or read.returncode or not expanded.is_file():
         step["detail"] = "Pad parametric frames not written or not read back natively (openstil-write --frames / openstil-read --expand); see the command logs."
         return step["detail"], [step], None
-    back = pad_parametric.measured_statements(json.loads(expanded.read_text()))
+    back = pad_parametric.measured_statements(read_expanded(expanded))
     if len(back) != len(set(facts["parametric_statements"])):
         step.update(ran=True, exit_code=1, status="FAIL",
                     detail=f"{len(facts['parametric_statements'])} parametric statements written, {len(back)} read back.")
@@ -1225,7 +1227,7 @@ def _production_test_grading(project, directory, *, state, config):
         expanded = serial(model)
         if len(expanded) != 1:
             continue
-        chain = [cell for item in json.loads(expanded[0].read_text()).get("scan_chains", [])
+        chain = [cell for item in read_expanded(expanded[0]).get("scan_chains", [])
                  for cell in item.get("cells", [])]
         graded = _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
                                        config=config, chain=chain, model=model,
@@ -1295,7 +1297,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         # No scan state: a fault that holds every clock of a strobed pin's cone is a certain mismatch.
         upgraded = grader.clock_blocked_detections(simulated.read_text(), config["DESIGN_NAME"],
                                                    report["classes"]["possibly_detected"], logic,
-                                                   json.loads(Path(expanded).read_text()))
+                                                   read_expanded(expanded))
         report["clock_blocked_detections"] = upgraded
         report["classes"]["possibly_detected"] = [f for f in report["classes"]["possibly_detected"] if f not in upgraded]
         report["classes"]["detected"] += sorted(upgraded)

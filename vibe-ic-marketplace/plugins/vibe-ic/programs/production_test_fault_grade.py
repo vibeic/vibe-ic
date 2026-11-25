@@ -32,6 +32,7 @@ from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from native_stil_readback import read_expanded
 from sdf_gate_sim import fill_sdf_triples  # the one SDF triple filler (GLS, STIL replay, this grader)
 
 _PORT_DECL_RE = re.compile(r"^\s*(input|output|inout)\s*(?:wire\s*)?(\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*([^;]+);",
@@ -1628,7 +1629,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         directory = directory.resolve()
         (directory / "fault_shards.json").unlink(missing_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
-    native = json.loads(Path(expanded).read_text())
+    native = read_expanded(expanded)
     sta_netlist = Path(netlist)
     text = sta_netlist.read_text()
     ports, sites = fault_sites(text, top)
@@ -2776,7 +2777,7 @@ def power_up_state_detections(netlist, top, models, expanded, directory, frozen,
         return {}, skipped
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    native = json.loads(Path(expanded).read_text())
+    native = read_expanded(expanded)
     text = Path(netlist).read_text()
     ports, sites = fault_sites(text, top)
     branched, branches = branch_netlist(text, top, logic)
