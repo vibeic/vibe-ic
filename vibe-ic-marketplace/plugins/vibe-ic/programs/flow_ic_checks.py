@@ -474,8 +474,15 @@ class GlitchNoise(Step):
                     result[name] = first[name]
             result["bound_exceeded_list"] = [{**glitch._brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
                                              for c in cases if c.get("bound_exceeded")]
-            report["corners"][corner] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
-            metrics[f"glitch__peak__max_v__corner:{corner}"] = result["peak_max_v"]
+            # A corner name listed twice in STA_CORNERS keeps both results (a later PASS never replaces an
+            # earlier FAIL or unresolved case): the repeat is reported as "<corner>#<n>".
+            entry, repeat = corner, 1
+            while entry in report["corners"]:
+                repeat += 1
+                entry = f"{corner}#{repeat}"
+            report["corners"][entry] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
+            peak = f"glitch__peak__max_v__corner:{corner}"
+            metrics[peak] = max(result["peak_max_v"], metrics.get(peak, result["peak_max_v"]))
         corners = list(report["corners"].values())
         count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
         report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,

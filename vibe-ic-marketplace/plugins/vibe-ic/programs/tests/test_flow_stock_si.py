@@ -114,7 +114,8 @@ def test_unmeasured_glitch_noise_does_not_pass():
     assert "glitch__unresolved__count__reason" in glitch["missing"]
 
 
-def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch):
+@pytest.mark.parametrize("repeat_fails", [True, False])
+def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch, repeat_fails):
     pytest.importorskip("librelane")
     import glitch_noise as glitch
     from flow_ic_checks import DesignFormat, GlitchNoise
@@ -140,9 +141,11 @@ def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch
 
     def settle(pending, **kwargs):
         first, repeated = [case for case, _ in pending]
-        # The repeated corner finishes with a violation before the first one finishes.
-        repeated.update(verdict="FAIL", reason="simulated")
-        first.update(verdict="PASS", reason="simulated")
+        # One of the two same-name corners fails; whichever it is, its summary must not be replaced by
+        # the other one's PASS (03_corner_prestage_r5_duplicate_corner_reverse.json).
+        failing, passing = (repeated, first) if repeat_fails else (first, repeated)
+        failing.update(verdict="FAIL", reason="simulated")
+        passing.update(verdict="PASS", reason="simulated")
         return {}
 
     def summary(cases, voltage):
