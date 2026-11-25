@@ -373,12 +373,36 @@ def answered_dft_intent(project: Path):
     return value if value in table()["inputs"]["dft_intent"]["values"] else None
 
 
+_AUTOMOTIVE = r"\bautomotive\b|\bAEC-?Q100\b(?!-\d)"
+
+
+def _coverage_convention(project, entry):
+    """The listed convention for silent fault models: (values, record) or (None, reason)."""
+    convention = entry.get("convention")
+    if not isinstance(convention, dict):
+        return None, None
+    answer = _answer(project, "dft_intent")
+    intent = answer["value"] if answer else _stated(project, "dft_intent")[0]
+    if intent == "scan_required" and _scan(project, _AUTOMOTIVE, exclude=_NEGATION):
+        intent = "scan_required_automotive"
+    values = (convention.get("value") or {}).get(intent)
+    if not isinstance(values, dict):
+        return None, None
+    record = {"dft_intent": intent, "condition": convention.get("condition"), "source": convention.get("source"),
+              "table": "flow/rtl_conventions.json#signoff_inputs/inputs/fault_coverage_targets/convention"}
+    note = (convention.get("release_note") or {}).get(intent)
+    if note:
+        record["release_note"] = note
+    return values, record
+
+
 def _production_coverage(project, entry):
     answer = _answer(project, "fault_coverage_targets")
     owner = answer["value"] if answer and isinstance(answer["value"], dict) else {}
     typed, source = _l_doc_field(project, "L24", "fault_coverage_targets", nested_only=True)
     typed = typed if isinstance(typed, dict) else {}
-    values, citations, pending = {}, [], {}
+    values, citations, pending, conventional = {}, [], {}, {}
+    silent = convention = None
     for model in _ROW_FAULT_MODEL.values():
         declaration = typed.get(model)
         if model in owner:
@@ -397,6 +421,19 @@ def _production_coverage(project, entry):
         elif status == "STATED" and type(value) in (int, float) and 0 <= value <= 100:
             values[model] = value
         else:
+            from l24_fault_coverage import DEFAULT_QUESTION, mentioned_models
+            # Only a model the Phase-1 reader recorded as an open, uncited question with its own
+            # default wording (no expert question) can be silent.
+            unread = (status == "QUESTION" and not item.get("citations")
+                      and item.get("question") == DEFAULT_QUESTION.format(model=model) and model not in owner)
+            if unread and silent is None:
+                silent = set(_ROW_FAULT_MODEL.values()) - mentioned_models(project)
+                convention = _coverage_convention(project, entry)
+            if unread and model in silent and convention[0] and model in convention[0]:
+                values[model] = convention[0][model]
+                observation = ((entry.get("convention") or {}).get("observations") or {}).get(model)
+                conventional[model] = {**convention[1], **({"observation": observation} if observation else {})}
+                continue
             pending[model] = {
                 "question": item.get("question") or f"production coverage declaration not recorded for {model}",
                 "citations": evidence,
@@ -404,8 +441,11 @@ def _production_coverage(project, entry):
             continue
         citations.extend({**cite, "model": model, "declaration": status} for cite in evidence)
 
-    status = "QUESTION" if pending else "ANSWERED" if owner else "STATED"
+    status = ("QUESTION" if pending else "ANSWERED" if owner else "CONVENTION" if conventional
+              and not citations else "STATED")
     record = {"status": status, "value": values, "citations": citations, "pending_models": pending}
+    if conventional:
+        record["convention_models"] = conventional
     if answer:
         record.update({key: value for key, value in answer.items() if key != "value"})
     if pending:
@@ -471,14 +511,20 @@ def missing_declaration_checks(project: Path, row: str, route: str | None) -> tu
         item = record[name]
         if name == "fault_coverage_targets":
             model = _ROW_FAULT_MODEL[row]
-            if model in item["value"]:
+            if model in item.get("convention_models", {}):
+                applied = item["convention_models"][model]
+                item = {"status": "CONVENTION", "value": {model: item["value"][model]},
+                        **{key: applied[key] for key in ("source", "condition", "release_note", "observation", "dft_intent")
+                           if key in applied}}
+            elif model in item["value"]:
                 item = {**item, "status": "ANSWERED" if item.get("answered_by") else "STATED"}
             else:
                 item = {"status": "QUESTION", "question": item["pending_models"][model]["question"]}
         if item["status"] in DECLARED:
             observations.append({"metric": "signoff_input:" + name, "status": "OBSERVED",
                                  "declaration_status": item["status"], "value": item.get("value"),
-                                 **{key: item[key] for key in ("citations", "source", "citation", "condition")
+                                 **{key: item[key] for key in ("citations", "source", "citation", "condition",
+                                                                "release_note", "observation", "dft_intent")
                                     if key in item}})
             continue
         if entry.get("absent_observation"):
