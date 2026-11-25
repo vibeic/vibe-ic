@@ -25,7 +25,9 @@ _RESULT = re.compile(r'^SERIAL_DIAGNOSIS_RESULT (-?\d+) ([01])$', re.M)
 def observations(native, facts, replay):
     """Resolve each mismatch against the actual native strobe, not a guessed offset."""
     roles = {_name(item['name']): item['role'] for item in native['signals']}
-    timeline, _, _ = _timeline(native, roles)
+    timeline, _, _, duplicates = _timeline(native, roles)
+    if duplicates:
+        raise ValueError("Duplicate native pin records or same-time events")
     times = {t: i for i, t in enumerate(sorted({t for t, *_ in timeline}))}
     strobes = {(times[t], facts['pins'][name]): ('01'[event == 'H'], int(t * 1000), cycle, name)
                for t, name, event, cycle in timeline if roles[name] == 'Out' and event in ('L', 'H')}

@@ -213,24 +213,30 @@ def _timeline(native, roles):
     from native_stil_readback import _name, _time
 
     timeline, start, iddq = [], Decimal(0), []
+    duplicates = 0
     for index, cycle in enumerate(native["cycles"]):
         if cycle.get("iddq"):
             iddq.append(start)
             continue
         if "pins" not in cycle:
             continue  # a user statement (ParametricMeasure) between cycles
-        pins = {_name(pin["name"]): pin for pin in cycle["pins"]}
-        if set(pins) != set(roles):
+        pins = [(_name(pin["name"]), pin) for pin in cycle["pins"]]
+        names = {name for name, _ in pins}
+        duplicates += len(pins) - len(names)
+        if names != roles.keys():
             raise ValueError("A native cycle does not carry every declared signal")
         period = _time(cycle["period"])
-        for name, pin in pins.items():
+        for name, pin in pins:
+            times = set()
             for event in pin["events"]:
                 time = _time(event["time"])
                 if not 0 <= time < period:
                     raise ValueError("A native event lies outside its cycle")
+                duplicates += time in times
+                times.add(time)
                 timeline.append((start + time, name, event["event"], index))
         start += period
-    return sorted(timeline, key=lambda item: item[0]), iddq, start
+    return sorted(timeline, key=lambda item: item[0]), iddq, start, duplicates
 
 
 def rebuild(native, controls, scan_enable_level=1):
@@ -264,7 +270,7 @@ def rebuild(native, controls, scan_enable_level=1):
             or roles.get(enable) != "In" or [_name(c) for c in chain["clocks"]] != [clock]
             or (scan_in, scan_out) != (controls["scan_in"], controls["scan_out"])):
         raise ValueError("Native ScanChain pins do not match the documented scan interface")
-    timeline, iddq, end = _timeline(native, roles)
+    timeline, iddq, end, duplicates = _timeline(native, roles)
     changes = {time for time, name, event, _ in timeline
                if roles[name] == "In" and name != clock and event in ("D", "U")}
     edges = {time for time, name, event, _ in timeline if name == clock and event == "U"}
@@ -331,6 +337,7 @@ def rebuild(native, controls, scan_enable_level=1):
         points.append(following[0] if following else None)
     return {"cells": cells, "patterns": patterns, "extra_strobes": extra, "iddq_patterns": points,
             "chain_checks": chain["checks"], "chain_mismatches": chain["mismatches"],
+            "duplicate_pin_records_or_events": duplicates,
             "duration_ns": float(end),
             "tester_cycles": sum(1 for cycle in native["cycles"] if "pins" in cycle)}
 
@@ -341,7 +348,8 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
     ``chain_expected`` is the number of scan-out strobes the chain test must make
     (chain patterns x scan cells); each must show the bit shifted in.
     """
-    errors = len(rebuilt["extra_strobes"]) + abs(len(expected) - len(rebuilt["patterns"]))
+    duplicates = rebuilt["duplicate_pin_records_or_events"]
+    errors = duplicates + len(rebuilt["extra_strobes"]) + abs(len(expected) - len(rebuilt["patterns"]))
     errors += rebuilt["chain_mismatches"] + abs(rebuilt["chain_checks"] - chain_expected)
     errors += abs(len(rebuilt["iddq_patterns"]) - iddq_expected)
     mismatches = []
@@ -369,6 +377,7 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
             "scan_cells": len(rebuilt["cells"]), "capture_frames": max((len(p["frames"]) for p in rebuilt["patterns"]), default=0),
             "iddq_points": len(rebuilt["iddq_patterns"]), "tester_cycles": rebuilt["tester_cycles"],
             "chain_test_strobes": rebuilt["chain_checks"], "chain_test_mismatches": rebuilt["chain_mismatches"],
+            "duplicate_pin_records_or_events": duplicates,
             "test_time_ns": rebuilt["duration_ns"], "mismatches": mismatches}
 
 
@@ -512,7 +521,9 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
     from native_stil_readback import _name
 
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
-    timeline, _, end = _timeline(native, roles)
+    timeline, _, end, duplicates = _timeline(native, roles)
+    if duplicates:
+        raise ValueError("Duplicate native pin records or same-time events")
     input_pads = {}
     physical_inouts = {port.name: port for port in ports if port.direction == "inout"} if pad_inputs is not None else {}
     if physical_inouts:
