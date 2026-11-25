@@ -342,6 +342,10 @@ class GlitchNoise(Step):
 
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
+        # Repair-loop deck reuse (glitch_deck_cache): reads only in an intermediate repair round.
+        import glitch_deck_cache
+        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR"))
+        tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
         characterized, analysed, spef_paths = {}, [], {}
         corner_seconds, dc_seconds = {}, {}
         extra = {}
@@ -410,7 +414,7 @@ class GlitchNoise(Step):
             report["tier2"] = glitch.settle(
                 pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
                 ground=self.config["GND_PIN"], folder=root / "tier2",
-                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)
+                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)
         else:
             extra["no_cell_spice"] = len(pending)
         for corner, spef, cases, libraries, key, _, slews in analysed:
@@ -441,7 +445,7 @@ class GlitchNoise(Step):
             report.setdefault("tier2_reopened", []).append({"nets": sorted(nets), **glitch.settle(
                 reopened, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
                 ground=self.config["GND_PIN"], folder=root / f"tier2_reopen_{rounds}",
-                run=deck_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)})
+                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks)})
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
             for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
@@ -486,6 +490,8 @@ class GlitchNoise(Step):
             metrics["glitch__spice__bound_violations"] = correlation["bound_violations"]
             if correlation["min_ratio"] is not None:
                 metrics["glitch__spice__min_bound_over_simulated"] = correlation["min_ratio"]
+        if deck_cache:
+            report["deck_cache"] = deck_cache.summary(root)
         (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return {}, metrics
 
