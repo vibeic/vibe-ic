@@ -165,8 +165,6 @@ def alignment(case, aligned, spef, slews, waveforms, replay):
         return {"status": "NOT_MEASURED", "reason": "incomplete aligned receiver levels or margins"}
     passing = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]
                if levels[f"{r['inst']}/{r['pin']}"] <= r["margin_v"]}
-    if not passing:
-        return {"status": "NOT_APPLICABLE", "reason": "no aligned-PASS receivers"}
     if (case.get("holding_basis") not in (glitch.HOLDING_LABEL, glitch.DECLARED_LABEL)
             or (case.get("holding_ohm") or 0) <= case["wire_ohm"]):
         return {"status": "NOT_MEASURED", "reason": "no linear holding resistance"}
@@ -198,8 +196,14 @@ def alignment(case, aligned, spef, slews, waveforms, replay):
                 continue
         rows[receiver] = {**row, "worst_level_v": level, "status": "FAIL" if level > margin else "PASS"}
     statuses = {row["status"] for row in rows.values()}
-    return {"status": "FAIL" if "FAIL" in statuses else "NOT_MEASURED" if "NOT_MEASURED" in statuses else "PASS",
-            "window_basis": "STA" if windows else reason, "receivers": rows}
+    status = ("FAIL" if "FAIL" in statuses else "NOT_MEASURED" if "NOT_MEASURED" in statuses else
+              "PASS" if statuses else "NOT_APPLICABLE")
+    result = {"status": status, "window_basis": "STA" if windows else reason, "receivers": rows}
+    # A case can pass the original timing-window replay after failing full alignment.
+    # Its pin-specific offsets are still needed when transferring an upstream pulse.
+    if nonpassing := {pin: plan["offsets_s"] for pin, plan in plans.items() if pin not in passing}:
+        result["window_offsets_by_receiver"] = nonpassing
+    return result
 
 
 def near_step_numerics(case, settled, stepped, base_error_fraction=None, ref_b=None):
@@ -300,14 +304,15 @@ def upstream_candidates(cases, spef, libs):
 
 
 
-def _receiver_pulse(case, receiver, offset, capture):
+def _receiver_pulse(receiver, capture):
     """Read a receiver column from the same successful, indexed transient simulate_case read."""
     deck = Path(capture[-1])
     name = glitch._node(receiver["node"])
     line, = re.findall(r"(?m)^wrdata (.+ vibeic_sample)$", deck.read_text())
     filename, *columns = line.split()
     index = columns.index(f"v({name})") + 1
-    switch = 6e-9 - min([0.0, *offset.values()])
+    # Match simulate_case: the earliest switching edge stays at 6 ns.
+    switch = 6e-9
     trace = {}
     with Path(filename).open() as stream:
         for line in stream:
@@ -317,10 +322,9 @@ def _receiver_pulse(case, receiver, offset, capture):
     response = [(t, v - quiet) for t, v in trace.items() if t >= switch - 1e-9]
     if not response:
         raise ValueError("upstream receiver pulse is empty")
-    sign = -1 if case["state"] == "high" else 1
-    when, excursion = max(response, key=lambda row: sign * row[1])
-    if sign * excursion <= receiver["margin_v"] / 2:
-        raise ValueError("upstream worst-alignment replay did not reproduce the qualifying pulse")
+    # Qualification uses the original transient. Preserve the sign of the native
+    # excursion at the legal offsets, where its amplitude can be lower.
+    when, _ = max(response, key=lambda row: abs(row[1]))
     return [(time - when, delta) for time, delta in response]
 
 
@@ -348,6 +352,15 @@ def _input_pulse(pin, offsets, pulse, run):
     return inject
 
 
+def _receiver_offsets(case, pin):
+    alignment = case.get("alignment_shadow", {})
+    if pin in alignment.get("receivers", {}):
+        return alignment["receivers"][pin]["offsets_s"]
+    if pin in alignment.get("window_offsets_by_receiver", {}):
+        return alignment["window_offsets_by_receiver"][pin]
+    raise ValueError(f"no permitted offsets for {pin}: {alignment.get('reason', 'missing receiver')}")
+
+
 def _replay_upstream(case, matches, missing, by_net, replays):
     levels = (case.get("simulation") or {}).get("receivers_level_v") or {}
     results, errors = [], []
@@ -356,8 +369,7 @@ def _replay_upstream(case, matches, missing, by_net, replays):
         pin = match["receiver"]
         try:
             receiver = next(r for r in upstream["receivers"] if f"{r['inst']}/{r['pin']}" == pin)
-            plan = upstream["alignment_shadow"]["receivers"][pin]
-            offsets = plan["offsets_s"]
+            offsets = _receiver_offsets(upstream, pin)
             capture = []
 
             def record(run):
@@ -369,10 +381,10 @@ def _replay_upstream(case, matches, missing, by_net, replays):
             actual = replays[id(upstream)](offsets, record)
             if actual.get("receiver_max_v") is None:
                 raise ValueError(actual.get("error", "upstream deck did not complete"))
-            pulse = _receiver_pulse(upstream, receiver, offsets, capture)
+            pulse = _receiver_pulse(receiver, capture)
             for r in case["receivers"]:
                 target = f"{r['inst']}/{r['pin']}"
-                offsets = case["alignment_shadow"]["receivers"][target]["offsets_s"]
+                offsets = _receiver_offsets(case, target)
                 result = replays[id(case)](
                     offsets, lambda run: _input_pulse(match["pin"], offsets, pulse, run))
                 level = (result.get("receivers_level_v") or {}).get(target)

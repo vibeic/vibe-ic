@@ -1071,6 +1071,39 @@ def test_upstream_shadow_reuses_native_pulse_on_the_same_held_pin(tmp_path):
     assert "VS2 vdrv_B 0 1" in text
 
 
+def test_upstream_shadow_keeps_signed_excursion_at_permitted_offsets(tmp_path):
+    from glitch_judgement_shadow import _receiver_pulse
+
+    deck = tmp_path / "aligned.sp"
+    wave = tmp_path / "aligned.txt"
+    deck.write_text(f"wrdata {wave} v(n_rx) vibeic_sample\n")
+    wave.write_text("0 1 0\n5.4e-9 1 1\n6e-9 1.03 2\n6.5e-9 1.10 3\n7e-9 0.96 4\n")
+    pulse = _receiver_pulse({"node": "rx"}, [deck])
+
+    assert pulse[0][0] == pytest.approx(-1.1e-9, abs=1e-15)
+    assert pulse[2] == pytest.approx((0, 0.10))
+    assert pulse[-1][1] == pytest.approx(-0.04)
+
+
+def test_upstream_shadow_keeps_pin_offsets_after_full_alignment_failed(monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    pin = {"inst": "u", "pin": "A", "node": "rx", "margin_v": 0.32}
+    case = {"receivers": [pin], "holding_basis": shadow.glitch.HOLDING_LABEL,
+            "holding_ohm": 2, "wire_ohm": 1, "aggressors": [{"ramp_s": 1e-9}]}
+    aligned = {"receiver_max_v": 0.34, "receivers_level_v": {"u/A": 0.34}}
+    offsets = {"aggressor": -2e-9}
+    monkeypatch.setattr(shadow.glitch, "_window_spans", lambda *_: (({}, 20e-9), None))
+    monkeypatch.setattr(shadow.glitch, "linear_deck", lambda *_: (None, None, 20e-9))
+    monkeypatch.setattr(shadow, "alignment_ratios", lambda *_: {"u/A": {"offsets_s": offsets}})
+
+    case["alignment_shadow"] = shadow.alignment(
+        case, aligned, {}, {}, lambda _: {}, lambda *_: pytest.fail("not an aligned PASS"))
+    assert case["alignment_shadow"]["status"] == "NOT_APPLICABLE"
+    assert case["alignment_shadow"]["receivers"] == {}
+    assert shadow._receiver_offsets(case, "u/A") == offsets
+
+
 @pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])
 def test_shadow_ratio_requires_a_fresh_complete_native_transient(tmp_path, monkeypatch, damage):
     from glitch_judgement_shadow import linear_waveforms
