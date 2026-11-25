@@ -250,6 +250,41 @@ def test_parse_batch_log_setup_absent():
     assert results[0][2] == "RED"
 
 
+def test_incomplete_sat_batch_cannot_be_graded():
+    faults = tdf.enumerate_tdf_faults(["wire0"])
+    detected = "VIBEICTDF wire0 STR\nSAT proof finished - model found: FAIL!\n"
+    redundant = "VIBEICTDF wire0 STF\nSAT proof finished - no model found: SUCCESS!\n"
+    setup = tdf._SETUP_MARKER + "\n"
+    end = tdf._END_MARKER + "\n"
+    assert tdf._read_sat_batch(setup + detected + redundant + end, faults, [])[2]
+    damaged_logs = {
+        "missing or empty": "",
+        "zero faults": setup + end,
+        "truncated": setup + detected + redundant,
+        "missing setup": detected + redundant + end,
+        "late setup": detected + redundant + end + setup,
+        "setup after first fault": detected + setup + redundant + end,
+        "duplicate setup": setup + setup + detected + redundant + end,
+        "duplicate completion": setup + detected + redundant + end + end,
+        "conflicting duplicate": setup + detected + redundant + detected.replace(
+            "model found: FAIL!", "no model found: SUCCESS!") + end,
+        "NaN verdict": setup + detected + "VIBEICTDF wire0 STF\nNaN\n" + end,
+        "missing whole record": setup + detected + end,
+        "duplicate": setup + detected + redundant + redundant + end,
+        "wrong order": setup + redundant + detected + end,
+        "other instance": setup + detected + redundant.replace("wire0", "other") + end,
+        "extra record after completion": setup + detected + redundant + end + detected,
+    }
+    for name, log in damaged_logs.items():
+        assert not tdf._read_sat_batch(log, faults, [])[2], name
+    aborted = "VIBEICTDF wire0 STF\nTimeout reached while solving.\n"
+    extra_verdict = "SAT proof finished - model found: FAIL!\n"
+    results, _, complete = tdf._read_sat_batch(
+        setup + detected + aborted + end + extra_verdict, faults, [])
+    assert not complete
+    assert [verdict for _, _, verdict in results] == ["DET", "ABORT"]
+
+
 # ── #154 FLATTEN-ONCE batch shape ─────────────────────────────────────────
 def test_build_batch_script_flattens_once_and_injects_on_flat_net():
     faults = [("_14803_", "STR", "1'b0", "1'b0"),
