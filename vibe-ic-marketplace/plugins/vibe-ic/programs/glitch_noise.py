@@ -1707,7 +1707,7 @@ class _CandidateBatch:
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None):
+                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -1716,7 +1716,9 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     (window_bound): the aligned pass is lengthened so the earliest edge stays at the
     original switching time; `shifts` from an earlier probe of the same case skip the probe.
     `numerics` {"tmax", "options"} (TWO_STAGE) runs `tran 2p <end> 0 <tmax>` with those Gear
-    options and interpolates the 50 % crossings; None is the original transient."""
+    options and interpolates the 50 % crossings; None is the original transient.
+
+    `start_delay` adds settling time before the aligned edges for an injected input pulse."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
@@ -1741,7 +1743,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                        "rows": None, "columns": None, "waveform_bytes": size})
         return process
     for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
-        at, end = (t_switch + lead, stop + lead + late) if attempt == "aligned" else (t_switch, stop)
+        at, end = ((t_switch + lead + start_delay, stop + lead + late + start_delay)
+                   if attempt == "aligned" else (t_switch, stop))
         began = time.monotonic()
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                     t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
@@ -2991,9 +2994,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         place_w = folder / f"deck_{number:04d}" / "window"
         stepped = stepped_aggressors(case, spef, libs, ports)
 
-        def replay(directory, run, offsets, shifts, timing=None):
+        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0):
             return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing)
+                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
+                                 start_delay=start_delay)
 
         result = window_resolve(case, aligned, lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing),
                                 spef, slews, waveforms=lambda period: linear_waveforms(
@@ -3018,9 +3022,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     lambda: replay(diagnostic / "ref_b", shadow.ref_b_runner(unbounded_run),
                                    offsets, result["shifts"]))
             if aligned.get("receiver_max_v") is not None:
-                def replay_shadow(offsets, instrument):
+                def replay_shadow(offsets, instrument, start_delay=0.0):
                     return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(unbounded_run),
-                                  offsets, aligned["shifts"])
+                                  offsets, aligned["shifts"], start_delay=start_delay)
 
                 judgement_shadow[id(case)] = replay_shadow
         if not two_stage:

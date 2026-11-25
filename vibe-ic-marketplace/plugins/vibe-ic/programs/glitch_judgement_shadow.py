@@ -328,9 +328,8 @@ def _receiver_pulse(receiver, capture):
     return [(time - when, delta) for time, delta in response]
 
 
-def _input_pulse(pin, offsets, pulse, run):
+def _input_pulse(pin, switch, pulse, run):
     """Put the transferred transient on the held driver input, peaking at the target instant."""
-    switch = 6e-9 - min([0.0, *offsets.values()])
 
     def inject(argv, cwd):
         deck = Path(argv[-1])
@@ -342,7 +341,8 @@ def _input_pulse(pin, offsets, pulse, run):
         match = matches[0]
         rail = float(match[2])
         points = "".join(f"\n+ {switch + t:.16g} {rail + delta:.16g}" for t, delta in pulse)
-        text = text[:match.start()] + f"{match[1]} PWL(0 {rail:.16g}{points} )" + text[match.end():]
+        text = (text[:match.start()] + f"{match[1]} PWL(0 {rail:.16g} 5e-9 {rail:.16g}{points} )"
+                + text[match.end():])
         # Preserve the upstream tail when this waveform is longer than the original deck.
         text = re.sub(r"(?m)^tran (\S+) (\S+)$",
                       lambda m: f"tran {m[1]} {max(float(m[2]), switch + pulse[-1][0]):.16g}", text, count=1)
@@ -385,8 +385,13 @@ def _replay_upstream(case, matches, missing, by_net, replays):
             for r in case["receivers"]:
                 target = f"{r['inst']}/{r['pin']}"
                 offsets = _receiver_offsets(case, target)
+                switch = 6e-9 - min([0.0, *offsets.values()])
+                # Keep the complete pulse after the quiet window without changing
+                # its timing relative to the local aggressors.
+                delay = max(0.0, 6e-9 - (switch + pulse[0][0]))
                 result = replays[id(case)](
-                    offsets, lambda run: _input_pulse(match["pin"], offsets, pulse, run))
+                    offsets, lambda run: _input_pulse(match["pin"], switch + delay, pulse, run),
+                    start_delay=delay)
                 level = (result.get("receivers_level_v") or {}).get(target)
                 if level is None or not math.isfinite(level):
                     raise ValueError(result.get("error", f"no injected measurement at {target}"))

@@ -852,6 +852,12 @@ def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
     assert [name for name, _ in decks] == ["aligned.sp"]
     assert "tran 2p 2.2e-08" in decks[0][1] and re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 6e-09 ", decks[0][1])
     assert moved["receiver_max_v"] == pytest.approx(0.3)
+    decks.clear()
+    glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "delayed", run,
+                         tmp_path, offsets={"aggr": -2e-9}, shifts=aligned["shifts"], start_delay=7e-9)
+    assert [name for name, _ in decks] == ["aligned.sp"]
+    assert "tran 2p 2.9e-08" in decks[0][1]
+    assert re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 1.3e-08 ", decks[0][1])
 
 
 def _measured_0051(step_ramp_s=None):
@@ -1063,10 +1069,10 @@ def test_upstream_shadow_reuses_native_pulse_on_the_same_held_pin(tmp_path):
 
     deck = tmp_path / "aligned.sp"
     deck.write_text("VS1 vdrv_A 0 1\nVS2 vdrv_B 0 1\n.control\ntran 2p 2e-8\n.endc\n")
-    run = _input_pulse("A", {"slow": -2e-9}, [(-1e-9, 0), (0, -0.2), (1e-9, 0)],
+    run = _input_pulse("A", 8e-9, [(-1e-9, 0), (0, -0.2), (1e-9, 0)],
                        lambda argv, cwd: Path(argv[-1]).read_text())
     text = run(["ngspice", "-b", deck], tmp_path)
-    assert "VS1 vdrv_A 0 PWL(0 1" in text
+    assert "VS1 vdrv_A 0 PWL(0 1 5e-9 1" in text
     assert "+ 8e-09 0.8" in text
     assert "VS2 vdrv_B 0 1" in text
 
@@ -1083,6 +1089,35 @@ def test_upstream_shadow_keeps_signed_excursion_at_permitted_offsets(tmp_path):
     assert pulse[0][0] == pytest.approx(-1.1e-9, abs=1e-15)
     assert pulse[2] == pytest.approx((0, 0.10))
     assert pulse[-1][1] == pytest.approx(-0.04)
+
+
+def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    upstream = {"receivers": [{"inst": "u", "pin": "A"}]}
+    victim = {"receivers": [{"inst": "v", "pin": "B", "margin_v": 0.3}],
+              "simulation": {"receivers_level_v": {"v/B": 0.1}}}
+    match = {"net": "source", "state": "high", "receiver": "u/A", "pin": "A"}
+    offsets = {"late": 2e-9}
+    monkeypatch.setattr(shadow, "_receiver_offsets", lambda *_: offsets)
+    monkeypatch.setattr(shadow, "_receiver_pulse", lambda *_: [(-8e-9, 0), (0, -0.2), (14e-9, 0)])
+    deck = tmp_path / "aligned.sp"
+    deck.write_text("VS1 vdrv_A 0 1\ntran 2p 2e-8\n")
+
+    def replay(received_offsets, instrument, start_delay):
+        assert received_offsets == offsets
+        assert start_delay == pytest.approx(8e-9, abs=1e-15)
+        text = instrument(lambda *_: deck.read_text())(["ngspice", "-b", deck], tmp_path)
+        points = [tuple(map(float, row.split()[1:3])) for row in text.splitlines() if row.startswith("+")]
+        assert points[0] == pytest.approx((6e-9, 1), abs=1e-15)
+        assert points[1] == pytest.approx((14e-9, 0.8), abs=1e-15)
+        assert "tran 2p 2.8e-08" in text
+        return {"receivers_level_v": {"v/B": 0.2}}
+
+    result = shadow._replay_upstream(
+        victim, [match], [], {("source", "high"): upstream},
+        {id(upstream): lambda *_: {"receiver_max_v": 0.2}, id(victim): replay})
+    assert result["status"] == "PASS"
 
 
 def test_upstream_shadow_keeps_pin_offsets_after_full_alignment_failed(monkeypatch):
