@@ -66,6 +66,258 @@ def parse_process_limits(text: str) -> dict:
     return dict(rules)
 
 
+def parse_device_ratings(text: str) -> dict:
+    """Body current-density ratings the PDK states in its own device sections.
+
+    SG13G2 process spec 2.8 Rppd "Max. Current Density IMRPPD mA/um 1.2 11
+    years @105C", 2.9 Rhigh IMRHIGH 0.6, and 2.7 Rsil "is limited by
+    contacts". Keyed by the section's device name (the PDK's model name)."""
+    ratings={};section=None
+    def add(model, rating):
+        ratings[model]=rating if model not in ratings else {}
+    for line in text.splitlines():
+        # Every section title ends the previous device's section; only a
+        # one-word title (the device's model name) opens a rated section.
+        if re.match(r'^\s*2\.\d+\s+\S',line):
+            title=re.match(r'^\s*2\.\d+\s+([A-Za-z][\w-]*)\s*$',line)
+            section=title.group(1).lower() if title else None;continue
+        if not section:
+            continue
+        row=re.match(r'^\s*Max\.\s*Current Density\b(.*)$',line)
+        if not row:
+            continue
+        if re.match(r'\s+is limited by contacts\b',row[1]):
+            add(section,{'limited_by':'contacts','source_row':line.strip()})
+            continue
+        fields=re.fullmatch(r'\s+(IM\w+)\s+mA/[\u00b5\u03bc]m\s+(\d+(?:\.\d+)?)\s+(\d+)\s*years\s*@\s*(\d+)\s*°?C\s*',row[1])
+        # Detect ambiguity even if the duplicate ends before the symbol.
+        add(section,{'symbol':fields[1],'unit':'mA/\u00b5m','value':fields[2],'years':fields[3],
+                     'temperature_c':fields[4],'source_row':line.strip()} if fields else {})
+    return ratings
+
+
+def rated_resistor_bodies(spice_text: str, ratings: dict, body_models=()) -> dict:
+    """Count extracted resistor bodies identified by the selected models or PDK ratings."""
+    found={}
+    for line in __import__('_analog_a8_extraction_wrapper').logical_lines(spice_text):
+        parts=line.split()
+        if not parts or not parts[0].lower().startswith('x'):continue
+        model=[p for p in parts if '=' not in p][-1].lower()
+        if model in ratings or model in body_models:
+            entry=found.setdefault(model,{'count':0,'rating':ratings.get(model,{})});entry['count']+=1
+    return found
+
+
+def resistor_body_currents(spice_text: str, ratings: dict, segment_currents: dict, groups: list, *,
+                           transient: bool, saved: dict|None=None, body_models: dict|None=None) -> list:
+    """Grade extracted resistor bodies against their PDK current ratings.
+
+    The body's first two pins are its terminals. At a terminal node (with
+    every node ideally shorted to it) the current the extracted wire segments
+    deliver is the current entering the body (KCL); the same at the other
+    terminal, negated, is the self-test. The graded current is the larger of
+    the two magnitudes, the limit the PDK's per-um rating times the device's
+    own width (x m). A terminal node that also joins another device, or an OP
+    value that is absent, leaves the body NOT_MEASURED with that reason; in a
+    transient every parasitic capacitor at the node carries current the
+    segments do not show, so a capacitor there does too.
+
+    `saved` = {instance: current} holds the body current the simulator itself
+    saved for an instance (saved_body_vectors): an OP value in A, or the
+    transient (window, first half, second half) statistics. A saved current is
+    graded directly and takes the place of KCL: in an OP |I| against the
+    limit; in a transient, as for wires, every peak within the limit is PASS,
+    the average above it over the window and both halves is FAIL, anything
+    else NOT_MEASURED (the PDK states no AC/peak body rule).
+    """
+    from _analog_a8_extraction_wrapper import logical_lines
+    import analog_a7_post_layout_emit as a7
+    body_models=body_models or {}
+    group={node:tuple(g) for g in groups for node in g}
+    lines=[l.split() for l in logical_lines(spice_text)]
+    touching=collections.defaultdict(list)
+    for parts in lines:
+        if parts and parts[0].lower()=='.subckt':
+            # a port also carries current from outside the extracted block
+            for node in parts[2:]:touching[node.lower()].append('port '+node)
+            continue
+        if not parts or parts[0][0].lower() not in 'rcxvlibdeghfmq':continue
+        if parts[0][0].lower()=='x':
+            nodes=[p for p in parts[1:] if '=' not in p][:-1]
+        else:
+            nodes=parts[1:3]
+        for node in nodes:touching[node.lower()].append(parts[0])
+    results=[]
+    instances=collections.Counter(parts[0].lower() for parts in lines if parts and parts[0][0].lower()=='x')
+    for parts in lines:
+        if not parts or not parts[0].lower().startswith('x'):continue
+        tokens=[p for p in parts if '=' not in p];model=tokens[-1].lower()
+        if model not in ratings and model not in body_models:continue
+        rating=ratings.get(model) or {}
+        if rating.get('limited_by')=='contacts':continue
+        dimensions=[(k.lower(),v) for k,v in (p.split('=',1) for p in parts if '=' in p)
+                    if k.lower() in ('w','m')]
+        params=dict(dimensions)
+        terminals=[node.lower() for node in tokens[1:3]]
+        entry={'device':parts[0],'model':model,'terminals':terminals,'rule':rating}
+        width=a7.spice_number(params.get('w',''))
+        multiplier=a7.spice_number(params.get('m','1'))
+        try:
+            density=float(Fraction(rating['value']))
+        except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):
+            density=None
+        detail=None
+        if instances[parts[0].lower()]!=1 or len(tokens)<4:
+            detail='extracted body instance is invalid or ambiguous'
+        elif model in body_models and body_models[model] is None:
+            detail='selected resistor model has no unique body element'
+        elif density is None or not math.isfinite(density) or density<=0:
+            detail='source resistor body current rating is absent or ambiguous'
+        elif len(params)!=len(dimensions) or any(v is None or not math.isfinite(v) or v<=0
+                                                for v in (width,multiplier)):
+            detail='extracted body width or multiplicity is absent, invalid or ambiguous'
+        else:
+            limit=float(Fraction(rating['value'])*Fraction(str(width*1e6))*Fraction(str(multiplier))) \
+                if math.isfinite(width*1e6*multiplier*density) else math.inf
+            if not math.isfinite(limit) or limit<=0:
+                detail='extracted body current limit is not finite and positive'
+        if detail:
+            results.append({**entry,'status':'NOT_MEASURED','detail':detail})
+            continue
+        instance=parts[0].lower()
+        if instance in (saved or {}):
+            native=saved[instance]
+            if native is None or (not transient and not math.isfinite(native*1000)):
+                results.append({**entry,'status':'NOT_MEASURED',
+                                'detail':'simulator-saved body current is nonfinite or ambiguous'})
+                continue
+            entry.update(limit_mA=limit,width_um=width*1e6,m=multiplier,current_source='simulator-saved body current')
+            if not transient:
+                current=abs(native)*1000
+                results.append({**entry,'status':'PASS' if current<=limit else 'FAIL','current_mA':current})
+                continue
+            whole,*halves=native
+            averages=[abs(stats['avg'])*1000 for stats in (whole,*halves)]
+            peak=whole['peak_abs']*1000
+            status=('PASS' if peak<=limit else 'FAIL' if all(a>limit for a in averages) else 'NOT_MEASURED')
+            results.append({**entry,'status':status,'current_mA':peak,'peak_mA':peak,
+                            'average_mA':averages[0],'half_average_mA':averages[1:],
+                            'current_statistics_a':whole,'current_statistics_halves_a':list(halves),
+                            **({'detail':'peak exceeds the body rating and the average does not exceed it over '
+                                         'the window and both halves; the PDK states no AC/peak body rule'}
+                               if status=='NOT_MEASURED' else {})})
+            continue
+        reasons=[];currents=[]
+        for node in terminals:
+            members=group.get(node,(node,))
+            others=sorted({e for m in members for e in touching[m]
+                           if e!=parts[0] and (e.startswith('port ') or (e[0].lower()!='r'
+                           and (transient or e[0].lower()!='c')))})
+            if others:reasons.append(f'terminal {node} also joins {", ".join(others[:4])}')
+            wires=[(nodes,value) for name,(nodes,value) in segment_currents.items()
+                   if {n.lower() for n in nodes}&set(members)]
+            if not wires:reasons.append(f'terminal {node} has no extracted wire segment')
+            into=sum((value if nodes[1].lower() in members else 0.)-(value if nodes[0].lower() in members else 0.)
+                     for nodes,value in wires)
+            currents.append(into)
+        if transient:reasons.append('transient body current not saved by the simulator, and parasitic capacitor '
+                                    'currents are not in the capture for KCL')
+        if reasons:
+            results.append({**entry,'status':'NOT_MEASURED','detail':'; '.join(dict.fromkeys(reasons))})
+            continue
+        body=[currents[0],-currents[1]]
+        current=max(abs(body[0]),abs(body[1]))*1000
+        if not math.isfinite(current):
+            results.append({**entry,'status':'NOT_MEASURED','detail':'body terminal current is nonfinite'})
+            continue
+        results.append({**entry,'status':'PASS' if current<=limit else 'FAIL','current_mA':current,
+                        'limit_mA':limit,'width_um':width*1e6,'m':multiplier,
+                        'terminal_currents_mA':[body[0]*1000,body[1]*1000],
+                        'self_test_difference_mA':(body[0]-body[1])*1000})
+    return results
+
+
+# The body current a device model states itself, as an operating-point
+# variable the simulator can save: CMC R3 (r3_cmc.va `OPM(ibody,"A","current
+# through resistor body")`, the total of the instance's m).
+BODY_CURRENT_VARIABLES={'r3_cmc':'ibody'}
+
+
+def library_body_elements(post: Path, skip=()) -> dict:
+    """Map selected resistor subcircuits to their native body-current element.
+
+    Retain a model with ambiguous body elements as None so it stays in the
+    inventory without generating a save card. Resolve relative includes from
+    the including file and restrict .lib cards to their selected section.
+    """
+    from _analog_a8_extraction_wrapper import logical_lines
+    skip={Path(p).resolve() for p in skip};seen=set();found={};definitions=collections.Counter()
+    def read(path,section=None):
+        path=Path(path).resolve()
+        if (path,section) in seen or path in skip or not path.is_file():return
+        seen.add((path,section));active=section is None;current=None;elements=[];models={}
+        complete=True
+        def finish(complete):
+            body=[(e,models.get(m)) for e,m in elements if models.get(m) in BODY_CURRENT_VARIABLES]
+            if body:
+                found[current]=(body[0][0],body[0][1],BODY_CURRENT_VARIABLES[body[0][1]]) \
+                    if complete and len(body)==1 else None
+        for line in logical_lines(path.read_text(errors='replace')):
+            t=line.split();low=[x.lower().strip('\'"') for x in t]
+            if not t or t[0][0] in '*;':continue
+            if low[0]=='.lib' and len(t)==2:
+                if section is not None:active=low[1]==section
+                continue
+            if low[0]=='.endl':
+                if section is not None:active=False
+                continue
+            if not active:continue
+            if low[0]=='.lib' and len(t)>=3:read(path.parent/t[1].strip('\'"'),low[2]);continue
+            if low[0] in ('.include','.inc'):
+                source=path.parent/t[1].strip('\'"') if len(t)>=2 and low[1] else None
+                if source is not None and source.is_file():
+                    read(source)
+                elif current:
+                    complete=False
+                continue
+            if low[0]=='.subckt' and len(t)>=2:
+                if current:finish(False)
+                current=low[1];definitions[current]+=1;elements=[];models={};complete=True;continue
+            if low[0]=='.model' and len(t)>=3:models[low[1]]=low[2];continue
+            if low[0]=='.ends' and current:
+                finish(complete and (len(t)==1 or low[1]==current))
+                current=None;continue
+            if current and low[0][0] not in '.+':
+                tokens=[x for x in low if '=' not in x]
+                if len(tokens)>=3:elements.append((low[0],tokens[-1]))
+        if current:finish(False)
+    for line in logical_lines(Path(post).read_text()):
+        t=line.split()
+        if len(t)>=2 and t[0].lower()=='.lib':read(Path(post).parent/t[1].strip('\'"'),t[2].lower() if len(t)>2 else None)
+        elif len(t)>=2 and t[0].lower() in ('.include','.inc'):read(Path(post).parent/t[1].strip('\'"'))
+    # Multiple reachable definitions cannot identify one executed body.
+    return {name:body if definitions[name]==1 else None for name,body in found.items()}
+
+
+def saved_body_vectors(spice_text: str, prefix: str, elements: dict) -> dict:
+    """{extracted instance: (save card, native vector)} for each instance of a
+    subcircuit with a body element; `prefix` is the instance hierarchy down to
+    the extracted subcircuit (ngspice names a flattened element by its letter,
+    then the full instance path)."""
+    from _analog_a8_extraction_wrapper import logical_lines
+    vectors={}
+    for line in logical_lines(spice_text):
+        parts=line.split()
+        if not parts or not parts[0].lower().startswith('x'):continue
+        model=[p for p in parts if '=' not in p][-1].lower()
+        body=elements.get(model)
+        if body is None:continue
+        element,_,variable=body
+        name=f"@{element[0]}.{prefix}{parts[0].lower()}.{element}[{variable}]"
+        vectors[parts[0].lower()]=(f'.save {name}',f'i({name})')
+    return vectors
+
+
 def process_rating_context(text: str) -> dict:
     """Retain the table's stated rating, without deriving a derating law."""
     body=text.split('2.15 Maximum Current Densities',1)[-1].split('2.16 Layer Thickness',1)[0]
@@ -184,7 +436,7 @@ def material_map(technology: str) -> tuple[dict,set]:
 
 
 class NativeRaw:
-    def __init__(self, path):
+    def __init__(self, path, *, optional_vectors=()):
         self.path=Path(path);header=[]
         compressed=self.path.suffix=='.gz'
         with (gzip.open(self.path,'rb') if compressed else self.path.open('rb')) as stream:
@@ -223,8 +475,9 @@ class NativeRaw:
         if len(variables)!=m or [int(v[0]) for v in variables]!=list(range(m)):
             raise ValueError('native raw variable indices differ')
         self.names=[re.sub(r'^v\((.*)\)$',r'\1',v[1].lower()) for v in variables]
-        if len(set(self.names))!=m:raise ValueError('duplicate native raw vectors')
-        self.index={name:i for i,name in enumerate(self.names)}
+        self.optional_vectors=set(optional_vectors)
+        self.index,self.ambiguous_vectors=_capture_columns(self.names,self.optional_vectors)
+        self.optional_columns=[i for i,name in enumerate(self.names) if name in self.optional_vectors]
         if mode=='Binary:':
             if compressed:
                 self.values=np.frombuffer(memoryview(payload).toreadonly(),dtype='<f8').reshape(n,m)
@@ -246,8 +499,14 @@ class NativeRaw:
 
     def row(self, index=0):
         values=self.values[index]
-        if not np.all(np.isfinite(values)):raise ValueError('nonfinite native waveform value')
-        return {**dict(zip(self.names,map(float,values))),'0':0.0}
+        if not self.finite_rows(values):raise ValueError('nonfinite native waveform value')
+        return {**{name:float(values[i]) for name,i in self.index.items()},
+                **dict.fromkeys(self.ambiguous_vectors,math.nan),'0':0.0}
+
+    def finite_rows(self, values):
+        finite=np.isfinite(values)
+        finite[...,self.optional_columns]=True
+        return np.all(finite,axis=-1)
 
     def take(self, values, names):
         columns=[self.index[name.lower()] if name!='0' else 0 for name in names]
@@ -273,7 +532,7 @@ class NativeRaw:
             t0=np.asarray(times[index:end]);t1=np.asarray(times[index+1:end+1])
             a=np.maximum(t0,start);b=np.minimum(t1,stop);keep=b>a
             x=np.asarray(self.values[index:end])[keep];y=np.asarray(self.values[index+1:end+1])[keep]
-            if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+            if not np.all(self.finite_rows(x)) or not np.all(self.finite_rows(y)):
                 raise ValueError('nonfinite native waveform value')
             yield b[keep]-a[keep],x,y,((a-t0)/(t1-t0))[keep],((b-t0)/(t1-t0))[keep]
 
@@ -320,6 +579,8 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
     columns_left=[raw.index[n.lower()] if n!='0' else 0 for n in left]
     columns_right=[raw.index[n.lower()] if n!='0' else 0 for n in right]
     zero_left=[i for i,n in enumerate(left) if n=='0'];zero_right=[i for i,n in enumerate(right) if n=='0']
+    optional=np.array([a.lower() in raw.optional_vectors and b=='0' for a,b in zip(left,right)],dtype=bool)
+    has_optional=optional.any()
     cache=[0,0,None,None]  # rows [lo, hi), expression values, row finiteness
     def rows(lo,hi):
         if cache[2] is None or lo<cache[0] or hi>cache[1]:
@@ -328,7 +589,10 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
             a=np.array(data[:,columns_left],copy=True);b=np.array(data[:,columns_right],copy=True)
             if zero_left:a[:,zero_left]=0
             if zero_right:b[:,zero_right]=0
-            cache[:]=[lo,top,(a-b)/divisor,np.all(np.isfinite(data),axis=1)]
+            if has_optional:
+                values=a[:,optional]
+                a[:,optional]=np.where(np.isfinite(values),values,np.nan)
+            cache[:]=[lo,top,(a-b)/divisor,raw.finite_rows(data)]
         return cache[2][lo-cache[0]:hi-cache[0]],cache[3][lo-cache[0]:hi-cache[0]]
     for index,which,end in plans:
         state=states[which];start,stop=state['window']
@@ -357,11 +621,12 @@ def window_statistics_many(raw: NativeRaw, windows, expressions, *, chunk=32, bl
         start,stop=state['window'];total=stop-start
         integral,absolute,square,low,high=(state[k] for k in ('integral','absolute','square','low','high'))
         if not math.isclose(state['duration'],total,rel_tol=1e-12,abs_tol=0):raise ValueError('native waveform window has gaps')
-        if any(np.any(~np.isfinite(value)) for value in (integral,absolute,square,low,high)):
+        finite=np.logical_and.reduce([np.isfinite(value) for value in (integral,absolute,square,low,high)])
+        if np.any(~finite & ~optional):
             raise ValueError('nonfinite integrated native quantity')
         results.append([{'avg':float(integral[i]/total),'abs_avg':float(absolute[i]/total),
                          'rms':float(np.sqrt(square[i]/total)),'min':float(low[i]),'max':float(high[i]),
-                         'peak_abs':float(max(abs(low[i]),abs(high[i])))} for i in range(count)])
+                         'peak_abs':float(max(abs(low[i]),abs(high[i])))} if finite[i] else None for i in range(count)])
     return results
 
 
@@ -408,16 +673,22 @@ def native_capture(record, *, transient):
     return stored
 
 
-def read_op_capture(path: Path) -> dict:
+def _capture_columns(names, optional):
+    duplicates={name for name,count in collections.Counter(names).items() if count>1}
+    if duplicates-optional:raise ValueError('duplicate native raw vectors')
+    return {name:i for i,name in enumerate(names) if name not in duplicates},duplicates
+
+
+def read_op_capture(path: Path, *, optional_vectors=()) -> dict:
     if path.suffix=='.gz':
-        raw=NativeRaw(path)
+        raw=NativeRaw(path,optional_vectors=optional_vectors)
         if raw.plot!='Operating Point' or raw.shape[0]!=1:
             raise ValueError('native OP capture must contain one point')
         return raw.row()
     with path.open('rb') as src:
         binary=b'Binary:' in src.read(4*1024*1024)
     if binary:
-        raw=NativeRaw(path)
+        raw=NativeRaw(path,optional_vectors=optional_vectors)
         if raw.plot!='Operating Point' or raw.shape[0]!=1:
             raise ValueError('native OP capture must contain one point')
         return raw.row()
@@ -427,11 +698,14 @@ def read_op_capture(path: Path) -> dict:
     if not any(re.match(r'^No\. Points:\s*1\s*$',x) for x in lines):
         raise ValueError('native OP capture must contain one point')
     a,b=lines.index('Variables:'),lines.index('Values:')
-    names=[line.split()[1].lower() for line in lines[a+1:b] if line.strip()]
+    names=[re.sub(r'^v\((.*)\)$',r'\1',line.split()[1].lower()) for line in lines[a+1:b] if line.strip()]
     values=[float(line.split()[-1]) for line in lines[b+1:] if line.strip()]
-    if len(names)!=len(values) or not all(math.isfinite(v) for v in values):
+    optional=set(optional_vectors)
+    index,duplicates=_capture_columns(names,optional)
+    if len(names)!=len(values) or any(not math.isfinite(v) for name,v in zip(names,values) if name not in optional):
         raise ValueError('native OP values missing/nonfinite')
-    out={re.sub(r'^v\((.*)\)$',r'\1',name):v for name,v in zip(names,values)}
+    out={name:values[i] for name,i in index.items()}
+    out.update(dict.fromkeys(duplicates,math.nan))
     out['0']=0.0
     return out
 
@@ -680,6 +954,10 @@ def _reset_trace(capture, rec: dict, outputs, reset: dict, geometry: Path, *, re
             re.fullmatch(unique,f.strip(),re.I) for f in finals):
         return None,None,[logs[0]]
     net=matches[0]
+    # "match uniquely with port errors": port mismatches do not change the
+    # internal net pairing the reset node is read from; recorded, not hidden.
+    rec['reset_match']={'source_node':source,'layout_net':net,'final_results':[f.strip() for f in finals],
+                        'port_errors':any(re.search(r'(?i)port errors',f) for f in finals)}
     # Magic writes a generated (unlabelled) net name with a trailing '#';
     # its resistance extraction names that network without it.
     networks={net,net.rstrip('#')};names=set(networks)
@@ -789,6 +1067,7 @@ def _vector_resolver(project: Path, block: str, rec: dict, raw: Path):
             alias=ports[node]
             return external.get(alias,prefix+alias)
         return prefix+'xnative.'+node
+    vector.native_prefix=prefix+'xnative.'  # the extracted subcircuit's instance path
     return vector,external
 
 
@@ -851,7 +1130,8 @@ def mos_stress(source: str, topology: dict, block: str, raw: str,
 
 
 def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known: set,
-               block: str|None=None, rating_context: dict|None=None) -> tuple[dict,dict]:
+               block: str|None=None, rating_context: dict|None=None,
+               device_ratings: dict|None=None) -> tuple[dict,dict]:
     """Grade one native case against the source current-density table.
 
     The table is SG13G2 process spec 2.15 "Maximum Current Densities (11 years
@@ -894,8 +1174,8 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
     stored_capture=native_capture(rec,transient=transient)
     captures=[stored_capture]
     currents=[Path(p) for p in outputs if p.endswith('/currents.jsonl')]
-    if len(logs)!=1 or len(captures)!=1 or len(currents)!=1:
-        raise ValueError('native log/capture/current mapping absent or ambiguous')
+    if len(logs)!=1 or len(captures)!=1:
+        raise ValueError('native log/capture absent or ambiguous')
     for p in [*logs,*captures,*currents]:consume(p)
     text=logs[0].read_text(errors='replace')
     native_fail=any(sweep._scan_analysis_failures(text)) or re.search(r'(?i)fatal error|simulation(?:\(s\))? aborted|timestep too small',text)
@@ -964,6 +1244,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         raise ValueError('exact CIF units differ from recorded native scale')
     bucket=collections.defaultdict(list)
     corrected,ideals,same,ideal_groups=resistor_aliases(header,geometry_rows)
+    segment_currents={}
     for row in geometry_rows:
         if not row['is_contact']:
             for dimension in ('width','length'):
@@ -973,6 +1254,13 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         if not corrected or not row['ideal_short']:
             key=(row['node_a'],row['node_b'],row['type'],row['resistance_ohm'])
             bucket[key].append(row)
+    spice_text=raw.read_text()
+    resolver,external=_vector_resolver(project,block,rec,raw) if block is not None else (None,{})
+    posts=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='post.sp']
+    elements=library_body_elements(consume(posts[0]),skip=(raw,)) if len(posts)==1 else {}
+    vectors={inst:vector for inst,(_,vector) in saved_body_vectors(
+        spice_text,resolver.native_prefix,elements).items()} if resolver is not None else {}
+    optional_vectors=set(vectors.values())
     if transient:
         settings_paths=[Path(p) for p in rec.get('inputs_before',{}) if Path(p).name=='settings.json']
         source_settings=_read(settings_paths[0]) if len(settings_paths)==1 else {}
@@ -990,7 +1278,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             raise ValueError('transient temperature differs from the native transcript')
         ran=(rec.get('source_binding') or {}).get('source_testbench')
         bench=setting.get('testbench')
-        capture=NativeRaw(captures[0])
+        capture=NativeRaw(captures[0],optional_vectors=optional_vectors)
         reset_trace=None
         declared=setting.get('workload') or {}
         executed_workload=analysis.get('workload') or {}
@@ -1054,29 +1342,40 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                         'detail':'producer window differs from the executed deck\'s workload window '
                                  +str(window)},views
         voltages=capture.row()
-        voltage_names=[name for name in capture.names if name!='time']
+        voltage_names=[name for name in capture.names if name!='time' and name not in optional_vectors]
         voltage_stats=dict(zip(voltage_names,window_statistics(capture,window,
                            [(name,'0',1) for name in voltage_names])))
         voltage_stats['0']={'min':0.,'max':0.,'avg':0.,'rms':0.,'peak_abs':0.,'abs_avg':0.}
     else:
-        voltages=read_op_capture(captures[0]);voltage_stats={}
+        voltages=read_op_capture(captures[0],optional_vectors=optional_vectors);voltage_stats={}
     results=[];excluded=collections.Counter();ranges={}
-    resolver,external=_vector_resolver(project,block,rec,raw) if block is not None else (None,{})
-    # These mappings identify each measured native vector and actual SPICE
-    # resistor. Recompute every current from the native capture and circuit.
-    bound=bind_native_resistors(header,geometry_rows,raw.read_text())
+    # Recompute every current from the actual native capture and circuit.
+    bound=bind_native_resistors(header,geometry_rows,spice_text)
     spice={parts[0].lower():(parts[1:3],resistance) for parts,_,resistance in bound}
+    body_currents={}
     if transient:
         if resolver is None:raise ValueError('transient current requires its native hierarchy resolver')
+        saved_bodies={inst:vector for inst,vector in vectors.items() if vector in capture.index}
+        body_currents={inst:None for inst,vector in vectors.items() if vector in capture.ambiguous_vectors}
         expressions=[(resolver(parts[1]),resolver(parts[2]),resistance) for parts,_,resistance in bound]
+        expressions+=[(vector,'0',1.0) for vector in saved_bodies.values()]
         middle=(window[0]+window[1])/2
         statistics,first,second=window_statistics_many(
             capture,[tuple(window),(window[0],middle),(middle,window[1])],expressions)
+        count=len(bound)
+        for i,inst in enumerate(saved_bodies,count):
+            stats=(statistics[i],first[i],second[i])
+            body_currents[inst]=stats if all(stats) else None
+        statistics,first,second=statistics[:count],first[:count],second[:count]
         halves=zip(first,second)
         native_stats={parts[0].lower():stats for (parts,_,_),stats in zip(bound,statistics)}
         native_halves={parts[0].lower():list(pair) for (parts,_,_),pair in zip(bound,halves)}
+    else:
+        body_currents={inst:voltages[vector] for inst,vector in vectors.items() if vector in voltages}
     mapping_gap=None
     try:
+        if len(currents)!=1:
+            raise ValueError('native current mapping absent or ambiguous')
         with currents[0].open('rb') as stream:
             for lineno,line in enumerate(stream,1):
                 try:
@@ -1111,6 +1410,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                         if [va,vb]!=mapping['voltage_v'] or (va-vb)/resistance!=mapping['current_a']:
                             raise ValueError('current mapping differs from actual native voltage/resistance')
                         value=(va-vb)/resistance;low,high=min(va,vb),max(va,vb)
+                        segment_currents[name]=(nodes,value)
                     bucket[key].pop()
                     del spice[name]
                     span=ranges.setdefault(row['network'],{'min_v':low,'max_v':high,'sampled_endpoints':0})
@@ -1163,15 +1463,27 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             elif row['type'] in known:excluded[row['type']]+=1
             else:raise ValueError('native ideal material is not declared by extraction technology')
     except (OSError,ValueError,KeyError,TypeError) as exc:
-        if not any(r['status']=='FAIL' for r in results):raise
+        # A saved body vector can establish a violation without a wire mapping.
+        # Never use partial wire currents for the terminal KCL fallback.
+        body_results=resistor_body_currents(spice_text,device_ratings or {},{},ideal_groups,
+                                            transient=transient,saved=body_currents,body_models=elements)
+        if not any(r['status']=='FAIL' for r in results+body_results):raise
         return {'status':'FAIL','numeric_status':'FAIL','measurement_status':'NOT_MEASURED',
                 'receipt':str(receipt_path),'graded_segments':len(results),
                 'violations':[r for r in results if r['status']=='FAIL'],
+                'resistor_body_results':body_results,
                 'interconnect_results':results,'rating_context':rating,
                 'provenance_gap':str(exc),'scope':'known DC violations; remaining population unmeasured'},views
-    states=[r['status'] for r in results]
+    # The PDK also rates resistor bodies (current per um of width). A body's
+    # current is the current its terminal node receives from the extracted
+    # wire segments there (KCL); a body not measurable that way is NOT_MEASURED.
+    bodies=rated_resistor_bodies(spice_text,device_ratings or {},elements)
+    body_results=resistor_body_currents(spice_text,device_ratings or {},segment_currents,
+                                        ideal_groups,transient=transient,saved=body_currents,body_models=elements)
+    states=[r['status'] for r in results]+[b['status'] for b in body_results]
+    # No graded wire segment is no interconnect measurement, whatever the bodies show.
     numeric_status=('FAIL' if 'FAIL' in states else 'NOT_MEASURED'
-                    if not states or 'NOT_MEASURED' in states else 'PASS')
+                    if not results or 'NOT_MEASURED' in states else 'PASS')
     # Convention flow/rtl_conventions.json#analog_em_workload_window: the
     # window and its coverage are recomputed above from the executed deck,
     # the bench and the case's declared workload. A window that does not
@@ -1182,7 +1494,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
             if numeric_status=='PASS' and rating['qualification_status']=='PASS' and covered
             else 'NOT_MEASURED')
     workload_detail=None if covered else '; '.join(rule.get('not_covered_because') or [])
-
+    ungraded={m:b for m,b in bodies.items() if any(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)}
     completion_gap = None
     try:
         roles={}
@@ -1233,6 +1545,12 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
         completion_gap = str(exc)
         roles={};feeds={};feed_ranges={};rail_vectors={};stress={};supply_stats={}
     return {'status':status,'numeric_status':numeric_status,'measurement_status':'PASS',
+            'resistor_bodies':bodies,'resistor_body_results':body_results,
+            **({'detail':'resistor bodies not fully graded: '+', '.join(
+                f"{m} {sum(r['model']==m and r['status']=='NOT_MEASURED' for r in body_results)} of "
+                f"{b['count']} ({b['rating'].get('symbol', 'rating unavailable')}"
+                + (f" {b['rating']['value']} mA/µm)" if 'value' in b['rating'] else ')')
+                for m,b in sorted(ungraded.items()))} if ungraded else {}),
             'receipt':str(receipt_path),'graded_segments':len(results),
             'violations':[r for r in results if r['status']=='FAIL'],
             'interconnect_results':results,'provenance_gap':completion_gap,
@@ -1250,6 +1568,7 @@ def grade_case(project: Path, setting: dict, limits: dict, aliases: dict, known:
                  'integration':'piecewise-linear integration on actual adaptive native time points'} if transient else {}),
             'mos_stress':stress,
             **({'workload_covered':covered,'workload_rule':rule,
+                **({'reset_match':rec['reset_match']} if rec.get('reset_match') else {}),
                 **({'detail':workload_detail} if workload_detail else {})} if transient else {}),
             'scope':rec.get('scope','selected native DC case')},views
 
@@ -1334,6 +1653,7 @@ def run(project: Path, block: str, setting: dict, *, container: str='', output_d
         document,extraction_views=_limit_document_text(pdf,work)
         views.update(extraction_views)
         limits=parse_process_limits(document)
+        device_ratings=parse_device_ratings(document)
         rating=process_rating_context(document)
         if rating:rating.update(source_pdf=str(pdf))
         technology,source_views=read_technology(project,setting.get('magic_tech'),container,work)
@@ -1342,7 +1662,8 @@ def run(project: Path, block: str, setting: dict, *, container: str='', output_d
         if not aliases:raise ValueError('native material mapping absent')
         for item in setting.get('cases') or []:
             try:
-                case,bound=grade_case(project,item,limits,aliases,known,block=block,rating_context=rating)
+                case,bound=grade_case(project,item,limits,aliases,known,block=block,rating_context=rating,
+                                      device_ratings=device_ratings)
                 views.update(bound);case['name']=item.get('name',Path(item.get('receipt','')).parent.name);cases.append(case)
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 cases.append({'status':'NOT_MEASURED','name':item.get('name'),'detail':str(exc)})

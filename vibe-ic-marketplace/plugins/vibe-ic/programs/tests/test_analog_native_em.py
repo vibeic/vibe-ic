@@ -818,3 +818,129 @@ def test_rev2_case_bench_must_be_the_bench_the_producer_ran(measured_case):
     setting['testbench']=str(put(Path(rec['deck']).parent/'bench_short.sp',
                                  '* substituted\nxdut a b unit\n.tran .001 2\n.end\n'))
     assert grade(project,setting)[0]['status']!='PASS'
+
+
+DEVICES='''2.7   Rsil
+Max. Current Density          is limited by contacts, please refer chapter 2.9
+2.8   Rppd
+Max. Current Density         IMRPPD       mA/μm                     1.2            11 years @105°C
+2.9   Rhigh
+Max. Current Density         IMRHIGH        mA/μm                        0.6            11 years @105°C
+'''
+
+
+def test_pdk_rated_resistor_bodies_keep_a_case_from_passing(measured_case):
+    project,setting,paths=measured_case
+    ratings=em.parse_device_ratings(DEVICES)
+    assert ratings['rppd']['value']=='1.2' and ratings['rhigh']['symbol']=='IMRHIGH'
+    assert ratings['rsil']=={'limited_by':'contacts','source_row':ratings['rsil']['source_row']}
+    aliases,known=em.material_map(TECH)
+    def grade_with_bodies():
+        return em.grade_case(project,setting,em.parse_process_limits(TABLE),aliases,known,block='unit',
+                             rating_context=em.process_rating_context(TABLE),device_ratings=ratings)[0]
+    assert grade_with_bodies()['status']=='PASS'  # no rated body in this extraction
+    raw=Path(setting['spice']);raw.write_text(raw.read_text().replace(
+        '.ends unit__em','Xr1 a b b rppd w=0.5u l=2u\n.ends unit__em'))
+    result=grade_with_bodies()
+    # its terminals are ports of the extracted block: outside current is not in the capture
+    assert result['status']=='NOT_MEASURED' and result['numeric_status']=='NOT_MEASURED'
+    assert result['resistor_bodies']['rppd']['count']==1 and 'IMRPPD 1.2' in result['detail']
+    assert 'port' in result['resistor_body_results'][0]['detail']
+
+
+SEGMENTS={'r1':(['p','n1'],2e-4),'r2':(['n2','q'],2e-4),'r3':(['n1','n9'],0.)}
+
+
+@pytest.mark.parametrize('line,status,why',[
+    ('Xb n1 n2 vss rppd w=0.5u l=10u','PASS',None),        # 0.2 mA <= 1.2 mA/um x 0.5 um
+    ('Xb n1 n2 vss rppd w=0.1u l=10u','FAIL',None),        # 0.2 mA > 0.12 mA
+    ('Xb n1 n2 vss rppd w=0.5u l=10u m=2','PASS',None),
+    ('Xb n1 n2 vss rhigh w=0.5u l=10u\nXm n2 g s b nmos','NOT_MEASURED','also joins Xm'),
+    ('Xb n1 n2 vss rppd w=0.5u l=10u\nC1 n1 0 1f','PASS',None),  # an OP capacitor carries no current
+])
+def test_body_current_is_the_wire_current_at_its_terminal(line,status,why):
+    spice='.subckt blk p q vss\n'+line+'\n.ends blk\n'
+    got=em.resistor_body_currents(spice,em.parse_device_ratings(DEVICES),SEGMENTS,[],transient=False)
+    assert got[0]['status']==status,got
+    if why:assert why in got[0]['detail']
+    else:
+        assert got[0]['terminal_currents_mA']==pytest.approx([0.2,0.2]) and got[0]['self_test_difference_mA']==0
+        assert got[0]['limit_mA']==pytest.approx((0.6 if 'w=0.5u' in line else 0.12)*(2 if 'm=2' in line else 1))
+
+
+def test_transient_body_current_is_not_measured_while_capacitors_are_unseen():
+    spice='.subckt blk p q vss\nXb n1 n2 vss rppd w=0.5u l=10u\n.ends blk\n'
+    got=em.resistor_body_currents(spice,em.parse_device_ratings(DEVICES),SEGMENTS,[],transient=True)
+    assert got[0]['status']=='NOT_MEASURED' and 'transient' in got[0]['detail']
+
+
+# --- rated resistor bodies graded from the body current the simulator saves ---
+
+def body_library(root):
+    """IHP-shaped model tree: a corner file whose sections include the device
+    library; rppd's body is its one r3_cmc element NR1."""
+    put(root/'models/cornerRES.lib','.lib res_typ\n.include resistors_mod.lib\n.endl\n'
+                                     '.lib res_other\n.include other.lib\n.endl\n')
+    put(root/'models/resistors_mod.lib',
+        '.subckt rppd 1 2 bn\n.param w=0.5e-6 l=0.5e-6 m=1\n'
+        'NR1 1 bn 2 dt rmod_rppd L=l\n+W=w m=m\n.model rmod_rppd r3_cmc\n+rsh=260\n.ends rppd\n'
+        '.subckt twobody 1 2 bn\nNA 1 bn 3 dt rmod_a\nNB 3 bn 2 dt rmod_a\n.model rmod_a r3_cmc\n.ends twobody\n'
+        '.subckt rplain 1 2\nR1 1 2 100\n.ends rplain\n')
+    put(root/'models/other.lib','.subckt rppd 1 2 bn\nNX 1 bn 2 dt rmod_x\n.model rmod_x r3_cmc\n.ends rppd\n')
+    return root/'models/cornerRES.lib'
+
+
+def test_library_body_element_follows_the_decks_lib_section(tmp_path):
+    lib=body_library(tmp_path)
+    post=put(tmp_path/'native/post.sp','.lib ../models/cornerRES.lib res_typ\n')
+    elements=em.library_body_elements(post)
+    # The unselected rppd (NX) is ignored. The two-body model has no unique save vector.
+    assert elements=={'rppd':('nr1','r3_cmc','ibody'),'twobody':None}
+    vectors=em.saved_body_vectors('.subckt blk a b\nX5 a b vss rppd w=0.5u l=2u\nXt a b vss twobody\n.ends blk\n',
+                                  'xdut.xrcx.xnative.',elements)
+    # the native name probe adcem-bodysave-probe2-cla read from ngspice's OP and TRAN raw
+    assert vectors=={'x5':('.save @n.xdut.xrcx.xnative.x5.nr1[ibody]','i(@n.xdut.xrcx.xnative.x5.nr1[ibody])')}
+
+
+@pytest.mark.parametrize('saved,status',[(2e-4,'PASS'),(-7e-4,'FAIL'),(None,'NOT_MEASURED')])
+def test_a_saved_body_current_is_graded_against_the_pdk_rating(measured_case,saved,status):
+    project,setting,paths=measured_case
+    lib=body_library(project)
+    work=paths['receipt'].parent;post=work/'post.sp'
+    post.write_text(f'.lib {lib} res_typ\n'+post.read_text())
+    raw=Path(setting['spice']);raw.write_text(raw.read_text().replace(
+        '.ends unit__em','Xr1 a b b rppd w=0.5u l=2u\n.ends unit__em'))
+    if saved is not None:
+        paths['capture'].write_text('Title: native fixture\nPlotname: Operating Point\nFlags: real\nNo. Variables: 3\n'
+                                    'No. Points: 1\nVariables:\n0 v(a) voltage\n1 v(b) voltage\n'
+                                    '2 i(@n.xdut.xrcx.xnative.xr1.nr1[ibody]) current\n'
+                                    f'Values:\n0 0.0001\n0\n{saved!r}\n')
+    aliases,known=em.material_map(TECH)
+    result=em.grade_case(project,setting,em.parse_process_limits(TABLE),aliases,known,block='unit',
+                         rating_context=em.process_rating_context(TABLE),
+                         device_ratings=em.parse_device_ratings(DEVICES))[0]
+    body=result['resistor_body_results'][0]
+    assert result['status']==status and body['status']==status,result
+    if saved is not None:
+        assert body['current_source']=='simulator-saved body current'
+        assert body['current_mA']==pytest.approx(abs(saved)*1000) and body['limit_mA']==pytest.approx(0.6)
+    else:
+        assert 'port' in body['detail']  # not saved: the KCL path, whose terminals are block ports
+
+
+def stats(avg,peak):
+    return {'avg':avg,'peak_abs':peak,'min':-peak,'max':peak,'rms':abs(avg),'abs_avg':abs(avg)}
+
+
+@pytest.mark.parametrize('whole,halves,status',[
+    (stats(3e-4,5e-4),[stats(3e-4,5e-4)]*2,'PASS'),            # every peak within 0.6 mA
+    (stats(7e-4,9e-4),[stats(7e-4,9e-4)]*2,'FAIL'),            # average over on the window and both halves
+    (stats(4e-4,9e-4),[stats(4e-4,9e-4)]*2,'NOT_MEASURED'),    # peak over, average within
+    (stats(7e-4,9e-4),[stats(9e-4,9e-4),stats(5e-4,9e-4)],'NOT_MEASURED'),  # one half within
+])
+def test_a_saved_transient_body_current_follows_the_half_rule(whole,halves,status):
+    spice='.subckt blk p q vss\nXb n1 n2 vss rppd w=0.5u l=10u\n.ends blk\n'
+    got=em.resistor_body_currents(spice,em.parse_device_ratings(DEVICES),{},[],transient=True,
+                                  saved={'xb':(whole,*halves)})
+    assert got[0]['status']==status,got
+    assert got[0]['limit_mA']==pytest.approx(0.6) and got[0]['peak_mA']==pytest.approx(whole['peak_abs']*1000)

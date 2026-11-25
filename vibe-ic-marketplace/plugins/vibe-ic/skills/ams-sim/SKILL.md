@@ -174,6 +174,18 @@ recomputes everything from the executed deck, the bench the run executed (pass
 it as the case's `testbench`) and the case's declared `workload`; a PASS holds
 for the recorded input condition only.
 
+PDK-rated resistor bodies (SG13G2 2.8 Rppd IMRPPD, 2.9 Rhigh IMRHIGH, mA per um
+of width) are graded too: the producer adds a `.save` of each extracted
+instance's body current -- the PDK subcircuit's single element with a body
+operating-point variable, CMC R3 `ibody` (rppd -> `@n.<dut>.xrcx.xnative.<X>.nr1[ibody]`)
+-- and the grader compares that native current (OP value; transient: peak,
+then window and both half averages, as for wires) with rating x w x m. A rated
+body without a saved current falls back to terminal KCL and is otherwise
+NOT_MEASURED; a case holding one can never PASS. Never infer a body current
+from a gate or chain assumption. If the wire mapping is incomplete, keep
+any violation established by a bound saved body current and leave the
+wire population incomplete. The terminal KCL fallback needs the full mapping.
+
 ## Captured rule — Calibrate a measurement bench on an independent ideal reference
 
 A calibration feeds the measuring chain a stimulus whose answer is known
