@@ -57235,9 +57235,16 @@ def gen_l10_test_cases(project: Path,
         meanings.setdefault(name, set()).add(scenario["description"])
     for scenario in named:
         desc = scenario["description"]
-        expected = re.search(r"(?i)(?:[,;]\s*|\band\s+)?\b"
-                             r"(?:checks?|verif(?:y|ies)|asserts?|expects?|expected)"
-                             r"(?:\s+that)?[\s:]+(.+)", desc)
+        _expect_re = re.compile(r"(?i)(?:[,;]\s*|\band\s+)?\b"
+                                r"(?:checks?|verif(?:y|ies)|asserts?|expects?|expected)"
+                                r"(?:\s+that)?[\s:]+(.+)")
+        expected = _expect_re.search(desc)
+        # A scenario that OPENS with the keyword word as its own stimulus verb
+        # ("Assert reset with the system clock stopped, ... and expect all
+        # outputs low") has its expected result at the next keyword; only when
+        # there is none does the row stay refused for an empty stimulus.
+        if expected and not desc[:expected.start()].strip(" ,;:."):
+            expected = _expect_re.search(desc, expected.start() + 1) or expected
         stimulus = desc[:expected.start()].strip(" ,;:.") if expected else ""
         answer = expected[1].strip() if expected else ""
         reason = _v2055_refuse_verification_intent(desc, _v2055_observable_vocab)
