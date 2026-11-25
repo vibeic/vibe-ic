@@ -110,9 +110,9 @@ def test_guard_band_and_ref_b_rule_use_the_measured_maxima():
     guard = max(2 * entry["candidate_error_v"], 0.015)  # 1 % of a 1.5 V margin exceeds 2 x 5.75 mV
     assert glitch.candidate_decides(case, ok(1.5 - guard - 1e-3), entry)
     assert not glitch.candidate_decides(case, ok(1.5 - guard + 1e-3), entry)
-    # tran 2p's own error (64.9 mV) exceeds 1 % of 1.5 V: an original PASS within it of the margin goes to REF-B
-    assert glitch.reference_decides(case, ok(1.5 - 0.060), entry["base_error_v"])
-    assert not glitch.reference_decides(case, ok(1.5 - 0.070), entry["base_error_v"])
+    # tran 2p's own error (71.3 mV bound) exceeds 1 % of 1.5 V: an original PASS within it of the margin goes to REF-B
+    assert glitch.reference_decides(case, ok(1.5 - 0.070), entry["base_error_v"])
+    assert not glitch.reference_decides(case, ok(1.5 - 0.075), entry["base_error_v"])
     assert not glitch.reference_decides(case, ok(1.6), entry["base_error_v"])  # a FAIL stays the original's
 
 
@@ -221,3 +221,14 @@ def test_a_candidate_pass_served_from_the_cache_in_a_repair_round_still_records_
     assert summary["hits"] >= 1 and summary["misses"] == 0
     assert case["verdict"] == "PASS" and case["simulation"]["numerics"] == "C2"
     assert stats["decided_by_numerics"] == {"C2": 1}
+
+
+def test_a_candidate_bump_within_its_own_error_of_a_bound_goes_to_the_original_decks(monkeypatch, tmp_path):
+    ts = {**TS, "candidate_error_v": 0.005}
+    near = {**_deck(0.5), "receivers_v": {"u_r/A": 4.995}}  # bound 5.0 V: 4.995 + 2 x 5 mV > 5.0
+    case, stats, calls = _settle(monkeypatch, tmp_path, {"candidate": near, "deck_0000": _deck(0.5)}, ts)
+    assert [c[0] for c in calls] == ["candidate", "deck_0000"]
+    assert case["simulation"]["numerics"] == "original"
+    clear = {**_deck(0.5), "receivers_v": {"u_r/A": 4.985}}  # 4.985 + 0.010 < 5.0: the candidate may decide
+    case, stats, calls = _settle(monkeypatch, tmp_path / "b", {"candidate": clear}, ts)
+    assert case["simulation"]["numerics"] == "C1"

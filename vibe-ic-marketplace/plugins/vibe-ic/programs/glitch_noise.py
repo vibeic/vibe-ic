@@ -82,10 +82,12 @@ SIMULATION_SECONDS = None
 #: original decks only.
 TWO_STAGE = {
     "gf180mcuD": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
-                  "candidate_error_v": 5.7526e-3, "base_error_v": 64.8984e-3,
+                  "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3,
                   "evidence": ["grop-wp5-spmdft-matrix-150-059 (tuning, SPM-DFT IC)",
                                "d4-wp5-spmdft-c1-outliers-s0/s1-059, d4-wp5-spmdft-c234-outliers-s0/s1-059 "
-                               "(40 largest |C1 - tran 2p| cases, all near-step)"]},
+                               "(40 largest |C1 - tran 2p| cases, all near-step)",
+                               "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the full "
+                               "SPM-DFT A/B d4-ab-spmdft-step70-c2-059 + 5.7526 mV)"]},
 }
 REFERENCE_OPTIONS = "reltol=1e-5 trtol=1 chgtol=1e-17"
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
@@ -2664,7 +2666,9 @@ def candidate_decides(case, result, two_stage):
             return False
         if level[key] >= r["margin_v"] - max(2 * two_stage["candidate_error_v"], 0.01 * r["margin_v"]):
             return False
-        if r.get("bound_v") is not None and r["bound_v"] * (1 + 1e-6) < bump[key]:
+        # The candidate's bump, raised by its own error, must stay within the bound: otherwise tran 2p could
+        # contradict the bound, and that net's bound passes in every corner must be re-opened (fail closed).
+        if r.get("bound_v") is not None and r["bound_v"] * (1 + 1e-6) < bump[key] + 2 * two_stage["candidate_error_v"]:
             return False
     return True
 
