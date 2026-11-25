@@ -1025,13 +1025,18 @@ def _lcg_random_pairs(n: int, count: int, seed: int = 0x2545F491,
 
 #: A stated population is a count next to a population noun, or a count behind
 #: a lower-bound word. A percentage is an ACCEPTANCE figure, never a population,
-#: so a number followed by `%` is refused by construction.
+#: so a number followed by `%` is refused by construction. A number followed by
+#: a physical unit ("at least 80 ns", "at least 10 MHz", "at least 3 cycles") is
+#: a duration or a level, not a count of vectors, and is refused the same way.
+#: Case-sensitive (SI spelling), so "5 V" is a level while "5 vectors" stays a count.
+_PHYSICAL_UNIT = (r"(?-i:(?:[fpnuµm]?s|sec(?:onds?)?|minutes?|hours?|[kMG]?Hz|[mµu]?V|[mµu]?A|"
+                  r"[mµu]?W|°C|ohms?|Ω|(?:clk\s+|clock\s+)?cycles?|periods?)(?![A-Za-z]))")
 _POPULATION_NOUN = (r"(?:組|组|筆|笔|個|个|pairs?|vectors?|sets?|samples?|"
                     r"operand\s+pairs?|input\s+pairs?|trials?|iterations?|"
                     r"transactions?)")
 _POPULATION_RES = (
     re.compile(r"(?:≥|>=|>|至少|at\s+least|no\s+fewer\s+than|minimum(?:\s+of)?)"
-               r"\s*([0-9][0-9,_]*)(?![0-9.,_]*\s*%)", re.IGNORECASE),
+               r"\s*([0-9][0-9,_]*)(?![0-9.,_]*\s*(?:%|" + _PHYSICAL_UNIT + r"))", re.IGNORECASE),
     re.compile(r"(?<![0-9.])([0-9][0-9,_]*)\s*" + _POPULATION_NOUN,
                re.IGNORECASE),
 )
