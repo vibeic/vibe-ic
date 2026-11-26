@@ -93,6 +93,9 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
             or "INPUT_DRIVER_PORTS_COMPLETE" not in process.stdout.splitlines()
             or re.search(r"^Error:", process.stdout + process.stderr, re.M)):
         raise ValueError("OpenSTA could not resolve the routed SDC input drivers")
+    if re.search(r"^Warning 347: .*current_design for other than top cell",
+                 process.stdout + process.stderr, re.M):
+        raise ValueError("OpenSTA reported that the routed SDC names a different top design")
     drivers = resolved_sdc_drivers(resolved.read_text())
     clock_ports = config.get("CLOCK_PORT") or []
     if isinstance(clock_ports, str):
