@@ -106,7 +106,7 @@ def current_density_metrics(report: str, nets: list[str], corner: str, *, comple
 
 
 class CurrentDensityOutputProcessor(DefaultOutputProcessor):
-    """Grade this invocation's native summary before it is copied to disk."""
+    """Capture this invocation's native summary from stdout."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -130,19 +130,10 @@ class CurrentDensityOutputProcessor(DefaultOutputProcessor):
         return super().process_line(line)
 
     def result(self):
-        config = self.step.config
-        nets = []
-        for supply in ("VDD", "GND"):
-            configured = config[f"{supply}_NETS"]
-            nets.extend(configured if configured is not None else [config[f"{supply}_PIN"]])
-        metrics = super().result()
-        # Only the current EM report can publish these verdict inputs.
-        for name in ("em_violations", "em_worst_utilization_pct", "em_partial_worst_utilization_pct"):
-            metrics.pop(name, None)
-        metrics.update(current_density_metrics("".join(self.em_lines), nets, config["DEFAULT_CORNER"],
-                                               complete=(self.em_started == self.em_finished == 1
-                                                         and not self.unpaired_close)))
-        return metrics
+        # LibreLane collects output before checking the child exit and alerts.
+        self.step._em_output = ("".join(self.em_lines),
+                                self.em_started == self.em_finished == 1 and not self.unpaired_close)
+        return super().result()
 
 
 class CurrentDensityReport(IRDropReport):
@@ -181,7 +172,20 @@ foreach net [concat $::env(VDD_NETS) $::env(GND_NETS)] {
 puts "%OL_END_REPORT"
 ''')
         (root / "em.rpt").unlink(missing_ok=True)
-        return super().run(state_in, env=env, **kwargs)
+        self._em_output = ("", False)
+        try:
+            views, metrics = super().run(state_in, env=env, **kwargs)
+            report, complete = self._em_output
+        finally:
+            del self._em_output
+        nets = []
+        for supply in ("VDD", "GND"):
+            configured = self.config[f"{supply}_NETS"]
+            nets.extend(configured if configured is not None else [self.config[f"{supply}_PIN"]])
+        for name in ("em_violations", "em_worst_utilization_pct", "em_partial_worst_utilization_pct"):
+            metrics.pop(name, None)
+        metrics.update(current_density_metrics(report, nets, self.config["DEFAULT_CORNER"], complete=complete))
+        return views, metrics
 
 
 @Step.factory.register()
