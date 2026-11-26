@@ -507,10 +507,12 @@ class GlitchNoise(Step):
 
             publish()
             def simulate(cases, **options):
+                if judgement_shadow:
+                    options.update(judgement_shadow=shadow_replays, shadow_run=deck_run)
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
-                    batch_candidates=deck_cache is None, judgement_shadow=shadow_replays, **options)
+                    batch_candidates=deck_cache is None, **options)
 
             if shards is None:
                 result = simulate(selected, on_settled=on_settled)
@@ -651,7 +653,6 @@ class GlitchNoise(Step):
             report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(state_in, root, original)
         (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return {}, metrics
-
 
 
     def zero_coupling_shadow(self, state, root, original):

@@ -344,8 +344,8 @@ def _input_pulse(pin, switch, pulse, run):
         text = (text[:match.start()] + f"{match[1]} PWL(0 {rail:.16g} 5e-9 {rail:.16g}{points} )"
                 + text[match.end():])
         # Preserve the upstream tail when this waveform is longer than the original deck.
-        text = re.sub(r"(?m)^tran (\S+) (\S+)$",
-                      lambda m: f"tran {m[1]} {max(float(m[2]), switch + pulse[-1][0]):.16g}", text, count=1)
+        text = re.sub(r"(?m)^(tran \S+ )(\S+)([^\n]*)$",
+                      lambda m: f"{m[1]}{max(float(m[2]), switch + pulse[-1][0]):.16g}{m[3]}", text, count=1)
         deck.write_text(text)
         return run(argv, cwd)
 

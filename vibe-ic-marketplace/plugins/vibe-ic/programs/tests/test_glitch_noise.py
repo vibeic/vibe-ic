@@ -1091,7 +1091,8 @@ def test_upstream_shadow_keeps_signed_excursion_at_permitted_offsets(tmp_path):
     assert pulse[-1][1] == pytest.approx(-0.04)
 
 
-def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, monkeypatch):
+@pytest.mark.parametrize("transient_suffix", ["", " 0 8p"])
+def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, monkeypatch, transient_suffix):
     import glitch_judgement_shadow as shadow
 
     upstream = {"receivers": [{"inst": "u", "pin": "A"}]}
@@ -1102,7 +1103,7 @@ def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, 
     monkeypatch.setattr(shadow, "_receiver_offsets", lambda *_: offsets)
     monkeypatch.setattr(shadow, "_receiver_pulse", lambda *_: [(-8e-9, 0), (0, -0.2), (14e-9, 0)])
     deck = tmp_path / "aligned.sp"
-    deck.write_text("VS1 vdrv_A 0 1\ntran 2p 2e-8\n")
+    deck.write_text(f"VS1 vdrv_A 0 1\ntran 2p 2e-8{transient_suffix}\n")
 
     def replay(received_offsets, instrument, start_delay):
         assert received_offsets == offsets
@@ -1111,7 +1112,7 @@ def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, 
         points = [tuple(map(float, row.split()[1:3])) for row in text.splitlines() if row.startswith("+")]
         assert points[0] == pytest.approx((6e-9, 1), abs=1e-15)
         assert points[1] == pytest.approx((14e-9, 0.8), abs=1e-15)
-        assert "tran 2p 2.8e-08" in text
+        assert f"tran 2p 2.8e-08{transient_suffix}\n" in text
         return {"receivers_level_v": {"v/B": 0.2}}
 
     result = shadow._replay_upstream(

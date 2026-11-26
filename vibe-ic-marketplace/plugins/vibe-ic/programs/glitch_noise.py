@@ -2906,7 +2906,7 @@ def reference_decides(case, result, base_error_v):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
-           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None):
+           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2958,6 +2958,39 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 return execute(argv, cwd)
             finally:
                 timing["ngspice"] += time.monotonic() - began
+        deck_dir = folder / f"deck_{number:04d}"
+        place_w = deck_dir / "window"
+
+        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None):
+            return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
+                                 start_delay=start_delay, numerics=numerics)
+
+        def record_shadow(aligned, result, stepped, numerics=None):
+            import glitch_judgement_shadow as shadow
+
+            diagnostic = deck_dir / "judgement_shadow"
+            replay_numbers = itertools.count()
+            execute_shadow = shadow_run or unbounded_run
+            case["alignment_shadow"] = shadow.alignment(
+                case, aligned, spef, slews,
+                lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", execute_shadow, period),
+                lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
+                                               execute_shadow, offsets, shifts, numerics=numerics))
+            if stepped and numerics is None:
+                native_alignment = result.get("alignment") or {}
+                offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
+                case["near_step_numerics_shadow"] = shadow.near_step_numerics(
+                    case, result, stepped, near_step_error_fraction,
+                    lambda: replay(diagnostic / "ref_b", shadow.ref_b_runner(execute_shadow),
+                                   offsets, result["shifts"]))
+            if aligned.get("receiver_max_v") is not None:
+                def replay_shadow(offsets, instrument, start_delay=0.0):
+                    return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(execute_shadow),
+                                  offsets, aligned["shifts"], start_delay=start_delay, numerics=numerics)
+
+                judgement_shadow[id(case)] = replay_shadow
+
         spent = []
         if two_stage:
             def candidate(model_path, candidate_run=run):
@@ -2988,45 +3021,20 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 trial = candidate(models_path)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
+                if judgement_shadow is not None:
+                    # C2 supplied the aligned native result; keep its numerical settings for offset replays.
+                    record_shadow(trial, trial, (), numerics=two_stage)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                folder / f"deck_{number:04d}", run, place, slews, timing=timing)
-        place_w = folder / f"deck_{number:04d}" / "window"
+                                deck_dir, run, place, slews, timing=timing)
         stepped = stepped_aggressors(case, spef, libs, ports)
-
-        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0):
-            return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
-                                 start_delay=start_delay)
-
         result = window_resolve(case, aligned, lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing),
                                 spef, slews, waveforms=lambda period: linear_waveforms(
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
         if judgement_shadow is not None:
-            import glitch_judgement_shadow as shadow
-
-            diagnostic = place_w.parent / "judgement_shadow"
-            replay_numbers = itertools.count()
-            case["alignment_shadow"] = shadow.alignment(
-                case, aligned, spef, slews,
-                lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", unbounded_run, period),
-                lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
-                                               unbounded_run, offsets, shifts))
-            if stepped:
-                native_alignment = result.get("alignment") or {}
-                offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
-                case["near_step_numerics_shadow"] = shadow.near_step_numerics(
-                    case, result, stepped, near_step_error_fraction,
-                    lambda: replay(diagnostic / "ref_b", shadow.ref_b_runner(unbounded_run),
-                                   offsets, result["shifts"]))
-            if aligned.get("receiver_max_v") is not None:
-                def replay_shadow(offsets, instrument, start_delay=0.0):
-                    return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(unbounded_run),
-                                  offsets, aligned["shifts"], start_delay=start_delay)
-
-                judgement_shadow[id(case)] = replay_shadow
+            record_shadow(aligned, result, stepped)
         if not two_stage:
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
@@ -3035,7 +3043,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         offsets = (result.get("alignment") or {}).get("offsets_s") if (
             result.get("alignment") or {}).get("mode") == "timing_window" else None
         reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                  folder / f"deck_{number:04d}" / "reference", run, place, slews,
+                                  deck_dir / "reference", run, place, slews,
                                   offsets=offsets, shifts=result.get("shifts"), timing=timing,
                                   numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
         passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
