@@ -8,6 +8,46 @@ import pytest
 
 from flow_native_adapters import Commands
 from flow_native_verification import eqy, eqy_partitions
+from librelane_eqy import failed_partition_merges
+
+
+@pytest.mark.parametrize("damaged_file, contents", [
+    ("partition.list", ""),
+    ("partition.list", "unit result : y\n"),
+    ("partition.list", "unit result : y\nother foreign : p\n"),
+    ("partition.list", "unit result : y\nunit producer : p\nother producer : p\n"),
+    ("partitions/producer.json", None),
+    ("partitions/producer.json", ""),
+    ("partitions/producer.json", '{"partition":'),
+    ("partitions/producer.json", '{"partition":{"name":"foreign","inbits":{},"outbits":{"p":[0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","outbits":{"p":[0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[NaN]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[0,0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[3],"p":[0]}}}'),
+])
+def test_unusable_native_partition_metadata_keeps_disproof(tmp_path, damaged_file, contents):
+    listing = tmp_path / "partition.list"
+    listing.write_text("unit result : y\nunit producer : p\n")
+    partitions = tmp_path / "partitions"
+    partitions.mkdir()
+    for name, inputs, outputs in (("result", {"p": [0]}, {"y": [0]}),
+                                  ("producer", {}, {"p": [0]})):
+        (partitions / f"{name}.json").write_text(json.dumps({
+            "partition": {"name": name, "inbits": inputs, "outbits": outputs},
+        }))
+        status = tmp_path / "strategies" / name / "sat" / "status"
+        status.parent.mkdir(parents=True)
+        status.write_text("FAIL\n" if name == "result" else "PASS\n")
+
+    assert "merge /^y$/ /^p$/" in failed_partition_merges(tmp_path)
+
+    damaged = tmp_path / damaged_file
+    if contents is None:
+        damaged.unlink()
+    else:
+        damaged.write_text(contents)
+    assert eqy_partitions(tmp_path)[:2] == ("FAIL", 1)
+    assert failed_partition_merges(tmp_path) == ""
 
 
 def _proof(project, gold_text, gate_text, *, slang, pads=False):
