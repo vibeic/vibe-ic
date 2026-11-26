@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from flow_pdn_current import coherent_geometry, current_settings, estimated_current, sized_widths
+import flow_pdn_current
+from flow_pdn_current import (coherent_geometry, current_settings, em_derating, estimated_current,
+                              sized_widths, via_widths)
 
 
 LEF = """MANUFACTURINGGRID 0.005 ;
@@ -164,7 +166,7 @@ END {layer}
 
 
 @pytest.mark.parametrize('view', ['LIB', 'PAD_LIBS', 'EXTRA_LIBS', 'MACROS'])
-def test_multivoltage_total_does_not_become_single_rail_current(tmp_path, view):
+def test_core_supply_voltage_bounds_the_core_rail_current(tmp_path, view):
     core = tmp_path / 'core.lib'
     core.write_text('library (core) { nom_voltage : 1.8; }')
     io = tmp_path / 'io.lib'
@@ -185,9 +187,15 @@ def test_multivoltage_total_does_not_become_single_rail_current(tmp_path, view):
     else:
         native[view] = {'nom_*': [str(io)]}
     current, samples = estimated_current(native, {'power__total__corner:nom_corner': 9.0})
-    assert current is None, (current, samples)
-    assert samples[-1]['current_a'] is None
-    assert samples[-1]['supply_voltages_v'] == [1.8, 3.3]
+    if view == 'LIB':
+        # The core cells themselves span two supplies: no single core-rail voltage.
+        assert current is None, (current, samples)
+        assert samples[-1]['current_a'] is None
+        assert samples[-1]['supply_voltages_v'] == [1.8, 3.3]
+    else:
+        # Other rails' power is nonnegative: total power over the core voltage bounds the
+        # core-rail current from above (a padded chip is sized, not left at its default grid).
+        assert current == pytest.approx(9.0 / 1.8), (current, samples)
 
 
 def test_ground_voltage_map_preserves_a_single_supply_estimate(tmp_path):
@@ -220,3 +228,94 @@ def test_post_cts_multivoltage_power_retains_native_grid_and_explains_scope(tmp_
     assert report['corners'][0]['power_w'] == 9.0
     assert report['corners'][0]['current_a'] is None
     assert 'aggregate' in report['model'].lower()
+
+
+VIA_LEF = """MANUFACTURINGGRID 0.005 ;
+LAYER lower
+ TYPE ROUTING ;
+ WIDTH 0.3 ;
+ THICKNESS 0.8 ;
+ DCCURRENTDENSITY AVERAGE 6.8 ;
+END lower
+LAYER cut
+ TYPE CUT ;
+ WIDTH 0.8 ;
+ DCCURRENTDENSITY AVERAGE 3.890625 ;
+END cut
+LAYER upper
+ TYPE ROUTING ;
+ WIDTH 1.6 ;
+ THICKNESS 1.26 ;
+ DCCURRENTDENSITY AVERAGE 10.17 ;
+END upper
+VIA lower_upper
+  LAYER lower ;
+  RECT -0.59 -0.59 0.59 0.59 ;
+  LAYER cut ;
+  RECT -0.4 -0.4 0.4 0.4 ;
+  LAYER upper ;
+  RECT -0.8 -0.8 0.8 0.8 ;
+END lower_upper
+
+VIARULE lower_upper GENERATE
+  LAYER lower ;
+  ENCLOSURE 0.19 0.19 ;
+  LAYER upper ;
+  ENCLOSURE 0.4 0.4 ;
+  LAYER cut ;
+  RECT -0.4 -0.4 0.4 0.4 ;
+  SPACING 1.6 BY 1.6 ;
+END lower_upper
+"""
+
+
+def via_config():
+    return {"PDN_VERTICAL_LAYER": "lower", "PDN_HORIZONTAL_LAYER": "upper",
+            "PDN_VWIDTH": 1.6, "PDN_HWIDTH": 1.6, "PDN_CORE_RING_VWIDTH": 1.6, "PDN_CORE_RING_HWIDTH": 1.6}
+
+
+def test_strap_crossing_fits_enough_cuts_for_the_current():
+    # Cut limit 3.890625 mA/um2 x 0.64 um2 = 2.49 mA. A 1.6 um crossing fits one cut
+    # (0.8 cut + 2 x 0.4 enclosure), measured on SHA256 at 1.58 mA in one via4 cut.
+    assert via_widths(VIA_LEF, None, "lower", "upper", .00249) == pytest.approx((1.6, 1.6))
+    assert via_widths(VIA_LEF, None, "lower", "upper", .0025) == pytest.approx((3.2, 3.2))
+    assert via_widths(VIA_LEF, None, "lower", "upper", .0105) == pytest.approx((4.8, 4.8))
+    assert via_widths(VIA_LEF, None, "lower", "missing", .01) is None
+    widths = sized_widths(via_config(), .0105, VIA_LEF)
+    assert widths == {"PDN_VWIDTH": 4.8, "PDN_CORE_RING_VWIDTH": 4.8,
+                      "PDN_HWIDTH": 4.8, "PDN_CORE_RING_HWIDTH": 4.8}
+    assert sized_widths(via_config(), None, VIA_LEF)["PDN_VWIDTH"] == 1.6
+
+
+@pytest.mark.parametrize("join_statements, join_rules", [(True, False), (False, True), (True, True)])
+def test_generated_via_rule_preserves_cut_floor_under_equivalent_whitespace(join_statements, join_rules):
+    equivalent = VIA_LEF
+    if join_statements:
+        equivalent = equivalent.replace("0.4 0.4 ;\n  SPACING", "0.4 0.4 ; SPACING")
+    if join_rules:
+        equivalent = equivalent.replace("END lower_upper\n\nVIARULE", "END lower_upper VIARULE")
+    assert equivalent != VIA_LEF and equivalent.split() == VIA_LEF.split()
+    assert via_widths(equivalent, None, "lower", "upper", .0105) == pytest.approx((4.8, 4.8))
+    assert sized_widths(via_config(), .0105, equivalent) == sized_widths(via_config(), .0105, VIA_LEF)
+
+
+def test_grid_is_sized_for_the_derated_limit_at_the_hottest_corner(tmp_path, monkeypatch):
+    import em_current_density_check as em
+    libs = {}
+    for corner, celsius in (("tt_025C", 25), ("ff_100C", 100)):
+        path = tmp_path / f"{corner}.lib"
+        path.write_text(f"library ({corner}) {{\n nom_voltage : 1.8;\n nom_temperature : {celsius};\n}}\n")
+        libs[f"*_{corner}"] = [str(path)]
+    native = dict(via_config(), PDK="pdk", LIB=libs, STA_CORNERS=["nom_tt_025C", "max_ff_100C"])
+    assert em_derating(native, VIA_LEF) == 1.0  # the PDK states no Jmax temperature
+    monkeypatch.setattr(em, "pdk_em_basis_temperature_c", lambda text, pdk: 90.0)
+    monkeypatch.setattr(em, "em_temperature_derating", lambda pdk, design=None: {
+        "activation_energy_ev": 1.0, "current_exponent": 1})
+    factor = em_derating(native, VIA_LEF)
+    assert factor == pytest.approx(em.em_derating_factor(90.0, 100.0, {
+        "activation_energy_ev": 1.0, "current_exponent": 1}))
+    assert factor == pytest.approx(0.4245, abs=5e-4)
+    # 2.0 mA fits one 2.49 mA cut at 90 C, but needs 2 cuts (a 2 x 2 array) at 100 C.
+    assert sized_widths(native, .002, VIA_LEF)["PDN_VWIDTH"] == 3.2
+    monkeypatch.setattr(em, "em_temperature_derating", lambda pdk, design=None: None)
+    assert em_derating(native, VIA_LEF) == 1.0  # no law: the row stays unjudged, not sized

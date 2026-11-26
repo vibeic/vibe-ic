@@ -34,13 +34,10 @@ def estimated_current(config, metrics):
             continue
         corner = key.split("__corner:", 1)[1]
         voltages = set()
-        libraries = matching(config["LIB"], corner)
-        libraries += matching(config.get("PAD_LIBS") or {}, corner)
-        libraries += paths(config.get("EXTRA_LIBS"))
-        for macro in (config.get("MACROS") or {}).values():
-            views = macro.get("lib") if isinstance(macro, dict) else macro.lib
-            libraries += matching(views or {}, corner)
-        for library in dict.fromkeys(libraries):
+        # The one core supply net's voltage is the core cells' own. Pads, extra libraries and
+        # macros may add other rails to the aggregate power; that power is nonnegative, so the
+        # aggregate over the core voltage bounds the core-rail current from above.
+        for library in dict.fromkeys(matching(config["LIB"], corner)):
             from libparse import LibertyParser
             if library.suffix == ".gz":
                 from vibeic_temp import TemporaryFile
@@ -61,14 +58,108 @@ def estimated_current(config, metrics):
         if len(voltages) != 1:
             samples.append({"corner": corner, "power_w": power, "voltage_v": None,
                             "current_a": None, "supply_voltages_v": sorted(voltages),
-                            "reason": "Aggregate native power has no unique characterized supply voltage."})
+                            "reason": "The core cell libraries have no unique characterized supply voltage."})
             return None, samples
         voltage = voltages.pop()
         if voltage <= 0 or not math.isfinite(voltage) or not math.isfinite(float(power)) or power < 0:
             return None, samples
         samples.append({"corner": corner, "power_w": power, "voltage_v": voltage,
-                        "current_a": power / voltage})
+                        "current_a": power / voltage,
+                        "bound": "aggregate power over the core supply voltage (upper bound of the core-rail current)"})
     return max((row["current_a"] for row in samples), default=None), samples
+
+
+def em_derating(config, tech_lef):
+    """Factor on the PDK's Jmax at the hottest corner candidate_electromigration judges.
+
+    Same inputs and law as that row (flow_em_corners.EMCorners): the PDK's Jmax temperature,
+    the design's stated EM temperature or else each supply-analysis corner's Liberty
+    temperature, and the design's or the convention's Black's-equation law. 1.0 when the PDK
+    states no Jmax temperature, no corner is hotter, or no law or temperature is known."""
+    from em_current_density_check import (em_derating_factor, em_temperature_derating,
+                                          pdk_em_basis_temperature_c)
+    basis = pdk_em_basis_temperature_c(tech_lef, config.get("PDK"))
+    if basis is None:
+        return 1.0
+    design = {}
+    if config.get("DESIGN_DIR"):
+        from flow_em_corners import design_em_statements
+        design = design_em_statements(config["DESIGN_DIR"])
+    law = em_temperature_derating(config.get("PDK"), design)
+    try:
+        temperatures = [float(design["em_temperature_c"])] if "em_temperature_c" in design else []
+    except (TypeError, ValueError):
+        return 1.0
+    if not temperatures:
+        from flow_power_basis import corner_libraries
+        from timing_corner_coverage import liberty_pvt, supply_analysis_corners
+        for corner in supply_analysis_corners(config):
+            libraries = [Path(path) for path in corner_libraries(config, corner)[:1]]
+            pvt = liberty_pvt(libraries[0]) if libraries and libraries[0].is_file() else None
+            if pvt is not None:
+                temperatures.append(pvt[1])
+    hottest = max(temperatures, default=None)
+    if law is None or hottest is None or not math.isfinite(hottest) or hottest <= basis:
+        return 1.0
+    return em_derating_factor(basis, hottest, law)
+
+
+def _generated_via_rules(tech_lef):
+    from metal_fill_config_gen import _lef_statements, _lef_tokens, strip_line_comments
+
+    tokens = _lef_tokens(strip_line_comments(tech_lef))
+    for index in range(len(tokens) - 2):
+        if tokens[index].upper() != "VIARULE" or tokens[index + 2].upper() != "GENERATE":
+            continue
+        name = tokens[index + 1].casefold()
+        start = index + 3
+        if start < len(tokens) and tokens[start].upper() == "DEFAULT":
+            start += 1
+        for end in range(start, len(tokens) - 1):
+            if tokens[end].upper() == "END" and tokens[end + 1].casefold() == name:
+                yield _lef_statements(" ".join(tokens[start:end]))
+                break
+            if tokens[end].upper() == "VIARULE":
+                break
+
+
+def via_widths(tech_lef, pdk, lower, upper, current_a):
+    """Overlap (x, y) in um that a generated via array between two PDN layers needs for every
+    cut to carry at most its Jmax when the whole `current_a` crosses it (None: not derivable)."""
+    from em_current_density_check import native_jmax_table
+    table = native_jmax_table(tech_lef, pdk)[0]
+    wanted = None
+    for statements in _generated_via_rules(tech_lef):
+        layers, name = {}, None
+        for tokens, terminated in statements:
+            if not terminated or len(tokens) < 2:
+                continue
+            keyword, *values = tokens
+            keyword = keyword.upper()
+            if keyword == "LAYER":
+                name = values[0].lower()
+                layers[name] = {}
+            elif name is not None:
+                layers[name][keyword] = values
+        cuts = [layer for layer, row in layers.items() if "RECT" in row and "SPACING" in row]
+        if len(cuts) != 1 or set(layers) - set(cuts) != {str(lower).lower(), str(upper).lower()}:
+            continue
+        cut = layers[cuts[0]]
+        x0, y0, x1, y1 = map(float, cut["RECT"])
+        size = (abs(x1 - x0), abs(y1 - y0))
+        pitch = (float(cut["SPACING"][0]), float(cut["SPACING"][2]))
+        enclosure = max(float(value) for layer, row in layers.items() if layer != cuts[0]
+                        for value in row.get("ENCLOSURE", ["0"]))
+        limit = table.get(cuts[0], {})
+        per_cut = limit.get("jmax_per_cut_A")
+        if per_cut is None and limit.get("jmax_areal_A_per_um2"):
+            per_cut = limit["jmax_areal_A_per_um2"] * size[0] * size[1]
+        if not per_cut or per_cut <= 0:
+            continue
+        side = max(1, math.ceil(math.sqrt(math.ceil(current_a / per_cut))))
+        need = tuple((side - 1) * pitch[i] + size[i] + 2 * enclosure for i in range(2))
+        wanted = need if wanted is None else tuple(map(max, wanted, need))
+    return wanted
 
 
 def sized_widths(config, current_a, tech_lef):
@@ -77,8 +168,15 @@ def sized_widths(config, current_a, tech_lef):
         return {}
     quantum = Decimal(grid[1]) * 2
     rules = parse_lef_jmax(tech_lef)
+    # Conductors and cuts are sized for the limit at the hottest judged corner, not the PDK's
+    # Jmax temperature: the same current is judged against that derated limit.
+    if current_a is not None:
+        current_a = current_a / em_derating(config, tech_lef)
+    layers = {axis: {config[f"PDN_{direction}_LAYER"],
+                     config.get(f"PDN_CORE_{direction}_LAYER") or config[f"PDN_{direction}_LAYER"]}
+              for axis, direction in (("V", "VERTICAL"), ("H", "HORIZONTAL"))}
 
-    def width(layer, baseline):
+    def width(layer, baseline, axis):
         rule = rules.get(str(layer).lower(), {})
         capacity = rule.get("jmax_per_width_A_per_um")
         if capacity is None and rule.get("jmax_areal_A_per_um2") and rule.get("thickness_um"):
@@ -88,15 +186,22 @@ def sized_widths(config, current_a, tech_lef):
             wanted = max(wanted, Decimal(str(rule["width_um"])))
         if current_a is not None and capacity is not None and capacity > 0:
             wanted = max(wanted, Decimal(str(current_a)) / Decimal(str(capacity)))
+        if current_a is not None:
+            # A vertical conductor sets the x extent of its via arrays, a horizontal one the y.
+            for other in layers["H" if axis == "V" else "V"]:
+                pair = (layer, other) if axis == "V" else (other, layer)
+                need = via_widths(tech_lef, config.get("PDK"), *pair, current_a)
+                if need is not None:
+                    wanted = max(wanted, Decimal(str(need[0 if axis == "V" else 1])))
         return float((wanted / quantum).to_integral_value(rounding=ROUND_CEILING) * quantum)
 
     result = {}
     for axis, direction in (("V", "VERTICAL"), ("H", "HORIZONTAL")):
         layer = config[f"PDN_{direction}_LAYER"]
         strap_key, ring_key = f"PDN_{axis}WIDTH", f"PDN_CORE_RING_{axis}WIDTH"
-        strap = width(layer, config[strap_key])
+        strap = width(layer, config[strap_key], axis)
         ring_layer = config.get(f"PDN_CORE_{direction}_LAYER") or layer
-        ring = width(ring_layer, max(float(config[ring_key]), strap))
+        ring = width(ring_layer, max(float(config[ring_key]), strap), axis)
         result.update({strap_key: strap, ring_key: ring})
     return result
 
