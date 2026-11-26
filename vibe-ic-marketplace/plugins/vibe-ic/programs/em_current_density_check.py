@@ -1159,6 +1159,8 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
     if design_temperature is not None:
         temperatures = {corner: design_temperature for corner in corners}
         out["em_design_temperature_c"] = design_temperature
+    temperatures = {corner: value for corner, value in temperatures.items()
+                    if value is not None and math.isfinite(value)}
     above = [c for c in corners if basis is not None and (temperatures.get(c) is None or temperatures[c] > basis)]
     judged = [c for c in corners if c not in above]
     unjudged = [c for c in above if derating is None or temperatures.get(c) is None]
