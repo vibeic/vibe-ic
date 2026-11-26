@@ -488,6 +488,28 @@ def test_no_judged_corner_leaves_the_row_unaggregated_instead_of_crashing():
 ALUMINIUM = {"activation_energy_ev": 1.0, "current_exponent": 1.0}
 
 
+@pytest.mark.parametrize("temperature", ["NaN", "-inf", "inf"])
+@pytest.mark.parametrize("violations", [0, 2])
+def test_nonfinite_liberty_temperature_cannot_clear_em(tmp_path, temperature, violations):
+    import flow_engine as engine
+    from em_current_density_check import judge_em_corners
+    from timing_corner_coverage import liberty_pvt
+
+    library = tmp_path / "ff.lib"
+    library.write_text(f"nom_voltage : 1.8;\nnom_temperature : {temperature};\n")
+    _, hot = liberty_pvt(library)
+    rows = _corner_metrics(tt=(0, 10.0), ff=(violations, 120.0 if violations else 60.0))
+    metrics = judge_em_corners(rows, ["tt", "ff"], {"tt": 25.0, "ff": hot}, 90.0, ALUMINIUM)
+    row = next(row for row in json.loads(engine.TABLE.read_text())["steps"]
+               if row["name"] == "candidate_electromigration")
+    checks = {item["metric"]: item["status"]
+              for item in engine.measure(row["checks"], metrics, {}, {"ic": True, "hard_ip": False})}
+    assert checks["em_corners_above_pdk_basis"] == "NOT_MEASURED"
+    assert checks["em_derated_worst_utilization_pct"] == "NOT_MEASURED"
+    assert checks["em_violations"] == ("FAIL" if violations else "PASS")
+    assert checks["em_worst_utilization_pct"] == ("FAIL" if violations else "PASS")
+
+
 def test_black_derating_from_90_to_100_c_is_about_0_42():
     from em_current_density_check import em_derating_factor
     assert em_derating_factor(90.0, 100.0, ALUMINIUM) == pytest.approx(0.425, abs=0.001)
