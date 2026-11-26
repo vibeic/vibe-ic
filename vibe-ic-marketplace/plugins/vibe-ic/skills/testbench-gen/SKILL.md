@@ -124,8 +124,15 @@ change the observation schedule, not the clock period or expected behavior.
 Prove asynchronous reset while the clock is held stopped: establish idle inputs,
 assert reset, allow propagation, check the specified reset outputs, and check
 that they remain reset without any active clock edge. Then release reset and
-restart the clock according to the input contract. Do not replace unknown
+start the clock according to the input contract. Do not replace unknown
 outputs with zero or suppress native SDF diagnostics.
+
+For SDF gate-level replay, keep each declared clock running at its SDC period
+from its first edge through the end of the observation window. An initial
+stopped-clock reset can run before the first edge. If the input requires a
+clock to stop after it has started, retain that check in the functional
+testbench and use continuous-clock stimulus for the at-speed replay. Check
+the replay's native clock observation for complete rising and falling periods.
 
 For configuration that commits at a period boundary, wait for the previously
 active period as well as the new period before checking a settled configuration.
