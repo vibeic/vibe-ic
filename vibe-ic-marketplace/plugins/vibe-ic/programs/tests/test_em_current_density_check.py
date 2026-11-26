@@ -576,3 +576,83 @@ def test_the_sky130_metal_system_matches_its_al_flow_cut_sizes():
     assert rule["metal_system"] == "aluminium"
     # periphery rules flagged AL: via.1a 0.150, via2.1a 0.200, via3.1 0.200 um
     assert [rule["layers"][n]["cut_size_um"][0] for n in ("via", "via2", "via3")] == [0.15, 0.20, 0.20]
+
+
+_EM_OPENING = "########## EM current-density signoff ##########\n"
+_EM_CLOSING = "#" * 47 + "\n"
+
+
+def _native_em_summary(net, corner, percent, violations=0):
+    return (
+        _EM_OPENING
+        + f"Net : {net}\nCorner : {corner}\n"
+        + "Segments checked : 10\nWith J-limit : 10\n"
+        + "No J-limit (skipped) : 0\nNo area (skipped) : 0\n"
+        + f"Worst utilization : {percent} %\nViolations : {violations}\n"
+        + f"Verdict : {'FAIL' if violations else 'PASS'}\n"
+        + _EM_CLOSING
+    )
+
+
+def _native_em_metrics(report):
+    pytest.importorskip("librelane")
+    from flow_em_corners import current_density_metrics
+
+    return current_density_metrics(report, ["VPWR", "VGND"], "hot")
+
+
+@pytest.mark.parametrize(("net", "corner"), [("VGND", "foreign_corner"), ("foreign_rail", "hot"), ("", "")])
+@pytest.mark.parametrize("markers", ["bounded", "missing_open", "missing_both"])
+def test_native_em_report_excludes_foreign_partial_summary(net, corner, markers):
+    supply = _native_em_summary("VPWR", "hot", 5.00)
+    ground = _native_em_summary("VGND", "hot", 5.53)
+    foreign = _native_em_summary(net, corner, 110, violations=1)
+    if markers != "bounded":
+        foreign = foreign.removeprefix(_EM_OPENING)
+    if markers == "missing_both":
+        foreign = foreign.removesuffix(_EM_CLOSING)
+        ground = ground.removesuffix(_EM_CLOSING)
+    report = f"=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}{foreign}"
+
+    assert _native_em_metrics(report) == {"em_partial_worst_utilization_pct": 5.53}
+
+
+@pytest.mark.parametrize("closing", ["bounded", "missing_close"])
+def test_native_em_report_retains_derated_failure_before_foreign_summaries(closing):
+    pytest.importorskip("librelane")
+    from em_current_density_check import em_temperature_derating, judge_em_corners
+
+    supply = _native_em_summary("VPWR", "hot", 41.56)
+    ground = _native_em_summary("VGND", "hot", 47.78).removeprefix(_EM_OPENING)
+    if closing == "missing_close":
+        ground = ground.removesuffix(_EM_CLOSING)
+    foreign = _native_em_summary("VGND", "foreign_corner", 110, violations=1)
+    report = f"=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}{foreign}{foreign}"
+    result = _native_em_metrics(report)
+
+    assert result == {"em_partial_worst_utilization_pct": 47.78}
+    judged = judge_em_corners({f"{key}__corner:hot": value for key, value in result.items()},
+                              ["hot"], {"hot": 100.0}, 90.0, em_temperature_derating("sky130A", {}))
+    assert judged["em_derated_worst_utilization_pct"] == pytest.approx(112.50, abs=0.005)
+
+
+def test_native_em_processor_grades_current_invocation(tmp_path):
+    from types import SimpleNamespace
+
+    pytest.importorskip("librelane")
+    from flow_em_corners import CurrentDensityOutputProcessor
+
+    step = SimpleNamespace(step_dir=str(tmp_path),
+                           config={"VDD_NETS": ["VPWR"], "GND_NETS": ["VGND"], "DEFAULT_CORNER": "hot"})
+    processor = CurrentDensityOutputProcessor(step, str(tmp_path), True)
+    supply = _native_em_summary("VPWR", "hot", 5.00)
+    ground = _native_em_summary("VGND", "hot", 5.53)
+    report = f"=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}"
+    for line in ("%OL_CREATE_REPORT em.rpt\n" + report + "%OL_END_REPORT\n").splitlines(keepends=True):
+        processor.process_line(line)
+    (tmp_path / "em.rpt").write_text(_native_em_summary("VGND", "hot", 120, violations=1))
+    assert processor.result() == {"em_violations": 0, "em_worst_utilization_pct": 5.53}
+
+    empty = CurrentDensityOutputProcessor(step, str(tmp_path), True)
+    empty.process_line("%OL_METRIC_I em_violations 0\n")
+    assert empty.result() == {}

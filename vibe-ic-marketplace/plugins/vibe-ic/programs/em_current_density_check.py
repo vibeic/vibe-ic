@@ -1195,6 +1195,10 @@ def judge_em_corners(metrics: Dict[str, Any], corners: List[str],
                     continue
                 factor = em_derating_factor(basis, temperatures[corner], derating)
                 out[f"em_derating_factor__corner:{corner}"] = factor
+            if utilization is None:
+                partial = metrics.get(f"em_partial_worst_utilization_pct__corner:{corner}")
+                if partial is not None and partial / factor > 100:
+                    utilization = partial
             if utilization is not None:
                 value = utilization / factor
                 if corner in above:
