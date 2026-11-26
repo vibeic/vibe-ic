@@ -109,14 +109,41 @@ def failed_partition_merges(scratch: Path) -> str:
     listing = scratch / "partition.list"
     if not listing.is_file():
         return ""
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate EQY partition metadata field")
+        return fields
+
     try:
-        modules = {fields[1]: fields[0] for line in listing.read_text().splitlines()
-                   if len(fields := line.partition(":")[0].split()) >= 2}
-        partitions = {part["name"]: part for path in sorted((scratch / "partitions").glob("*.json"))
-                      if (part := json.loads(path.read_text()).get("partition")) is not None}
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        listing_text = listing.read_text()
+        if not listing_text.endswith("\n"):
+            return ""
+        modules = {}
+        for line in listing_text.splitlines():
+            head, separator, outputs = line.partition(" :")
+            fields = head.split()
+            if not separator or not outputs.strip() or len(fields) < 2 or fields[1] in modules:
+                return ""
+            modules[fields[1]] = fields[0]
+        partitions = {}
+        for path in sorted((scratch / "partitions").glob("*.json")):
+            part = json.loads(path.read_text(), object_pairs_hook=unique_fields)["partition"]
+            if part["name"] != path.stem or not part["outbits"]:
+                return ""
+            for ports in (part["inbits"], part["outbits"]):
+                if not isinstance(ports, dict) or any(
+                    not isinstance(bits, list) or not bits
+                    or any(type(bit) is not int or bit < 0 for bit in bits)
+                    or len(bits) != len(set(bits))
+                    for bits in ports.values()
+                ):
+                    return ""
+            partitions[path.stem] = part
+    except (OSError, ValueError, KeyError, TypeError):
         return ""
-    if not partitions.keys() <= modules.keys():
+    if partitions.keys() != modules.keys():
         # The observed disproof remains authoritative when no merge can be derived.
         return ""
     producers = {}

@@ -15,8 +15,15 @@ from librelane_eqy import failed_partition_merges
     ("partition.list", ""),
     ("partition.list", "unit result : y\n"),
     ("partition.list", "unit result : y\nother foreign : p\n"),
+    ("partition.list", "unit result : y\nunit producer : p\nother producer : p\n"),
+    ("partitions/producer.json", None),
     ("partitions/producer.json", ""),
     ("partitions/producer.json", '{"partition":'),
+    ("partitions/producer.json", '{"partition":{"name":"foreign","inbits":{},"outbits":{"p":[0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","outbits":{"p":[0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[NaN]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[0,0]}}}'),
+    ("partitions/producer.json", '{"partition":{"name":"producer","inbits":{},"outbits":{"p":[3],"p":[0]}}}'),
 ])
 def test_unusable_native_partition_metadata_keeps_disproof(tmp_path, damaged_file, contents):
     listing = tmp_path / "partition.list"
@@ -34,7 +41,11 @@ def test_unusable_native_partition_metadata_keeps_disproof(tmp_path, damaged_fil
 
     assert "merge /^y$/ /^p$/" in failed_partition_merges(tmp_path)
 
-    (tmp_path / damaged_file).write_text(contents)
+    damaged = tmp_path / damaged_file
+    if contents is None:
+        damaged.unlink()
+    else:
+        damaged.write_text(contents)
     assert eqy_partitions(tmp_path)[:2] == ("FAIL", 1)
     assert failed_partition_merges(tmp_path) == ""
 
