@@ -11,8 +11,14 @@ from flow_native_verification import eqy, eqy_partitions
 from librelane_eqy import failed_partition_merges
 
 
-@pytest.mark.parametrize("bad_listing", ["", "unit result : y\n", "unit result : y\nother foreign : p\n"])
-def test_unusable_native_partition_listing_keeps_disproof(tmp_path, bad_listing):
+@pytest.mark.parametrize("damaged_file, contents", [
+    ("partition.list", ""),
+    ("partition.list", "unit result : y\n"),
+    ("partition.list", "unit result : y\nother foreign : p\n"),
+    ("partitions/producer.json", ""),
+    ("partitions/producer.json", '{"partition":'),
+])
+def test_unusable_native_partition_metadata_keeps_disproof(tmp_path, damaged_file, contents):
     listing = tmp_path / "partition.list"
     listing.write_text("unit result : y\nunit producer : p\n")
     partitions = tmp_path / "partitions"
@@ -28,7 +34,7 @@ def test_unusable_native_partition_listing_keeps_disproof(tmp_path, bad_listing)
 
     assert "merge /^y$/ /^p$/" in failed_partition_merges(tmp_path)
 
-    listing.write_text(bad_listing)
+    (tmp_path / damaged_file).write_text(contents)
     assert eqy_partitions(tmp_path)[:2] == ("FAIL", 1)
     assert failed_partition_merges(tmp_path) == ""
 

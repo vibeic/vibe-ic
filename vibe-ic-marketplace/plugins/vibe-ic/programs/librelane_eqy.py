@@ -109,10 +109,13 @@ def failed_partition_merges(scratch: Path) -> str:
     listing = scratch / "partition.list"
     if not listing.is_file():
         return ""
-    modules = {fields[1]: fields[0] for line in listing.read_text().splitlines()
-               if len(fields := line.partition(":")[0].split()) >= 2}
-    partitions = {part["name"]: part for path in sorted((scratch / "partitions").glob("*.json"))
-                  if (part := json.loads(path.read_text()).get("partition")) is not None}
+    try:
+        modules = {fields[1]: fields[0] for line in listing.read_text().splitlines()
+                   if len(fields := line.partition(":")[0].split()) >= 2}
+        partitions = {part["name"]: part for path in sorted((scratch / "partitions").glob("*.json"))
+                      if (part := json.loads(path.read_text()).get("partition")) is not None}
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return ""
     if not partitions.keys() <= modules.keys():
         # The observed disproof remains authoritative when no merge can be derived.
         return ""
