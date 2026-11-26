@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from librelane.steps import Step, StepError, StepException
+from librelane.steps import DefaultOutputProcessor, Step, StepError, StepException
 from librelane.steps.openroad import IRDropReport
 
 from em_current_density_check import (em_temperature_derating, judge_em_corners, native_limits,
@@ -12,49 +12,133 @@ from em_current_density_check import (em_temperature_derating, judge_em_corners,
 from flow_ir_corners import IRDropCorners
 
 
-def current_density_metrics(report: str, nets: list[str]) -> dict:
-    counts, utilization = [], []
-    complete = bool(nets)
-    native_failed = False
-    for net in nets:
-        block = re.search(rf"^=== EM_NET {re.escape(net)} ===\s*$(.*?)(?=^=== EM_NET |\Z)",
-                          report, re.M | re.S)
-        body = block.group(1) if block else ""
-        fields = {name: re.search(pattern, body, re.M) for name, pattern in {
-            "violations": r"^Violations\s*:\s*(\d+)\s*$",
-            "utilization": r"^Worst utilization\s*:\s*(\S+)\s*%\s*$",
-            "no_limit": r"^No J-limit \(skipped\)\s*:\s*(\d+)\s*$",
-            "no_area": r"^No area \(skipped\)\s*:\s*(\d+)\s*$",
-            "checked": r"^Segments checked\s*:\s*(\d+)\s*$",
-            "verdict": r"^Verdict\s*:\s*(PASS|FAIL)\s*$",
-        }.items()}
-        count = int(fields["violations"][1]) if fields["violations"] else None
-        native_failed |= bool(fields["verdict"] and fields["verdict"][1] == "FAIL")
-        try:
-            percent = float(fields["utilization"][1]) if fields["utilization"] else None
-        except ValueError:
-            percent = None
-        if count is not None:
-            counts.append(count)
-        if percent is not None and math.isfinite(percent) and percent >= 0:
-            utilization.append(percent)
+_SUMMARY_OPEN = "########## EM current-density signoff ##########"
+_SUMMARY_CLOSE = "#" * 47
+_IDENTITY_FIELDS = {"Net", "Corner"}
+_SUMMARY_FIELDS = _IDENTITY_FIELDS | {
+    "Segments checked", "With J-limit", "No J-limit (skipped)", "No area (skipped)",
+    "Worst utilization", "Violations", "Verdict",
+}
+
+
+def _native_summaries(body: str):
+    fields, opened = {}, False
+    for line in body.splitlines():
+        if line == _SUMMARY_OPEN:
+            if fields or opened:
+                yield fields, False
+            fields, opened = {}, True
+        elif line == _SUMMARY_CLOSE:
+            yield fields, opened
+            fields, opened = {}, False
         else:
-            complete = False
-        if (not all(fields.values()) or int(fields["no_limit"][1])
-                or int(fields["no_area"][1]) or int(fields["checked"][1]) == 0
-                or fields["verdict"][1] != ("FAIL" if count else "PASS")):
-            complete = False
+            label, separator, value = line.partition(":")
+            label = label.rstrip()
+            if not separator or label not in _SUMMARY_FIELDS:
+                continue
+            # The tool writes identity first and verdict last. Either can
+            # separate records when the native banners are missing.
+            if ("Verdict" in fields
+                    or (label in _IDENTITY_FIELDS and fields.keys() - _IDENTITY_FIELDS)):
+                yield fields, False
+                fields, opened = {}, False
+            fields.setdefault(label, []).append(value.strip())
+    if fields or opened:
+        yield fields, False
+
+
+def current_density_metrics(report: str, nets: list[str], corner: str, *, complete: bool = True) -> dict:
+    blocks = re.split(r"^=== EM_NET (\S+) ===[ \t]*$", report, flags=re.M)
+    tags = blocks[1::2]
+    complete &= bool(nets) and len(nets) == len(set(nets)) and sorted(nets) == sorted(tags)
+    counts, utilization = {}, []
+    native_failed = False
+    for tag, body in zip([None, *tags], blocks[::2]):
+        records = list(_native_summaries(body))
+        complete &= len(records) == (0 if tag is None else 1)
+        for fields, bounded in records:
+            reported_nets = set(filter(None, fields.get("Net", [])))
+            reported_corners = set(filter(None, fields.get("Corner", [])))
+            net = tag
+            if net is None and len(reported_nets) == 1:
+                net = next(iter(reported_nets))
+            identified = reported_nets == {net} and reported_corners == {corner}
+            # A sole tagged record can use the invocation's identity to salvage a
+            # failure. An explicitly foreign identity always excludes that record.
+            fallback = (tag is not None and len(records) == 1
+                        and reported_nets <= {tag} and reported_corners <= {corner})
+            if net not in nets or not (identified or fallback):
+                complete = False
+                continue
+            observed_counts = [int(value) for value in fields.get("Violations", []) if value.isdecimal()]
+            if observed_counts:
+                counts[net] = max(counts.get(net, 0), *observed_counts)
+            native_failed |= "FAIL" in fields.get("Verdict", [])
+            percentages = []
+            for value in fields.get("Worst utilization", []):
+                try:
+                    percent = float(value[:-1]) if value.endswith("%") else math.nan
+                except ValueError:
+                    continue
+                if math.isfinite(percent) and percent >= 0:
+                    percentages.append(percent)
+            utilization.extend(percentages)
+            complete &= (bounded and identified and fields.keys() == _SUMMARY_FIELDS
+                         and all(len(values) == 1 for values in fields.values())
+                         and len(observed_counts) == len(percentages) == 1
+                         and fields["No J-limit (skipped)"] == fields["No area (skipped)"] == ["0"]
+                         and fields["Segments checked"][0].isdecimal()
+                         and int(fields["Segments checked"][0]) > 0
+                         and fields["Segments checked"] == fields["With J-limit"]
+                         and fields["Verdict"] == ["FAIL" if any(observed_counts) else "PASS"])
     metrics = {}
-    if complete or any(counts):
-        metrics["em_violations"] = sum(counts)
-    if complete or any(value > 100 for value in utilization):
-        metrics["em_worst_utilization_pct"] = max(utilization)
-    if native_failed and not any(counts) and not any(value > 100 for value in utilization):
+    if complete or any(counts.values()):
+        metrics["em_violations"] = sum(counts.values())
+    worst = max(utilization, default=None)
+    if worst is not None:
+        if complete or worst > 100:
+            metrics["em_worst_utilization_pct"] = worst
+        else:
+            metrics["em_partial_worst_utilization_pct"] = worst
+    if native_failed and not any(counts.values()) and (worst is None or worst <= 100):
         raise StepError("Native current-density report verdict is FAIL without a numeric defect summary")
     return metrics
 
 
+class CurrentDensityOutputProcessor(DefaultOutputProcessor):
+    """Capture this invocation's native summary from stdout."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.em_lines = []
+        self.report_name = None
+        self.em_started = self.em_finished = 0
+        self.unpaired_close = False
+
+    def process_line(self, line):
+        if line.startswith("%OL_CREATE_REPORT "):
+            self.report_name = line.removeprefix("%OL_CREATE_REPORT ").strip()
+            self.em_started += self.report_name == "em.rpt"
+        elif line.startswith("%OL_END_REPORT"):
+            if self.report_name == "em.rpt":
+                self.em_finished += line.strip() == "%OL_END_REPORT"
+            elif self.report_name is None:
+                self.unpaired_close = True
+            self.report_name = None
+        elif self.report_name == "em.rpt":
+            self.em_lines.append(line)
+        return super().process_line(line)
+
+    def result(self):
+        # LibreLane collects output before checking the child exit and alerts.
+        self.step._em_output = ("".join(self.em_lines),
+                                self.em_started == self.em_finished == 1 and not self.unpaired_close)
+        return super().result()
+
+
 class CurrentDensityReport(IRDropReport):
+    output_processors = [*IRDropReport.output_processors[:-1], CurrentDensityOutputProcessor]
+
     def get_script_path(self):
         return str(Path(self.step_dir) / "current_density.tcl")
 
@@ -87,12 +171,20 @@ foreach net [concat $::env(VDD_NETS) $::env(GND_NETS)] {
 }
 puts "%OL_END_REPORT"
 ''')
-        views, metrics = super().run(state_in, env=env, **kwargs)
+        (root / "em.rpt").unlink(missing_ok=True)
+        self._em_output = ("", False)
+        try:
+            views, metrics = super().run(state_in, env=env, **kwargs)
+            report, complete = self._em_output
+        finally:
+            del self._em_output
         nets = []
         for supply in ("VDD", "GND"):
             configured = self.config[f"{supply}_NETS"]
             nets.extend(configured if configured is not None else [self.config[f"{supply}_PIN"]])
-        metrics.update(current_density_metrics((root / "em.rpt").read_text(), nets))
+        for name in ("em_violations", "em_worst_utilization_pct", "em_partial_worst_utilization_pct"):
+            metrics.pop(name, None)
+        metrics.update(current_density_metrics(report, nets, self.config["DEFAULT_CORNER"], complete=complete))
         return views, metrics
 
 

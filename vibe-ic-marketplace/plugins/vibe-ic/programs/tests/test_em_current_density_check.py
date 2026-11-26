@@ -576,3 +576,151 @@ def test_the_sky130_metal_system_matches_its_al_flow_cut_sizes():
     assert rule["metal_system"] == "aluminium"
     # periphery rules flagged AL: via.1a 0.150, via2.1a 0.200, via3.1 0.200 um
     assert [rule["layers"][n]["cut_size_um"][0] for n in ("via", "via2", "via3")] == [0.15, 0.20, 0.20]
+
+
+_EM_OPENING = "########## EM current-density signoff ##########\n"
+_EM_CLOSING = "#" * 47 + "\n"
+
+
+def _native_em_summary(net, corner, percent, violations=0):
+    return (
+        _EM_OPENING
+        + f"Net : {net}\nCorner : {corner}\n"
+        + "Segments checked : 10\nWith J-limit : 10\n"
+        + "No J-limit (skipped) : 0\nNo area (skipped) : 0\n"
+        + f"Worst utilization : {percent} %\nViolations : {violations}\n"
+        + f"Verdict : {'FAIL' if violations else 'PASS'}\n"
+        + _EM_CLOSING
+    )
+
+
+def _native_em_metrics(report):
+    pytest.importorskip("librelane")
+    from flow_em_corners import current_density_metrics
+
+    return current_density_metrics(report, ["VPWR", "VGND"], "hot")
+
+
+@pytest.mark.parametrize(("net", "corner"), [("VGND", "foreign_corner"), ("foreign_rail", "hot"), ("", "")])
+@pytest.mark.parametrize("markers", ["bounded", "missing_open", "missing_both"])
+def test_native_em_report_excludes_foreign_partial_summary(net, corner, markers):
+    supply = _native_em_summary("VPWR", "hot", 5.00)
+    ground = _native_em_summary("VGND", "hot", 5.53)
+    foreign = _native_em_summary(net, corner, 110, violations=1)
+    if markers != "bounded":
+        foreign = foreign.removeprefix(_EM_OPENING)
+    if markers == "missing_both":
+        foreign = foreign.removesuffix(_EM_CLOSING)
+        ground = ground.removesuffix(_EM_CLOSING)
+    report = f"=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}{foreign}"
+
+    assert _native_em_metrics(report) == {"em_partial_worst_utilization_pct": 5.53}
+
+
+@pytest.mark.parametrize("closing", ["bounded", "missing_close"])
+def test_native_em_report_retains_derated_failure_before_foreign_summaries(closing):
+    pytest.importorskip("librelane")
+    from em_current_density_check import em_temperature_derating, judge_em_corners
+
+    supply = _native_em_summary("VPWR", "hot", 41.56)
+    ground = _native_em_summary("VGND", "hot", 47.78).removeprefix(_EM_OPENING)
+    if closing == "missing_close":
+        ground = ground.removesuffix(_EM_CLOSING)
+    foreign = _native_em_summary("VGND", "foreign_corner", 110, violations=1)
+    report = f"=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}{foreign}{foreign}"
+    result = _native_em_metrics(report)
+
+    assert result == {"em_partial_worst_utilization_pct": 47.78}
+    judged = judge_em_corners({f"{key}__corner:hot": value for key, value in result.items()},
+                              ["hot"], {"hot": 100.0}, 90.0, em_temperature_derating("sky130A", {}))
+    assert judged["em_derated_worst_utilization_pct"] == pytest.approx(112.50, abs=0.005)
+
+
+def _run_native_em_fixture(tmp_path, monkeypatch, stdout, *, killed=False):
+    from types import SimpleNamespace
+
+    pytest.importorskip("librelane")
+    from flow_em_corners import CurrentDensityReport
+    from librelane.state import DesignFormat
+
+    tech_lef = tmp_path / "nom.tlef"
+    tech_lef.write_text(TECH_LEF)
+    step = object.__new__(CurrentDensityReport)
+    step.step_dir = str(tmp_path)
+    step.config = {"VDD_NETS": ["VPWR"], "GND_NETS": ["VGND"], "DEFAULT_CORNER": "hot",
+                   "TECH_LEFS": [tech_lef], "PDK": "test-pdk", "LIB": ["test.lib"],
+                   "VSRC_LOC_FILES": {}, "PNR_CORNERS": None, "LAYERS_RC": None,
+                   "VIAS_R": None, "DEDUPLICATE_CORNERS": False}
+    step.toolbox = SimpleNamespace(
+        filter_views=lambda config, views, **kwargs: views["hot"] if isinstance(views, dict) else views,
+        get_timing_files_categorized=lambda config, corner: (None, [], None, None),
+        get_lib_voltage=lambda library: None,
+    )
+    # Use a real, harmless child. Keep LibreLane's output, wait and alert paths.
+    script = f"print({stdout!r}, end='', flush=True)"
+    if killed:
+        script += "\nimport os, signal\nos.kill(os.getpid(), signal.SIGKILL)"
+    monkeypatch.setattr(step, "get_command", lambda: [sys.executable, "-c", script])
+    monkeypatch.setattr(step, "prepare_env", lambda env, state: env)
+    _, metrics = step.run({DesignFormat.SPEF: {"hot": ["test.spef"]}})
+    return {name: value for name, value in metrics.items() if name.startswith("em_")}
+
+
+_IR_REPORT = (
+    "%OL_CREATE_REPORT irdrop.rpt\nWorstcase voltage : 1.8 V\n"
+    "Average IR drop : 0.01 V\nWorstcase IR drop : 0.02 V\n%OL_END_REPORT\n"
+)
+
+
+def test_native_em_processor_grades_current_invocation(tmp_path, monkeypatch):
+    pytest.importorskip("librelane")
+    from librelane.steps.openroad import IRDropReport
+
+    read_ir = IRDropReport.metrics_from_report
+
+    def replace_em_file(report):
+        (tmp_path / "em.rpt").write_text(_native_em_summary("VGND", "hot", 120, violations=1))
+        return read_ir(report)
+
+    monkeypatch.setattr(IRDropReport, "metrics_from_report", staticmethod(replace_em_file))
+    supply = _native_em_summary("VPWR", "hot", 5.00)
+    ground = _native_em_summary("VGND", "hot", 5.53)
+    report = f"%OL_CREATE_REPORT em.rpt\n=== EM_NET VPWR ===\n{supply}=== EM_NET VGND ===\n{ground}%OL_END_REPORT\n"
+
+    assert _run_native_em_fixture(tmp_path, monkeypatch, _IR_REPORT + report) == {
+        "em_violations": 0, "em_worst_utilization_pct": 5.53,
+    }
+    assert _run_native_em_fixture(tmp_path, monkeypatch, _IR_REPORT + "%OL_METRIC_I em_violations 0\n") == {}
+
+
+@pytest.mark.parametrize("alert", [False, True], ids=["without-alert", "with-alert"])
+def test_native_em_child_failure_precedes_damaged_report(tmp_path, monkeypatch, alert):
+    pytest.importorskip("librelane")
+    from librelane.steps import StepError, StepException
+
+    damaged = _native_em_summary("VGND", "hot", 5.53).replace("Verdict : PASS", "Verdict : FAIL")
+    report = f"%OL_CREATE_REPORT em.rpt\n=== EM_NET VGND ===\n{damaged}"
+    if alert:
+        report += "[ERROR PSM-0069] Native child detail\n"
+    expected = StepError if alert else StepException
+    detail = "failed with the following errors" if alert else "failed with an unexpected error"
+    with pytest.raises(expected, match=detail) as terminal:
+        _run_native_em_fixture(tmp_path, monkeypatch, report, killed=True)
+    if alert:
+        assert "[PSM-0069] Native child detail" in str(terminal.value)
+
+
+def test_successful_native_em_child_preserves_conclusive_fail(tmp_path, monkeypatch):
+    pytest.importorskip("librelane")
+    from librelane.steps import StepError
+
+    ground = _native_em_summary("VGND", "hot", 112, violations=1).removeprefix(_EM_OPENING)
+    report = f"%OL_CREATE_REPORT em.rpt\n=== EM_NET VGND ===\n{ground}%OL_END_REPORT\n"
+    assert _run_native_em_fixture(tmp_path, monkeypatch, _IR_REPORT + report) == {
+        "em_violations": 1, "em_worst_utilization_pct": 112.0,
+    }
+
+    damaged = ground.replace("112 %", "5.53 %").replace("Violations : 1", "Violations : 0")
+    report = f"%OL_CREATE_REPORT em.rpt\n=== EM_NET VGND ===\n{damaged}%OL_END_REPORT\n"
+    with pytest.raises(StepError, match="Native current-density report verdict is FAIL"):
+        _run_native_em_fixture(tmp_path, monkeypatch, _IR_REPORT + report)
