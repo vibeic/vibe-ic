@@ -1004,6 +1004,44 @@ def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
     assert all(case["verdict"] == "NOT_MEASURED" for case, _ in pending)
 
 
+def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    case, (spef, libs, cells, models, power, ground, ports) = _two_stage_case(tmp_path)
+    settings = glitch.TWO_STAGE["gf180mcuD"]
+    trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}}
+    calls = []
+
+    def simulate(*_, **kwargs):
+        calls.append(kwargs["numerics"])
+        return trial
+
+    def alignment(case, aligned, spef, slews, waveforms, replay):
+        assert aligned is trial
+        replay({"source": 1e-9}, aligned["shifts"])
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(glitch, "spice_views", lambda *_: (cells, models, ports))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *_: None)
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    monkeypatch.setattr(glitch, "candidate_decides", lambda *_: True)
+    monkeypatch.setattr(glitch, "resolve", lambda pending, seconds, simulate, workers: simulate(*pending[0]))
+    monkeypatch.setattr(shadow, "alignment", alignment)
+
+    def native(*_):
+        pytest.fail("the stub replaces the native transient")
+
+    replays = {}
+    result = glitch.settle([(case, ("corner", spef, libs, None))], cell_sources=[], tech_dir=tmp_path,
+                           power=power, ground=ground, folder=tmp_path, run=native, seconds=None,
+                           workers=1, two_stage=settings, judgement_shadow=replays)
+    assert result["numerics"] == settings["candidate"]
+    assert result["receiver_max_v"] == trial["receiver_max_v"]
+    assert case["alignment_shadow"] == {"status": "PASS"}
+    assert id(case) in replays
+    assert calls == [settings, settings]
+
+
 def test_shadow_alignment_detects_owner_two_source_counterexample():
     import math
     from glitch_judgement_shadow import alignment_ratios
