@@ -214,6 +214,20 @@ def test_magic_resolves_the_native_footer_before_publishing_zero(driver):
     assert metrics == {density.MAGIC_METRIC: 0}
 
 
+def test_mixed_layout_report_preserves_only_current_density_evidence(driver):
+    step, state, write_report = driver
+    foreign = Path(step.step_dir) / "foreign" / "unit.gds"
+    suffix = f"Running density checks on file {foreign}\nDone! Density violations: 10\n"
+    for current_footer in ("Done! Density violations: 0\n", ""):
+        write_report(REPORT + current_footer + suffix, absolute_source=True)
+        with pytest.raises(StepException, match="incomplete or unmeasured"):
+            density.DensityTopUp.run_magic(step, state)
+
+    write_report(REPORT + "Done! Density violations: 2\n" + suffix, absolute_source=True)
+    _, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+
+
 def test_truncated_density_report_preserves_only_current_observed_violations(driver):
     step, state, write_report = driver
     global_header = "Whole-chip (global) density results:"

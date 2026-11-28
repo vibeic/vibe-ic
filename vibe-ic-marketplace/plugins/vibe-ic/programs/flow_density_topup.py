@@ -52,24 +52,8 @@ class _IncompleteNativeDensity(ValueError):
 def _magic_density_count(text, pdk, *, source=None):
     try:
         return len(_magic_density_findings(text, pdk, source=source))
-    except ValueError as error:
-        observed = error.observed if isinstance(error, _IncompleteNativeDensity) else 0
-        # The upgraded helper's positive total still violates the limit when a
-        # detail record is damaged. Only retain it for the named current input.
-        if pdk == "sky130A" and source is not None:
-            lines = text.rstrip().splitlines()
-            inputs = [line for line in lines if line.startswith(_MAGIC_DENSITY_INPUT)]
-            if lines and inputs == [f"{_MAGIC_DENSITY_INPUT}{source.absolute()}"]:
-                totals = []
-                for line in reversed(lines):
-                    match = _MAGIC_DENSITY_TOTAL.fullmatch(line)
-                    if match is None:
-                        break
-                    totals.append(int(match[1]))
-                observed = max([observed, *totals])
-        if observed:
-            return observed
-        raise
+    except _IncompleteNativeDensity as error:
+        return error.observed
 
 
 def _magic_density_findings(text, pdk, *, source=None):
@@ -87,8 +71,18 @@ def _magic_density_findings(text, pdk, *, source=None):
     else:
         raise ValueError("unknown native Magic density report format")
     lines = text.splitlines()
+    mixed = False
+    if pdk == "sky130A":
+        inputs = [i for i, line in enumerate(lines) if line.lstrip().startswith(_MAGIC_DENSITY_INPUT)]
+        mixed = len(inputs) > 1
+        if mixed:
+            # A new input banner ends the current helper's output, even if
+            # either report is missing its body or completion line.
+            lines = lines[:inputs[1]]
     header_pattern = r"Stepped area density results \(total tiles = ([1-9]\d*)\):"
     headers = [i for i, line in enumerate(lines) if re.fullmatch(header_pattern, " ".join(line.split()))]
+    if mixed and not headers:
+        raise ValueError("native density report does not name the current layout unambiguously")
     if len(headers) != 1:
         raise ValueError("missing or repeated stepped density header")
     header_index = headers[0]
@@ -121,11 +115,23 @@ def _magic_density_findings(text, pdk, *, source=None):
     line = next(rows, "")
     findings = []
 
+    terminal_total = 0
+    if with_total and source is not None:
+        for record in reversed(lines[header_index + 1:]):
+            if not record.strip():
+                continue
+            match = _MAGIC_DENSITY_TOTAL.fullmatch(record)
+            if match is None:
+                break
+            terminal_total = max(terminal_total, int(match[1]))
+
     def reject(message):
-        # Only a finding read from the current absolute input is attributable
-        # when the report ends before its independent terminal total.
-        if with_total and source is not None and findings:
-            raise _IncompleteNativeDensity(message, len(findings))
+        # Only the current absolute input can contribute partial findings or
+        # a terminal total when the full report cannot be reconciled.
+        if with_total and source is not None:
+            observed = max(len(findings), terminal_total)
+            if observed:
+                raise _IncompleteNativeDensity(message, observed)
         raise ValueError(message)
 
     def read(pattern):
@@ -170,19 +176,14 @@ def _magic_density_findings(text, pdk, *, source=None):
         read(rf"{re.escape(layer)} Density: {_MAGIC_DENSITY_NUMBER}")
         finding(layer, None)
     if with_total:
-        tail = [line, *rows]
-        totals = [int(match[1]) for record in tail
-                  if (match := _MAGIC_DENSITY_TOTAL.fullmatch(record))]
-        if len(tail) != 1 or totals != [len(findings)]:
-            observed = max(totals, default=0)
-            if findings or observed:
-                raise _IncompleteNativeDensity(
-                    "native density violation total disagrees with the detailed findings",
-                    max(len(findings), observed))
-            raise ValueError("missing or invalid native density total")
+        total = _MAGIC_DENSITY_TOTAL.fullmatch(line)
+        if mixed or total is None or int(total[1]) != len(findings) or next(rows, ""):
+            if findings or terminal_total:
+                reject("native density violation total disagrees with the detailed findings")
+            reject("missing or invalid native density total")
     else:
         read(r"Done!")
-        if line:
+        if mixed or line:
             raise ValueError("records after native density completion")
     return findings
 
