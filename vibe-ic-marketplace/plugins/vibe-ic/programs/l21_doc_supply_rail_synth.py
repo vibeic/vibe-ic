@@ -335,10 +335,15 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                 bare_voltage = typed_cell(raw_cells[vcol])
                 return_cell = raw_cells[return_col] if return_col is not None else ""
                 stated_return = typed_cell(return_cell)
+                expression = _RAIL_EXPRESSION_RE.fullmatch(bare_voltage)
+                if expression is None and not is_identifier(name):
+                    annotated = re.fullmatch(
+                        r"([A-Za-z][A-Za-z0-9_]*)\s+\(.+\)", raw_cells[0].strip())
+                    if annotated:
+                        name = annotated[1]
                 if (not is_identifier(name) or name.lower() in _NOT_A_RAIL
                         or (return_cell and not is_identifier(stated_return))):
                     continue
-                expression = _RAIL_EXPRESSION_RE.fullmatch(bare_voltage)
                 if expression:
                     got = (None, expression[0])
                 else:

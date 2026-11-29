@@ -353,6 +353,21 @@ def test_invalid_return_cannot_compete_with_relative_supply(tmp_path):
     assert "ground_net" not in row and "voltage_conflicts" not in row
 
 
+def test_annotated_rail_names_keep_absolute_supply_levels(tmp_path):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "spec.md").write_text("""## Supplies
+
+| Rail | Voltage |
+| --- | --- |
+| VPAD (pad domain) | 1.8 V |
+| VCORE (core; regulated copy) | 1.2 V |
+""")
+    assert {row["rail"]: row["voltage_v"] for row in rails.derive(tmp_path)["rails"]} == {
+        "VPAD": 1.8, "VCORE": 1.2,
+    }
+
+
 def test_historical_memory_example_does_not_declare_current_geometry():
     doc = """## Current design
 
