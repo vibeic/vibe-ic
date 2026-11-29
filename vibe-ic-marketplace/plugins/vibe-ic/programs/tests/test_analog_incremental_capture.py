@@ -592,6 +592,58 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
     assert row["native_inputs"]["netlist"]["path"].endswith("converter.sp")
 
 
+@pytest.mark.parametrize("step", ["A06", "A07"])
+@pytest.mark.parametrize("wrong_source", ["project", "netlist", "spec", "topology", "testbench"])
+def test_incremental_study_refuses_another_projects_point(tmp_path, step, wrong_source):
+    project, settings, directory, record = _method_record(tmp_path / "current")
+    _, _, _, foreign = _method_record(tmp_path / "foreign")
+    if wrong_source == "project":
+        record = foreign
+    else:
+        record["native_inputs"][wrong_source] = foreign["native_inputs"][wrong_source]
+        if wrong_source == "netlist":
+            # A complete foreign readset can still include the declared file.
+            record["native_inputs"].update({
+                role: view for role, view in foreign["native_inputs"].items() if role.startswith("include:")
+            })
+    assert capture.validate_point(record)[0]
+    (directory / "result.json").write_text(json.dumps(record))
+    entry = {"kind": "incremental_capture", "settings": str(settings),
+             "result": str(directory.parent / "score.json")}
+    calls = []
+    row = capture.consume_study(project, "converter", entry,
+        {"container": "", "image": "test-image", "cpus": 2, "workers": 2},
+        lambda *args: calls.append(args) or {"returncode": 2}, step)
+    assert row["status"] == "NOT_MEASURED" and row["measurements"] == {}
+    assert "differ from the current method" in row["detail"]
+    assert len(calls) == 1 and calls[0][1][-2:] == ["--limit-points", "1"]
+
+
+def test_incremental_study_preserves_current_native_control_failure(tmp_path):
+    project, settings, directory, record = _method_record(tmp_path)
+    Path(record["executions"][0]["log"]).write_text(";;RESIDUAL_FAIL native current\n")
+    (directory / "result.json").write_text(json.dumps(record))
+    row = capture.consume_study(project, "converter",
+        {"kind": "incremental_capture", "settings": str(settings), "result": str(directory.parent / "score.json")},
+        {"container": "", "image": "test-image", "cpus": 2, "workers": 2},
+        lambda *args: {"returncode": 2}, "A07")
+    assert row["status"] == "FAIL" and row["measurements"] == {}
+
+
+def test_nominal_score_does_not_replay_points_from_another_series(tmp_path):
+    project, settings, directory, _ = _method_record(tmp_path / "current")
+    _, _, foreign_dir, _ = _method_record(tmp_path / "foreign")
+    score = directory.parent / "score.json"
+    score.write_text(json.dumps({"points": [{"path": str(foreign_dir / "result.json")}]}))
+    row = capture.consume_study(project, "converter",
+        {"kind": "incremental_capture", "settings": str(settings), "result": str(score)},
+        {"container": "", "image": "test-image", "cpus": 2, "workers": 2},
+        lambda *args: {"returncode": 2}, "A07")
+    assert row["status"] == "NOT_MEASURED" and row["measurements"] == {}
+    assert "outside the current native series" in row["detail"]
+    assert not (foreign_dir / "decoder-replay.json").exists()
+
+
 @pytest.mark.parametrize("environment,expected", [("tool-image", "PASS"), (None, "NOT_MEASURED")])
 def test_step_table_image_comes_from_the_running_tool_environment(tmp_path, monkeypatch, environment, expected):
     project, settings, directory, _record = _method_record(tmp_path)

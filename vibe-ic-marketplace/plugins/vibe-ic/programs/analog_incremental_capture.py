@@ -1464,7 +1464,7 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
     return result
 
 
-def replay_score(path: Path) -> dict:
+def replay_score(path: Path, *, point_directory: Path | None = None) -> dict:
     """Consumer API: reconstruct a score from current native point evidence.
 
     Cached status/measurements are deliberately not authority. The point
@@ -1478,6 +1478,8 @@ def replay_score(path: Path) -> dict:
         points, seen = [], set()
         for entry in entries:
             point_path = Path(entry["path"]).resolve()
+            if point_directory is not None and point_path.parent.parent != point_directory:
+                raise ValueError("score references a point outside the current native series")
             if point_path in seen or not point_path.is_file():
                 raise ValueError("native point file is missing, duplicated or changed")
             seen.add(point_path)
@@ -1801,9 +1803,14 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             settings_path = effective
         control_path = score_path.parent / "point-000/result.json"
         def bindings_current(record, index):
-            matched = record.get("settings") == phase_settings(common, index)
+            views = record.get("native_inputs") or {}
+            matched = (record.get("project") == str(project)
+                       and isinstance(views, dict)
+                       and all(isinstance(views.get(role), dict) and views[role].get("path") == view["path"]
+                               for role, view in expected.items())
+                       and record.get("settings") == phase_settings(common, index))
             if not matched:
-                return False, "native point inputs/settings/image differ from the current method"
+                return False, "native point project, inputs or settings differ from the current method"
             return True, ""
         def current_point(record, index):
             matched, reason = bindings_current(record, index)
@@ -1867,7 +1874,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         def actual_score():
             if not score_path.is_file():
                 return {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"}
-            scored = replay_score(score_path)
+            scored = replay_score(score_path, point_directory=score_path.parent.resolve())
             for item in scored.get("points") or []:
                 record = json.loads(Path(item["path"]).read_text())
                 current, reason = current_point(record, record.get("settings", {}).get("phase_index", -1))
