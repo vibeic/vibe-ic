@@ -400,6 +400,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
 def explore_public(project, *, level, level_source, flow_args=(), spool=None, native_samples=DEFAULT_SAMPLES):
     """Publish the adopted trial into the public project's canonical outputs."""
     import vibeic_temp
+    from _atomic_output import atomic_output
 
     started = time.monotonic()
     project = Path(project).resolve()
@@ -425,27 +426,29 @@ def explore_public(project, *, level, level_source, flow_args=(), spool=None, na
         return 2
     source = Path(diagnostic)
     if chosen:
+        relocation = {str(source): str(project)}
+
+        def publish_file(src, dst):
+            # Only the source trial defines the files being adopted.
+            if Path(src).suffix == ".json":
+                try:
+                    before = json.loads(Path(src).read_text())
+                except (ValueError, OSError):
+                    return shutil.copy2(src, dst)
+                after = vibeic_temp.relocate(before, relocation)
+                if before != after:
+                    with atomic_output(dst) as target:
+                        target.write_text(json.dumps(after, indent=2) + "\n")
+                        shutil.copystat(src, target)
+                    return dst
+            return shutil.copy2(src, dst)
+
         for folder in ("phase1", "phase2", "phase3", "steps", "work", "reports"):
             if (source / folder).is_dir():
-                shutil.copytree(source / folder, project / folder, dirs_exist_ok=True)
-        # Keep the complete trial population under reports/ppa. Only canonical
-        # published outputs point at the adopted project's new location.
-        for folder in ("phase1", "phase2", "phase3", "steps", "work", "reports"):
-            for path in (project / folder).rglob("*.json"):
-                if path.is_relative_to(project / "reports/ppa"):
-                    continue
-                try:
-                    before = json.loads(path.read_text())
-                except (ValueError, OSError):
-                    continue
-                after = vibeic_temp.relocate(before, {str(source): str(project)})
-                if before != after:
-                    mode = path.stat().st_mode
-                    path.chmod(mode | 0o200)
-                    try:
-                        path.write_text(json.dumps(after, indent=2) + "\n")
-                    finally:
-                        path.chmod(mode)
+                shutil.copytree(source / folder, project / folder, dirs_exist_ok=True,
+                                copy_function=publish_file,
+                                ignore=lambda path, names: {"ppa"} & set(names)
+                                if Path(path) == source / "reports" else set())
     summary = _load(source / "reports/flow_engine.json")
     if chosen:
         summary = vibeic_temp.relocate(summary, {str(source): str(project)})

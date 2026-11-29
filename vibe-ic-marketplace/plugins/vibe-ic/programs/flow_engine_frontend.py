@@ -16,7 +16,11 @@ import time
 
 
 def _public_parser():
-    parser = argparse.ArgumentParser(description="Run the Router-selected step table.")
+    parser = argparse.ArgumentParser(
+        description="Run the Router-selected step table.",
+        epilog="PDK library deck and tool-use qualification runs in the engine's Python. "
+               "Run this command inside the EDA runtime with LibreLane installed and "
+               "PDK_ROOT pointing to the mounted PDK tree.")
     parser.add_argument("project", type=Path)
     parser.add_argument("--route", choices=("ic", "ip"))
     parser.add_argument("--delivery-target", choices=("rtl", "ip_soft", "ip_model", "ip_hardmacro", "shippable_gds", "foundry_handoff"))

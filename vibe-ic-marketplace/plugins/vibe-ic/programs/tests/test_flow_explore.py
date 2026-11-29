@@ -142,3 +142,32 @@ assert settings['SYNTH_CLOCKGATE_SYNC_RESET'] is True
     assert row["resolved_settings"] == candidate[1]
     assert row["native_activity"]["steps"] == ["Yosys.Synthesis"]
     assert json.loads((output / candidate[0] / explorer.OVERRIDES).read_text()) == candidate[1]
+
+
+def test_public_adoption_relocates_only_copied_json(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    trial = project / "reports/ppa/run-latest/reference"
+    trial_work = trial / "work"
+    trial_work.mkdir(parents=True)
+    trial_reports = trial / "reports"
+    trial_reports.mkdir()
+    (trial_reports / "flow_engine.json").write_text('{"steps": []}')
+    output = trial_work / "adopted.json"
+    original = json.dumps({"artifact": str(trial_work / "design.lef")})
+    output.write_text(original)
+    output.chmod(0o444)
+    old_work = project / "work/experiments"
+    old_work.mkdir(parents=True)
+    old = old_work / "user.json"
+    old.write_text(original)
+    monkeypatch.setattr(explorer, "explore", lambda *_args, **_kw: {
+        "selected_project": str(trial), "selected": "reference",
+        "variants": [{"project": str(trial)}],
+    })
+
+    assert explorer.explore_public(project, level=1, level_source="cli") == 0
+    adopted = project / "work/adopted.json"
+    assert json.loads(adopted.read_text()) == {"artifact": str(project / "work/design.lef")}
+    assert adopted.stat().st_mode & 0o777 == 0o444
+    assert output.read_text() == original
+    assert old.read_text() == original
