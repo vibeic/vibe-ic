@@ -573,7 +573,8 @@ def validate_point(record: dict) -> tuple:
     views = record.get("native_inputs") or {}
     if not declared_dut_consumed(views):
         return False, "declared native DUT is absent from the executed include closure"
-    if not (record.get("incremental_decode") or {}).get("native_timing"):
+    declaration = record.get("incremental_decode")
+    if not isinstance(declaration, dict) or not declaration.get("native_timing"):
         return False, "legacy native capture lacks source-derived transfer phase probes"
     capture = record.get("capture") or {}
     path = Path(capture.get("path") or "__missing_conversion_capture__")
@@ -587,18 +588,24 @@ def validate_point(record: dict) -> tuple:
     except (OSError, EOFError, ValueError):
         return False, "compressed native capture cannot be read losslessly"
     executions = record.get("executions") or []
-    if not executions:
-        return False, "native execution is absent"
-    for execution in executions:
-        log = Path(execution.get("log") or "__missing_conversion_log__")
-        if execution.get('returncode') != 0 or not log.is_file():
-            return False, "native conversion did not complete with its recorded log"
-        if native_failed(log.read_text(errors="replace")):
-            return False, "native conversion log reports a numerical/analysis failure"
+    if len(executions) != 1:
+        return False, "native conversion requires one execution"
+    execution = executions[0]
+    log = Path(execution.get("log") or "__missing_conversion_log__")
+    if execution.get("returncode") != 0 or not log.is_file() or log.is_symlink():
+        return False, "native conversion did not complete with its recorded log"
+    transcript = log.read_text(errors="replace")
+    if native_failed(transcript):
+        return False, "native conversion log reports a numerical/analysis failure"
+    native_rows = re.findall(r"(?m)^[ \t]*No\. of Data Rows[ \t]*:[ \t]*(.*)$", transcript)
+    if len(native_rows) != 1 or not re.fullmatch(r"[1-9][0-9]*", native_rows[0].strip()):
+        return False, "native conversion log lacks one positive transient row count"
     try:
-        decoded = decode_capture(path, tuple(record["clock"]), record["incremental_decode"], record["settings"])
+        decoded = decode_capture(path, tuple(record["clock"]), declaration, record["settings"])
     except (OSError, EOFError, ValueError, KeyError, TypeError) as exc:
         return False, "native capture cannot be decoded: " + str(exc)
+    if native_rows[0].strip() != str(decoded["rows_read"]):
+        return False, "native transient row count differs from the capture"
     if not decoded.get("conversions"):
         return False, "no complete observed native reset conversion"
     return True, "current native reset-aligned conversion"

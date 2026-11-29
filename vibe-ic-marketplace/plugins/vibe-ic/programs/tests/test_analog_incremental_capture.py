@@ -592,6 +592,31 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
     assert row["native_inputs"]["netlist"]["path"].endswith("converter.sp")
 
 
+@pytest.mark.parametrize("bad_log", ["missing", "", "No. of Data Rows :", "No. of Data Rows : NaN",
+                                   "No. of Data Rows : 0", "No. of Data Rows : 82",
+                                   "No. of Data Rows : 81\nNo. of Data Rows : 81",
+                                   "foreign"])
+def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
+    project, settings, directory, record = _method_record(tmp_path / "current")
+    log = directory / "ngspice.log"
+    if bad_log == "foreign":
+        _, _, other, _ = _method_record(tmp_path / "foreign")
+        log.unlink()
+        log.symlink_to(other / log.name)
+    elif bad_log == "missing":
+        log.unlink()
+    else:
+        log.write_text(bad_log + "\n")
+    score = directory.parent / "score.json"
+    entry = {"kind": "incremental_capture", "settings": str(settings), "result": str(score)}
+    options = {"image": "test-image"}
+    row = capture.consume_study(project, "converter", entry, options,
+                                lambda *args: {"returncode": 2}, "A06")
+    assert row["status"] == "NOT_MEASURED", row
+    assert row["measurements"] == {}
+    assert not capture.validate_point(record)[0]
+
+
 @pytest.mark.parametrize("step", ["A06", "A07"])
 @pytest.mark.parametrize("wrong_source", ["project", "netlist", "spec", "topology", "testbench", "deck", "log", "capture"])
 def test_incremental_study_refuses_another_projects_point(tmp_path, step, wrong_source):
@@ -718,6 +743,14 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
             assert result["status"] == "FAIL", result
             assert result["measurements"] == {} and str(current_failure) in result["outputs"]
             control_path.write_text(json.dumps(record))
+
+        control_log = control / "ngspice.log"
+        original_log = control_log.read_text()
+        control_log.write_text("")
+        result = capture.consume_study(project, "converter", entry, options,
+                                       lambda *args: {"returncode": 2}, "A07")
+        assert result["status"] == "FAIL" and str(current_failure) in result["outputs"], result
+        control_log.write_text(original_log)
 
         for mismatch in (
             {"project": str(tmp_path / "other-project")},
