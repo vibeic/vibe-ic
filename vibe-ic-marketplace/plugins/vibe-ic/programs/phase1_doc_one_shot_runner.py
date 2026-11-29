@@ -26545,6 +26545,78 @@ def _reflect_crc_poly(poly_hex: Optional[str]) -> Optional[str]:
         return None
 
 
+_CRC_PARAMETER_COLUMNS = {
+    "normal polynomial": "polynomial_hex",
+    "forward polynomial": "polynomial_hex",
+    "reflected polynomial": "polynomial_reflected_hex",
+    "final xor": "xorout_hex",
+    "xorout": "xorout_hex",
+}
+_DISPATCH_UINT = re.compile(r"([0-9]{1,6})(?:\s+bytes?)?", re.I)
+_DISPATCH_EXCLUDED = {"reserved", "unused", "nc", "disabled", "forbidden", "prohibited"}
+_DISPATCH_OPCODE = re.compile(r"0x[0-9a-f]{1,2}", re.I)
+
+
+def _declared_crc_dispatch(extracted):
+    from _phase1_typed_cell import typed_cell
+
+    crc, dispatch, reserved = {}, {}, {}
+    for filename, text in extracted.items():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        visible = "\n".join("" if hidden else line for line, hidden in zip(lines, fenced))
+        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda match: re.sub(r"[^\n]", " ", match[0]),
+                         visible, flags=re.S)
+        visible_lines = visible.split("\n")
+        for start, end, _ in _v1_6_400_iter_pipe_tables(visible):
+            if start == end or not _v0_3_2_is_sep_row(visible_lines[start + 1]):
+                continue
+            header = [typed_cell(cell).lower()
+                      for cell in _v0_3_2_split_pipe_cells(visible_lines[start])]
+            if len(header) != len(set(header)) or len(header) != len(
+                    _v0_3_2_split_pipe_cells(visible_lines[start + 1])):
+                continue
+            for i in range(start + 2, end + 1):
+                cells = _v0_3_2_split_pipe_cells(visible_lines[i])
+                if len(cells) != len(header):
+                    continue
+                original = dict(zip(header, cells))
+                row = {key: typed_cell(value) for key, value in original.items()}
+                source = f"input/docs/{filename}:line {i + 1}"
+                claim = {"evidence": source, "quote": lines[i]}
+                field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
+                value = row.get("value", "")
+                if field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I):
+                    crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
+                code = row.get("reserved opcode") or row.get("opcode")
+                if not _DISPATCH_OPCODE.fullmatch(code or ""):
+                    continue
+                key = f"0x{int(code, 16):02X}"
+                status = row.get("dispatch status", row.get("status", "")).lower()
+                if "reserved opcode" in row or status in _DISPATCH_EXCLUDED:
+                    reserved.setdefault(key, []).append(source)
+                    continue
+                if (original.get("dispatch status", original.get("status"))
+                        and status not in {"active", "required", "supported"}):
+                    continue
+                for field, names in (
+                    ("rx_len", ("rx length", "request length")),
+                    ("tx_len", ("tx length", "reply length")),
+                ):
+                    raw = next((row[name] for name in names if name in row), "")
+                    if length := _DISPATCH_UINT.fullmatch(raw):
+                        claim[field] = int(length[1])
+                policy = row.get("reply policy", "").lower()
+                if policy in {"none", "no reply", "no response"}:
+                    if claim.get("tx_len", 0):
+                        claim["reply_conflict"] = True
+                    else:
+                        claim["tx_len"] = 0
+                if any(field in claim for field in ("rx_len", "tx_len")):
+                    dispatch.setdefault(key, []).append(claim)
+    return crc, dispatch, reserved
+
+
 def gen_l3_cmd_protocol(project: Path,
                         extracted: Dict[str, str],
                         l2: dict) -> LDocResult:
@@ -27153,7 +27225,25 @@ def gen_l3_cmd_protocol(project: Path,
     # consistency rule): when input HAS CRC content but parse missed
     # it, we still emit `crc_params: None` but advertise the flag as
     # False so consumers know the absence is a parse gap, not real.
-    _crc_extracted = (crc_poly_hex is not None) or (crc_init_hex is not None)
+    qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(extracted)
+    crc_values, crc_conflicts = {}, {}
+    for field, rows in qualified.items():
+        values = {row["value"] for row in rows}
+        if len(values) == 1:
+            crc_values[field] = next(iter(values))
+        else:
+            crc_values[field] = None
+            crc_conflicts[field] = rows
+    reflected = crc_values.get("polynomial_reflected_hex")
+    normal = crc_values.get("polynomial_hex")
+    if normal and reflected and _reflect_crc_poly(normal) != reflected:
+        crc_conflicts["polynomial_hex"] = qualified["polynomial_hex"] + qualified["polynomial_reflected_hex"]
+        crc_values["polynomial_hex"] = crc_values["polynomial_reflected_hex"] = None
+    elif reflected and "polynomial_hex" not in crc_values:
+        crc_values["polynomial_hex"] = _reflect_crc_poly(reflected)
+    legacy_crc = crc_poly_hex is not None or crc_init_hex is not None
+    crc_poly_hex = crc_values.get("polynomial_hex", crc_poly_hex)
+    _crc_extracted = bool(qualified) or legacy_crc
     no_crc_parameters_in_input = _flag_no_X_in_input(
         _crc_extracted, evidence, "crc_parameters")
     if not _crc_extracted:
@@ -27161,17 +27251,19 @@ def gen_l3_cmd_protocol(project: Path,
     else:
         # Compute reflected polynomial only when we have a real poly,
         # at the polynomial's ACTUAL bit-width (see _reflect_crc_poly).
-        poly_reflected: Optional[str] = _reflect_crc_poly(crc_poly_hex)
+        poly_reflected = crc_values.get("polynomial_reflected_hex", _reflect_crc_poly(crc_poly_hex))
         crc_params = {
             "polynomial_hex": crc_poly_hex,
             "polynomial_reflected_hex": poly_reflected,
             "init_hex": crc_init_hex,
-            "bit_order": "lsb_first",
-            "xorout_hex": "0x00",
-            "residue_check_hex": "0x00",
-            "reset_at_break": True,
+            "bit_order": "lsb_first" if legacy_crc else None,
+            "xorout_hex": crc_values.get("xorout_hex", "0x00" if legacy_crc else None),
+            "residue_check_hex": "0x00" if legacy_crc else None,
+            "reset_at_break": True if legacy_crc else None,
             "golden_vectors": [],
         }
+        if crc_conflicts:
+            crc_params["source_conflicts"] = crc_conflicts
 
     # Verdict-byte declaration: scan for "byte[N]==0xXX" patterns.
     verdict_hex: Optional[str] = None
@@ -27408,6 +27500,25 @@ def gen_l3_cmd_protocol(project: Path,
                               f"`typedef enum {_enum.get('type_name')}`"),
                 })
 
+    for op in opcodes:
+        rows = dispatch_claims.get(op.get("hex"), [])
+        for field in ("rx_len", "tx_len"):
+            values = {row[field] for row in rows if field in row}
+            if len(values) > 1:
+                op[field] = None
+                op["source_conflicts"] = rows
+            elif values:
+                op[field] = next(iter(values))
+        if any(row.get("reply_conflict") for row in rows):
+            op.update(tx_len=None, source_conflicts=rows)
+        if op.get("source_conflicts") or (rows and op.get("tx_len") == 0):
+            op["response_opcode_hex"] = None
+            op.pop("response_payload_template_extracted", None)
+            if not op.get("source_conflicts"):
+                op["reply_policy"] = "none"
+    if reserved_dispatch:
+        opcodes = [op for op in opcodes if op.get("hex") not in reserved_dispatch]
+
     # Wave-on-fix: per-opcode response_payload_template + argument_constraints.
     # Heuristic chip-AGNOSTIC default: response_opcode at byte_offset=0,
     # CRC residue at last byte_offset; intermediate bytes flagged TBD with
@@ -27462,6 +27573,8 @@ def gen_l3_cmd_protocol(project: Path,
         new_op["response_payload_template"] = (
             _merge_response_payload_template(
                 op.get("response_payload_template_extracted"), tmpl))
+        if op.get("reply_policy") == "none" or op.get("source_conflicts"):
+            new_op["response_payload_template"] = []
         new_op["argument_constraints"] = cons
         if addr_max:
             new_op["addr_max"] = addr_max
@@ -27572,6 +27685,11 @@ def gen_l3_cmd_protocol(project: Path,
         "non_command_row_refusal_count": len(non_command_row_refusals),
         "non_command_row_refusals": non_command_row_refusals[:32],
     }
+    if reserved_dispatch:
+        content["reserved_dispatch_opcodes"] = [
+            {"hex": code, "evidence": source, **(
+                {"source_conflicts": dispatch_claims[code]} if code in dispatch_claims else {})}
+            for code, source in reserved_dispatch.items()]
     return _write_l_doc(project, "L3_CMD_PROTOCOL", content, evidence)
 
 
@@ -57313,7 +57431,7 @@ def gen_l10_test_cases(project: Path,
         # stamp; downstream `op_hex` consumers see only opcodes
         # with a real host-byte literal. Chip-AGNOSTIC.
         op_hex = op.get("hex")
-        if not op_hex:
+        if not op_hex or op.get("source_conflicts"):
             continue
         cases.append({
             "name": f"send_{op.get('name', 'OP').lower()}_happy",
@@ -57327,6 +57445,8 @@ def gen_l10_test_cases(project: Path,
             "opcode_hex": op_hex,
             "evidence": "L3.opcodes",
         })
+        if not cpu_isa and op.get("reply_policy") == "none":
+            cases[-1]["expected"] = "DUT silent (no response frame)"
         # Wave-on-fix: l10_test_cases_cover_l3_constraints_check requires
         # a `pre_wake_false` (negative pre-wake) case per opcode that does
         # NOT carry pre_wake_allowed=true. The gate is chip-AGNOSTIC: any
@@ -57343,6 +57463,9 @@ def gen_l10_test_cases(project: Path,
                 "opcode_hex": op_hex,
                 "evidence": "L3.pre_wake_allowed",
             })
+        boundary_expectation = ("DUT silent (no response frame)"
+                                if op.get("reply_policy") == "none"
+                                else "DUT replies per response_payload_template")
         if addr_max:
             cases.append({
                 "name": f"send_{op.get('name','OP').lower()}_addr_at_max",
@@ -57350,8 +57473,7 @@ def gen_l10_test_cases(project: Path,
                 "polarity": "positive_boundary",
                 "stimulus": (f"host sends {op_hex} with address = "
                              f"{addr_max} (boundary)"),
-                "expected": ("DUT replies per response_payload_template "
-                             "(boundary value is INSIDE the allowed range)"),
+                "expected": boundary_expectation + " (boundary value is INSIDE the allowed range)",
                 "opcode_hex": op_hex,
                 "addr_hex": addr_max,
                 "evidence": "L3.addr_max",
@@ -57373,8 +57495,7 @@ def gen_l10_test_cases(project: Path,
                 "polarity": "positive_boundary",
                 "stimulus": (f"host sends {op_hex} with length = "
                              f"{len_max} (boundary)"),
-                "expected": ("DUT replies per response_payload_template "
-                             "(boundary value is INSIDE the allowed range)"),
+                "expected": boundary_expectation + " (boundary value is INSIDE the allowed range)",
                 "opcode_hex": op_hex,
                 "len_hex": len_max,
                 "evidence": "L3.len_max",
@@ -58199,7 +58320,7 @@ def gen_l12_behavioral(project: Path,
         # `hex` host-byte field; skip them from L12 host→device
         # behavioral-sequence emit so the loop doesn't KeyError.
         op_hex = op.get("hex")
-        if not op_hex:
+        if not op_hex or op.get("reply_policy") == "none" or op.get("source_conflicts"):
             continue
         sequences.append({
             "name": f"sequence_{op.get('name','op').lower()}",

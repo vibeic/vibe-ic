@@ -1,0 +1,144 @@
+"""CRC and dispatch values are owned by explicitly typed tables."""
+import json
+from pathlib import Path
+
+import pytest
+
+import phase1_doc_one_shot_runner as producer
+
+CRC = "\n| CRC Parameter | Value |\n| --- | --- |\n"
+DISPATCH = "\n| Opcode | Dispatch Status | Rx Length | Tx Length | Reply Policy |\n|---|---|---|---|---|\n"
+
+
+@pytest.mark.parametrize("text", [
+    "The CRC uses a normal polynomial of 0x8005.",
+    "Never use reflected polynomial 0xA001.",
+    "The final XOR is 0x1234.",
+    "Do not use final XOR 0xFFFF.",
+    "Initial CRC is 0x0000.",
+    "Opcode 0xFE is reserved.",
+    "Never dispatch TEST with opcode 0xFE.",
+    "The reply is 2 bytes.",
+    "The request is 3 bytes.",
+    "The command produces no reply.",
+])
+def test_prose_creates_no_structured_crc_or_dispatch(text):
+    assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
+
+
+@pytest.mark.parametrize("text", [
+    CRC + "| Final XOR | do not use 0xFFFF |",
+    CRC + "| Not final XOR | 0xFFFF |",
+    CRC + "| Final XOR | 2 cycles |",
+    CRC + "| Final XOR` | `0xFFFF |",
+    DISPATCH + "| 0x21` | active | `4 | 0 | |",
+    CRC + "| Reflected Polynomial | 0x00 or 0x01 |",
+    CRC + "| Reserved | 0x1234 |",
+    CRC + "| NC | 0x1234 |",
+    DISPATCH + "| 0x21 | invalid status | 4 | 0 | |",
+    DISPATCH + "| reserved 0x21 | active | 4 | 0 | |",
+    DISPATCH + "| 0x21 | active | 2 cycles | 2 or 4 bytes | |",
+    DISPATCH + "| 0x21 | active | | | shall not reply |",
+])
+def test_invalid_columns_do_not_bind_values(text):
+    assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
+
+
+@pytest.mark.parametrize("table", [
+    "<!--" + CRC + "| Final XOR | 0x1234 |\n-->",
+    "```md" + CRC + "| Final XOR | 0x1234 |\n```",
+    "\n| CRC Parameter | Value |\n| --- | --- | --- |\n| Final XOR | 0x1234 |",
+])
+def test_crc_requires_visible_table_with_matching_separator(table):
+    assert producer._declared_crc_dispatch({"spec.md": table}) == ({}, {}, {})
+
+
+def _l3(project, docs):
+    return json.loads(producer.gen_l3_cmd_protocol(project, docs, {}).path.read_text())
+
+
+def test_reviewed_negative_final_xor_remains_source_text(tmp_path):
+    fixture = Path(__file__).parent / "fixtures" / "probe-crc-3865.md"
+    crc = _l3(tmp_path, {"spec.md": fixture.read_text()})["crc_parameters"]
+    assert crc["polynomial_hex"] == "0x1021"
+    assert crc["xorout_hex"] == "0x00"
+
+
+def test_explicit_crc_orientation_and_final_xor(tmp_path):
+    crc = _l3(tmp_path, {"spec.md": CRC + """| Reflected Polynomial | 0xA001 |
+| Final XOR | 0x6982 |
+"""})["crc_parameters"]
+    assert crc["polynomial_hex"] == "0x8005"
+    assert crc["polynomial_reflected_hex"] == "0xA001"
+    assert crc["xorout_hex"] == "0x6982"
+
+
+def test_conflicting_final_xor_is_unresolved(tmp_path):
+    crc = _l3(tmp_path, {"spec.md": CRC + """| Forward Polynomial | 0x1021 |
+| Final XOR | 0xAAAA |
+| Final XOR | 0xBBBB |
+"""})["crc_parameters"]
+    assert crc["xorout_hex"] is None
+    assert {row["value"] for row in crc["source_conflicts"]["xorout_hex"]} == {"0xAAAA", "0xBBBB"}
+
+
+def test_dispatch_preserves_lengths_and_no_reply(tmp_path):
+    source = """Command table
+01 1 0 21 WRITE_WORD
+01 1 0 FE DEBUG
+""" + DISPATCH + """| 0x21 | active | 04 | 0 | no reply |
+| 0xFE | reserved | 1 | 0 | |
+"""
+    docs = {"command_protocol.txt": source}
+    l3 = _l3(tmp_path, docs)
+    active, = l3["opcodes"]
+    assert (active["hex"], active["rx_len"], active["tx_len"]) == ("0x21", 4, 0)
+    assert active["response_opcode_hex"] is None
+    assert active["response_payload_template"] == []
+    assert l3["reserved_dispatch_opcodes"][0]["hex"] == "0xFE"
+    l10 = json.loads(producer.gen_l10_test_cases(tmp_path, docs, l3).path.read_text())
+    cases = [case for case in l10["test_cases"] if case.get("opcode_hex")]
+    assert all(case["opcode_hex"] == "0x21" and "replies" not in case["expected"] for case in cases)
+
+
+def test_silent_dispatch_boundary_cases_expect_no_reply(tmp_path):
+    l3 = {"addr_max": "0x10", "len_max": "0x20", "opcodes": [{
+        "hex": "0x22", "name": "SET_FLAG", "reply_policy": "none",
+    }]}
+    result = producer.gen_l10_test_cases(tmp_path, {}, l3)
+    cases = json.loads(result.path.read_text())["test_cases"]
+    boundaries = [c for c in cases if c.get("polarity") == "positive_boundary"]
+    assert len(boundaries) == 2
+    assert all(case["expected"].startswith("DUT silent") for case in boundaries)
+
+
+def test_crc_and_dispatch_use_complete_code_spans():
+    crc, dispatch, _ = producer._declared_crc_dispatch({"spec.md": """
+| CRC parameter | Value |
+|---|---|
+| ` Final XOR ` | ` 0xA5 ` |
+
+| Opcode | Request length | Dispatch status |
+|---|---|---|
+| ` 0x21 ` | ` 2 bytes ` | active |
+| 0xFD | 1 byte | `forbidden |
+"""})
+    assert crc["xorout_hex"][0]["value"] == "0xA5"
+    assert dispatch["0x21"][0]["rx_len"] == 2
+    assert "0xFD" not in dispatch
+
+
+def test_markdown_italics_do_not_supply_typed_cells():
+    assert producer._declared_crc_dispatch(
+        {"spec.md": CRC + "| Final XOR | _0xFFFF_ |"}
+    ) == ({}, {}, {})
+
+
+def test_table_crc_does_not_claim_unspecified_wire_behavior(tmp_path):
+    crc = _l3(tmp_path, {"spec.md": CRC + "| Forward Polynomial | 0x1021 |"})["crc_parameters"]
+    assert crc["polynomial_hex"] == "0x1021"
+    assert crc["polynomial_reflected_hex"] == "0x8408"
+    assert crc.get("bit_order") is None
+    assert crc.get("xorout_hex") is None
+    assert crc.get("residue_check_hex") is None
+    assert crc.get("reset_at_break") is None
