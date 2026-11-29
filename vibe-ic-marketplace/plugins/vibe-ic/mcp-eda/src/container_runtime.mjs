@@ -5,10 +5,10 @@ import { dockerTempMount } from "./temp_paths.mjs";
 const DEFAULT_IMAGE = "ghcr.io/vibeic/vibeic-eda:latest";
 const MANAGED_LABEL = "org.vibeic.mcp-managed=true";
 
-function runDocker(args, run = spawnSync) {
+function runDocker(args, run = spawnSync, probe = false) {
   const result = run("docker", args, {
     encoding: "utf-8",
-    timeout: 600_000,
+    ...(probe ? { timeout: 600_000 } : {}),
     env: process.env,
   });
   if (result.error || result.status !== 0) {
@@ -20,7 +20,7 @@ function runDocker(args, run = spawnSync) {
 
 function inspectJson(kind, ref, run) {
   const noun = kind === "container" ? ["inspect", ref] : ["image", "inspect", ref];
-  return JSON.parse(runDocker(noun, run))[0];
+  return JSON.parse(runDocker(noun, run, true))[0];
 }
 
 function immutableRef(image, inspected) {

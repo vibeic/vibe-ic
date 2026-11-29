@@ -14,8 +14,12 @@ const calls = [];
 const digest = "sha256:" + "8".repeat(64);
 const repoDigest = "ghcr.io/vibeic/vibeic-eda@" + digest;
 function result(status, stdout = "", stderr = "") { return { status, stdout, stderr }; }
-function run(_cmd, args) {
+function run(_cmd, args, options) {
   calls.push(args);
+  const inspect = args[0] === "inspect" || args[1] === "inspect";
+  if (inspect !== Object.hasOwn(options, "timeout")) {
+    throw new Error("unexpected Docker timeout option for " + args.join(" "));
+  }
   if (args[0] === "pull") return result(0);
   if (args[0] === "image" && args[1] === "inspect") return result(0, JSON.stringify([{
     Id: digest, RepoDigests: [repoDigest]
