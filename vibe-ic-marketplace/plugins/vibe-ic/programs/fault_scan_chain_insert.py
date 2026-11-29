@@ -1560,7 +1560,8 @@ def run_chain(project: Path, netlist_rel: str, clock: str,
             else:
                 import shlex
                 lib_rc, library_text, _ = _fatpg._run_docker(
-                    project, ['cat', shlex.quote(liberty)], pdk_dir=pdk_dir)
+                    project, ['cat', shlex.quote(liberty)], pdk_dir=pdk_dir,
+                    supervised=True)
                 if lib_rc:
                     raise ValueError('native control Liberty cannot be read')
             library_rel = work_rel + '/clock_control.lib'
