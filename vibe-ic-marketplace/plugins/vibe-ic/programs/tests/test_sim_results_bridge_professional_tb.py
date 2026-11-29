@@ -72,6 +72,25 @@ def test_parse_junit_preserves_case_outcome(tmp_path, tag, counter, metadata):
     assert result["passed"] == 0
 
 
+@pytest.mark.parametrize("extra_case,declared_tests", [
+    ('<testcase classname="bench" name="check"/>', 2),
+    ('<testcase classname="foreign" name="second"/>', 2),
+    ('<testcase classname="bench"/>', 2),
+    ("", 2),
+])
+def test_selected_cocotb_module_needs_distinct_current_cases(tmp_path, extra_case, declared_tests):
+    report = tmp_path / "results.xml"
+    for outcome in ("", "<failure/>"):
+        report.write_text(f'<testsuite tests="{declared_tests}">'
+                          f'<testcase classname="bench" name="check">{outcome}</testcase>'
+                          f'{extra_case}</testsuite>')
+        result = SRB.parse_junit(report, testcase_classname="bench")
+        if outcome:
+            assert result["failures"] == 1
+        else:
+            assert result is None
+
+
 def test_parse_junit_connectivity_bridge_is_none(tmp_path):
     # The <results><verdict> connectivity bridge is not JUnit — None.
     p = tmp_path / "results.xml"
