@@ -2,9 +2,9 @@
 
 import re
 
-_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\[[0-9]+(?::[0-9]+)?\])?")
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
-_MARKUP = re.compile(r"`|\*|__.+__|~~|<[^>]*>|!?\[[^\]]*\]\(|\\.")
+_MARKUP = re.compile(r"`|\*|~~|<[^>]*>|!?\[[^\]]*\]\(|\\.")
 
 
 def typed_cell(text: str) -> str:
@@ -12,8 +12,6 @@ def typed_cell(text: str) -> str:
     value = text.strip()
     if re.fullmatch(r"`[^`]+`", value):
         value = value[1:-1].strip()
-    if is_identifier(value):
-        return value
     return "" if _MARKUP.search(value) else value
 
 

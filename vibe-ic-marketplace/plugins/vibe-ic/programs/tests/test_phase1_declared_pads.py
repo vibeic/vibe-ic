@@ -165,7 +165,7 @@ def test_post_emit_does_not_derive_reset_polarity_from_new_pad_name(tmp_path):
     assert "rst_n" not in {row["name"] for row in l9.get("resets", [])}
 
 
-@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y", "X__Y__Z"])
+@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y", "X__Y__Z", "`DATA[3:0]`"])
 def test_pad_name_uses_identifier_grammar(name):
     text = TABLE + f"| {name} | output | digital | 1.8 V | 3 | high | Test |"
     rows = list(_explicit_pad_rows({"spec.md": text}))
@@ -175,15 +175,17 @@ def test_pad_name_uses_identifier_grammar(name):
 @pytest.mark.parametrize(("width", "expected"), [
     (9999, 9999),
     (10000, 10000),
-    pytest.param("0" * 4300 + "1", 1, id="leading-zeros"),
+    pytest.param("0001", None, id="leading-zeros"),
+    pytest.param("1" * 5000, None, id="unconvertible-width"),
 ])
 def test_positive_pad_width_has_no_digit_cutoff(width, expected):
     text = TABLE + f"| WIDE | output | digital | 1.8 V | {width} | | Test |"
     pad, = _explicit_pad_rows({"spec.md": text})
-    assert pad["width"] == expected
+    assert pad.get("width") == expected
+    assert f"| {width} |" in pad["quote"]
 
 
-def test_whole_bus_pad_reuses_the_hdl_port(tmp_path):
+def test_range_suffixed_pad_leaves_the_hdl_port_unchanged(tmp_path):
     logic = LOGIC.replace("input wire [7:0] payload", "output wire [3:0] DATA")
     l1, ports = produce(tmp_path, logic + TABLE
                         + "| DATA[3:0] | output | digital | 1.8 V | 4 | high | Data |")
@@ -192,3 +194,5 @@ def test_whole_bus_pad_reuses_the_hdl_port(tmp_path):
     assert pin["width"] == 4
     assert set(ports) & {"data", "data[3:0]"} == {"data"}
     assert ports["data"]["width"] == 4
+    assert "pad_type" not in pin
+    assert "pad_type" not in ports["data"]
