@@ -1441,11 +1441,11 @@ def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path, monkeypatch
     real = grader.ThreadPoolExecutor
 
     class Pool(real):
-        def __init__(self, *args, **kwargs):
+        def map(self, *args, **kwargs):
             # the fault loop starts here: the mode and the fallback's reason are already on disk
             record = tmp_path / "nonscan" / "fault_simulation.json"
             seen.append(json.loads(record.read_text()) if record.is_file() else None)
-            super().__init__(*args, **kwargs)
+            return super().map(*args, **kwargs)
     monkeypatch.setattr(grader, "ThreadPoolExecutor", Pool)
     report = _grade_par(tmp_path, "nonscan", netlist, True)
     assert report["fault_simulation"]["mode"] == "serial"
