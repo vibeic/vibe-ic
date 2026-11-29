@@ -324,3 +324,44 @@ def test_relative_voltage_comparison_uses_exact_units(tmp_path, first, second, c
     else:
         assert row["voltage_expression"] == first
         assert "voltage_conflicts" not in row
+
+
+@pytest.mark.parametrize("header,rows,expected", [
+    ("Rail | Nominal | Limit", ["VIO | 1.8 V | ", "SPI_MAX | unspecified | 5 V"], {"VIO": 1.8}),
+    ("Rail | Nominal", ["VACTUAL | 1.8 V", "VINVALID | 2.5 V or 3.3 V",
+                        "NO_A | unspecified", "NO_B | unspecified", "NO_C | unspecified"], {"VACTUAL": 1.8}),
+    ("Rail | Nominal", ["VIO | " + "9" * 320 + " V", "NO_A | na", "NO_B | na"], {}),
+    ("Item | Nominal voltage", ["VIO | 1.8 V"], {"VIO": 1.8}),
+])
+def test_supply_voltage_authority_and_finite_literal(tmp_path, header, rows, expected):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    separator = " | ".join("---" for _ in header.split("|"))
+    lines = ["## Supplies", "", f"| {header} |", f"| {separator} |"]
+    (docs / "spec.md").write_text("\n".join(lines + [f"| {row} |" for row in rows]))
+    assert {row["rail"]: row["voltage_v"] for row in rails.derive(tmp_path)["rails"]} == expected
+
+
+def test_invalid_return_cannot_compete_with_relative_supply(tmp_path):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "a.md").write_text("| Rail | Nominal |\n|---|---|\n| VREF | VTOP - 4 V |\n")
+    (docs / "b.md").write_text(
+        "| Rail | Nominal | Return |\n|---|---|---|\n| VREF | 6 V | VSS or VSSA |\n")
+    row, = rails.derive(tmp_path)["rails"]
+    assert row["voltage_expression"] == "VTOP - 4 V"
+    assert "ground_net" not in row and "voltage_conflicts" not in row
+
+
+def test_historical_memory_example_does_not_declare_current_geometry():
+    doc = """## Current design
+
+It uses no historical buffers.
+
+## Historical design example
+
+| Buffer | Geometry |
+| --- | --- |
+| HIST_BUF | 128 x 16 bits |
+"""
+    assert not producer._merge_named_memory_geometry([], {"spec.md": doc})

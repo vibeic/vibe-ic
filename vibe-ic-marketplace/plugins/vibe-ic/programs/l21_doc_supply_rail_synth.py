@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from decimal import Decimal
@@ -107,7 +108,7 @@ _RAIL_COL_RE = re.compile(
 # A column that carries the level. Used to PREFER a cell when several in the row
 # state volts; a row is never rejected for lacking such a header.
 _VOLT_COL_RE = re.compile(
-    r"^\s*(?:voltage|voltages|volts?|level|levels|nominal|nom\.?|value|"
+    r"^\s*(?:voltage|voltages|volts?|level|levels|nominal(?:\s+voltage)?|nom\.?|value|"
     r"v|vdd|supply\s*voltage|typ\.?|typical)\s*$", re.I)
 _RETURN_COL_RE = re.compile(r"return(?:\s+net)?|ground(?:\s+net)?", re.I)
 
@@ -123,6 +124,7 @@ _RAIL_EXPRESSION_RE = re.compile(
     r"(?P<offset>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 _APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately)\s+|[≈~]\s*)", re.I)
+_VOLTAGE_TOLERANCE_RE = re.compile(r"\s*±\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)$")
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
 # `IOVDD`; `**VDD_CORE**` -> `VDD_CORE`.
@@ -193,6 +195,8 @@ def _volts(cell: str) -> Optional[Tuple[float, str]]:
     v = float(m.group(1))
     if m.group(2).lower() == "mv":
         v /= 1000.0
+    if not math.isfinite(v):
+        return None
     return v, m.group(0).strip()
 
 
@@ -285,11 +289,11 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             expression_roles["voltage"].append(index)
         elif _RETURN_COL_RE.fullmatch(column):
             expression_roles["return"].append(index)
+    opaque_columns = {"use", "note", "notes", "description", "desc", "comment", "comments", "remarks"}
     recognized = sum(len(indices) for indices in expression_roles.values())
     expression_columns = (vcol is not None and names_rail
-                          and recognized + sum(cell.lower() == "use" for cell in header) == len(header))
+                          and recognized + sum(cell.lower() in opaque_columns for cell in header) == len(header))
     competing = {role: indices for role, indices in expression_roles.items() if len(indices) > 1}
-    opaque_columns = {"use", "note", "notes", "description", "desc", "comment", "comments", "remarks"}
     cand: List[Dict[str, Any]] = []
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
@@ -305,7 +309,8 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                    for raw in returns):
                 continue
             voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
-            if any(not (_VOLT_RE.fullmatch(value) or _RAIL_EXPRESSION_RE.fullmatch(value))
+            if any(not ((_VOLT_RE.fullmatch(value) and _volts(value))
+                        or _RAIL_EXPRESSION_RE.fullmatch(value))
                    for value in voltages):
                 continue
             evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
@@ -318,27 +323,32 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                              "voltage_conflicts": [claim], "evidence": evidence,
                              "why_table": why, "heading": table["heading"]})
             continue
-        name = _rail_name(cells[0])
+        name = typed_cell(raw_cells[0]) if typed_expression_row else _rail_name(cells[0])
         if not name:
             continue
+        stated_return = None
         got = None
         expression = None
         if vcol is not None and vcol < len(cells):
             voltage = cells[vcol]
-            if typed_expression_row and _RAIL_EXPRESSION_RE.fullmatch(voltage):
-                bare_cells = [typed_cell(raw_cells[idx]) for idx in (0, vcol)]
-                stated_return = raw_cells[return_col] if return_col is not None else ""
-                if (bare_cells[0] == name and is_identifier(name)
-                        and (not stated_return or is_identifier(typed_cell(stated_return)))):
-                    expression = _RAIL_EXPRESSION_RE.fullmatch(bare_cells[1])
-                    if expression and not is_identifier(expression["reference"]):
-                        expression = None
-            if expression:
-                got = (None, expression[0])
-            elif not typed_expression_row or _VOLT_RE.match(
-                    _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", voltage, count=1)):
+            if typed_expression_row:
+                bare_voltage = typed_cell(raw_cells[vcol])
+                return_cell = raw_cells[return_col] if return_col is not None else ""
+                stated_return = typed_cell(return_cell)
+                if (not is_identifier(name) or name.lower() in _NOT_A_RAIL
+                        or (return_cell and not is_identifier(stated_return))):
+                    continue
+                expression = _RAIL_EXPRESSION_RE.fullmatch(bare_voltage)
+                if expression:
+                    got = (None, expression[0])
+                else:
+                    level = _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", bare_voltage, count=1)
+                    level = _VOLTAGE_TOLERANCE_RE.sub("", level, count=1)
+                    if _VOLT_RE.fullmatch(level):
+                        got = _volts(level)
+            else:
                 got = _volts(voltage)
-        if got is None and not typed_expression_row and names_rail:
+        if got is None and vcol is None and names_rail:
             for column, cell in zip(header[1:], cells[1:]):
                 if column.lower() in opaque_columns:
                     continue
@@ -362,11 +372,11 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         })
         if expression:
             cand[-1].update(voltage_expression=expression[0], reference_net=expression["reference"])
-        if return_col is not None and return_col < len(cells):
+        if not typed_expression_row and return_col is not None and return_col < len(cells):
             stated_return = _rail_name(cells[return_col])
-            if stated_return:
-                cand[-1]["ground_net"] = stated_return
-                cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
+        if stated_return:
+            cand[-1]["ground_net"] = stated_return
+            cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
 
     return cand
 

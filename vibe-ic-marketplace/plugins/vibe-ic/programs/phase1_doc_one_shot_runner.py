@@ -53593,6 +53593,11 @@ def _merge_named_memory_geometry(aggregated, extracted):
     for fname, text in extracted.items():
         if not isinstance(text, str):
             continue
+        offsets = []
+        position = 0
+        for raw in text.splitlines(keepends=True):
+            offsets.append(position)
+            position += len(raw)
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
@@ -53602,6 +53607,8 @@ def _merge_named_memory_geometry(aggregated, extracted):
             if set(headers) - name_cols - size_cols - {"status"}:
                 continue
             for line, quote, cells in rows:
+                if not _issue3234_position_is_current(text, offsets[line - 1]):
+                    continue
                 roles = {}
                 for header, cell in zip(headers, cells):
                     role = "name" if header in name_cols else "geometry" if header in size_cols else "status"
