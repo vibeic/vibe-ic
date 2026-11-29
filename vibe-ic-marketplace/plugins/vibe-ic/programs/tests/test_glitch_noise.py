@@ -448,21 +448,30 @@ def test_characterize_reads_simulated_curves_and_tie_holding(tmp_path):
     def ngspice(argv, cwd):
         deck = Path(argv[-1]).read_text()
         assert "\n.control\nset num_threads=1\n" in deck
-        line = next(l for l in deck.splitlines() if l.startswith("wrdata "))
-        wave, *columns = line.split()[1:]
-        wave = Path(wave)
-        rows = []
-        for i in range(401):
-            x = 5 * i / 400
-            values = [5 / (1 + math.exp((x - 2.5) * 8)) if c.startswith("v(") else -1e-4 for c in columns]
-            rows.append(" ".join(f"{v:.7g}" for v in [x, *values]))
-        wave.write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        counts = []
+        for line in deck.splitlines():
+            if not line.startswith("wrdata "):
+                continue
+            name, *columns, index = line.split()[1:]
+            assert index == "vibeic_sample"
+            wave = Path(name)
+            rows = []
+            for i in range(401):
+                if wave.name == "hold.txt":
+                    x, values = 3e-9 * i / 400, [-1e-4] * len(columns)
+                else:
+                    x = 5 * (400 - i if wave.name == "dc_down.txt" else i) / 400
+                    values = [5 / (1 + math.exp((x - 2.5) * 8))] * len(columns)
+                rows.append(" ".join(f"{v:.7g}" for v in [x, *values, i]))
+            wave.write_text("\n".join(rows) + "\n")
+            counts.append("No. of Data Rows : 401\n")
+        return SimpleNamespace(returncode=0, stdout="".join(counts), stderr="")
 
     margins, holding, detail = glitch.characterize(
         libs, cells, tmp_path / "models.sp", devices, {("NAND2", "A")}, {("TIEL", "Y", "low")},
         "VDD", "VSS", tmp_path / "dc", ngspice, tmp_path)
-    assert detail["curves"] == 2 and detail["valid"] == 2
+    assert detail["sweeps"] == ["down", "up"]
+    assert detail["curves"] == 2 and detail["valid"] == 4
     assert 1.9 < margins[("NAND2", "A", "low")] < 2.2
     assert 1.9 < margins[("NAND2", "A", "high")] < 2.2
     assert holding[("TIEL", "Y", "low")] == pytest.approx(glitch.HOLD_DEVIATION * 5 / 1e-4)

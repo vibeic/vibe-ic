@@ -170,9 +170,13 @@ def test_all_aligned_failure_stands_without_windows_network_or_a_complete_window
     kept = glitch.window_resolve(case, failing, lambda o, s: pytest.fail("no plan"), _spef("a", "b"), slews,
                                  waveforms=lambda p: {"error": "the window linear deck did not complete"})
     assert "did not complete" in kept["alignment"]["reason"]
+    assert kept["alignment"]["window_status"] == "NOT_MEASURED"
+    glitch._decide(case, kept)
+    assert case["verdict"] == "FAIL"
     kept = glitch.window_resolve(case, failing, lambda o, s: {"error": "aborted"}, _spef("a", "b"), slews,
                                  waveforms=lambda p: waves)
     assert kept["receiver_max_v"] == 1.3 and "did not complete: aborted" in kept["alignment"]["reason"]
+    assert kept["alignment"]["window_status"] == "NOT_MEASURED"
     glitch._decide(case, kept)
     assert case["verdict"] == "FAIL"
 
@@ -224,10 +228,11 @@ def test_linear_waveforms_resample_each_aggressor_response(tmp_path):
         wave = re.search(r"wrdata (\S+) (.*)", deck)
         stop = float(re.search(r"^tran \S+ (\S+)", deck, re.M)[1])
         columns = wave[2].split()
-        assert columns == ["v(c0a0_n_u_v_Q)", "v(c0a0_n_u_r_A)"]
-        rows = [f"{t:.6g} {0.0} {1e9 * max(0.0, t - 1e-9):.6g}" for t in (stop * i / 100 for i in range(101))]
+        assert columns == ["v(c0a0_n_u_v_Q)", "v(c0a0_n_u_r_A)", "vibeic_sample"]
+        rows = [f"{t:.9g} {0.0} {1e9 * max(0.0, t - 1e-9):.6g} {i}"
+                for i, t in enumerate(stop * j / 100 for j in range(101))]
         Path(wave[1]).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 101\n", stderr="")
     timing = {"deck_generation": 0.0, "waveform_read": 0.0}
     waves = glitch.linear_waveforms(case, spef, tmp_path, run, 4 * NS, timing=timing)
     assert timing["window_linear_ngspice"] >= 0
@@ -375,14 +380,14 @@ def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets
         deck = Path(argv[-1]).read_text()
         decks.append(deck)
         for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
-            n = len(columns.split())
+            n = len(columns.split()) - 1
             rows = []
             for i in range(401):
-                x = 5.0 * i / 400
+                x = 5.0 * (400 - i if "dc_down" in wave else i) / 400
                 y = 5.0 if x < 0.2 else 0.0  # every probed curve: a sharp switch at 0.2 V
-                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n), i]))
             Path(wave).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 401\n" * 2, stderr="")
     margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
                                              "VDD", "VSS", tmp_path, run, tmp_path)
     assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 6  # DE=0, and CLK=1 (master holding), left out
@@ -399,14 +404,14 @@ def _dc_run(threshold):
     def run(argv, cwd):
         deck = Path(argv[-1]).read_text()
         for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
-            n = len(columns.split())
+            n = len(columns.split()) - 1
             down = "dc_down" in wave
             rows = []
             for i in range(401):
                 x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
-                rows.append(" ".join(f"{v:.6g}" for v in [x, *([5.0 if x < threshold else 0.0] * n)]))
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([5.0 if x < threshold else 0.0] * n), i]))
             Path(wave).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 401\n" * 2, stderr="")
     return run
 
 
@@ -437,15 +442,15 @@ def test_curves_that_only_jump_at_the_first_sweep_step_give_no_margin(tmp_path):
     def run(argv, cwd):
         deck = Path(argv[-1]).read_text()
         for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
-            n = len(columns.split())
+            n = len(columns.split()) - 1
             down = "dc_down" in wave
             rows = []
             for i in range(401):
                 x = 5.0 * (400 - i) / 400 if down else 5.0 * i / 400
                 y = (5.0 if i == 0 else 0.0) if not down else (0.0 if i == 0 else 5.0)
-                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n)]))
+                rows.append(" ".join(f"{v:.6g}" for v in [x, *([y] * n), i]))
             Path(wave).write_text("\n".join(rows) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 401\n" * 2, stderr="")
     margins, _, detail = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
                                              "VDD", "VSS", tmp_path, run, tmp_path)
     record = detail["pins"]["eflop/D"]
@@ -464,12 +469,12 @@ def _rv_run(curve):
         deck = Path(argv[-1]).read_text()
         inst = {line.split()[0]: line.split()[1:-1] for line in deck.splitlines() if line.startswith("xr")}
         for wave, columns in re.findall(r"wrdata (\S+) (.*)", deck):
-            cols, down = columns.split(), "dc_down" in wave
+            cols, down = columns.split()[:-1], "dc_down" in wave
             xs = [RV_VDD * (400 - i) / 400 if down else RV_VDD * i / 400 for i in range(401)]
             ys = [curve(inst[re.match(r"v\((xr\d+)", c).group(1)], xs, down) for c in cols]
-            Path(wave).write_text("\n".join(" ".join(f"{v:.6g}" for v in [x, *[y[i] for y in ys]])
+            Path(wave).write_text("\n".join(" ".join(f"{v:.6g}" for v in [x, *[y[i] for y in ys], i])
                                             for i, x in enumerate(xs)) + "\n")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 401\n" * 2, stderr="")
     return run
 
 
@@ -910,3 +915,86 @@ def test_probe_is_parsed_once_and_its_peak_still_decides(tmp_path, monkeypatch):
     assert [(p["attempt"], p["rows"], p["reused_probe"]) for p in result["passes"]] == [
         ("probe", 4, False), ("aligned", 4, True),
     ]
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "empty", "bad", "nan", "short", "duplicate", "last", "stale",
+    "missing_native_count", "duplicate_native_count", "foreign",
+])
+@pytest.mark.parametrize("target", ["window_linear.txt", "dc.txt", "dc_down.txt", "hold.txt"])
+def test_wrdata_rejects_incomplete_native_output(tmp_path, damage, target):
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        matches = re.findall(r"wrdata (\S+) (.*)", deck)
+        tran = re.search(r"^tran \S+ (\S+)", deck, re.M)
+        counts = []
+        for destination, columns in matches:
+            wave = Path(destination)
+            vectors = columns.split()
+            indexed = vectors[-1] == "vibeic_sample"
+            count = 401 if tran is None else 4
+            end = float(tran[1].replace("n", "e-9")) if tran else 5.0
+            rows = []
+            for i in range(count):
+                x = end * i / (count - 1)
+                if wave.name == "dc_down.txt":
+                    x = end - x
+                y = -0.0001 if wave.name == "hold.txt" else (5.0 if x < 0.3 else 0.0)
+                values = [x, *([y] * (len(vectors) - int(indexed)))]
+                if indexed:
+                    values.append(i)
+                rows.append(" ".join(map(str, values)))
+            marker = f"No. of Data Rows : {count}"
+            if wave.name != target or damage != "missing_native_count":
+                counts.append(marker)
+            if wave.name == target:
+                if damage == "duplicate_native_count":
+                    counts.append(marker)
+                if damage == "stale":
+                    assert not wave.exists(), "leftover output was not removed"
+                    continue
+                if damage == "missing":
+                    continue
+                if damage == "foreign":
+                    foreign = wave.parent / "other-project" / wave.name
+                    foreign.parent.mkdir(exist_ok=True)
+                    foreign.write_text("".join(row + "\n" for row in rows))
+                    continue
+                if damage == "empty":
+                    rows = []
+                elif damage == "bad":
+                    rows[1] = "bad row"
+                elif damage == "nan":
+                    parts = rows[1].split()
+                    parts[1] = "NaN"
+                    rows[1] = " ".join(parts)
+                elif damage == "short":
+                    del rows[1]
+                elif damage == "duplicate":
+                    rows[1] = rows[0]
+                elif damage == "last":
+                    rows = rows[-1:]
+            wave.write_text("".join(row + "\n" for row in rows))
+        return SimpleNamespace(returncode=0, stdout="\n".join(counts), stderr="")
+
+    directory = tmp_path
+    if damage == "stale":
+        (directory / target).write_text("previous attempt\n")
+    libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
+    if target == "window_linear.txt":
+        case = {"net": "v", "state": "low", "holding_ohm": 1100.0, "wire_ohm": 0.0,
+                "aggressors": [{"net": "a", "ramp_s": 1e-10, "swing_v": 5.0}], "sinks": []}
+        spef = {"nets": {"v": {"driver": {"node": "v"}, "res": [], "caps": [("v", 1e-15)],
+                               "ground_f": 1e-15, "coupling_f": {"a": 1e-15},
+                               "pairs": [("v", "a", "a", 1e-15)]}}}
+        assert "error" in glitch.linear_waveforms(case, spef, directory, run, 4 * NS)
+    elif target == "hold.txt":
+        libs[0]["cells"]["TIEL"] = {"pins": {"Y": {"direction": "output", "function": "0", "arcs": []}}, "state": {}}
+        devices = {"tiel": (["Y", "VDD", "VSS"], [])}
+        with pytest.raises(RuntimeError):
+            glitch.hold_resistance(libs, "c.sp", "m.sp", devices, {("TIEL", "Y", "low")},
+                                   "VDD", "VSS", directory, run, directory)
+    else:
+        with pytest.raises(RuntimeError):
+            glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
+                               "VDD", "VSS", directory, run, directory)
