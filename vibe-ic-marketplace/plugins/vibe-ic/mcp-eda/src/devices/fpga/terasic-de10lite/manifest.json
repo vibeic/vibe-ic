@@ -22,7 +22,6 @@
       "driver": "driver.py",
       "tool_mode": "program",
       "mode": "hw",
-      "timeout_sec": 300,
       "schema": {
         "sof_path": {
           "type": "string",
@@ -60,7 +59,6 @@
       "driver": "driver.py",
       "tool_mode": "adc_read",
       "mode": "hw",
-      "timeout_sec": 60,
       "schema": {
         "channel": {
           "type": "integer",
