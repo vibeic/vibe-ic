@@ -5232,7 +5232,23 @@ class _PinTableRoles(TypedDict, total=False):
     package_grouping: bool
     voltage_class: int
     reset_state: int
+    pad_class: int
+    pad_count: int
+    pad_condition: int
+    pad_group: int
+    drive_mode: int
     pad_list: bool
+
+
+_PAD_ATTRIBUTE_HEADERS = {
+    "voltage": "voltage_class", "voltage class": "voltage_class",
+    "reset": "reset_state", "reset state": "reset_state",
+    "state in reset": "reset_state", "class": "pad_class", "pad class": "pad_class",
+    "count": "pad_count", "pad count": "pad_count",
+    "condition": "pad_condition", "group": "pad_group",
+    "drive": "drive_mode", "drive mode": "drive_mode",
+}
+_PAD_ATTRIBUTES = tuple(dict.fromkeys(_PAD_ATTRIBUTE_HEADERS.values()))
 
 
 def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
@@ -5257,14 +5273,15 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
             roles["description"] = i
     if "name" not in roles or "direction" not in roles:
         return None
-    if cells[roles["name"]].strip(" *`").lower() in {"pad", "pads", "pad name"}:
-        for i, raw in enumerate(cells):
-            title = raw.strip(" *`").lower()
-            if title in {"voltage", "voltage class"}:
-                roles.setdefault("voltage_class", i)
-            elif title in {"reset", "reset state"}:
-                roles.setdefault("reset_state", i)
-        roles["pad_list"] = "voltage_class" in roles or "reset_state" in roles
+    for i, raw in enumerate(cells):
+        if raw.strip(" *`").lower() in {"pad", "pads", "pad name"}:
+            roles["name"] = i
+            for j, header in enumerate(cells):
+                role = _PAD_ATTRIBUTE_HEADERS.get(header.strip(" *`").lower())
+                if role:
+                    roles.setdefault(role, j)
+            roles["pad_list"] = any(role in roles for role in _PAD_ATTRIBUTES)
+            break
     # With an explicit direction column, Type names the payload rather than
     # repeating input/output. Preserve legacy Type-as-direction tables.
     explicit_direction = next((i for i, raw in enumerate(cells)
@@ -5568,6 +5585,13 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             individual = ("group" not in roles and not roles.get("package_grouping")
                           and re.fullmatch(
                 r"[A-Za-z_][A-Za-z0-9_$]*", cells[name_i].strip(" *`")) is not None)
+            pad_attributes = {
+                key: cells[roles[key]].strip(" *`")
+                for key in _PAD_ATTRIBUTES
+                if key in roles and roles[key] < len(cells)
+                and cells[roles[key]].strip(" *`")}
+            if (count := pad_attributes.get("pad_count")) and re.fullmatch(r"[1-9][0-9]*", count):
+                pad_attributes["pad_count"] = int(count)
             for _split_nm in _v644_split_pair_names(bare_name):
                 rec = {
                     "name": _split_nm + (name_bracket or ""),
@@ -5577,11 +5601,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                                  if type_i is not None and type_i < len(cells) else None),
                     "description": desc_arg,
                     "pad_list": roles.get("pad_list", False),
-                    "pad_attributes": {
-                        key: cells[roles[key]].strip(" *`")
-                        for key in ("voltage_class", "reset_state")
-                        if key in roles and roles[key] < len(cells)
-                        and cells[roles[key]].strip(" *`")},
+                    "pad_attributes": pad_attributes,
                     "source_row": " | ".join(cells)[:120],
                     "_width_declared": width_i is not None,
                     "_package_pin": {
@@ -22691,7 +22711,7 @@ def gen_l1_datasheet(project: Path,
                  optional: Optional[bool] = None,
                  interface_metadata: Optional[Dict[str, Any]] = None,
                  type_ref: Optional[str] = None,
-                 pad_attributes: Optional[Dict[str, str]] = None,
+                 pad_attributes: Optional[Dict[str, Any]] = None,
                  pad_list: bool = False,
                  ) -> None:
         """v1.6.248 — shared pin-emit helper. Used by the legacy
@@ -22816,6 +22836,12 @@ def gen_l1_datasheet(project: Path,
         entry.update(pad_attributes or {})
         if pad_list:
             entry["declared_pad"] = True
+            if (entry.get("pad_class") or entry.get("drive_mode")) and mode not in {"power", "ground"}:
+                declared_standard = entry.get("voltage_class") or entry.get("pad_class")
+                entry["io_standard"] = (
+                    declared_standard if _v1_6_337_doc_has_io_standard_token(declared_standard)
+                    else None)
+                entry["no_io_standard_in_input"] = entry["io_standard"] is None
         if interface_metadata and mode == "interface":
             entry.update({key: interface_metadata.get(key)
                           for key in _REQ_RSP_INTERFACE_FIELDS})
@@ -22832,7 +22858,18 @@ def gen_l1_datasheet(project: Path,
         new_score = _port_entry_score(entry)
         prev_score = _port_entry_score(prev)
         if bool(entry.get("declared_pad")) != bool(prev.get("declared_pad")):
-            pins[existing_idx] = entry if entry.get("declared_pad") else prev
+            pad, logical = (entry, prev) if entry.get("declared_pad") else (prev, entry)
+            if logical.get("extraction_strategy") == "gfm_multitable_header_role_v0_3_2":
+                if pad["mode"] == logical["mode"]:
+                    for key in ("width", "msb", "lsb", "width_symbolic", "type_ref", "description"):
+                        if key in logical and key not in pad:
+                            pad[key] = logical[key]
+                else:
+                    pad["low_confidence"] = True
+                    pad["direction_conflict"] = {
+                        "pad_table": pad["mode"], "logical_table": logical["mode"],
+                    }
+            pins[existing_idx] = pad
             return
         if _is_req_rsp_interface(entry) != _is_req_rsp_interface(prev):
             # A logical bundle must not inherit a physical interpretation
@@ -22845,7 +22882,7 @@ def gen_l1_datasheet(project: Path,
             winner, loser = (entry, prev) if new_score > prev_score else (prev, entry)
         for k in ("width", "msb", "lsb", "width_symbolic",
                   "description", "io_standard", "type_ref",
-                  "voltage_class", "reset_state"):
+                  *_PAD_ATTRIBUTES):
             if _is_req_rsp_interface(winner) and k != "description":
                 continue
             if winner.get(k) in (None, "", "see datasheet") \
@@ -55211,7 +55248,7 @@ def gen_l9_integration_spec(project: Path,
             # optionality on L9.top_ports too.
             for _k in ("width", "msb", "lsb", "width_symbolic",
                        "optional", "type_ref", "declared_width", "width_recovery",
-                       "declared_pad", "voltage_class", "reset_state"):
+                       "declared_pad", *_PAD_ATTRIBUTES):
                 _v = p.get(_k)
                 if _v is not None:
                     entry_l9[_k] = _v
@@ -67967,7 +68004,7 @@ def _promote_l1_pins_to_l9_ports(
         if es:
             entry["extraction_strategy"] = es
         for _k in ("width", "msb", "lsb", "width_symbolic", "optional", "type_ref",
-                   "declared_width", "width_recovery"):
+                   "declared_width", "width_recovery", "declared_pad", *_PAD_ATTRIBUTES):
             _v = p.get(_k)
             if _v is not None:
                 entry[_k] = _v

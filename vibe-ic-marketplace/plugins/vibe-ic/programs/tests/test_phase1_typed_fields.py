@@ -41,3 +41,43 @@ def test_worked_checksum_is_not_a_parameter_declaration(tmp_path):
     doc = _emit(tmp_path, producer.gen_l3_cmd_protocol,
                 "Worked example: CRC16 = 0x795A. State after final XOR = 0x85DE.", {})
     assert doc["crc_parameters"] is None
+
+
+PAD_TABLE = """
+## Logical ports
+
+| Signal | Direction | Width | Description |
+| --- | --- | --- | --- |
+| ZONE_EN | Output | 4 | Zone enable vector |
+| SERVICE_N | Inout | 1 | Service interrupt |
+
+## Physical pads
+
+| Group | Pad | Count | Direction | Class | State in reset | Drive mode | Condition |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Actuator | ZONE_EN | 8 | Output | High-current | Low | Push-pull | Always |
+| Service | SERVICE_N | 1 | Inout | Custom | High-Z | Open-drain | Service mode |
+| Factory | TEST_SUPPLY (optional) | 1 | Power | Test supply | Off | | When enabled |
+"""
+
+
+def test_pad_electrical_attributes_preserve_logical_width(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, PAD_TABLE)
+    pins = {row["name"]: row for row in doc["pin_table"]}
+    zone = pins["ZONE_EN"]
+    assert (zone["width"], zone["pad_count"]) == (4, 8)
+    assert (zone["pad_class"], zone["reset_state"], zone["drive_mode"]) == (
+        "High-current", "Low", "Push-pull")
+    service = pins["SERVICE_N"]
+    assert (service["pad_class"], service["pad_condition"], service["drive_mode"]) == (
+        "Custom", "Service mode", "Open-drain")
+    assert service["io_standard"] is None
+    assert pins["TEST_SUPPLY"]["optional"] is True
+
+
+def test_conflicting_pad_direction_is_explicit(tmp_path):
+    spec = PAD_TABLE.replace("ZONE_EN | 8 | Output", "ZONE_EN | 8 | Input")
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, spec)
+    zone = next(row for row in doc["pin_table"] if row["name"] == "ZONE_EN")
+    assert zone["direction_conflict"] == {"pad_table": "input", "logical_table": "output"}
+    assert "width" not in zone
