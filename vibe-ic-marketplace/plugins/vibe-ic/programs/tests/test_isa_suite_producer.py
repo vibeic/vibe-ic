@@ -262,8 +262,11 @@ def test_fetch_refuses_an_oversize_stream_before_keeping_it(monkeypatch):
         I.default_fetch("https://example.invalid/suite.tar.gz")
 
 
-def test_fetch_refuses_a_continuously_streaming_deadline(monkeypatch):
+def test_fetch_accepts_a_continuously_streaming_transfer(monkeypatch):
+    from types import SimpleNamespace
+
     clock = [0.0]
+    chunks = iter((b"a", b"b", b"c", b"d", b""))
 
     class Stream:
         def __enter__(self):
@@ -273,15 +276,18 @@ def test_fetch_refuses_a_continuously_streaming_deadline(monkeypatch):
             return None
 
         def read(self, _size=-1):
-            clock[0] += I.FETCH_DEADLINE_S / 3
-            return b"x"
+            clock[0] += 100
+            return next(chunks)
 
         read1 = read
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_k: Stream())
-    monkeypatch.setattr(I.time, "monotonic", lambda: clock[0])
-    with pytest.raises(TimeoutError, match="overall fetch deadline"):
-        I.default_fetch("https://example.invalid/suite.tar.gz")
+    def open_stream(_url, *, timeout):
+        assert timeout == I.FETCH_IO_TIMEOUT_S
+        return Stream()
+
+    monkeypatch.setattr(urllib.request, "urlopen", open_stream)
+    monkeypatch.setattr(I, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    assert I.default_fetch("https://example.invalid/suite.tar.gz") == b"abcd"
 
 
 def test_no_network_makes_every_bound_case_not_measured(tmp_path):

@@ -630,7 +630,7 @@ def default_image_resolver(image: str, allow_pull: bool,
         return None
     try:
         p = subprocess.run([docker_bin, "pull", image],
-                           capture_output=True, text=True, timeout=3600)
+                           capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         return None
     return image if p.returncode == 0 else None
