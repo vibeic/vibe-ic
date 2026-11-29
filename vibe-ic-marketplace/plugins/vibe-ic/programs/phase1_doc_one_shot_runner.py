@@ -62936,6 +62936,35 @@ def _without_reference_entries(value):
     return value
 
 
+def _current_protocol_text(extracted):
+    """When comparisons are present, derive protocol evidence from current source lines."""
+    kept = []
+    omitted = False
+    for source, text in extracted.items():
+        if _v1_6_345_is_reference_doc_path(source):
+            continue
+        lines = text.splitlines(keepends=True)
+        fenced = _v455_fenced(lines)
+        excluded_depth = None
+        for index, line in enumerate(lines):
+            heading = re.match(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+)", line) if not fenced[index] else None
+            if heading:
+                depth = len(heading[1])
+                if excluded_depth is not None and depth <= excluded_depth:
+                    excluded_depth = None
+                if excluded_depth is None and re.search(
+                        r"\b(?:comparisons?|rejected alternatives?)\b", heading[2], re.I):
+                    excluded_depth = depth
+            if excluded_depth is not None or (_v0_3_2_is_pipe_row(line.strip())
+                                               and _NONCURRENT_CLOCK_ROW.search(line)):
+                omitted = True
+                kept.append("\n")
+            else:
+                kept.append(line)
+        kept.append("\n")
+    return "".join(kept) if omitted else None
+
+
 def _identity_corpus_text(generated_docs: Path) -> str:
     """L1 + L2 text the protocol detectors read to decide the design's identity.
 
@@ -72686,7 +72715,9 @@ def main() -> int:
                 file=sys.stderr)
         if _disp_dec_r55["reachable"]:
             _gd_r55 = _pl.generated_docs_dir(project)
-            _spi_blob = _identity_corpus_text(_gd_r55)
+            _current_protocol = _current_protocol_text(extracted)
+            _spi_blob = (_identity_corpus_text(_gd_r55) if _current_protocol is None
+                         else _current_protocol)
             # Anchor every downstream protocol-term membership test to a
             # LEFT word boundary, so an incidental mention buried inside
             # an unrelated word (ADDRESS -> "DDR", CYCLE -> "CLE") can no
@@ -73169,7 +73200,7 @@ def main() -> int:
                                 continue
             except Exception:
                 pass
-            _spi_blob = _tc_aug
+            _spi_blob = _tc_aug if _current_protocol is None else _AnchoredBlob(_current_protocol)
             # USB4 — version token "USB4" + a USB4-PRIMARY structural feature
             # (router topology / 40 Gbps / Connection Manager). v0.1.89 code-review
             # M1: the weak standalone "tunnel" clause was dropped — a PCIe-5.0 spec
@@ -73651,7 +73682,7 @@ def main() -> int:
                 pass
             # Rebind _spi_blob inside the Tier-3 detector tuple so all
             # detector predicates see the input_doc-augmented text.
-            _spi_blob = _t3_blob
+            _spi_blob = _t3_blob if _current_protocol is None else _AnchoredBlob(_current_protocol)
             for _t3 in (
                 ("rs485",
                  # v0.1.87 tightened: require RS-485-specific context
@@ -74152,6 +74183,8 @@ def main() -> int:
                 if _q.is_file():
                     _blob_r55b += _q.read_text()
             # TileLink — same sub-detector shape as inside R55.
+            if (current_protocol := _current_protocol_text(extracted)) is not None:
+                _blob_r55b = current_protocol
             _is_tilelink_r55b = (
                 ("TileLink" in _blob_r55b and "Get" in _blob_r55b
                     and "Put" in _blob_r55b)
@@ -74286,6 +74319,8 @@ def main() -> int:
                     _auto_blob += _q.read_text()
                 except Exception:
                     pass
+        if (current_protocol := _current_protocol_text(extracted)) is not None:
+            _auto_blob = current_protocol
         _here_auto = Path(__file__).resolve().parent
         for _path_auto in sorted(_here_auto.glob("*_protocol_synth.py")):
             _stem_auto = _path_auto.stem               # e.g. "espi_protocol_synth"

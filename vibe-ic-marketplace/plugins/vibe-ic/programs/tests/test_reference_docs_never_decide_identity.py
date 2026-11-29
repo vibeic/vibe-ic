@@ -86,3 +86,28 @@ def test_without_reference_documents_the_text_is_unchanged(tmp_path):
     expected = ((tmp_path / "L1_DATASHEET.json").read_text()
                 + (tmp_path / "L2_FRS.json").read_text())
     assert _identity_corpus_text(tmp_path) == expected
+
+
+def test_comparison_scope_cannot_select_a_protocol_template(tmp_path):
+    from phase1_doc_one_shot_runner import _current_protocol_text
+    from spi_protocol_synth import is_spi
+
+    fixture = Path(__file__).parent / "fixtures/phase1_typed_fields/transport_comparison.md"
+    text = fixture.read_text() + (
+        "\n### Timing comparison\n"
+        "DDR3 SDRAM mode register timing is shown for reference.\n"
+        "\n## Current interface pins\n"
+        "| Interface | Status |\n"
+        "| --- | --- |\n"
+        "| DDR3 SDRAM MR0 | comparison only |\n"
+        "| SPI MOSI MISO SCK | current |\n"
+    )
+    current = _current_protocol_text({"spec.md": text})
+    assert is_spi(current)
+    assert not is_ddr(current)
+    assert "DDR3" not in current
+
+    admitted = text + ("\n## Selected memory interface\n" + DDR3_SECTION)
+    current = _current_protocol_text({"spec.md": admitted})
+    assert is_spi(current)
+    assert is_ddr(current)
