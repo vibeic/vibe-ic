@@ -26596,9 +26596,11 @@ def _without_command_request_rows(extracted, request_rows):
 
 
 def _command_request_limits(extracted):
+    from _phase1_table_scanner import iter_visible_lines
+
     limits = []
     for filename, text in extracted.items():
-        for line, quote in enumerate(text.splitlines(), 1):
+        for line, quote in enumerate(iter_visible_lines(text), 1):
             for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
                                    ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
                 match = pattern.fullmatch(quote.strip())

@@ -118,6 +118,18 @@ def test_declared_request_opcode_fits_explicit_width(tmp_path):
     assert "0x21" in l3["command_source_conflicts"]
 
 
+@pytest.mark.parametrize("block", [
+    "```text\nAll request opcodes are 4 bits wide.\n```",
+    "<pre>\nRequest length must not exceed 0x01 bytes.\n</pre>",
+])
+def test_non_specification_block_cannot_limit_command_request(tmp_path, block):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    l3 = _l3(tmp_path, {"spec.md": f"{table}\n\n{block}"})
+    command, = l3["opcodes"]
+    assert command["rx_len"] == 2
+    assert not l3.get("command_source_conflicts")
+
+
 @pytest.mark.parametrize("invalid_row", [False, True])
 def test_command_notes_cannot_supply_a_limit_during_disk_replay(tmp_path, invalid_row):
     bound = "Request length must not exceed 0x01 bytes."

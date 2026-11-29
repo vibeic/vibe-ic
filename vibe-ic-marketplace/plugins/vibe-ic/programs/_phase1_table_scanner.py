@@ -32,8 +32,8 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _PIPE_OR_ESCAPE = re.compile(r"\\+|\|")
 
 
-def _table_lines(text: str) -> Iterator[str]:
-    """Keep original source lines and mask non-table blocks."""
+def iter_visible_lines(text: str) -> Iterator[str]:
+    """Yield visible top-level text, masking other blocks without shifting lines."""
     fence = ""
     fence_indent = 0
     html_end = None
@@ -106,7 +106,7 @@ def iter_pipe_tables(
     text: str,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
-    lines = list(_table_lines(text))
+    lines = list(iter_visible_lines(text))
     index = 0
     while index + 1 < len(lines):
         headers = _pipe_cells(lines[index])
