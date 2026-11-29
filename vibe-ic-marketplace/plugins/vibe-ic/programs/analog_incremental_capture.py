@@ -597,14 +597,22 @@ def validate_point(record: dict) -> tuple:
     transcript = log.read_text(errors="replace")
     if native_failed(transcript):
         return False, "native conversion log reports a numerical/analysis failure"
-    native_rows = re.findall(r"(?m)^[ \t]*No\. of Data Rows[ \t]*:[ \t]*(.*)$", transcript)
-    if len(native_rows) != 1 or not re.fullmatch(r"[1-9][0-9]*", native_rows[0].strip()):
+    native_rows = list(re.finditer(r"(?m)^[ \t]*No\. of Data Rows[ \t]*:[ \t]*(.*)$", transcript))
+    if len(native_rows) != 1 or not re.fullmatch(r"[1-9][0-9]*", native_rows[0][1].strip()):
         return False, "native conversion log lacks one positive transient row count"
+    rows = native_rows[0]
+    titles = list(re.finditer(r"(?m)^Circuit:[ \t]*(\S.*)$", transcript))
+    footer = re.search(r"(?m)^Note: Simulation executed from \.control section[ \t]*$", transcript)
+    if len(titles) != 1 or footer is None or not titles[0].end() < rows.start() < footer.start():
+        return False, "native conversion log lacks the complete batch transcript"
     try:
+        with Path(views["deck"]["path"]).open(errors="replace") as deck:
+            if titles[0][1].strip().casefold() != deck.readline().strip().casefold():
+                return False, "native conversion log circuit differs from the prepared deck"
         decoded = decode_capture(path, tuple(record["clock"]), declaration, record["settings"])
     except (OSError, EOFError, ValueError, KeyError, TypeError) as exc:
         return False, "native capture cannot be decoded: " + str(exc)
-    if native_rows[0].strip() != str(decoded["rows_read"]):
+    if rows[1].strip() != str(decoded["rows_read"]):
         return False, "native transient row count differs from the capture"
     if not decoded.get("conversions"):
         return False, "no complete observed native reset conversion"

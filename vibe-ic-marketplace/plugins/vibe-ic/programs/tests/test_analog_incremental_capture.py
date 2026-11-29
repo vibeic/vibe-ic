@@ -519,7 +519,9 @@ def _method_record(tmp_path):
     dump = _dump(directory / "conversion.dat")
     dump.write_text("\n".join(" ".join([f"{float(line.split()[0]) * 1e-6:.17g}", *line.split()[1:]])
         if line and line[0].isdigit() else line for line in dump.read_text().splitlines()))
-    log = directory / "ngspice.log"; log.write_text("No. of Data Rows : 81\n")
+    log = directory / "ngspice.log"
+    log.write_text(f"Circuit: {text.splitlines()[0]}\nNo. of Data Rows : 81\n"
+                   "Note: Simulation executed from .control section\n")
     views = {role: {"path": str(path), "sha256": capture.bound.sha(path)} for role, path in
         (("deck", deck), ("netlist", netlist), ("testbench", template), ("spec", spec_path),
          ("topology", topology_path), ("settings", setting_path))}
@@ -595,7 +597,8 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
 @pytest.mark.parametrize("bad_log", ["missing", "", "No. of Data Rows :", "No. of Data Rows : NaN",
                                    "No. of Data Rows : 0", "No. of Data Rows : 82",
                                    "No. of Data Rows : 81\nNo. of Data Rows : 81",
-                                   "foreign"])
+                                   "foreign", "row-only", "missing-header", "missing-footer",
+                                   "wrong-order", "other-circuit"])
 def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
     project, settings, directory, record = _method_record(tmp_path / "current")
     log = directory / "ngspice.log"
@@ -606,7 +609,16 @@ def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
     elif bad_log == "missing":
         log.unlink()
     else:
-        log.write_text(bad_log + "\n")
+        header, rows, footer = log.read_text().splitlines(keepends=True)
+        contents = {"row-only": rows, "missing-header": rows + footer,
+                    "missing-footer": header + rows, "wrong-order": rows + header + footer,
+                    "other-circuit": "Circuit: foreign circuit\n" + rows + footer}
+        if bad_log in contents:
+            log.write_text(contents[bad_log])
+        elif not bad_log:
+            log.write_text("")
+        else:
+            log.write_text(header + bad_log + "\n" + footer)
     score = directory.parent / "score.json"
     entry = {"kind": "incremental_capture", "settings": str(settings), "result": str(score)}
     options = {"image": "test-image"}
@@ -746,10 +758,11 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
 
         control_log = control / "ngspice.log"
         original_log = control_log.read_text()
-        control_log.write_text("")
-        result = capture.consume_study(project, "converter", entry, options,
-                                       lambda *args: {"returncode": 2}, "A07")
-        assert result["status"] == "FAIL" and str(current_failure) in result["outputs"], result
+        for content in ("", "No. of Data Rows : 81\n"):
+            control_log.write_text(content)
+            result = capture.consume_study(project, "converter", entry, options,
+                                           lambda *args: {"returncode": 2}, "A07")
+            assert result["status"] == "FAIL" and str(current_failure) in result["outputs"], result
         control_log.write_text(original_log)
 
         for mismatch in (
