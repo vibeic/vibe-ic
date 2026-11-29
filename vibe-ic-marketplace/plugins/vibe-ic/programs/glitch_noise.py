@@ -1406,7 +1406,7 @@ def choose_samples(cases, spef, libs, count, ports=None):
     return [(case, reasons[id(case)]) for case in picks]
 
 
-def resolve(pending, seconds, simulate, workers=1):
+def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
     """Tier 2: core victims whose bound exceeds a margin are simulated, largest bound/margin
     first, on `workers` parallel decks. Every victim gets its decks: `seconds` is each victim's
     own execution budget (settle() stops that victim's decks after it), not a deadline shared by
@@ -1456,6 +1456,8 @@ def resolve(pending, seconds, simulate, workers=1):
                 if "numerics" in result:
                     decided_by[result["numerics"]] += 1
                 _decide(case, result)
+                if on_settled is not None:
+                    on_settled(case, result)
     for case, _ in queue:
         _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
     def statistics(values):
@@ -2707,7 +2709,8 @@ def reference_decides(case, result, base_error_v):
     return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
 
 
-def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers, two_stage=None):
+def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
+           two_stage=None, on_settled=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2782,7 +2785,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
-    return resolve(pending, seconds, simulate, workers)
+    return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
 
 
 def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, workers=1):

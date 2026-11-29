@@ -485,8 +485,11 @@ def test_bound_below_margin_passes_and_simulation_decides_the_rest(tmp_path):
     assert glitch.row_verdict([result]) == (0, {})
     cases = [dict(c, bound_v=2.0, verdict="NOT_MEASURED", reason="pending") for c in cases if c["net"] == "victim"]
     first, second = cases[0], cases[1]
+    settled = []
     stats = glitch.resolve([(first, None)], 60, lambda case, _: {
-        "simulated_v": 0.4, "receiver_max_v": 0.4, "receivers_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}, "receivers_level_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}}, 4)
+        "simulated_v": 0.4, "receiver_max_v": 0.4, "receivers_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}, "receivers_level_v": {"u_rcv/A": 0.4, "u_ff/CLK": 0.3}}, 4,
+        on_settled=lambda case, result: settled.append((case["verdict"], result["receiver_max_v"])))
+    assert settled == [("PASS", 0.4)]
     assert first["verdict"] == "PASS" and first["reason"] == "simulated" and stats["workers"] == 4
     # a victim's budget never keeps it from being judged; an incomplete deck stays NOT_MEASURED
     stats = glitch.resolve([(second, None)], 0, lambda case, _: {})
