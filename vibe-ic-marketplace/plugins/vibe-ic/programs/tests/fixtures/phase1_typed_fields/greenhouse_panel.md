@@ -240,3 +240,9 @@ An alternative package is a 36-lead QFN with a 6 × 6 mm body.
 ## Pad budget
 
 Die pad budget: 31 pads in total, including down-bonded pads.
+
+## SET_BRIGHTNESS sequence
+
+1. Assert the panel chip select.
+2. Write the brightness command and one setting byte.
+3. Deassert the panel chip select.

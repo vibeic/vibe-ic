@@ -59407,83 +59407,38 @@ def _l12_has_explicit_no_calibration(text: str) -> bool:
 def gen_l12_behavioral(project: Path,
                        extracted: Dict[str, str],
                        l3: dict) -> LDocResult:
-    """L12: typed host→device sequences (one per opcode)."""
+    """L12: typed host-to-device sequences declared in the input."""
+    from readme_usage_sequence_extractor import extract_usage_sequence_from_readme
+
     ic_name = _ic_name_from_docs(extracted, project)
     sequences: List[Dict[str, Any]] = []
     evidence: Dict[str, List[Dict[str, str]]] = {}
-    # v1.6.84 (#16 audit-sweep): opcodes may be present-but-null.
-    for op in (l3.get("opcodes") or []):
-        if not isinstance(op, dict) or op.get("hex") == "__TODO__":
-            continue
-        # v1.6.465 — for #333 R2 Defect B: same cascade-crash guard
-        # as L10 / gen_l10_test_cases. Strategy 5 opcodes have no
-        # `hex` host-byte field; skip them from L12 host→device
-        # behavioral-sequence emit so the loop doesn't KeyError.
-        op_hex = op.get("hex")
-        if not op_hex:
-            continue
-        sequences.append({
-            "name": f"sequence_{op.get('name','op').lower()}",
-            "trigger": f"host_sends_{op_hex}",
-            "steps": [
-                {"step": 1, "action": "host_BR",
-                 "expected_signal": "BR_pulse",
-                 "latency_us": 5,
-                 "next_state": "S_RX_BIT"},
-                {"step": 2, "action": f"host_byte={op_hex}",
-                 "expected_signal": "byte_valid",
-                 "latency_us": 70,
-                 "next_state": "S_DISPATCH"},
-                {"step": 3, "action": "DUT_response",
-                 "expected_signal": "tx_byte",
-                 "latency_us": 80,
-                 "next_state": "S_IDLE"},
-            ],
-            "evidence": "L3.opcodes",
-        })
-        evidence.setdefault("derived_from_L3", []).append({
-            "literal": f"{op_hex} {op.get('name','')}",
-            "label": "behavioral sequence per opcode",
-        })
-
-    # v1.6.114 (#36 Bug 2) — README usage-sequence fallback.
-    # Register-driven crypto IPs (AES / SHA-1 / SHA-256 / ChaCha)
-    # have no L3.opcodes, so the per-opcode loop above emits zero
-    # sequences. Their READMEs DO document the host-side numbered
-    # usage sequence ("1. Load key  2. Set length bit  3. Write
-    # init  4. Wait for ready  5. Read digest"). Scan extracted
-    # docs and surface those numbered lists as additional
-    # behavioral_sequences entries. Chip-AGNOSTIC: pure regex +
-    # imperative-verb floor + minimum-length floor.
-    if not sequences:
-        try:
-            from readme_usage_sequence_extractor import (
-                extract_usage_sequence_from_readme,
-            )
-        except Exception:
-            extract_usage_sequence_from_readme = None
-        if extract_usage_sequence_from_readme is not None:
-            for fname, text in extracted.items():
-                hits = extract_usage_sequence_from_readme(text)
-                if not hits:
-                    continue
-                for seq in hits:
-                    seq_with_evidence = dict(seq)
-                    seq_with_evidence['name'] = f'usage_sequence_{len(sequences) + 1}'
-                    seq_with_evidence["evidence"] = (
-                        f"input/docs/{fname}:line "
-                        f"{seq['steps'][0]['evidence_line']}"
-                    )
-                    sequences.append(seq_with_evidence)
-                    if len(sequences) >= 8:
-                        break
-                if sequences:
-                    evidence.setdefault(f"input/docs/{fname}", []).append({
-                        "literal": "numbered usage sequence",
-                        "label": "README usage-sequence (Bug 2 picker)",
-                    })
-                if len(sequences) >= 8:
-                    break
+    commands = {str(op.get("name") or "").casefold(): op for op in l3.get("opcodes") or []
+                if isinstance(op, dict) and op.get("hex") not in (None, "__TODO__")}
+    for fname, text in extracted.items():
+        lines = text.splitlines(keepends=True)
+        fenced = _v455_fenced(lines)
+        for sequence in extract_usage_sequence_from_readme(text):
+            start = sequence["steps"][0]["evidence_line"] - 1
+            position = sum(map(len, lines[:start]))
+            if fenced[start] or not _issue3234_position_is_current(text, position):
+                continue
+            heading = next((line.strip() for line in reversed(lines[:start])
+                            if re.match(r"^\s*#{1,6}\s+", line)), "")
+            owner = re.fullmatch(r"#{1,6}\s+`?([A-Za-z_]\w*)`?\s+sequence", heading, re.I)
+            row = dict(sequence, name=f"usage_sequence_{len(sequences) + 1}",
+                       evidence=f"input/docs/{fname}:line {start + 1}")
+            if owner and (command := commands.get(owner[1].casefold())):
+                row["command"] = command["name"]
+                if "reply_policy" in command:
+                    row["reply_policy"] = command["reply_policy"]
+            sequences.append(row)
+            evidence.setdefault(f"input/docs/{fname}", []).append({
+                "literal": sequence["steps"][0]["action"], "label": "numbered usage sequence"})
+            if len(sequences) >= 8:
+                break
+        if len(sequences) >= 8:
+            break
 
     # v1.6.67 — closes issue #8 Bug B (L12 half). Mirror the
     # `no_<X>_in_input` emission convention.

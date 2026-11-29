@@ -1063,3 +1063,28 @@ def test_directional_comparator_labels_bind_and_ambiguous_rows_stay_unmeasured(t
     checks = {row["name"]: row for row in declared_spec_checks(tmp_path)}
     assert all(row["status"] == "NOT_MEASURED" for row in checks.values())
     assert "unbound" in checks[rows[-1]["name"]]["reason"]
+
+
+def test_l12_opcode_only_does_not_create_a_transport_sequence(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    spec = spec.split("## SET_BRIGHTNESS sequence")[0]
+    l3 = _emit(tmp_path / "commands", producer.gen_l3_cmd_protocol, spec, {})
+    l12 = _emit(tmp_path / "behavior", producer.gen_l12_behavioral, spec, l3)
+    assert l12["behavioral_sequences"] == []
+    assert l12["no_behavioral_sequences_in_input"]
+
+
+def test_l12_uses_only_documented_steps_for_a_no_reply_command(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    l3 = _emit(tmp_path / "commands", producer.gen_l3_cmd_protocol, spec, {})
+    l12 = _emit(tmp_path / "behavior", producer.gen_l12_behavioral, spec, l3)
+    sequence, = l12["behavioral_sequences"]
+    assert sequence["command"] == "SET_BRIGHTNESS"
+    assert sequence["reply_policy"] == "none"
+    assert [step["action"] for step in sequence["steps"]] == [
+        "Assert the panel chip select.",
+        "Write the brightness command and one setting byte.",
+        "Deassert the panel chip select.",
+    ]
+    assert all("latency_us" not in step and "next_state" not in step
+               for step in sequence["steps"])

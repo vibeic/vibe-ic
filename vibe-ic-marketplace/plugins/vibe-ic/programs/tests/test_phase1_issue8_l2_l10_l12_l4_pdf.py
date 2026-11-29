@@ -247,9 +247,10 @@ def test_l12_emits_no_behavioral_sequences_flag_when_empty(
 def test_l12_no_behavioral_flag_false_when_populated(
         tmp_path: Path) -> None:
     project = _seed(tmp_path)
-    gen_l12_behavioral(project, {}, l3={
-        "opcodes": [{"hex": "0x70", "name": "OP1"}],
-    })
+    gen_l12_behavioral(project, {
+        "usage.md": "## OP1 sequence\n\n1. Assert select.\n"
+                    "2. Write the command.\n3. Release select.\n",
+    }, l3={"opcodes": [{"hex": "0x70", "name": "OP1"}]})
     l12 = _read(project, "L12_BEHAVIORAL_SEQUENCES")
     assert len(l12["behavioral_sequences"]) >= 1
     assert l12["no_behavioral_sequences_in_input"] is False
