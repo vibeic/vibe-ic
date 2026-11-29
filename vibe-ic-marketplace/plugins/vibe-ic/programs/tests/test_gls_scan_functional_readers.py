@@ -284,6 +284,20 @@ def test_overlay_not_adopted_keeps_base(tmp_path, change):
         assert "cdc_functional_mode" not in selection
 
 
+@pytest.mark.parametrize("detail", [None, "", {}, {"mode": 0}, float("nan")])
+def test_unusable_mode_detail_keeps_native_finding(tmp_path, detail):
+    selection = project(tmp_path, graph(SCAN, False), graph(SCAN, True), detail=detail)
+    assert "cdc_functional_mode" not in selection
+    result = bind(selection, SCAN)
+    assert not result["records"] and len(result["unbound"]) == 3
+    transcript = (
+        "Timing violation: $setup at 1.5 (module units), interval=0.236 limit=0.291, "
+        "model.v:1, scope=tb.dut.s_b\n"
+    )
+    observed = convention.observe(transcript, result, [], None)
+    assert transcript.count(convention.VIOLATION_PREFIX) - observed.get("first_stage_violations", 0) == 1
+
+
 NO_SCAN = [
     ("dff", "s_a", {"CLK": "clk", "D": "a", "RN": "rst_n", "Q": "a1"}),
     ("dff", "t_a", {"CLK": "clk", "D": "a1", "RN": "rst_n", "Q": "a2"}),

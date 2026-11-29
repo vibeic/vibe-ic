@@ -145,7 +145,10 @@ _MODE_RE = re.compile(r"Functional-mode analysis used with ([A-Za-z_][A-Za-z0-9_
 
 def _functional_mode(result, paths, report) -> dict:
     """The adopted Step 67 functional-mode overlay: its mode and listed graphs."""
-    modes = _MODE_RE.findall(result.get("detail") or "")
+    detail = result.get("detail")
+    if not isinstance(detail, str):
+        return {}
+    modes = _MODE_RE.findall(detail)
     graphs = [p for p in paths if isinstance(p, str) and p.endswith(".json") and Path(p) != report]
     if len(modes) != 1 or len(graphs) < 2:
         return {}
