@@ -87,3 +87,11 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | RESERVED | 0x79 | | | |
 
 BLEED_ZONE is allowed only in service mode.
+
+## Valve FSM states
+
+| State | Encoding | Behaviour |
+| --- | --- | --- |
+| IDLE | 0b10 | Keep valves closed |
+| OPEN | 0b11 | Enable the selected valve |
+| Reserved | 0b00 | Do not enter |

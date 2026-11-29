@@ -305,3 +305,40 @@ def test_unspecified_reply_is_not_replyless(tmp_path):
     op = next(op for op in doc["opcodes"] if op["name"] == "WRITE_ZONE")
     assert (op["rx_len"], op["tx_len"]) == ("var", "var")
     assert "reply_policy" not in op
+
+
+STATE_TABLES = """
+## Meter FSM states
+
+| State | Encoding | Behaviour |
+| --- | --- | --- |
+| IDLE | 0b00 | Wait for a request |
+| SAMPLE | 0b01 | Capture the flow rate |
+| Reserved | 0b11 | Do not enter |
+
+## Valve FSM states
+
+| State | Encoding | Behaviour |
+| --- | --- | --- |
+| IDLE | 0b10 | Keep valves closed |
+| OPEN | 0b11 | Enable the selected valve |
+"""
+
+
+def test_state_encoding_tables_preserve_machine_scope(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l6_control_logic, STATE_TABLES)
+    states = [state for state in doc["fsm_states"] if state["name"] == "IDLE"]
+    assert {state["encoding"] for state in states} == {"0b00", "0b10"}
+    assert len({state["fsm_machine"] for state in states}) == 2
+    assert [row["encoding"] for row in doc["fsm_reserved_encodings"]] == ["0b11"]
+    assert not any(row["name"].lower() == "reserved" for row in doc["fsm_states"])
+
+
+def test_contradictory_state_codes_remain_unresolved(tmp_path):
+    text = STATE_TABLES.replace("| SAMPLE |", "| IDLE | 0b10 | Contradiction |\n| SAMPLE |")
+    doc = _emit(tmp_path, producer.gen_l6_control_logic, text)
+    blocked = [row for row in doc["fsm_states"] if row.get("encoding_conflicts")]
+    state, = blocked
+    assert state["name"] == "IDLE"
+    assert set(state["encoding_conflicts"]) == {"0b00", "0b10"}
+    assert not state.get("encoding")

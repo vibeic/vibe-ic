@@ -40083,6 +40083,67 @@ def _fsm_state_definition_rows(text: str):
         yield match.group(1), line.strip()
 
 
+def _fsm_encoding_rows(text):
+    lines = (text or "").splitlines()
+    fenced = _v455_fenced(lines)
+    headings = [i for i, line in enumerate(lines)
+                if not fenced[i] and re.match(r"^\s*#{1,6}\s+", line)]
+    scopes = iter(zip(headings, headings[1:] + [len(lines)]))
+    scope = next(scopes, None)
+    for index, row in _declared_pipe_rows(lines, fenced):
+        while scope and index >= scope[1]:
+            scope = next(scopes, None)
+        if not scope or index <= scope[0]:
+            continue
+        heading = lines[scope[0]].strip().strip("# ")
+        if not re.search(r"\b(?:FSM|state machine|state encodings?)\b", heading, re.I):
+            continue
+        state = row.get("state") or ""
+        literal = row.get("encoding") or row.get("code") or ""
+        if (re.fullmatch(r"[A-Za-z_]\w*", state)
+                and re.fullmatch(r"(?:0x[0-9a-f]+|0b[01]+|\d+|'?[bdh][0-9a-f]+|\d+'[bdh][0-9a-f]+)", literal, re.I)):
+            yield heading, state, literal, row.get("behaviour") or row.get("behavior"), index + 1
+
+
+def _bind_fsm_encoding_tables(states, extracted):
+    declarations = {}
+    reserved = []
+    for fname, text in extracted.items():
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for heading, name, encoding, behavior, line in _fsm_encoding_rows(text):
+            machine = f"doc:{source}#{heading}"
+            evidence = {"doc": source, "line": line}
+            if name.casefold() == "reserved":
+                reserved.append({"fsm_machine": machine, "encoding": encoding, "evidence": evidence})
+            else:
+                declarations.setdefault((source, machine, name), []).append((encoding, behavior, evidence))
+    for (source, machine, name), rows in declarations.items():
+        same_state = [state for state in states
+                      if state.get("name") == name and not state.get("declared_type")
+                      and not state.get("fsm_machine") and _l6_state_evidence_source(state) == source]
+        if len(same_state) == 1 and sum(s == source and n == name for s, _, n in declarations) == 1:
+            state = same_state[0]
+        else:
+            state = {"name": name, "transitions": [], "actions": [], "evidence": source}
+            states.append(state)
+        state["fsm_machine"] = machine
+        codes = list(dict.fromkeys([*(r[0] for r in rows), *([state["encoding"]]
+                                   if state.get("encoding") else [])]))
+        state["encoding_evidence"] = [r[2] for r in rows]
+        if len(codes) == 1:
+            state["encoding"] = codes[0]
+        else:
+            state.pop("encoding", None)
+            state["encoding_conflicts"] = codes
+        if rows[0][1]:
+            state["description"] = rows[0][1]
+    known = {(source, name) for source, _, name in declarations}
+    states[:] = [state for state in states if state.get("fsm_machine")
+                 or state.get("declared_type")
+                 or (_l6_state_evidence_source(state), state.get("name")) not in known]
+    return reserved
+
+
 def _fsm_explicit_catalog(text: str):
     """Identifiers belong to an FSM only when their declaration says so.
 
@@ -41436,6 +41497,9 @@ def gen_l6_control_logic(project: Path,
     # its OWN extractor knew about, then group. Both steps read only the
     # provenance already on each state (`declared_type` / evidence
     # source document); no state is dropped, reordered or renamed.
+    reserved_fsm_encodings = _bind_fsm_encoding_tables(fsm_states, extracted)
+    if fsm_states:
+        no_fsm_states_in_input = False
     _l6_attribute_fsm_states(fsm_states)
     fsm_machines = _l6_build_fsm_machines(
         fsm_states, _v1_7_74_declared_machines)
@@ -41445,6 +41509,7 @@ def gen_l6_control_logic(project: Path,
         "ic_name": ic_name,
         "reject_rules": rules,
         "fsm_states": fsm_states,
+        **({"fsm_reserved_encodings": reserved_fsm_encodings} if reserved_fsm_encodings else {}),
         # v1.7.74 — for #505. One record per state machine, grouped from
         # extractor provenance. A record with `closed: true` was DECLARED
         # by an HDL `typedef enum` and its member list is exactly what
