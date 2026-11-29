@@ -211,3 +211,53 @@ def test_source_relative_rail_does_not_remove_legacy_ranges(tmp_path):
     claims = {row["rail"]: row for row in rails.derive(tmp_path)["rails"]}
     assert claims["VDD"]["voltage_v"] == 1.8
     assert claims["VOUT"]["voltage_expression"] == "VDD - 200 mV"
+
+
+@pytest.mark.parametrize(("headers", "cells", "role", "expected"), [
+    ("Memory | Geometry | Size", "MEM_A | 32 x 8 bits | 64 x 8 bits", "geometry",
+     [("geometry", "32 x 8 bits"), ("size", "64 x 8 bits")]),
+    ("Memory | Buffer | Geometry", "MEM_A | MEM_B | 32 x 8 bits", "name",
+     [("memory", "MEM_A"), ("buffer", "MEM_B")]),
+])
+def test_memory_competing_columns_are_unresolved(headers, cells, role, expected):
+    text = f"| {headers} |\n| --- | --- | --- |\n| {cells} |\n"
+    rows = producer._merge_named_memory_geometry([], {"spec.md": text})
+    names = {"MEM_A", "MEM_B"} if role == "name" else {"MEM_A"}
+    assert {row["name"] for row in rows} == names
+    for row in rows:
+        assert row["geometry_status"] == "SOURCE_CONFLICT"
+        assert row["depth"] is None and row["width"] is None
+        claim, = row["geometry_claims"]
+        assert claim["competing_cells"][role] == expected
+        assert claim["source_text"] == f"| {cells} |"
+
+
+@pytest.mark.parametrize(("headers", "cells", "role", "expected"), [
+    ("Rail | Nominal | Voltage", "VGATE | VHEAD - 6 V | VHEAD - 4 V", "voltage",
+     [("Nominal", "VHEAD - 6 V"), ("Voltage", "VHEAD - 4 V")]),
+    ("Rail | Nominal | Return | Ground", "VGATE | VHEAD - 6 V | GND_A | GND_B", "return",
+     [("Return", "GND_A"), ("Ground", "GND_B")]),
+])
+def test_supply_competing_columns_are_unresolved(tmp_path, headers, cells, role, expected):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    separator = " | ".join("---" for _ in headers.split("|"))
+    (docs / "spec.md").write_text(f"| {headers} |\n| {separator} |\n| {cells} |\n")
+    row, = rails.derive(tmp_path)["rails"]
+    assert row["voltage_v"] is None and "voltage_expression" not in row
+    assert "ground_net" not in row
+    claim, = row["voltage_conflicts"]
+    assert claim["competing_cells"][role] == expected
+
+
+@pytest.mark.parametrize("description", ["Gate drive", "Do not use VHEAD - 4 V or 9 V."])
+def test_supply_use_column_does_not_bind_voltage(description):
+    text = f"""| Rail | Nominal | Use |
+|---|---|---|
+| VGATE | VHEAD - 6 V | {description} |
+"""
+    table, = rails._tables(text)
+    row, = rails._rows_from_table(table, "spec.md", "supply table")
+    assert row["voltage_v"] is None
+    assert row["voltage_expression"] == "VHEAD - 6 V"
+    assert row["evidence"]["matched_text"].endswith(description)

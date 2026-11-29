@@ -53642,32 +53642,43 @@ def _merge_named_memory_geometry(aggregated, extracted):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
             size_cols = {"geometry", "size"} & set(headers)
-            if len(headers) != len(set(headers)) or len(name_cols) != 1 or len(size_cols) != 1:
+            if not name_cols or not size_cols:
                 continue
             if set(headers) - name_cols - size_cols - {"status"}:
                 continue
-            kind = next(iter(name_cols))
-            size_col = next(iter(size_cols))
             for line, quote, cells in rows:
-                original = dict(zip(headers, cells))
-                row = {key: typed_cell(value) for key, value in original.items()}
-                name = row[kind]
-                dimensions = _MEMORY_DIMENSIONS.fullmatch(row[size_col])
-                if (not is_identifier(name)
-                        or name.lower() in _MEMORY_MARKERS or not dimensions
-                        or (original.get("status") and row["status"].lower() not in {"active", "required"})):
-                    continue
-                depth, width = int(dimensions[1].replace(",", "")), int(dimensions[2])
-                if not depth or not width:
-                    continue
-                entry = declared.setdefault(name, {"name": name,
-                    "kind": {"sram": "ram"}.get(kind, kind), "type": kind,
-                    "evidence_file": fname, "port_count": None, "geometry_claims": [],
-                    "extraction_strategy": "named_memory_geometry"})
-                entry["geometry_claims"].append({
-                    "width": width, "depth": depth, "kind": "table_geometry",
-                    "source": fname, "line": line, "source_text": quote.strip(),
-                })
+                roles = {}
+                for header, cell in zip(headers, cells):
+                    role = "name" if header in name_cols else "geometry" if header in size_cols else "status"
+                    roles.setdefault(role, []).append((header, cell))
+                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
+                claim = {"kind": "table_geometry", "source": fname, "line": line,
+                         "source_text": quote.strip()}
+                if competing:
+                    claim["competing_cells"] = competing
+                else:
+                    status = roles.get("status", [("", "")])[0][1]
+                    dimensions = _MEMORY_DIMENSIONS.fullmatch(typed_cell(roles["geometry"][0][1]))
+                    if not dimensions or (status and typed_cell(status).lower() not in {"active", "required"}):
+                        continue
+                    try:
+                        depth, width = int(dimensions[1].replace(",", "")), int(dimensions[2])
+                    except ValueError:
+                        continue
+                    if not depth or not width:
+                        continue
+                    claim.update(width=width, depth=depth)
+                named = set()
+                for kind, cell in roles["name"]:
+                    name = typed_cell(cell)
+                    if not is_identifier(name) or name.lower() in _MEMORY_MARKERS or name in named:
+                        continue
+                    named.add(name)
+                    entry = declared.setdefault(name, {"name": name,
+                        "kind": "ram" if kind == "sram" else kind, "type": kind,
+                        "evidence_file": fname, "port_count": None, "geometry_claims": [],
+                        "extraction_strategy": "named_memory_geometry"})
+                    entry["geometry_claims"].append(claim)
 
     remaining = []
     for row in aggregated:
@@ -53685,7 +53696,8 @@ def _merge_named_memory_geometry(aggregated, extracted):
     for entry in declared.values():
         dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
         complete = {pair for pair in dimensions if None not in pair}
-        resolved = len(complete) == 1
+        resolved = len(complete) == 1 and not any("competing_cells" in claim
+                                                 for claim in entry["geometry_claims"])
         if resolved:
             width, depth = next(iter(complete))
             resolved = all((w is None or w == width) and (d is None or d == depth)

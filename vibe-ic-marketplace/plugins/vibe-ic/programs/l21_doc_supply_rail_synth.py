@@ -108,6 +108,7 @@ _RAIL_COL_RE = re.compile(
 _VOLT_COL_RE = re.compile(
     r"^\s*(?:voltage|voltages|volts?|level|levels|nominal|nom\.?|value|"
     r"v|vdd|supply\s*voltage|typ\.?|typical)\s*$", re.I)
+_RETURN_COL_RE = re.compile(r"return(?:\s+net)?|ground(?:\s+net)?", re.I)
 
 # Heading signal.
 _SUPPLY_HEADING_RE = re.compile(
@@ -300,13 +301,37 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
     header = table["header"]
     vcol = _volt_col(header)
     return_col = next((i for i, cell in enumerate(header)
-                       if re.fullmatch(r"return(?:\s+net)?|ground(?:\s+net)?", _strip_md(cell), re.I)), None)
+                       if _RETURN_COL_RE.fullmatch(cell)), None)
+    expression_roles = {"rail": [], "voltage": [], "return": []}
+    for index, column in enumerate(header):
+        if _RAIL_COL_RE.fullmatch(column):
+            expression_roles["rail"].append(index)
+        elif _VOLT_COL_RE.fullmatch(column):
+            expression_roles["voltage"].append(index)
+        elif _RETURN_COL_RE.fullmatch(column):
+            expression_roles["return"].append(index)
+    recognized = sum(len(indices) for indices in expression_roles.values())
     expression_columns = (vcol is not None and _RAIL_COL_RE.fullmatch(header[0])
-                          and all(i in (0, vcol, return_col) or cell.lower() == "use"
-                                  for i, cell in enumerate(header)))
+                          and recognized + sum(cell.lower() == "use" for cell in header) == len(header))
+    competing = {role: indices for role, indices in expression_roles.items() if len(indices) > 1}
     cand: List[Dict[str, Any]] = []
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
+            continue
+        raw_cells = table.get("typed_rows", {}).get(line_no)
+        typed_expression_row = expression_columns and raw_cells is not None
+        if typed_expression_row and competing:
+            evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
+            claim = {"evidence": evidence, "competing_cells": {
+                role: [(header[i], raw_cells[i]) for i in indices]
+                for role, indices in competing.items()
+            }}
+            names = dict.fromkeys(typed_cell(raw_cells[i]) for i in expression_roles["rail"])
+            for rail in names:
+                if is_identifier(rail) and rail.lower() not in _NOT_A_RAIL:
+                    cand.append({"rail": rail, "voltage_v": None, "voltage_literal": None,
+                                 "voltage_conflicts": [claim], "evidence": evidence,
+                                 "why_table": why, "heading": table["heading"], "_col": vcol})
             continue
         name = _rail_name(cells[0])
         if not name:
@@ -314,8 +339,6 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         got = None
         src_col = None
         expression = None
-        raw_cells = table.get("typed_rows", {}).get(line_no)
-        typed_expression_row = expression_columns and raw_cells is not None
         if vcol is not None and vcol < len(cells):
             voltage = cells[vcol]
             if typed_expression_row and _RAIL_EXPRESSION_RE.fullmatch(voltage):
@@ -364,6 +387,10 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
     n_rows = len([1 for _ln, c in table["rows"] if len(c) >= 2])
     if not cand or not n_rows:
         return []
+    if competing and expression_columns and all(row.get("voltage_conflicts") for row in cand):
+        for row in cand:
+            row.pop("_col")
+        return cand
     if len({c["_col"] for c in cand}) != 1:
         return []
     if len(cand) * 2 < n_rows:
@@ -446,15 +473,21 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
         key = f["rail"]
         if key in by_name:
             prior = by_name[key]
-            if (prior.get("voltage_conflicts") or prior.get("voltage_expression")
-                    or f.get("voltage_expression")):
+            if (prior.get("voltage_conflicts") or f.get("voltage_conflicts")
+                    or prior.get("voltage_expression") or f.get("voltage_expression")):
                 def voltage_claim(row):
                     return {field: row[field] for field in (
                         "voltage_v", "voltage_expression", "reference_net", "evidence")
                             if field in row}
 
-                if prior.get("voltage_conflicts"):
-                    prior["voltage_conflicts"].append(voltage_claim(f))
+                if prior.get("voltage_conflicts") or f.get("voltage_conflicts"):
+                    prior["voltage_conflicts"] = (
+                        (prior.get("voltage_conflicts") or [voltage_claim(prior)])
+                        + (f.get("voltage_conflicts") or [voltage_claim(f)])
+                    )
+                    prior["voltage_v"] = None
+                    prior.pop("voltage_expression", None)
+                    prior.pop("reference_net", None)
                 elif (prior.get("voltage_v"), prior.get("voltage_expression")) != (
                         f.get("voltage_v"), f.get("voltage_expression")):
                     prior["voltage_conflicts"] = [voltage_claim(prior), voltage_claim(f)]
