@@ -132,7 +132,7 @@ def read_source(key, runtime):
         if namespace == "pdk" and container and not _ce.no_container_route():
             result = subprocess.run(
                 _ce.docker_exec_argv(container, "python3", "-c", _CONTAINER_READ, str(root), relative),
-                capture_output=True, timeout=30)
+                capture_output=True)
             if result.returncode:
                 raise ValueError("GEOMETRY_ADMISSION_SOURCE_CHANGED: " + key)
             return result.stdout
@@ -146,7 +146,7 @@ def read_source(key, runtime):
         if not root.is_dir() or not source.is_relative_to(root) or not source.is_file():
             raise ValueError("GEOMETRY_ADMISSION_SOURCE_CHANGED: " + key)
         return source.read_bytes()
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError) as exc:
         raise ValueError("GEOMETRY_ADMISSION_SOURCE_CHANGED: " + key) from exc
 
 

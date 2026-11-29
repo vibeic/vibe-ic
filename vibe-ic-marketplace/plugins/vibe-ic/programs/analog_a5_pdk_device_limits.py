@@ -102,7 +102,7 @@ def _read(path: str, container: Optional[str]) -> Optional[str]:
     """Read a PDK file. It usually lives in the EDA image, not on the host."""
     if container:
         cp = subprocess.run(_ce.docker_exec_argv(container, "cat", path),
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True)
         return cp.stdout if cp.returncode == 0 and cp.stdout else None
     try:
         with open(path) as fh:

@@ -2295,7 +2295,7 @@ def _container_file_text(container: str, path: str) -> Optional[str]:
     """PR-A1 — read a text file from the EDA container (docker exec cat)."""
     try:
         cp = subprocess.run(_cex.docker_exec_argv(container, "cat", path),
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True)
         return cp.stdout if cp.returncode == 0 else None
     except Exception:
         return None
@@ -2368,7 +2368,7 @@ def read_text_or_container_cat(path: str, container: str = ""
     argv = _cex.docker_exec_argv(container, "cat", path)
     try:
         r = subprocess.run(
-            argv, capture_output=True, text=True, timeout=30,
+            argv, capture_output=True, text=True,
             errors="ignore",
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2454,7 +2454,7 @@ print(json.dumps({str(cell.args[0]).strip('"'):
 """
             try:
                 result = subprocess.run(_cex.docker_exec_argv(container, "python3", "-c", query, path),
-                                        capture_output=True, text=True, timeout=120)
+                                        capture_output=True, text=True)
                 if result.returncode:
                     return out
                 for name, pins in json.loads(result.stdout).items():

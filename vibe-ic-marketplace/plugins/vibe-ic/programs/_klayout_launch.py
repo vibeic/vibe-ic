@@ -407,7 +407,7 @@ class ContainerRunner(KLayoutRunner):
     def klayout_bin(self) -> str:
         return "klayout"
 
-    def _exec_bytes(self, *argv: str) -> Optional[bytes]:
+    def _exec_bytes(self, *argv: str, timeout: Optional[int] = None) -> Optional[bytes]:
         """stdout of `argv` run DIRECTLY in the container, or None.
 
         No shell, and above all no LOGIN shell: the image's profile prints
@@ -419,7 +419,7 @@ class ContainerRunner(KLayoutRunner):
         """
         try:
             cp = subprocess.run(_ce.docker_exec_argv(self._c, *argv),
-                                capture_output=True, timeout=120)
+                                capture_output=True, timeout=timeout)
         except (OSError, subprocess.SubprocessError):
             return None
         return cp.stdout if cp.returncode == 0 else None
@@ -460,7 +460,7 @@ class ContainerRunner(KLayoutRunner):
         probe is "not proven", never "proven".
         """
         record: Dict[str, object] = {"guest_tree": str(tree)}
-        real = self._exec_bytes("readlink", "-f", "--", str(tree))
+        real = self._exec_bytes("readlink", "-f", "--", str(tree), timeout=120)
         real_path = real.decode("utf-8", "surrogateescape").strip() if real else ""
         if not real_path.startswith("/"):
             return False, f"{tree} does not resolve inside {self._c}", record
