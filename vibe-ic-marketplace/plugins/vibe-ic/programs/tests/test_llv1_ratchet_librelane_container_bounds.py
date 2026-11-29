@@ -54,12 +54,12 @@ BOUNDED_RUNNER = "run_container"
 #: TOOL_STEPS this is the MEMBER list: the functions that call run_container
 #: must be exactly these, so a site that stops calling it (a respelled argv
 #: run through subprocess.run) is named, not silently dropped from the count.
-PROBES = {"librelane_contract.py": {"image_capability", "resolve_step_configs", "emit_pdn_cfg",
-                                    "flow_segment", "resolve_step_config"},
+PROBES = {"librelane_contract.py": {"image_capability", "emit_pdn_cfg", "flow_segment"},
           "librelane_signoff.py": set(),
           "librelane_postroute_repair.py": {"fork_capability"},
           "analog_a6_librelane_drc.py": {"_image_run", "_capability_controls"}}
-TOOL_STEPS = {"librelane_contract.py": {"run_chain", "_openroad_convert"},
+TOOL_STEPS = {"librelane_contract.py": {"run_chain", "_openroad_convert",
+                                      "resolve_step_configs", "resolve_step_config"},
               "librelane_signoff.py": {"agreement", "run_sta_script"},
               "librelane_postroute_repair.py": set(),
               "analog_a6_librelane_drc.py": set()}
