@@ -345,3 +345,18 @@ def test_same_name_sdc_compares_explicit_rates_exactly(tmp_path, rate, period, c
     if conflict:
         assert record["freq_mhz"] is None
         assert record["source_conflicts"][-1]["period_text"] == period
+
+
+def test_later_equal_frequency_columns_still_conflict(tmp_path):
+    doc = """| Clock Domain | Frequency |
+| --- | --- |
+| core_clk | 20 MHz |
+
+| Clock Domain | Frequency | Freq |
+| --- | --- | --- |
+| core_clk | 20 MHz | 20 MHz |
+"""
+    result = _timing(tmp_path, doc)
+    clock, = result["declared_clock_domains"]
+    assert clock["source_conflict"]
+    assert [row["evidence"]["line"] for row in clock["source_conflicts"]] == [3, 7, 7]

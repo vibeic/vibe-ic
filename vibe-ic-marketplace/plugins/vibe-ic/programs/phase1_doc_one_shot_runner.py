@@ -43856,7 +43856,8 @@ def _apply_declared_timing_rows(project, content, extracted):
                         "evidence": {"file": project_relative_source(spec["source"], project)[0],
                                      "line": spec["line"]},
                     })
-            if len(rates) > 1 or record.get("source_conflict") or sdc_conflicts:
+            if (len(rates) > 1 or any(row.get("source_conflict") for row, _, _ in rows)
+                    or sdc_conflicts):
                 claims = [{key: row[key] for key in
                            ("frequency_text", "freq_mhz", "freq_high_mhz", "evidence")}
                           for row, _, _ in rows]
