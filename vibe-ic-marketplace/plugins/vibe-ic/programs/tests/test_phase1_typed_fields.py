@@ -272,3 +272,36 @@ def test_ambiguous_or_unrelated_arrows_do_not_declare_crossings(tmp_path):
                      if not row.startswith(("| 1 ", "| 2 ", "| 3 ")))
     doc = _emit(tmp_path, producer.gen_l8_timing_waveform, text)
     assert not doc.get("clock_domain_crossings")
+
+
+COMMAND_DETAIL_TABLE = """
+## Commands
+
+| Command | Opcode | Request | Reply | Effect |
+| --- | --- | --- | --- | --- |
+| BLEED_ZONE | 0x76 | 3 bytes | none | Disable valve drive |
+| READ_METER | 0x77 | 1 byte | 4 bytes | Read counter |
+| WRITE_ZONE | 0x78 | variable payload | unspecified | Select target |
+| RESERVED | 0x79 | | | |
+
+BLEED_ZONE is allowed only in service mode.
+"""
+
+
+def test_dispatch_table_types_command_lengths_and_admission(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, COMMAND_DETAIL_TABLE, {})
+    ops = {op["name"]: op for op in doc["opcodes"]}
+    bleed = ops["BLEED_ZONE"]
+    assert (bleed["rx_len"], bleed["tx_len"], bleed["reply_policy"]) == (3, 0, "none")
+    assert (bleed["effect"], bleed["admission_condition"]) == (
+        "Disable valve drive", "service mode")
+    assert (ops["READ_METER"]["rx_len"], ops["READ_METER"]["tx_len"]) == (1, 4)
+    assert [row["hex"] for row in doc["reserved_opcodes"]] == ["0x79"]
+    assert "RESERVED" not in ops
+
+
+def test_unspecified_reply_is_not_replyless(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, COMMAND_DETAIL_TABLE, {})
+    op = next(op for op in doc["opcodes"] if op["name"] == "WRITE_ZONE")
+    assert (op["rx_len"], op["tx_len"]) == ("var", "var")
+    assert "reply_policy" not in op

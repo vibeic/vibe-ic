@@ -77,3 +77,13 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | --- | --- | --- | --- | --- |
 | 1 | sample_ready | clk_meter → clk_valve | two-stage synchronizer | Rising edge |
 | 2 | zone_status | clk_host ↔ clk_valve | handshake | While enabled |
+
+## Service commands
+
+| Command | Opcode | Request | Reply | Effect |
+| --- | --- | --- | --- | --- |
+| BLEED_ZONE | 0x76 | 3 bytes | none | Disable valve drive |
+| READ_METER | 0x77 | 1 byte | 4 bytes | Read counter |
+| RESERVED | 0x79 | | | |
+
+BLEED_ZONE is allowed only in service mode.

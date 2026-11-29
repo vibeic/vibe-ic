@@ -26571,6 +26571,12 @@ _REQUEST_OPCODE = re.compile(r"\bopcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
 _RESPONSE_OPCODE = re.compile(r"\bresponse\s+opcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
 
 
+_COMMAND_BYTE_LENGTH = re.compile(r"(?:(?:fixed|length)\s*[:=]?\s*)?(\d+)\s*(?:-\s*)?bytes?\b", re.I)
+_COMMAND_ADMISSION = re.compile(
+    r"^\s*(?:[-*]\s+)?`?([A-Za-z_]\w*)`?\s+(?:is\s+)?"
+    r"(?:allowed|accepted|admitted)\s+only\s+(?:in|when|if)\s+(.+?)\.?\s*$", re.I)
+
+
 def _declared_command_opcodes(extracted):
     for fname, text in extracted.items():
         if _v1_6_558_is_image_derived_source(fname):
@@ -26578,11 +26584,14 @@ def _declared_command_opcodes(extracted):
         lines = (text or "").splitlines()
         fenced = _v455_fenced(lines)
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        admission = {}
         for index, line in enumerate(lines):
             if fenced[index] or "|" in line:
                 continue
             for match in _EXPLICIT_COMMAND_OPCODE.finditer(line):
-                yield match["name"], match["hex"], None, f"{source}:line {index + 1}"
+                yield match["name"], match["hex"], None, f"{source}:line {index + 1}", {}
+            if match := _COMMAND_ADMISSION.fullmatch(line):
+                admission[match[1].upper()] = match[2]
         for index, row in _declared_pipe_rows(lines, fenced):
             name = row.get("command") or row.get("command name") or row.get("mnemonic")
             if not name:
@@ -26593,12 +26602,28 @@ def _declared_command_opcodes(extracted):
             elif not re.fullmatch(r"[A-Za-z_]\w*", name):
                 continue
             body = " ".join(value for key, value in row.items()
-                            if key in {"command", "description", "request", "encoding", "response"})
+                            if key in {"command", "description", "request", "encoding", "response", "reply"})
             response = _RESPONSE_OPCODE.search(body)
             request = _REQUEST_OPCODE.search(_RESPONSE_OPCODE.sub("", body))
             key = row.get("opcode") or (inline["hex"] if inline else request[1] if request else None)
             if key and re.fullmatch(r"0x[0-9a-f]{1,2}", key, re.I):
-                yield name.upper(), key, response[1] if response else None, f"{source}:line {index + 1}"
+                fields = {}
+                request_text = row.get("request length") or row.get("request") or ""
+                reply = row.get("reply length") or row.get("reply") or row.get("response") or ""
+                if length := _COMMAND_BYTE_LENGTH.match(request_text):
+                    fields["rx_len"] = int(length[1])
+                if length := _COMMAND_BYTE_LENGTH.match(reply):
+                    fields["tx_len"] = int(length[1])
+                if re.fullmatch(r"(?:none|no\s+(?:reply|response)|replyless)", reply, re.I):
+                    fields.update(tx_len=0, reply_policy="none")
+                if effect := row.get("effect"):
+                    fields["effect"] = effect
+                if condition := row.get("admission") or admission.get(name.upper()):
+                    fields["admission_condition"] = condition
+                if name.casefold() == "reserved":
+                    fields["reserved"] = True
+                yield (name.upper(), key, response[1] if response else None,
+                       f"{source}:line {index + 1}", fields)
 
 
 def _declared_packet_formats(extracted, opcodes):
@@ -26962,19 +26987,28 @@ def gen_l3_cmd_protocol(project: Path,
                     ev.append({"literal": f"{key} {name}",
                                "label": "opcode declaration"})
 
-    for name, literal, response, source in _declared_command_opcodes(extracted):
+    reserved_opcodes = {}
+    for name, literal, response, source, fields in _declared_command_opcodes(extracted):
         key = f"0x{int(literal, 16):02X}"
+        if fields.get("reserved"):
+            reserved_opcodes.setdefault(key, {"hex": key, "evidence": source})
+            continue
         if key in seen_opcodes:
             for op in opcodes:
-                if response and op["hex"] == key and op["name"] == name:
-                    op["response_opcode_hex"] = f"0x{int(response, 16):02X}"
+                if op["hex"] == key and op["name"] == name:
+                    op.update(fields)
+                    if response:
+                        op["response_opcode_hex"] = f"0x{int(response, 16):02X}"
             continue
         seen_opcodes.add(key)
         opcodes.append({
             "hex": key, "name": name, "rx_len": "var", "tx_len": "var",
             "response_opcode_hex": f"0x{int(response, 16):02X}" if response else None,
-            "pre_wake_allowed": False, "evidence": source,
+            "pre_wake_allowed": False, "evidence": source, **fields,
         })
+    if reserved_opcodes:
+        opcodes = [op for op in opcodes if not (
+            op["hex"] in reserved_opcodes and op["name"] == "RESERVED")]
 
     # Strategy 3 (v1.6.115 / #36 Bug 8): SD-spec CMD table picker.
     # Lines like ``CMD0 - Reset`` / ``ACMD41 - SD_SEND_OP_COND`` /
@@ -27667,6 +27701,7 @@ def gen_l3_cmd_protocol(project: Path,
         "ic_name": ic_name,
         "opcodes": enriched_opcodes,
         **({"packet_formats": packet_formats} if packet_formats else {}),
+        **({"reserved_opcodes": list(reserved_opcodes.values())} if reserved_opcodes else {}),
         "no_opcodes_in_input": no_opcodes_in_input,
         # v1.6.130 (#51 Fix 1) — placeholder-content visibility.
         "placeholder_opcode_count": placeholder_opcode_count,
