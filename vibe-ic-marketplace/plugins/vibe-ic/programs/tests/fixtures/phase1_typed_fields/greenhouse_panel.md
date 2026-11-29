@@ -115,3 +115,19 @@ Total frame size is 3 bytes.
 | Byte interval | Field |
 | --- | --- |
 | Byte 3 | comparison checksum |
+
+## SET_BRIGHTNESS lifecycle
+
+- Apply: At the next valid latch pulse.
+- Precedence: A shutdown request takes priority.
+- Preserve: Already latched channel addresses.
+- Ownership: Transfer on the latch acknowledgement.
+- Range: Only channels enabled by the current mask.
+
+## READ_LIGHT lifecycle
+
+- Allocate: Reserve a sample ID before asserting the ready signal.
+
+### Worked example
+
+- Preserve: A hypothetical debug counter.

@@ -920,3 +920,18 @@ def test_named_spi_framing_binds_shared_request_and_scoped_refusal(tmp_path):
     assert [(row["name"], row["byte_offset"], row["bytes"]) for row in packet["fields"]] == [
         ("command", 0, 1), ("arguments", 1, 2),
     ]
+
+
+def test_named_command_lifecycle_carries_only_its_current_scoped_rules(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, spec, {})
+    commands = {row["name"]: row for row in doc["opcodes"]}
+    assert [(row["kind"], row["condition"]) for row in commands["SET_BRIGHTNESS"]["lifecycle"]] == [
+        ("apply", "At the next valid latch pulse."),
+        ("precedence", "A shutdown request takes priority."),
+        ("preserve", "Already latched channel addresses."),
+        ("ownership", "Transfer on the latch acknowledgement."),
+        ("range", "Only channels enabled by the current mask."),
+    ]
+    assert [row["kind"] for row in commands["READ_LIGHT"]["lifecycle"]] == ["allocate"]
+    assert "lifecycle" not in commands["READ_LOG"]

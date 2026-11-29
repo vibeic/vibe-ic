@@ -26666,22 +26666,41 @@ def _declared_command_opcodes(extracted):
         lines = (text or "").splitlines()
         fenced = _v455_fenced(lines)
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
-        admission, refusal = {}, {}
+        admission, refusal, lifecycle = {}, {}, {}
+        lifecycle_owner = None
         offsets = [0]
         for raw in text.splitlines(keepends=True):
             offsets.append(offsets[-1] + len(raw))
         for index, line in enumerate(lines):
-            if (fenced[index] or "|" in line
-                    or not _issue3234_position_is_current(text, offsets[index])):
+            if fenced[index] or "|" in line:
                 continue
-            for match in _EXPLICIT_COMMAND_OPCODE.finditer(line):
-                yield match["name"], match["hex"], None, f"{source}:line {index + 1}", {}
-            if match := _COMMAND_ADMISSION.fullmatch(line):
-                admission[match[1].upper()] = match[2]
-            if match := _COMMAND_REFUSAL.fullmatch(line):
-                refusal[match[1].upper()] = match[2]
-            if match := _RESERVED_COMMAND.fullmatch(line):
-                yield "RESERVED", match[1], None, f"{source}:line {index + 1}", {"reserved": True}
+            if re.match(r"^\s*#{1,6}\s+", line):
+                heading = re.fullmatch(r"\s*#{1,6}\s+`?([A-Za-z_]\w*)`?\s+lifecycle\s*", line, re.I)
+                lifecycle_owner = heading[1].upper() if heading else None
+                continue
+            reference = f"{source}:line {index + 1}"
+            declarations = list(_EXPLICIT_COMMAND_OPCODE.finditer(line))
+            accepted = _COMMAND_ADMISSION.fullmatch(line)
+            rejected = _COMMAND_REFUSAL.fullmatch(line)
+            reserved = _RESERVED_COMMAND.fullmatch(line)
+            rule = re.fullmatch(
+                r"\s*[-*]\s+(Apply|Precedence|Preserve|Ownership|Range|Allocate)\s*:\s*(.+)",
+                line, re.I) if lifecycle_owner else None
+            if not (declarations or accepted or rejected or reserved or rule):
+                continue
+            if not _issue3234_position_is_current(text, offsets[index]):
+                continue
+            for match in declarations:
+                yield match["name"], match["hex"], None, reference, {}
+            if accepted:
+                admission[accepted[1].upper()] = accepted[2]
+            if rejected:
+                refusal[rejected[1].upper()] = rejected[2]
+            if reserved:
+                yield "RESERVED", reserved[1], None, reference, {"reserved": True}
+            if rule:
+                lifecycle.setdefault(lifecycle_owner, []).append({
+                    "kind": rule[1].lower(), "condition": rule[2].strip(), "evidence": reference})
         for index, row in _declared_pipe_rows(lines, fenced):
             name = row.get("command") or row.get("command name") or row.get("mnemonic")
             if not name:
@@ -26715,6 +26734,8 @@ def _declared_command_opcodes(extracted):
                     fields["admission_condition"] = condition
                 if condition := row.get("refusal condition") or refusal.get(name.upper()):
                     fields["refusal_condition"] = condition
+                if rules := lifecycle.get(name.upper()):
+                    fields["lifecycle"] = rules
                 if name.casefold() == "reserved":
                     fields["reserved"] = True
                 yield (name.upper(), key, response[1] if response else None,
