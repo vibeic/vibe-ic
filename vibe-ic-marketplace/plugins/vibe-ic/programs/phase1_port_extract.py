@@ -550,6 +550,8 @@ def extract_code_block_ports(text: str, *, hdl_only: bool = False) -> List[Dict[
                 out.append({
                     "name": prt.name, "dir": prt.direction, "width": prt.width,
                     "width_cell": "",
+                    **({"width_symbolic": m.group(2).strip()}
+                       if prt.width == WIDTH_UNKNOWN and m.group(2) else {}),
                     "source": "verilog_code_region",
                     "source_line": line,
                     # the declaration IS the best description this shape has,
