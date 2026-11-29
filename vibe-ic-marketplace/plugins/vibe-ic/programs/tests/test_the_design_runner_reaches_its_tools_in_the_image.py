@@ -104,7 +104,7 @@ def test_no_exec_or_cp_site_builds_its_own_docker_argv():
     they are named here so a new one cannot be added silently."""
     src = (PROGRAMS / "design_one_shot_runner.py").read_text()
     tree = ast.parse(src)
-    owners = {"_docker_cp", "_docker_exec_argv_with_deadline",
+    owners = {"_docker_cp",
               "_container_mounts", "_container_image_id",
               "_run_stage_in_mounted_image"}
     stray = []
@@ -227,13 +227,20 @@ def test_only_the_declared_containers_prefix_is_stripped(cex):
 # The route must not lose what the container route had
 # --------------------------------------------------------------------------
 
-def test_a_local_tool_still_gets_its_own_deadline():
-    """The orphan this guard prevents is not a container phenomenon: a host
-    `subprocess.run` timeout kills the shell and leaves the tool running."""
+def test_a_local_tool_shell_keeps_its_original_command(monkeypatch):
+    import _watchdog as watchdog
+
     d = _load("design_one_shot_runner")
-    out = d._docker_exec_argv_with_deadline(["bash", "-lc", "yosys -p x"], 30)
-    assert out[:2] == ["bash", "-lc"]
-    assert out[2] != "yosys -p x", "the script was not given a deadline"
+    seen = []
+
+    def supervise(argv, **options):
+        seen.append((argv, options["stall_grace_s"]))
+        return watchdog.SupervisedResult(0, "", "", "natural")
+
+    monkeypatch.setattr(watchdog, "run_host_supervised", supervise)
+    argv = ["bash", "-lc", "yosys -p x"]
+    assert d._run(argv, timeout=30) == (0, "", "")
+    assert seen == [(argv, 30)]
 
 
 def test_in_the_image_every_path_is_reachable(monkeypatch, cex):
