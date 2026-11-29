@@ -152,7 +152,8 @@ def _substitute_vars(text: str, variables: Dict[str, str]) -> str:
 
 
 def collect_create_clocks(project: Path,
-                          extra_dirs: Optional[List[Path]] = None) -> List[Dict]:
+                          extra_dirs: Optional[List[Path]] = None, *,
+                          include_period_text: bool = False) -> List[Dict]:
     """Return every ``create_clock`` directive found in the staged SDC
     files as ``{period_ns, port_name, name, source}``.
 
@@ -160,7 +161,8 @@ def collect_create_clocks(project: Path,
     same file) referenced via ``$var`` / ``${var}`` are substituted
     before parsing, so OpenROAD-flow-scripts-style constraint files
     (``-period $clk_period ... [get_ports $clk_port_name]``) resolve
-    to their literal values, not just hand-written literal SDCs."""
+    to their literal values, not just hand-written literal SDCs.
+    With include_period_text, return the exact period token and source line."""
     out: List[Dict] = []
     for sdc in collect_sdc_files(project, extra_dirs=extra_dirs):
         try:
@@ -170,18 +172,21 @@ def collect_create_clocks(project: Path,
         out.extend({"period_ns": clock["period_ns"],
                     "port_name": clock["port_name"], "name": clock["name"],
                     "source": str(sdc)}
-                   for clock in create_clocks_in_text(text)
+                   | ({"period_text": clock["period_text"], "line": clock["line"]}
+                      if include_period_text else {})
+                   for clock in create_clocks_in_text(text, include_period_text=include_period_text)
                    if clock["period_ns"] is not None)
     return out
 
 
-def create_clocks_in_text(text: str) -> List[Dict]:
+def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> List[Dict]:
     """Every ``create_clock`` line of ONE SDC text, Tcl ``$var`` references
     substituted, as ``{period_ns, port_name, name, line}``. ``period_ns`` is
     ``None`` when the line states no literal period this grammar can read (an
     ``[expr ...]``, an unset variable): the caller decides whether that is a
     skip or a refusal, never this reader. The number is in the SDC's own time
-    unit; nothing here converts it."""
+    unit; nothing here converts it. With include_period_text, require a literal
+    command and retain the numeric token before float conversion."""
     variables = _collect_tcl_vars(text)
     out: List[Dict] = []
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -189,6 +194,11 @@ def create_clocks_in_text(text: str) -> List[Dict]:
             continue
         resolved = _substitute_vars(line, variables) if variables else line
         mp = _PERIOD_RE.search(resolved)
+        if include_period_text and (
+            not re.match(r"^\s*create_clock\s", resolved, re.I)
+            or (mp and resolved[mp.end():mp.end() + 1].strip())
+        ):
+            continue
         try:
             period_ns = float(mp.group(1)) if mp else None
         except ValueError:
@@ -200,7 +210,7 @@ def create_clocks_in_text(text: str) -> List[Dict]:
             "port_name": mport.group(1) if mport else None,
             "name": mname.group(1) if mname else None,
             "line": lineno,
-        })
+        } | ({"period_text": mp[1] if mp else None} if include_period_text else {}))
     return out
 
 

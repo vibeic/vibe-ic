@@ -43705,6 +43705,171 @@ def _declared_clock_groups(extracted: Dict[str, str], refusals=None) -> List[dic
     return groups
 
 
+_DECLARED_CLOCK_RATE = re.compile(
+    r"(?:(up to|at most|nominal)\s+)?([0-9]+(?:\.[0-9]+)?)\s*([kMG]?Hz)", re.I)
+
+
+_TIMING_EXCLUDED = {"reserved", "unused", "nc", "disabled", "unassigned"}
+_CDC_METHODS = {
+    "two-flop synchroniser", "two-flop synchronizer",
+    "three-flop synchroniser", "three-flop synchronizer",
+    "gray counter", "grey counter", "handshake", "quasi-static",
+    "async fifo", "asynchronous fifo", "pulse synchronizer", "pulse synchroniser",
+}
+
+
+_DECLARED_TIMING_ROLES = {
+    "clock domain": "domain", "clock name": "domain", "freq": "frequency",
+    "clock source": "source", "source domain": "from domain",
+    "destination domain": "to domain", "synchronizer": "method",
+    "synchroniser": "method", "set by": "register", "controlling register": "register",
+}
+_CLOCK_COLUMNS = {"domain", "frequency", "source", "status"}
+_CDC_COLUMNS = {"signal", "from domain", "to domain", "method"}
+_EVENT_COLUMNS = {"event", "tick", "signal", "register"}
+
+
+def _declared_clock_rate(frequency):
+    import math
+    from decimal import Decimal
+    from fractions import Fraction
+
+    rate = _DECLARED_CLOCK_RATE.fullmatch(frequency)
+    if not rate:
+        return None
+    qualifier, value, unit = rate.groups()
+    scale = {"hz": 1, "khz": 1000, "mhz": 1000000, "ghz": 1000000000}[unit.lower()]
+    mhz = float(value) * (scale / 1000000)
+    if not math.isfinite(mhz) or mhz <= 0:
+        return None
+    limit = qualifier and qualifier.lower() in {"up to", "at most"}
+    return (Fraction(Decimal(value)) * scale, bool(limit),
+            {"frequency_text": frequency, "freq_mhz": None if limit else mhz,
+             "freq_high_mhz": mhz if limit else None})
+
+
+def _declared_timing_rows(extracted):
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    def timing_identifier(value):
+        return is_identifier(value or "") and value.lower() not in _TIMING_EXCLUDED
+
+    clocks, crossings, events = [], [], []
+    for filename, text in extracted.items():
+        if not text or _v1_6_345_is_reference_doc_path(filename):
+            continue
+        source = f"input/docs/{filename}"
+        offsets = []
+        position = 0
+        for raw in text.splitlines(keepends=True):
+            offsets.append(position)
+            position += len(raw)
+        for raw_headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).lower() for cell in raw_headers]
+            for line, quote, cells in rows:
+                if not _issue3234_position_is_current(text, offsets[line - 1]):
+                    continue
+                columns = {}
+                for header, cell in zip(headers, cells):
+                    columns.setdefault(_DECLARED_TIMING_ROLES.get(header, header), []).append(cell)
+                roles = columns.keys()
+                if not ({"domain", "frequency"} <= roles <= _CLOCK_COLUMNS
+                        or roles == _CDC_COLUMNS or roles == _EVENT_COLUMNS):
+                    continue
+                if any(len(values) != 1 for key, values in columns.items() if key != "frequency"):
+                    continue
+                original = {key: values[0] for key, values in columns.items() if len(values) == 1}
+                row = {key: typed_cell(value) for key, value in original.items()}
+                if "status" in columns and (len(columns["status"]) != 1 or (
+                        original["status"] and row["status"].lower() not in {"active", "selected", "required"})):
+                    continue
+                evidence = {"file": source, "line": line,
+                            "matched_substring": quote.strip()}
+                name = row.get("domain")
+                if timing_identifier(name):
+                    rates = [_declared_clock_rate(typed_cell(cell)) for cell in columns["frequency"]]
+                    if any(rate is None for rate in rates):
+                        continue
+                    for hz, limit, rate in rates:
+                        clock = {"name": name, "role": "clock_domain", **rate, "evidence": evidence}
+                        if len(rates) > 1:
+                            clock["source_conflict"] = True
+                        if original.get("source"):
+                            clock["source_text"] = original["source"]
+                        clocks.append((clock, hz, limit))
+                signal = row.get("signal")
+                start = row.get("from domain")
+                end = row.get("to domain")
+                method = row.get("method")
+                if (all(timing_identifier(value) for value in (signal, start, end))
+                        and (method or "").lower() in _CDC_METHODS):
+                    crossings.append({"signal": signal, "from_domain": start, "to_domain": end,
+                                      "method": method, "evidence": evidence})
+                event = row.get("event")
+                register = row.get("register")
+                tick = re.fullmatch(r"([1-9][0-9]*)(?:\s+ticks?)?", row.get("tick") or "", re.I)
+                if (all(timing_identifier(value) for value in (event, signal, register))
+                        and tick):
+                    try:
+                        tick_value = int(tick[1])
+                    except ValueError:
+                        continue
+                    events.append({"name": event, "signal": signal, "register": register,
+                                   "tick": tick_value, "evidence": evidence})
+    return clocks, crossings, events
+
+
+def _apply_declared_timing_rows(project, content, extracted):
+    clocks, crossings, events = _declared_timing_rows(extracted)
+    if clocks:
+        import math
+        from decimal import Decimal
+        from fractions import Fraction
+
+        by_name = {}
+        for row, hz, limit in clocks:
+            by_name.setdefault(row["name"].lower(), []).append((row, hz, limit))
+        sdc_by_name = {}
+        for spec in _sdc.collect_create_clocks(project, include_period_text=True):
+            name = spec["name"] or spec["port_name"]
+            if name and math.isfinite(spec["period_ns"]) and spec["period_ns"] > 0:
+                sdc_by_name.setdefault(name.lower(), []).append(spec)
+        named = []
+        for name, rows in by_name.items():
+            record = rows[0][0].copy()
+            rates = {(hz, limit) for _, hz, limit in rows}
+            sdc_conflicts = []
+            for spec in sdc_by_name.get(name, ()):
+                period = spec["period_ns"]
+                period_text = spec["period_text"]
+                sdc_hz = 10**9 / Fraction(Decimal(period_text))
+                if any(sdc_hz > hz if limit else sdc_hz != hz for hz, limit in rates):
+                    # Retain the literal when the reciprocal exceeds float range.
+                    try:
+                        sdc_mhz = float(sdc_hz / 10**6)
+                    except OverflowError:
+                        sdc_mhz = None
+                    sdc_conflicts.append({
+                        "freq_mhz": sdc_mhz, "period_ns": period,
+                        "period_text": period_text,
+                        "evidence": {"file": project_relative_source(spec["source"], project)[0],
+                                     "line": spec["line"]},
+                    })
+            if len(rates) > 1 or record.get("source_conflict") or sdc_conflicts:
+                claims = [{key: row[key] for key in
+                           ("frequency_text", "freq_mhz", "freq_high_mhz", "evidence")}
+                          for row, _, _ in rows]
+                record.update(source_conflict=True, source_conflicts=claims + sdc_conflicts,
+                              freq_mhz=None, freq_high_mhz=None)
+            named.append(record)
+        content["declared_clock_domains"] = named
+    if crossings:
+        content["clock_domain_crossings"] = crossings
+    if events:
+        content["timing_events"] = events
+
+
 def _structured_connectivity(extracted):
     import phase1_declared_connectivity as declared
     return declared.project(extracted, _issue3234_position_is_current)
@@ -47739,6 +47904,7 @@ def gen_l8_timing_waveform(project: Path,
     _v2089_extract_target_recommendations(
         project, extracted, content, evidence)
 
+    _apply_declared_timing_rows(project, content, extracted)
     _apply_declared_por_reset_strategy(content, extracted)
     _apply_structured_clock_groups(content, extracted)
     return _write_l_doc(project, "L8_RTL_CONSTANTS", content, evidence)
@@ -49151,6 +49317,7 @@ def gen_l8_timing_waveform_doc(project: Path,
         content["timing_groups"] = timing_groups
         if sd is not None:
             content["symbol_directionality"] = sd
+    _apply_declared_timing_rows(project, content, extracted)
     _apply_declared_por_reset_strategy(content, extracted)
     _apply_structured_clock_groups(content, extracted)
     return _write_l_doc(project, "L8_TIMING_WAVEFORM", content, evidence)
@@ -66441,6 +66608,10 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
         changed = (json.dumps(l9["clock_domains"], sort_keys=True)
                    != before_domains) or changed
     conflicts: List[Dict[str, Any]] = []
+    declarations = (l8 or {}).get("declared_clock_domains")
+    if declarations and declarations != l9.get("declared_clock_domains"):
+        l9["declared_clock_domains"] = declarations
+        changed = True
     l8_cds = (l8 or {}).get("clock_domains") or []
     if isinstance(l8_cds, list) and l8_cds:
         existing = l9.get("clock_domains")

@@ -1,0 +1,347 @@
+import json
+from pathlib import Path
+
+import pytest
+
+import clock_target_provenance
+import l8_doc_clock_freq_synth as clock_freq
+import phase1_doc_one_shot_runner as producer
+
+
+def _timing(project, text):
+    path = producer.gen_l8_timing_waveform(project, {"spec.md": text}).path
+    return json.loads(path.read_text())
+
+
+def test_same_domain_conflict_preserves_both_rates(tmp_path):
+    fixture = Path(__file__).parent / "fixtures" / "phase1_clock_conflict.md"
+    l8 = _timing(tmp_path, fixture.read_text())
+    domain, = [row for row in l8["declared_clock_domains"] if row["name"] == "core_clk"]
+    claims = domain["source_conflicts"]
+    assert len(claims) == 2
+    assert {row["freq_mhz"] for row in claims} == {20, 40}
+    assert domain["source_conflict"] and domain["freq_mhz"] is None
+    assert not domain.get("period_ns")
+
+
+def test_conflicted_domain_does_not_turn_another_clock_into_the_global_target(tmp_path, monkeypatch):
+    text = """# Timing
+
+## Clock domains
+
+| Domain | Frequency |
+| --- | --- |
+| fabric_clk | 3 MHz |
+| FABRIC_CLK | 9 MHz |
+| link_clk | 7 MHz |
+"""
+    l8 = _timing(tmp_path, text)
+    assert any(row.get("source_conflict") for row in l8["declared_clock_domains"])
+    assert any(row.get("freq_mhz") == 7 for row in l8["declared_clock_domains"])
+
+    candidate = clock_target_provenance.resolve(tmp_path)
+    monkeypatch.setattr(producer, "_apply_declared_timing_rows", lambda *args: None)
+    _timing(tmp_path, text)
+    assert candidate == clock_target_provenance.resolve(tmp_path)
+
+
+def test_carries_all_named_clock_cdc_and_event_rows(tmp_path):
+    l8 = _timing(tmp_path, """# Serial peripheral
+
+## Clock domains
+
+| Domain | Frequency | Source |
+|---|---|---|
+| clk_sys | 12 MHz | crystal on XTAL_IN |
+| clk_spi | up to 8 MHz | host SCLK pad |
+| clk_strobe | 750 kHz | clk_sys divided by 16 |
+
+## Clock crossings
+
+| Signal | From domain | To domain | Method |
+|---|---|---|---|
+| cmd_valid | clk_spi | clk_sys | two-flop synchroniser |
+
+## Strobe step timing
+
+| Event | Tick | Signal | Set by |
+|---|---|---|---|
+| latch_pulse | 4 | LATCH_N | LINE_LEN |
+| strobe_on | 16 | STROBE_N | HEAT_CTRL |
+""")
+    clocks = {row["name"]: row for row in l8["declared_clock_domains"]}
+    assert clocks["clk_sys"]["freq_mhz"] == 12
+    assert clocks["clk_spi"]["freq_high_mhz"] == 8
+    assert clocks["clk_spi"]["freq_mhz"] is None
+    assert clocks["clk_strobe"]["freq_mhz"] == 0.75
+    crossing, = l8["clock_domain_crossings"]
+    assert (crossing["signal"], crossing["from_domain"], crossing["to_domain"]) == (
+        "cmd_valid", "clk_spi", "clk_sys")
+    assert [(x["name"], x["tick"]) for x in l8["timing_events"]] == [
+        ("latch_pulse", 4), ("strobe_on", 16)]
+
+
+def test_excluded_rows_do_not_create_clock_crossing_or_timing_event():
+    clocks, crossings, events = producer._declared_timing_rows({"spec.md": """
+| Domain | Frequency | Status |
+|---|---|---|
+| core_clk | 20 MHz | selected |
+| debug_clk | 30 MHz | Do not implement |
+| test_clk | 40 MHz | Reserved |
+
+| Signal | From domain | To domain | Method |
+|---|---|---|---|
+| diag | slow | fast | do not synchronize |
+
+| Event | Tick | Signal | Register | Condition |
+|---|---|---|---|---|
+| pulse | 3 | irq | CTRL | must not trigger |
+"""})
+    assert [row["name"] for row, _, _ in clocks] == ["core_clk"]
+    assert crossings == events == []
+
+
+@pytest.mark.parametrize("text", [
+    "The clock frequency is 20 MHz.",
+    "The debug clock must never be 40 MHz.",
+    "core_clk runs up to 30 MHz.",
+    "The test clock is reserved.",
+    "Synchronize cmd_valid using a two-flop synchronizer.",
+    "Do not synchronize diagnostics.",
+    "Enable irq at tick 3.",
+    "The signal should not transition on tick 4.",
+    "CTRL selects the 8 MHz clock source.",
+    "Use the nominal 12 MHz oscillator.",
+])
+def test_prose_creates_no_new_typed_timing_rows(text):
+    assert producer._declared_timing_rows({"spec.md": "# Timing notes\n\n" + text}) == ([], [], [])
+
+
+@pytest.mark.parametrize("table", [
+    "| Domain | Frequency |\n|---|---|\n| Reserved | 30 MHz |",
+    "| Domain | Frequency |\n|---|---|\n| NC | 30 MHz |",
+    "| Domain | Frequency |\n|---|---|\n| clk | 2 cycles |",
+    "| Domain | Frequency |\n|---|---|\n| clk | not 30 MHz |",
+    "| Domain | Frequency |\n|---|---|\n| `clk | 30 MHz` |",
+    "| Domain | Frequency | Status |\n|---|---|---|\n| clk | 30 MHz | Disabled |",
+    "| Signal | From domain | To domain | Method |\n|---|---|---|---|\n| data | old clk | new_clk | handshake |",
+    "| Signal | From domain | To domain | Method |\n|---|---|---|---|\n| data | old_clk | new_clk | no handshake |",
+    "| Event | Tick | Signal | Register |\n|---|---|---|---|\n| irq | 3 ms | line | CTRL |",
+    "| Event | Tick | Signal | Register |\n|---|---|---|---|\n| irq | 3 | not supplied | CTRL |",
+    "| Event | Tick | Signal | Register |\n|---|---|---|---|\n| irq | 3 | line | reserved |",
+])
+def test_clock_and_event_columns_use_closed_grammar(table):
+    assert producer._declared_timing_rows({"spec.md": "# Timing\n\n" + table}) == ([], [], [])
+
+
+@pytest.mark.parametrize("rates", ["| core_clk | up to 40 MHz |",
+                                   "| core_clk | 20 MHz |\n| core_clk | 40 MHz |"])
+def test_document_frequency_fill_cannot_resolve_ceiling_or_conflict(tmp_path, rates):
+    text = "# Timing\n\n| Domain | Frequency |\n|---|---|\n" + rates
+    project = tmp_path
+    l8 = _timing(project, text)
+    clock_freq._apply(project, {"bindings": [{
+        "clock": "core_clk", "freq_hz": 40_000_000, "freq_mhz": 40,
+        "period_ns": 25, "physical_target_status": "DECLARED", "file": "spec.md",
+        "line": 5, "matched_text": "40 MHz", "row": rates,
+    }]})
+    updated = json.loads((project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").read_text())
+    assert updated["declared_clock_domains"] == l8["declared_clock_domains"]
+
+
+def test_timing_columns_normalize_complete_code_spans_and_keep_source_text():
+    clocks, crossings, events = producer._declared_timing_rows({"spec.md": """
+| Domain | Frequency | Source | Status |
+|---|---|---|---|
+| ` clk_ok ` | ` 12 MHz ` | **crystal oscillator** | required |
+| clk_bad | 20 MHz | main oscillator | `reserved |
+
+| Event | Tick | Signal | Register | Condition |
+|---|---|---|---|---|
+| pulse | 3 | irq | CTRL | `must not trigger |
+"""})
+    (clock, _, _), = clocks
+    assert clock["name"] == "clk_ok" and clock["freq_mhz"] == 12
+    assert clock["source_text"] == "**crystal oscillator**"
+    assert crossings == events == []
+
+
+def test_markup_in_frequency_cell_creates_no_typed_rate():
+    clocks, _, _ = producer._declared_timing_rows({"spec.md": """
+| Domain | Frequency |
+|---|---|
+| clk | 12 MHz _nominal_ |
+"""})
+    assert clocks == []
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("_X_", []), ("*X*", []), ("__X__", []), ("~X~", []), ("_X", []),
+    ("X_Y", ["X_Y"]), ("X_Y[3:0]", []),
+    ("X__Y__Z", ["X__Y__Z"]),
+])
+def test_timing_table_names_use_identifier_grammar(name, expected):
+    clocks, crossings, events = producer._declared_timing_rows({"spec.md": f"""
+| Domain | Frequency |
+|---|---|
+| {name} | 30 MHz |
+
+| Signal | From domain | To domain | Method |
+|---|---|---|---|
+| data | {name} | fast | handshake |
+
+| Event | Tick | Signal | Register |
+|---|---|---|---|
+| {name} | 3 | irq | CTRL |
+"""})
+    assert [row["name"] for row, _, _ in clocks] == expected
+    assert [row["from_domain"] for row in crossings] == expected
+    assert [row["name"] for row in events] == expected
+
+
+@pytest.mark.parametrize("table", [
+    "| Domain | Frequency |\n|---|---|\n| fabric_clk[5:2] | 3 MHz |",
+    "| Signal | From domain | To domain | Method |\n|---|---|---|---|\n"
+    "| sample[4] | fabric_clk | link_clk | async fifo |",
+    "| Event | Tick | Signal | Register |\n|---|---|---|---|\n"
+    "| launch | 2 | valid[5:0] | CONFIG |",
+])
+def test_range_suffix_is_not_a_timing_name(table):
+    assert producer._declared_timing_rows({"spec.md": table}) == ([], [], [])
+
+
+@pytest.mark.parametrize(("prefix", "separator", "suffix"), [
+    ("<!--\n", "|---|---|---|---|", "\n-->"),
+    ("", "|---|---|", ""),
+    ("```markdown\n", "|---|---|---|---|", "\n```"),
+    ("````markdown\n```\n", "|---|---|---|---|", "\n````"),
+    ("~~~~md\n~~~~still literal\n", "|---|---|---|---|", "\n~~~~"),
+    ("<pre>\n", "|---|---|---|---|", "\n</pre>"),
+    ("", "|===|===|===|===|", ""),
+])
+def test_crossing_requires_a_visible_well_formed_table(prefix, separator, suffix):
+    table = (f"{prefix}| Signal | From domain | To domain | Method |\n"
+             f"{separator}\n| valid | fast_clk | slow_clk | async fifo |{suffix}")
+    assert producer._declared_timing_rows({"spec.md": table}) == ([], [], [])
+
+
+@pytest.mark.parametrize(("header", "separator", "rows", "rates"), [
+    ("Domain | Frequency", "--- | ---", "| fabric_clk | 3 MHz |\n| FABRIC_CLK | 9 MHz |", {3, 9}),
+    ("Domain | Frequency | Freq", "--- | --- | ---", "| fabric_clk | 4 MHz | 9 MHz |", {4, 9}),
+    ("Domain | Frequency | Frequency", "--- | --- | ---", "| fabric_clk | 4 MHz | 9 MHz |", {4, 9}),
+])
+def test_clock_conflict_is_preserved_in_l8_and_l9(tmp_path, header, separator, rows, rates):
+    text = f"## Clock domains\n\n| {header} |\n| {separator} |\n{rows}\n"
+    l8 = _timing(tmp_path, text)
+    l9_path = producer._write_l_doc(
+        tmp_path, "L9_INTEGRATION_SPEC", {"clock_domains": [
+            {"name": "fabric_clk", "freq_mhz": min(rates)},
+        ]}, {}).path
+    producer._post_emit_mirror_clock_resets_to_l9_v1_6_311(tmp_path)
+    l9 = json.loads(l9_path.read_text())
+    for document in (l8, l9):
+        record, = [row for row in document["declared_clock_domains"]
+                   if row["name"].lower() == "fabric_clk"]
+        assert record["source_conflict"] is True
+        assert record["freq_mhz"] is None and not record.get("period_ns")
+        assert {claim["freq_mhz"] for claim in record["source_conflicts"]} == rates
+        assert all(claim["evidence"]["matched_substring"] for claim in record["source_conflicts"])
+
+
+@pytest.mark.parametrize("qualifier", ["Condition", "Mode", "Notes"])
+def test_qualified_clock_does_not_supply_an_operating_rate(tmp_path, qualifier):
+    text = (f"## Clock domains\n\n| Domain | Frequency | {qualifier} |\n"
+            "|---|---|---|\n| fabric_clk | 4 MHz | Only in standby |")
+    assert producer._declared_timing_rows({"spec.md": text}) == ([], [], [])
+    l8 = _timing(tmp_path, text)
+    assert not l8.get("clock_mhz")
+    assert all(row["name"] != "fabric_clk" for row in l8["clock_domains"])
+
+
+def test_long_timing_numbers_have_no_parser_digit_cap():
+    text = """| Domain | Frequency |
+|---|---|
+| fabric_clk | 1.123456789012345 MHz |
+
+| Event | Tick | Signal | Register |
+|---|---|---|---|
+| launch | 1000000000 | valid | CONFIG |
+"""
+    clocks, _, events = producer._declared_timing_rows({"spec.md": text})
+    assert clocks[0][0]["freq_mhz"] == 1.123456789012345
+    assert events[0]["tick"] == 1000000000
+    huge = "9" * 5000
+    assert producer._declared_timing_rows(
+        {"spec.md": text.replace("1.123456789012345", huge).replace("1000000000", huge)}
+    ) == ([], [], [])
+
+
+@pytest.mark.parametrize("header, row", [
+    ("Domain | Frequency | Applies when", "sensor_clk | 5 MHz | Factory test only"),
+    ("Domain | Frequency | Condition", "sensor_clk | 5 MHz |"),
+    ("Domain | Frequency | Freq", "sensor_clk | _7 MHz_ | gibberish"),
+    ("Domain | Frequency | Freq", "sensor_clk | 7 MHz | gibberish"),
+    ("Signal | From domain | To domain | Method | Remarks", "valid | a | b | handshake |"),
+    ("Event | Tick | Signal | Register | Mode", "launch | 2 | valid | CONFIG |"),
+])
+def test_invalid_timing_header_or_cell_refuses_the_whole_row(header, row):
+    columns = header.count("|") + 1
+    separator = "|".join(["---"] * columns)
+    text = f"## Timing\n\n| {header} |\n|{separator}|\n| {row} |\n"
+    assert producer._declared_timing_rows({"spec.md": text}) == ([], [], [])
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_indented_code_is_not_a_timing_table(indent):
+    table = ["| Signal | From domain | To domain | Method |", "|---|---|---|---|",
+             "| queue_ready | core_clk | wire_clk | handshake |"]
+    text = "## Clock domains\n\n" + "\n".join(indent + row for row in table)
+    assert producer._declared_timing_rows({"spec.md": text}) == ([], [], [])
+
+
+@pytest.mark.parametrize("name", ["other_clk", "sys_clk"])
+def test_named_table_clock_keeps_main_sdc_values(tmp_path, name):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    (constraints / "timing.sdc").write_text(
+        "create_clock -name sys_clk -period 40.0 [get_ports sys_clk]\n")
+    text = f"## Clock domains\n\n| Domain | Frequency |\n|---|---|\n| {name} | 10 MHz |\n"
+    l8_path = producer.gen_l8_timing_waveform(tmp_path, {"spec.md": text}).path
+    l9_path = producer._write_l_doc(tmp_path, "L9_INTEGRATION_SPEC", {
+        "top_ports": [{"name": "sys_clk", "direction": "input", "width": 1}],
+    }, {}).path
+    producer._post_emit_sdc_constraints(tmp_path)
+    producer._post_emit_mirror_clock_resets_to_l9_v1_6_311(tmp_path)
+    for path in (l8_path, l9_path):
+        value = json.loads(path.read_text())
+        assert any(row.get("period_ns") == 40 for row in value["clock_domains"])
+        record, = value["declared_clock_domains"]
+        assert record["name"] == name
+        if name == "sys_clk":
+            assert {row["freq_mhz"] for row in record["source_conflicts"]} == {10, 25}
+        else:
+            assert record["freq_mhz"] == 10
+            assert not record.get("source_conflict")
+        assert value.get("clock_mhz") != 10
+
+
+@pytest.mark.parametrize("rate,period,conflict", [
+    ("24.9 MHz", "40.0", True),
+    ("25 MHz", "40.0", False),
+    ("0.025 GHz", "40.0", False),
+    ("25 MHz", "40.0000000000000001", True),
+    ("80 MHz", "12.5", False),
+    ("25000 kHz", "40", False),
+])
+def test_same_name_sdc_compares_explicit_rates_exactly(tmp_path, rate, period, conflict):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    (constraints / "timing.sdc").write_text(
+        f"set clk_period {period}\ncreate_clock -name sys_clk -period $clk_period [get_ports sys_clk]\n")
+    text = f"| Domain | Frequency |\n|---|---|\n| sys_clk | {rate} |\n"
+    document = _timing(tmp_path, text)
+    record, = document["declared_clock_domains"]
+    assert record.get("source_conflict", False) == conflict
+    if conflict:
+        assert record["freq_mhz"] is None
+        assert record["source_conflicts"][-1]["period_text"] == period
