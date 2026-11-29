@@ -1792,9 +1792,11 @@ _TYPE_SPEC_ALIASES = {
 
 
 _COMPARATOR_QUANTITY = re.compile(
-    r"(?:comparator\s+)?(threshold(?:\s+voltage)?|trip\s+time)"
-    r"(?:\s+(?:at|of)\s+`?([A-Za-z_]\w*)`?)?"
-    r"(?:\s+(?:under|when)\s+`?([A-Za-z_]\w*)`?)?", re.I)
+    r"(?:(?P<prefix>rising|falling|high-side|low-side)\s+)?"
+    r"(?:comparator\s+)?(?P<quantity>threshold(?:\s+voltage)?|trip\s+time)"
+    r"(?:\s+(?:at|of)\s+`?(?P<node>[A-Za-z_]\w*)`?)?"
+    r"(?:\s*\((?P<suffix>rising|falling|high-side|low-side)\))?"
+    r"(?:\s+(?:under|when)\s+`?(?P<condition>[A-Za-z_]\w*)`?)?", re.I)
 _COMPARATOR_QUANTITY_KEY = re.compile(
     r"comparator_(?:threshold|trip_time)(?:__[A-Za-z_]\w*)?", re.I)
 
@@ -1808,11 +1810,17 @@ def _comparator_quantity_key(name, btype):
     match = _COMPARATOR_QUANTITY.fullmatch(label)
     if not match:
         return None
-    key = "comparator_threshold" if match[1].lower().startswith("threshold") else "comparator_trip_time"
-    if match[2]:
-        key += "__" + match[2].casefold()
-    if match[3]:
-        key += "__when_" + match[3].casefold()
+    directions = {match[key].casefold() for key in ("prefix", "suffix") if match[key]}
+    if len(directions) > 1:
+        return None
+    key = ("comparator_threshold" if match["quantity"].lower().startswith("threshold")
+           else "comparator_trip_time")
+    if match["node"]:
+        key += "__" + match["node"].casefold()
+    if directions:
+        key += "__" + next(iter(directions)).replace("-", "_")
+    if match["condition"]:
+        key += "__when_" + match["condition"].casefold()
     return key
 
 

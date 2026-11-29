@@ -180,7 +180,9 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
     if analysis == "TOPOLOGY":
         from analog_topology_measurements import compare
         return compare(Path(project), metrics or {})
-    from analog_real_corner_sweep import bind_spec_rows, normalize_spec_label, resolve_spec, _verdict
+    from analog_real_corner_sweep import (
+        bind_spec_rows, canonical_block_type, normalize_spec_label, resolve_spec, _verdict,
+    )
     from corner_yield_vs_spec_check import _corner_measured, _violates
 
     project = Path(project)
@@ -231,7 +233,11 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
         bound, _ = bind_spec_rows(specs, kind)
         for spec in specs:
             label = str(spec.get("name") or spec.get("spec") or "unnamed")
-            key = normalize_spec_label(label, kind) or label.casefold()
+            canonical = normalize_spec_label(label, kind)
+            key = canonical or label.casefold()
+            unbound_comparator = (not canonical and canonical_block_type(kind) == "comparator"
+                                  and re.search(r"\b(?:threshold|trip\s+time)\b", label, re.I)
+                                  and any(_number(spec.get(edge)) for edge in ("min", "max", "target")))
             if analysis == "OP":
                 from ams_analysis_select import _classify
                 binding = spec.get("measurement") or {}
@@ -337,7 +343,10 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                     elif _number(value):
                         reason = "corner has no executed SPICE result; derived numbers are not measurements"
                         value = None
-                    if key.startswith(("comparator_threshold", "comparator_trip_time")) and key not in bound:
+                    if unbound_comparator:
+                        value = None
+                        status, reason = "NOT_MEASURED", "numeric source comparator quantity has an unbound label"
+                    elif key.startswith(("comparator_threshold", "comparator_trip_time")) and key not in bound:
                         value = None
                         status, reason = "NOT_MEASURED", "source comparator quantity lacks an unambiguous numeric binding"
                     elif ungraded:

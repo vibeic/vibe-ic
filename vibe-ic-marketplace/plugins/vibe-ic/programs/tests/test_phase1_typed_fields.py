@@ -1041,3 +1041,25 @@ def test_selected_package_prose_preserves_independent_lead_and_die_pad_totals(tm
     assert package["body_dimensions_mm"] == [5, 6]
     alternative, = package["alternatives"]
     assert (alternative["pin_count"], alternative["body_dimensions_mm"]) == (36, [6, 6])
+
+
+def test_directional_comparator_labels_bind_and_ambiguous_rows_stay_unmeasured(tmp_path):
+    from analog_real_corner_sweep import l5_block_specs
+    from flow_native_analog import declared_spec_checks
+
+    rows = [
+        {"name": "Rising comparator threshold at daylight_node", "target": 1.35, "unit": "V"},
+        {"name": "Falling comparator threshold at daylight_node", "target": 1.12, "unit": "V"},
+        {"name": "Comparator trip time at alarm_node (falling)", "max": 9, "unit": "ns"},
+        {"name": "Comparator trip time for either node or transition", "max": 14, "unit": "ns"},
+    ]
+    _emit(tmp_path, producer.gen_l5_adi_spec, comparator_document(rows))
+    bound = l5_block_specs(tmp_path, "water_monitor", "comparator")
+    assert {name: row["value"] for name, row in bound.items()} == {
+        "comparator_threshold__daylight_node__rising": 1.35,
+        "comparator_threshold__daylight_node__falling": 1.12,
+        "comparator_trip_time__alarm_node__falling": 9,
+    }
+    checks = {row["name"]: row for row in declared_spec_checks(tmp_path)}
+    assert all(row["status"] == "NOT_MEASURED" for row in checks.values())
+    assert "unbound" in checks[rows[-1]["name"]]["reason"]
