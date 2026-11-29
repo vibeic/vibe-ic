@@ -33971,6 +33971,25 @@ def _g19_post_emit_backfill_register_offsets(project: Path) -> None:
         pass
 
 
+def _l4_explicit_tables(extracted):
+    for filename, text in extracted.items():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        for i in range(len(lines) - 1):
+            if fenced[i] or not _v0_3_2_is_pipe_row(lines[i]):
+                continue
+            if _v0_3_2_is_sep_row(lines[i]) or not _v0_3_2_is_sep_row(lines[i + 1]):
+                continue
+            rows = []
+            for j in range(i + 2, len(lines)):
+                if fenced[j] or not _v0_3_2_is_pipe_row(lines[j]):
+                    break
+                if j + 1 < len(lines) and _v0_3_2_is_sep_row(lines[j + 1]):
+                    break
+                rows.append((j + 1, lines[j], _v0_3_2_split_pipe_cells(lines[j])))
+            yield f"input/docs/{filename}", _v0_3_2_split_pipe_cells(lines[i]), rows
+
+
 def gen_l4_regmap(project: Path,
                   extracted: Dict[str, str]) -> LDocResult:
     """L4: register / OTP layout + IP macro reference.
@@ -36144,6 +36163,10 @@ def gen_l4_regmap(project: Path,
         if _v1_6_512_encoding_lifted > 0:
             content["encoding_lifted_count_v1_6_512"] = (
                 _v1_6_512_encoding_lifted)
+
+    from _named_register_fields import apply_explicit_register_tables
+    if apply_explicit_register_tables(registers, _l4_explicit_tables(extracted), _add_register):
+        content["no_registers_in_input"] = False
 
     # v0.1.82 — honest L4 N/A flag. When NO registers were extracted AND the
     # input register-map doc explicitly asserts there is no SW-visible chip

@@ -90,3 +90,176 @@ def attach_named_fields(registers, extracted):
                              for table in tables):
             continue
         row['fields'] = [dict(field) for field in tables[0]]
+
+
+_EXPLICIT_FIELD = "register_field_columns"
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LITERAL = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)")
+_ACCESS = {"R": "RO", "W": "WO", "R/W": "RW", "RW": "RW", "RO": "RO",
+           "WO": "WO", "W1C": "W1C", "RW1C": "RW1C", "RC": "RC",
+           "WARL": "WARL", "WLRL": "WLRL"}
+_MARKERS = {"reserved", "unused", "nc", "unassigned", "unimplemented"}
+_COLUMN_NAMES = {
+    "address": {"address", "addr", "offset"},
+    "register": {"register", "register name"},
+    "field": {"field", "field name"},
+    "bits": {"bit", "bits"},
+    "access": {"access", "r/w"},
+    "reset": {"reset", "reset value", "default"},
+    "value": {"value", "code"},
+    "meaning": {"meaning", "mnemonic"},
+    "description": {"description"},
+}
+
+
+def _numeric(cell):
+    if not _LITERAL.fullmatch(cell):
+        return None
+    try:
+        return int(cell, 0 if cell.lower().startswith(("0x", "0b")) else 10)
+    except ValueError:
+        return None
+
+
+def _identifier(cell):
+    return bool(_IDENTIFIER.fullmatch(cell)) and cell.lower() not in _MARKERS
+
+
+def _table_rows(tables):
+    for source, header, rows in tables:
+        header = [cell.strip("`").casefold() for cell in header]
+        columns = {}
+        for role, names in _COLUMN_NAMES.items():
+            matches = [i for i, col in enumerate(header) if col in names]
+            if len(matches) == 1:
+                columns[role] = matches[0]
+        if not {"address", "register"} <= columns.keys():
+            continue
+        for line, quote, cells in rows:
+            if len(cells) != len(header):
+                continue
+            values = {role: cells[i].strip("`") for role, i in columns.items()
+                      if role != "description"}
+            address = _numeric(values["address"])
+            name = values["register"]
+            if address is None or not _identifier(name):
+                continue
+            description = cells[columns["description"]] if "description" in columns else ""
+            yield (source, address, name), values, description, {
+                "evidence": source, "line": line, "quote": quote,
+            }
+
+
+def _attach_explicit_fields(reg, rows):
+    existing = reg.get("fields") or []
+    if reg.get("bits") or any(field.get("synthesised_source") != "summary_table_only"
+                              for field in existing):
+        return
+    fields = {}
+    for cells, description, evidence in rows:
+        name = cells["field"]
+        bits = cells["bits"]
+        if bits.startswith("[") and bits.endswith("]"):
+            bits = bits[1:-1]
+        span = _BITS.fullmatch(bits)
+        if not _identifier(name) or not span:
+            continue
+        high, low = sorted((int(span[1]), int(span[2] or span[1])), reverse=True)
+        fields.setdefault(name, []).append((high, low, cells, description, evidence))
+
+    typed = []
+    spans = []
+    conflicts = {}
+    for name, claims in fields.items():
+        high, low = claims[0][:2]
+        width = high - low + 1
+        if any(row[:2] != (high, low) for row in claims):
+            conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+            continue
+        field = {"field_name": name, "bits": str(low) if high == low else f"{high}:{low}",
+                 "extraction_strategy": _EXPLICIT_FIELD}
+        if claims[0][3]:
+            field["description"] = claims[0][3]
+        for key, parse in (("access", lambda s: _ACCESS.get(s.upper())), ("reset", _numeric)):
+            values = {parse(row[2].get(key, "")) for row in claims} - {None}
+            if len(values) > 1:
+                conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+            elif values:
+                value = next(iter(values))
+                field[key] = str(value)
+        meanings = {}
+        for _, _, cells, _, _ in claims:
+            value = _numeric(cells.get("value", ""))
+            meaning = cells.get("meaning", "")
+            if value is not None and value.bit_length() <= width and _identifier(meaning):
+                meanings.setdefault(value, set()).add(meaning)
+        if any(len(names) > 1 for names in meanings.values()):
+            conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+        elif meanings:
+            field["encoding"] = [
+                {"code": str(value), "pattern": f"{value:0{width}b}", "meaning": next(iter(names))}
+                for value, names in meanings.items()
+            ]
+        typed.append(field)
+        spans.append((low, high))
+    spans.sort()
+    if any(left[1] >= right[0] for left, right in zip(spans, spans[1:])):
+        conflicts.update((row[-1]["line"], row[-1]) for row in rows)
+    elif typed:
+        reg["fields"] = typed
+    if conflicts:
+        reg.setdefault("source_conflicts", []).extend(conflicts.values())
+
+
+def apply_explicit_register_tables(registers, tables, add_register):
+    """Use explicit columns; description and free-text reset rules stay source text."""
+    summaries = {}
+    fields = {}
+    for key, cells, description, claim in _table_rows(tables):
+        if {"bits", "field"} <= cells.keys():
+            fields.setdefault(key, []).append((cells, description, claim))
+        elif "field" not in cells and "bits" not in cells:
+            access = _ACCESS.get(cells.get("access", "").upper())
+            reset = _numeric(cells.get("reset", ""))
+            if access is not None or reset is not None:
+                summaries.setdefault(key, []).append((access, reset, claim))
+
+    existing = {(row.get("evidence"), row.get("address_int"), row.get("name")): row
+                for row in registers}
+    appended = False
+    for key, claims in summaries.items():
+        access = {row[0] for row in claims} - {None}
+        reset = {row[1] for row in claims} - {None}
+        reg = existing.get(key)
+        if reg is None and (len(access) > 1 or len(reset) > 1):
+            source, address, name = key
+            # The existing positional parser may miss reordered summary columns.
+            # Keep an address already owned by a different row.
+            if any(row.get("address_int") == address for row in registers):
+                continue
+            count = len(registers)
+            add_register(hex(address), name, "", "", source.removeprefix("input/docs/"))
+            if len(registers) > count:
+                reg = existing[key] = registers[-1]
+                appended = True
+        if reg is None:
+            continue
+        if len(access) > 1 or len(reset) > 1:
+            reg["source_conflicts"] = [row[-1] for row in claims]
+        if len(access) > 1:
+            reg["access"] = ""
+            for field in reg.get("fields", []):
+                if (field.pop("access_inherited_from_register", False)
+                        or field.get("synthesised_source") == "summary_table_only"):
+                    field.pop("access", None)
+        if len(reset) > 1:
+            reg["default"] = ""
+            reg["reset_value"] = "unspecified"
+            reg.pop("reset_value_source", None)
+            reg.pop("reset_value_kind", None)
+        elif reset and reg.get("reset_value") in (None, "", "unspecified"):
+            reg["reset_value"] = str(next(iter(reset)))
+    for key, rows in fields.items():
+        if key in existing:
+            _attach_explicit_fields(existing[key], rows)
+    return appended
