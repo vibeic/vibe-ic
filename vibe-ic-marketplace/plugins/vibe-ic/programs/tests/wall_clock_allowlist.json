@@ -836,12 +836,6 @@
    "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
   },
   {
-   "file": "rtl_final_bundle_integrity.py",
-   "line": "timeout=30, check=False)",
-   "count": 1,
-   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
-  },
-  {
    "file": "scope_periodic_pulse_check.py",
    "line": "inst.timeout = 10  # seconds",
    "count": 1,

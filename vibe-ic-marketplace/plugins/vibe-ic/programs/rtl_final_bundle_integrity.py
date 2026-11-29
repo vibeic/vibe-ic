@@ -152,12 +152,11 @@ def compile_source_manifest(
         command.extend(str(path) for path in compile_paths)
         try:
             proc = subprocess.run(
-                command, cwd=root, capture_output=True, text=True,
-                timeout=30, check=False)
+                command, cwd=root, capture_output=True, text=True, check=False)
         except subprocess.TimeoutExpired:
             return ({
                 "status": "NOT_MEASURED",
-                "reason": "final RTL compile exceeded 30 seconds",
+                "reason": "final RTL compile did not complete",
                 "tool": compiler,
             }, reasons)
         diagnostics = (getattr(proc, "stderr", "")
