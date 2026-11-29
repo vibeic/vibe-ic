@@ -89,3 +89,29 @@ At APPLY_PROFILE, configuration is valid only if:
 
 Outside the validation block, consider another example:
 - EXAMPLE_TICKS ≤ LAMP_PERIOD.
+
+## Panel commands
+
+| Command | Opcode | Request length | Reply length |
+| --- | --- | --- | --- |
+| READ_LIGHT | 0x61 | Uses Panel SPI framing | Fixed at 4 bytes |
+| SET_BRIGHTNESS | 0x62 | Uses Panel SPI framing | No reply |
+| READ_LOG | 0x63 | Variable | 8 bytes |
+
+SET_BRIGHTNESS is rejected while the lamp timer is locked.
+Opcode 0x6A is reserved.
+
+## Panel SPI framing
+
+Total frame size is 3 bytes.
+
+| Byte interval | Field |
+| --- | --- |
+| Byte 0 | command |
+| Bytes 1 through 2 | arguments |
+
+### Rejected alternative
+
+| Byte interval | Field |
+| --- | --- |
+| Byte 3 | comparison checksum |

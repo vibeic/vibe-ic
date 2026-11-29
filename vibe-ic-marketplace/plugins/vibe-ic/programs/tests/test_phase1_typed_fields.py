@@ -901,3 +901,22 @@ def test_schedule_controller_and_validation_intro_bind_without_inventing_edges(t
         (["LAMP_DELAY", "LAMP_PERIOD"], ["<="]),
         (["WARMUP_TICKS", "BASE_TICKS", "EXTRA_TICKS"], ["="]),
     ]
+
+
+def test_named_spi_framing_binds_shared_request_and_scoped_refusal(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, spec, {})
+    commands = {row["name"]: row for row in doc["opcodes"]}
+    assert commands["READ_LIGHT"]["rx_len"] == 3
+    assert commands["READ_LIGHT"]["tx_len"] == 4
+    assert commands["SET_BRIGHTNESS"]["rx_len"] == 3
+    assert commands["SET_BRIGHTNESS"]["tx_len"] == 0
+    assert commands["SET_BRIGHTNESS"]["refusal_condition"] == "the lamp timer is locked"
+    assert commands["READ_LOG"]["rx_len"] == "var"
+    assert set(commands) == {"READ_LIGHT", "SET_BRIGHTNESS", "READ_LOG"}
+    assert [row["hex"] for row in doc["reserved_opcodes"]] == ["0x6A"]
+    packet, = doc["packet_formats"]
+    assert packet["direction"] == "request"
+    assert [(row["name"], row["byte_offset"], row["bytes"]) for row in packet["fields"]] == [
+        ("command", 0, 1), ("arguments", 1, 2),
+    ]

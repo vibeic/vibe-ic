@@ -26645,10 +26645,18 @@ _REQUEST_OPCODE = re.compile(r"\bopcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
 _RESPONSE_OPCODE = re.compile(r"\bresponse\s+opcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
 
 
-_COMMAND_BYTE_LENGTH = re.compile(r"(?:(?:fixed|length)\s*[:=]?\s*)?(\d+)\s*(?:-\s*)?bytes?\b", re.I)
+_COMMAND_BYTE_LENGTH = re.compile(r"(?:(?:fixed(?:\s+at)?|length)\s*[:=]?\s*)?(\d+)\s*(?:-\s*)?bytes?\b", re.I)
 _COMMAND_ADMISSION = re.compile(
     r"^\s*(?:[-*]\s+)?`?([A-Za-z_]\w*)`?\s+(?:is\s+)?"
     r"(?:allowed|accepted|admitted)\s+only\s+(?:in|when|if)\s+(.+?)\.?\s*$", re.I)
+
+
+_COMMAND_REFUSAL = re.compile(
+    r"^\s*(?:[-*]\s+)?`?([A-Za-z_]\w*)`?\s+(?:is\s+)?"
+    r"(?:rejected|refused)\s+(?:in|while|when|if)\s+(.+?)\.?\s*$", re.I)
+_RESERVED_COMMAND = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:retired\s+)?opcode\s+`?(0x[0-9a-f]{1,2})`?"
+    r"\s+is\s+reserved\.?\s*$", re.I)
 
 
 def _declared_command_opcodes(extracted):
@@ -26658,14 +26666,22 @@ def _declared_command_opcodes(extracted):
         lines = (text or "").splitlines()
         fenced = _v455_fenced(lines)
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
-        admission = {}
+        admission, refusal = {}, {}
+        offsets = [0]
+        for raw in text.splitlines(keepends=True):
+            offsets.append(offsets[-1] + len(raw))
         for index, line in enumerate(lines):
-            if fenced[index] or "|" in line:
+            if (fenced[index] or "|" in line
+                    or not _issue3234_position_is_current(text, offsets[index])):
                 continue
             for match in _EXPLICIT_COMMAND_OPCODE.finditer(line):
                 yield match["name"], match["hex"], None, f"{source}:line {index + 1}", {}
             if match := _COMMAND_ADMISSION.fullmatch(line):
                 admission[match[1].upper()] = match[2]
+            if match := _COMMAND_REFUSAL.fullmatch(line):
+                refusal[match[1].upper()] = match[2]
+            if match := _RESERVED_COMMAND.fullmatch(line):
+                yield "RESERVED", match[1], None, f"{source}:line {index + 1}", {"reserved": True}
         for index, row in _declared_pipe_rows(lines, fenced):
             name = row.get("command") or row.get("command name") or row.get("mnemonic")
             if not name:
@@ -26697,23 +26713,26 @@ def _declared_command_opcodes(extracted):
                     fields["effect"] = effect
                 if condition := row.get("admission") or admission.get(name.upper()):
                     fields["admission_condition"] = condition
+                if condition := row.get("refusal condition") or refusal.get(name.upper()):
+                    fields["refusal_condition"] = condition
                 if name.casefold() == "reserved":
                     fields["reserved"] = True
                 yield (name.upper(), key, response[1] if response else None,
                        f"{source}:line {index + 1}", fields)
 
 
-_PACKET_BYTE_SPAN = re.compile(r"(\d+)(?:\s*(?:-|–|—|to)\s*(\d+))?", re.I)
+_PACKET_BYTE_SPAN = re.compile(
+    r"(?:bytes?\s+)?(\d+)(?:\s*(?:-|–|—|to|through)\s*(\d+))?", re.I)
 
 
-def _declared_offset_packet(lines, tables, start, end, headers, names, source):
+def _declared_offset_packet(lines, tables, start, end, headers, names, requests, source):
     title = lines[start].strip().strip("# ")
     intro_end = headers[0] if headers else end
     intro = "\n".join(lines[start + 1:intro_end])
     binding = re.search(r"(?im)^\s*(?:used by|commands?\s*:)\s+(.+?)\.?\s*$", intro)
-    if not binding:
-        return None
-    commands = [part.strip(" `") for part in re.split(r"\s*,\s*|\s+and\s+", binding[1])]
+    referencing_commands = requests.get(title.casefold(), [])
+    commands = ([part.strip(" `") for part in re.split(r"\s*,\s*|\s+and\s+", binding[1])]
+                if binding else referencing_commands)
     if not commands or not set(commands) <= names:
         return None
     fields = []
@@ -26732,7 +26751,8 @@ def _declared_offset_packet(lines, tables, start, end, headers, names, source):
             continue
         row = tables.get(index, {})
         name = row.get("field")
-        span = _PACKET_BYTE_SPAN.fullmatch(row.get("byte range") or row.get("byte offset") or "")
+        span = _PACKET_BYTE_SPAN.fullmatch(
+            row.get("byte range") or row.get("byte offset") or row.get("byte interval") or "")
         if not name or not span:
             continue
         lo = int(span[1])
@@ -26757,6 +26777,8 @@ def _declared_offset_packet(lines, tables, start, end, headers, names, source):
         packet["total_bytes"] = int(total[1].replace(",", ""))
     if direction := re.search(r"(?im)^\s*direction\s*:\s*(request|response)\.?\s*$", intro):
         packet["direction"] = direction[1].lower()
+    elif referencing_commands and set(commands) <= set(referencing_commands):
+        packet["direction"] = "request"
     if order := re.search(r"\b(least|most) significant byte first\b", intro, re.I):
         packet["word_byte_order"] = "little_endian" if order[1].lower() == "least" else "big_endian"
     if crc := re.search(r"\bCRC covers bytes?\s+(\d+)\s*(?:-|–|—|to)\s*(\d+)\b", intro, re.I):
@@ -26768,6 +26790,10 @@ def _declared_offset_packet(lines, tables, start, end, headers, names, source):
 
 def _declared_packet_formats(extracted, opcodes):
     names = {op["name"] for op in opcodes if op.get("name")}
+    requests = {}
+    for op in opcodes:
+        if op.get("name") and (name := op.get("request_format_ref")):
+            requests.setdefault(name.casefold(), []).append(op["name"])
     formats = []
     for fname, text in extracted.items():
         lines = (text or "").splitlines()
@@ -26777,7 +26803,7 @@ def _declared_packet_formats(extracted, opcodes):
                    if not fenced[i] and re.match(r"^\s*#{1,6}\s+", line)]
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
         for position, (start, end) in enumerate(zip(headers, headers[1:] + [len(lines)])):
-            if (not re.search(r"\b(?:block|packet|frame)\b", lines[start], re.I)
+            if (not re.search(r"\b(?:block|packet|frame|framing)\b", lines[start], re.I)
                     or _ISSUE3234_NONCURRENT_HEADING.search(lines[start])):
                 continue
             depth = len(lines[start].lstrip()) - len(lines[start].lstrip().lstrip("#"))
@@ -26790,7 +26816,7 @@ def _declared_packet_formats(extracted, opcodes):
                     break
                 child_headers.append(child)
             packet = _declared_offset_packet(
-                lines, tables, start, section_end, child_headers, names, source)
+                lines, tables, start, section_end, child_headers, names, requests, source)
             if packet:
                 formats.append(packet)
                 continue
