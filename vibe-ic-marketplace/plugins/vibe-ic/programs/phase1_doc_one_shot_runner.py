@@ -33603,6 +33603,8 @@ def _v1_7_74_absorb_deduped_regmap_row(existing: Dict[str, Any],
             aliases.append(name)
             contributed = True
     for key in ("access", "description", "reset_value", "default"):
+        if key in existing.get("source_conflict_fields", ()):
+            continue
         val = row.get(key)
         if (isinstance(val, str) and val.strip()
                 and not str(existing.get(key) or "").strip()):

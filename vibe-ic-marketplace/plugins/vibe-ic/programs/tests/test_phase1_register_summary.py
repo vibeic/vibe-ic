@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from l4_regmap_enumerated_values_typed_check import _check
-from phase1_doc_one_shot_runner import gen_l4_regmap
+from phase1_doc_one_shot_runner import _post_emit_pdf_regmap_table_rows, gen_l4_regmap
 
 SUMMARY = """# Register map
 
@@ -136,3 +136,25 @@ def test_fenced_table_is_source_text(tmp_path):
     reg = next(row for row in rows if row["name"] == "CTRL")
     assert all(f.get("extraction_strategy") != "register_field_columns"
                for f in reg.get("fields", []))
+
+
+
+def test_reordered_summary_post_emit_does_not_duplicate_or_resolve(tmp_path):
+    text = """# Register map
+
+| Register | Address | Access | Reset |
+| --- | --- | --- | --- |
+| CTRL | 0x00 | RW | 0x00 |
+| CTRL | 0x00 | RO | 0x03 |
+"""
+    docs = tmp_path / "phase1/input_doc"
+    docs.mkdir(parents=True)
+    (docs / "spec.txt").write_text(text)
+    result = gen_l4_regmap(tmp_path, {"spec.md": text})
+    result.path.with_name("L1_DATASHEET.json").write_text("{}")
+    _post_emit_pdf_regmap_table_rows(tmp_path)
+    reg, = json.loads(result.path.read_text())["registers"]
+    assert reg["address"] == "0x00"
+    assert reg["access"] == ""
+    assert reg["reset_value"] == "unspecified"
+    assert len(reg["source_conflicts"]) == 2

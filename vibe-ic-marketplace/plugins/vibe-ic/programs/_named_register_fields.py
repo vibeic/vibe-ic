@@ -222,7 +222,7 @@ def apply_explicit_register_tables(registers, tables, add_register):
             access = _ACCESS.get(cells.get("access", "").upper())
             reset = _numeric(cells.get("reset", ""))
             if access is not None or reset is not None:
-                summaries.setdefault(key, []).append((access, reset, claim))
+                summaries.setdefault(key, []).append((access, reset, claim, cells["address"]))
 
     existing = {(row.get("evidence"), row.get("address_int"), row.get("name")): row
                 for row in registers}
@@ -238,14 +238,19 @@ def apply_explicit_register_tables(registers, tables, add_register):
             if any(row.get("address_int") == address for row in registers):
                 continue
             count = len(registers)
-            add_register(hex(address), name, "", "", source.removeprefix("input/docs/"))
+            literal = claims[0][3]
+            addr_hex = literal.lower() if literal.lower().startswith("0x") else hex(address)
+            add_register(addr_hex, name, "", "", source.removeprefix("input/docs/"))
             if len(registers) > count:
                 reg = existing[key] = registers[-1]
                 appended = True
         if reg is None:
             continue
         if len(access) > 1 or len(reset) > 1:
-            reg["source_conflicts"] = [row[-1] for row in claims]
+            reg["source_conflicts"] = [row[2] for row in claims]
+            reg["source_conflict_fields"] = (
+                (["access"] if len(access) > 1 else [])
+                + (["default", "reset_value"] if len(reset) > 1 else []))
         if len(access) > 1:
             reg["access"] = ""
             for field in reg.get("fields", []):
