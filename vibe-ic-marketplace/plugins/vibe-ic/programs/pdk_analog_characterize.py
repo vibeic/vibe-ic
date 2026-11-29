@@ -754,6 +754,9 @@ def run_deck(container: str, ngspice: str, stage: str, name: str,
                       f"{_sh_quote(ngspice)} -b {_sh_quote(path)} 2>&1",
                       timeout=deadline_s)
     log = cp.stdout or ""
+    if deadline_s and cp.returncode in (124, 137):
+        return {"ok": False, "deck": text, "log": log, "meas": {},
+                "fatal": "simulator stopped before a complete measurement", "rc": cp.returncode}
     meas = parse_measurements(log)
     fatal = deck_failed(log)
     if not fatal and not meas:

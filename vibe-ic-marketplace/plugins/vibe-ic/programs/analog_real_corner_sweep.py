@@ -865,7 +865,7 @@ def _docker(container, cmd, timeout=120):
     # at NEEDS_NATIVE_TEMPLATE. chip-AGNOSTIC: byte-decoding policy only.
     #
     # Positive deadlines are enforced INSIDE the container (_container_exec).
-    # Zero selects its identity-bound progress supervisor. The previous
+    # None or zero selects its identity-bound progress supervisor. The previous
     # `subprocess.run(["docker","exec",...], timeout=)` bounded only
     # the local docker CLIENT: on expiry Python killed the client and the tool
     # kept running in the container, unsignalled, holding its cores and never
@@ -874,7 +874,7 @@ def _docker(container, cmd, timeout=120):
     # survivors = 2; with the deadline inside, rc=124 at 5.1s and survivors =
     # 0. That orphan is why a sizing-loop point can consume CPU-hours and
     # never create its `.measure.json`. chip-AGNOSTIC: process lifetime only.
-    if timeout == 0:
+    if timeout in (None, 0):
         # The analog producers use zero to request an unbounded compute window.
         # Keep that window, but supervise the exact tool job and reap it by
         # identity if its container stops making progress. GNU `timeout 0`
@@ -1532,7 +1532,7 @@ def _run_ngspice(container, sp_in_container, cwd=None, deck_text=None,
                 jc = run("@cat", [json_path], cwd=cwd)
                 json_meas = parse_json_measure_sidecar(jc.get("stdout", ""))
             else:
-                jc = _docker(container, f"cat {shlex.quote(json_path)} 2>/dev/null")
+                jc = _docker(container, f"cat {shlex.quote(json_path)} 2>/dev/null", timeout=None)
                 json_meas = parse_json_measure_sidecar(jc.stdout)
         except Exception:
             json_meas = None
@@ -2544,7 +2544,7 @@ def _pdk_has_section(container, pdk_lib, section):
     if sections is None:
         r = _docker(container,
                     f"grep -ioE '^[[:space:]]*\\.lib[[:space:]]+[A-Za-z_]+' "
-                    f"{shlex.quote(pdk_lib)} 2>/dev/null")
+                    f"{shlex.quote(pdk_lib)} 2>/dev/null", timeout=None)
         sections = set()
         for ln in (r.stdout or "").splitlines():
             # re.I: the grep already matched case-insensitively, so a lib that
@@ -2996,7 +2996,7 @@ def _make_lib_reader(container):
         except OSError:
             pass
         try:
-            r = _docker(container, f"cat {shlex.quote(str(path))} 2>/dev/null")
+            r = _docker(container, f"cat {shlex.quote(str(path))} 2>/dev/null", timeout=None)
             if r.returncode == 0 and (r.stdout or "").strip():
                 return r.stdout
         except Exception:
