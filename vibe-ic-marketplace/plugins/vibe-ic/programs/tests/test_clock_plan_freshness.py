@@ -90,6 +90,7 @@ def test_image_owned_lef_metadata_does_not_read_the_host_namespace(tmp_path, mon
     calls = []
     def image_read(argv, **kwargs):
         calls.append(argv)
+        assert kwargs == {"supervised": True}
         assert argv[argv.index("--skip") - 1] == image
         assert argv[-1] == str(lef)
         return SimpleNamespace(returncode=0, stdout=json.dumps([dict(expected)]), stderr="")
