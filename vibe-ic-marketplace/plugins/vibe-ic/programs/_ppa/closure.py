@@ -105,6 +105,7 @@ except ImportError:  # pragma: no cover
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _ppa import canonical_json as cj  # noqa: E402
+import _progress_run as _pr  # noqa: E402
 
 __all__ = [
     "SCHEMA_REGISTRY", "SCHEMA_RUN", "REGISTRY_REL",
@@ -624,7 +625,7 @@ class Controller:
     plan: Tuple[Mapping[str, Any], ...]
     max_iterations: int
     plateau_patience: int
-    wall_seconds: float
+    wall_seconds: Optional[float]
 
 
 @dataclass
@@ -997,7 +998,7 @@ def _load_controller(cid: str, spec: Any, actuators: Mapping[str, Actuator],
         if actuators[aid].binding is Binding.EXECUTABLE:
             actuators[aid].bind_params(proposal)   # fail at LOAD, not mid-run
     stop = spec.get("stop") or {}
-    for key in ("max_iterations", "plateau_patience", "wall_seconds"):
+    for key in ("max_iterations", "plateau_patience"):
         if key not in stop:
             raise RegistryError(
                 f"controller {cid!r}: stop.{key} is required; a loop with no "
@@ -1010,7 +1011,7 @@ def _load_controller(cid: str, spec: Any, actuators: Mapping[str, Actuator],
         objective_domain=str(dom), actuator_id=str(aid),
         plan=tuple(plan), max_iterations=max_it,
         plateau_patience=int(stop["plateau_patience"]),
-        wall_seconds=float(stop["wall_seconds"]),
+        wall_seconds=float(stop["wall_seconds"]) if "wall_seconds" in stop else None,
     )
 
 
@@ -1457,9 +1458,8 @@ class ClosureController:
         json_out = self.workdir / f"measure_{domain.name.replace('.', '_')}_{tag}.json"
         argv = domain.build_argv(self.impl_root, json_out)
         try:
-            proc = subprocess.run(argv, capture_output=True, text=True,
-                                  timeout=600, cwd=str(self.impl_root))
-        except (OSError, subprocess.SubprocessError) as exc:
+            proc = _pr.run(argv, capture_output=True, text=True, cwd=str(self.impl_root))
+        except (OSError, subprocess.SubprocessError, _pr.Stalled) as exc:
             return Measurement(
                 implementation_root=str(self.impl_root),
                 domain=domain.name, metric=domain.metric, status="NOT_MEASURED",
@@ -1662,7 +1662,7 @@ class ClosureController:
                     f"{actuator.ceilings.max_invocations_per_run} reached")
                 break
             elapsed = self._now() - started
-            if elapsed > ctl.wall_seconds:
+            if ctl.wall_seconds is not None and elapsed > ctl.wall_seconds:
                 outcome, reason = Outcome.BUDGET_EXHAUSTED, (
                     f"stop.wall_seconds = {ctl.wall_seconds} exceeded "
                     f"({elapsed:.1f}s)")

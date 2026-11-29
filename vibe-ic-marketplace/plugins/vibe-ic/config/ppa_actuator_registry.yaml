@@ -509,7 +509,6 @@ controllers:
     stop:
       max_iterations: 6
       plateau_patience: 4
-      wall_seconds: 28800
 
   postroute.repair_hold:
     summary: Close post-route hold without giving up setup.
@@ -522,7 +521,6 @@ controllers:
     stop:
       max_iterations: 3
       plateau_patience: 2
-      wall_seconds: 28800
 
   postroute.repair_drv:
     summary: Close post-route max slew / capacitance / fanout.
@@ -536,7 +534,6 @@ controllers:
     stop:
       max_iterations: 4
       plateau_patience: 3
-      wall_seconds: 14400
 
   pnr.deck.hold_block_emission:
     summary: >-
@@ -557,7 +554,6 @@ controllers:
     stop:
       max_iterations: 2
       plateau_patience: 1
-      wall_seconds: 300
 
 # --------------------------------------------------------------------------
 # EDGES — every `closed_loop:` the flow declares, and what executes it.

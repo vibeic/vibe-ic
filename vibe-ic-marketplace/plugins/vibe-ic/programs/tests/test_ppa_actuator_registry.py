@@ -252,7 +252,11 @@ def test_a_controller_must_declare_a_stop_condition(tmp_path):
         "summary": "s", "objective_domain": "d.one", "actuator": "a.one",
         "plan": [{}], "stop": {"max_iterations": 1, "plateau_patience": 1},
     }
-    with pytest.raises(closure.RegistryError, match="stop.wall_seconds is required"):
+    loaded = closure.load_registry(_write(tmp_path, doc))
+    assert loaded.controllers["c.one"].wall_seconds is None
+
+    del doc["controllers"]["c.one"]["stop"]["max_iterations"]
+    with pytest.raises(closure.RegistryError, match="stop.max_iterations is required"):
         closure.load_registry(_write(tmp_path, doc))
 
 
