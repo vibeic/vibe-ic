@@ -63,3 +63,10 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | --- | --- | --- | --- | --- |
 | 2, 5, 8 | | SCLK rising edge if armed | WATER_MODE.selector | clk_valve |
 | next cycle | | ZONE_EN falling edge | ZONE_GATE.valve_latch | clk_valve |
+
+## Meter register details
+
+| Address | Name | Access | Fields | Now |
+| --- | --- | --- | --- | --- |
+| 0x90 | FLOW_COUNT | ro | [7:0] pulses | 0x2A |
+| 0x94 | SERVICE_STATE | ro | [2:0] state | 0x02 |

@@ -34237,7 +34237,7 @@ _REGISTER_ACCESS_RESET = re.compile(
     r"resets?\s+to\s+`?0(?:x0+)?`?\.?\s*", re.I)
 
 
-def _bind_register_table_sources(registers, extracted):
+def _bind_register_table_sources(registers, extracted, add_register):
     """Bind explicit field cells and retain conflicting summary declarations."""
     from _named_register_fields import cell_fields, ordered_label_sections, referenced_cell_fields
 
@@ -34263,30 +34263,56 @@ def _bind_register_table_sources(registers, extracted):
             claims.setdefault((int(address, 16), name), []).append({
                 "evidence": source, "line": index + 1, "access": access.upper(),
                 "description": row.get("fields") or row.get("description") or "",
-                "fields_cell": row.get("fields"),
+                "fields_cell": row.get("fields"), "now": row.get("now"),
+                "address": address.lower(), "filename": fname,
                 "default": row.get("reset value") or row.get("reset") or row.get("default") or "",
             })
+    known = {(entry.get("address_int"), entry.get("name")) for entry in registers}
+    for identity, rows in claims.items():
+        if identity in known:
+            continue
+        detail = next((row for row in rows if row["fields_cell"] and row["now"]
+                       and row["access"] in {"RO", "RW", "WO", "W1C"}), None)
+        if detail and re.fullmatch(r"[A-Za-z_]\w*", identity[1]):
+            add_register(detail["address"], identity[1], detail["access"],
+                         detail["description"], detail["filename"], detail["default"])
+
     for entry in registers:
         source = entry.get("evidence")
         access = entry.get("access")
         rows = claims.get((entry.get("address_int"), entry.get("name")), [])
         owner = next((row for row in rows if row["evidence"] == source), None)
         if owner:
-            conflicts = [row for row in rows if row["evidence"] != source
-                         and any(owner[k] and row[k] and owner[k] != row[k]
-                                 for k in ("access", "description", "default"))]
+            conflicts = [
+                row for row in rows if row is not owner and (
+                    row["access"] != owner["access"]
+                    or (row["evidence"] != source and any(
+                        owner[k] and row[k] and owner[k] != row[k]
+                        for k in ("description", "default")))
+                    or any(owner[k] and row[k] and owner[k] != row[k]
+                           for k in ("fields_cell", "now", "default"))
+                )
+            ]
             if conflicts:
                 entry["source_conflicts"] = [
-                    {key: value for key, value in row.items() if key != "fields_cell"}
+                    {key: row[key] for key in ("evidence", "line", "access", "description", "default")}
                     for row in conflicts]
-            if not entry.get("fields") and not entry.get("bits") and owner["fields_cell"]:
+            detail = next((row for row in rows if row["fields_cell"] and row["now"]
+                           and row not in conflicts and row["access"] == access), owner)
+            if detail["now"] and detail["fields_cell"] and not conflicts:
+                entry["declared_current_value"] = detail["now"]
+                entry["current_value_evidence"] = {
+                    "source": detail["evidence"], "line": detail["line"]}
+            if not entry.get("fields") and not entry.get("bits") and detail["fields_cell"]:
                 fields = referenced_cell_fields(
-                    owner["fields_cell"], label_sections,
-                    {"source": source, "line": owner["line"], "quote": owner["fields_cell"]})
+                    detail["fields_cell"], label_sections,
+                    {"source": detail["evidence"], "line": detail["line"], "quote": detail["fields_cell"]})
                 if not fields:
-                    fields = cell_fields(owner["fields_cell"], register_name=entry.get("name"))
+                    fields = cell_fields(detail["fields_cell"], register_name=entry.get("name"))
                 if fields:
                     entry["fields"] = fields
+                    if not entry.get("description"):
+                        entry["description"] = detail["description"]
         line = resets.get((source, access))
         if (line and not entry.get("default") and not entry.get("source_conflicts")
                 and entry.get("reset_value") in (None, "", "unspecified")
@@ -35465,7 +35491,7 @@ def gen_l4_regmap(project: Path,
     attach_named_fields(registers, extracted)
     attach_cell_fields(registers)
 
-    _bind_register_table_sources(registers, extracted)
+    _bind_register_table_sources(registers, extracted, _add_register)
 
     # v1.6.278 — for #134 round-4 ORGANIC field-agent counter-evidence.
     # Summary-table-only WHOLE_REG promotion. Many registers on real RV

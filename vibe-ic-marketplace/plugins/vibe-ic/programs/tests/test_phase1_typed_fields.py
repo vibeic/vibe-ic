@@ -204,3 +204,40 @@ def test_unbound_timing_event_and_frequency_benchmark_are_refused(tmp_path):
     doc = _emit(tmp_path, producer.gen_l8_timing_waveform,
                 text + "\nBench measurement: 11 MHz.\n")
     assert not doc.get("timing_events")
+
+
+DETAILED_REGISTER_ROWS = """
+## Register map overview
+
+| Address | Name | Access | Description |
+| --- | --- | --- | --- |
+| 0x90–0x98 | WATER_ACCOUNTING | RO | Accounting register group |
+| 0x9C | FAULT_COUNT | RO | Fault counter |
+
+## Register details
+
+| Address | Name | Access | Fields | Now |
+| --- | --- | --- | --- | --- |
+| 0x90 | FLOW_COUNT | ro | [7:0] pulses | 0x2A |
+| 0x94 | SERVICE_STATE | ro | [2:0] state | 0x02 |
+| 0x9C | FAULT_COUNT | rw | [5:0] count | 0x2D |
+"""
+
+
+def test_detailed_register_rows_carry_fields_and_stated_value(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, DETAILED_REGISTER_ROWS)
+    rows = {row["name"]: row for row in doc["registers"]}
+    flow = rows["FLOW_COUNT"]
+    assert flow["declared_current_value"] == "0x2A"
+    assert flow.get("reset_value") in ("unspecified", None)
+    assert [(f["bits"], f["field_name"], f["access"]) for f in flow["fields"]] == [
+        ("7:0", "pulses", "RO")]
+    assert [f["bits"] for f in rows["SERVICE_STATE"]["fields"]] == ["2:0"]
+
+
+def test_detailed_register_row_does_not_override_conflicting_access(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, DETAILED_REGISTER_ROWS)
+    fault = next(row for row in doc["registers"] if row["name"] == "FAULT_COUNT")
+    assert fault["access"] == "RO"
+    assert "declared_current_value" not in fault
+    assert fault["source_conflicts"][0]["access"] == "RW"
