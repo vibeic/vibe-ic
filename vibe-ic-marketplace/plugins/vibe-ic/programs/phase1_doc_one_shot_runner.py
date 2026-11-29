@@ -26545,6 +26545,241 @@ def _reflect_crc_poly(poly_hex: Optional[str]) -> Optional[str]:
         return None
 
 
+_COMMAND_HEX = r"0x[0-9a-f]{1,2}"
+_REQUEST_LENGTH = re.compile(r"[1-9][0-9]*")
+_REPLY_LENGTH = re.compile(r"([0-9]+)(?:\s*(?:-\s*)?bytes?)?", re.I)
+_COMMAND_EXCLUDED = {"reserved", "forbidden", "prohibited", "unused", "disabled", "nc"}
+_NO_COMMAND_REPLY = {"none", "no reply", "no response"}
+_NO_REPLY_PAYLOAD = {"no response payload", "no reply payload"}
+_COMMAND_COLUMNS = {"command", "request opcode", "opcode", "status", "type",
+                    "reply policy", "response opcode", "description", "request length",
+                    "reply length", "payload"}
+_COMMAND_ROLE_ALIASES = {"request opcode": "opcode", "type": "status"}
+
+
+def _declared_pipe_rows(extracted):
+    """Yield normalized headers, cells and source positions from block-level tables."""
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import typed_cell
+
+    for filename, text in extracted.items():
+        for headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).casefold() for cell in headers]
+            for line, quote, cells in rows:
+                yield filename, line, quote, headers, cells
+
+
+def _declared_wire_commands(extracted):
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    claims, exclusions, conflicts = {}, {}, {}
+    for filename, line, quote, headers, cells in _declared_pipe_rows(extracted):
+        if "command" not in headers or not set(headers) <= _COMMAND_COLUMNS:
+            continue
+        columns = {}
+        for header, cell in zip(headers, cells):
+            role = _COMMAND_ROLE_ALIASES.get(header, header)
+            columns.setdefault(role, []).append((header, cell))
+        opcode_cells = columns.get("opcode", ())
+        if not opcode_cells:
+            continue
+        source = f"input/docs/{filename}:line {line}"
+        keys = {f"0x{int(value, 16):02X}" for _, raw in opcode_cells
+                if re.fullmatch(_COMMAND_HEX, value := typed_cell(raw), re.I)}
+        competing = {role: entries for role, entries in columns.items()
+                     if len(entries) > 1 and role not in {"description", "payload"}}
+        if competing:
+            declaration = {"evidence": source, "quote": quote, "competing_cells": competing}
+            if "opcode" in competing:
+                declaration["competing_opcode_cells"] = [
+                    (header, typed_cell(raw)) for header, raw in competing["opcode"]
+                ]
+            for key in keys or {source}:
+                conflicts.setdefault(key, {"declarations": []})["declarations"].append(declaration)
+            continue
+        if not keys:
+            continue
+        key, = keys
+        original = {role: entries[0][1] for role, entries in columns.items()
+                    if role not in {"description", "payload"}}
+        row = {column: typed_cell(value) for column, value in original.items()}
+        name = row["command"]
+        status = row.get("status", "").lower()
+        reply = row.get("reply policy", "").lower()
+        if not is_identifier(name) or any(raw and not row[column] for column, raw in original.items()):
+            continue
+
+        request = row.get("request length", "")
+        response = row.get("response opcode", "")
+        reply_length = row.get("reply length", "")
+        if (("request length" in row and not _REQUEST_LENGTH.fullmatch(request))
+                or (response and not re.fullmatch(_COMMAND_HEX, response, re.I))):
+            continue
+        length = _REPLY_LENGTH.fullmatch(reply_length)
+        if reply_length and not length:
+            continue
+        try:
+            request_bytes = int(request) if request else None
+            reply_bytes = int(length[1]) if length else None
+        except ValueError:
+            # Keep an unconvertible cell as source text.
+            continue
+
+        if status in _COMMAND_EXCLUDED:
+            exclusions.setdefault(key, []).append(source)
+            continue
+        if status not in {"", "active", "supported", "required"} or name.lower() in _COMMAND_EXCLUDED:
+            continue
+        explicit_dispatch = "request opcode" in headers or "request length" in row
+        # Description is opaque. New dispatch accompanied by prose needs
+        # explicit admission from a typed status column.
+        if explicit_dispatch and "description" in columns and not status:
+            continue
+        if reply and reply not in _NO_COMMAND_REPLY | _NO_REPLY_PAYLOAD:
+            continue
+
+        # A generic command list corroborates existing dispatch. Only
+        # explicitly typed request columns can introduce a new command.
+        claim = {"name": name.upper(), "evidence": source, "quote": quote,
+                 "explicit_dispatch": explicit_dispatch}
+        if "description" in columns:
+            descriptions = [raw for _, raw in columns["description"]]
+            claim["source_description"] = descriptions[0] if len(descriptions) == 1 else descriptions
+        if request_bytes is not None:
+            claim["rx_len"] = request_bytes
+        if reply_bytes is not None:
+            claim["tx_len"] = reply_bytes
+        if response:
+            claim["response_opcode_hex"] = f"0x{int(response, 16):02X}"
+        if reply in _NO_COMMAND_REPLY:
+            if response or reply_bytes:
+                claim["reply_conflict"] = True
+            claim.update(reply_policy="none", tx_len=0, response_opcode_hex=None)
+        elif reply in _NO_REPLY_PAYLOAD:
+            claim.setdefault("response_opcode_hex", None)
+            claim["reply_policy"] = "no_payload"
+        elif not (response or reply_bytes is not None or "response opcode" in row):
+            claim["reply_unspecified"] = True
+        claims.setdefault(key, []).append(claim)
+    return claims, exclusions, conflicts
+
+
+def _apply_wire_command_claims(opcodes, extracted):
+    claims, exclusions, conflicts = _declared_wire_commands(extracted)
+    by_hex = {}
+    for opcode in opcodes:
+        key = opcode.get("hex")
+        if isinstance(key, str) and re.fullmatch(_COMMAND_HEX, key, re.I):
+            by_hex.setdefault(f"0x{int(key, 16):02X}", []).append(opcode)
+
+    by_name = {}
+    for key, rows in claims.items():
+        for row in rows:
+            by_name.setdefault(row["name"], set()).add(key)
+
+    for key, rows in claims.items():
+        related = set().union(*(by_name[row["name"]] for row in rows))
+        if (key in conflicts or len(rows) > 1 or len(related) > 1
+                or any(row.get("reply_conflict") for row in rows)):
+            declarations = conflicts.setdefault(key, {"declarations": []})["declarations"]
+            declarations.extend(row for related_key in claims if related_key in related
+                                for row in claims[related_key])
+        if key in exclusions:
+            conflict = conflicts.setdefault(key, {"declarations": list(rows)})
+            conflict["exclusions"] = exclusions[key]
+
+    removals = [row for key in exclusions.keys() | conflicts.keys() for row in by_hex.get(key, [])]
+    for key, rows in claims.items():
+        if key in conflicts:
+            continue
+        claim, = rows
+        name = claim["name"]
+        opcode = next((item for item in by_hex.get(key, []) if item.get("name") == name), None)
+        if opcode is None:
+            if not claim["explicit_dispatch"]:
+                continue
+            opcode = {"hex": key, "name": name, "rx_len": "var", "tx_len": "var",
+                      "response_opcode_hex": None, "evidence": claim["evidence"],
+                      "extraction_strategy": "declared_wire_command"}
+            removals.extend(by_hex.get(key, []))
+            opcodes.append(opcode)
+        for field in ("rx_len", "tx_len", "response_opcode_hex", "reply_policy"):
+            if field in claim:
+                opcode[field] = claim[field]
+        if claim["explicit_dispatch"] and "source_description" in claim:
+            opcode["source_description"] = claim["source_description"]
+        if "rx_len" in claim:
+            opcode["_request_length_evidence"] = claim["evidence"]
+        if "tx_len" in claim:
+            opcode["_explicit_tx_len"] = True
+        if claim.get("reply_unspecified") and not opcode.get("response_payload_template_extracted"):
+            # The command table has no reply contract. The legacy incremented
+            # response opcode has no source evidence.
+            opcode["response_opcode_hex"] = None
+            opcode["reply_policy"] = "unspecified"
+    opcodes[:] = [row for row in opcodes if row not in removals]
+    return conflicts
+
+
+_PACKET_BYTE_SPAN = re.compile(r"([0-9]+)(?:\s*(?:-|:|–)\s*([0-9]+))?")
+
+
+def _declared_packet_formats(extracted, opcodes):
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    commands = {op["name"]: op for op in opcodes if op.get("name") and not op.get("source_conflicts")}
+    packets = {}
+    fields = {"packet", "command", "direction", "field"}
+    for filename, line, quote, headers, cells in _declared_pipe_rows(extracted):
+        if len(headers) != len(set(headers)) or set(headers) not in (fields | {"byte offset"}, fields | {"byte range"}):
+            continue
+        row = dict(zip(headers, map(typed_cell, cells)))
+        packet = row.get("packet", "")
+        command = row.get("command", "")
+        direction = row.get("direction", "").lower()
+        field = row.get("field", "")
+        interval = _PACKET_BYTE_SPAN.fullmatch(row.get("byte offset") or row.get("byte range") or "")
+        if (not is_identifier(command) or command.upper() not in commands
+                or direction not in {"request", "response"} or not interval
+                or not is_identifier(packet) or not is_identifier(field)
+                or field.lower() in _COMMAND_EXCLUDED):
+            continue
+        try:
+            lo, hi = int(interval[1]), int(interval[2] or interval[1])
+        except ValueError:
+            continue
+        if hi < lo:
+            continue
+        evidence = {"doc": f"input/docs/{filename}", "line": line, "quote": quote}
+        command = command.upper()
+        if direction == "response" and commands[command].get("reply_policy") == "none":
+            continue
+        key = (packet, command, direction)
+        if key not in packets:
+            packets[key] = {"name": packet, "command": command, "direction": direction,
+                            "fields": [], "evidence": evidence}
+        packets[key]["fields"].append({"name": field, "byte_offset": lo,
+                                       "bytes": hi - lo + 1, "evidence": evidence})
+    for packet in packets.values():
+        fields = sorted(packet["fields"], key=lambda field: field["byte_offset"])
+        command = commands[packet["command"]]
+        length = command.get("rx_len") if packet["direction"] == "request" else None
+        exceeds_request = (isinstance(length, int)
+                           and any(field["byte_offset"] + field["bytes"] > length for field in fields))
+        if exceeds_request:
+            packet["request_length_declaration"] = {
+                "rx_len": length,
+                "evidence": command.get("_request_length_evidence", command.get("evidence")),
+            }
+        if exceeds_request or any(left["byte_offset"] + left["bytes"] > right["byte_offset"]
+                                  for left, right in zip(fields, fields[1:])):
+            packet["source_conflicts"] = fields
+            packet["fields"] = []
+        else:
+            packet["fields"] = fields
+    return list(packets.values())
+
+
 def gen_l3_cmd_protocol(project: Path,
                         extracted: Dict[str, str],
                         l2: dict) -> LDocResult:
@@ -27408,6 +27643,8 @@ def gen_l3_cmd_protocol(project: Path,
                               f"`typedef enum {_enum.get('type_name')}`"),
                 })
 
+    opcode_conflicts = _apply_wire_command_claims(opcodes, extracted)
+
     # Wave-on-fix: per-opcode response_payload_template + argument_constraints.
     # Heuristic chip-AGNOSTIC default: response_opcode at byte_offset=0,
     # CRC residue at last byte_offset; intermediate bytes flagged TBD with
@@ -27429,7 +27666,11 @@ def gen_l3_cmd_protocol(project: Path,
             tx_n = int(tx_len_v) if isinstance(tx_len_v, int) else None
         except Exception:
             tx_n = None
-        if tx_n and tx_n >= 2:
+        no_reply_payload = op.get("reply_policy") in {"none", "no_payload", "unspecified"}
+        if (op.pop("_explicit_tx_len", False) or no_reply_payload
+                or op.get("extraction_strategy") == "declared_wire_command"):
+            tmpl = []
+        elif tx_n and tx_n >= 2:
             tmpl = [{"byte_offset": 0,
                      "value": rsp,
                      "description": "response opcode echo"}]
@@ -27459,7 +27700,7 @@ def gen_l3_cmd_protocol(project: Path,
         # at every offset it covers. Merging per byte_offset also makes a
         # PARTIALLY documented response usable: documented bytes survive,
         # `source` pointers remain only in the gaps.
-        new_op["response_payload_template"] = (
+        new_op["response_payload_template"] = [] if no_reply_payload else (
             _merge_response_payload_template(
                 op.get("response_payload_template_extracted"), tmpl))
         new_op["argument_constraints"] = cons
@@ -27572,6 +27813,13 @@ def gen_l3_cmd_protocol(project: Path,
         "non_command_row_refusal_count": len(non_command_row_refusals),
         "non_command_row_refusals": non_command_row_refusals[:32],
     }
+    if opcode_conflicts:
+        content["opcode_conflicts"] = opcode_conflicts
+    packet_formats = _declared_packet_formats(extracted, enriched_opcodes)
+    if packet_formats:
+        content["packet_formats"] = packet_formats
+    for opcode in enriched_opcodes:
+        opcode.pop("_request_length_evidence", None)
     return _write_l_doc(project, "L3_CMD_PROTOCOL", content, evidence)
 
 
@@ -57315,6 +57563,13 @@ def gen_l10_test_cases(project: Path,
         op_hex = op.get("hex")
         if not op_hex:
             continue
+        if op.get("source_conflicts"):
+            continue
+        wire_command = op.get("extraction_strategy") == "declared_wire_command"
+        if wire_command and op.get("response_opcode_hex"):
+            wire_expectation = f"DUT replies with opcode {op['response_opcode_hex']}"
+        else:
+            wire_expectation = "Check the request effects stated by the protocol"
         cases.append({
             "name": f"send_{op.get('name', 'OP').lower()}_happy",
             "kind": "functional_vector" if cpu_isa else "happy_path",
@@ -57323,7 +57578,11 @@ def gen_l10_test_cases(project: Path,
                          if cpu_isa else f"host sends {op_hex}"),
             "expected": ("Compare the applicable architectural register, PC, memory and CSR effects "
                          "against the source ISA semantics and check for unintended side effects"
-                         if cpu_isa else "DUT replies per response_payload_template"),
+                         if cpu_isa else "DUT silent (no response frame)" if op.get("reply_policy") == "none"
+                         else "Check the request effects stated by the protocol"
+                         if op.get("reply_policy") in {"no_payload", "unspecified"}
+                         else wire_expectation if wire_command
+                         else "DUT replies per response_payload_template"),
             "opcode_hex": op_hex,
             "evidence": "L3.opcodes",
         })
@@ -57333,7 +57592,8 @@ def gen_l10_test_cases(project: Path,
         # opcode-class IC needs a "send opcode without prior wake → DUT
         # silent" assertion in L10 -- BUT ONLY when a wake protocol exists
         # (opcode synthesis enabled). See `_no_wake_protocol` above.
-        if not op.get("pre_wake_allowed") and not _no_wake_protocol:
+        if (not op.get("pre_wake_allowed") and not _no_wake_protocol
+                and (not wire_command or _l10_declared_wake_protocol(project, l3, extracted))):
             cases.append({
                 "name": f"send_{op.get('name','OP').lower()}_no_wake",
                 "kind": "pre_wake_false",
@@ -57343,6 +57603,10 @@ def gen_l10_test_cases(project: Path,
                 "opcode_hex": op_hex,
                 "evidence": "L3.pre_wake_allowed",
             })
+        boundary_expectation = (
+            "DUT silent (no response frame)" if op.get("reply_policy") == "none"
+            else wire_expectation if wire_command
+            else "DUT replies per response_payload_template")
         if addr_max:
             cases.append({
                 "name": f"send_{op.get('name','OP').lower()}_addr_at_max",
@@ -57350,8 +57614,7 @@ def gen_l10_test_cases(project: Path,
                 "polarity": "positive_boundary",
                 "stimulus": (f"host sends {op_hex} with address = "
                              f"{addr_max} (boundary)"),
-                "expected": ("DUT replies per response_payload_template "
-                             "(boundary value is INSIDE the allowed range)"),
+                "expected": boundary_expectation + " (boundary value is INSIDE the allowed range)",
                 "opcode_hex": op_hex,
                 "addr_hex": addr_max,
                 "evidence": "L3.addr_max",
@@ -57373,8 +57636,7 @@ def gen_l10_test_cases(project: Path,
                 "polarity": "positive_boundary",
                 "stimulus": (f"host sends {op_hex} with length = "
                              f"{len_max} (boundary)"),
-                "expected": ("DUT replies per response_payload_template "
-                             "(boundary value is INSIDE the allowed range)"),
+                "expected": boundary_expectation + " (boundary value is INSIDE the allowed range)",
                 "opcode_hex": op_hex,
                 "len_hex": len_max,
                 "evidence": "L3.len_max",
@@ -58199,7 +58461,8 @@ def gen_l12_behavioral(project: Path,
         # `hex` host-byte field; skip them from L12 host→device
         # behavioral-sequence emit so the loop doesn't KeyError.
         op_hex = op.get("hex")
-        if not op_hex:
+        if (not op_hex or op.get("reply_policy") in {"none", "no_payload", "unspecified"} or op.get("source_conflicts")
+                or op.get("extraction_strategy") == "declared_wire_command"):
             continue
         sequences.append({
             "name": f"sequence_{op.get('name','op').lower()}",
