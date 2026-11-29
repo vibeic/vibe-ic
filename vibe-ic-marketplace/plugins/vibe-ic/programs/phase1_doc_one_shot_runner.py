@@ -5248,7 +5248,9 @@ _PAD_ATTRIBUTE_HEADERS = {
     "condition": "pad_condition", "group": "pad_group",
     "drive": "drive_mode", "drive mode": "drive_mode",
 }
-_PAD_ATTRIBUTES = tuple(dict.fromkeys(_PAD_ATTRIBUTE_HEADERS.values()))
+_PAD_ATTRIBUTES = (*dict.fromkeys(_PAD_ATTRIBUTE_HEADERS.values()),
+                   "direction_qualifier", "group_pad_count", "pad_group_members",
+                   "reset_state_reference")
 
 
 def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
@@ -5538,6 +5540,10 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             name, row_optional, _name_aliases = (
                 _v0_3_4_sanitize_pin_name_cell(cells[name_i] or ""))
             raw_dir = (cells[dir_i] or "").strip(" *`").strip().lower()
+            qualifier = None
+            if roles.get("pad_list") and (qualified := re.fullmatch(
+                    r"([^()]+?)\s*\(([^()]+)\)", raw_dir)):
+                raw_dir, qualifier = qualified[1].strip(), qualified[2].strip()
             raw_dir = raw_dir.replace("/", "")  # `i/o` → `io`
             if not name:
                 continue
@@ -5592,7 +5598,21 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                 and cells[roles[key]].strip(" *`")}
             if (count := pad_attributes.get("pad_count")) and re.fullmatch(r"[1-9][0-9]*", count):
                 pad_attributes["pad_count"] = int(count)
-            for _split_nm in _v644_split_pair_names(bare_name):
+            names = _v644_split_pair_names(bare_name)
+            if roles.get("pad_list"):
+                if qualifier:
+                    pad_attributes["direction_qualifier"] = qualifier
+                    if qualifier in {"open-drain", "open-collector", "push-pull", "tri-state"}:
+                        pad_attributes.setdefault("drive_mode", qualifier)
+                if "," in bare_name and not name_bracket:
+                    members = [part.strip() for part in bare_name.split(",")]
+                    names = members if all(_V644_LEGAL_ID_RE.fullmatch(part)
+                                           for part in members) else []
+                if len(names) > 1 and dir_full in {"input", "output", "inout"}:
+                    pad_attributes["pad_group_members"] = names
+                    if "pad_count" in pad_attributes:
+                        pad_attributes["group_pad_count"] = pad_attributes.pop("pad_count")
+            for _split_nm in names:
                 rec = {
                     "name": _split_nm + (name_bracket or ""),
                     "direction": dir_full,
@@ -24090,6 +24110,19 @@ def gen_l1_datasheet(project: Path,
     if declared_pads:
         pins = [pin for pin in pins if pin.get("declared_pad")
                 or _v2060_record_declares_a_port_table(pin)]
+
+    pad_states = {(pin.get("evidence"), pin["name"]): pin.get("reset_state")
+                  for pin in pins if pin.get("declared_pad")}
+    for pin in pins:
+        if not pin.get("declared_pad"):
+            continue
+        reference = re.fullmatch(r"same as\s+`?([A-Za-z_]\w*)`?",
+                                 pin.get("reset_state") or "", re.I)
+        if reference:
+            state = pad_states.get((pin.get("evidence"), reference[1]))
+            if state and not re.match(r"same as\b", state, re.I):
+                pin["reset_state"] = state
+                pin["reset_state_reference"] = reference[1]
 
     from _pin_interface_conditions import project_pin_conditions
     project_pin_conditions(pins, condition_sources, _ELECTRICAL_UNITS | _TIMING_UNITS)

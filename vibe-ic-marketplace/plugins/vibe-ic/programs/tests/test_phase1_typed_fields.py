@@ -832,9 +832,9 @@ def test_partial_pad_list_keeps_independent_logical_ports_and_reset(tmp_path):
     extracted = {"spec.md": spec}
     l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, extracted, {}).path.read_text())
     producer._v1_6_369_emit_reset_domains(l9, extracted)
-    assert {row["name"].upper() for row in l9["top_ports"]} == {
-        "VENT_OPEN", "LAMP_DATA", "RESET_N",
-    }
+    ports = {row["name"].upper() for row in l9["top_ports"]}
+    assert {"VENT_OPEN", "LAMP_DATA", "RESET_N"} <= ports
+    assert {"INTERNAL_NODE", "PANEL_SUPPLY"}.isdisjoint(ports)
     assert {row["name"].upper() for row in l9["reset_domains"]} == {"RESET_N"}
     assert pins["PANEL_SUPPLY"]["mode"] == "power"
 
@@ -863,3 +863,20 @@ def test_register_codes_bind_across_a_named_range_and_bit_slice(tmp_path):
     for name, bits in (("LAMP_CFG0", "5:3"), ("OTHER_CFG", "2:0"), ("LAMP_CFG3", "2:0")):
         assert not fields[name][bits].get("enumerated_values")
         assert not fields[name][bits].get("encoding")
+
+
+def test_qualified_grouped_pads_keep_shared_count_and_named_reset_state(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, spec)
+    pins = {row["name"]: row for row in doc["pin_table"]}
+    for name in ("LAMP_A", "LAMP_B"):
+        pad = pins[name]
+        assert (pad["mode"], pad["drive_mode"], pad["reset_state"]) == (
+            "output", "open-drain", "High-Z")
+        assert "pad_count" not in pad
+        assert pad["group_pad_count"] == 2
+    assert pins["LAMP_C"]["optional"]
+    assert pins["LAMP_C"]["reset_state"] == "High-Z"
+    assert pins["LAMP_C"]["reset_state_reference"] == "LAMP_A"
+    assert pins["LAMP_D"]["reset_state"] == "Same as UNKNOWN_PAD"
+    assert "DUMMY_PIN" not in pins

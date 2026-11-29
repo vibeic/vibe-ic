@@ -15,6 +15,10 @@
 | Group | Pad | Count | Direction | Class | State in reset |
 | --- | --- | --- | --- | --- | --- |
 | Actuator | VENT_OPEN | 1 | Output | Standard drive | Low |
+| Lamps | LAMP_A, LAMP_B | 2 | Output (open-drain) | Standard drive | High-Z |
+| Lamps | LAMP_C (optional) | 1 | Output (open-drain) | Standard drive | Same as LAMP_A |
+| Lamps | LAMP_D | 1 | Output | Standard drive | Same as UNKNOWN_PAD |
+| Example | DUMMY_PIN | 1 | Example mode | Placeholder | Low |
 | Power | PANEL_SUPPLY | 1 | Power | Core supply | Off |
 
 ## Reset timing
