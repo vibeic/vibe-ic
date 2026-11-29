@@ -95,3 +95,10 @@ BLEED_ZONE is allowed only in service mode.
 | IDLE | 0b10 | Keep valves closed |
 | OPEN | 0b11 | Enable the selected valve |
 | Reserved | 0b00 | Do not enter |
+
+## Valve status registers
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0xA0 | VALVE_STATUS | RO | bit0 ready, bit1 jam |
+| 0xA4 | VALVE_MASK | RW | same bits as VALVE_STATUS |

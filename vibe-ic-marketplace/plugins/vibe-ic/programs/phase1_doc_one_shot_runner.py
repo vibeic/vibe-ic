@@ -34272,6 +34272,51 @@ _REGISTER_ACCESS_RESET = re.compile(
     r"resets?\s+to\s+`?0(?:x0+)?`?\.?\s*", re.I)
 
 
+_REGISTER_LAYOUT_REFERENCE = re.compile(
+    r"same (?:bits|bit layout|fields) as\s+`?([A-Za-z_]\w*|the previous register)`?\.?",
+    re.I)
+
+
+def _inherit_register_table_layouts(registers, claims):
+    owned_rows = {}
+    by_name = {}
+    for entry in registers:
+        identity = (entry.get("address_int"), entry.get("name"))
+        owner = next((row for row in claims.get(identity, [])
+                      if row["evidence"] == entry.get("evidence")), None)
+        if not owner:
+            continue
+        owned_rows[(owner["evidence"], owner["line"])] = (entry, owner)
+        by_name.setdefault((owner["evidence"], str(identity[1]).casefold()), []).append(entry)
+    for (source, line), (entry, owner) in owned_rows.items():
+        reference = _REGISTER_LAYOUT_REFERENCE.fullmatch(owner.get("fields_cell") or "")
+        if not reference or entry.get("fields") or entry.get("bits"):
+            continue
+        name = reference[1]
+        if name.casefold() == "the previous register":
+            preceding = owned_rows.get((source, line - 1))
+            targets = [preceding[0]] if preceding else []
+        else:
+            targets = by_name.get((source, name.casefold()), [])
+        if (len(targets) != 1 or targets[0] is entry or targets[0].get("source_conflicts")
+                or entry.get("source_conflicts") or not targets[0].get("fields")):
+            entry["layout_reference_unresolved"] = name
+            continue
+        target = targets[0]
+        fields = target["fields"]
+        if not all(field.get("field_name") and field.get("bits") not in (None, "WHOLE_REG")
+                   for field in fields):
+            entry["layout_reference_unresolved"] = name
+            continue
+        entry["fields"] = [
+            {"bits": field["bits"], "field_name": field["field_name"],
+             "extraction_strategy": "register_table_cell_fields",
+             "layout_reference": {"register": target["name"], "source": source, "line": line},
+             **({"role": field["role"]} if field.get("role") else {})}
+            for field in fields
+        ]
+
+
 def _bind_register_table_sources(registers, extracted, add_register):
     """Bind explicit field cells and retain conflicting summary declarations."""
     from _named_register_fields import cell_fields, ordered_label_sections, referenced_cell_fields
@@ -34355,6 +34400,8 @@ def _bind_register_table_sources(registers, extracted, add_register):
                         for field in entry.get("fields") or [])):
             entry["default"] = entry["reset_value"] = "0"
             entry["reset_value_source"] = f"{source}:{line}"
+
+    _inherit_register_table_layouts(registers, claims)
 
 
 def gen_l4_regmap(project: Path,

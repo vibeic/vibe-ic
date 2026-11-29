@@ -342,3 +342,30 @@ def test_contradictory_state_codes_remain_unresolved(tmp_path):
     assert state["name"] == "IDLE"
     assert set(state["encoding_conflicts"]) == {"0b00", "0b10"}
     assert not state.get("encoding")
+
+
+INHERITED_LAYOUT = """
+## Register map
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0xA0 | VALVE_STATUS | RO | bit0 ready, bit1 jam |
+| 0xA4 | VALVE_MASK | RW | same bits as VALVE_STATUS |
+| 0xA8 | SECOND_MASK | WO | same bits as the previous register |
+| 0xAC | OTHER_MASK | RW | same bits as UNKNOWN_STATUS |
+"""
+
+
+def test_explicit_register_layout_inheritance_keeps_target_access(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, INHERITED_LAYOUT)
+    rows = {row["name"]: row for row in doc["registers"]}
+    for name, access in (("VALVE_MASK", "RW"), ("SECOND_MASK", "WO")):
+        assert [(field["bits"], field["field_name"], field["access"])
+                for field in rows[name]["fields"]] == [("0", "ready", access), ("1", "jam", access)]
+
+
+def test_unresolved_layout_reference_is_not_a_field_declaration(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, INHERITED_LAYOUT)
+    row = next(reg for reg in doc["registers"] if reg["name"] == "OTHER_MASK")
+    assert [field["bits"] for field in row["fields"]] == ["WHOLE_REG"]
+    assert row["layout_reference_unresolved"] == "UNKNOWN_STATUS"
