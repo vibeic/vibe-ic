@@ -27570,7 +27570,11 @@ def gen_l3_cmd_protocol(project: Path,
             tx_n = int(tx_len_v) if isinstance(tx_len_v, int) else None
         except Exception:
             tx_n = None
-        if tx_n and tx_n >= 2:
+        declared_reply_length = any("tx_len" in row
+                                    for row in dispatch_claims.get(op.get("hex"), ()))
+        if declared_reply_length:
+            tmpl = []
+        elif tx_n and tx_n >= 2:
             tmpl = [{"byte_offset": 0,
                      "value": rsp,
                      "description": "response opcode echo"}]

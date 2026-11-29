@@ -184,3 +184,11 @@ def test_dispatch_request_length_accepts_large_values_and_rejects_zero():
     _, dispatch, _ = producer._declared_crc_dispatch({"spec.md": text})
     assert set(dispatch) == {"0x21"}
     assert dispatch["0x21"][0]["rx_len"] == 1000000
+
+
+def test_dispatch_reply_length_does_not_expand_a_payload_without_source(tmp_path):
+    text = "Command table\n01 1 0 21 READ_WORD\n" + DISPATCH
+    text += "| 0x21 | active | 1 | 1000000 bytes | |\n"
+    opcode, = _l3(tmp_path, {"command_protocol.txt": text})["opcodes"]
+    assert opcode["tx_len"] == 1000000
+    assert opcode["response_payload_template"] == []
