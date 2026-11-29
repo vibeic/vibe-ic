@@ -322,6 +322,7 @@ def _docker(monkeypatch, *, mounts, tmpfs=None, diff="", real=GUEST,
                     + "\t" + json.dumps(tmpfs))
             return subprocess.CompletedProcess(argv, 0, body + "\n", "")
         if verb == "diff":
+            assert kw.get("timeout") is None
             return subprocess.CompletedProcess(argv, 0, diff, "")
         raise AssertionError(argv)
 
