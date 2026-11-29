@@ -103,7 +103,7 @@ _RAIL_COL_RE = re.compile(
 # A column that carries the level. Used to PREFER a cell when several in the row
 # state volts; a row is never rejected for lacking such a header.
 _VOLT_COL_RE = re.compile(
-    r"^\s*(?:voltage|voltages|volts?|level|levels|nominal|nom\.?|value|"
+    r"^\s*(?:voltage|voltage class|voltages|volts?|level|levels|nominal|nom\.?|value|"
     r"v|vdd|supply\s*voltage|typ\.?|typical)\s*$", re.I)
 
 # Heading signal.
@@ -237,9 +237,19 @@ def _tables(text: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _pin_table_columns(header):
+    name = next((i for i, cell in enumerate(header)
+                 if cell.casefold() in {"pad", "pad name", "pin", "pin name", "signal", "port"}), None)
+    role = next((i for i, cell in enumerate(header)
+                 if cell.casefold() in {"direction", "type", "class", "pad class"}), None)
+    return (name, role) if name is not None and role is not None else None
+
+
 def _table_qualifies(table: Dict[str, Any]) -> Optional[str]:
     """Why this table is a supply table, or None."""
     header = table["header"]
+    if _pin_table_columns(header):
+        return "pin table with explicit supply roles"
     if header and _RAIL_COL_RE.match(header[0] or ""):
         return f"first column header {header[0]!r} names a rail"
     if _SUPPLY_HEADING_RE.search(table["heading"] or ""):
@@ -290,11 +300,23 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
     vcol = _volt_col(header)
     return_col = next((i for i, cell in enumerate(header)
                        if re.fullmatch(r"return(?:\s+net)?|ground(?:\s+net)?", _strip_md(cell), re.I)), None)
+    pin_columns = _pin_table_columns(header)
     cand: List[Dict[str, Any]] = []
+    n_rows = 0
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
             continue
-        name = _rail_name(cells[0])
+        name_col, use = 0, None
+        if pin_columns:
+            name_col, role_col = pin_columns
+            if max(name_col, role_col) >= len(cells):
+                continue
+            role = cells[role_col].casefold()
+            if role not in {"power", "supply", "ground"}:
+                continue
+            use = "GROUND" if role == "ground" else "POWER"
+        n_rows += 1
+        name = _rail_name(cells[name_col])
         if not name:
             continue
         voltage_expression = None
@@ -326,17 +348,24 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             },
             "why_table": why,
             "voltage_literal": matched,
+            **({"use": use} if use else {}),
             **({"voltage_expression": voltage_expression} if voltage_expression else {}),
             "heading": table["heading"],
             "_col": src_col,
         })
-        if return_col is not None and return_col < len(cells):
-            stated_return = _rail_name(cells[return_col])
-            if stated_return:
-                cand[-1]["ground_net"] = stated_return
-                cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
+        stated_return = (_rail_name(cells[return_col])
+                         if return_col is not None and return_col < len(cells) else None)
+        if not stated_return:
+            inline_return = re.search(
+                r",\s*(?:return|ground)(?:\s+net)?\s*[:=]?\s*([A-Za-z_]\w*)\b",
+                cells[name_col], re.I)
+            stated_return = inline_return[1] if inline_return else None
+        if voltage_expression:
+            cand[-1]["reference_net"] = re.match(r"[A-Za-z_]\w*", voltage_expression)[0]
+        if stated_return and stated_return != cand[-1].get("reference_net"):
+            cand[-1]["ground_net"] = stated_return
+            cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
 
-    n_rows = len([1 for _ln, c in table["rows"] if len(c) >= 2])
     if not cand or not n_rows:
         return []
     if len({c["_col"] for c in cand}) != 1:
@@ -430,10 +459,8 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
         by_name[key] = dict(f)
     rails = [by_name[k] for k in sorted(by_name)]
     for r in rails:
-        r["use"] = ("GROUND"
-                    if (_GROUND_NAME_RE.match(r["rail"])
-                        or r["voltage_v"] == 0.0)
-                    else "POWER")
+        r.setdefault("use", "GROUND" if (
+            _GROUND_NAME_RE.match(r["rail"]) or r["voltage_v"] == 0.0) else "POWER")
     return {
         "rails": rails,
         "docs_read": docs_read,
@@ -507,7 +534,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     and entry.get(_GROUND_KEY) != r["ground_net"]):
                 entry[_GROUND_KEY] = r["ground_net"]
                 entry["ground_evidence"] = r["ground_evidence"]
-                entry["ground_status"] = "stated in source Return column"
+                entry["ground_status"] = "stated in the source supply row"
                 updated += 1
 
     added: List[Dict[str, Any]] = []
@@ -517,7 +544,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         entry: Dict[str, Any] = {
             _NAME_KEY: r["rail"],
             _POWER_KEY: r["rail"],
-            _GROUND_KEY: r.get("ground_net") or ref_gnd,
+            _GROUND_KEY: r.get("ground_net") or (None if r.get("reference_net") else ref_gnd),
             "derived_by": PROGRAM,
             "derived_from": {
                 "doc_supply_table": r["why_table"],
@@ -529,12 +556,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             "voltage_evidence": {**r["evidence"],
                                  "matched_text": r["voltage_literal"]},
         }
+        if r.get("reference_net"):
+            entry["reference_net"] = r["reference_net"]
         if r.get("voltage_expression"):
             entry["voltage_expression"] = r["voltage_expression"]
             entry["voltage_status"] = "expression stated in the design's own documents"
         if r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
-            entry["ground_status"] = "stated in source Return column"
+            entry["ground_status"] = "stated in the source supply row"
         elif ref_gnd is None:
             entry["ground_status"] = (
                 "no ground rail is stated in the design's own documents; "

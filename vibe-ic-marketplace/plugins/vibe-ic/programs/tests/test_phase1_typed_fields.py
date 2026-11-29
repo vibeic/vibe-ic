@@ -426,3 +426,45 @@ def test_unrelated_frame_example_does_not_declare_packet_format(tmp_path):
     text = SHARED_FRAME.split("## Meter report frame")[0] + SHARED_FRAME.split("## Worked example frame")[1]
     doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, text, {})
     assert not doc.get("packet_formats")
+
+
+SUPPLY_TABLES = """
+## Power rails
+
+| Rail | Nominal |
+| --- | --- |
+| PUMP_PWR, return PUMP_RTN | 3.6 V |
+| BOOST_PWR, return PUMP_PWR | PUMP_PWR + 2.4 V |
+| PUMP_RTN | 0 V |
+
+## Signal voltage classes
+
+| Pad | Direction | Voltage |
+| --- | --- | --- |
+| VDD_SENSE | Input | 3.6 V |
+| VALVE_EN | Output | 3.6 V |
+| TEST_PWR | Power | 1.2 V |
+"""
+
+
+def test_supply_tables_preserve_returns_and_floating_references(tmp_path):
+    from l21_doc_supply_rail_synth import derive
+
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "rails.md").write_text(SUPPLY_TABLES)
+    rails = {rail["rail"]: rail for rail in derive(tmp_path)["rails"]}
+    assert rails["PUMP_PWR"]["ground_net"] == "PUMP_RTN"
+    assert rails["BOOST_PWR"]["reference_net"] == "PUMP_PWR"
+    assert "ground_net" not in rails["BOOST_PWR"]
+    assert rails["BOOST_PWR"]["voltage_expression"] == "PUMP_PWR + 2.4 V"
+
+
+def test_voltage_class_does_not_make_a_signal_a_supply(tmp_path):
+    from l21_doc_supply_rail_synth import derive
+
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "rails.md").write_text("".join(
+        ["## Signal voltage classes", SUPPLY_TABLES.split("## Signal voltage classes")[1]]))
+    assert {rail["rail"] for rail in derive(tmp_path)["rails"]} == {"TEST_PWR"}

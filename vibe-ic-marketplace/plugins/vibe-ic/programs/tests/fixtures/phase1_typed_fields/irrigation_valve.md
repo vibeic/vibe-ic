@@ -127,3 +127,11 @@ CRC covers bytes 0–2.
 | Field | Byte range |
 | --- | --- |
 | crc | 3–4 |
+
+## Power rails
+
+| Rail | Nominal |
+| --- | --- |
+| PUMP_PWR, return PUMP_RTN | 3.6 V |
+| BOOST_PWR, return PUMP_PWR | PUMP_PWR + 2.4 V |
+| PUMP_RTN | 0 V |
