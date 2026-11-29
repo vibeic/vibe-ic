@@ -28780,6 +28780,11 @@ def _v1_7_72_lift_code_literal_encoding(
     return appended
 
 
+def _has_explicit_register_field_source(field):
+    strategy = str(field.get("extraction_strategy") or "").split("+", 1)[0]
+    return strategy in {"register_table_cell_fields", "named_register_field_table"}
+
+
 def _v1_6_512_lift_encoding_for_registers(
         registers: List[Dict[str, Any]],
         extracted: Dict[str, str]) -> int:
@@ -28951,6 +28956,11 @@ def _v1_6_512_lift_encoding_for_registers(
                 own_description = _cl_field_text(fld)
                 if own_description:
                     total += _v1_6_512_lift_field_encoding(fld, own_description)
+                continue
+            if _has_explicit_register_field_source(fld):
+                # An explicit field already has an owning row. Other nearby
+                # literals cannot extend it without a qualified declaration.
+                total += _v1_6_512_lift_field_encoding(fld, _cl_field_text(fld))
                 continue
             field_mentions: List[Tuple[int, int]] = []
             if (isinstance(field_name, str)
@@ -29419,6 +29429,9 @@ def _v1_6_519_synthesize_subfields_from_binary_list(
                             if not isinstance(
                                     existing_fields, list):
                                 existing_fields = []
+                            if any(isinstance(field, dict) and _has_explicit_register_field_source(field)
+                                   for field in existing_fields):
+                                continue
                             # Idempotent — skip if already
                             # carries the synthesized sub-field.
                             if any(

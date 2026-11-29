@@ -115,3 +115,31 @@ def test_register_notes_and_overlaps_do_not_declare_fields(tmp_path):
     fields = {reg["name"]: reg["fields"] for reg in doc["registers"]}
     assert [field["bits"] for field in fields["MISC_CONTROL"]] == ["WHOLE_REG"]
     assert [field["bits"] for field in fields["OVERLAP"]] == ["WHOLE_REG"]
+
+
+ENCODING_TABLE = """
+## Register map
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0x54 | ELAPSED_TICKS | RO | [1:0] ticks |
+| 0x58 | WATER_MODE | RW | [1:0] selector: 0 LOCAL, 1 TIMER, 2 REMOTE |
+
+## Service report flags
+
+- 00 = DIAGNOSTIC
+- 11 = MAINTENANCE
+"""
+
+
+def test_encoding_declarations_are_bound_to_their_own_field(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, ENCODING_TABLE)
+    assert all(len(reg["fields"]) == 1 for reg in doc["registers"])
+    fields = {reg["name"]: reg["fields"][0] for reg in doc["registers"]}
+    assert fields["WATER_MODE"]["enumerated_values"] == [
+        {"code": "0", "meaning": "LOCAL"}, {"code": "1", "meaning": "TIMER"},
+        {"code": "2", "meaning": "REMOTE"},
+    ]
+    assert not fields["WATER_MODE"].get("encoding")
+    assert not fields["ELAPSED_TICKS"].get("encoding")
+    assert not fields["ELAPSED_TICKS"].get("enumerated_values")

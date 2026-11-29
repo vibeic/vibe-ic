@@ -89,7 +89,8 @@ def attach_named_fields(registers, extracted):
         if not tables or any(table is None or contract(table) != contract(tables[0])
                              for table in tables):
             continue
-        row['fields'] = [dict(field) for field in tables[0]]
+        row['fields'] = [dict(field, extraction_strategy='named_register_field_table')
+                         for field in tables[0]]
 
 
 # A register summary row may state its fields inside one cell:
