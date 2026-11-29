@@ -156,3 +156,13 @@ def test_prohibited_crc_table_values_remain_source_text():
     assert set(crc) == {"polynomial_reflected_hex"}
     assert not dispatch
     assert not reserved
+
+
+@pytest.mark.parametrize("text", [
+    "| CRC Parameter | Value | Applies when |\n|---|---|---|\n| Final XOR | 0x1234 | factory |",
+    "| Opcode | Request Length | Mode |\n|---|---|---|\n| 0x21 | 4 | factory |",
+    DISPATCH + "| 0x21 | active | 4 bytes | 2 or 3 bytes | |",
+    "\n".join("    " + row for row in (CRC + "| Final XOR | 0x1234 |").splitlines()),
+])
+def test_crc_dispatch_requires_closed_visible_tables_with_valid_cells(text):
+    assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})

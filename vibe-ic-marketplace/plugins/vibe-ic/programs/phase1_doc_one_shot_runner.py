@@ -26556,6 +26556,9 @@ _DISPATCH_UINT = re.compile(r"([0-9]{1,6})(?:\s+bytes?)?", re.I)
 _DISPATCH_EXCLUDED = {"reserved", "unused", "nc", "disabled", "forbidden", "prohibited"}
 _DISPATCH_OPCODE = re.compile(r"0x[0-9a-f]{1,2}", re.I)
 _CRC_EXCLUSION = re.compile(r"(?:do not|never) use\b|(?:reserved|forbidden|prohibited)\b", re.I)
+_CRC_COLUMNS = {"crc parameter", "value", "status", "description"}
+_DISPATCH_COLUMNS = {"opcode", "reserved opcode", "dispatch status", "status", "rx length",
+                     "request length", "tx length", "reply length", "reply policy"}
 
 
 def _declared_crc_dispatch(extracted):
@@ -26565,7 +26568,8 @@ def _declared_crc_dispatch(extracted):
     for filename, text in extracted.items():
         lines = text.splitlines()
         fenced = _v455_fenced(lines)
-        visible = "\n".join("" if hidden else line for line, hidden in zip(lines, fenced))
+        visible = "\n".join("" if hidden or re.match(r"^(?: {4}| {0,3}\t)", line) else line
+                            for line, hidden in zip(lines, fenced))
         visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda match: re.sub(r"[^\n]", " ", match[0]),
                          visible, flags=re.S)
         visible_lines = visible.split("\n")
@@ -26576,6 +26580,12 @@ def _declared_crc_dispatch(extracted):
                       for cell in _v0_3_2_split_pipe_cells(visible_lines[start])]
             if len(header) != len(set(header)) or len(header) != len(
                     _v0_3_2_split_pipe_cells(visible_lines[start + 1])):
+                continue
+            columns = set(header)
+            crc_table = {"crc parameter", "value"} <= columns <= _CRC_COLUMNS
+            dispatch_table = (columns <= _DISPATCH_COLUMNS
+                              and len(columns & {"opcode", "reserved opcode"}) == 1)
+            if not (crc_table or dispatch_table):
                 continue
             for i in range(start + 2, end + 1):
                 cells = _v0_3_2_split_pipe_cells(visible_lines[i])
@@ -26588,12 +26598,12 @@ def _declared_crc_dispatch(extracted):
                 field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
                 value = row.get("value", "")
                 status = row.get("status", "").lower()
-                if (field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I)
+                if (crc_table and field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I)
                         and (not original.get("status") or status in {"active", "required", "supported"})
                         and not _CRC_EXCLUSION.match(row.get("description", ""))):
                     crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
                 code = row.get("reserved opcode") or row.get("opcode")
-                if not _DISPATCH_OPCODE.fullmatch(code or ""):
+                if not dispatch_table or not _DISPATCH_OPCODE.fullmatch(code or ""):
                     continue
                 key = f"0x{int(code, 16):02X}"
                 status = row.get("dispatch status", row.get("status", "")).lower()
@@ -26607,17 +26617,25 @@ def _declared_crc_dispatch(extracted):
                     ("rx_len", ("rx length", "request length")),
                     ("tx_len", ("tx length", "reply length")),
                 ):
-                    raw = next((row[name] for name in names if name in row), "")
-                    if length := _DISPATCH_UINT.fullmatch(raw):
+                    present = [name for name in names if original.get(name)]
+                    if not present:
+                        continue
+                    length = _DISPATCH_UINT.fullmatch(row[present[0]])
+                    if len(present) == 1 and length:
                         claim[field] = int(length[1])
-                policy = row.get("reply policy", "").lower()
-                if policy in {"none", "no reply", "no response"}:
-                    if claim.get("tx_len", 0):
-                        claim["reply_conflict"] = True
                     else:
-                        claim["tx_len"] = 0
-                if any(field in claim for field in ("rx_len", "tx_len")):
-                    dispatch.setdefault(key, []).append(claim)
+                        break
+                else:
+                    policy = row.get("reply policy", "").lower()
+                    if original.get("reply policy") and policy not in {"none", "no reply", "no response"}:
+                        continue
+                    if policy:
+                        if claim.get("tx_len", 0):
+                            claim["reply_conflict"] = True
+                        else:
+                            claim["tx_len"] = 0
+                    if any(field in claim for field in ("rx_len", "tx_len")):
+                        dispatch.setdefault(key, []).append(claim)
     return crc, dispatch, reserved
 
 
