@@ -33603,6 +33603,8 @@ def _v1_7_74_absorb_deduped_regmap_row(existing: Dict[str, Any],
             aliases.append(name)
             contributed = True
     for key in ("access", "description", "reset_value", "default"):
+        if key in existing.get("source_conflict_fields", ()):
+            continue
         val = row.get(key)
         if (isinstance(val, str) and val.strip()
                 and not str(existing.get(key) or "").strip()):
@@ -33969,6 +33971,25 @@ def _g19_post_emit_backfill_register_offsets(project: Path) -> None:
         _stamp.dump(l4_path, l4)
     except Exception:  # nosec — a backfill must never break Phase 1
         pass
+
+
+def _l4_explicit_tables(extracted):
+    for filename, text in extracted.items():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        for i in range(len(lines) - 1):
+            if fenced[i] or not _v0_3_2_is_pipe_row(lines[i]):
+                continue
+            if _v0_3_2_is_sep_row(lines[i]) or not _v0_3_2_is_sep_row(lines[i + 1]):
+                continue
+            rows = []
+            for j in range(i + 2, len(lines)):
+                if fenced[j] or not _v0_3_2_is_pipe_row(lines[j]):
+                    break
+                if j + 1 < len(lines) and _v0_3_2_is_sep_row(lines[j + 1]):
+                    break
+                rows.append((j + 1, lines[j], _v0_3_2_split_pipe_cells(lines[j])))
+            yield f"input/docs/{filename}", _v0_3_2_split_pipe_cells(lines[i]), rows
 
 
 def gen_l4_regmap(project: Path,
@@ -36144,6 +36165,10 @@ def gen_l4_regmap(project: Path,
         if _v1_6_512_encoding_lifted > 0:
             content["encoding_lifted_count_v1_6_512"] = (
                 _v1_6_512_encoding_lifted)
+
+    from _named_register_fields import apply_explicit_register_tables
+    if apply_explicit_register_tables(registers, _l4_explicit_tables(extracted), _add_register):
+        content["no_registers_in_input"] = False
 
     # v0.1.82 — honest L4 N/A flag. When NO registers were extracted AND the
     # input register-map doc explicitly asserts there is no SW-visible chip

@@ -399,8 +399,13 @@ def _check(project: Path, summary: dict) -> int:
         if width < 2:
             continue
 
-        codes = _declared_codes(field)      # S3 — from the field's own text
-        by_name = bool(_ENUM_NAME_KEYWORDS.search(fname or ""))
+        if field.get("extraction_strategy") == "register_field_columns":
+            # This producer binds only explicit Value/Meaning pairs.
+            codes = [entry["code"] for entry in field.get("encoding", [])]
+            by_name = False
+        else:
+            codes = _declared_codes(field)
+            by_name = bool(_ENUM_NAME_KEYWORDS.search(fname or ""))
         if not (by_name or codes):
             continue
 
