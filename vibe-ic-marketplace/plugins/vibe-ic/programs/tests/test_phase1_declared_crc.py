@@ -166,3 +166,21 @@ def test_prohibited_crc_table_values_remain_source_text():
 ])
 def test_crc_dispatch_requires_closed_visible_tables_with_valid_cells(text):
     assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
+
+
+def test_crc_value_prohibited_in_a_followup_sentence_stays_source_text():
+    text = """| CRC Parameter | Value | Description |
+|---|---|---|
+| Final XOR | 0xFFFF | Legacy value. This value must not be used. |
+| Forward Polynomial | 0x1021 | Approved polynomial. |
+"""
+    crc, _, _ = producer._declared_crc_dispatch({"spec.md": text})
+    assert set(crc) == {"polynomial_hex"}
+
+
+def test_dispatch_request_length_accepts_large_values_and_rejects_zero():
+    text = DISPATCH + "| 0x21 | active | 1000000 bytes | 0 | no reply |\n"
+    text += "| 0x22 | active | 0 bytes | 0 | no reply |\n"
+    _, dispatch, _ = producer._declared_crc_dispatch({"spec.md": text})
+    assert set(dispatch) == {"0x21"}
+    assert dispatch["0x21"][0]["rx_len"] == 1000000

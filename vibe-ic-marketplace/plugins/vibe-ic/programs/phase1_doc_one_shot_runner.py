@@ -26552,10 +26552,13 @@ _CRC_PARAMETER_COLUMNS = {
     "final xor": "xorout_hex",
     "xorout": "xorout_hex",
 }
-_DISPATCH_UINT = re.compile(r"([0-9]{1,6})(?:\s+bytes?)?", re.I)
+_DISPATCH_UINT = re.compile(r"([0-9]+)(?:\s+bytes?)?", re.I)
 _DISPATCH_EXCLUDED = {"reserved", "unused", "nc", "disabled", "forbidden", "prohibited"}
 _DISPATCH_OPCODE = re.compile(r"0x[0-9a-f]{1,2}", re.I)
-_CRC_EXCLUSION = re.compile(r"(?:do not|never) use\b|(?:reserved|forbidden|prohibited)\b", re.I)
+_CRC_EXCLUSION = re.compile(
+    r"\b(?:(?:do not|never) use|(?:shall|must) not be used|reserved|forbidden|prohibited)\b",
+    re.I,
+)
 _CRC_COLUMNS = {"crc parameter", "value", "status", "description"}
 _DISPATCH_COLUMNS = {"opcode", "reserved opcode", "dispatch status", "status", "rx length",
                      "request length", "tx length", "reply length", "reply policy"}
@@ -26600,7 +26603,7 @@ def _declared_crc_dispatch(extracted):
                 status = row.get("status", "").lower()
                 if (crc_table and field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I)
                         and (not original.get("status") or status in {"active", "required", "supported"})
-                        and not _CRC_EXCLUSION.match(row.get("description", ""))):
+                        and not _CRC_EXCLUSION.search(row.get("description", ""))):
                     crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
                 code = row.get("reserved opcode") or row.get("opcode")
                 if not dispatch_table or not _DISPATCH_OPCODE.fullmatch(code or ""):
@@ -26621,10 +26624,15 @@ def _declared_crc_dispatch(extracted):
                     if not present:
                         continue
                     length = _DISPATCH_UINT.fullmatch(row[present[0]])
-                    if len(present) == 1 and length:
-                        claim[field] = int(length[1])
-                    else:
+                    if len(present) != 1 or not length:
                         break
+                    try:
+                        value = int(length[1])
+                    except ValueError:
+                        break
+                    if field == "rx_len" and value == 0:
+                        break
+                    claim[field] = value
                 else:
                     policy = row.get("reply policy", "").lower()
                     if original.get("reply policy") and policy not in {"none", "no reply", "no response"}:
