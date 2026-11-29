@@ -43947,6 +43947,12 @@ def _declared_pipe_rows(lines, fenced):
                 yield index, dict(zip(headers, cells))
 
 
+_TIMING_SIGNAL_EDGE = (
+    re.compile(r"`?([A-Za-z_]\w*)`?\s+(rising|falling)\s+edge(?:\s+if\s+(.+))?", re.I),
+    re.compile(r"(rising|falling)\s+edge\s+of\s+`?([A-Za-z_]\w*)`?(?:\s+if\s+(.+))?", re.I),
+)
+
+
 def _declared_timing_rows(extracted):
     crossings, events, rules = [], [], []
     for fname, text in (extracted or {}).items():
@@ -43964,14 +43970,35 @@ def _declared_timing_rows(extracted):
                                   "to_domain": to_domain, "method": method, "evidence": evidence})
             name = row.get("event")
             register = row.get("register") or row.get("controlling register") or row.get("set by")
-            tick = re.fullmatch(r"(\d+)(?:\s+ticks?)?", row.get("tick") or row.get("ticks") or "", re.I)
+            tick_text = row.get("tick") or row.get("ticks") or ""
+            tick = re.fullmatch(r"(\d+)(?:\s+ticks?)?", tick_text, re.I)
+            ticks = re.fullmatch(r"\d+(?:\s*,\s*\d+)+", tick_text)
+            next_cycle = re.fullmatch(r"(?:the\s+)?next\s+(?:clock\s+)?cycle", tick_text, re.I)
             time = row.get("time")
-            if name and signal and register and (tick or time):
+            edge = condition = None
+            if name and not signal:
+                if transition := _TIMING_SIGNAL_EDGE[0].fullmatch(name):
+                    signal, edge, condition = transition.groups()
+                elif transition := _TIMING_SIGNAL_EDGE[1].fullmatch(name):
+                    edge, signal, condition = transition.groups()
+            if name and signal and register and (tick or ticks or next_cycle or time):
                 event = {"name": name, "signal": signal, "register": register, "evidence": evidence}
                 if tick:
                     event["tick"] = int(tick[1])
+                if ticks:
+                    event["ticks"] = [int(part) for part in tick_text.split(",")]
+                if next_cycle:
+                    event["relative_cycle"] = 1
                 if time:
                     event["time"] = time
+                if edge:
+                    event["edge"] = edge.lower()
+                if condition:
+                    event["condition"] = condition
+                if domain := row.get("clock domain") or row.get("domain"):
+                    event["clock_domain"] = domain
+                if reference := row.get("relative to") or row.get("reference"):
+                    event["reference"] = reference
                 events.append(event)
         in_validity = False
         for index, raw in enumerate(lines):

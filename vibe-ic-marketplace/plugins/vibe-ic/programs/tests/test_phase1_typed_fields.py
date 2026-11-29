@@ -173,3 +173,34 @@ def test_unordered_label_list_has_no_bit_mapping(tmp_path):
     doc = _emit(tmp_path, producer.gen_l4_regmap,
                 ORDERED_LABELS.replace("1. ", "- ").replace("2. ", "- ").replace("3. ", "- "))
     assert all([f["bits"] for f in reg["fields"]] == ["WHOLE_REG"] for reg in doc["registers"])
+
+
+EVENT_TABLE = """
+## Valve timing schedule
+
+| Tick | Time | Event | Register | Clock domain |
+| --- | --- | --- | --- | --- |
+| 2, 5, 8 | | SAMPLE_IN rising edge if armed | SAMPLE_CTL.arm | clk_valve |
+| next cycle | | VALVE_EN falling edge | ZONE_GATE.valve_latch | clk_valve |
+| 9 | 25 ns | Sample if armed | SAMPLE_CTL.arm | clk_valve |
+"""
+
+
+def test_timing_table_binds_in_cell_signals_and_relative_ticks(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, EVENT_TABLE)
+    events = {event["signal"]: event for event in doc.get("timing_events", [])}
+    sample = events["SAMPLE_IN"]
+    assert (sample["ticks"], sample["edge"], sample["condition"]) == (
+        [2, 5, 8], "rising", "armed")
+    assert (sample["clock_domain"], sample["register"]) == ("clk_valve", "SAMPLE_CTL.arm")
+    assert events["VALVE_EN"]["relative_cycle"] == 1
+    assert events["VALVE_EN"]["edge"] == "falling"
+    assert set(events) == {"SAMPLE_IN", "VALVE_EN"}
+
+
+def test_unbound_timing_event_and_frequency_benchmark_are_refused(tmp_path):
+    text = EVENT_TABLE.split("| 2, 5, 8")[0] + \
+        "| 9 | 25 ns | Sample if armed | SAMPLE_CTL.arm | clk_valve |\n"
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform,
+                text + "\nBench measurement: 11 MHz.\n")
+    assert not doc.get("timing_events")

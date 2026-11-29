@@ -56,3 +56,10 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 
 - 00 = DIAGNOSTIC
 - 11 = MAINTENANCE
+
+## Valve timing schedule
+
+| Tick | Time | Event | Register | Clock domain |
+| --- | --- | --- | --- | --- |
+| 2, 5, 8 | | SCLK rising edge if armed | WATER_MODE.selector | clk_valve |
+| next cycle | | ZONE_EN falling edge | ZONE_GATE.valve_latch | clk_valve |
