@@ -194,3 +194,12 @@ PANEL_ERRORS reset value: 0x6.
 | Class | Gate voltage |
 | --- | --- |
 | MODULATOR | 1.1 V |
+
+## Panel clock crossings
+
+| Signal | From → to | Method | Assertion | Release |
+| --- | --- | --- | --- | --- |
+| ALERT | analog latch bank → clk_panel | Synchronizer | | |
+| WAKE | connector input + analog alert → clk_panel | Sticky request | | |
+| RESET_N | reset pad → clk_panel and clk_lamp | | Asynchronous | Synchronous per destination |
+| AMBIG | clk_panel or clk_lamp → clk_link | Synchronizer | | |

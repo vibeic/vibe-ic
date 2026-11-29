@@ -44484,6 +44484,14 @@ _TIMING_SIGNAL_EDGE = (
 )
 
 
+def _crossing_endpoint_members(text):
+    members = [item.strip(" `") for item in re.split(r"\s*\+\s*|\s+and\s+|\s*,\s*", text)]
+    if not all(re.fullmatch(r"[A-Za-z_]\w*(?:[ -][A-Za-z_]\w*)*", item)
+               and not re.search(r"\bor\b", item, re.I) for item in members):
+        return []
+    return members
+
+
 def _declared_timing_rows(extracted):
     crossings, events, rules = [], [], []
     for fname, text in (extracted or {}).items():
@@ -44498,15 +44506,29 @@ def _declared_timing_rows(extracted):
             method = row.get("method") or row.get("synchronizer") or row.get("synchroniser")
             combined = (row.get("from → to") or row.get("from -> to")
                         or row.get("from/to") or row.get("from to") or "")
-            pair = re.fullmatch(
-                r"`?([A-Za-z_]\w*)`?\s*(↔|<->|⇄|→|->)\s*`?([A-Za-z_]\w*)`?",
-                combined)
-            if pair and not (from_domain or to_domain):
-                from_domain, to_domain = pair[1], pair[3]
-            if signal and from_domain and to_domain and method:
+            endpoints = re.split(r"\s*(↔|<->|⇄|→|->)\s*", combined)
+            from_members = to_members = []
+            if len(endpoints) == 3 and not (from_domain or to_domain):
+                from_members = _crossing_endpoint_members(endpoints[0])
+                to_members = _crossing_endpoint_members(endpoints[2])
+                if from_members and to_members:
+                    from_domain = endpoints[0].strip(" `")
+                    to_domain = endpoints[2].strip(" `")
+            assertion, release = row.get("assertion"), row.get("release")
+            if signal and from_domain and to_domain and (method or (assertion and release)):
                 crossing = {"signal": signal, "from_domain": from_domain,
-                            "to_domain": to_domain, "method": method, "evidence": evidence}
-                if pair and pair[2] in {"↔", "<->", "⇄"}:
+                            "to_domain": to_domain, "evidence": evidence}
+                if method:
+                    crossing["method"] = method
+                if assertion:
+                    crossing["assertion"] = assertion
+                if release:
+                    crossing["release"] = release
+                if len(from_members) > 1:
+                    crossing["from_members"] = from_members
+                if len(to_members) > 1:
+                    crossing["to_members"] = to_members
+                if from_members and to_members and endpoints[1] in {"↔", "<->", "⇄"}:
                     crossing["bidirectional"] = True
                 if condition := row.get("condition"):
                     crossing["condition"] = condition

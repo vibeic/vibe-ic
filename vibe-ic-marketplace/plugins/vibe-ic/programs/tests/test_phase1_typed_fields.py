@@ -993,3 +993,16 @@ def test_supply_pair_keeps_return_count_and_refuses_signal_voltage_classes(tmp_p
     lamp = rails["LAMP_PWR"]
     assert (lamp["ground_net"], lamp["pad_count"], lamp["return_pad_count"]) == (
         "LAMP_RTN", 3, 2)
+
+
+def test_crossing_rows_keep_qualified_endpoints_and_asymmetric_reset_phases(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, spec)
+    crossings = {row["signal"]: row for row in doc.get("clock_domain_crossings", [])}
+    assert set(crossings) == {"ALERT", "WAKE", "RESET_N"}
+    assert crossings["ALERT"]["from_domain"] == "analog latch bank"
+    assert crossings["WAKE"]["from_members"] == ["connector input", "analog alert"]
+    reset = crossings["RESET_N"]
+    assert reset["to_members"] == ["clk_panel", "clk_lamp"]
+    assert (reset["assertion"], reset["release"]) == (
+        "Asynchronous", "Synchronous per destination")
