@@ -602,11 +602,14 @@ def validate_point(record: dict) -> tuple:
         return False, "native conversion log lacks one positive transient row count"
     rows = native_rows[0]
     titles = list(re.finditer(r"(?m)^Circuit:[ \t]*(\S.*)$", transcript))
-    footer = re.search(r"(?m)^Note: Simulation executed from \.control section[ \t]*$", transcript)
-    if len(titles) != 1 or footer is None or not titles[0].end() < rows.start() < footer.start():
+    footers = list(re.finditer(r"(?m)^Note: Simulation executed from \.control section[ \t]*$", transcript))
+    if len(titles) != 1 or len(footers) != 1 or not titles[0].end() < rows.start() < footers[0].start():
         return False, "native conversion log lacks the complete batch transcript"
     try:
-        with Path(views["deck"]["path"]).open(errors="replace") as deck:
+        deck_path = Path(views["deck"]["path"])
+        if deck_path.is_symlink():
+            return False, "native conversion deck is outside its declared phase directory"
+        with deck_path.open(errors="replace") as deck:
             if titles[0][1].strip().casefold() != deck.readline().strip().casefold():
                 return False, "native conversion log circuit differs from the prepared deck"
         decoded = decode_capture(path, tuple(record["clock"]), declaration, record["settings"])
@@ -1872,6 +1875,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         def read_control():
             if not control_path.is_file():
                 return None, "first native reset conversion has not completed"
+            if control_path.is_symlink():
+                return None, "first native reset conversion record is outside its declared phase directory"
             try:
                 record = json.loads(control_path.read_text())
                 if not isinstance(record, dict):

@@ -598,7 +598,8 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
                                    "No. of Data Rows : 0", "No. of Data Rows : 82",
                                    "No. of Data Rows : 81\nNo. of Data Rows : 81",
                                    "foreign", "row-only", "missing-header", "missing-footer",
-                                   "wrong-order", "other-circuit"])
+                                   "wrong-order", "other-circuit", "duplicate-footer",
+                                   "footer-before-and-after"])
 def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
     project, settings, directory, record = _method_record(tmp_path / "current")
     log = directory / "ngspice.log"
@@ -612,7 +613,9 @@ def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
         header, rows, footer = log.read_text().splitlines(keepends=True)
         contents = {"row-only": rows, "missing-header": rows + footer,
                     "missing-footer": header + rows, "wrong-order": rows + header + footer,
-                    "other-circuit": "Circuit: foreign circuit\n" + rows + footer}
+                    "other-circuit": "Circuit: foreign circuit\n" + rows + footer,
+                    "duplicate-footer": header + rows + footer + footer,
+                    "footer-before-and-after": footer + header + rows + footer}
         if bad_log in contents:
             log.write_text(contents[bad_log])
         elif not bad_log:
@@ -627,6 +630,35 @@ def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
     assert row["status"] == "NOT_MEASURED", row
     assert row["measurements"] == {}
     assert not capture.validate_point(record)[0]
+
+
+@pytest.mark.parametrize("artifact", ["result.json", "conversion.sp", "conversion.dat"])
+@pytest.mark.parametrize("later_failure", [False, True])
+def test_native_control_refuses_foreign_artifact_without_masking_failure(tmp_path, artifact, later_failure):
+    project, settings, control, record = _method_record(tmp_path / "current")
+    _, _, foreign, _ = _method_record(tmp_path / "foreign")
+    # Keep the contents and embedded paths identical so only the file's origin differs.
+    local = control / artifact
+    (foreign / artifact).write_bytes(local.read_bytes())
+    local.unlink()
+    local.symlink_to(foreign / artifact)
+    if later_failure:
+        failed = control.parent / "point-001"
+        failed.mkdir()
+        log = failed / "ngspice.log"
+        log.write_text(";;RESIDUAL_FAIL native current\n")
+        (failed / "result.json").write_text(json.dumps({
+            **record, "settings": capture.phase_settings(json.loads(settings.read_text()), 1),
+            "native_inputs": {**record["native_inputs"], "deck": {"path": str(failed / "conversion.sp")}},
+            "executions": [{"returncode": 1, "log": str(log)}],
+        }))
+    entry = {"kind": "incremental_capture", "settings": str(settings),
+             "result": str(control.parent / "score.json")}
+    step = "A07" if later_failure else "A06"
+    row = capture.consume_study(project, "converter", entry, {"image": "test-image"},
+                                lambda *args: {"returncode": 2}, step)
+    assert row["status"] == ("FAIL" if later_failure else "NOT_MEASURED"), row
+    assert row["measurements"] == {}
 
 
 @pytest.mark.parametrize("step", ["A06", "A07"])
@@ -758,7 +790,8 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
 
         control_log = control / "ngspice.log"
         original_log = control_log.read_text()
-        for content in ("", "No. of Data Rows : 81\n"):
+        for content in ("", "No. of Data Rows : 81\n",
+                        original_log + "Note: Simulation executed from .control section\n"):
             control_log.write_text(content)
             result = capture.consume_study(project, "converter", entry, options,
                                            lambda *args: {"returncode": 2}, "A07")
