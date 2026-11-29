@@ -2,6 +2,8 @@
 
 import re
 
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\[[0-9]+(?::[0-9]+)?\])?")
+
 _MARKUP = re.compile(r"`|\*|__.+__|~~|<[^>]*>|!?\[[^\]]*\]\(|\\.")
 
 
@@ -11,3 +13,8 @@ def typed_cell(text: str) -> str:
     if re.fullmatch(r"`[^`]+`", value):
         value = value[1:-1].strip()
     return "" if _MARKUP.search(value) else value
+
+
+def is_identifier(value: str) -> bool:
+    """Check the grammar of a normalized identifier cell."""
+    return _IDENTIFIER.fullmatch(value) is not None

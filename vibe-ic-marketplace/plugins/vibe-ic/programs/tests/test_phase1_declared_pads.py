@@ -163,3 +163,17 @@ def test_post_emit_does_not_derive_reset_polarity_from_new_pad_name(tmp_path):
     _post_emit_mirror_clock_resets_to_l9_v1_6_311(tmp_path)
     l9 = json.loads((tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
     assert "rst_n" not in {row["name"] for row in l9.get("resets", [])}
+
+
+@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y"])
+def test_pad_name_uses_identifier_grammar(name):
+    text = TABLE + f"| {name} | output | digital | 1.8 V | 3 | high | Test |"
+    rows = list(_explicit_pad_rows({"spec.md": text}))
+    assert [row["name"] for row in rows] == (["X_Y"] if name == "X_Y" else [])
+
+
+@pytest.mark.parametrize("width", [9999, 10000])
+def test_positive_pad_width_has_no_digit_cutoff(width):
+    text = TABLE + f"| WIDE | output | digital | 1.8 V | {width} | | Test |"
+    pad, = _explicit_pad_rows({"spec.md": text})
+    assert pad["width"] == width

@@ -12601,7 +12601,7 @@ _PAD_RESETS = {"hi-z", "high-z", "0", "1", "low", "high", "high impedance"}
 
 
 def _explicit_pad_rows(extracted):
-    from _phase1_typed_cell import typed_cell
+    from _phase1_typed_cell import is_identifier, typed_cell
 
     for filename, text in extracted.items():
         lines = text.splitlines()
@@ -12625,7 +12625,7 @@ def _explicit_pad_rows(extracted):
                 pad_type = row.get("type", "").lower()
                 direction = row.get("direction", pad_type).lower()
                 mode = _PAD_DIRECTIONS.get(direction)
-                if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                if (not is_identifier(name)
                         or name.lower() in {"nc", "reserved", "unused"} or not mode
                         or (pad_type and pad_type not in _PAD_TYPES)):
                     continue
@@ -12635,8 +12635,8 @@ def _explicit_pad_rows(extracted):
                 if pad_type:
                     claim["pad_type"] = pad_type
                 width = row.get("width", "")
-                if re.fullmatch(r"[1-9][0-9]{0,3}", width):
-                    claim["width"] = int(width)
+                if re.fullmatch(r"[0-9]+", width) and (bits := int(width)) > 0:
+                    claim["width"] = bits
                 voltage = row.get("voltage class", "")
                 if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", voltage, re.I):
                     claim["voltage_class"] = voltage
