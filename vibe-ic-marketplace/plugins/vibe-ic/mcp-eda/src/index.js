@@ -702,7 +702,6 @@ server.tool(
           {
             input: JSON.stringify(driverArgs),
             encoding: "utf-8",
-            timeout: 300000,
             maxBuffer: 10 * 1024 * 1024,
           },
         );
@@ -844,7 +843,6 @@ exit
     try {
       require_fs_writeFileSync(_tclPath, tclScript, "utf-8");
       const r = _spawnSync("vivado", ["-mode", "batch", "-source", _tclPath], {
-        timeout: 120000,
         maxBuffer: 10 * 1024 * 1024,
         encoding: "utf-8",
       });
@@ -1416,7 +1414,7 @@ server.tool(
       const suffix = engine === "klayout_python" ? ".py" : engine === "klayout_drc" ? ".drc" : "";
       tmpFile = scratchPath(`run_tcl_${Date.now()}_${Math.floor(Math.random() * 100000)}${suffix}`);
       const b64 = Buffer.from(script, "utf-8").toString("base64");
-      const writeRes = dockerExec(`echo '${b64}' | base64 -d > ${shq(tmpFile)}`, 30000);
+      const writeRes = await dockerExec(`echo '${b64}' | base64 -d > ${shq(tmpFile)}`);
       if (!writeRes.success) {
         return wrapResult({ success: false, t0, error: writeRes.error, output: writeRes.output });
       }
@@ -1619,7 +1617,7 @@ print('GDS_CELL_SAMPLE=' + ','.join(names[:10]))
 `;
       const gdsTmp = scratchPath(`pdk_lint_${Date.now()}_${Math.floor(Math.random() * 100000)}.py`);
       const gdsB64 = Buffer.from(gdsScript, "utf-8").toString("base64");
-      const gdsWrite = dockerExec(`echo '${gdsB64}' | base64 -d > ${shq(gdsTmp)}`, 30000);
+      const gdsWrite = await dockerExec(`echo '${gdsB64}' | base64 -d > ${shq(gdsTmp)}`);
       const gdsRes = gdsWrite.success
         ? await dockerExec(`${containerToolCommand("klayout", `${TOOLS}/klayout/klayout`)} -b -r ${shq(gdsTmp)} 2>&1`)
         : gdsWrite;
@@ -1851,7 +1849,7 @@ server.tool(
     led_mode: z.boolean().default(true).describe(
       "Apply LED-friendly exposure/gamma (short shutter + low gamma so LEDs aren't blown out)"
     ),
-    timeout_sec: z.number().positive().max(300).default(5).describe("Capture timeout (seconds, 1-300)"),
+    timeout_sec: z.number().positive().max(300).optional().describe("Project-declared capture budget in seconds (1-300)"),
   },
   async ({ device, output, width, height, led_mode, timeout_sec }) => {
     try {
@@ -1877,7 +1875,7 @@ server.tool(
     let result;
     {
       const r = _spawnSync("ffmpeg", ffArgs, {
-        timeout: timeout_sec * 1000,
+        ...(timeout_sec === undefined ? {} : { timeout: timeout_sec * 1000 }),
         maxBuffer: 4 * 1024 * 1024,
         encoding: "utf-8",
       });
@@ -2005,7 +2003,7 @@ print(json.dumps({
       const _r = _spawnSync("python3",
         ["-c", py, String(before), String(after), String(led_y_pixel),
          String(led_y_height), String(led_count), String(threshold)],
-        { timeout: 15000, maxBuffer: 4 * 1024 * 1024, encoding: "utf-8" });
+        { maxBuffer: 4 * 1024 * 1024, encoding: "utf-8" });
       if (_r.error) throw _r.error;
       result = JSON.parse((_r.stdout || "").trim());
     } catch (err) {
@@ -2632,7 +2630,7 @@ close_service master $adc_path
     let stdout = "", stderr = "", exitCode = 0;
     {
       const r = _spawnSync(sysCon, [`--script=${tclPath}`, `--cable=${cable}`],
-        { encoding: "utf-8", timeout: 30000, maxBuffer: 1024 * 1024 });
+        { encoding: "utf-8", maxBuffer: 1024 * 1024 });
       stdout = (r.stdout || "").toString();
       if (r.error) { stderr = r.error.message || String(r.error); exitCode = r.status || 1; }
       else if (r.status !== 0) { stderr = (r.stderr || "").toString(); exitCode = r.status || 1; }
@@ -2764,7 +2762,7 @@ server.tool(
       const r = _spawnSync(
         "quartus_pgm",
         ["-m", "JTAG", "-c", "USB-Blaster", "-o", `p;${args.oracle_sof_path}@1`],
-        { encoding: "utf-8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }
+        { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 }
       );
       if (r.error || r.status !== 0) {
         const e = r.error || new Error((r.stderr || "").toString() || `exit ${r.status}`);

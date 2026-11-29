@@ -21,7 +21,6 @@
       "driver": "driver.py",
       "tool_mode": "capture",
       "mode": "hw",
-      "timeout_sec": 60,
       "schema": {
         "channel": {
           "type": "integer",
@@ -72,7 +71,6 @@
       "driver": "driver.py",
       "tool_mode": "pulse_check",
       "mode": "hw",
-      "timeout_sec": 60,
       "schema": {
         "channel": {
           "type": "integer",

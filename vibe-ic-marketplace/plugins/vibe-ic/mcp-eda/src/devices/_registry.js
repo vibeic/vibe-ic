@@ -37,7 +37,7 @@
  *         "driver":      "driver.py",                     // required, relative to vendor dir
  *         "tool_mode":   "capture",                       // optional, passed as --mode to driver
  *         "mode":        "hw",                            // optional, one of hw/sim/mock; default "hw"
- *         "timeout_sec": 60,                              // optional, default 60
+ *         "timeout_sec": 60,                              // optional, for bounded probes
  *         "schema": {                                     // required, JSON-Schema-lite
  *           "channel":   {"type":"integer","default":4,"description":"..."},
  *           "span_ms":   {"type":"number","default":50},
@@ -79,7 +79,7 @@ import { delimiter as PATH_DELIM } from "path";
 import { z } from "zod";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_TIMEOUT_SEC = 60;
+const DEFAULT_TIMEOUT_SEC = null;
 
 // v0.68: resources (read-only state) default to a short timeout — they
 // should be fast SCPI queries / hidraw reads / filesystem stats. Tool
@@ -185,7 +185,7 @@ function runDriver(driverPath, toolMode, args, timeoutMs) {
     let stdout = "";
     let stderr = "";
     let killed = false;
-    const t = setTimeout(() => {
+    const t = timeoutMs == null ? null : setTimeout(() => {
       killed = true;
       try { proc.kill("SIGKILL"); } catch (_) {}
     }, timeoutMs);
@@ -610,7 +610,7 @@ export async function registerDevices(server, options = {}) {
       const zodSchema = jsonSchemaToZod(tool.schema);
       // v0.67: timeout_sec is authoritative; no timeout_ms fallback.
       const timeoutSec = Number.isFinite(tool.timeout_sec) ? tool.timeout_sec : DEFAULT_TIMEOUT_SEC;
-      const timeoutMs = timeoutSec * 1000;
+      const timeoutMs = timeoutSec == null ? null : timeoutSec * 1000;
       // Driver dispatch keyword (passed as --mode to the subprocess).
       // Was `mode` pre-v0.67; renamed to `tool_mode` so `mode` can
       // carry the hw/sim/mock semantic.
