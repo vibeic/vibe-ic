@@ -34239,14 +34239,17 @@ _REGISTER_ACCESS_RESET = re.compile(
 
 def _bind_register_table_sources(registers, extracted):
     """Bind explicit field cells and retain conflicting summary declarations."""
-    from _named_register_fields import cell_fields
+    from _named_register_fields import cell_fields, ordered_label_sections, referenced_cell_fields
 
     claims = {}
     resets = {}
+    label_sections = {}
     for fname, text in extracted.items():
         lines = (text or "").splitlines()
         fenced = _v455_fenced(lines)
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for heading, labels in ordered_label_sections(lines, fenced, source):
+            label_sections.setdefault(heading, []).append(labels)
         for index, line in enumerate(lines):
             match = _REGISTER_ACCESS_RESET.fullmatch(line)
             if match and not fenced[index]:
@@ -34277,7 +34280,11 @@ def _bind_register_table_sources(registers, extracted):
                     {key: value for key, value in row.items() if key != "fields_cell"}
                     for row in conflicts]
             if not entry.get("fields") and not entry.get("bits") and owner["fields_cell"]:
-                fields = cell_fields(owner["fields_cell"], register_name=entry.get("name"))
+                fields = referenced_cell_fields(
+                    owner["fields_cell"], label_sections,
+                    {"source": source, "line": owner["line"], "quote": owner["fields_cell"]})
+                if not fields:
+                    fields = cell_fields(owner["fields_cell"], register_name=entry.get("name"))
                 if fields:
                     entry["fields"] = fields
         line = resets.get((source, access))

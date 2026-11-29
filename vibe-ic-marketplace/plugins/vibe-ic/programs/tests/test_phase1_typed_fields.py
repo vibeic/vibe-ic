@@ -143,3 +143,33 @@ def test_encoding_declarations_are_bound_to_their_own_field(tmp_path):
     assert not fields["WATER_MODE"].get("encoding")
     assert not fields["ELAPSED_TICKS"].get("encoding")
     assert not fields["ELAPSED_TICKS"].get("enumerated_values")
+
+
+ORDERED_LABELS = """
+## Register map
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0x78 | VALVE_FAULT | RO | bits 2 through 4 follow the ordered list in "Valve fault labels" |
+| 0x7C | OTHER_FAULT | RO | bits 2 through 5 follow the ordered list in "Valve fault labels" |
+
+## Valve fault labels
+
+1. OVERFLOW
+2. SENSOR_OPEN
+3. DRIVE_TIMEOUT
+"""
+
+
+def test_explicit_ordered_section_maps_register_bits(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, ORDERED_LABELS)
+    fields = {reg["name"]: reg["fields"] for reg in doc["registers"]}
+    assert [(f["bits"], f["field_name"]) for f in fields["VALVE_FAULT"]] == [
+        ("2", "OVERFLOW"), ("3", "SENSOR_OPEN"), ("4", "DRIVE_TIMEOUT")]
+    assert [f["bits"] for f in fields["OTHER_FAULT"]] == ["WHOLE_REG"]
+
+
+def test_unordered_label_list_has_no_bit_mapping(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap,
+                ORDERED_LABELS.replace("1. ", "- ").replace("2. ", "- ").replace("3. ", "- "))
+    assert all([f["bits"] for f in reg["fields"]] == ["WHOLE_REG"] for reg in doc["registers"])

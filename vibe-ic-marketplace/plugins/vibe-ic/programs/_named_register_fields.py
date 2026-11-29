@@ -127,6 +127,59 @@ def cell_enumeration(text, width=None):
     return [{'code': m[1], 'meaning': m[2].strip()} for m in pairs]
 
 
+_ORDERED_FIELD_REFERENCE = re.compile(
+    r'(?:bits?\s+(\d+)\s*(?:through|to|[-–])\s*(\d+)'
+    r'|\[(\d+)\s*:\s*(\d+)\])'
+    r'\s+(?:follow|use|per)\s+(?:the\s+)?ordered list in\s+'
+    r'["`“]([^"`”]+)["`”]\.?', re.I
+)
+_LABEL_HEADING = re.compile(r'^#{1,6}\s+(.+?)\s*#*\s*$')
+_ORDERED_LABEL = re.compile(r'(\d+)[.)]\s+`?([A-Za-z_]\w*)`?')
+
+
+def ordered_label_sections(lines, fenced, source):
+    """Find exact Markdown headings with a contiguous ordered label list."""
+    for i, line in enumerate(lines):
+        heading = _LABEL_HEADING.fullmatch(line.strip())
+        if fenced[i] or not heading:
+            continue
+        start = i + 1
+        while start < len(lines) and not lines[start].strip():
+            start += 1
+        labels = []
+        for j in range(start, len(lines)):
+            match = _ORDERED_LABEL.fullmatch(lines[j].strip())
+            if fenced[j] or not match:
+                break
+            labels.append((int(match[1]), match[2], {
+                "source": source, "line": j + 1, "quote": lines[j].strip()}))
+        if labels:
+            order = [ordinal for ordinal, _, _ in labels]
+            if order in ([1] * len(labels), list(range(1, len(labels) + 1))):
+                yield heading[1].casefold(), [(name, evidence) for _, name, evidence in labels]
+
+
+def referenced_cell_fields(cell, label_sections, reference_evidence):
+    reference = _ORDERED_FIELD_REFERENCE.fullmatch(cell)
+    if not reference:
+        return None
+    first = int(reference[1] or reference[3])
+    last = int(reference[2] or reference[4])
+    matches = label_sections.get(reference[5].casefold(), [])
+    if len(matches) != 1 or len(matches[0]) != abs(last - first) + 1:
+        return None
+    labels = matches[0]
+    if len({name.casefold() for name, _ in labels}) != len(labels):
+        return None
+    direction = 1 if last >= first else -1
+    return [
+        {"bits": str(first + i * direction), "field_name": name,
+         "extraction_strategy": "register_table_cell_fields",
+         "evidence": evidence, "layout_reference": reference_evidence}
+        for i, (name, evidence) in enumerate(labels)
+    ]
+
+
 _QUANTITY_BEFORE_SLICE = re.compile(
     r"(\d+(?:\.\d+)?\s+[A-Za-zµ]+)\s*\(\s*(\[\s*\d+"
     r"(?:\s*:\s*\d+)?\s*\])\s*\)"
@@ -135,7 +188,7 @@ _QUANTITY_BEFORE_SLICE = re.compile(
 
 def cell_fields(cell, register_name=None):
     """Parse a field list, allowing unnamed slices in an explicit Fields cell."""
-    if not isinstance(cell, str):
+    if not isinstance(cell, str) or _ORDERED_FIELD_REFERENCE.fullmatch(cell.strip()):
         return None
     if register_name and (quantity := _QUANTITY_BEFORE_SLICE.fullmatch(cell.strip())):
         cell = f"{quantity[2]} {quantity[1]}"

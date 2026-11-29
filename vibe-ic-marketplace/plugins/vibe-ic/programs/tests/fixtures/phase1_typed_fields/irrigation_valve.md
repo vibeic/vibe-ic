@@ -44,6 +44,13 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | 0x60 | ZONE_GATE | RW | bit 2, bit 3 gate flags; bit 4 valve_latch |
 | 0x70 | ELAPSED_TICKS | RO | [1:0] ticks |
 | 0x74 | WATER_MODE | RW | [1:0] selector: 0 LOCAL, 1 TIMER, 2 REMOTE |
+| 0x78 | VALVE_FAULT | RO | bits 2 through 4 follow the ordered list in "Valve fault labels" |
+
+## Valve fault labels
+
+1. OVERFLOW
+2. SENSOR_OPEN
+3. DRIVE_TIMEOUT
 
 ## Service report flags
 
