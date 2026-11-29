@@ -94,10 +94,11 @@ def test_request_record_supplies_no_payload_or_crc_contract(tmp_path, notes):
     assert result["crc_parameters"] is None
 
 
-def test_declared_request_length_cannot_exceed_explicit_ceiling(tmp_path):
+@pytest.mark.parametrize("prefix", ["", "The "])
+def test_declared_request_length_cannot_exceed_explicit_ceiling(tmp_path, prefix):
     text = "## Command Table\n0x21 TAKE_SAMPLE\n\n"
     text += _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
-    text += "\n\nRequest length must not exceed 0x01 bytes."
+    text += f"\n\n{prefix}Request length must not exceed 0x01 bytes."
     l3 = _l3(tmp_path, {"command_protocol.md": text})
     claim, = l3["opcodes"]
     assert l3["len_max"] == "0x01"
