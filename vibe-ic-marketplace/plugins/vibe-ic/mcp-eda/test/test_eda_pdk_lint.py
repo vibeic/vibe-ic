@@ -107,7 +107,7 @@ import json
 import subprocess
 import pytest
 
-def _handler(tmp_path, text):
+def _handler(tmp_path, text, cell_scan=None):
     lib=tmp_path/"cells.lib";lib.write_text("library(x) {\n" + "cell(x) {\n"*10)
     cells=tmp_path/"cells.lef";cells.write_text("MACRO cell\n"*30 + "SITE core\n")
     tech=tmp_path/"tech.lef"
@@ -119,13 +119,28 @@ let handler;const z=new Proxy(()=>z,{get:()=>z});
 const server={tool:(...args)=>handler=args.at(-1)};
 const assertSafePath=()=>{},optPath=()=>{},optNoShellMeta=()=>{},guardError=e=>({success:false,error:String(e)});
 const _probeDocker=()=>({ok:true}),wrapResult=x=>x;
-function dockerExec(cmd){const r=spawnSync('bash',['-c',cmd],{encoding:'utf8'});return {success:r.status===0,output:r.stdout,error:r.stderr};}
+function dockerExec(cmd){
+  const cellScan = CELL_SCAN;
+  if (cellScan && cmd.includes('^MACRO ')) return cellScan;
+  const r=spawnSync('bash',['-c',cmd],{encoding:'utf8'});
+  return {success:r.status===0,output:r.stdout,error:r.stderr};
+}
 BLOCK
 console.log(JSON.stringify(await handler(PARAMS)));
-'''.replace('BLOCK',block).replace('PARAMS',json.dumps({'lib':str(lib),'techlef':str(tech),'celllef':str(cells)}))
+'''.replace('CELL_SCAN', json.dumps(cell_scan)).replace('BLOCK',block).replace('PARAMS',json.dumps({'lib':str(lib),'techlef':str(tech),'celllef':str(cells)}))
     r=subprocess.run(["node","--input-type=module","-e",script],capture_output=True,text=True)
     assert r.returncode==0,r.stderr
     return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("partial", ["30", "30\n1"])
+def test_interrupted_cell_lef_scan_cannot_publish_counts(tmp_path, partial):
+    tech = "".join(f"LAYER m{i} TYPE ROUTING ; END m{i}\n" for i in range(3))
+    result = _handler(tmp_path, tech, cell_scan={"success": False, "output": partial})
+    assert result["success"] is False
+    checks = {finding["check"] for finding in result["findings"]}
+    assert "cell_lef_parse_unavailable" in checks
+    assert "cell_lef_macros" not in checks
 
 @pytest.mark.parametrize("ws",[" ","   ","\t\t","\n  "," \n\t"])
 def test_actual_handler_legal_whitespace(tmp_path,ws):
