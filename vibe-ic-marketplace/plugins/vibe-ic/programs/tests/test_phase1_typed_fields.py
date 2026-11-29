@@ -827,7 +827,7 @@ def test_partial_pad_list_keeps_independent_logical_ports_and_reset(tmp_path):
     assert pins["LAMP_DATA"]["width"] == 3
     assert not pins["LAMP_DATA"].get("declared_pad")
     assert "RESET_N" in pins
-    assert "INTERNAL_NODE" not in pins
+    assert {"INTERNAL_NODE", "sample_internal_i", "sample_internal_o"}.isdisjoint(pins)
 
     extracted = {"spec.md": spec}
     l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, extracted, {}).path.read_text())

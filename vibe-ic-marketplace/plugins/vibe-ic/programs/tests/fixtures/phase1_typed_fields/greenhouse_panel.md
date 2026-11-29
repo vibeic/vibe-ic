@@ -31,6 +31,13 @@ RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_pa
 | --- | --- |
 | INTERNAL_NODE | 8 ns |
 
+## Block illustration
+
+```verilog
+module pulse_example(input sample_internal_i, output sample_internal_o);
+endmodule
+```
+
 ## Register map
 
 | Address | Name | Access | Fields |

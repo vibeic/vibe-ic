@@ -24117,7 +24117,8 @@ def gen_l1_datasheet(project: Path,
 
     if declared_pads:
         pins = [pin for pin in pins if pin.get("declared_pad")
-                or _v2060_record_declares_a_port_table(pin)]
+                or (_v2060_record_declares_a_port_table(pin)
+                    and pin.get("extraction_strategy") != _ppx.CODE_REGION_PORT_STRATEGY)]
 
     pad_states = {(pin.get("evidence"), pin["name"]): pin.get("reset_state")
                   for pin in pins if pin.get("declared_pad")}
