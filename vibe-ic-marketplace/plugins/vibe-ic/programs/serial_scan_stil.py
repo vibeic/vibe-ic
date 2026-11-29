@@ -13,6 +13,7 @@ native ATPG source data. The same native cycles drive the timed replay.
 from __future__ import annotations
 
 from decimal import Decimal
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -510,7 +511,7 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
 
 
 def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_tb", *,
-                pad_inputs=None, netlist_text=None):
+                pad_inputs=None, netlist_text=None, row_times_ps=None):
     """A bench that applies the native STIL cycles at the chip pins, event by event.
 
     The native events are transcribed into a table, one row per distinct event
@@ -566,38 +567,44 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
     names = sorted(roles)
     index = {name: number for number, name in enumerate(names)}
     codes = {"D": 1, "U": 2, "L": 3, "H": 4}
-    rows = {}
-    for time, name, event, _ in timeline:
-        if event == "X" and roles[name] == "Out":
-            rows.setdefault(time, {})
-            continue
-        if (roles[name] == "In") != (event in ("D", "U")):
-            raise ValueError(f"Unsupported native event {event} on {name}")
-        row = rows.setdefault(time, {})
-        if name in row:
-            raise ValueError(f"Two native events on {name} at one time")
-        row[name] = codes[event]
-    times = sorted(rows)
     width = 4 * len(names)
-    table, previous, waits, words = Path(table), Decimal(0), [], []
-    for time in times:
-        words.append(format(sum(code << (4 * index[name]) for name, code in rows[time].items()),
-                            f"0{len(names)}x"))
-        step = (time - previous) * 1000
-        if step != step.to_integral_value():
-            raise ValueError("A native event time is finer than 1 ps")
-        waits.append(format(int(step), "016x"))
-        previous = time
-    table.write_text("\n".join(words) + "\n")
+    table, previous = Path(table), Decimal(0)
     delays = table.with_suffix(".waits")
-    delays.write_text("\n".join(waits) + "\n")
+    rows = checks = 0
+    with table.open("w") as words, delays.open("w") as waits:
+        for time, group in groupby(timeline, key=lambda item: item[0]):
+            word = seen = 0
+            for _, name, event, _ in group:
+                if event == "X" and roles[name] == "Out":
+                    continue
+                if (roles[name] == "In") != (event in ("D", "U")):
+                    raise ValueError(f"Unsupported native event {event} on {name}")
+                code = codes[event]
+                pin = index[name]
+                if seen & (1 << pin):
+                    raise ValueError(f"Two native events on {name} at one time")
+                seen |= 1 << pin
+                word |= code << (4 * pin)
+                checks += code in (3, 4)
+            step = (time - previous) * 1000
+            if step != step.to_integral_value():
+                raise ValueError("A native event time is finer than 1 ps")
+            words.write(f"{word:0{len(names)}x}\n")
+            waits.write(f"{int(step):016x}\n")
+            if row_times_ps is not None:
+                row_times_ps.append(int(time * 1000))
+            rows += 1
+            previous = time
+        if not rows:
+            words.write("\n")
+            waits.write("\n")
     lines = ["`timescale 1ns/1ps", f"module {module};", *declared.values()]
     lines += [f"wire {_identifier(name)}=1'b{level};" for name, level in supplies.items()
               if any(port.name == name for port in ports)]
     connections = ",".join(f".{_identifier(port.name)}({_identifier(port.name)})" for port in ports)
     lines += [f"{_identifier(top)} dut({connections});",
-              f"reg [{width - 1}:0] events [0:{len(times) - 1}];",
-              f"reg [63:0] waits [0:{len(times) - 1}];",
+              f"reg [{width - 1}:0] events [0:{rows - 1}];",
+              f"reg [63:0] waits [0:{rows - 1}];",
               "integer checks=0, errors=0, row;",
               "task check(input actual, input expected, input integer at, input integer pin);",
               "begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
@@ -611,7 +618,7 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
               "initial begin",
               f'$readmemh("{table}", events);',
               f'$readmemh("{delays}", waits);',
-              f"for (row=0; row<{len(times)}; row=row+1) begin", "#(waits[row] / 1000.0);"]
+              f"for (row=0; row<{rows}; row=row+1) begin", "#(waits[row] / 1000.0);"]
     for name in names:
         field = f"events[row][{4 * index[name] + 3}:{4 * index[name]}]"
         pin = reference(name, roles[name] != "In")
@@ -630,8 +637,7 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
         source, bridges = bridge_bench_inputs(source, top, "dut", input_pads, netlist_text)
         if bridges.keys() != input_pads.keys():
             raise ValueError("The native DUT input pad bridge is incomplete")
-    checks = sum(code in (3, 4) for row in rows.values() for code in row.values())
-    facts = {"pins": index, "rows": len(times), "checks": checks, "duration_ns": float(end)}
+    facts = {"pins": index, "rows": rows, "checks": checks, "duration_ns": float(end)}
     if input_pads:
         facts["bridged_pads"] = sorted(input_pads)
     return source, facts
