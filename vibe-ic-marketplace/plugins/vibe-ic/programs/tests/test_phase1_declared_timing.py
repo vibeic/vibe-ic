@@ -466,3 +466,21 @@ def test_disagreeing_crossings_and_timing_events_keep_all_sources(tmp_path):
     for record in (crossing, event):
         assert {row["evidence"]["file"] for row in record["source_conflicts"]} == {
             "input/docs/a.md", "input/docs/b.md"}
+
+
+
+def test_named_timing_rows_exclude_nested_historical_sections(tmp_path):
+    l8 = _timing(tmp_path, """## Historical design example
+### Parts
+
+| Domain | Frequency |
+| --- | --- |
+| past_clk | 25 MHz |
+
+## Current design
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 20 MHz |
+""")
+    assert [domain["name"] for domain in l8["declared_clock_domains"]] == ["live_clk"]
