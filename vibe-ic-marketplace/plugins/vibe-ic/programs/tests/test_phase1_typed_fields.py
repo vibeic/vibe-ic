@@ -935,3 +935,16 @@ def test_named_command_lifecycle_carries_only_its_current_scoped_rules(tmp_path)
     ]
     assert [row["kind"] for row in commands["READ_LIGHT"]["lifecycle"]] == ["allocate"]
     assert "lifecycle" not in commands["READ_LOG"]
+
+
+def test_register_detail_rows_use_own_reset_instead_of_adjacent_message(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l4_regmap, spec)
+    regs = {reg["name"]: reg for reg in doc["registers"]}
+    assert regs["LAMP_HOURS"]["declared_current_value"] == "0x12"
+    assert regs["LAMP_HOURS"].get("reset_value") in (None, "unspecified")
+    assert regs["VENT_ATTEMPTS"]["reset_value"] == "0x2"
+    assert regs["PANEL_ERRORS"].get("reset_value") in (None, "unspecified")
+    assert {claim["value"] for claim in regs["PANEL_ERRORS"]["reset_value_conflicts"]} == {
+        "0x4", "0x6",
+    }

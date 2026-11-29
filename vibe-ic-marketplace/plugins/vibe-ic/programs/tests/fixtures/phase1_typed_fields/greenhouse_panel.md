@@ -131,3 +131,19 @@ Total frame size is 3 bytes.
 ### Worked example
 
 - Preserve: A hypothetical debug counter.
+
+## Panel telemetry detail
+
+| Address | Name | Access | Fields | Now |
+| --- | --- | --- | --- | --- |
+| 0x90 | LAMP_HOURS | RO | [7:0] hours | 0x12 |
+| 0x94 | VENT_ATTEMPTS | RO | [7:0] attempts | 0x03 |
+| 0x98 | PANEL_ERRORS | RO | [7:0] errors | 0x01 |
+
+### Motor message
+
+Reset value: 0x5A.
+
+VENT_ATTEMPTS reset value: 0x2.
+PANEL_ERRORS reset value: 0x4.
+PANEL_ERRORS reset value: 0x6.

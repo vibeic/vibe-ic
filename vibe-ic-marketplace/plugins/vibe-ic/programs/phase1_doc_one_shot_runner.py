@@ -32361,6 +32361,30 @@ def _v1_6_482_lift_reset_value_from_prose_around_registers(
                     break
             if not isinstance(text, str) or not text:
                 continue
+        if "current_value_evidence" in r:
+            # A current-value table does not own a neighboring reset literal.
+            named_reset = re.compile(
+                rf"\s*(?:[-*]\s+)?`?{re.escape(name)}`?\s+reset(?:\s+value)?"
+                r"\s*[:=]\s*`?([^\s`.]+)`?\.?\s*", re.I)
+            lines = text.splitlines(keepends=True)
+            fenced = _v455_fenced(lines)
+            offset = 0
+            claims = []
+            for index, raw in enumerate(lines):
+                match = named_reset.fullmatch(raw)
+                if (match and not fenced[index]
+                        and _issue3234_position_is_current(text, offset)
+                        and (value := _v1_6_482_normalize_reset_value(match[1])) is not None):
+                    claims.append({"value": value, "source": ev, "line": index + 1})
+                offset += len(raw)
+            values = {claim["value"] for claim in claims}
+            if len(values) == 1:
+                r["reset_value"] = claims[0]["value"]
+                r["reset_value_source"] = "named_register_reset"
+                r["reset_value_evidence"] = claims[0]
+            elif values:
+                r["reset_value_conflicts"] = claims
+            continue
         # Locate the register name within the doc — use a word-
         # boundary anchor to avoid matching as a substring of a
         # different identifier. Case-insensitive so the heading and
