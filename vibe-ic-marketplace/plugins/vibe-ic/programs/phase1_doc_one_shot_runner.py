@@ -44399,19 +44399,38 @@ def _declared_timing_rows(extracted):
                 crossings.append(crossing)
             name = row.get("event")
             register = row.get("register") or row.get("controlling register") or row.get("set by")
+            controller = row.get("controlled by")
+            if controller in {"", "-", "–", "—"}:
+                controller = None
             tick_text = row.get("tick") or row.get("ticks") or ""
             tick = re.fullmatch(r"(\d+)(?:\s+ticks?)?", tick_text, re.I)
             ticks = re.fullmatch(r"\d+(?:\s*,\s*\d+)+", tick_text)
             next_cycle = re.fullmatch(r"(?:the\s+)?next\s+(?:clock\s+)?cycle", tick_text, re.I)
             time = row.get("time")
-            edge = condition = None
+            edge = condition = level = None
             if name and not signal:
                 if transition := _TIMING_SIGNAL_EDGE[0].fullmatch(name):
                     signal, edge, condition = transition.groups()
                 elif transition := _TIMING_SIGNAL_EDGE[1].fullmatch(name):
                     edge, signal, condition = transition.groups()
-            if name and signal and register and (tick or ticks or next_cycle or time):
-                event = {"name": name, "signal": signal, "register": register, "evidence": evidence}
+                elif controller and (transition := re.fullmatch(
+                        r"`?([A-Za-z_]\w*)`?\s+(rises|falls|remains high|remains low)", name, re.I)):
+                    signal, action = transition.groups()
+                    action = action.lower()
+                    if action.startswith("remains"):
+                        level = action.split()[-1]
+                    else:
+                        edge = "rising" if action == "rises" else "falling"
+            if name and ((signal and register) or controller) and (tick or ticks or next_cycle or time):
+                event = {"name": name, "evidence": evidence}
+                if signal:
+                    event["signal"] = signal
+                if register:
+                    event["register"] = register
+                if controller:
+                    event["controller"] = controller
+                if level:
+                    event["level"] = level
                 if tick:
                     event["tick"] = int(tick[1])
                 if ticks:
@@ -44444,6 +44463,10 @@ def _declared_timing_rows(extracted):
                 r"\s*(?i:validate (?:the )?configuration (?:at|on)|"
                 r"configuration (?:is )?validated (?:at|on))\s+"
                 r"`?([A-Za-z_]\w*)`?\s*:", raw)
+            if not intro:
+                intro = re.fullmatch(
+                    r"\s*(?i:at|on)\s+`?([A-Za-z_]\w*)`?\s*,\s*"
+                    r"(?i:(?:the )?configuration is valid only if)\s*:", raw)
             if intro:
                 operation = intro[1]
                 continue
@@ -44459,7 +44482,7 @@ def _declared_timing_rows(extracted):
                 condition = bullet[1]
                 operands = list(dict.fromkeys(re.findall(
                     r"\b(?:[A-Za-z_]\w*\.[A-Za-z_]\w*|[A-Z][A-Z0-9_]+)\b", condition)))
-                operators = re.findall(r"<=|>=|[≤≥<>]|\b(?:not in|outside)\b", condition, re.I)
+                operators = re.findall(r"<=|>=|[≤≥<>=]|\b(?:not in|outside)\b", condition, re.I)
                 if operands and operators:
                     rules.append({"operation": operation, "condition": condition,
                                   "operands": operands, "operators": [

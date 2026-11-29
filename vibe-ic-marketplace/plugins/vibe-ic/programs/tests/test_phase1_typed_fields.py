@@ -880,3 +880,24 @@ def test_qualified_grouped_pads_keep_shared_count_and_named_reset_state(tmp_path
     assert pins["LAMP_C"]["reset_state_reference"] == "LAMP_A"
     assert pins["LAMP_D"]["reset_state"] == "Same as UNKNOWN_PAD"
     assert "DUMMY_PIN" not in pins
+
+
+def test_schedule_controller_and_validation_intro_bind_without_inventing_edges(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, spec)
+    events = {event["name"]: event for event in doc.get("timing_events", [])}
+    warming = events["End of warming"]
+    assert (warming["controller"], warming["tick"], warming["clock_domain"]) == (
+        "LAMP_CFG0", 1, "clk_panel")
+    assert "signal" not in warming
+    hold = events["LAMP_DATA remains high"]
+    assert (hold["signal"], hold["level"], hold["ticks"]) == ("LAMP_DATA", "high", [2, 4, 8])
+    assert "edge" not in hold
+    assert events["VENT_OPEN rises"]["edge"] == "rising"
+    assert "Unbound example" not in events
+    rules = [rule for rule in doc["timing_validity_rules"]
+             if rule.get("operation") == "APPLY_PROFILE"]
+    assert [(rule["operands"], rule["operators"]) for rule in rules] == [
+        (["LAMP_DELAY", "LAMP_PERIOD"], ["<="]),
+        (["WARMUP_TICKS", "BASE_TICKS", "EXTRA_TICKS"], ["="]),
+    ]

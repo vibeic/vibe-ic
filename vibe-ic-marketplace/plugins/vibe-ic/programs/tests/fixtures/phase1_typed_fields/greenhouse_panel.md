@@ -71,3 +71,21 @@ Default code: 0.
 | Code | Mode |
 | --- | --- |
 | 3 | Example only |
+
+## Lamp schedule
+
+| Tick | Time | Event | Controlled by | Domain |
+| --- | --- | --- | --- | --- |
+| 1 | 12 ns | End of warming | LAMP_CFG0 | clk_panel |
+| 2, 4, 8 | | LAMP_DATA remains high | LAMP_CFG1 | clk_panel |
+| 3 | | VENT_OPEN rises | LAMP_CFG2 | clk_panel |
+| 9 | | Unbound example | — | |
+
+## Applying a profile
+
+At APPLY_PROFILE, configuration is valid only if:
+- LAMP_DELAY ≤ LAMP_PERIOD.
+- WARMUP_TICKS = BASE_TICKS + EXTRA_TICKS.
+
+Outside the validation block, consider another example:
+- EXAMPLE_TICKS ≤ LAMP_PERIOD.
