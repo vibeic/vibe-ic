@@ -20,23 +20,38 @@ def is_identifier(value: str) -> bool:
     return _IDENTIFIER.fullmatch(value) is not None
 
 
-def fenced_lines(lines: list[str]) -> list[bool]:
-    """Mark Markdown fence delimiters and lines inside their code blocks."""
-    out = []
-    fence = None
-    for line in lines:
-        match = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
-        if match and fence in (None, match[1][0]):
-            fence = None if fence else match[1][0]
-            out.append(True)
-        else:
-            out.append(fence is not None)
-    return out
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_HTML_BLOCK = re.compile(r"<!--|^ {0,3}<(pre|script|style|textarea)(?=[\s>])", re.I)
 
 
 def visible_table_lines(lines: list[str]) -> list[str]:
-    """Mask code blocks and HTML comments while keeping source line numbers."""
-    visible = "\n".join("" if hidden or re.match(r"^(?: {4}| {0,3}\t)", line) else line
-                        for line, hidden in zip(lines, fenced_lines(lines)))
-    return re.sub(r"<!--.*?(?:-->|\Z)", lambda match: re.sub(r"[^\n]", " ", match[0]),
-                  visible, flags=re.S).split("\n")
+    """Keep possible Markdown table lines and blanks at hidden source lines."""
+    visible = []
+    fence = ""
+    html_end = None
+    for line in lines:
+        marker = _FENCE.fullmatch(line)
+        if fence:
+            if (marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence)
+                    and not marker[2].strip()):
+                fence = ""
+            line = ""
+        elif html_end:
+            if html_end.search(line):
+                html_end = None
+            line = ""
+        elif re.match(r"^(?: {4}| {0,3}\t)", line):
+            line = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+            line = ""
+        else:
+            html = _HTML_BLOCK.search(line)
+            if html:
+                ending = f"</{html[1]}\\s*>" if html[1] else "-->"
+                matcher = re.compile(ending, re.I)
+                if not matcher.search(line, html.end()):
+                    html_end = matcher
+                line = line[:html.start()]
+        visible.append(line)
+    return visible

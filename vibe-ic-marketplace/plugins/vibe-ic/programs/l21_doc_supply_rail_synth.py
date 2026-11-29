@@ -321,10 +321,10 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                         expression = None
             if expression:
                 got = (None, expression[0])
-            elif _VOLT_RE.fullmatch(voltage):
+            elif not expression_columns or _VOLT_RE.match(voltage):
                 got = _volts(voltage)
             src_col = vcol
-        elif vcol is None:
+        if got is None and not expression_columns:
             for idx, cell in enumerate(cells[1:], 1):
                 got = _volts(cell)
                 if got is not None:

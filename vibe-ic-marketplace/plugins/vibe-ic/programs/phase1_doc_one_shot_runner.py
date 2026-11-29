@@ -135,7 +135,6 @@ import _input_corpus_scope as _ics
 import sdc_constraints as _sdc
 import floorplan_contract as _fpc
 from _analog_block_intent import is_physical_esd_check
-from _phase1_typed_cell import fenced_lines as _v455_fenced
 from l_doc_consumer_contract import project_relative_source, REQUIREMENT_FRAMING_RE
 from _prose_polarity import is_denied as _prose_is_denied
 from _prose_polarity import sentence_scope as _prose_sentence_scope
@@ -37619,6 +37618,20 @@ def _v455_name_by_unit(rows: List[dict], btype: str) -> None:
             row["name_raw"], row["name"] = row["name"], "Sampling rate"
 
 
+def _v455_fenced(lines: List[str]) -> List[bool]:
+    """Per line: is it a code-fence line or inside a fenced code block?"""
+    out: List[bool] = []
+    fence = None
+    for line in lines:
+        m = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
+        if m and fence in (None, m.group(1)[0]):
+            fence = None if fence else m.group(1)[0]
+            out.append(True)
+        else:
+            out.append(fence is not None)
+    return out
+
+
 def _v455_heading_above(lines: List[str], start: int, fenced: List[bool]
                         ) -> Tuple[str, bool, str, str]:
     """(heading line, directly above?, lead paragraph, parent heading) for the
@@ -53627,11 +53640,14 @@ def _merge_named_memory_geometry(aggregated, extracted):
         lines = text.splitlines()
         visible = visible_table_lines(lines)
         for start, end, _ in _v1_6_400_iter_pipe_tables("\n".join(visible)):
-            if start == end or not _v0_3_2_is_sep_row(visible[start + 1]):
+            if start == end:
+                continue
+            separator = _v0_3_2_split_pipe_cells(visible[start + 1])
+            if not separator or any(not re.fullmatch(r":?-+:?", cell) for cell in separator):
                 continue
             headers = [typed_cell(cell).casefold()
                        for cell in _v0_3_2_split_pipe_cells(visible[start])]
-            if len(headers) != len(_v0_3_2_split_pipe_cells(visible[start + 1])):
+            if len(headers) != len(separator):
                 continue
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
             size_cols = {"geometry", "size"} & set(headers)

@@ -181,4 +181,33 @@ def test_typed_memory_requires_closed_block_level_table(table):
 ])
 def test_typed_supply_expression_requires_closed_table_with_valid_cells(table):
     tables = rails._tables("## Supplies\n\n" + table)
-    assert all(not rails._rows_from_table(entry, "spec.md", "supply table") for entry in tables)
+    rows = [row for entry in tables for row in rails._rows_from_table(entry, "spec.md", "supply table")]
+    assert all("voltage_expression" not in row for row in rows)
+    if "Mode" not in table:
+        assert not rows
+
+
+@pytest.mark.parametrize("prefix, suffix, separator", [
+    ("\x60\x60\x60\x60md\n\x60\x60\x60\n", "\n\x60\x60\x60\x60", "|---|---|"),
+    ("~~~~md\n~~~~still literal\n", "\n~~~~", "|---|---|"),
+    ("<pre>\n", "\n</pre>", "|---|---|"),
+    ("", "", "|===|===|"),
+])
+def test_memory_geometry_requires_real_markdown_blocks(prefix, suffix, separator):
+    text = f"{prefix}| Buffer | Geometry |\n{separator}\n| SAMPLE_BUF | 32 x 8 bits |{suffix}"
+    assert not producer._merge_named_memory_geometry([], {"spec.md": text})
+
+
+def test_source_relative_rail_does_not_remove_legacy_ranges(tmp_path):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "spec.md").write_text("""## Supplies
+
+| Rail | Nominal |
+| --- | --- |
+| VDD | 1.8 V ± 0.1 V |
+| VOUT | VDD - 200 mV |
+""")
+    claims = {row["rail"]: row for row in rails.derive(tmp_path)["rails"]}
+    assert claims["VDD"]["voltage_v"] == 1.8
+    assert claims["VOUT"]["voltage_expression"] == "VDD - 200 mV"
