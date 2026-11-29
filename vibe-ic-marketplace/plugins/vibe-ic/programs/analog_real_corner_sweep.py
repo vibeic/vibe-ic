@@ -2536,15 +2536,17 @@ def build_pvt_grid(base, base_log, real_sims, tol, process_corners=None,
 _PDK_SECTION_CACHE: dict = {}
 
 
-def _pdk_has_section(container, pdk_lib, section):
-    """True when the ngspice model lib exposes a `.lib <section>` block (e.g.
-    ss/tt/ff). Cached per (container, lib). chip-AGNOSTIC."""
+def _pdk_model_sections(container, pdk_lib):
+    """Read the model library's .lib sections, or refuse an incomplete scan."""
     key = (container, pdk_lib)
     sections = _PDK_SECTION_CACHE.get(key)
     if sections is None:
         r = _docker(container,
                     f"grep -ioE '^[[:space:]]*\\.lib[[:space:]]+[A-Za-z_]+' "
-                    f"{shlex.quote(pdk_lib)} 2>/dev/null", timeout=None)
+                    f"{shlex.quote(pdk_lib)}", timeout=None)
+        if r.returncode not in (0, 1):  # grep 1 means a complete scan found no match
+            raise RuntimeError(f"model library scan exited {r.returncode}: "
+                               f"{(r.stderr or '').strip()}")
         sections = set()
         for ln in (r.stdout or "").splitlines():
             # re.I: the grep already matched case-insensitively, so a lib that
@@ -2556,7 +2558,7 @@ def _pdk_has_section(container, pdk_lib, section):
             if m:
                 sections.add(m.group(1).lower())
         _PDK_SECTION_CACHE[key] = sections
-    return section.lower() in sections
+    return sections
 
 
 # ── the resolution stimulus (vibe-ic#2188) ─────────────────────────────────
@@ -2823,11 +2825,9 @@ def _run_pvt_corners(project, container, host_root, sl_dir, btype, block, pdk,
     .temp) for the sized sweep point. Returns `(real_sims, not_completed)`.
 
     `real_sims` holds the corners that genuinely converged. `not_completed`
-    holds the corners that were ATTEMPTED and produced no value, each with the
-    simulator's own diagnostic — those are NOT derived, because a cell that was
-    tried and failed is a hole with a cause and a number in it reads as a
-    measurement. A corner whose model SECTION is absent was never attempted at
-    all and still derives, as before.
+    holds corners whose model sections could not be read or whose simulations
+    did not yield a value. Each carries its diagnostic. A completed model scan
+    can confirm a section is absent, in which case its corners still derive.
 
     EVERY CORNER RUNS UNDER A DEADLINE (T131): `a4_run_budget` gives each one
     the block's declared budget (or the per-clock default), and a corner that
@@ -2845,10 +2845,22 @@ def _run_pvt_corners(project, container, host_root, sl_dir, btype, block, pdk,
     not_completed = {}
     if base_tt is not None:
         real_sims[(typ_section, "27c")] = base_tt
+    try:
+        sections = _pdk_model_sections(container, pdk_lib)
+    except RuntimeError as exc:
+        for proc, _po in corners:
+            for tlbl, _temp, _to in PVT_TEMPS:
+                if (proc, tlbl) not in real_sims:
+                    not_completed[(proc, tlbl)] = {
+                        "verdict": "NOT_MEASURED",
+                        "reason_class": "MODEL_SECTION_SCAN_INCOMPLETE",
+                        "cause": [str(exc)[:200]],
+                        "simulator_rc": None, "ngspice_log": None}
+        return real_sims, not_completed
     tkey = metric_key or TARGETS.get(btype, {}).get("key", "vout")
     pending = []
     for proc, _po in corners:
-        if not _pdk_has_section(container, pdk_lib, proc):
+        if proc.lower() not in sections:
             continue                      # section absent → all its temps derive
         for tlbl, temp_c, _to in PVT_TEMPS:
             if (proc, tlbl) in real_sims:

@@ -170,7 +170,6 @@ CAP_S2_UM = 20.0
 CAP_PROBE_HZ = 1000.0
 DEFAULT_TEMP_C = 27.0
 DEFAULT_CONTAINER = _pin.default_container_name()
-DECK_DEADLINE_S = 0  # 0 = no clock: progress-supervised ngspice (vibe-ic#2051)
 
 # A width the resolved primitive ignores cannot carry a sheet resistance. The
 # probe doubles the width; anything under this relative change is "ignored".
@@ -734,7 +733,7 @@ def _sh_quote(s: str) -> str:
 
 
 def run_deck(container: str, ngspice: str, stage: str, name: str,
-             text: str, deadline_s: int = DECK_DEADLINE_S) -> Dict[str, Any]:
+             text: str) -> Dict[str, Any]:
     """Stage one deck INSIDE the container and run it.
 
     The deck is carried in base64 through the same exec the simulator runs
@@ -745,16 +744,16 @@ def run_deck(container: str, ngspice: str, stage: str, name: str,
     cp = _ars._docker(
         container,
         f"mkdir -p {_sh_quote(stage)} && printf %s {_sh_quote(blob)} "
-        f"| base64 -d > {_sh_quote(path)}", timeout=120)
+        f"| base64 -d > {_sh_quote(path)}", timeout=None)
     if cp.returncode != 0:
         return {"ok": False, "deck": text, "meas": {},
                 "log": (cp.stdout or "") + (cp.stderr or ""),
                 "fatal": "the deck could not be staged in the container"}
     cp = _ars._docker(container,
                       f"{_sh_quote(ngspice)} -b {_sh_quote(path)} 2>&1",
-                      timeout=deadline_s)
+                      timeout=None)
     log = cp.stdout or ""
-    if deadline_s and cp.returncode in (124, 137):
+    if cp.returncode:
         return {"ok": False, "deck": text, "log": log, "meas": {},
                 "fatal": "simulator stopped before a complete measurement", "rc": cp.returncode}
     meas = parse_measurements(log)

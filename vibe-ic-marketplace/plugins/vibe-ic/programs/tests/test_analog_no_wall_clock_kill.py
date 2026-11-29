@@ -61,5 +61,38 @@ def test_zero_routes_to_the_progress_supervisor(monkeypatch):
     assert called["cmd"] == "ngspice -b d.sp"
 
 
-def test_pdk_characterization_decks_default_to_no_clock():
-    assert PAC.DECK_DEADLINE_S == 0
+def test_characterization_stages_and_simulates_without_a_clock(monkeypatch):
+    seen = _capture(monkeypatch)
+    PAC.run_deck("c", "ngspice", "/w", "d", LONG_DECK)
+    assert seen == [None, None]
+
+
+def test_stopped_characterization_drops_partial_measures(monkeypatch):
+    def run(container, command, **options):
+        if "ngspice" in command:
+            return subprocess.CompletedProcess([command], 124, "delay = 1.2e-9", "")
+        return subprocess.CompletedProcess([command], 0, "", "")
+
+    monkeypatch.setattr(ARS, "_docker", run)
+    result = PAC.run_deck("c", "ngspice", "/w", "d", LONG_DECK)
+    assert not result["ok"]
+    assert result["meas"] == {}
+
+
+def test_incomplete_model_scan_keeps_corners_unmeasured(monkeypatch, tmp_path):
+    monkeypatch.setattr(ARS, "_PDK_SECTION_CACHE", {})
+    monkeypatch.setattr(
+        ARS, "_docker",
+        lambda *args, **kw: subprocess.CompletedProcess(
+            ["grep"], 124, ".LIB ss\n", "scan stopped"))
+    corners = [("ss", -0.03), ("ff", 0.03)]
+    real, missing = ARS._run_pvt_corners(
+        tmp_path, "c", tmp_path, tmp_path, "adc", "test", "pdk",
+        "/w/model.lib", None, None, None, None, None, process_corners=corners)
+    rows, executed = ARS.build_pvt_grid(
+        1.0, None, real, 0.05, process_corners=corners, not_completed=missing)
+    assert executed == 0
+    assert len(rows) == len(corners) * len(ARS.PVT_TEMPS)
+    assert all(row["not_completed"]["verdict"] == "NOT_MEASURED"
+               and row["vout_v"] is None for row in rows)
+    assert not ARS._PDK_SECTION_CACHE
