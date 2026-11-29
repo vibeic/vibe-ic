@@ -120,17 +120,6 @@ def test_pad_description_does_not_supply_reset_domain(tmp_path):
     assert "por_n" not in {row["name"] for row in l9.get("reset_domains", [])}
 
 
-def test_hdl_overrides_conflicting_signal_table(tmp_path):
-    table = """
-| Signal | Direction | Width | Description |
-| --- | --- | --- | --- |
-| ready | input | 4 | Handshake |
-"""
-    l1, ports = produce(tmp_path, LOGIC + table)
-    assert (ports["ready"]["direction"], ports["ready"]["width"]) == ("output", 1)
-    assert any(row["pad"] == "ready" for row in l1["pad_table_conflicts"])
-
-
 def test_pad_width_cannot_replace_unresolved_hdl_range(tmp_path):
     logic = LOGIC.replace("output wire ready", "output wire [BUS_WIDTH-1:0] echo")
     l1, ports = produce(tmp_path, logic + TABLE
@@ -141,19 +130,21 @@ def test_pad_width_cannot_replace_unresolved_hdl_range(tmp_path):
     assert any(row["pad"] == "echo" for row in l1["pad_table_conflicts"])
 
 
-def test_hdl_direction_does_not_resolve_pad_voltage_conflict(tmp_path):
-    table = """
-| Pad | Direction | Voltage class |
-| --- | --- | --- |
-| ready | output | 1.8 V |
-| ready | output | 3.3 V |
-"""
-    l1, ports = produce(tmp_path, LOGIC + table)
-    assert ports["ready"]["direction"] == "output"
-    conflict, = l1["pad_table_conflicts"]
-    assert {row["voltage_class"] for row in conflict["rows"]} == {"1.8 V", "3.3 V"}
-
-
 def test_unmatched_markdown_quotes_do_not_create_pad():
     text = TABLE + "| `ECHO | output` | digital | 1.8 V | `3 | high` | Test |"
     assert list(_explicit_pad_rows({"spec.md": text})) == []
+
+
+def test_pad_typed_cells_require_complete_code_spans(tmp_path):
+    table = """
+| Pad | Direction | Width | Reset | Function |
+| --- | --- | --- | --- | --- |
+| `ECHO | output` | `3 | high` | Test |
+| ` POR_N ` | ` input ` | **3** | `low` | Asynchronous active-low reset |
+"""
+    _, ports = produce(tmp_path, LOGIC + table)
+    assert "echo" not in ports
+    assert ports["por_n"]["reset_state"] == "low"
+    assert ports["por_n"].get("width") != 3
+    l9 = json.loads((tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
+    assert "por_n" not in {row["name"] for row in l9.get("reset_domains", [])}

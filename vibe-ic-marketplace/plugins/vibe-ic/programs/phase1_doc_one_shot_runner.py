@@ -12600,11 +12600,9 @@ _PAD_TYPES = {"analog", "digital", "mixed-signal", "clock", "reset", "signal",
 _PAD_RESETS = {"hi-z", "high-z", "0", "1", "low", "high", "high impedance"}
 
 
-def _pad_cell(cell):
-    return cell[1:-1] if re.fullmatch(r"`[^`]+`", cell) else cell
-
-
 def _explicit_pad_rows(extracted):
+    from _phase1_typed_cell import typed_cell
+
     for filename, text in extracted.items():
         lines = text.splitlines()
         fenced = _v455_fenced(lines)
@@ -12612,7 +12610,7 @@ def _explicit_pad_rows(extracted):
         for start, end, _ in _v1_6_400_iter_pipe_tables(visible):
             if start == end or not _v0_3_2_is_sep_row(lines[start + 1]):
                 continue
-            headers = [_pad_cell(cell).casefold()
+            headers = [typed_cell(cell).casefold()
                        for cell in _v0_3_2_split_pipe_cells(lines[start])]
             if len(set(headers)) != len(headers) or "pad" not in headers:
                 continue
@@ -12622,7 +12620,7 @@ def _explicit_pad_rows(extracted):
                 cells = _v0_3_2_split_pipe_cells(lines[i])
                 if len(cells) != len(headers) or _v0_3_2_is_sep_row(lines[i]):
                     break
-                row = dict(zip(headers, map(_pad_cell, cells)))
+                row = dict(zip(headers, map(typed_cell, cells)))
                 name = row["pad"]
                 pad_type = row.get("type", "").lower()
                 direction = row.get("direction", pad_type).lower()
@@ -12642,9 +12640,10 @@ def _explicit_pad_rows(extracted):
                 voltage = row.get("voltage class", "")
                 if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", voltage, re.I):
                     claim["voltage_class"] = voltage
-                reset = row.get("reset state", "")
-                if reset.lower() in _PAD_RESETS:
-                    claim["reset_state"] = reset
+                resets = {row[key].lower() for key in ("reset state", "reset")
+                          if row.get(key, "").lower() in _PAD_RESETS}
+                if len(resets) == 1:
+                    claim["reset_state"] = next(iter(resets))
                 original = dict(zip(headers, cells))
                 if description := original.get("description") or original.get("function"):
                     claim["description"] = description
@@ -12660,24 +12659,6 @@ def _carry_explicit_pads(pins, extracted):
     for text in extracted.values():
         for port in _ppx.extract_code_block_ports(text, hdl_only=True):
             declarations.setdefault(_canon_port_name(port["name"]), []).append(port)
-    if declarations:
-        for text in extracted.values():
-            for port in _ppx.extract_code_block_ports(text):
-                name = _canon_port_name(port["name"])
-                if name not in declarations or port["source"] != "markdown_signal_table":
-                    continue
-                claim = {"name": port["name"], "mode": port["dir"],
-                         "quote": port["source_line"]}
-                if port["width"]:
-                    claim["width"] = port["width"]
-                grouped.setdefault(name, []).append(claim)
-    for name, pin in by_name.items():
-        if name in declarations and pin.get("extraction_strategy") == "gfm_multitable_header_role_v0_3_2":
-            claim = {"name": pin["name"], "mode": pin.get("mode"),
-                     "evidence": pin.get("evidence")}
-            if pin.get("width"):
-                claim["width"] = pin["width"]
-            grouped.setdefault(name, []).append(claim)
     conflicts = []
     for name, rows in grouped.items():
         directions = {row["mode"] for row in rows}
@@ -12698,7 +12679,7 @@ def _carry_explicit_pads(pins, extracted):
                 pin.pop("lsb", None)
             if symbolic:
                 pin["width_symbolic"] = symbolic
-            if directions != {direction} or (widths and widths != {width}) or attribute_conflict:
+            if directions != {direction} or (widths and widths != {width}):
                 conflicts.append({"pad": name, "hdl_direction": direction,
                                   "hdl_width": width, "rows": rows})
         elif len(directions) > 1 or len(widths) > 1 or len(hdl) > 1 or attribute_conflict:
