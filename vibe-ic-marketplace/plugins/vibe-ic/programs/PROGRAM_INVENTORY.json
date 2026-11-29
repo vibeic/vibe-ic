@@ -5,8 +5,8 @@
   "populations": {
     "programs_top_level": {
       "definition": "Every *.py directly in plugins/vibe-ic/programs/ (top level, NOT recursive). Helpers (_*.py), DEPRECATED_* and *_shim.py ARE included. This is the population the shell glob `programs/*.py` expands to. NOTE: the git pathspec `programs/*.py` is NOT the same thing \u2014 git's `*` crosses `/`, so `git ls-files 'programs/*.py'` returns the RECURSIVE population instead.",
-      "count": 856,
-      "sha256_of_sorted_paths": "55231727d18fe15b674dd4bc486e7d639261f4bba8ed81efe20f03485521cc9d"
+      "count": 857,
+      "sha256_of_sorted_paths": "cac82a9e2bcf5a5139c93c397952f04a9706385114a991274c5ed92b279344b6"
     },
     "programs_catalogued": {
       "definition": "programs_top_level minus helpers and deprecation shims (_*.py, DEPRECATED_*, *_shim.py, and any file whose first 2000 chars contain 'DEPRECATION SHIM'). This is the population catalogued in programs/INDEX.md by tools/gen_programs_index.py.",
@@ -15,13 +15,13 @@
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4239,
-      "sha256_of_sorted_paths": "8f47901a920452a5db8fe2e7e5fd2b86e5f815dd4b883b0d076e9be6fce1d351"
+      "count": 4241,
+      "sha256_of_sorted_paths": "8a1e6baf8c8b315fba1b7ef55f77d370e1f067d0cf5e09e7221f4a99f8c1fb8f"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",
-      "count": 3235,
-      "sha256_of_sorted_paths": "1ce383ee7a827cf2483108304ba36fc629a67d7661dea31b65621a53845b64a5"
+      "count": 3236,
+      "sha256_of_sorted_paths": "0cd432be640d327b88adf7c462bdf62c009717fef93d4dac74a929e49e1ef4c8"
     },
     "mcp_eda_test_files": {
       "definition": "Every test_*.py directly under plugins/vibe-ic/mcp-eda/test/.",
@@ -30,8 +30,8 @@
     },
     "programs_helpers_and_shims": {
       "definition": "programs_top_level minus programs_catalogued: the helper modules and deprecation shims that INDEX.md deliberately omits. Stated in the plugin README so the gap between the two program counts is accounted for rather than left as an unexplained discrepancy.",
-      "count": 112,
-      "sha256_of_sorted_paths": "e63f1993f56892c3110beab00bb3c1035ff04a7a20c0cfe308888d87829f122a"
+      "count": 113,
+      "sha256_of_sorted_paths": "c9c2bd6d2bae3a5616fc21b530cf26fb1b37d3f35961e8e6784734a0b5e0702b"
     },
     "skill_compliance_test_files": {
       "definition": "Every test_*.py under plugins/vibe-ic/skills/*/tests/ \u2014 the per-skill compliance regressions. A DIFFERENT corpus from test_files, which is programs/tests/ only.",

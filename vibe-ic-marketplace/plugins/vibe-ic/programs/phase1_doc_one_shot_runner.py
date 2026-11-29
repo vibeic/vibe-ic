@@ -12601,25 +12601,17 @@ _PAD_RESETS = {"hi-z", "high-z", "0", "1", "low", "high", "high impedance"}
 
 
 def _explicit_pad_rows(extracted):
+    from _phase1_table_scanner import iter_pipe_tables
     from _phase1_typed_cell import is_identifier, typed_cell
 
     for filename, text in extracted.items():
-        lines = text.splitlines()
-        fenced = _v455_fenced(lines)
-        visible = "\n".join("" if hidden else line for line, hidden in zip(lines, fenced))
-        for start, end, _ in _v1_6_400_iter_pipe_tables(visible):
-            if start == end or not _v0_3_2_is_sep_row(lines[start + 1]):
-                continue
-            headers = [typed_cell(cell).casefold()
-                       for cell in _v0_3_2_split_pipe_cells(lines[start])]
+        for raw_headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).casefold() for cell in raw_headers]
             if len(set(headers)) != len(headers) or "pad" not in headers:
                 continue
             if not ({"direction", "type"} & set(headers)):
                 continue
-            for i in range(start + 2, end + 1):
-                cells = _v0_3_2_split_pipe_cells(lines[i])
-                if len(cells) != len(headers) or _v0_3_2_is_sep_row(lines[i]):
-                    break
+            for line_number, quote, cells in rows:
                 row = dict(zip(headers, map(typed_cell, cells)))
                 name = row["pad"]
                 pad_type = row.get("type", "").lower()
@@ -12630,8 +12622,8 @@ def _explicit_pad_rows(extracted):
                         or (pad_type and pad_type not in _PAD_TYPES)):
                     continue
                 claim = {"name": name, "mode": mode, "direction": mode,
-                         "evidence": f"input/docs/{filename}:{i + 1}",
-                         "quote": lines[i]}
+                         "evidence": f"input/docs/{filename}:{line_number}",
+                         "quote": quote}
                 if pad_type:
                     claim["pad_type"] = pad_type
                 width = row.get("width", "")
@@ -34098,22 +34090,11 @@ def _g19_post_emit_backfill_register_offsets(project: Path) -> None:
 
 
 def _l4_explicit_tables(extracted):
+    from _phase1_table_scanner import iter_pipe_tables
+
     for filename, text in extracted.items():
-        lines = text.splitlines()
-        fenced = _v455_fenced(lines)
-        for i in range(len(lines) - 1):
-            if fenced[i] or not _v0_3_2_is_pipe_row(lines[i]):
-                continue
-            if _v0_3_2_is_sep_row(lines[i]) or not _v0_3_2_is_sep_row(lines[i + 1]):
-                continue
-            rows = []
-            for j in range(i + 2, len(lines)):
-                if fenced[j] or not _v0_3_2_is_pipe_row(lines[j]):
-                    break
-                if j + 1 < len(lines) and _v0_3_2_is_sep_row(lines[j + 1]):
-                    break
-                rows.append((j + 1, lines[j], _v0_3_2_split_pipe_cells(lines[j])))
-            yield f"input/docs/{filename}", _v0_3_2_split_pipe_cells(lines[i]), rows
+        for headers, rows in iter_pipe_tables(text):
+            yield f"input/docs/{filename}", headers, rows
 
 
 def gen_l4_regmap(project: Path,
