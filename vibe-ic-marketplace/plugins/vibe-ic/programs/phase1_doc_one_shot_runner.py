@@ -26565,24 +26565,21 @@ _DISPATCH_COLUMNS = {"opcode", "reserved opcode", "dispatch status", "status", "
 
 
 def _declared_crc_dispatch(extracted):
-    from _phase1_typed_cell import typed_cell
+    from _phase1_typed_cell import typed_cell, visible_table_lines
 
     crc, dispatch, reserved = {}, {}, {}
     for filename, text in extracted.items():
         lines = text.splitlines()
-        fenced = _v455_fenced(lines)
-        visible = "\n".join("" if hidden or re.match(r"^(?: {4}| {0,3}\t)", line) else line
-                            for line, hidden in zip(lines, fenced))
-        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda match: re.sub(r"[^\n]", " ", match[0]),
-                         visible, flags=re.S)
-        visible_lines = visible.split("\n")
-        for start, end, _ in _v1_6_400_iter_pipe_tables(visible):
-            if start == end or not _v0_3_2_is_sep_row(visible_lines[start + 1]):
+        visible_lines = visible_table_lines(lines)
+        for start, end, _ in _v1_6_400_iter_pipe_tables("\n".join(visible_lines)):
+            if start == end:
+                continue
+            separator = _v0_3_2_split_pipe_cells(visible_lines[start + 1])
+            if not separator or any(not re.fullmatch(r":?-+:?", cell) for cell in separator):
                 continue
             header = [typed_cell(cell).lower()
                       for cell in _v0_3_2_split_pipe_cells(visible_lines[start])]
-            if len(header) != len(set(header)) or len(header) != len(
-                    _v0_3_2_split_pipe_cells(visible_lines[start + 1])):
+            if len(header) != len(set(header)) or len(header) != len(separator):
                 continue
             columns = set(header)
             crc_table = {"crc parameter", "value"} <= columns <= _CRC_COLUMNS

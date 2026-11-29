@@ -192,3 +192,14 @@ def test_dispatch_reply_length_does_not_expand_a_payload_without_source(tmp_path
     opcode, = _l3(tmp_path, {"command_protocol.txt": text})["opcodes"]
     assert opcode["tx_len"] == 1000000
     assert opcode["response_payload_template"] == []
+
+
+@pytest.mark.parametrize("prefix, suffix, separator", [
+    ("\x60\x60\x60\x60md\n\x60\x60\x60\n", "\n\x60\x60\x60\x60", "|---|---|"),
+    ("~~~~md\n~~~~still literal\n", "\n~~~~", "|---|---|"),
+    ("<pre>\n", "\n</pre>", "|---|---|"),
+    ("", "", "|===|===|"),
+])
+def test_crc_tables_require_real_markdown_blocks(prefix, suffix, separator):
+    text = f"{prefix}| CRC Parameter | Value |\n{separator}\n| Final XOR | 0x0123 |{suffix}"
+    assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
