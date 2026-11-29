@@ -369,3 +369,60 @@ def test_unresolved_layout_reference_is_not_a_field_declaration(tmp_path):
     row = next(reg for reg in doc["registers"] if reg["name"] == "OTHER_MASK")
     assert [field["bits"] for field in row["fields"]] == ["WHOLE_REG"]
     assert row["layout_reference_unresolved"] == "UNKNOWN_STATUS"
+
+
+SHARED_FRAME = """
+## Commands
+- REPORT_FLOW (opcode 0x84)
+- REPORT_PRESSURE (opcode 0x85)
+
+## Meter report frame
+
+Used by REPORT_FLOW and REPORT_PRESSURE.
+Direction: response.
+Most significant byte first.
+CRC covers bytes 0–5.
+
+### Header
+
+| Field | Byte offset |
+| --- | --- |
+| status | 0 |
+
+### Payload
+
+| Field | Byte range | Optional |
+| --- | --- | --- |
+| counter | 1–4 | No |
+| flags | 5 | Yes |
+
+### Trailer
+
+| Field | Byte range |
+| --- | --- |
+| crc | 6–7 |
+
+## Worked example frame
+
+REPORT_FLOW and REPORT_PRESSURE return sample bytes 8–9.
+"""
+
+
+def test_shared_frame_keeps_split_regions_and_command_bindings(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, SHARED_FRAME, {})
+    packet, = doc["packet_formats"]
+    assert packet["commands"] == ["REPORT_FLOW", "REPORT_PRESSURE"]
+    assert packet["direction"] == "response"
+    assert packet["word_byte_order"] == "big_endian"
+    assert packet["crc_coverage"] == {"start_byte": 0, "end_byte": 5}
+    assert [(f["name"], f["byte_offset"], f["bytes"], f["region"])
+            for f in packet["fields"]] == [
+        ("status", 0, 1, "Header"), ("counter", 1, 4, "Payload"),
+        ("flags", 5, 1, "Payload"), ("crc", 6, 2, "Trailer")]
+    assert packet["fields"][2]["optional"] is True
+
+
+def test_unrelated_frame_example_does_not_declare_packet_format(tmp_path):
+    text = SHARED_FRAME.split("## Meter report frame")[0] + SHARED_FRAME.split("## Worked example frame")[1]
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, text, {})
+    assert not doc.get("packet_formats")

@@ -102,3 +102,28 @@ BLEED_ZONE is allowed only in service mode.
 | --- | --- | --- | --- |
 | 0xA0 | VALVE_STATUS | RO | bit0 ready, bit1 jam |
 | 0xA4 | VALVE_MASK | RW | same bits as VALVE_STATUS |
+
+## Meter report frame
+
+Used by READ_METER and SAMPLE_ZONE.
+Direction: response.
+Most significant byte first.
+CRC covers bytes 0–2.
+
+### Header
+
+| Field | Byte offset |
+| --- | --- |
+| status | 0 |
+
+### Payload
+
+| Field | Byte range |
+| --- | --- |
+| counter | 1–2 |
+
+### Trailer
+
+| Field | Byte range |
+| --- | --- |
+| crc | 3–4 |

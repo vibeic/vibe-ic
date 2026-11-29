@@ -26626,6 +26626,59 @@ def _declared_command_opcodes(extracted):
                        f"{source}:line {index + 1}", fields)
 
 
+_PACKET_BYTE_SPAN = re.compile(r"(\d+)(?:\s*(?:-|–|—|to)\s*(\d+))?", re.I)
+
+
+def _declared_offset_packet(lines, tables, start, end, headers, names, source):
+    title = lines[start].strip().strip("# ")
+    if re.search(r"\b(?:example|illustrative)\b", title, re.I):
+        return None
+    intro_end = headers[0] if headers else end
+    intro = "\n".join(lines[start + 1:intro_end])
+    binding = re.search(r"(?im)^\s*(?:used by|commands?\s*:)\s+(.+?)\.?\s*$", intro)
+    if not binding:
+        return None
+    commands = [part.strip(" `") for part in re.split(r"\s*,\s*|\s+and\s+", binding[1])]
+    if not commands or not set(commands) <= names:
+        return None
+    fields = []
+    region = None
+    for index in range(start + 1, end):
+        if index in headers:
+            region = lines[index].strip().strip("# ")
+        row = tables.get(index, {})
+        name = row.get("field")
+        span = _PACKET_BYTE_SPAN.fullmatch(row.get("byte range") or row.get("byte offset") or "")
+        if not name or not span:
+            continue
+        lo = int(span[1])
+        hi = int(span[2] or span[1])
+        if hi < lo:
+            return None
+        field = {"name": name, "byte_offset": lo, "bytes": hi - lo + 1,
+                 "evidence": {"doc": source, "line": index + 1}}
+        if region:
+            field["region"] = region
+        if (row.get("optional") or "").casefold() in {"yes", "true"}:
+            field["optional"] = True
+        fields.append(field)
+    if not fields:
+        return None
+    packet = {"name": title, "commands": commands, "fields": fields,
+              "evidence": {"doc": source, "line": start + 1}}
+    if len(commands) == 1:
+        packet["command"] = commands[0]
+    if direction := re.search(r"(?im)^\s*direction\s*:\s*(request|response)\.?\s*$", intro):
+        packet["direction"] = direction[1].lower()
+    if order := re.search(r"\b(least|most) significant byte first\b", intro, re.I):
+        packet["word_byte_order"] = "little_endian" if order[1].lower() == "least" else "big_endian"
+    if crc := re.search(r"\bCRC covers bytes?\s+(\d+)\s*(?:-|–|—|to)\s*(\d+)\b", intro, re.I):
+        lo, hi = int(crc[1]), int(crc[2])
+        if lo <= hi:
+            packet["crc_coverage"] = {"start_byte": lo, "end_byte": hi}
+    return packet
+
+
 def _declared_packet_formats(extracted, opcodes):
     names = {op["name"] for op in opcodes if op.get("name")}
     formats = []
@@ -26636,8 +26689,22 @@ def _declared_packet_formats(extracted, opcodes):
         headers = [i for i, line in enumerate(lines)
                    if not fenced[i] and re.match(r"^\s*#{1,6}\s+", line)]
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
-        for start, end in zip(headers, headers[1:] + [len(lines)]):
+        for position, (start, end) in enumerate(zip(headers, headers[1:] + [len(lines)])):
             if not re.search(r"\b(?:block|packet|frame)\b", lines[start], re.I):
+                continue
+            depth = len(lines[start].lstrip()) - len(lines[start].lstrip().lstrip("#"))
+            child_headers = []
+            section_end = len(lines)
+            for child in headers[position + 1:]:
+                child_depth = len(lines[child].lstrip()) - len(lines[child].lstrip().lstrip("#"))
+                if child_depth <= depth:
+                    section_end = child
+                    break
+                child_headers.append(child)
+            packet = _declared_offset_packet(
+                lines, tables, start, section_end, child_headers, names, source)
+            if packet:
+                formats.append(packet)
                 continue
             section = "\n".join(lines[i] for i in range(start, end) if not fenced[i])
             mentioned = set(re.findall(r"\b[A-Za-z_]\w*\b", section)) & names
