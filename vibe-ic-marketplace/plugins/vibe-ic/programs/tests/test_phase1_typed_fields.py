@@ -692,3 +692,57 @@ def test_reset_contradiction_does_not_select_one_assertion_mode(tmp_path):
     reset, = doc["reset_domains"]
     assert reset["sync"] == "unknown"
     assert all(row["assertion"] == "unknown" for row in reset["domain_bindings"])
+
+
+COMPARATOR_ROWS = [
+    {"name": "Comparator threshold at tank_sense", "target": 1.25, "unit": "V"},
+    {"name": "Comparator threshold at pressure_sense", "target": 0.85, "unit": "V"},
+    {"name": "Comparator trip time at tank_sense", "max": 12, "unit": "ns"},
+    {"name": "Vout", "target": 1.80, "unit": "V"},
+]
+
+
+def comparator_document(rows):
+    declaration = {"analog_blocks": [{
+        "name": "water_monitor", "type": "comparator", "count": 1,
+        "instances": [{"name": "monitor_core"}], "spec": {"specs": rows},
+    }]}
+    return "# Irrigation valve monitor\n\n```json\n" + json.dumps(declaration, indent=2) + "\n```\n"
+
+
+def test_comparator_spec_quantities_keep_their_explicit_node_scope(tmp_path):
+    from analog_real_corner_sweep import l5_block_specs
+
+    doc = _emit(tmp_path, producer.gen_l5_adi_spec, comparator_document(COMPARATOR_ROWS))
+    assert any(block["name"] == "water_monitor" for block in doc["analog_blocks"])
+    bound = l5_block_specs(tmp_path, "water_monitor", "comparator")
+    assert {key: row["value"] for key, row in bound.items()} == {
+        "comparator_threshold__tank_sense": 1.25,
+        "comparator_threshold__pressure_sense": 0.85,
+        "comparator_trip_time__tank_sense": 12,
+        "vout": 1.80,
+    }
+
+
+def test_ambiguous_comparator_limits_do_not_bind(tmp_path):
+    from analog_real_corner_sweep import l5_block_specs
+
+    spec = comparator_document([*COMPARATOR_ROWS,
+        {"name": "Comparator threshold at tank_sense", "target": 0.90, "unit": "V"},
+        {"name": "Comparator trip time at pressure_sense", "unit": "ns"},
+    ])
+    _emit(tmp_path, producer.gen_l5_adi_spec, spec)
+    bound = l5_block_specs(tmp_path, "water_monitor", "comparator")
+    assert "comparator_threshold__tank_sense" not in bound
+    assert "comparator_trip_time__pressure_sense" not in bound
+    assert bound["vout"]["value"] == 1.80
+
+
+def test_bound_comparator_rows_still_need_a_native_measurement(tmp_path):
+    from flow_native_analog import declared_spec_checks
+
+    _emit(tmp_path, producer.gen_l5_adi_spec, comparator_document(COMPARATOR_ROWS))
+    rows = declared_spec_checks(tmp_path)
+    measured_targets = [row for row in rows if row["name"].startswith("Comparator")]
+    assert len(measured_targets) == 3
+    assert {row["status"] for row in measured_targets} == {"NOT_MEASURED"}

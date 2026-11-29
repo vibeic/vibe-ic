@@ -136,6 +136,10 @@ def _data_converter(spec: dict) -> bool:
 def _classify(key: str, *, converter: bool = False) -> Optional[str]:
     """Map a single spec key to its analysis card, or None."""
     k = key.lower()
+    if re.fullmatch(r"comparator_threshold(?:__[a-z_]\w*)?", k):
+        return ".dc"
+    if re.fullmatch(r"comparator_trip_time(?:__[a-z_]\w*)?", k):
+        return ".tran"
     # ENOB includes distortion and quantization in the sampled output. A
     # linearized .noise result cannot replace this dynamic measurement.
     # Technical basis: Analog Devices MT-003, pp. 1 and 5-6.

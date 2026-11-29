@@ -1791,12 +1791,40 @@ _TYPE_SPEC_ALIASES = {
 }
 
 
+_COMPARATOR_QUANTITY = re.compile(
+    r"(?:comparator\s+)?(threshold(?:\s+voltage)?|trip\s+time)"
+    r"(?:\s+(?:at|of)\s+`?([A-Za-z_]\w*)`?)?"
+    r"(?:\s+(?:under|when)\s+`?([A-Za-z_]\w*)`?)?", re.I)
+_COMPARATOR_QUANTITY_KEY = re.compile(
+    r"comparator_(?:threshold|trip_time)(?:__[A-Za-z_]\w*)?", re.I)
+
+
+def _comparator_quantity_key(name, btype):
+    label = str(name or "").strip()
+    if _COMPARATOR_QUANTITY_KEY.fullmatch(label):
+        return label.casefold()
+    if canonical_block_type(btype) != "comparator" and not label.casefold().startswith("comparator "):
+        return None
+    match = _COMPARATOR_QUANTITY.fullmatch(label)
+    if not match:
+        return None
+    key = "comparator_threshold" if match[1].lower().startswith("threshold") else "comparator_trip_time"
+    if match[2]:
+        key += "__" + match[2].casefold()
+    if match[3]:
+        key += "__when_" + match[3].casefold()
+    return key
+
+
 def _normalize_spec_name(name, btype=None):
     """Map an L5 spec `name` to a canonical key (or None). chip-AGNOSTIC.
 
     `btype` (optional) additionally admits the block TYPE's own conventional
     symbols — see `_TYPE_SPEC_ALIASES`. Without it the behaviour is exactly
     the pre-R6 global-vocabulary lookup, so no existing caller changes."""
+    comparator_key = _comparator_quantity_key(name, btype)
+    if comparator_key:
+        return comparator_key
     tok = re.sub(r"[^a-z0-9]", "", str(name or "").lower())
     if not tok:
         return None
@@ -1853,6 +1881,7 @@ def bind_spec_rows(specs, btype=None):
     the Phase-1 producer and the A1 hand-off ask THIS function what binds
     instead of keeping a second rule that drifts. chip-AGNOSTIC."""
     out, lost = {}, []
+    conflicted = set()
     rows = [e for e in specs or [] if isinstance(e, dict)]
     for e in sorted(rows, key=lambda e: bool(e.get("parent"))):
         canon = _normalize_spec_name(e.get("name"), btype)
@@ -1861,6 +1890,18 @@ def bind_spec_rows(specs, btype=None):
         val, bound = _spec_num(e, "target", "min", "max")
         if val is None:
             continue
+        if canon in conflicted:
+            lost.append((e, f"conflicting declarations for `{canon}`"))
+            continue
+        if canon in out and _COMPARATOR_QUANTITY_KEY.fullmatch(canon):
+            before = out[canon]["raw"]
+            authority_fields = ("target", "min", "max", "unit", "measurement")
+            if any(before.get(field) != e.get(field) for field in authority_fields):
+                out.pop(canon)
+                conflicted.add(canon)
+                why = f"conflicting declarations for `{canon}`"
+                lost.extend(((before, why), (e, why)))
+                continue
         if canon in out:
             lost.append((e, f"binds `{canon}`, which an earlier row of this "
                             "block already bound"))

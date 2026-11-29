@@ -180,7 +180,7 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
     if analysis == "TOPOLOGY":
         from analog_topology_measurements import compare
         return compare(Path(project), metrics or {})
-    from analog_real_corner_sweep import normalize_spec_label, resolve_spec, _verdict
+    from analog_real_corner_sweep import bind_spec_rows, normalize_spec_label, resolve_spec, _verdict
     from corner_yield_vs_spec_check import _corner_measured, _violates
 
     project = Path(project)
@@ -227,7 +227,9 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
         else:
             corners = measured.get("corners") or measured.get("pvt_grid") or [{}]
         target = resolve_spec(project, name, kind)
-        for spec in _spec_rows(block):
+        specs = _spec_rows(block)
+        bound, _ = bind_spec_rows(specs, kind)
+        for spec in specs:
             label = str(spec.get("name") or spec.get("spec") or "unnamed")
             key = normalize_spec_label(label, kind) or label.casefold()
             if analysis == "OP":
@@ -335,7 +337,10 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                     elif _number(value):
                         reason = "corner has no executed SPICE result; derived numbers are not measurements"
                         value = None
-                    if ungraded:
+                    if key.startswith(("comparator_threshold", "comparator_trip_time")) and key not in bound:
+                        value = None
+                        status, reason = "NOT_MEASURED", "source comparator quantity lacks an unambiguous numeric binding"
+                    elif ungraded:
                         status, reason = "OBSERVED", ungraded
                     checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
                                    "value": value if _number(value) else None, "limit": limit,
