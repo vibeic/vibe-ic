@@ -166,6 +166,17 @@ def test_markdown_italics_do_not_supply_typed_cells():
     assert not producer._merge_named_memory_geometry([], {"spec.md": text})
 
 
+@pytest.mark.parametrize(("geometry", "depth", "width"), [
+    ("4294967296 x 8 bits", 4294967296, 8),
+    ("4,294,967,296 x 8 bits", 4294967296, 8),
+    ("32 x 1048576 bits", 32, 1048576),
+])
+def test_memory_geometry_keeps_explicit_dimensions(geometry, depth, width):
+    text = f"| Buffer | Geometry |\n|---|---|\n| MEM_A | {geometry} |"
+    row, = producer._merge_named_memory_geometry([], {"spec.md": text})
+    assert (row["depth"], row["width"]) == (depth, width)
+
+
 @pytest.mark.parametrize("table", [
     "| Buffer | Geometry | Remarks |\n|---|---|---|\n| SCRATCH | 64 x 8 bits | test only |",
     "\n    | Buffer | Geometry |\n    |---|---|\n    | SCRATCH | 64 x 8 bits |",

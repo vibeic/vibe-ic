@@ -53625,7 +53625,7 @@ def _v1_6_511_emit_instantiation_template(
 
 
 _MEMORY_DIMENSIONS = re.compile(
-    r"([0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\s*[x×]\s*([0-9]{1,6})\s*bits?",
+    r"([1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*[x×]\s*([1-9][0-9]*)\s*bits?",
     re.I)
 _MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
 
@@ -53664,8 +53664,6 @@ def _merge_named_memory_geometry(aggregated, extracted):
                     try:
                         depth, width = int(dimensions[1].replace(",", "")), int(dimensions[2])
                     except ValueError:
-                        continue
-                    if not depth or not width:
                         continue
                     claim.update(width=width, depth=depth)
                 named = set()
