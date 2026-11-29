@@ -92,3 +92,56 @@ def test_request_record_supplies_no_payload_or_crc_contract(tmp_path, notes):
     assert result["payload_semantics"] is None
     assert result["no_payload_semantics_in_input"] is True
     assert result["crc_parameters"] is None
+
+
+def test_declared_request_length_cannot_exceed_explicit_ceiling(tmp_path):
+    text = "## Command Table\n0x21 TAKE_SAMPLE\n\n"
+    text += _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text += "\n\nRequest length must not exceed 0x01 bytes."
+    l3 = _l3(tmp_path, {"command_protocol.md": text})
+    claim, = l3["opcodes"]
+    assert l3["len_max"] == "0x01"
+    assert claim["rx_len"] == "var"
+    table, ceiling = l3["command_source_conflicts"]["0x21"]
+    assert table["rx_len"] == 2
+    assert ceiling["maximum_rx_len"] == 1
+    assert {table["evidence"], ceiling["evidence"]} == {
+        "input/docs/command_protocol.md:line 6", "input/docs/command_protocol.md:line 8",
+    }
+
+
+def test_declared_request_opcode_fits_explicit_width(tmp_path):
+    text = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text += "\n\nAll request opcodes are 4 bits wide."
+    l3 = _l3(tmp_path, {"command_protocol.md": text})
+    assert not l3["opcodes"]
+    assert "0x21" in l3["command_source_conflicts"]
+
+
+@pytest.mark.parametrize("invalid_row", [False, True])
+def test_command_notes_cannot_supply_a_limit_during_disk_replay(tmp_path, invalid_row):
+    bound = "Request length must not exceed 0x01 bytes."
+    rows = ["TAKE_SAMPLE | 0x21 | 2 | " + ("Routine sampling." if invalid_row else bound)]
+    if invalid_row:
+        rows.append("ANY | 0x21 | 02 | " + bound)
+    legacy = "## Command Table\n0x21 TAKE_SAMPLE\n\n"
+    text = legacy + _table("Command | Request Opcode | Request Length | Notes", *rows)
+    normalized = tmp_path / "phase1" / "input_doc" / "command_protocol.txt"
+    normalized.parent.mkdir(parents=True)
+    normalized.write_text(text)
+    l3 = _l3(tmp_path, {"command_protocol.md": text})
+    assert l3["len_max"] is None
+    assert l3["opcodes"][0]["rx_len"] == 2
+    l10 = json.loads(producer.gen_l10_test_cases(tmp_path, {"command_protocol.md": text}, l3).path.read_text())
+    assert "send_take_sample_len_at_max" not in json.dumps(l10)
+    assert "send_take_sample_len_above_max" not in json.dumps(l10)
+
+
+def test_placeholder_is_not_a_competing_command_name(tmp_path):
+    text = "## Command Table\n2 4 0 21 [21,A5] [22,33,44,55]\n\n"
+    text += _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    l3 = _l3(tmp_path, {"command_protocol.md": text})
+    claim, = l3["opcodes"]
+    assert claim["name"] == "TAKE_SAMPLE"
+    assert claim["rx_len"] == 2
+    assert not l3.get("command_source_conflicts")

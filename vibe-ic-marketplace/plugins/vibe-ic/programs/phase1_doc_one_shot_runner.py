@@ -26552,6 +26552,16 @@ _COMMAND_REQUEST_COLUMNS = {
     "request length": "length",
 }
 _COMMAND_REQUEST_SOURCE = "declared_command_request"
+_COMMAND_REQUEST_LENGTH_LIMIT = re.compile(
+    r"request(?:[ \t]+frame)?[ \t]+length[ \t]+"
+    r"(?:(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most)"
+    r"[ \t]+(0x[0-9a-f]+|0|[1-9][0-9]*)[ \t]+bytes?[.]?", re.I,
+)
+_COMMAND_REQUEST_OPCODE_WIDTH = re.compile(
+    r"(?:all[ \t]+)?request[ \t]+opcodes?[ \t]+(?:are|is)[ \t]+"
+    r"([1-9][0-9]*)[ \t]+bits?[ \t]+wide[.]?", re.I,
+)
+_COMMAND_NAME_PLACEHOLDERS = (None, "", "OPCODE_NAME_UNKNOWN", "TODO")
 
 
 def _command_request_rows(extracted):
@@ -26574,7 +26584,36 @@ def _command_request_rows(extracted):
                 yield filename, line, quote, roles
 
 
-def _merge_command_requests(opcodes, request_rows):
+def _without_command_request_rows(extracted, request_rows):
+    typed_lines = {}
+    for filename, line, _, _ in request_rows:
+        typed_lines.setdefault(filename, set()).add(line)
+    return {**extracted, **{
+        filename: "\n".join("" if index in lines else text
+                             for index, text in enumerate(extracted[filename].splitlines(), 1))
+        for filename, lines in typed_lines.items()
+    }}
+
+
+def _command_request_limits(extracted):
+    limits = []
+    for filename, text in extracted.items():
+        for line, quote in enumerate(text.splitlines(), 1):
+            for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
+                                   ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
+                match = pattern.fullmatch(quote.strip())
+                if not match:
+                    continue
+                literal = match[1]
+                try:
+                    value = int(literal, 16 if literal.lower().startswith("0x") else 10)
+                except ValueError:
+                    continue
+                limits.append({"evidence": f"input/docs/{filename}:line {line}", "quote": quote, field: value})
+    return limits
+
+
+def _merge_command_requests(opcodes, request_rows, limits):
     from _phase1_typed_cell import is_identifier, typed_cell
 
     claims, by_opcode, by_name = [], {}, {}
@@ -26614,11 +26653,20 @@ def _merge_command_requests(opcodes, request_rows):
         if len(related) > 1 or "competing_cells" in claim:
             conflicts[key] = [claims[index] for index in related]
             continue
+        out_of_bounds = [
+            limit for limit in limits
+            if ("maximum_rx_len" in limit and claim["rx_len"] > limit["maximum_rx_len"])
+            or ("opcode_width_bits" in limit and int(key, 16).bit_length() > limit["opcode_width_bits"])
+        ]
+        if out_of_bounds:
+            conflicts[key] = [claim, *out_of_bounds]
+            continue
         existing = [opcode for opcode in opcodes if str(opcode.get("hex")).upper() == key.upper()
                     or str(opcode.get("name")).casefold() == claim["name"].casefold()]
         disagreements = [opcode for opcode in existing
                          if str(opcode.get("hex")).upper() != key.upper()
-                         or str(opcode.get("name")).casefold() != claim["name"].casefold()
+                         or (opcode.get("name") not in _COMMAND_NAME_PLACEHOLDERS
+                             and str(opcode["name"]).casefold() != claim["name"].casefold())
                          or (type(opcode.get("rx_len")) is int and opcode["rx_len"] != claim["rx_len"])]
         if disagreements:
             conflicts[key] = [claim] + [
@@ -26627,6 +26675,8 @@ def _merge_command_requests(opcodes, request_rows):
             ]
         elif existing:
             for opcode in existing:
+                if opcode.get("name") in _COMMAND_NAME_PLACEHOLDERS:
+                    opcode["name"] = claim["name"]
                 opcode["rx_len"] = claim["rx_len"]
         else:
             opcodes.append({**claim, "extraction_strategy": _COMMAND_REQUEST_SOURCE})
@@ -26647,16 +26697,8 @@ def gen_l3_cmd_protocol(project: Path,
     ic_name = _ic_name_from_docs(extracted, project)
     request_rows = list(_command_request_rows(extracted))
     if request_rows:
-        typed_lines = {}
-        for filename, line, _, _ in request_rows:
-            typed_lines.setdefault(filename, set()).add(line)
-        # The typed reader owns these rows. Preserve source line numbers and
-        # keep opaque cells out of the legacy protocol inference.
-        extracted = {**extracted, **{
-            filename: "\n".join("" if index in lines else text
-                                 for index, text in enumerate(extracted[filename].splitlines(), 1))
-            for filename, lines in typed_lines.items()
-        }}
+        # Keep opaque cells out of legacy inference without moving source lines.
+        extracted = _without_command_request_rows(extracted, request_rows)
     opcodes: List[Dict[str, Any]] = []
     evidence: Dict[str, List[Dict[str, str]]] = {}
     # for #454 — rows the Strategy-2 walker matched but refused because the
@@ -27430,6 +27472,10 @@ def gen_l3_cmd_protocol(project: Path,
                         _rel = str(_dp.relative_to(project))
                     except ValueError:
                         _rel = _dp.name
+                    if request_rows:
+                        disk_doc = {_rel: _dtext}
+                        _dtext = _without_command_request_rows(
+                            disk_doc, _command_request_rows(disk_doc))[_rel]
                     if addr_max is None:
                         _m = _V1_6_371_RE_ADDR_MAX.search(_dtext)
                         if _m:
@@ -27569,7 +27615,8 @@ def gen_l3_cmd_protocol(project: Path,
             new_op["len_max"] = len_max
         enriched_opcodes.append(new_op)
 
-    command_conflicts = _merge_command_requests(enriched_opcodes, request_rows)
+    request_limits = _command_request_limits(extracted) if request_rows else ()
+    command_conflicts = _merge_command_requests(enriched_opcodes, request_rows, request_limits)
 
     # v1.6.57 — closes GitHub issue #4 emitter half (L3). Empty
     # opcodes list is the structurally-correct signal when the input
@@ -27593,7 +27640,7 @@ def gen_l3_cmd_protocol(project: Path,
     placeholder_opcode_count = sum(
         1 for op in (enriched_opcodes or [])
         if isinstance(op, dict)
-        and op.get("name") in (None, "", "OPCODE_NAME_UNKNOWN", "TODO")
+        and op.get("name") in _COMMAND_NAME_PLACEHOLDERS
     )
     no_opcode_names_in_input = (
         bool(enriched_opcodes)
