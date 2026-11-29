@@ -110,7 +110,7 @@ def _lvs_refusal(bdir: Path, block: str, project: Path, rule: str,
 
 # ── minimal container helpers (self-contained; real-run only) ───────────────
 
-def _docker_exec_raw(container: str, cmd: str, timeout: int = 60
+def _docker_exec_raw(container: str, cmd: str, timeout: Optional[int] = 60
                      ) -> Tuple[int, str, str]:
     """A SHORT, bounded probe inside the container. Correct for `test -e` and
     `command -v`: a probe that cannot answer in a minute IS broken, and its
@@ -178,10 +178,9 @@ def _docker_exec(container: str, cmd: str, timeout: int = 600, *,
             _sys.path.insert(0, str(PROGRAMS_DIR))
         import _docker_watchdog as _dw
     except Exception:                               # noqa: BLE001
-        # DEGRADE LOUDLY, NEVER SILENTLY: if the supervisor cannot be imported
-        # the run still happens, on the bounded path, and the caller can see
-        # from the rc which path it took.
-        return _docker_exec_raw(container, cmd, timeout)
+        # Preserve the native launch when the container progress reader is
+        # unavailable. With no progress signal, wait for the native exit.
+        return _docker_exec_raw(container, cmd, timeout=None)
     try:
         return _dw.run_docker_supervised(
             container, cmd, marker, docker_exec_raw=_docker_exec_raw,

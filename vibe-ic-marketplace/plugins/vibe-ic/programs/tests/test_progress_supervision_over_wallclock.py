@@ -865,6 +865,30 @@ def test_a_supervised_analog_pv_launch_error_is_contained_not_raised():
     assert out == ""
 
 
+def test_analog_pv_fallback_waits_for_the_native_exit(monkeypatch):
+    import builtins
+    import subprocess
+
+    import analog_a6_native_pv as a6
+
+    original_import = builtins.__import__
+
+    def without_watchdog(name, *args, **kwargs):
+        if name == "_docker_watchdog":
+            raise ImportError("container progress reader is unavailable")
+        return original_import(name, *args, **kwargs)
+
+    def native_run(argv, *, capture_output, text, timeout):
+        assert timeout is None
+        assert argv[-1] == "klayout -b -r d.lydrc"
+        return subprocess.CompletedProcess(argv, 7, "native output", "native error")
+
+    monkeypatch.setattr(builtins, "__import__", without_watchdog)
+    monkeypatch.setattr(a6.subprocess, "run", native_run)
+    assert a6._docker_exec("vibeic-eda", "klayout -b -r d.lydrc",
+                           marker="d.lydrc") == (7, "native output", "native error")
+
+
 def test_the_analog_pv_long_tools_are_supervised_not_wall_clocked():
     """Every LONG call in that producer must carry a progress marker; the SHORT
     probes (`test -e`, `command -v`) must keep the bounded raw path, because a
