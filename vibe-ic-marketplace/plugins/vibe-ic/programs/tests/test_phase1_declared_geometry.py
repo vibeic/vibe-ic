@@ -134,7 +134,7 @@ def test_geometry_and_rail_tables_require_visible_aligned_headers(prefix, separa
     memory = f"{prefix}| Memory | Geometry |\n{separator}\n| RAM_A | 32 x 8 bits |{suffix}"
     supply = f"{prefix}| Rail | Nominal |\n{separator}\n| VGATE | VHEAD - 6 V |{suffix}"
     assert not producer._merge_named_memory_geometry([], {"spec.md": memory})
-    assert not rails._tables(supply)
+    assert not any(table["typed_rows"] for table in rails._tables(supply))
 
 
 def test_unmatched_markdown_quotes_do_not_create_relative_supply(tmp_path):
@@ -183,7 +183,7 @@ def test_typed_supply_expression_requires_closed_table_with_valid_cells(table):
     tables = rails._tables("## Supplies\n\n" + table)
     rows = [row for entry in tables for row in rails._rows_from_table(entry, "spec.md", "supply table")]
     assert all("voltage_expression" not in row for row in rows)
-    if "Mode" not in table:
+    if "Return" in table:
         assert not rows
 
 

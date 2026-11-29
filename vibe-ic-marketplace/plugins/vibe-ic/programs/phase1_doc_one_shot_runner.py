@@ -53631,24 +53631,15 @@ _MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
 
 
 def _merge_named_memory_geometry(aggregated, extracted):
-    from _phase1_typed_cell import is_identifier, typed_cell, visible_table_lines
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import is_identifier, typed_cell
 
     declared = {}
     for fname, text in extracted.items():
         if not isinstance(text, str):
             continue
-        lines = text.splitlines()
-        visible = visible_table_lines(lines)
-        for start, end, _ in _v1_6_400_iter_pipe_tables("\n".join(visible)):
-            if start == end:
-                continue
-            separator = _v0_3_2_split_pipe_cells(visible[start + 1])
-            if not separator or any(not re.fullmatch(r":?-+:?", cell) for cell in separator):
-                continue
-            headers = [typed_cell(cell).casefold()
-                       for cell in _v0_3_2_split_pipe_cells(visible[start])]
-            if len(headers) != len(separator):
-                continue
+        for raw_headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).casefold() for cell in raw_headers]
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
             size_cols = {"geometry", "size"} & set(headers)
             if len(headers) != len(set(headers)) or len(name_cols) != 1 or len(size_cols) != 1:
@@ -53657,10 +53648,7 @@ def _merge_named_memory_geometry(aggregated, extracted):
                 continue
             kind = next(iter(name_cols))
             size_col = next(iter(size_cols))
-            for i in range(start + 2, end + 1):
-                cells = _v0_3_2_split_pipe_cells(visible[i])
-                if len(cells) != len(headers):
-                    continue
+            for line, quote, cells in rows:
                 original = dict(zip(headers, cells))
                 row = {key: typed_cell(value) for key, value in original.items()}
                 name = row[kind]
@@ -53678,7 +53666,7 @@ def _merge_named_memory_geometry(aggregated, extracted):
                     "extraction_strategy": "named_memory_geometry"})
                 entry["geometry_claims"].append({
                     "width": width, "depth": depth, "kind": "table_geometry",
-                    "source": fname, "line": i + 1, "source_text": lines[i].strip(),
+                    "source": fname, "line": line, "source_text": quote.strip(),
                 })
 
     remaining = []

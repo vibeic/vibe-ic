@@ -79,7 +79,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from _phase1_typed_cell import is_identifier, typed_cell, visible_table_lines
+from _phase1_table_scanner import iter_pipe_tables
+from _phase1_typed_cell import is_identifier, typed_cell
 
 PROGRAM = "l21_doc_supply_rail_synth"
 VERSION = "1.0.0"
@@ -162,7 +163,7 @@ def _strip_md(cell: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _split_row(line: str, *, normalize: bool = True) -> List[str]:
+def _split_row(line: str) -> List[str]:
     """`| a | b |` -> ['a', 'b']. Leading/trailing empties from the outer pipes
     are dropped; interior empties are KEPT so column indices stay aligned."""
     s = line.strip()
@@ -173,7 +174,7 @@ def _split_row(line: str, *, normalize: bool = True) -> List[str]:
         cells = cells[1:]
     if cells and cells[-1].strip() == "":
         cells = cells[:-1]
-    return [_strip_md(c) if normalize else c.strip() for c in cells]
+    return [_strip_md(c) for c in cells]
 
 
 def _is_separator(cells: List[str]) -> bool:
@@ -206,7 +207,12 @@ def _tables(text: str) -> List[Dict[str, Any]]:
     1-based source line of each row."""
     out: List[Dict[str, Any]] = []
     heading = ""
-    lines = visible_table_lines(text.splitlines())
+    lines = text.splitlines()
+    typed_rows = {
+        line_number: ([_strip_md(cell) for cell in header], cells)
+        for header, rows in iter_pipe_tables(text)
+        for line_number, _, cells in rows
+    }
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -221,7 +227,7 @@ def _tables(text: str) -> List[Dict[str, Any]]:
             continue
         # A table is header, separator, then >=1 data row.
         sep = _split_row(lines[i + 1]) if i + 1 < len(lines) else []
-        if len(sep) != len(cells) or not _is_separator(sep):
+        if not _is_separator(sep):
             i += 1
             continue
         header = cells
@@ -231,11 +237,12 @@ def _tables(text: str) -> List[Dict[str, Any]]:
             rc = _split_row(lines[j])
             if not rc:
                 break
-            if len(rc) == len(header) and not _is_separator(rc):
+            if not _is_separator(rc):
                 rows.append((j + 1, rc))
             j += 1
         out.append({"heading": heading, "header": header, "rows": rows,
-                    "raw_rows": {line_no: lines[line_no - 1] for line_no, _ in rows},
+                    "typed_rows": {line_no: typed_rows[line_no][1] for line_no, _ in rows
+                                   if line_no in typed_rows and typed_rows[line_no][0] == header},
                     "header_line": i + 1})
         i = j
     return out
@@ -307,11 +314,11 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         got = None
         src_col = None
         expression = None
+        raw_cells = table.get("typed_rows", {}).get(line_no)
+        typed_expression_row = expression_columns and raw_cells is not None
         if vcol is not None and vcol < len(cells):
             voltage = cells[vcol]
-            raw_row = table.get("raw_rows", {}).get(line_no)
-            if expression_columns and raw_row is not None and _RAIL_EXPRESSION_RE.fullmatch(voltage):
-                raw_cells = _split_row(raw_row, normalize=False)
+            if typed_expression_row and _RAIL_EXPRESSION_RE.fullmatch(voltage):
                 bare_cells = [typed_cell(raw_cells[idx]) for idx in (0, vcol)]
                 stated_return = raw_cells[return_col] if return_col is not None else ""
                 if (bare_cells[0] == name and is_identifier(name)
@@ -321,10 +328,10 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                         expression = None
             if expression:
                 got = (None, expression[0])
-            elif not expression_columns or _VOLT_RE.match(voltage):
+            elif not typed_expression_row or _VOLT_RE.match(voltage):
                 got = _volts(voltage)
             src_col = vcol
-        if got is None and not expression_columns:
+        if got is None and not typed_expression_row:
             for idx, cell in enumerate(cells[1:], 1):
                 got = _volts(cell)
                 if got is not None:
