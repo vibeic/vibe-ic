@@ -158,5 +158,5 @@ Primary clock is 48 MHz.
 | Domain | Frequency | Source |
 | --- | --- | --- |
 | clk_host | up to 3 MHz | host SCLK pad |
-| clk_meter | 12 MHz | internal oscillator |
+| clk_meter | nominal 12 MHz; 10–14 MHz; duty 45–55% | internal oscillator |
 | clk_valve | 250 kHz | internal oscillator |

@@ -565,3 +565,34 @@ def test_selected_faster_clock_remains_admitted(tmp_path):
     doc = _emit(tmp_path, producer.gen_l8_timing_waveform, revised)
     meter = next(row for row in doc["clock_domains"] if row["name"] == "clk_meter")
     assert meter["freq_mhz"] == 48
+
+
+COMPOUND_CLOCKS = """
+## Clock domains
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_meter | nominal 12 MHz; 10–14 MHz; duty 45–55% | external pad REF_IN |
+| clk_pump | clk_meter × 4 (example 48 MHz) | PLL |
+| clk_host | up to 3 MHz | external pad SCLK |
+"""
+
+
+def test_compound_frequency_cell_keeps_roles_and_units(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, COMPOUND_CLOCKS)
+    domains = {row["name"]: row for row in doc["clock_domains"]}
+    meter = domains["clk_meter"]
+    assert (meter["freq_nominal_mhz"], meter["freq_low_mhz"], meter["freq_high_mhz"]) == (12, 10, 14)
+    assert (meter["duty_min_percent"], meter["duty_max_percent"]) == (45, 55)
+    pump = domains["clk_pump"]
+    assert pump["frequency_expression"] == "clk_meter × 4"
+    assert pump["freq_example_mhz"] == 48
+    assert pump["freq_high_mhz"] is None
+
+
+def test_upper_bound_only_clock_does_not_gain_a_lower_bound(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, COMPOUND_CLOCKS)
+    host = next(row for row in doc["clock_domains"] if row["name"] == "clk_host")
+    assert host["freq_high_mhz"] == 3
+    assert host["freq_low_mhz"] is None
+    assert "freq_nominal_mhz" not in host

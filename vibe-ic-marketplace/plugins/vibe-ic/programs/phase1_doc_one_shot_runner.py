@@ -45516,6 +45516,44 @@ _RE_CLOCK_FREQUENCY = re.compile(
 _FREQUENCY_UNIT_MHZ = {"": 1e-6, "k": 1e-3, "m": 1.0, "g": 1e3}
 
 
+def _clock_table_frequency_fields(text):
+    fields = {"frequency_text": text}
+    formula = re.match(r"\s*([A-Za-z_]\w*\s*(?:×|\*|/)\s*\d+(?:\.\d+)?)", text)
+    if formula:
+        fields["frequency_expression"] = formula[1]
+    duty = re.search(r"\bduty(?: cycle)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%?"
+                     r"\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*%", text, re.I)
+    if duty:
+        low, high = float(duty[1]), float(duty[2])
+        if 0 <= low <= high <= 100:
+            fields.update(duty_min_percent=low, duty_max_percent=high)
+    previous_end = 0
+    for frequency in _RE_CLOCK_FREQUENCY.finditer(text):
+        qualifier = text[previous_end:frequency.start()]
+        previous_end = frequency.end()
+        scale = _FREQUENCY_UNIT_MHZ[frequency["unit"].lower()]
+        high = float(frequency["high"]) * scale
+        if re.search(r"\b(?:example|e\.g\.)\s*[:=]?\s*$", qualifier, re.I):
+            fields["freq_example_mhz"] = high
+        elif re.search(r"\bnominal(?:ly)?\s*[:=]?\s*$", qualifier, re.I):
+            fields["freq_nominal_mhz"] = high
+        elif re.search(r"(?:\b(?:approximately|approx\.?|about)|[~≈])\s*$", qualifier, re.I):
+            fields["freq_approx_mhz"] = high
+        elif frequency["low"]:
+            low_unit = frequency["low_unit"]
+            low_scale = _FREQUENCY_UNIT_MHZ[low_unit[:-2].lower()] if low_unit else scale
+            fields["freq_low_mhz"] = float(frequency["low"]) * low_scale
+            fields["freq_high_mhz"] = high
+        elif re.search(r"\b(?:minimum|min|at least)\s*[:=]?\s*$", qualifier, re.I):
+            fields["freq_low_mhz"] = high
+        elif not formula:
+            fields.setdefault("freq_high_mhz", high)
+    active = fields.get("freq_high_mhz", fields.get("freq_nominal_mhz"))
+    if active is not None:
+        fields["freq_mhz"] = active
+    return fields
+
+
 def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
                              header_idx: int, fname: str,
                              existing_names: Set[str]
@@ -45554,18 +45592,8 @@ def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
                          "matched_substring": line.strip()[:120]},
             "extraction_strategy": "clock_domain_table_row",
         }
-        freq = (_RE_CLOCK_FREQUENCY.search(cells[freq_col])
-                if freq_col is not None and freq_col < len(cells) else None)
-        if freq:
-            scale = _FREQUENCY_UNIT_MHZ[freq.group("unit").lower()]
-            high = float(freq.group("high")) * scale
-            # The highest stated frequency is the one a constraint must meet.
-            entry["freq_mhz"] = entry["freq_high_mhz"] = high
-            low_unit = freq.group("low_unit")
-            low_scale = _FREQUENCY_UNIT_MHZ[low_unit[:-2].lower()] if low_unit else scale
-            if freq.group("low"):
-                entry["freq_low_mhz"] = float(freq.group("low")) * low_scale
-            entry["frequency_text"] = cells[freq_col]
+        if freq_col < len(cells) and cells[freq_col]:
+            entry.update(_clock_table_frequency_fields(cells[freq_col]))
         if source_col is not None and source_col < len(cells) and cells[source_col]:
             source = cells[source_col]
             entry["source"] = source
