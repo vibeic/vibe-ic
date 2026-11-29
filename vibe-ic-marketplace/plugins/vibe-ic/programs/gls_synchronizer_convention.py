@@ -526,6 +526,17 @@ def _overlay_bind(record, mode, graphs, netlist_text, netlist_path, models) -> O
     # Check the select connection for each affected mux against the netlist
     # being simulated. A stale graph can have the same Q-reader roster.
     for name in {name for name, _ in set_aside}:
+        # A missing reader does not prove that its scan mux was folded if
+        # the functional graph also lost that instance's output driver.
+        driven_pins = {
+            pin for pin in cells[name]
+            if name in untied["drivers"].get(_pin_bit(untied, name, pin), ())
+        }
+        if not driven_pins or any(
+            name not in tied["drivers"].get(_pin_bit(tied, name, pin), ())
+            for pin in driven_pins
+        ):
+            return None
         select_pins = [pin for pin in cells[name] if (_pin_bit(untied, name, pin),) == select]
         if not select_pins or any(
             untied["nets"].get(cells[name][pin]) != list(select) for pin in select_pins

@@ -170,6 +170,25 @@ def test_functional_graph_missing_one_reader_cell_does_not_relieve_its_source(tm
     assert [r["port"] for r in result["records"]] == ["b", "c"]
 
 
+def test_functional_graph_missing_scan_successor_driver_keeps_native_finding(tmp_path):
+    tied = graph(SCAN, True)
+    del tied["modules"]["chip_top"]["cells"][r"$flatten\succ_b.$auto$ff$1"]
+    result = bind(project(tmp_path, graph(SCAN, False), tied), SCAN)
+    list_path = tmp_path / "first-stages.txt"
+    names = convention.write_list(result["records"], "tb", "dut", list_path)
+    finding = (
+        "Timing violation: $setup at 1.5 (module units), interval=0.236 limit=0.291, "
+        "model.v:1, scope=tb.dut.s_b (notifier off)\n"
+    )
+    acknowledgement = (
+        f"TCHK INFO: notifier off for {4 * len(names)} $setup/$hold check(s) "
+        f"in {len(names)} of {len(names)} listed instance(s) from {list_path}\n"
+    )
+    observed = convention.observe(acknowledgement + finding, result, names, list_path)
+    assert finding.count(convention.VIOLATION_PREFIX) - observed["first_stage_violations"] == 1
+    assert summary(result)[1] == ["b"]
+
+
 def test_active_low_scan_uses_the_other_mux_branch(tmp_path):
     untied, tied = graph(SCAN, False), graph(SCAN, True)
     for cell in untied["modules"]["chip_top"]["cells"].values():
