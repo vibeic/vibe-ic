@@ -7,6 +7,9 @@ zero-based in STA_CORNERS). Empty corners need no job.
 
 Run merge again after each round. It uses the existing spot check and global
 bound-contradiction loop, which write the next round's case list when needed.
+To finish through Flow109, set VIBEIC_GLITCH_SHARDS to this prepared directory
+when resuming the same project at Candidate signal integrity. The native step
+uses valid range records and runs any outstanding cases in its own process.
 """
 from __future__ import annotations
 
@@ -95,7 +98,8 @@ class GlitchShards:
             raise IncompleteRound(f"missing prepared SPICE view for corner {position}")
         return {key: (place, cells, models, data["ports"])}
 
-    def merge(self, name, analysed, pending, settings, workers, *, on_settled=None):
+    def merge(self, name, analysed, pending, settings, workers, *, on_settled=None,
+              simulate_missing=None):
         locations = {id(case): (corner, index) for corner, entry in enumerate(analysed)
                      for index, case in enumerate(entry[2])}
         selected = [[] for _ in analysed]
@@ -103,11 +107,15 @@ class GlitchShards:
             corner, case_index = locations[id(case)]
             selected[corner].append([case_index, index])
         round_dir = self.root / name
-        round_dir.mkdir(exist_ok=True)
         results = round_dir / "results"
-        results.mkdir(exist_ok=True)
         plan = round_dir / "cases.json"
         if not plan.is_file():
+            if simulate_missing is not None:
+                if any(results.glob("*.json")):
+                    raise IncompleteRound(f"{name} has range results with no prepared case list")
+                return simulate_missing(pending, on_settled=on_settled)
+            round_dir.mkdir(exist_ok=True)
+            results.mkdir(exist_ok=True)
             self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
             _publish(plan, lambda stream: stream.write(json.dumps(selected).encode()))
         elif json.loads(plan.read_text()) != selected:
@@ -128,7 +136,17 @@ class GlitchShards:
                     raise IncompleteRound(f"{name} duplicate or unexpected case {index} in {path.name}")
                 records[index] = (index, result, spent, waiting)
         if len(records) != len(pending):
-            raise IncompleteRound(f"{name} has {len(records)}/{len(pending)} case results")
+            if simulate_missing is None:
+                raise IncompleteRound(f"{name} has {len(records)}/{len(pending)} case results")
+            missing = [index for index in range(len(pending)) if index not in records]
+
+            def collect(native):
+                for index, result, spent, waiting in native:
+                    position = missing[index]
+                    records[position] = (position, result, spent, waiting)
+
+            simulate_missing([pending[index] for index in missing], collect_records=collect)
+            grants.append(workers)
         return glitch.reduce_simulations(pending, (records[i] for i in range(len(pending))),
                                          glitch.SIMULATION_SECONDS, max(grants, default=workers),
                                          on_settled=on_settled)
