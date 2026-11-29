@@ -378,28 +378,30 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     combined = {**native, "cycles": program + load0 + load1 + verify0 + verify1}
     pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
                             right=port["right"], ranged=port["left"] is not None) for port in ports]
+    times = []
     source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
                                                  module="production_fault_grade_tb",
-                                                 pad_inputs=pad_inputs, netlist_text=netlist_text)
+                                                 pad_inputs=pad_inputs, netlist_text=netlist_text,
+                                                 row_times_ps=times)
     fresh = fresh or bool(facts.get("bridged_pads"))
     if fresh and (load0 or load1 or verify0 or verify1):
         combined = native
         load0 = verify0 = []
+        times.clear()
         source, facts = serial_scan_stil.timed_bench(native, top, pins, {}, table_path,
                                                      module="production_fault_grade_tb",
-                                                     pad_inputs=pad_inputs, netlist_text=netlist_text)
-    roles = {json.loads(item["name"]): item["role"] for item in native["signals"]}
-    times = sorted({time for time, *_ in serial_scan_stil._timeline(combined, roles)[0]})
+                                                     pad_inputs=pad_inputs, netlist_text=netlist_text,
+                                                     row_times_ps=times)
     from native_stil_readback import _time
-    starts, start = [], Decimal(0)
-    for cycle in combined["cycles"]:
-        starts.append(start)
+    preload = len(load0)
+    boundaries = {len(program) + n * preload for n in range(4)}
+    edges, start = {}, Decimal(0)
+    for index, cycle in enumerate(combined["cycles"]):
+        if index in boundaries:
+            edges[index] = bisect_left(times, start * 1000)
         if not cycle.get("iddq") and "pins" in cycle:   # statements between cycles take no time
             start += _time(cycle["period"])
-    preload = len(load0)
-    edge = lambda index: bisect_left(times, starts[index]) if index < len(starts) else len(times)
-    r0, r1, r2, r3 = (edge(len(program)), edge(len(program) + preload), edge(len(program) + 2 * preload),
-                      edge(len(program) + 3 * preload))
+    r0, r1, r2, r3 = (edges.get(len(program) + n * preload, len(times)) for n in range(4))
     r4 = len(times)
     lines = source.split("\n")
 
@@ -477,7 +479,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
-    return "\n".join(lines), {"rows": r0, "times_ps": [int(time * 1000) for time in times], "pin_names": pin_names,
+    return "\n".join(lines), {"rows": r0, "times_ps": times, "pin_names": pin_names,
                                **({"fresh_replay": True} if fresh else {}),
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
@@ -558,7 +560,7 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         cells = [_name(cell) for chain in native.get("scan_chains") or [] for cell in chain.get("cells", [])]
         nets = scan_chain_nets(text, top, logic, controls["scan_in"], controls["scan_out"], cells)
         plan = parallel_scan_plan(native, controls, shift_value, nets, facts["times_ps"], facts["rows"])
-        parallel = parallel_bench(source, plan, nets, directory / "events.hex", facts["rows"])
+        parallel = parallel_bench(source, plan, nets, directory / "events.hex")
     except (ValueError, KeyError) as exc:
         return {"mode": "serial", "why": f"parallel scan load not applicable: {exc}"}
     tb = directory / "parallel_fault_grade_tb.v"
@@ -672,35 +674,40 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
     if rebuilt["duplicate_pin_records_or_events"]:
         raise ValueError("Duplicate native pin records or same-time events")
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
-    timeline, *_ = serial_scan_stil._timeline(native, roles)
     clock, enable = controls["clock"], controls["scan_enable"]
     active = "U" if shift_value else "D"
-    level, edges, falls = {}, [], []
-    for time, name, event, _ in timeline:
-        if roles[name] != "In" or event not in ("D", "U"):
-            continue
-        if name == clock and event == "U":
-            edges.append((int(time * 1000), "shift" if level.get(enable) == active else "capture"))
-        elif name == clock:
-            falls.append(int(time * 1000))
-        level[name] = event
+    level, shifts, captures, falls = {}, [], [], []
+    for _, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for time, name, event, _ in events:
+            if roles[name] != "In" or event not in ("D", "U"):
+                continue
+            if name == clock and event == "U":
+                edges = shifts if level.get(enable) == active else captures
+                edges.append(int(time * 1000))
+            elif name == clock:
+                falls.append(int(time * 1000))
+            level[name] = event
     patterns = []
     for pattern in rebuilt["patterns"]:
         launch = int(pattern["edge"] * 1000)
-        shifts = [time for time, kind in edges if kind == "shift" and time < launch]
-        later = [time for time, kind in edges if kind == "shift" and time > launch]
-        captures = [time for time, kind in edges if kind == "capture" and launch <= time < (later or [1 << 62])[0]]
-        if len(shifts) < 2 or None in pattern["load"].values():
+        before = bisect_left(shifts, launch)
+        after = bisect_right(shifts, launch)
+        next_shift = shifts[after] if after < len(shifts) else None
+        capture_start = bisect_left(captures, launch)
+        capture_end = bisect_left(captures, next_shift if next_shift is not None else 1 << 62)
+        if before < 2 or None in pattern["load"].values():
             raise ValueError("a pattern has no complete scan load")
-        last = bisect_left(times_ps, shifts[-1])
-        if last >= len(times_ps) or times_ps[last] != shifts[-1]:
+        last_shift = shifts[before - 1]
+        last = bisect_left(times_ps, last_shift)
+        if last >= len(times_ps) or times_ps[last] != last_shift:
             raise ValueError("a load edge is not a replay row")
         # The load window starts once the clock is back at rest after the previous shift edge.
-        rest = falls[bisect_right(falls, shifts[-2])] if bisect_right(falls, shifts[-2]) < len(falls) else None
-        if rest is None or rest >= shifts[-1]:
+        fall = bisect_right(falls, shifts[before - 2])
+        rest = falls[fall] if fall < len(falls) else None
+        if rest is None or rest >= last_shift:
             raise ValueError("the clock does not return to rest between the last two shift edges")
         rd, rf = bisect_right(times_ps, rest), last + 2
-        re_ = bisect_left(times_ps, later[0]) if later else rows
+        re_ = bisect_left(times_ps, next_shift) if next_shift is not None else rows
         if not rd <= last < rf <= bisect_left(times_ps, launch) < re_ <= rows:
             raise ValueError("a load or launch/capture window does not fit the replay rows")
         expect = {}
@@ -710,14 +717,15 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
             if cell != cells[-1]:
                 expect[cell] = next(iter(events)) == "H"
         patterns.append({"rows": (rd, rf, re_), "load": [pattern["load"][cell] == "1" for cell in cells],
-                         "expect": [expect.get(cell) for cell in cells], "captures": captures})
+                         "expect": [expect.get(cell) for cell in cells],
+                         "captures": captures[capture_start:capture_end]})
     if not patterns:
         raise ValueError("the program has no capture pattern")
     spans = {b - a for pattern in patterns for a, b in zip(pattern["captures"], pattern["captures"][1:])}
     return {"cells": cells, "patterns": patterns, "launch_capture_ps": sorted(spans)}
 
 
-def parallel_bench(serial_source, plan, chain_nets, table_path, rows):
+def parallel_bench(serial_source, plan, chain_nets, table_path):
     """The bench that grades each fault pattern by pattern with the scan state set directly: the
     scan-input nets are forced to the pattern's load across its last shift edge (the cells
     capture it through their own clock-to-output), released at the clock fall, then the fault is
@@ -729,20 +737,49 @@ def parallel_bench(serial_source, plan, chain_nets, table_path, rows):
     drives = re.findall(r"case \(events\[row\]\[(\d+):(\d+)\]\) 4'd1: (.+?)=1'b0; 4'd2: \3=1'b1;",
                         "\n".join(walk[:walk.index("end end endtask") + 1]))
     patterns, width = plan["patterns"], len(chain_nets)
-    marks = sorted({pattern["rows"][0] for pattern in patterns})
+    marks = {pattern["rows"][0] for pattern in patterns}
     state, snapshot = {}, {}
-    with Path(table_path).open() as stream:
-        for index, line in enumerate(stream):
-            if index in marks or (marks and index > marks[-1]):
-                snapshot[index] = dict(state)
-                if index >= marks[-1]:
+    windows, offsets, packed_rows = [], {}, 0
+    for start, _, end in sorted(pattern["rows"] for pattern in patterns):
+        if windows and start <= windows[-1][1]:
+            first, last = windows[-1]
+            packed_rows += max(0, end - last)
+            windows[-1] = (first, max(end, last))
+            offsets[start] = offsets[first]
+        else:
+            offsets[start] = start - packed_rows
+            packed_rows += end - start
+            windows.append((start, end))
+
+    table_path = Path(table_path)
+    delay_path = table_path.with_suffix(".waits")
+    packed_table = table_path.with_name("parallel_events.hex")
+    packed_waits = packed_table.with_suffix(".waits")
+    # Keep the original row number and wait for every executed event.
+    # Only the parallel bench's array addresses change.
+    fields = [(int(low) // 4 + 1, pin) for _, low, pin in drives]
+    window = iter(windows)
+    start, end = next(window)
+    with (table_path.open("rb") as events, delay_path.open("rb") as waits,
+          packed_table.open("wb") as event_out, packed_waits.open("wb") as wait_out):
+        for index, (line, wait) in enumerate(zip(events, waits)):
+            if index == end:
+                following = next(window, None)
+                if following is None:
                     break
+                start, end = following
+            if index >= start:
+                event_out.write(line)
+                wait_out.write(wait)
+            if index in marks:
+                snapshot[index] = dict(state)
             word = line.strip()
-            for _high, low, pin in drives:
-                code = int(word[len(word) - 1 - int(low) // 4], 16)
-                if code in (1, 2):
-                    state[pin] = code - 1
-    directory = Path(table_path).parent
+            for offset, pin in fields:
+                code = word[-offset]
+                if code in (ord("1"), ord("2")):
+                    state[pin] = code - ord("1")
+
+    directory = table_path.parent
 
     def words(bits):
         return format(sum(1 << i for i, bit in enumerate(bits) if bit), f"0{max(1, -(-len(bits) // 4))}x")
@@ -754,14 +791,15 @@ def parallel_bench(serial_source, plan, chain_nets, table_path, rows):
         "p_mask": [words([value is not None for value in pattern["expect"]]) for pattern in patterns],
         "p_in": [words([snapshot[pattern["rows"][0]].get(pin) == 1 for pin in pins]) for pattern in patterns],
         "p_known": [words([pin in snapshot[pattern["rows"][0]] for pin in pins]) for pattern in patterns],
-        "p_rows": [format(row, "08x") for pattern in patterns for row in pattern["rows"]],
+        "p_rows": [format(row, "08x") for pattern in patterns
+                   for row in (*pattern["rows"], offsets[pattern["rows"][0]])],
     }
     for name, values in tables.items():
         (directory / f"{name}.hex").write_text("\n".join(values) + "\n")
     ref = lambda net: "dut." + (net + " " if net.startswith("\\") else net)
     count, inputs = len(patterns), max(1, len(pins))
     tasks = [f"reg [{width - 1}:0] p_load [0:{count - 1}]; reg [{width - 1}:0] p_exp [0:{count - 1}];",
-             f"reg [{width - 1}:0] p_mask [0:{count - 1}]; reg [31:0] p_rows [0:{3 * count - 1}];",
+             f"reg [{width - 1}:0] p_mask [0:{count - 1}]; reg [31:0] p_rows [0:{4 * count - 1}];",
              f"reg [{inputs - 1}:0] p_in [0:{count - 1}]; reg [{inputs - 1}:0] p_known [0:{count - 1}];",
              "integer pk;",
              "task p_deposit(input integer k); begin",
@@ -773,6 +811,7 @@ def parallel_bench(serial_source, plan, chain_nets, table_path, rows):
              *[f"if (p_mask[k][{i}]) check({ref(q)},p_exp[k][{i}],at,{100000 + i});"
                for i, (_si, q) in enumerate(chain_nets)],
              "end endtask"]
+    lines.insert(lines.index(walk[0]), "integer p_offset;")
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
     start = lines.index('if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;')
@@ -784,16 +823,23 @@ def parallel_bench(serial_source, plan, chain_nets, table_path, rows):
         "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
         "checks = 0; errors = 0; hit_hard = 0; hit_soft = 0; first = 0;",
         f"for (pk = 0; pk < {count} && !(fault >= 0 && hit_hard); pk = pk + 1) begin",
-        "quiet = 1; p_deposit(pk); walk(p_rows[3*pk], p_rows[3*pk+1], 0); p_release;",
+        "p_offset = p_rows[4*pk+3];",
+        "quiet = 1; p_deposit(pk); walk(p_rows[4*pk], p_rows[4*pk+1], 0); p_release;",
         "if (fault >= 0) inject(fault);",
-        "quiet = 0; walk(p_rows[3*pk+1], p_rows[3*pk+2], fault >= 0);",
-        "if (!(fault >= 0 && hit_hard)) p_observe(pk, p_rows[3*pk+2]);",
-        "if (hit_hard && first == 0) first = (row > p_rows[3*pk+2]) ? p_rows[3*pk+2] : row;",
+        "quiet = 0; walk(p_rows[4*pk+1], p_rows[4*pk+2], fault >= 0);",
+        "if (!(fault >= 0 && hit_hard)) p_observe(pk, p_rows[4*pk+2]);",
+        "if (hit_hard && first == 0) first = (row > p_rows[4*pk+2]) ? p_rows[4*pk+2] : row;",
         "if (fault >= 0) remove(fault);",
         "end",
         '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_hard, hit_soft, first, checks, errors);',
         "end"]
-    return "\n".join(lines)
+    source = "\n".join(lines)
+    for array_name, original, packed in (("events", table_path, packed_table), ("waits", delay_path, packed_waits)):
+        source = re.sub(rf'(^reg .* {array_name} )\[0:\d+\];$',
+                        rf'\g<1>[0:{packed_rows - 1}];', source, flags=re.M)
+        source = source.replace(f'$readmemh("{original}", {array_name});', f'$readmemh("{packed}", {array_name});')
+        source = source.replace(f'{array_name}[row]', f'{array_name}[row - p_offset]')
+    return source
 
 
 _PS = {"fs": "0.001", "ps": "1", "ns": "1000", "us": "1000000", "ms": "1000000000", "s": "1000000000000"}
@@ -1329,24 +1375,24 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             report["skipped_conditioned_timing_checks"] = skipped
     binding = None
 
-    def run(span):
+    def run(span, bench):
         first, last = span
         for attempt in (1, 2):
-            process = subprocess.run([vvp, "-n", str(bench_run["binary"]), *plusargs[:1], f"+FIRST={first}",
+            process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
                                       f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-            (directory / f"{bench_run['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+            (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
             if process.returncode >= 0:
                 break
             # The simulator died by a signal: run the same span once more, and keep the record.
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
-        if split_checks and span == (-1, -1) and bench_run["prefix"] == "parallel":
+        if split_checks and span == (-1, -1) and bench["prefix"] == "parallel":
             transcript = process.stdout + process.stderr
-            parallel_skipped = bench_run["skipped"]
+            parallel_skipped = bench["skipped"]
             if native_sdf.sdf_split_annotation_issue(
                     sdf_file, sdf["mtm"], transcript, split_checks, binding,
                     skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
                 return process.returncode, []
-        return process.returncode, _completed_vvp_records(process, span, bench_run["finish"])
+        return process.returncode, _completed_vvp_records(process, span, bench["finish"])
 
     if split_checks:
         def probe(command):
@@ -1359,7 +1405,27 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if issue:
             report.update(status="NOT_MEASURED", detail=issue)
             return report
-    golden_exit, golden = run((-1, -1))
+    has_scan = bool(native.get("scan_chains"))
+    mode = {"mode": "serial", "why": "the serial program grades every fault"}
+    if parallel_scan and not fresh and not golden_only:
+        parallel_run = bench_run.copy()
+
+        def prepare_parallel():
+            return _parallel_scan_bench(
+                parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
+                iverilog, lambda span: run(span, parallel_run), parallel_run, timed=bool(sdf))
+
+        # The two controls use separate simulator processes and native logs.
+        # Do not run any fault spans until the serial control has passed.
+        if jobs > 1:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(prepare_parallel)
+                golden_exit, golden = run((-1, -1), bench_run)
+        else:
+            golden_exit, golden = run((-1, -1), bench_run)
+    else:
+        del native
+        golden_exit, golden = run((-1, -1), bench_run)
     log = (directory / "vvp_-1_-1.log").read_text()
     annotation_issue = ""
     if sdf:
@@ -1412,14 +1478,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")
         return report
-    if fresh and native.get("scan_chains"):
+    if fresh and has_scan:
         report.update(status="NOT_MEASURED", detail="Bridged scan grading needs independent scan initialization; only golden replay ran.")
         return report
-    report["fault_simulation"] = {"mode": "serial", "why": "the serial program grades every fault"}
     if parallel_scan and not fresh:
-        report["fault_simulation"] = _parallel_scan_bench(
-            parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
-            iverilog, run, bench_run, timed=bool(sdf))
+        mode = pending.result() if jobs > 1 else prepare_parallel()
+        bench_run = parallel_run
+        del native
+    report["fault_simulation"] = mode
     # The mode, and a serial fallback's reason, are on disk before the first fault runs.
     (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
     print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)
@@ -1431,7 +1497,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     results = {}
     exits = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for code, found in pool.map(run, spans):
+        for code, found in pool.map(lambda span: run(span, bench_run), spans):
             # A fresh replay stops at its first hard mismatch; a fault it did not detect ran every compare.
             if any((checks == "0" or int(misses) > int(checks)
                     or (fresh and (int(checks) > int(golden[0][5]) if hard0 == "1" else checks != golden[0][5]))
