@@ -202,9 +202,8 @@ class GateLevelSim(Step):
     config_vars = [
         Variable("VIBEIC_GLS_MANIFEST", Path,
                  "The gate-level suite manifest (sdf_gate_sim.tool_arm_manifest)."),
-        Variable("VIBEIC_GLS_TIMEOUT_S", int,
-                 "Wall-clock limit for one compile or one simulation, seconds.",
-                 default=900),
+        Variable("VIBEIC_GLS_TIMEOUT_S", Optional[int],
+                 "Project-declared runtime budget for one compile or simulation, in seconds."),
     ]
 
     def run(self, state_in: State, **kwargs) -> Tuple[ViewsUpdate, MetricsUpdate]:
@@ -214,7 +213,7 @@ class GateLevelSim(Step):
         sdfs = state_in[DesignFormat.SDF] or {}
         if not isinstance(sdfs, dict):
             sdfs = {"default": sdfs}
-        limit = int(self.config["VIBEIC_GLS_TIMEOUT_S"])
+        limit = self.config["VIBEIC_GLS_TIMEOUT_S"]
         previous_path = FilePath(self.step_dir) / 'gls_runs.json'
         previous = json.loads(previous_path.read_text()) if previous_path.is_file() else {}
         completed = {(r['corner'], r['case']): r for r in previous.get('runs', [])}
@@ -285,7 +284,7 @@ class GateLevelSim(Step):
         return {}, metrics
 
     @staticmethod
-    def _run(argv, log: str, limit: int, cwd=None) -> int:
+    def _run(argv, log: str, limit: Optional[int], cwd=None) -> int:
         # wait4 accounts for this child, even when other GLS cases finish concurrently.
         started = time.monotonic()
         with open(log, "w") as stdout, open(log + ".stderr", "w") as stderr:
@@ -293,7 +292,7 @@ class GateLevelSim(Step):
             timed_out = False
             try:
                 while True:
-                    pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                    pid, status, usage = os.wait4(proc.pid, 0 if limit is None else os.WNOHANG)
                     if pid:
                         proc.returncode = os.waitstatus_to_exitcode(status)
                         break
