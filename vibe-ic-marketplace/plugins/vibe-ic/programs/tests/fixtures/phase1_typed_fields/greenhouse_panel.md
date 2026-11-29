@@ -26,3 +26,44 @@ RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_pa
 | Signal | Delay |
 | --- | --- |
 | INTERNAL_NODE | 8 ns |
+
+## Register map
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0x40 | LAMP_CFG0 | RW | [2:0] PROFILE selector; [5:3] STEP_RATE rate |
+| 0x44 | LAMP_CFG1 | RW | [2:0] PROFILE selector |
+| 0x48 | LAMP_CFG2 | RW | [2:0] PROFILE selector |
+| 0x50 | VENT_STATUS | RO | [3:0] position |
+| 0x54 | SHADE_CFG | RW | [2:0] strategy |
+| 0x58 | OTHER_CFG | RW | [2:0] PROFILE selector |
+| 0x5C | LAMP_CFG3 | RW | [2:0] PROFILE selector |
+
+### LAMP_CFG0–LAMP_CFG2 [2:0] operating profile
+
+| Code | Mode |
+| --- | --- |
+| `0` | Use the local timer |
+| `1` | Follow the daylight sensor |
+| `4` | Rejected |
+
+Default code: 0.
+
+### VENT_STATUS [3:0] position codes
+
+| Value | Meaning |
+| --- | --- |
+| 0x0 | Closed |
+| 0x2 | Half open |
+
+### SHADE_CFG [2:0] strategy codes
+
+- `0` = Manual control
+- `2` = Automatic glare control
+- Reset value: 2.
+
+### Comparison example
+
+| Code | Mode |
+| --- | --- |
+| 3 | Example only |

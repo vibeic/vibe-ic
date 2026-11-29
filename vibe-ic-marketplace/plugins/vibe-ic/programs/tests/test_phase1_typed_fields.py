@@ -837,3 +837,29 @@ def test_partial_pad_list_keeps_independent_logical_ports_and_reset(tmp_path):
     }
     assert {row["name"].upper() for row in l9["reset_domains"]} == {"RESET_N"}
     assert pins["PANEL_SUPPLY"]["mode"] == "power"
+
+
+def test_register_codes_bind_across_a_named_range_and_bit_slice(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l4_regmap, spec)
+    fields = {reg["name"]: {field["bits"]: field for field in reg["fields"]}
+              for reg in doc["registers"] if reg.get("fields")}
+    for name in ("LAMP_CFG0", "LAMP_CFG1", "LAMP_CFG2"):
+        profile = fields[name]["2:0"]
+        assert profile["enumerated_values"] == [
+            {"code": "0", "meaning": "Use the local timer"},
+            {"code": "1", "meaning": "Follow the daylight sensor"},
+            {"code": "4", "meaning": "Rejected"},
+        ]
+        assert profile["enumeration_default"] == "0"
+    assert fields["VENT_STATUS"]["3:0"]["enumerated_values"] == [
+        {"code": "0x0", "meaning": "Closed"},
+        {"code": "0x2", "meaning": "Half open"},
+    ]
+    assert fields["SHADE_CFG"]["2:0"]["enumerated_values"] == [
+        {"code": "0", "meaning": "Manual control"},
+        {"code": "2", "meaning": "Automatic glare control"},
+    ]
+    for name, bits in (("LAMP_CFG0", "5:3"), ("OTHER_CFG", "2:0"), ("LAMP_CFG3", "2:0")):
+        assert not fields[name][bits].get("enumerated_values")
+        assert not fields[name][bits].get("encoding")

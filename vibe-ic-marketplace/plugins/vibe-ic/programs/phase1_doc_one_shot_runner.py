@@ -28612,6 +28612,83 @@ def _l4_encoding_heading_scopes(text: str) -> List[Tuple[int, int, str, str]]:
     return scopes
 
 
+_REGISTER_CODE = r"(?:0x[0-9a-f]+|0b[01]+|\d+'[bdh][0-9a-f_]+|\d+)"
+_REGISTER_CODE_HEADING = re.compile(
+    r"(.*?)\s*(?:\bbits?\s*)?\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]"
+    r"(?:\s*[:–—-]?\s+[^\[\]]+)?", re.I)
+_REGISTER_CODE_BULLET = re.compile(
+    rf"[-*]\s+`?({_REGISTER_CODE})`?\s*(?:=|:)\s*(.+)", re.I)
+_REGISTER_CODE_DEFAULT = re.compile(
+    rf"(?:[-*]\s+)?default(?:\s+code)?\s*[:=]\s*`?({_REGISTER_CODE})`?\.?", re.I)
+
+
+def _bind_register_slice_codes(registers, extracted):
+    from _documented_register_ranges import _members
+    from _named_register_fields import _code_value
+
+    declarations = {}
+    for text in extracted.values():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        headings = [(i, match[1].replace("`", "").strip())
+                    for i, line in enumerate(lines) if not fenced[i]
+                    and (match := re.fullmatch(r"\s*#{1,6}\s+(.+?)\s*#*\s*", line))]
+        for (start, heading), (end, _) in zip(headings, headings[1:] + [(len(lines), "")]):
+            owner = _REGISTER_CODE_HEADING.fullmatch(heading)
+            if not owner:
+                continue
+            name = owner[1].strip()
+            names = [name] if re.fullmatch(r"[A-Za-z_]\w*", name) else _members(name)
+            if not names:
+                continue
+            lo, hi = sorted((int(owner[2]), int(owner[3] or owner[2])))
+            body, body_fenced = lines[start + 1:end], fenced[start + 1:end]
+            entries, defaults = [], set()
+            for _, row in _declared_pipe_rows(body, body_fenced):
+                code = row.get("code") or row.get("value") or ""
+                meaning = row.get("meaning") or row.get("mode") or row.get("description") or ""
+                if meaning and re.fullmatch(_REGISTER_CODE, code, re.I):
+                    entries.append((code, meaning))
+            for line, blocked in zip(body, body_fenced):
+                if blocked:
+                    continue
+                if pair := _REGISTER_CODE_BULLET.fullmatch(line.strip()):
+                    entries.append((pair[1], pair[2]))
+                if default := _REGISTER_CODE_DEFAULT.fullmatch(line.strip()):
+                    defaults.add(default[1])
+            try:
+                codes = [_code_value(code) for code, _ in entries]
+                default_values = {_code_value(code) for code in defaults}
+            except ValueError:
+                continue
+            if (not codes or len(set(codes)) != len(codes)
+                    or max(codes + list(default_values)).bit_length() > hi - lo + 1
+                    or len(default_values) > 1):
+                continue
+            bits = str(lo) if lo == hi else f"{hi}:{lo}"
+            contract = ([{"code": code, "meaning": meaning} for code, meaning in entries],
+                        min(defaults) if defaults else None)
+            for name in names:
+                declarations.setdefault((name.casefold(), bits), []).append(contract)
+
+    by_name = {}
+    for register in registers:
+        name = str(register.get("name") or register.get("register_name") or "").casefold()
+        by_name.setdefault(name, []).append(register)
+    for (name, bits), contracts in declarations.items():
+        owners = by_name.get(name, [])
+        if len(owners) != 1 or any(contract != contracts[0] for contract in contracts):
+            continue
+        fields = [field for field in owners[0].get("fields", [])
+                  if str(field.get("bits")) == bits and field.get("role") != "reserved"]
+        if len(fields) != 1:
+            continue
+        values, default = contracts[0]
+        fields[0]["enumerated_values"] = values
+        if default is not None:
+            fields[0]["enumeration_default"] = default
+
+
 def _v1_6_512_lift_field_encoding(
         field: Dict[str, Any],
         window_text: str) -> int:
@@ -36710,6 +36787,7 @@ def gen_l4_regmap(project: Path,
     # Phase 2 CSR-WARL legalization logic now has the
     # canonical value list. Chip-AGNOSTIC.
     if isinstance(_registers_list, list):
+        _bind_register_slice_codes(_registers_list, extracted)
         _v1_6_512_encoding_lifted = (
             _v1_6_512_lift_encoding_for_registers(
                 _registers_list, extracted))

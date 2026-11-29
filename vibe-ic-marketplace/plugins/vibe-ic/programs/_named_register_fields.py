@@ -110,7 +110,9 @@ def _code_value(code):
     if "'" in code:
         base = {'b': 2, 'd': 10, 'h': 16}[code.split("'")[1][0].lower()]
         return int(code.split("'")[1][1:].replace('_', ''), base)
-    return int(code, 16 if code.lower().startswith("0x") else 10)
+    if code.lower().startswith(("0x", "0b")):
+        return int(code, 0)
+    return int(code, 10)
 
 
 def cell_enumeration(text, width=None):
