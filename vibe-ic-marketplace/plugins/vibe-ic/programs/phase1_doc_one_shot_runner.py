@@ -26554,11 +26554,10 @@ _COMMAND_REQUEST_COLUMNS = {
 _COMMAND_REQUEST_SOURCE = "declared_command_request"
 
 
-def _merge_command_requests(opcodes, extracted):
+def _command_request_rows(extracted):
     from _phase1_table_scanner import iter_pipe_tables
-    from _phase1_typed_cell import is_identifier, typed_cell
+    from _phase1_typed_cell import typed_cell
 
-    claims, by_opcode, by_name = [], {}, {}
     for filename, text in extracted.items():
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
@@ -26572,32 +26571,40 @@ def _merge_command_requests(opcodes, extracted):
                 for header, raw in zip(headers, cells):
                     if header in typed_headers:
                         roles.setdefault(_COMMAND_REQUEST_COLUMNS[header], []).append((header, raw))
-                names = [typed_cell(raw) for _, raw in roles["name"]]
-                codes = [typed_cell(raw) for _, raw in roles["opcode"]]
-                lengths = [typed_cell(raw) for _, raw in roles["length"]]
-                if (not all(is_identifier(name) and name.casefold() not in {"reserved", "unused"}
-                            for name in names)
-                        or not all(re.fullmatch(r"0x[0-9a-f]{1,2}", code, re.I) for code in codes)
-                        or not all(re.fullmatch(r"[1-9][0-9]*", length) for length in lengths)):
-                    continue
-                try:
-                    request_lengths = [int(length) for length in lengths]
-                except ValueError:
-                    continue
-                keys = tuple(dict.fromkeys(f"0x{int(code, 16):02X}" for code in codes))
-                identities = tuple(dict.fromkeys(name.casefold() for name in names))
-                claim = {"evidence": f"input/docs/{filename}:line {line}", "quote": quote}
-                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
-                if competing:
-                    claim["competing_cells"] = competing
-                else:
-                    claim.update(name=names[0], hex=keys[0], rx_len=request_lengths[0])
-                index = len(claims)
-                claims.append(claim)
-                for key in keys:
-                    by_opcode.setdefault(key, []).append((index, identities))
-                for identity in identities:
-                    by_name.setdefault(identity, []).append(index)
+                yield filename, line, quote, roles
+
+
+def _merge_command_requests(opcodes, request_rows):
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    claims, by_opcode, by_name = [], {}, {}
+    for filename, line, quote, roles in request_rows:
+        names = [typed_cell(raw) for _, raw in roles["name"]]
+        codes = [typed_cell(raw) for _, raw in roles["opcode"]]
+        lengths = [typed_cell(raw) for _, raw in roles["length"]]
+        if (not all(is_identifier(name) and name.casefold() not in {"reserved", "unused"}
+                    for name in names)
+                or not all(re.fullmatch(r"0x[0-9a-f]{1,2}", code, re.I) for code in codes)
+                or not all(re.fullmatch(r"[1-9][0-9]*", length) for length in lengths)):
+            continue
+        try:
+            request_lengths = [int(length) for length in lengths]
+        except ValueError:
+            continue
+        keys = tuple(dict.fromkeys(f"0x{int(code, 16):02X}" for code in codes))
+        identities = tuple(dict.fromkeys(name.casefold() for name in names))
+        claim = {"evidence": f"input/docs/{filename}:line {line}", "quote": quote}
+        competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
+        if competing:
+            claim["competing_cells"] = competing
+        else:
+            claim.update(name=names[0], hex=keys[0], rx_len=request_lengths[0])
+        index = len(claims)
+        claims.append(claim)
+        for key in keys:
+            by_opcode.setdefault(key, []).append((index, identities))
+        for identity in identities:
+            by_name.setdefault(identity, []).append(index)
 
     conflicts = {}
     for key, declarations in by_opcode.items():
@@ -26638,6 +26645,18 @@ def gen_l3_cmd_protocol(project: Path,
       token after the length columns is a hex byte. Skip duplicates.
     """
     ic_name = _ic_name_from_docs(extracted, project)
+    request_rows = list(_command_request_rows(extracted))
+    if request_rows:
+        typed_lines = {}
+        for filename, line, _, _ in request_rows:
+            typed_lines.setdefault(filename, set()).add(line)
+        # The typed reader owns these rows. Preserve source line numbers and
+        # keep opaque cells out of the legacy protocol inference.
+        extracted = {**extracted, **{
+            filename: "\n".join("" if index in lines else text
+                                 for index, text in enumerate(extracted[filename].splitlines(), 1))
+            for filename, lines in typed_lines.items()
+        }}
     opcodes: List[Dict[str, Any]] = []
     evidence: Dict[str, List[Dict[str, str]]] = {}
     # for #454 — rows the Strategy-2 walker matched but refused because the
@@ -27550,7 +27569,7 @@ def gen_l3_cmd_protocol(project: Path,
             new_op["len_max"] = len_max
         enriched_opcodes.append(new_op)
 
-    command_conflicts = _merge_command_requests(enriched_opcodes, extracted)
+    command_conflicts = _merge_command_requests(enriched_opcodes, request_rows)
 
     # v1.6.57 — closes GitHub issue #4 emitter half (L3). Empty
     # opcodes list is the structurally-correct signal when the input
@@ -27608,7 +27627,8 @@ def gen_l3_cmd_protocol(project: Path,
     # If we have real opcodes with payload templates, the canonical
     # cross-reference is meaningful evidence (not a hardcode); preserve
     # it for AID-class projects whose opcodes were extracted.
-    if payload_semantics_extracted is None and enriched_opcodes:
+    if payload_semantics_extracted is None and any(
+            op.get("extraction_strategy") != _COMMAND_REQUEST_SOURCE for op in enriched_opcodes):
         payload_semantics_extracted = "see opcodes[].response_payload_template"
     no_payload_semantics_in_input = _flag_no_X_in_input(
         payload_semantics_extracted, evidence, "payload_semantics")
