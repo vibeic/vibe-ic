@@ -82,6 +82,10 @@ def generated_top_entity_of(path: Path) -> Optional[str]:
 _PERIOD_RE = re.compile(r"-period\s+([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _PORT_RE = re.compile(r"get_ports\s+\{?\s*([A-Za-z_]\w*)", re.IGNORECASE)
 _NAME_RE = re.compile(r"-name\s+\{?\s*([A-Za-z_]\w*)", re.IGNORECASE)
+_CLOCK_LITERAL = r'(\{[^{}]+\}|"[^"]+"|[^\s{}\[\]";]+)'
+_CLOCK_NAME_OPTION = re.compile(r"(?<!\S)-name(?=\s|$)", re.I)
+_CLOCK_NAME_LITERAL = re.compile(rf"(?<!\S)-name\s+{_CLOCK_LITERAL}(?=\s|;|$)", re.I)
+_CLOCK_PORT_LITERAL = re.compile(rf"\[get_ports\s+{_CLOCK_LITERAL}\s*\]", re.I)
 
 # A real-world SDC (e.g. OpenROAD-flow-scripts `constraint.sdc`) commonly
 # uses Tcl variables rather than literals:
@@ -179,6 +183,20 @@ def collect_create_clocks(project: Path,
     return out
 
 
+def _continued_lines(text: str):
+    start = 1
+    parts = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not parts:
+            start = lineno
+        if line.endswith("\\"):
+            parts.append(line[:-1])
+            continue
+        parts.append(line)
+        yield start, " ".join(parts)
+        parts.clear()
+
+
 def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> List[Dict]:
     """Every ``create_clock`` line of ONE SDC text, Tcl ``$var`` references
     substituted, as ``{period_ns, port_name, name, line}``. ``period_ns`` is
@@ -189,7 +207,8 @@ def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> Li
     command and retain the numeric token before float conversion."""
     variables = _collect_tcl_vars(text)
     out: List[Dict] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    lines = _continued_lines(text) if include_period_text else enumerate(text.splitlines(), 1)
+    for lineno, line in lines:
         if "create_clock" not in line.lower():
             continue
         resolved = _substitute_vars(line, variables) if variables else line
@@ -203,12 +222,19 @@ def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> Li
             period_ns = float(mp.group(1)) if mp else None
         except ValueError:
             period_ns = None
-        mport = _PORT_RE.search(resolved)
-        mname = _NAME_RE.search(resolved)
+        mport = (_CLOCK_PORT_LITERAL if include_period_text else _PORT_RE).search(resolved)
+        mname = (_CLOCK_NAME_LITERAL if include_period_text else _NAME_RE).search(resolved)
+        if include_period_text and not mname and _CLOCK_NAME_OPTION.search(resolved):
+            continue
+        name = mname[1] if mname else None
+        port = mport[1] if mport else None
+        if include_period_text:
+            name = name[1:-1] if name and name.startswith(("{", '"')) else name
+            port = port[1:-1] if port and port.startswith(("{", '"')) else port
         out.append({
             "period_ns": period_ns,
-            "port_name": mport.group(1) if mport else None,
-            "name": mname.group(1) if mname else None,
+            "port_name": port,
+            "name": name,
             "line": lineno,
         } | ({"period_text": mp[1] if mp else None} if include_period_text else {}))
     return out

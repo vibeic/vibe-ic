@@ -347,6 +347,50 @@ def test_same_name_sdc_compares_explicit_rates_exactly(tmp_path, rate, period, c
         assert record["source_conflicts"][-1]["period_text"] == period
 
 
+def test_named_rate_rejects_leading_zero(tmp_path):
+    doc = "| Domain | Frequency |\n|---|---|\n| trim_clk | 025 MHz |\n"
+    assert not _timing(tmp_path, doc).get("declared_clock_domains")
+
+
+@pytest.mark.parametrize("rate,conflict", [(18, False), (20, False), (21, True)])
+@pytest.mark.parametrize("bound_first", [False, True])
+def test_named_rate_and_upper_bound_are_distinct(tmp_path, rate, conflict, bound_first):
+    rows = [f"| trim_clk | {rate} MHz |", "| TRIM_CLK | at most 20 MHz |"]
+    if bound_first:
+        rows.reverse()
+    doc = "| Domain | Frequency |\n|---|---|\n" + "\n".join(rows)
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert clock.get("source_conflict", False) == conflict
+    if conflict:
+        assert {row["frequency_text"] for row in clock["source_conflicts"]} == {
+            f"{rate} MHz", "at most 20 MHz"}
+    else:
+        assert clock["freq_mhz"] == rate
+        assert clock["freq_high_mhz"] == 20
+        assert clock["frequency_limit_evidence"]["matched_substring"] == (
+            "| TRIM_CLK | at most 20 MHz |")
+
+
+@pytest.mark.parametrize("name,conflict", [
+    ("sys_clk.alt", False), ("{sys_clk.alt}", False),
+    ('"sys_clk.alt"', False), ("sys_clk", True),
+    ("{sys_clk}", True), ('"sys_clk"', True),
+])
+@pytest.mark.parametrize("continued", [False, True])
+def test_named_clock_uses_full_sdc_name_on_continued_command(tmp_path, name, conflict, continued):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    separator = " " + chr(92) + "\n    " if continued else " "
+    (constraints / "timing.sdc").write_text(
+        f"# Clock source\ncreate_clock -name {name}{separator}-period 40.0 [get_ports sys_clk]\n")
+    doc = "| Domain | Frequency |\n|---|---|\n| sys_clk | 24.9 MHz |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert clock.get("source_conflict", False) == conflict
+    if conflict:
+        assert clock["source_conflicts"][-1]["evidence"]["line"] == 2
+        assert clock["source_conflicts"][-1]["freq_mhz"] == 25
+
+
 def test_later_equal_frequency_columns_still_conflict(tmp_path):
     doc = """| Clock Domain | Frequency |
 | --- | --- |

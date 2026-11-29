@@ -43706,7 +43706,7 @@ def _declared_clock_groups(extracted: Dict[str, str], refusals=None) -> List[dic
 
 
 _DECLARED_CLOCK_RATE = re.compile(
-    r"(?:(up to|at most|nominal)\s+)?([0-9]+(?:\.[0-9]+)?)\s*([kMG]?Hz)", re.I)
+    r"(?:(up to|at most|nominal)\s+)?((?:0|[1-9][0-9]*)(?:\.[0-9]+)?)\s*([kMG]?Hz)", re.I)
 
 
 _TIMING_EXCLUDED = {"reserved", "unused", "nc", "disabled", "unassigned"}
@@ -43881,6 +43881,10 @@ def _apply_declared_timing_rows(project, content, extracted):
         for name, rows in by_name.items():
             record = rows[0][0].copy()
             rates = {(hz, limit) for _, hz, limit in rows}
+            nominal = {hz for hz, limit in rates if not limit}
+            ceilings = {hz for hz, limit in rates if limit}
+            table_conflict = (len(nominal) > 1 or len(ceilings) > 1
+                              or bool(nominal and ceilings and max(nominal) > min(ceilings)))
             sdc_conflicts = []
             for spec in sdc_by_name.get(name, ()):
                 period = spec["period_ns"]
@@ -43898,7 +43902,7 @@ def _apply_declared_timing_rows(project, content, extracted):
                         "evidence": {"file": project_relative_source(spec["source"], project)[0],
                                      "line": spec["line"]},
                     })
-            if (len(rates) > 1 or any(row.get("source_conflict") for row, _, _ in rows)
+            if (table_conflict or any(row.get("source_conflict") for row, _, _ in rows)
                     or sdc_conflicts):
                 claims = [{key: row[key] for key in (
                             "frequency_text", "freq_mhz", "freq_high_mhz", "evidence",
@@ -43906,6 +43910,12 @@ def _apply_declared_timing_rows(project, content, extracted):
                           for row, _, _ in rows]
                 record.update(source_conflict=True, source_conflicts=claims + sdc_conflicts,
                               freq_mhz=None, freq_high_mhz=None)
+            elif nominal and ceilings:
+                record = next(row.copy() for row, _, limit in rows if not limit)
+                ceiling = next(row for row, _, limit in rows if limit)
+                record.update(freq_high_mhz=ceiling["freq_high_mhz"],
+                              frequency_limit_text=ceiling["frequency_text"],
+                              frequency_limit_evidence=ceiling["evidence"])
             named.append(record)
         content["declared_clock_domains"] = named
     if crossings:
