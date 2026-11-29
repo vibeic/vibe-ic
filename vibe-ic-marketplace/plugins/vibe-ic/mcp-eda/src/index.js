@@ -3113,10 +3113,14 @@ server.tool(
     const sbtRc = rcMatch ? parseInt(rcMatch[1]) : null;
     const success = result.success && /\[success\]/.test(out) && sbtRc === 0;
 
-    // discover generated .v/.sv at the project root (default SpinalHDL output dir)
-    const lsCmd = `cd ${project_dir} && for f in *.v *.sv; do [ -f "$f" ] && printf "%s\\t%s\\t" "$f" "$(wc -l < "$f")" && sha256sum "$f" | cut -d" " -f1; done 2>/dev/null`;
-    const ls = dockerExec(lsCmd, 30000);
-    const generated = (ls.output || "").trim().split("\n").filter(Boolean).map((ln) => {
+    // Hash generated RTL through the same progress-supervised tool route.
+    const lsCmd = `set -o pipefail; cd ${project_dir} && for f in *.v *.sv; do
+      [ -f "$f" ] || continue
+      lines=$(wc -l < "$f") && hash=$(sha256sum -- "$f" | cut -d" " -f1) || exit $?
+      printf "%s\\t%s\\t%s\\n" "$f" "$lines" "$hash"
+    done`;
+    const ls = await dockerExec(lsCmd);
+    const generated = (ls.success ? ls.output || "" : "").trim().split("\n").filter(Boolean).map((ln) => {
       const [name, lines, sha256] = ln.split("\t");
       return { file: name, lines: parseInt(lines) || null, sha256: (sha256 || "").trim() };
     });
@@ -3127,6 +3131,7 @@ server.tool(
       main_class,
       project_dir,
       generated,
+      ...(!ls.success && { generated_error: ls.error || ls.output || "RTL inventory did not complete" }),
       duration_ms: durationMs,
       log_tail: out.slice(-6000),
     };

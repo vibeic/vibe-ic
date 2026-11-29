@@ -92,7 +92,8 @@ def test_tool_call_sites_carry_no_chosen_clock():
     src = INDEX_JS.read_text()
     for site in ("const mres = await dockerExec(magicCmd);",
                  "const drcRes = await dockerExec(drcCmd);",
-                 "const lvsRes = await dockerExec(lvsCmd);"):
+                 "const lvsRes = await dockerExec(lvsCmd);",
+                 "const ls = await dockerExec(lsCmd);"):
         assert site in src, site
     assert "Math.min(Math.max(timeout_sec * 1000, 60000), 3600000)" not in src
     assert not re.search(r"function dockerExec\(cmd, timeoutMs = \d", src)
