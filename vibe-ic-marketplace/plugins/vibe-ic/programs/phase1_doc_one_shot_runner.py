@@ -26546,6 +26546,8 @@ def _reflect_crc_poly(poly_hex: Optional[str]) -> Optional[str]:
 
 
 _CRC_PARAMETER_COLUMNS = {
+    "width": "width_bits",
+    "crc width": "width_bits",
     "normal polynomial": "polynomial_hex",
     "forward polynomial": "polynomial_hex",
     "reflected polynomial": "polynomial_reflected_hex",
@@ -26565,7 +26567,7 @@ _DISPATCH_ROLES = {
 }
 
 
-def _declared_crc_dispatch(extracted):
+def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
     from _phase1_table_scanner import iter_pipe_tables
     from _phase1_typed_cell import typed_cell
 
@@ -26580,6 +26582,8 @@ def _declared_crc_dispatch(extracted):
             if not (crc_table or dispatch_table):
                 continue
             for line, quote, cells in rows:
+                if crc_table and "description" in columns and crc_description_rows is not None:
+                    crc_description_rows.setdefault(filename, set()).add(line)
                 roles = {}
                 for name, cell in zip(header, cells):
                     if name != "description":
@@ -26607,10 +26611,18 @@ def _declared_crc_dispatch(extracted):
                 field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
                 value = row.get("value", "")
                 status = row.get("status", "").lower()
-                if (crc_table and field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I)
+                if (crc_table and field
                         and (status in {"active", "required", "supported"}
                              or not (original.get("status") or "description" in columns))):
-                    crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
+                    if field == "width_bits":
+                        width = re.fullmatch(r"([1-9][0-9]*)\s+bits?", value, re.I)
+                        if width:
+                            try:
+                                crc.setdefault(field, []).append({**claim, "value": int(width[1])})
+                            except ValueError:
+                                pass
+                    elif re.fullmatch(r"0x[0-9a-f]+", value, re.I):
+                        crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
                 code = row.get("reserved opcode") or row.get("opcode")
                 if not dispatch_table or not _DISPATCH_OPCODE.fullmatch(code or ""):
                     continue
@@ -27180,6 +27192,16 @@ def gen_l3_cmd_protocol(project: Path,
                             "opcode/Mnemonic)",
                     })
 
+    crc_description_rows = {}
+    qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(
+        extracted, crc_description_rows=crc_description_rows)
+    legacy_crc_docs = dict(extracted)
+    for filename, rows in crc_description_rows.items():
+        # Structured rows have their own parser. Free-text descriptions in
+        # those rows must not supply values to the legacy prose reader.
+        legacy_crc_docs[filename] = "\n".join(
+            "" if line in rows else row
+            for line, row in enumerate(extracted[filename].splitlines(), 1))
     # CRC parameters: scan for CRC-8 polynomial hints (multi-form regex).
     crc_poly_hex: Optional[str] = None
     crc_init_hex: Optional[str] = None
@@ -27207,7 +27229,7 @@ def gen_l3_cmd_protocol(project: Path,
         re.compile(r"poly[\s\-]?(?:form|reflected)?[\s:=\-]+0x([0-9a-fA-F]{2,8})",
                    re.IGNORECASE),
     ]
-    for fname, text in extracted.items():
+    for fname, text in legacy_crc_docs.items():
         ev = evidence.setdefault(f"input/docs/{fname}", [])
         for pat in crc_poly_patterns:
             m = pat.search(text)
@@ -27227,7 +27249,7 @@ def gen_l3_cmd_protocol(project: Path,
     # has a CRC, yet a bogus crc_parameters was emitted. Requiring 0x keeps
     # the real inits ("init 0xFFFFFFFF", eSPI "initial value 0x00", ONFI
     # "crcinit = 0x4F4E") and drops every bare-token false-positive.
-    for fname, text in extracted.items():
+    for fname, text in legacy_crc_docs.items():
         ev = evidence.setdefault(f"input/docs/{fname}", [])
         for m in re.finditer(
                 r"init(?:ial)?(?:\s+value)?\s*[:=]?\s*0x([0-9a-fA-F]{2,8})\b",
@@ -27261,7 +27283,6 @@ def gen_l3_cmd_protocol(project: Path,
     # consistency rule): when input HAS CRC content but parse missed
     # it, we still emit `crc_params: None` but advertise the flag as
     # False so consumers know the absence is a parse gap, not real.
-    qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(extracted)
     crc_values, crc_conflicts = {}, {}
     for field, rows in qualified.items():
         values = {row["value"] for row in rows if "value" in row}
@@ -27270,13 +27291,35 @@ def gen_l3_cmd_protocol(project: Path,
         else:
             crc_values[field] = None
             crc_conflicts[field] = rows
-    reflected = crc_values.get("polynomial_reflected_hex")
-    normal = crc_values.get("polynomial_hex")
-    if normal and reflected and _reflect_crc_poly(normal) != reflected:
-        crc_conflicts["polynomial_hex"] = qualified["polynomial_hex"] + qualified["polynomial_reflected_hex"]
-        crc_values["polynomial_hex"] = crc_values["polynomial_reflected_hex"] = None
-    elif reflected and "polynomial_hex" not in crc_values:
-        crc_values["polynomial_hex"] = _reflect_crc_poly(reflected)
+    width = crc_values.get("width_bits")
+    polynomial_fields = ("polynomial_hex", "polynomial_reflected_hex")
+    for field in polynomial_fields:
+        value = crc_values.get(field)
+        if value and ("width_bits" in crc_conflicts
+                      or (width is not None and int(value, 16).bit_length() > width)):
+            crc_conflicts[field] = qualified[field] + qualified["width_bits"]
+            crc_values[field] = None
+    normal, reflected = (crc_values.get(field) for field in polynomial_fields)
+    if normal and reflected:
+        if width is None:
+            matches = int(_reflect_crc_poly(normal), 16) == int(reflected, 16)
+        else:
+            # Compare the significant bits and trailing zeros without allocating
+            # a bit string as wide as the declared CRC register.
+            normal_bits = format(int(normal, 16), "b")
+            reflected_bits = format(int(reflected, 16), "b")
+            matches = (int(normal, 16) == int(reflected, 16) == 0
+                       or (normal_bits.rstrip("0")[::-1] == reflected_bits.rstrip("0")
+                           and len(normal_bits) + len(reflected_bits)
+                           - len(reflected_bits.rstrip("0")) == width))
+        if not matches:
+            crc_conflicts["polynomial_hex"] = qualified["polynomial_hex"] + qualified["polynomial_reflected_hex"]
+            crc_values["polynomial_hex"] = crc_values["polynomial_reflected_hex"] = None
+    elif not any(field in crc_conflicts for field in polynomial_fields):
+        value = normal or reflected
+        if value and (width is None or width == max(8, (len(value) - 2) * 4)):
+            other_field = "polynomial_reflected_hex" if normal else "polynomial_hex"
+            crc_values[other_field] = _reflect_crc_poly(value)
     legacy_crc = crc_poly_hex is not None or crc_init_hex is not None
     crc_poly_hex = crc_values.get("polynomial_hex", crc_poly_hex)
     _crc_extracted = bool(qualified) or legacy_crc
@@ -27287,7 +27330,9 @@ def gen_l3_cmd_protocol(project: Path,
     else:
         # Compute reflected polynomial only when we have a real poly,
         # at the polynomial's ACTUAL bit-width (see _reflect_crc_poly).
-        poly_reflected = crc_values.get("polynomial_reflected_hex", _reflect_crc_poly(crc_poly_hex))
+        poly_reflected = crc_values.get("polynomial_reflected_hex")
+        if "polynomial_reflected_hex" not in crc_values and "polynomial_hex" not in qualified:
+            poly_reflected = _reflect_crc_poly(crc_poly_hex)
         crc_params = {
             "polynomial_hex": crc_poly_hex,
             "polynomial_reflected_hex": poly_reflected,
@@ -27298,6 +27343,8 @@ def gen_l3_cmd_protocol(project: Path,
             "reset_at_break": True if legacy_crc else None,
             "golden_vectors": [],
         }
+        if width is not None:
+            crc_params["width_bits"] = width
         if crc_conflicts:
             crc_params["source_conflicts"] = crc_conflicts
 

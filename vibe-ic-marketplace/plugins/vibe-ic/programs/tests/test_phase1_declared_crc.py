@@ -237,3 +237,34 @@ def test_crc_description_is_carried_without_affecting_typed_status(description):
     claim, = crc["xorout_hex"]
     assert claim["value"] == "0xA5"
     assert claim["quote"].endswith(f"| {description} |")
+
+
+@pytest.mark.parametrize("orientation, field", [
+    ("Forward", "polynomial_hex"),
+    ("Reflected", "polynomial_reflected_hex"),
+])
+def test_crc_polynomial_wider_than_declared_width_is_a_conflict(tmp_path, orientation, field):
+    text = CRC + f"| Width | 8 bits |\n| {orientation} Polynomial | 0x100 |\n"
+    crc = _l3(tmp_path, {"spec.md": text})["crc_parameters"]
+    assert crc["polynomial_hex"] is None
+    assert crc["polynomial_reflected_hex"] is None
+    assert {row["value"] for row in crc["source_conflicts"][field]} == {8, "0x100"}
+
+
+def test_explicit_crc_width_binds_the_polynomial_pair(tmp_path):
+    text = CRC + "| Width | 12 bits |\n| Forward Polynomial | 0x07 |\n| Reflected Polynomial | 0xE00 |\n"
+    crc = _l3(tmp_path, {"spec.md": text})["crc_parameters"]
+    assert crc["polynomial_hex"] == "0x07"
+    assert crc["polynomial_reflected_hex"] == "0xE00"
+
+
+def test_crc_description_does_not_supply_legacy_crc_configuration(tmp_path):
+    text = """| CRC Parameter | Value | Status | Description |
+|---|---|---|---|
+| Final XOR | 0xA5 | active | Never use the legacy polynomial 0x8005 and initial value 0xFF. |
+"""
+    crc = _l3(tmp_path, {"spec.md": text})["crc_parameters"]
+    assert crc["xorout_hex"] == "0xA5"
+    assert crc["polynomial_hex"] is None
+    assert crc["init_hex"] is None
+    assert crc["bit_order"] is None
