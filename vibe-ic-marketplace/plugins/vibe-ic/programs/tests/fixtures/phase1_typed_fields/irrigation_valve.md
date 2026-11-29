@@ -83,7 +83,7 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | Command | Opcode | Request | Reply | Effect |
 | --- | --- | --- | --- | --- |
 | BLEED_ZONE | 0x76 | 3 bytes | none | Disable valve drive |
-| READ_METER | 0x77 | 1 byte | 4 bytes | Read counter |
+| READ_METER | 0x77 | uses Meter request frame | 4 bytes | Read counter |
 | RESERVED | 0x79 | | | |
 
 BLEED_ZONE is allowed only in service mode.
@@ -128,6 +128,16 @@ CRC covers bytes 0–2.
 | --- | --- |
 | crc | 3–4 |
 
+## Meter request frame
+
+Used by READ_METER and SAMPLE_ZONE.
+Direction: request.
+Total frame size is 1 byte.
+
+| Field | Byte offset |
+| --- | --- |
+| selector | 0 |
+
 ## Power rails
 
 | Rail | Nominal |
@@ -135,6 +145,13 @@ CRC covers bytes 0–2.
 | PUMP_PWR, return PUMP_RTN | 3.6 V |
 | BOOST_PWR, return PUMP_PWR | PUMP_PWR + 2.4 V |
 | PUMP_RTN | 0 V |
+
+## Auxiliary power rails
+
+| Rail | Purpose |
+| --- | --- |
+| CIRC_PWR (3.6 V), return CIRC_RTN | Circulation driver |
+| CIRC_RTN (0 V) | Circulation return |
 
 ## Job setup
 
@@ -177,5 +194,6 @@ reg [11:0] zone_queue [0:15];
 
 ## Reset timing
 
-RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_valve and clk_host with 2 stages.
+RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_valve with 2 stages.
+RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_host with 2 stages when host_ready.
 RESET_N minimum pulse width: 14 ns.

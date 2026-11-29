@@ -746,3 +746,74 @@ def test_bound_comparator_rows_still_need_a_native_measurement(tmp_path):
     measured_targets = [row for row in rows if row["name"].startswith("Comparator")]
     assert len(measured_targets) == 3
     assert {row["status"] for row in measured_targets} == {"NOT_MEASURED"}
+
+
+SHARED_REQUEST = """
+## Commands
+| Command | Opcode | Request | Reply |
+| --- | --- | --- | --- |
+| READ_PRESSURE | 0x83 | uses Meter request frame | 2 bytes |
+| READ_LEVEL | 0x84 | uses Meter request frame | 2 bytes |
+| READ_RUNTIME | 0x85 | variable payload | 4 bytes |
+
+## Meter request frame
+
+Used by READ_PRESSURE and READ_LEVEL.
+Direction: request.
+Total frame size is 3 bytes.
+
+| Field | Byte range |
+| --- | --- |
+| selector | 0 |
+| channel | 1–2 |
+"""
+
+
+def test_request_length_can_inherit_an_explicit_shared_frame(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, SHARED_REQUEST, {})
+    lengths = {row["name"]: row["rx_len"] for row in doc["opcodes"]}
+    assert lengths == {"READ_PRESSURE": 3, "READ_LEVEL": 3, "READ_RUNTIME": "var"}
+
+
+def test_worked_example_table_does_not_extend_a_packet(tmp_path):
+    text = SHARED_FRAME.replace("## Worked example frame", """### Worked example
+
+| Field | Byte offset |
+| --- | --- |
+| dummy | 99 |
+
+## Worked example frame""")
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, text, {})
+    packet, = doc["packet_formats"]
+    assert {row["name"] for row in packet["fields"]} == {"status", "counter", "flags", "crc"}
+
+
+def test_local_reset_release_condition_stays_in_its_domain(tmp_path):
+    text = RESET_LIFECYCLE.replace(
+        "synchronous release to clk_valve and clk_host with 2 stages.",
+        "synchronous release to clk_valve with 2 stages.\n"
+        "RESET_N: active-low reset, asynchronous assertion, "
+        "synchronous release to clk_host with 2 stages when host_ready.")
+    doc = _emit_reset(tmp_path, text)
+    reset, = doc["reset_domains"]
+    rows = {row["clock"]: row for row in reset["domain_bindings"]}
+    assert rows["clk_host"]["release_condition"] == "host_ready"
+    assert "release_condition" not in rows["clk_valve"]
+    assert rows["clk_host"]["release"] == "synchronous"
+
+
+def test_supply_row_can_state_voltage_and_return_with_the_rail_name(tmp_path):
+    from l21_doc_supply_rail_synth import derive
+
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "rails.md").write_text("""
+## Actuator power supplies
+| Rail | Purpose |
+| --- | --- |
+| CIRC_PWR (3.6 V), return CIRC_RTN | Pump driver |
+| CIRC_RTN (0 V) | Pump return |
+""")
+    rows = {row["rail"]: row for row in derive(tmp_path)["rails"]}
+    assert (rows["CIRC_PWR"]["voltage_v"], rows["CIRC_PWR"]["ground_net"]) == (3.6, "CIRC_RTN")
+    assert rows["CIRC_RTN"]["use"] == "GROUND"

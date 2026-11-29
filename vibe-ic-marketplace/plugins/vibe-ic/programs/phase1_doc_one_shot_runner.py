@@ -26652,6 +26652,9 @@ def _declared_command_opcodes(extracted):
                 reply = row.get("reply length") or row.get("reply") or row.get("response") or ""
                 if length := _COMMAND_BYTE_LENGTH.match(request_text):
                     fields["rx_len"] = int(length[1])
+                elif frame := re.fullmatch(
+                        r"(?:uses?\s+|(?:frame|packet|envelope)\s*:\s*)(.+)", request_text, re.I):
+                    fields["request_format_ref"] = frame[1].strip(" `")
                 if length := _COMMAND_BYTE_LENGTH.match(reply):
                     fields["tx_len"] = int(length[1])
                 if re.fullmatch(r"(?:none|no\s+(?:reply|response)|replyless)", reply, re.I):
@@ -26671,8 +26674,6 @@ _PACKET_BYTE_SPAN = re.compile(r"(\d+)(?:\s*(?:-|–|—|to)\s*(\d+))?", re.I)
 
 def _declared_offset_packet(lines, tables, start, end, headers, names, source):
     title = lines[start].strip().strip("# ")
-    if re.search(r"\b(?:example|illustrative)\b", title, re.I):
-        return None
     intro_end = headers[0] if headers else end
     intro = "\n".join(lines[start + 1:intro_end])
     binding = re.search(r"(?im)^\s*(?:used by|commands?\s*:)\s+(.+?)\.?\s*$", intro)
@@ -26683,9 +26684,18 @@ def _declared_offset_packet(lines, tables, start, end, headers, names, source):
         return None
     fields = []
     region = None
+    excluded_depth = None
     for index in range(start + 1, end):
         if index in headers:
-            region = lines[index].strip().strip("# ")
+            heading = lines[index].lstrip()
+            depth = len(heading) - len(heading.lstrip("#"))
+            if excluded_depth is not None and depth <= excluded_depth:
+                excluded_depth = None
+            region = heading.strip("# ")
+            if excluded_depth is None and _ISSUE3234_NONCURRENT_HEADING.search(region):
+                excluded_depth = depth
+        if excluded_depth is not None:
+            continue
         row = tables.get(index, {})
         name = row.get("field")
         span = _PACKET_BYTE_SPAN.fullmatch(row.get("byte range") or row.get("byte offset") or "")
@@ -26708,6 +26718,9 @@ def _declared_offset_packet(lines, tables, start, end, headers, names, source):
               "evidence": {"doc": source, "line": start + 1}}
     if len(commands) == 1:
         packet["command"] = commands[0]
+    if total := re.search(r"\btotal (?:block |packet |frame )?size\s*(?:is|:|=)\s*"
+                          r"(\d+(?:,\d{3})*)\s+bytes?\b", intro, re.I):
+        packet["total_bytes"] = int(total[1].replace(",", ""))
     if direction := re.search(r"(?im)^\s*direction\s*:\s*(request|response)\.?\s*$", intro):
         packet["direction"] = direction[1].lower()
     if order := re.search(r"\b(least|most) significant byte first\b", intro, re.I):
@@ -26730,7 +26743,8 @@ def _declared_packet_formats(extracted, opcodes):
                    if not fenced[i] and re.match(r"^\s*#{1,6}\s+", line)]
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
         for position, (start, end) in enumerate(zip(headers, headers[1:] + [len(lines)])):
-            if not re.search(r"\b(?:block|packet|frame)\b", lines[start], re.I):
+            if (not re.search(r"\b(?:block|packet|frame)\b", lines[start], re.I)
+                    or _ISSUE3234_NONCURRENT_HEADING.search(lines[start])):
                 continue
             depth = len(lines[start].lstrip()) - len(lines[start].lstrip().lstrip("#"))
             child_headers = []
@@ -27802,6 +27816,17 @@ def gen_l3_cmd_protocol(project: Path,
         payload_semantics_extracted, evidence, "payload_semantics")
 
     packet_formats = _declared_packet_formats(extracted, enriched_opcodes)
+    for op in enriched_opcodes:
+        reference = op.get("request_format_ref")
+        if reference and op.get("rx_len") == "var":
+            matches = [packet for packet in packet_formats
+                       if packet.get("name", "").casefold() == reference.casefold()
+                       and packet.get("direction") == "request"
+                       and op["name"] in packet.get("commands", ())
+                       and "total_bytes" in packet]
+            if len(matches) == 1:
+                op["rx_len"] = matches[0]["total_bytes"]
+                op["request_length_evidence"] = matches[0]["evidence"]
     content = {
         "schema_version": 2,
         "doc_class": "cmd_protocol",

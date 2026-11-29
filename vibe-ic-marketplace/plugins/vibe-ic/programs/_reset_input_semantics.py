@@ -127,6 +127,7 @@ def _prose_domain_declarations(text):
                        "release_stages": next(iter(stages)) if len(stages) == 1 else "unknown",
                        "deassertion_guard_ns": "unknown",
                        "polarity": "active_" + polarity[1].lower(),
+                       **({"release_condition": fact["condition"]} if fact.get("condition") else {}),
                        "line": number, "quote": raw.strip()}
 
 
@@ -166,6 +167,9 @@ def reset_domain_bindings(name, extracted):
                       'deassertion_guard_ns', 'polarity'):
             values = {row[field] for _, _, row in rows}
             binding[field] = next(iter(values)) if len(values) == 1 else 'unknown'
+        conditions = {row.get("release_condition") for _, _, row in rows}
+        if conditions != {None}:
+            binding["release_condition"] = next(iter(conditions)) if len(conditions) == 1 else "unknown"
         binding['basis'] = [{'file': source, 'line': row['line'], 'quote': row['quote'],
                              'sha256': source_sha256}
                             for source, source_sha256, row in rows]
@@ -395,6 +399,12 @@ def _prose_phases(line):
         phase = 'release' if phase == 'deassertion' else phase
         suffix = line[match.end():matches[i + 1].start() if i + 1 < len(matches) else len(line)]
         prefix = line[matches[i - 1].end() if i else 0:match.start()]
+        condition = None
+        if phase == "release":
+            conditional = re.search(r"\s+when\s+(.+?)\s*[.!?]?\s*$", suffix, re.I)
+            if conditional:
+                condition = conditional[1]
+                suffix = suffix[:conditional.start()]
         # Validate complete target clauses, not a recognized prefix. Conjunctive
         # lists admit every named clock; alternatives or unsupported remainder
         # leave the phase unknown even when no stage qualifier is present.
@@ -431,7 +441,8 @@ def _prose_phases(line):
         mixed = re.search(r'\b(?:asynchronous|synchronous)\s*(?:/|or|and)\s*$', prefix, re.I)
         yield {'phase': phase, 'mode': 'unknown' if invalid_targets or mixed or is_denied(line, ignore_bracketed=False)
                else (match['mode'] or match['mode_after']).lower(),
-               'clocks': clocks, 'stages': stages, 'span': match.span()}
+               'clocks': clocks, 'stages': stages, 'span': match.span(),
+               'condition': condition}
     # A synchrony word beside an unparsed phase is not permission to use the
     # table's answer. Leave it unresolved at the same consumer boundary.
     for phase in re.finditer(r'\b(assertion|release|deassertion)\b', line, re.I):

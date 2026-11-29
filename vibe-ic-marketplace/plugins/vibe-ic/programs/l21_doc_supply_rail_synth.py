@@ -330,8 +330,10 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             else:
                 got = _volts(cells[vcol])
         else:
+            # A dedicated rail's first cell may state the level with its name.
+            start = 0 if not pin_columns and _RAIL_COL_RE.fullmatch(header[0]) else 1
             got = None
-            for src_col, cell in enumerate(cells[1:], 1):
+            for src_col, cell in enumerate(cells[start:], start):
                 got = _volts(cell)
                 if got is not None:
                     break
