@@ -1527,7 +1527,7 @@ server.tool(
     // 1. File readability
     for (const [k, p] of Object.entries({ lib, techlef, celllef, cellgds })) {
       if (!p) continue;
-      const r = dockerExec(`[ -r '${p}' ] && wc -l '${p}' || echo MISSING`, 5000);
+      const r = await dockerExec(`[ -r '${p}' ] && wc -l '${p}' || echo MISSING`);
       if (!r.success || (r.output || "").includes("MISSING")) {
         note("error", `file_${k}`, `not readable: ${p}`);
       } else {
@@ -1536,8 +1536,8 @@ server.tool(
     }
 
     // 2. Liberty syntax sniff (very rough — count library{}, cell() blocks)
-    const libRes = dockerExec(`grep -cE '^[[:space:]]*(library|cell)[[:space:]]*\\(' '${lib}' 2>&1 || echo 0`, 10000);
-    const libBlocks = parseInt((libRes.output || "0").trim()) || 0;
+    const libRes = await dockerExec(`grep -cE '^[[:space:]]*(library|cell)[[:space:]]*\\(' '${lib}' 2>&1 || echo 0`);
+    const libBlocks = libRes.success ? parseInt((libRes.output || "0").trim()) || 0 : 0;
     if (libBlocks < 10) {
       note("error", "liberty_syntax", `only ${libBlocks} library/cell blocks found — file looks empty or corrupt`);
     } else {
@@ -1545,7 +1545,7 @@ server.tool(
     }
 
     // 3. Tech LEF: routing layers, RESISTANCE PER CUT
-    const tlRes = dockerExec(`cat '${techlef}'`, 10000);
+    const tlRes = await dockerExec(`cat '${techlef}'`);
     if (!tlRes.success) {
       note("error", "tech_lef_parse_unavailable", `LEF declarations were not measured: ${tlRes.error || tlRes.output || "read failed"}`);
     } else {
@@ -1599,12 +1599,17 @@ server.tool(
     }
 
     // 4. Cell LEF: macro count, SITE definitions
-    const clRes = dockerExec(`grep -cE '^MACRO ' '${celllef}'; grep -cE '^SITE ' '${celllef}'`, 10000);
-    const cl = (clRes.output || "").trim().split("\n");
-    const nmacros = parseInt(cl[0]) || 0;
-    const nsites = parseInt(cl[1]) || 0;
-    note("info", "cell_lef_macros", `${nmacros} macros, ${nsites} sites`);
-    if (nmacros < 30) note("warn", "cell_lef_macros", `${nmacros} macros — small library, check completeness`);
+    const clRes = await dockerExec(`set -e; grep -cE '^MACRO ' '${celllef}' || [ $? -eq 1 ]; grep -cE '^SITE ' '${celllef}' || [ $? -eq 1 ]`);
+    const counts = (clRes.output || "").trim().match(/^([0-9]+)\n([0-9]+)$/);
+    let nmacros = null;
+    if (!clRes.success || !counts) {
+      note("error", "cell_lef_parse_unavailable", clRes.error || "Cell LEF counts were not measured");
+    } else {
+      nmacros = Number(counts[1]);
+      const nsites = Number(counts[2]);
+      note("info", "cell_lef_macros", `${nmacros} macros, ${nsites} sites`);
+      if (nmacros < 30) note("warn", "cell_lef_macros", `${nmacros} macros — small library, check completeness`);
+    }
 
     // 5. GDS-LEF cell name match (sample)
     if (cellgds) {
@@ -1627,7 +1632,7 @@ print('GDS_CELL_SAMPLE=' + ','.join(names[:10]))
         note("error", "gds_parse_unavailable", `GDS cell count was not measured: ${gdsRes.error || gdsRes.output || "missing parser output"}`);
       } else {
         note("info", "gds_cells", `${gdsCount} cells in GDS lib`);
-        if (Math.abs(gdsCount - nmacros) > nmacros * 0.5) {
+        if (nmacros !== null && Math.abs(gdsCount - nmacros) > nmacros * 0.5) {
           note("warn", "gds_lef_count_mismatch", `GDS has ${gdsCount} cells but LEF has ${nmacros} macros — investigate`);
         }
       }
@@ -1636,8 +1641,8 @@ print('GDS_CELL_SAMPLE=' + ','.join(names[:10]))
     // 6. CTS buffer access points (heuristic: pin A on first routing layer with width >= layer min-width)
     if (cts_buf_list && cts_buf_list.length) {
       for (const buf of cts_buf_list) {
-        const r = dockerExec(`awk '/^MACRO ${buf}$/,/^END ${buf}$/' '${celllef}' | grep -c 'PIN A'`, 8000);
-        const has = parseInt((r.output || "0").trim()) > 0;
+        const r = await dockerExec(`awk '/^MACRO ${buf}$/,/^END ${buf}$/' '${celllef}' | grep -c 'PIN A'`);
+        const has = r.success && parseInt((r.output || "0").trim()) > 0;
         note(has ? "info" : "error", `cts_buf_${buf}`, has ? `PIN A defined` : `MACRO ${buf} not in cell LEF`);
       }
     }
