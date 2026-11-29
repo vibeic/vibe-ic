@@ -27149,44 +27149,58 @@ def gen_l3_cmd_protocol(project: Path,
                             "opcode/Mnemonic)",
                     })
 
-    # CRC parameters: scan for CRC-8 polynomial hints (multi-form regex).
+    # Explicit polynomial orientation takes precedence over the legacy
+    # unqualified CRC literal, which is treated as the normal polynomial.
     crc_poly_hex: Optional[str] = None
+    crc_reflected_hex: Optional[str] = None
     crc_init_hex: Optional[str] = None
-    # v0.2.14 capture (usb_pd / interlaken / automotive_ethernet): the poly,
-    # init and reflected-poly handling were all hard-coded to CRC-8 width
-    # (2 hex digits / 8-bit reflect), TRUNCATING any wider CRC — the IEEE-802.3
-    # CRC-32 polynomial 0x04C11DB7 became 0x04, the Interlaken CRC-24 0x328B63
-    # became 0x32, and the reflected poly was computed with a fixed 8-bit
-    # reversal (wrong for CRC-16/24/32). Accept 2..8 hex digits and reflect at
-    # the polynomial's actual bit-width. CRC-8 (0x07 / 0x31) is unchanged when
-    # no further hex follows the prefix.
-    # The named-CRC fallback (2nd pattern) MUST NOT cross an '=' sign: a
-    # polynomial is DECLARED ("CRC-32, polynomial 0x04C11DB7" / "CRC-32
-    # (0x04C11DB7"), whereas "CRC16 = 0x7FA1" is a worked-example RESULT
-    # value (the CRC OF some data), not the generator polynomial. Real
-    # "polynomial = 0x..." declarations are still caught by the 1st pattern
-    # (which intentionally allows '='). Restricting the fallback to
-    # [^=\n] kills the SD/MMC false-positive (512×0xFF -> CRC16 = 0x7FA1)
-    # generally, with no loss on any real poly declaration in the corpus.
+    crc_xorout_hex: Optional[str] = None
+    crc_literal = r"`?0x([0-9a-f]{2,8})\b`?"
     crc_poly_patterns = [
-        re.compile(r"poly(?:nomial)?\s*[\-—:=]?\s*0x([0-9a-fA-F]{2,8})",
-                   re.IGNORECASE),
-        re.compile(r"CRC[\s\-]?(?:8|16|24|32)\b[^=\n]{0,40}?0x([0-9a-fA-F]{2,8})",
-                   re.IGNORECASE),
-        re.compile(r"poly[\s\-]?(?:form|reflected)?[\s:=\-]+0x([0-9a-fA-F]{2,8})",
-                   re.IGNORECASE),
+        re.compile(r"\b(?:reflected\s+poly(?:nomial)?|poly(?:nomial)?[ -]+reflected)"
+                   r"\s*[-—:=]?\s*" + crc_literal, re.I),
+        re.compile(r"\bpoly(?:nomial)?\s*[-—:=]?\s*" + crc_literal
+                   + r"\s*\(reflected\)", re.I),
+        re.compile(r"\bpoly(?:nomial)?\s*[-—:=]?\s*" + crc_literal, re.I),
+        # '=' separates a worked CRC result from a polynomial declaration.
+        re.compile(r"\bCRC[ -]?(?:8|16|24|32)\b[^=\n]{0,40}?" + crc_literal, re.I),
+        re.compile(r"\bpoly[ -]?(?:form)?[\s:=\-]+" + crc_literal, re.I),
     ]
-    for fname, text in extracted.items():
-        ev = evidence.setdefault(f"input/docs/{fname}", [])
-        for pat in crc_poly_patterns:
-            m = pat.search(text)
-            if m:
-                crc_poly_hex = "0x" + m.group(1).upper()
+    for index, pattern in enumerate(crc_poly_patterns):
+        for fname, text in extracted.items():
+            match = pattern.search(text)
+            if match:
+                value = "0x" + match.group(1).upper()
+                if index < 2:
+                    crc_reflected_hex = value
+                    crc_poly_hex = _reflect_crc_poly(value)
+                else:
+                    crc_poly_hex = value
+                ev = evidence.setdefault(f"input/docs/{fname}", [])
                 if len(ev) < 22:
-                    ev.append({"literal": crc_poly_hex,
-                               "label": "CRC polynomial (extracted regex)"})
+                    ev.append({"literal": value, "label": "CRC polynomial"})
                 break
         if crc_poly_hex:
+            break
+    xorout_pattern = re.compile(
+        r"\b(?:final[ -]+xor|xor[ -]?out)\s*[:=]?\s*" + crc_literal, re.I)
+    for fname, text in extracted.items():
+        for paragraph in re.split(r"\n\s*\n", text):
+            if not re.search(r"\bCRC\b|\bCRC\d", paragraph, re.I):
+                continue
+            for line in paragraph.splitlines():
+                if re.search(r"\b(?:worked|example|computed|result|after)\b", line, re.I):
+                    continue
+                match = xorout_pattern.search(line)
+                if match:
+                    crc_xorout_hex = "0x" + match.group(1).upper()
+                    ev = evidence.setdefault(f"input/docs/{fname}", [])
+                    if len(ev) < 24:
+                        ev.append({"literal": crc_xorout_hex, "label": "CRC final XOR"})
+                    break
+            if crc_xorout_hex:
+                break
+        if crc_xorout_hex:
             break
     # CRC init regex MUST require an explicit 0x prefix. The old `0?x?`
     # (0x optional) silently fabricated a CRC init from any "init"-bearing
@@ -27230,7 +27244,7 @@ def gen_l3_cmd_protocol(project: Path,
     # consistency rule): when input HAS CRC content but parse missed
     # it, we still emit `crc_params: None` but advertise the flag as
     # False so consumers know the absence is a parse gap, not real.
-    _crc_extracted = (crc_poly_hex is not None) or (crc_init_hex is not None)
+    _crc_extracted = any((crc_poly_hex, crc_init_hex, crc_xorout_hex))
     no_crc_parameters_in_input = _flag_no_X_in_input(
         _crc_extracted, evidence, "crc_parameters")
     if not _crc_extracted:
@@ -27238,13 +27252,13 @@ def gen_l3_cmd_protocol(project: Path,
     else:
         # Compute reflected polynomial only when we have a real poly,
         # at the polynomial's ACTUAL bit-width (see _reflect_crc_poly).
-        poly_reflected: Optional[str] = _reflect_crc_poly(crc_poly_hex)
+        poly_reflected = crc_reflected_hex or _reflect_crc_poly(crc_poly_hex)
         crc_params = {
             "polynomial_hex": crc_poly_hex,
             "polynomial_reflected_hex": poly_reflected,
             "init_hex": crc_init_hex,
             "bit_order": "lsb_first",
-            "xorout_hex": "0x00",
+            "xorout_hex": crc_xorout_hex or "0x00",
             "residue_check_hex": "0x00",
             "reset_at_break": True,
             "golden_vectors": [],
