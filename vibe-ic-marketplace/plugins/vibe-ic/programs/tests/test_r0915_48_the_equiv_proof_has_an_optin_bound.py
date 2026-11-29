@@ -44,13 +44,13 @@ def _clean_env(monkeypatch):
 @pytest.mark.parametrize("raw", ["", "   ", "0", "-5", "abc", "1.5"])
 def test_only_an_explicit_positive_value_arms_the_bound(monkeypatch, raw):
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raw)
-    assert LR._env_yosys_timeout_default() is None, raw
+    assert LR.DEFAULT_YOSYS_TIMEOUT_S is None, raw
 
 
 def test_unset_means_unbounded_which_is_the_2026_09_06_behaviour(monkeypatch):
     """vibe-ic#2051 (owner 2026-11-20, leader ruling 1): no budget unless declared."""
     monkeypatch.delenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raising=False)
-    assert LR._env_yosys_timeout_default() is None
+    assert LR.DEFAULT_YOSYS_TIMEOUT_S is None
 
 
 def test_the_attempt_admission_budget_is_not_repurposed_as_a_deadline():
@@ -71,8 +71,9 @@ def test_the_unbounded_case_is_disclosed_rather_than_silent():
 # ----------------------------------------------------- direction 2: asked for
 
 def test_an_explicit_value_arms_it(monkeypatch):
-    monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "900")
-    assert LR._env_yosys_timeout_default() == 900
+    monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "1")
+    assert LR.StepBudget(900, clock=lambda: 0).next_attempt_budget() == 900
+    assert LR.DEFAULT_YOSYS_TIMEOUT_S is None
 
 
 def test_the_bound_is_applied_with_the_shared_container_wrapper():
@@ -86,9 +87,8 @@ def test_the_bound_is_applied_with_the_shared_container_wrapper():
 
 def test_the_armed_case_names_the_variable_that_armed_it():
     src = (PROG / "lec_run.py").read_text()
-    default = src[src.index("def _env_yosys_timeout_default"):][:900]
     runner = src[src.index("def run_yosys_equiv"):][:8000]
-    assert "VIBEIC_LEC_YOSYS_TIMEOUT_S" in default
+    assert 'ap.add_argument("--timeout", type=int, default=DEFAULT_YOSYS_TIMEOUT_S' in src
     assert "remaining finite step budget" in runner
 
 

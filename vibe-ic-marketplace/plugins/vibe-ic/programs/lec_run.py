@@ -89,32 +89,9 @@ DEFAULT_LIBERTY = (
 # ~2k compared points through equiv_induct -seq 64) runs far past the old
 # 1800s, and a killed run produced NO evidence — indistinguishable at the
 # gate from a real mismatch. Tunable via --timeout for smaller budgets.
-# ORGANIC-20260801 — VIBEIC_LEC_YOSYS_TIMEOUT_S overrides the default for very
-# large (>1M-cell) golds whose MONOLITHIC equiv legitimately exceeds — or is
-# deliberately bounded below (a giant gold that cannot converge in any open-tool
-# budget honestly lands SKIPPED-CONDITION, never a fake PASS) — the historical
-# 7200s. Symmetric with the synth step's VIBEIC_PHASE2_SYNTH_TIMEOUT_S. The
-# runner reads this SAME constant for its outer subprocess budget and inherits
-# the env into the lec_run subprocess, so both stay in lock-step. Byte-identical
-# (7200) when the env var is unset. chip-AGNOSTIC.
-#
-# NO DEFAULT CLOCK (owner 2026-11-20, vibe-ic#2051, leader ruling 1). The
-# plugin cannot know the user's machine, so a budget exists only when it is
-# DECLARED (--timeout or VIBEIC_LEC_YOSYS_TIMEOUT_S); undeclared, every frontend
-# runs to completion under stall supervision and the next fallback is chosen by
-# the attempt's OUTCOME (stall / tool error / no miter), never by remaining time.
-# A declared budget keeps the StepBudget behaviour below unchanged.
-def _env_yosys_timeout_default() -> Optional[int]:
-    try:
-        v = int(os.environ.get("VIBEIC_LEC_YOSYS_TIMEOUT_S", "") or 0)
-        if v > 0:
-            return v
-    except ValueError:
-        pass
-    return None
-
-
-DEFAULT_YOSYS_TIMEOUT_S = _env_yosys_timeout_default()
+# The project can supply a total proof budget through --timeout.
+# Otherwise the proof uses the existing progress supervisor.
+DEFAULT_YOSYS_TIMEOUT_S = None
 DEFAULT_JSON_REL = "reports/lec.json"
 DEFAULT_RPT_REL = "reports/lec.rpt"
 # v3 — the ladder now emits an RTLIL CHECKPOINT after every rung, so the
@@ -2267,8 +2244,7 @@ def budget_kill_blocks_frontend_retry(gold_log: str) -> Tuple[bool, str]:
         "log), so no equiv_status was reached. Re-reading the gold with "
         "a different frontend cannot make an undecided SAT proof converge; it "
         "only repeats the same undecided proof and delays the honest record. "
-        "Investigate the stalled process or raise --timeout / "
-        "VIBEIC_LEC_YOSYS_TIMEOUT_S as applicable, or close the remainder "
+        "Investigate the stalled process or raise the project --timeout as applicable, or close the remainder "
         "with sign-off LEC.")
 
 
@@ -3081,7 +3057,7 @@ def build_report(parsed: Dict, top: str, gate_netlist: str,
 # ---------------------------------------------------------------------------
 # Container plumbing (patterned on the shared long-tool docker watchdog).
 # ---------------------------------------------------------------------------
-def _docker_exec_raw(container: str, cmd: str, timeout: int = 120):
+def _docker_exec_raw(container: str, cmd: str, timeout: Optional[int] = 120):
     """Short, unsupervised docker/host exec used only by watchdog probes.
 
     `_docker_watchdog.run_docker_supervised` injects this callback for its
@@ -4507,7 +4483,7 @@ def annotate_step_budget(report: Dict, budget: "StepBudget", *,
                     f"{report.get('non_equivalent_points')} counterexample(s). "
                     "The limit it hit is the ENGINE's, named in the verdict "
                     "above; WALL-CLOCK TIME is not the resource that ran out "
-                    "and raising --timeout / VIBEIC_LEC_YOSYS_TIMEOUT_S cannot "
+                    "and raising --timeout cannot "
                     "move it.")
             report["verdict_explanation"] = (
                 (report.get("verdict_explanation") or "").rstrip() + _tail)
@@ -4520,7 +4496,7 @@ def annotate_step_budget(report: Dict, budget: "StepBudget", *,
                   "attempt reached a verdict. The resource that ran out is "
                   "WALL-CLOCK TIME, not equivalence evidence: the designs are "
                   "neither proven equivalent nor proven different. Raise "
-                  "--timeout / VIBEIC_LEC_YOSYS_TIMEOUT_S, or close the "
+                  "--timeout, or close the "
                   "remainder with sign-off LEC.")
     return report
 
@@ -4850,7 +4826,7 @@ def _container_file_sha256(container: str, path: str) -> Optional[str]:
     None, and None still disables reuse rather than blocking a fresh proof.
     """
     rc, out, _ = _docker_exec_raw(
-        container, f"sha256sum -- {shlex.quote(path)} 2>/dev/null", timeout=60)
+        container, f"sha256sum -- {shlex.quote(path)} 2>/dev/null", timeout=None)
     token = _strip_login_banner(out or "").strip().split()
     if rc == 0 and token and re.fullmatch(r"[0-9a-fA-F]{64}", token[0]):
         return "sha256:" + token[0].lower()
@@ -5252,8 +5228,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="Absolute .lib path INSIDE the container")
     ap.add_argument("--timeout", type=int, default=DEFAULT_YOSYS_TIMEOUT_S,
                     help="DECLARED total LEC step budget in seconds, shared "
-                         "by all frontend/define retries. Default: none "
-                         "(or VIBEIC_LEC_YOSYS_TIMEOUT_S) -- no clock; each "
+                         "by all frontend/define retries. Default: none; each "
                          "attempt is stopped only by stall supervision")
     ap.add_argument("--max-completed-rungs", type=_positive_completed_rung_cap,
                     default=None,
@@ -6785,7 +6760,7 @@ print(json.dumps({'outputs':outputs}))
     # cannot tell a proof that DECIDED nothing from a proof that was never
     # given enough resources to decide anything -- the exact confusion that
     # made a 2h grind indistinguishable from a hang. `yosys_budget_s` is the
-    # bound the CALLER set (--timeout / VIBEIC_LEC_YOSYS_TIMEOUT_S);
+    # bound the CALLER set (--timeout);
     # `budget_exhausted` is True only when THIS program's own budget-kill
     # marker is in the log; `proof_stages_attempted` names the yosys passes
     # that actually ran, so "what was attempted" is evidence, not a guess.
