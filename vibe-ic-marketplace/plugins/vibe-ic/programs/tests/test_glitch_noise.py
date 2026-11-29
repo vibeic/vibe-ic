@@ -933,3 +933,57 @@ def test_original_numerics_deck_is_unchanged_and_candidate_only_adds_step_and_op
     strip = lambda t: re.sub(r"(?m)^(tran .*|\.option method=gear.*|wrdata \S+)", "", t)  # noqa: E731
     assert strip(base) == strip(cand)
     assert original["receiver_max_v"] == pytest.approx(candidate["receiver_max_v"])
+
+
+def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
+    import json
+    import pytest
+
+    from glitch_shards import GlitchShards, IncompleteRound
+
+    shards = GlitchShards(tmp_path)
+    first, second, third = ({"reason": "pending"} for _ in range(3))
+    analysed = [
+        ("tt", {}, [first, second], [], (), {}, {}),
+        ("ss", {}, [third], [], (), {}, {}),
+        ("ff", {}, [], [], (), {}, {}),
+    ]
+    pending = [(case, None) for case in (first, second, third)]
+    shards.save({"analysed": analysed, "slews": {"_unannotated": {"u/A"}, "u/A": (0.0, 1.0)}})
+    assert shards.load()["analysed"] == analysed
+    assert shards.load()["slews"] == {"_unannotated": {"u/A"}, "u/A": (0.0, 1.0)}
+    monkeypatch.setattr(shards, "_prepare_views", lambda *_: None)
+
+    def merge():
+        return shards.merge("tier2", analysed, pending, {}, 8)
+
+    with pytest.raises(IncompleteRound, match="0/3"):
+        merge()
+    results = tmp_path / "tier2" / "results"
+
+    def publish(name, corner, offset, index, round_name="tier2"):
+        path = results / f"{name}.json"
+        native = [[index, {"error": f"native case {index}"}, 2.0, 0.0]]
+        path.write_text(json.dumps([round_name, corner, offset, offset + 1, 2, native]))
+        return path
+
+    publish("1-third", 1, 0, 2)
+    publish("2-second", 0, 1, 1)
+    with pytest.raises(IncompleteRound, match="2/3"):
+        merge()
+    assert first == second == third == {"reason": "pending"}
+    publish("3-first", 0, 0, 0)
+    duplicate = publish("4-duplicate", 0, 0, 0)
+    with pytest.raises(IncompleteRound, match="duplicate"):
+        merge()
+    duplicate.unlink()
+    wrong_round = publish("5-wrong-round", 0, 0, 0, round_name="tier2_reopen_1")
+    with pytest.raises(IncompleteRound, match="invalid range"):
+        merge()
+    wrong_round.unlink()
+
+    result = merge()
+    assert result["workers"] == 2 and result["simulated_decks"] == 3
+    assert [case["simulation"]["error"] for case, _ in pending] == [
+        "native case 0", "native case 1", "native case 2"]
+    assert all(case["verdict"] == "NOT_MEASURED" for case, _ in pending)

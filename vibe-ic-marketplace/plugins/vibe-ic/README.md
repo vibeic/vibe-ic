@@ -4,8 +4,8 @@
 
 **A deterministic program layer with AI-backup skills, driving spec → RTL → GDS.**
 
-The plugin is no longer "compliance regexes over agent prose". It is **857 top-level Python
-programs** (744 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
+The plugin is no longer "compliance regexes over agent prose". It is **858 top-level Python
+programs** (745 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
 113 are helper modules and shims) that run the flow, **71 skills** that back the programs up
 where judgment is genuinely required, **7 slash commands**, **9 agents**, and
 **3236 test files**. Programs decide; skills only fill the holes the programs
@@ -183,13 +183,13 @@ the native physical-design adapters), so setting only `VIBEIC_EDA_THREADS` will 
 1. The Router selects the task's delivery endpoint and bounded work.
 2. The engine evaluates the step table's applicability predicates and runs the
    corresponding native command or adapter.
-3. **857 top-level deterministic programs** verify actual engineering results
+3. **858 top-level deterministic programs** verify actual engineering results
    and provide the design work that the tools do not supply.
 4. AI reads every result, fixes problems and resumes the affected work.
 
 ## Layout
 
-At 857 top-level programs, a hand-maintained per-bucket listing is not meaningful — the catalog is
+At 858 top-level programs, a hand-maintained per-bucket listing is not meaningful — the catalog is
 generated instead. `programs/INDEX.md` is produced by `tools/gen_programs_index.py`, and a
 CI freshness test diffs the regenerated index against the committed one and FAILs on drift.
 
@@ -206,7 +206,7 @@ plugins/vibe-ic/
 │   ├── bootstrap_compliance.py    — regenerates all compliance.yaml
 │   ├── gen_compliance_tests.py    — regenerates all test_compliance.py
 │   └── add_compliance_gate.py     — adds gate section to SKILL.md files
-├── programs/                      — 857 top-level *.py (744 catalogued)
+├── programs/                      — 858 top-level *.py (745 catalogued)
 │   ├── INDEX.md                   — AUTO-GENERATED catalog; CI-checked for drift
 │   ├── vibe_ic_one_shot_runner.py — THE front door
 │   ├── flow_engine_frontend.py    — shared public CLI and Router selection
@@ -307,7 +307,7 @@ architecture (v0.40).
 Everything since has come from the same loop, run continuously: drive real ICs and open
 benchmarks through the flow, find where an AI judgment call rescued a run, and absorb
 that judgment back into a deterministic program with a regression test. That is why the
-program count moved from 41 at v0.40 to 857 top-level programs today — and how
+program count moved from 41 at v0.40 to 858 top-level programs today — and how
 real runs have shaped the implementation. Current execution follows the owner's
 design charter and uses native tool results against original limits.
 

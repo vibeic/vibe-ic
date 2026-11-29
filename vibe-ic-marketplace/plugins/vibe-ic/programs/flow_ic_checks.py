@@ -308,20 +308,17 @@ class GlitchNoise(Step):
         except Exception as exc:  # an analysis defect leaves glitch unmeasured, not the SI timer
             raise StepException(f"NOT_MEASURED: glitch analysis did not complete: {exc!r}") from exc
 
-    def measure(self, state_in):
+    def prepare(self, state_in, root, decks, deck_run):
         from concurrent.futures import ThreadPoolExecutor
-        import re
         import time
-        from flow_native_adapters import Commands, container_cpus
+        from flow_native_adapters import Commands
         import glitch_noise as glitch
 
         started = time.monotonic()
-        decks = container_cpus(thread_budget=False)  # one single-threaded ngspice per deck
-        root = Path(self.step_dir).resolve()
         spefs = state_in.get(DesignFormat.SPEF)
         if not isinstance(spefs, dict) or not spefs:
             raise StepException("NOT_MEASURED: the step has no extracted SPEF with coupling capacitance")
-        parsed, report, metrics = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}, {}
+        parsed, report = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}
         default = self.config["DEFAULT_CORNER"]
         # The standard cells' SPICE: the deck and characterisation views of the core logic.
         cells = list(dict.fromkeys(map(str, self.config.get("CELL_SPICE_MODELS") or [])))
@@ -339,12 +336,6 @@ class GlitchNoise(Step):
         design, design_note = design_margin(self.config.get("DESIGN_DIR"))
         report["design_margin"] = {"value": design, "note": design_note}
 
-        def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
-            return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
-        # Repair-loop deck reuse (glitch_deck_cache): reads only in an intermediate repair round.
-        import glitch_deck_cache
-        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR"))
-        tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
         extra = {}
         if design_note.startswith("conflicting"):
             extra["design_margin_conflict"] = 1
@@ -425,13 +416,49 @@ class GlitchNoise(Step):
         analysed = [by_position[position] for position in range(len(corners))]
         report["stage_seconds"] = {"prestage_wall": time.monotonic() - started,
                                    "corners": {corner: corner_seconds[corner] for corner in corners}}
-        # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
-        # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
-        pending = [(case, (key, spef, libraries, slews))
-                   for corner, spef, cases, libraries, key, _, slews in analysed
-                   for case in cases if case.get("reason") == "pending"]
-        # Two-stage numerics only where the PDK met the pre-registered criteria (glitch.TWO_STAGE).
-        two_stage = glitch.TWO_STAGE.get(str(self.config.get("PDK")))
+        return {
+            "analysed": analysed, "report": report, "extra": extra, "default": default,
+            "spef_paths": {corner: str(path) for corner, path in spef_paths.items()},
+            "spice_available": bool(cells and tech.is_dir()),
+            "settings": {"cell_sources": cells, "tech_dir": str(tech),
+                         "power": self.config["VDD_PIN"], "ground": self.config["GND_PIN"],
+                         "two_stage": glitch.TWO_STAGE.get(str(self.config.get("PDK")))},
+        }
+
+    def measure(self, state_in, *, shard_directory=None):
+        import time
+        from flow_native_adapters import Commands, container_cpus
+        import glitch_deck_cache
+        import glitch_noise as glitch
+
+        started = time.monotonic()
+        decks = container_cpus(thread_budget=False)  # one single-threaded ngspice per deck
+        root = Path(self.step_dir).resolve()
+
+        def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
+            return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
+
+        shards = None
+        if shard_directory is not None:
+            from glitch_shards import GlitchShards
+            shards = GlitchShards(shard_directory)
+        if shards is not None and shards.prepared.is_file():
+            prepared = shards.load()
+        else:
+            prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
+            if shards is not None:
+                shards.save(prepared)
+
+        analysed, report, extra = (prepared[name] for name in ("analysed", "report", "extra"))
+        default, spef_paths = prepared["default"], prepared["spef_paths"]
+        settings, spice_available = prepared["settings"], prepared["spice_available"]
+        cells, tech, power, ground, two_stage = (settings[name] for name in (
+            "cell_sources", "tech_dir", "power", "ground", "two_stage"))
+        # The stock, single-container repair loop keeps its existing scoped cache.
+        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None else None
+        tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
+        metrics = {}
+
         progress_file = root / "glitch_progress.json"
         progress_temp = progress_file.with_suffix(".tmp")
         progress = {}
@@ -440,7 +467,7 @@ class GlitchNoise(Step):
 
         def settle_round(name, selected):
             counts = [dict(corner=corner, total=0, done=0, candidate_decided=0,
-                           default_transient=0, window=0, ref_b=0) for corner in corners]
+                           default_transient=0, window=0, ref_b=0) for corner, *_ in analysed]
             for case, _ in selected:
                 counts[corner_of[id(case)]]["total"] += 1
             progress[name] = counts
@@ -467,35 +494,48 @@ class GlitchNoise(Step):
                     publish()
 
             publish()
-            result = glitch.settle(
-                selected, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
-                ground=self.config["GND_PIN"], folder=root / name, run=tier2_run,
-                seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage,
-                on_settled=on_settled)
+            if shards is None:
+                result = glitch.settle(
+                    selected, **settings, folder=root / name, run=tier2_run,
+                    seconds=glitch.SIMULATION_SECONDS, workers=decks, on_settled=on_settled)
+            else:
+                result = shards.merge(name, analysed, selected, settings, decks, on_settled=on_settled)
             publish()
             return result
 
-        if cells and tech.is_dir():
+        # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
+        # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
+        pending = [(case, (key, spef, libraries, slews))
+                   for corner, spef, cases, libraries, key, _, slews in analysed
+                   for case in cases if case.get("reason") == "pending"]
+        if spice_available:
             report["tier2"] = settle_round("tier2", pending)
         else:
             extra["no_cell_spice"] = len(pending)
-        for corner, spef, cases, libraries, key, _, slews in analysed:
-            if corner == default and cells and tech.is_dir():
+
+        def correlate():
+            for corner, spef, cases, libraries, key, _, slews in analysed:
+                if corner != default or not spice_available:
+                    continue
                 began = time.monotonic()
                 try:
                     report["spice_correlation"] = glitch.correlate(
-                        spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
-                        self.config["GND_PIN"], root / "spice", deck_run, slews=slews,
-                        workers=container_cpus(), seconds=None)
+                        spef, cases, libraries, cells, tech, power, ground, root / "spice",
+                        deck_run, slews=slews, workers=container_cpus(), seconds=None)
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1
                 finally:
                     report["stage_seconds"]["correlate"] = time.monotonic() - began
+
+        if shards is None:
+            correlate()
+        else:
+            shards.correlate(correlate, report, extra)
         # Fail closed: every case of a net whose bound a simulation contradicted (here or in any
         # other corner, or in the spot check) is decided by simulation, never by a bound alone.
         checked, rounds = set(), 0
-        while cells and tech.is_dir():
+        while spice_available:
             nets = glitch.contradicted_nets([a[2] for a in analysed], report.get("spice_correlation")) - checked
             checked |= nets
             reopened = [(case, (key, spef, libraries, slews))

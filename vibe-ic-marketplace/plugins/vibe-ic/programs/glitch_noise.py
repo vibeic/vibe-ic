@@ -1406,17 +1406,40 @@ def choose_samples(cases, spef, libs, count, ports=None):
     return [(case, reasons[id(case)]) for case in picks]
 
 
-def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
-    """Tier 2: core victims whose bound exceeds a margin are simulated, largest bound/margin
-    first, on `workers` parallel decks. Every victim gets its decks: `seconds` is each victim's
-    own execution budget (settle() stops that victim's decks after it), not a deadline shared by
-    the run, so the number of victims never decides which are judged. Each receiver's simulated
-    bump decides against that receiver's margin; a victim whose decks were stopped or incomplete
-    stays NOT_MEASURED with its reason."""
-    from collections import defaultdict
+def simulation_records(pending, simulate, workers):
+    """Run each pending case once, in descending bound/margin priority."""
+    from collections import deque
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-    ordered = sorted(pending, key=lambda item: (item[0]["bound_v"] or math.inf) / item[0]["margin_v"], reverse=True)
-    queue = list(ordered)
+
+    ordered = deque(sorted(enumerate(pending),
+                           key=lambda entry: (entry[1][0]["bound_v"] or math.inf) / entry[1][0]["margin_v"],
+                           reverse=True))
+    queued = time.monotonic()
+
+    def one(index, item):
+        started = time.monotonic()
+        result = simulate(*item)
+        return index, result, time.monotonic() - started, started - queued
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        running = set()
+        while ordered or running:
+            while ordered and len(running) < max(1, workers):
+                running.add(pool.submit(one, *ordered.popleft()))
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield future.result()
+
+
+def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
+    """Simulate all pending cases and apply the same reducer used for a merged round."""
+    return reduce_simulations(pending, simulation_records(pending, simulate, workers), seconds, workers,
+                              on_settled=on_settled)
+
+
+def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
+    from collections import defaultdict
+
     timings = []
     stage_times = defaultdict(list)
     pass_times = defaultdict(list)
@@ -1424,49 +1447,33 @@ def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
     attempts = defaultdict(int)
     decided_by = defaultdict(int)
     retries = 0
-    queued = time.monotonic()
+    for index, result, spent, waiting in records:
+        case, _ = pending[index]
+        timings.append(spent)
+        stage_times["pool_wait"].append(waiting)
+        for name, value in result.pop("stage_seconds", {}).items():
+            stage_times[name].append(value)
+        for item in result.get("passes", ()):
+            attempts[item["attempt"]] += 1
+            retries += item["retry"]
+            for field in ("ngspice_seconds", "parse_seconds", "rows", "columns", "waveform_bytes"):
+                if item[field] is not None and not item["reused_probe"]:
+                    pass_times[field].append(item[field])
+                    name = item["attempt"] + ("_retry" if item["retry"] else "")
+                    pass_by_attempt[name][field].append(item[field])
+        if "numerics" in result:
+            decided_by[result["numerics"]] += 1
+        _decide(case, result)
+        if on_settled is not None:
+            on_settled(case, result)
 
-    def one(item):
-        started = time.monotonic()
-        result = simulate(*item)
-        return item, result, time.monotonic() - started, started - queued
-
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        running = set()
-        while queue or running:
-            while queue and len(running) < max(1, workers):
-                running.add(pool.submit(one, queue.pop(0)))
-            if not running:
-                break
-            done, running = wait(running, return_when=FIRST_COMPLETED)
-            for future in done:
-                (case, _), result, spent, waiting = future.result()
-                timings.append(spent)
-                stage_times["pool_wait"].append(waiting)
-                for name, value in result.pop("stage_seconds", {}).items():
-                    stage_times[name].append(value)
-                for item in result.get("passes", ()):
-                    attempts[item["attempt"]] += 1
-                    retries += item["retry"]
-                    for field in ("ngspice_seconds", "parse_seconds", "rows", "columns", "waveform_bytes"):
-                        if item[field] is not None and not item["reused_probe"]:
-                            pass_times[field].append(item[field])
-                            name = item["attempt"] + ("_retry" if item["retry"] else "")
-                            pass_by_attempt[name][field].append(item[field])
-                if "numerics" in result:
-                    decided_by[result["numerics"]] += 1
-                _decide(case, result)
-                if on_settled is not None:
-                    on_settled(case, result)
-    for case, _ in queue:
-        _set(case, "NOT_MEASURED", "not_reached", "bound above margin; no deck started within the run's wall time")
     def statistics(values):
         values = sorted(values)
         count = len(values)
         return {"p50": values[math.ceil(count * 0.50) - 1], "p95": values[math.ceil(count * 0.95) - 1],
                 "total": sum(values), "max": values[-1], "samples": count}
 
-    return {"pending": len(ordered), "simulated_decks": len(timings), "not_reached": len(queue),
+    return {"pending": len(pending), "simulated_decks": len(timings), "not_reached": 0,
             **({"decided_by_numerics": dict(sorted(decided_by.items()))} if decided_by else {}),
             "workers": max(1, workers), "victim_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
@@ -2710,7 +2717,7 @@ def reference_decides(case, result, base_error_v):
 
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
-           two_stage=None, on_settled=None):
+           two_stage=None, on_settled=None, prepared_views=None, collect_records=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2722,6 +2729,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
     views, lock, numbers = {}, threading.Lock(), itertools.count()
 
     def view(key, libs):
+        if prepared_views is not None:
+            return prepared_views[key]
         with lock:
             if key not in views:
                 place = folder / f"views_{len(views)}"
@@ -2785,6 +2794,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
+    if collect_records is not None:
+        return collect_records(simulation_records(pending, simulate, workers))
     return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
 
 

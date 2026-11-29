@@ -14,7 +14,7 @@ and the contribution guides for extending it.
 |---|---|
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
 | Plugin version | **1.48.39** |
-| Deterministic programs | **857** top level (`plugins/vibe-ic/programs/*.py`), of which **744** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
+| Deterministic programs | **858** top level (`plugins/vibe-ic/programs/*.py`), of which **745** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
 | Skills | **71** (`plugins/vibe-ic/skills/*/SKILL.md`) |
 | Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
 | Agents | **9** (`plugins/vibe-ic/agents/*.md`) |
@@ -45,7 +45,7 @@ is compared with the original limits in `flow/native_limits.json`. AI runs the
 flow, reviews every result and fixes problems in the design, tool or plugin.
 
 ```text
-public entry → Router → step-table runners → 857 top-level programs → native tools
+public entry → Router → step-table runners → 858 top-level programs → native tools
 ```
 
 PASS means a measured result meets its original limit. FAIL means it violates
@@ -231,7 +231,7 @@ claude plugin install vibe-ic
 
 The MCP-EDA server lives **inside** the plugin
 (`plugins/vibe-ic/mcp-eda/`), so one install gets the skills, the agents,
-the 857 top-level programs, and all 28 EDA/device tools. See
+the 858 top-level programs, and all 28 EDA/device tools. See
 [`plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md`](plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md)
 for the container prerequisites.
 
@@ -328,7 +328,7 @@ through `programs/vibe_ic_one_shot_runner.py`; the MCP tools are the interactive
 
 ---
 
-## Deterministic programs (857 top level)
+## Deterministic programs (858 top level)
 
 ```bash
 cd plugins/vibe-ic && python3 -m pytest programs/tests/ -q
@@ -415,7 +415,7 @@ vibe-ic-marketplace/
         │       ├── ic_expert_L1..L9.md  ← prose lessons per layer
         │       └── manifests/L1_manifest.json  ← 40-fact Q-bank (PoC)
         ├── skills/                      ← 71 skills, each with a SKILL.md
-        ├── programs/                    ← 4241 *.py at any depth (857 top level)
+        ├── programs/                    ← 4242 *.py at any depth (858 top level)
         │   ├── vibe_ic_one_shot_runner.py ← public entry
         │   ├── flow_engine.py, flow_native_adapters.py
         │   ├── pdk_registry.json, ic_class_registry.json

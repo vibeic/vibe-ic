@@ -1,0 +1,230 @@
+"""Run a prepared Step 70 Tier 2 round in separate queue jobs.
+
+The coordinator owns the prepared directory. Copy it read-only to each job and
+collect the job's result file under the coordinator's round results directory.
+Case ranges are zero-based, half-open, within the corner occurrence (also
+zero-based in STA_CORNERS). Empty corners need no job.
+
+Run merge again after each round. It uses the existing spot check and global
+bound-contradiction loop, which write the next round's case list when needed.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+from pathlib import Path
+import pickle
+import tempfile
+from types import SimpleNamespace
+
+import glitch_noise as glitch
+
+
+class IncompleteRound(RuntimeError):
+    """The step cannot grade a round until every scheduled case is present."""
+
+
+class _PreparedData(pickle.Unpickler):
+    # Preserve parsed SPEF, Liberty and OpenSTA data, including tuples, sets and
+    # shared references. Preparation writes only standard Python data.
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError(f"Unexpected prepared object: {module}.{name}")
+
+
+def _publish(path, write):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            write(stream)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+class GlitchShards:
+    def __init__(self, directory):
+        self.root = Path(directory).resolve()
+        self.prepared = self.root / "prepared.pickle.gz"
+
+    def save(self, data):
+        self.root.mkdir(parents=True, exist_ok=True)
+
+        def write(stream):
+            with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1) as compressed:
+                pickle.dump(data, compressed, protocol=5)
+
+        _publish(self.prepared, write)
+
+    def load(self):
+        with gzip.open(self.prepared, "rb") as stream:
+            return _PreparedData(stream).load()
+
+    def _prepare_views(self, analysed, selected, settings):
+        directory = self.root / "views"
+        directory.mkdir(exist_ok=True)
+        keys = {entry[4]: position for position, entry in reversed(list(enumerate(analysed)))}
+        for position in selected:
+            _, _, _, libs, key, _, _ = analysed[position]
+            place = directory / str(keys[key])
+            meta = place / "files.json"
+            if meta.is_file():
+                continue
+            try:
+                cells, models, ports = glitch.spice_views(
+                    libs, settings["cell_sources"], settings["tech_dir"],
+                    settings["power"], settings["ground"], place)
+                files = [str(Path(path).resolve().relative_to(place)) for path in (cells, models)]
+            except Exception as exc:
+                # Carry the same native view-generation failure to each affected case.
+                data = {"error": repr(exc)}
+            else:
+                data = {"paths": files, "ports": ports}
+            place.mkdir(exist_ok=True)
+            _publish(meta, lambda stream: stream.write(json.dumps(data).encode()))
+
+    def _views(self, analysed, key):
+        position = next(i for i, entry in enumerate(analysed) if entry[4] == key)
+        place = self.root / "views" / str(position)
+        data = json.loads((place / "files.json").read_text())
+        if "error" in data:
+            return {key: (None, data["error"])}
+        cells, models = (place / file for file in data["paths"])
+        if not cells.is_file() or not models.is_file():
+            raise IncompleteRound(f"missing prepared SPICE view for corner {position}")
+        return {key: (place, cells, models, data["ports"])}
+
+    def merge(self, name, analysed, pending, settings, workers, *, on_settled=None):
+        locations = {id(case): (corner, index) for corner, entry in enumerate(analysed)
+                     for index, case in enumerate(entry[2])}
+        selected = [[] for _ in analysed]
+        for index, (case, _) in enumerate(pending):
+            corner, case_index = locations[id(case)]
+            selected[corner].append([case_index, index])
+        round_dir = self.root / name
+        round_dir.mkdir(exist_ok=True)
+        results = round_dir / "results"
+        results.mkdir(exist_ok=True)
+        plan = round_dir / "cases.json"
+        if not plan.is_file():
+            self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
+            _publish(plan, lambda stream: stream.write(json.dumps(selected).encode()))
+        elif json.loads(plan.read_text()) != selected:
+            raise IncompleteRound(f"{name} selection differs from the prepared case list")
+
+        records = {}
+        grants = []
+        for path in sorted(results.glob("*.json")):
+            round_name, corner, start, stop, grant, native = json.loads(path.read_text())
+            if not (round_name == name and 0 <= corner < len(selected)
+                    and 0 <= start < stop <= len(selected[corner])
+                    and len(native) == stop - start and grant > 0):
+                raise IncompleteRound(f"{name} invalid range in {path.name}")
+            grants.append(grant)
+            for offset, (index, result, spent, waiting) in enumerate(native, start):
+                expected = selected[corner][offset][1]
+                if index != expected or index in records:
+                    raise IncompleteRound(f"{name} duplicate or unexpected case {index} in {path.name}")
+                records[index] = (index, result, spent, waiting)
+        if len(records) != len(pending):
+            raise IncompleteRound(f"{name} has {len(records)}/{len(pending)} case results")
+        return glitch.reduce_simulations(pending, (records[i] for i in range(len(pending))),
+                                         glitch.SIMULATION_SECONDS, max(grants, default=workers),
+                                         on_settled=on_settled)
+
+    def correlate(self, measure, report, extra):
+        path = self.root / "correlation.json"
+        keys = ("spice_correlation", "spice_correlation_error")
+        if not path.is_file():
+            measure()
+            data = ({key: report[key] for key in keys if key in report},
+                    report["stage_seconds"].get("correlate"), extra.get("spot_check_missing"))
+            _publish(path, lambda stream: stream.write(json.dumps(data).encode()))
+        else:
+            fields, seconds, missing = json.loads(path.read_text())
+            report.update(fields)
+            if seconds is not None:
+                report["stage_seconds"]["correlate"] = seconds
+            if missing:
+                extra["spot_check_missing"] = missing
+
+    def run_range(self, name, corner, start, stop, output):
+        from flow_native_adapters import Commands, container_cpus
+
+        if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
+            raise ValueError(f"Unknown Tier 2 round: {name}")
+        prepared = self.load()
+        analysed = prepared["analysed"]
+        selected = json.loads((self.root / name / "cases.json").read_text())
+        if not 0 <= corner < len(selected) or not 0 <= start < stop <= len(selected[corner]):
+            raise ValueError(f"Invalid corner {corner} case range [{start}, {stop})")
+        _, spef, cases, libs, key, _, slews = analysed[corner]
+        # Only case selection changes on reopen: its simulation inputs are the
+        # same prepared bound-pass case, even though its reason was reset.
+        indexes = selected[corner][start:stop]
+        pending = [(cases[case_index], (key, spef, libs, slews)) for case_index, _ in indexes]
+        output = Path(output).resolve()
+        output.mkdir(parents=True, exist_ok=False)
+        workers = container_cpus(thread_budget=False)
+
+        def deck_run(argv, cwd):
+            return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
+
+        def collect(records):
+            native = sorted((indexes[i][1], result, spent, waiting)
+                            for i, result, spent, waiting in records)
+            _publish(output / "result.json",
+                     lambda stream: stream.write(json.dumps([name, corner, start, stop, workers, native]).encode()))
+
+        glitch.settle(pending, **prepared["settings"], folder=output / "decks", run=deck_run,
+                      seconds=glitch.SIMULATION_SECONDS, workers=workers,
+                      prepared_views=self._views(analysed, key), collect_records=collect)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    prepare = commands.add_parser("prepare", help="Prepare from a native config and State")
+    for name in ("directory", "output", "config", "state"):
+        prepare.add_argument(name, type=Path)
+    worker = commands.add_parser("run", help="Run one native shard in the granted container")
+    worker.add_argument("directory", type=Path)
+    worker.add_argument("round")
+    for name in ("corner", "start", "stop"):
+        worker.add_argument(name, type=int)
+    worker.add_argument("output", type=Path)
+    merge = commands.add_parser("merge", help="Use Step 70's reducer once the round is complete")
+    merge.add_argument("directory", type=Path)
+    merge.add_argument("output", type=Path)
+    args = parser.parse_args()
+    shards = GlitchShards(args.directory)
+    if args.action == "run":
+        shards.run_range(args.round, args.corner, args.start, args.stop, args.output)
+        return
+
+    from flow_ic_checks import GlitchNoise
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    state = None
+    owner = SimpleNamespace(step_dir=args.output)
+    if args.action == "prepare":
+        from librelane.common import Toolbox
+        from librelane.state import State
+
+        if shards.prepared.exists():
+            parser.error("Prepared data already exists. Use merge.")
+        state = State.load(json.loads(args.state.read_text()), validate_path=False)
+        owner.config = json.loads(args.config.read_text())
+        owner.toolbox = Toolbox(args.output / "toolbox")
+    elif not shards.prepared.is_file():
+        parser.error("Missing prepared data. Run prepare first.")
+    try:
+        _, metrics = GlitchNoise.measure(owner, state, shard_directory=shards.root)
+    except IncompleteRound as exc:
+        parser.exit(2, f"NOT_MEASURED: {exc}\n")
+    print(json.dumps(metrics))
+
+
+if __name__ == "__main__":
+    main()
