@@ -118,7 +118,7 @@ _SUPPLY_HEADING_RE = re.compile(
 # A voltage literal, in volts or millivolts. Deliberately NOT matching W / mW /
 # A / mA / Hz: a power or current table is not a supply-level table.
 _RAIL_EXPRESSION_RE = re.compile(
-    r"(?P<reference>[A-Za-z_]\w*)\s*[+\-−]\s*\d+(?:\.\d+)?\s*(?:mV|V)", re.I)
+    r"(?P<reference>[A-Za-z][A-Za-z0-9_]*)\s*[+\-−]\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 _APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately)\s+|[≈~]\s*)", re.I)
 
@@ -322,17 +322,26 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         raw_cells = table.get("typed_rows", {}).get(line_no)
         typed_expression_row = expression_columns and raw_cells is not None
         if typed_expression_row and competing:
+            names = [typed_cell(raw_cells[i]) for i in expression_roles["rail"]]
+            if any(not is_identifier(name) or name.lower() in _NOT_A_RAIL for name in names):
+                continue
+            returns = [raw_cells[i] for i in expression_roles["return"]]
+            if any((raw or len(returns) > 1) and not is_identifier(typed_cell(raw))
+                   for raw in returns):
+                continue
+            voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
+            if any(not (_VOLT_RE.fullmatch(value) or _RAIL_EXPRESSION_RE.fullmatch(value))
+                   for value in voltages):
+                continue
             evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
             claim = {"evidence": evidence, "competing_cells": {
                 role: [(header[i], raw_cells[i]) for i in indices]
                 for role, indices in competing.items()
             }}
-            names = dict.fromkeys(typed_cell(raw_cells[i]) for i in expression_roles["rail"])
-            for rail in names:
-                if is_identifier(rail) and rail.lower() not in _NOT_A_RAIL:
-                    cand.append({"rail": rail, "voltage_v": None, "voltage_literal": None,
-                                 "voltage_conflicts": [claim], "evidence": evidence,
-                                 "why_table": why, "heading": table["heading"], "_col": vcol})
+            for rail in dict.fromkeys(names):
+                cand.append({"rail": rail, "voltage_v": None, "voltage_literal": None,
+                             "voltage_conflicts": [claim], "evidence": evidence,
+                             "why_table": why, "heading": table["heading"], "_col": vcol})
             continue
         name = _rail_name(cells[0])
         if not name:

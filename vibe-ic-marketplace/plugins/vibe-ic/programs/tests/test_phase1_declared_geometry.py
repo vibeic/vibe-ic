@@ -274,3 +274,26 @@ def test_supply_use_column_does_not_bind_voltage(description):
     assert row["voltage_v"] is None
     assert row["voltage_expression"] == "VHEAD - 6 V"
     assert row["evidence"]["matched_text"].endswith(description)
+
+
+@pytest.mark.parametrize(("header", "row"), [
+    ("Memory | Geometry | Size", "BUF_A | 32 x 8 bits | unknown"),
+    ("Memory | Geometry | Geometry | Status", "BUF_A | 32 x 8 bits | 64 x 8 bits | reserved"),
+    ("Memory | Buffer | Geometry", "BUF_A | **bad** | 32 x 8 bits"),
+])
+def test_invalid_memory_cell_cannot_create_a_conflict(header, row):
+    separator = " | ".join("---" for _ in header.split("|"))
+    text = f"| {header} |\n| {separator} |\n| {row} |\n"
+    assert not producer._merge_named_memory_geometry([], {"spec.md": text})
+
+
+@pytest.mark.parametrize(("header", "row"), [
+    ("Rail | Nominal | Voltage", "VGATE | VHEAD - 6 V | unknown"),
+    ("Rail | Nominal | Return | Ground", "VGATE | VHEAD - 6 V | GND_A | **bad**"),
+    ("Rail | Net | Nominal", "VGATE | **bad** | VHEAD - 6 V"),
+])
+def test_invalid_supply_cell_cannot_create_a_conflict(header, row):
+    separator = " | ".join("---" for _ in header.split("|"))
+    text = f"| {header} |\n| {separator} |\n| {row} |\n"
+    table, = rails._tables(text)
+    assert not rails._rows_from_table(table, "spec.md", "supply table")

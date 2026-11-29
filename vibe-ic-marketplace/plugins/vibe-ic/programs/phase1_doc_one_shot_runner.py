@@ -53651,25 +53651,34 @@ def _merge_named_memory_geometry(aggregated, extracted):
                 for header, cell in zip(headers, cells):
                     role = "name" if header in name_cols else "geometry" if header in size_cols else "status"
                     roles.setdefault(role, []).append((header, cell))
+                names = [(kind, typed_cell(raw)) for kind, raw in roles["name"]]
+                if any(not is_identifier(name) or name.lower() in _MEMORY_MARKERS
+                       for _, name in names):
+                    continue
+                statuses = roles.get("status", [])
+                if any((raw or len(statuses) > 1)
+                       and typed_cell(raw).lower() not in {"active", "required"}
+                       for _, raw in statuses):
+                    continue
+                dimensions = [_MEMORY_DIMENSIONS.fullmatch(typed_cell(raw))
+                              for _, raw in roles["geometry"]]
+                if not all(dimensions):
+                    continue
+                try:
+                    sizes = [(int(size[1].replace(",", "")), int(size[2])) for size in dimensions]
+                except ValueError:
+                    continue
                 competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
                 claim = {"kind": "table_geometry", "source": fname, "line": line,
                          "source_text": quote.strip()}
                 if competing:
                     claim["competing_cells"] = competing
                 else:
-                    status = roles.get("status", [("", "")])[0][1]
-                    dimensions = _MEMORY_DIMENSIONS.fullmatch(typed_cell(roles["geometry"][0][1]))
-                    if not dimensions or (status and typed_cell(status).lower() not in {"active", "required"}):
-                        continue
-                    try:
-                        depth, width = int(dimensions[1].replace(",", "")), int(dimensions[2])
-                    except ValueError:
-                        continue
+                    (depth, width), = sizes
                     claim.update(width=width, depth=depth)
                 named = set()
-                for kind, cell in roles["name"]:
-                    name = typed_cell(cell)
-                    if not is_identifier(name) or name.lower() in _MEMORY_MARKERS or name in named:
+                for kind, name in names:
+                    if name in named:
                         continue
                     named.add(name)
                     entry = declared.setdefault(name, {"name": name,
