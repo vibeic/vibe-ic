@@ -55442,6 +55442,29 @@ def _record_unresolved_analog_instances(l9, l5):
             })
 
 
+def _declared_logical_blocks(extracted):
+    blocks = []
+    for fname, text in extracted.items():
+        lines = (text or "").splitlines()
+        fenced = _v455_fenced(lines)
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for index, row in _declared_pipe_rows(lines, fenced):
+            name, function = row.get("block"), row.get("function")
+            clock, reference = row.get("clock domain"), row.get("source")
+            if not all((name, function, clock, reference)):
+                continue
+            heading = next((line.strip() for line in reversed(lines[:index])
+                            if re.match(r"^\s*#{1,6}\s+", line)), "")
+            status = row.get("status") or ""
+            if re.search(r"\b(?:proposed|alternative|rejected|example)\b",
+                         f"{heading} {status}", re.I):
+                continue
+            blocks.append({"name": name, "function": function, "clock_domain": clock,
+                           "source_reference": reference,
+                           "evidence": {"doc": source, "line": index + 1}})
+    return blocks
+
+
 def gen_l9_integration_spec(project: Path,
                             extracted: Dict[str, str],
                             l3: dict) -> LDocResult:
@@ -56918,6 +56941,7 @@ def gen_l9_integration_spec(project: Path,
         extracted, top_module_pins)
     if clock_binding_evidence:
         evidence["clock_binding"] = clock_binding_evidence
+    logical_blocks = _declared_logical_blocks(extracted)
     content = {
         "schema_version": 2,
         "doc_class": "integration_spec",
@@ -56977,6 +57001,7 @@ def gen_l9_integration_spec(project: Path,
         "top_module_pins": top_module_pins, # mirrored legacy alias
         "no_integration_in_input": no_integration_in_input,
         "submodules": submodules,
+        **({"logical_blocks": logical_blocks} if logical_blocks else {}),
         "no_submodules_in_input": no_submodules_in_input,
         # v1.6.295 — for #184 ORGANIC. Sim / testbench candidates that
         # were rejected from `submodules` for downstream provenance.

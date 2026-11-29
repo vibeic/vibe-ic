@@ -69,7 +69,7 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | Address | Name | Access | Fields | Now |
 | --- | --- | --- | --- | --- |
 | 0x90 | FLOW_COUNT | ro | [7:0] pulses | 0x2A |
-| 0x94 | SERVICE_STATE | ro | [2:0] state | 0x02 |
+| 0x94 | SERVICE_STATE | ro | [2:0] state: 0 IDLE, 1 RUN, 2 STOP | 0x02 |
 
 ## Clock crossings
 
@@ -141,3 +141,10 @@ CRC covers bytes 0–2.
 Validate configuration at START_ZONE:
 - OPEN_TICK + DWELL_TICKS ≤ CYCLE_TICKS.
 - 4 ticks ≤ FLUSH_TICK < PERIOD_TICKS.
+
+## Digital blocks
+
+| Block | Function | Clock domain | Source |
+| --- | --- | --- | --- |
+| Meter sampler | Collect the pulse count | clk_meter | Meter specification |
+| Valve sequencer | Drive zone changes | clk_valve | Valve timing rules |

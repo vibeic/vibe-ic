@@ -496,3 +496,34 @@ def test_an_inequality_in_a_worked_example_does_not_declare_a_rule(tmp_path):
     doc = _emit(tmp_path, producer.gen_l8_timing_waveform,
                 "## Worked example\n- SAMPLE_TICK < END_TICK.\n")
     assert not doc.get("timing_validity_rules")
+
+
+LOGICAL_BLOCKS = """
+## Digital blocks
+
+| Block | Function | Clock domain | Source |
+| --- | --- | --- | --- |
+| Meter sampler | Collect the pulse count | clk_meter | Meter specification |
+| Valve sequencer | Drive zone changes | clk_valve | Valve timing rules |
+
+## Proposed alternatives
+
+| Block | Function | Clock domain | Source |
+| --- | --- | --- | --- |
+| Boost sequencer | Optional future controller | clk_valve | Feasibility report |
+"""
+
+
+def test_logical_block_declarations_preserve_function_and_domain(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l9_integration_spec, LOGICAL_BLOCKS, {})
+    assert [(row["name"], row["function"], row["clock_domain"])
+            for row in doc["logical_blocks"]] == [
+        ("Meter sampler", "Collect the pulse count", "clk_meter"),
+        ("Valve sequencer", "Drive zone changes", "clk_valve")]
+    assert doc["logical_blocks"][0]["source_reference"] == "Meter specification"
+
+
+def test_declarative_blocks_do_not_create_hdl_instances(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l9_integration_spec, LOGICAL_BLOCKS, {})
+    assert not doc.get("submodules")
+    assert all("module" not in row for row in doc.get("logical_blocks", []))
