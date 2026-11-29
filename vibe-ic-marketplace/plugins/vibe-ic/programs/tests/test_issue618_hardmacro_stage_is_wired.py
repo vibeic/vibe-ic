@@ -150,19 +150,11 @@ def test_lec_puts_the_stub_on_BOTH_sides(tmp_path):
 
 
 def test_the_lec_timeout_knob_is_read_from_the_environment(monkeypatch):
-    """`VIBEIC_LEC_YOSYS_TIMEOUT_S` is resolved at import, so it is the kind of
-    knob that is easy to add and never exercised. Driven, including the
-    unchanged default and a value that is not a number."""
+    """A process-wide setting no longer arms a project proof budget."""
     lec = importlib.import_module("lec_run")
-    monkeypatch.delenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", raising=False)
-    assert lec._env_yosys_timeout_default() is None   # no clock unless declared
     monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "900")
-    assert lec._env_yosys_timeout_default() == 900
-    monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "not-a-number")
-    assert lec._env_yosys_timeout_default() is None, (
-        "a malformed budget must fall back, not raise into the step")
-    monkeypatch.setenv("VIBEIC_LEC_YOSYS_TIMEOUT_S", "0")
-    assert lec._env_yosys_timeout_default() is None
+    assert lec.DEFAULT_YOSYS_TIMEOUT_S is None
+    assert "VIBEIC_LEC_YOSYS_TIMEOUT_S" not in (_PROGRAMS / "lec_run.py").read_text()
 
 
 # ── the no-op promise, which is what makes this safe for every other design ──
