@@ -1038,7 +1038,7 @@ _SYNTH_TAIL = ("hierarchy -check -top {top}; proc; flatten; "
                "log " + _MAPPED_MARK + "; stat")
 
 
-def _run(cmd: List[str], timeout: int = 60) -> Tuple[int, str, str]:
+def _run(cmd: List[str], timeout: Optional[int] = 60) -> Tuple[int, str, str]:
     try:
         cp = subprocess.run(cmd, capture_output=True, text=True,
                             timeout=timeout)
@@ -1148,7 +1148,7 @@ def synth_stat_in_container(rtl_path: Path, top: str, container: str
     if rc != 0:
         return None, f"could not create container staging dir: {e[-200:]}"
     rc, _o, e = _run(["docker", "cp", str(rtl_path),
-                      f"{container}:{stage}/{base}"], timeout=60)
+                      f"{container}:{stage}/{base}"], timeout=None)
     if rc != 0:
         return None, f"docker cp {base} → container failed: {e[-200:]}"
     yosys_path = (f"export PATH={_TOOLS_IN_CONTAINER}/yosys/bin:"

@@ -813,12 +813,6 @@
   },
   {
    "file": "ppa_area_threshold_check.py",
-   "line": "f\"{container}:{stage}/{base}\"], timeout=60)",
-   "count": 1,
-   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
-  },
-  {
-   "file": "ppa_area_threshold_check.py",
    "line": "timeout=10)",
    "count": 1,
    "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
