@@ -165,15 +165,30 @@ def test_post_emit_does_not_derive_reset_polarity_from_new_pad_name(tmp_path):
     assert "rst_n" not in {row["name"] for row in l9.get("resets", [])}
 
 
-@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y"])
+@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y", "X__Y__Z"])
 def test_pad_name_uses_identifier_grammar(name):
     text = TABLE + f"| {name} | output | digital | 1.8 V | 3 | high | Test |"
     rows = list(_explicit_pad_rows({"spec.md": text}))
-    assert [row["name"] for row in rows] == (["X_Y"] if name == "X_Y" else [])
+    assert [row["name"] for row in rows] == ([name] if name in {"X_Y", "X__Y__Z"} else [])
 
 
-@pytest.mark.parametrize("width", [9999, 10000])
-def test_positive_pad_width_has_no_digit_cutoff(width):
+@pytest.mark.parametrize(("width", "expected"), [
+    (9999, 9999),
+    (10000, 10000),
+    pytest.param("0" * 4300 + "1", 1, id="leading-zeros"),
+])
+def test_positive_pad_width_has_no_digit_cutoff(width, expected):
     text = TABLE + f"| WIDE | output | digital | 1.8 V | {width} | | Test |"
     pad, = _explicit_pad_rows({"spec.md": text})
-    assert pad["width"] == width
+    assert pad["width"] == expected
+
+
+def test_whole_bus_pad_reuses_the_hdl_port(tmp_path):
+    logic = LOGIC.replace("input wire [7:0] payload", "output wire [3:0] DATA")
+    l1, ports = produce(tmp_path, logic + TABLE
+                        + "| DATA[3:0] | output | digital | 1.8 V | 4 | high | Data |")
+    pin, = [pin for pin in l1["pin_table"] if pin["name"].lower().startswith("data")]
+    assert pin["name"].lower() == "data"
+    assert pin["width"] == 4
+    assert set(ports) & {"data", "data[3:0]"} == {"data"}
+    assert ports["data"]["width"] == 4

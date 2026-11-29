@@ -12635,8 +12635,14 @@ def _explicit_pad_rows(extracted):
                 if pad_type:
                     claim["pad_type"] = pad_type
                 width = row.get("width", "")
-                if re.fullmatch(r"[0-9]+", width) and (bits := int(width)) > 0:
-                    claim["width"] = bits
+                if re.fullmatch(r"[0-9]+", width):
+                    # Normalize decimal padding before Python's integer conversion.
+                    try:
+                        bits = int(width.lstrip("0") or "0")
+                    except ValueError:
+                        bits = 0
+                    if bits > 0:
+                        claim["width"] = bits
                 voltage = row.get("voltage class", "")
                 if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", voltage, re.I):
                     claim["voltage_class"] = voltage
@@ -12651,14 +12657,21 @@ def _explicit_pad_rows(extracted):
 
 
 def _carry_explicit_pads(pins, extracted):
-    grouped = {}
-    for claim in _explicit_pad_rows(extracted):
-        grouped.setdefault(_canon_port_name(claim["name"]), []).append(claim)
     by_name = {_canon_port_name(pin["name"]): pin for pin in pins if pin.get("name")}
     declarations = {}
+    bus_names = {}
     for text in extracted.values():
         for port in _ppx.extract_code_block_ports(text, hdl_only=True):
-            declarations.setdefault(_canon_port_name(port["name"]), []).append(port)
+            name = _canon_port_name(port["name"])
+            declarations.setdefault(name, []).append(port)
+            bounds = re.search(_ppx._DECLARED % re.escape(port["name"]),
+                               port.get("source_line", ""))
+            if bounds:
+                bus_names[f"{name}[{bounds[1]}:{bounds[2]}]"] = name
+    grouped = {}
+    for claim in _explicit_pad_rows(extracted):
+        name = _canon_port_name(claim["name"])
+        grouped.setdefault(bus_names.get(name, name), []).append(claim)
     conflicts = []
     for name, rows in grouped.items():
         directions = {row["mode"] for row in rows}
