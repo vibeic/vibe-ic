@@ -123,10 +123,9 @@ function materializeRuntime() {
 // across clients of this package. Never evict a live owner based on lock age.
 function acquireInstallLock() {
   const owner = `${process.pid}-${randomUUID()}`;
-  const deadline = performance.now() + 400_000; // two 180s npm attempts + margin
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   let announced = false;
-  while (performance.now() < deadline) {
+  while (true) {
     try {
       mkdirSync(INSTALL_LOCK, { mode: 0o700 });
     } catch (error) {
@@ -153,8 +152,7 @@ function acquireInstallLock() {
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
       }
-      // Empty/unrecognised owner records are not proof of process death.
-      // They wait/refuse within the same bound rather than authorise a wipe.
+      // Empty or unrecognised owner records do not authorise a wipe.
       if (!announced) {
         process.stderr.write(`[bootstrap] waiting for dependency repair in ${PKG_ROOT}\n`);
         announced = true;
@@ -173,7 +171,6 @@ function acquireInstallLock() {
       rmdirSync(INSTALL_LOCK);
     };
   }
-  throw new Error(`dependency repair lock timed out at ${INSTALL_LOCK}; retry after its owner exits`);
 }
 
 function npmInstall(label) {
@@ -181,7 +178,7 @@ function npmInstall(label) {
   const res = spawnSync(
     "npm",
     ["install", "--production", "--no-audit", "--no-fund", "--silent"],
-    { cwd: PKG_ROOT, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8", timeout: 180_000 }
+    { cwd: PKG_ROOT, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" }
   );
   if (res.error) {
     throw new Error(
