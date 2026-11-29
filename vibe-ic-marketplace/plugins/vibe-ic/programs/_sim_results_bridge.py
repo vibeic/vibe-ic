@@ -71,7 +71,7 @@ UNION_NOT_MEASURED = "NOT_MEASURED"
 UNION_ABSENT = "ABSENT"
 
 
-def parse_junit(path: Path) -> Optional[Dict[str, Any]]:
+def parse_junit(path: Path, *, testcase_classname: str | None = None) -> Optional[Dict[str, Any]]:
     """Parse a cocotb / JUnit ``results.xml`` and aggregate the test counts.
 
     Returns a dict ``{tests, failures, errors, skipped, passed}`` (ints) or
@@ -119,6 +119,17 @@ def parse_junit(path: Path) -> Optional[Dict[str, Any]]:
         tc = sum(1 for s in suites for _ in s.iter("testcase"))
         if tc:
             tests = tc
+    if testcase_classname is not None and not (failures or errors):
+        cases = [case for suite in suites for case in suite.findall("testcase")]
+        names = {case.get("name") for case in cases}
+        if (not cases or None in names or "" in names or len(names) != len(cases)
+                or any(case.get("classname") != testcase_classname for case in cases)
+                or any(suite.get("tests") is not None
+                       and _int(suite, "tests") != len(suite.findall("testcase"))
+                       for suite in suites)
+                or any(not suite.get(counter, "0").isdigit()
+                       for suite in suites for counter in ("failures", "errors", "skipped"))):
+            return None
     passed = max(tests - failures - errors - skipped, 0)
     # #—: WHICH producer wrote this transcript. The slot is a PATH, and more
     # than one producer legitimately writes into it (the cocotb professional TB

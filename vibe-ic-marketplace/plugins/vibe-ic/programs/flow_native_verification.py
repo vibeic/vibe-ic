@@ -1716,6 +1716,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         return None, True, None, None, None, None
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
+                results_xml = work / "results.xml"
+                # This invocation must produce the report that decides the case.
+                results_xml.unlink(missing_ok=True)
                 completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
                              if built is not None and not built.returncode else built)
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
@@ -1744,7 +1747,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                                            "sdc": str(sdc) if sdc else None}
                     if "clock_observation" in row:
                         row["clock_observation"]["trace"] = str(compressed)
-                summary = parse_junit(work / "results.xml")
+                summary = parse_junit(results_xml, testcase_classname=bench.stem)
                 verdict = None
                 if summary and summary["tests"] > 0:
                     if summary["failures"] or summary["errors"] or not summary["skipped"]:
