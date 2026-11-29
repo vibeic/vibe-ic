@@ -979,3 +979,17 @@ def test_clock_comparison_and_limits_preserve_nominal_and_transaction_roles(tmp_
     lamp = domains["clk_lamp"]
     assert lamp["freq_nominal_mhz"] == 0.5
     assert lamp["frequency_condition"] == "the lamp carrier is enabled"
+
+
+def test_supply_pair_keeps_return_count_and_refuses_signal_voltage_classes(tmp_path):
+    from l21_doc_supply_rail_synth import derive
+
+    source = tmp_path / "input/docs/spec.md"
+    source.parent.mkdir(parents=True)
+    source.write_text((Path(__file__).parent /
+                       "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text())
+    rails = {rail["rail"]: rail for rail in derive(tmp_path)["rails"]}
+    assert set(rails) == {"LAMP_PWR", "OTHER_GND"}
+    lamp = rails["LAMP_PWR"]
+    assert (lamp["ground_net"], lamp["pad_count"], lamp["return_pad_count"]) == (
+        "LAMP_RTN", 3, 2)

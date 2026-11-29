@@ -242,6 +242,8 @@ def _pin_table_columns(header):
                  if cell.casefold() in {"pad", "pad name", "pin", "pin name", "signal", "port"}), None)
     role = next((i for i, cell in enumerate(header)
                  if cell.casefold() in {"direction", "type", "class", "pad class"}), None)
+    if name is None and role is not None and header[role].casefold() == "direction":
+        name = next((i for i, cell in enumerate(header) if cell.casefold() == "name"), None)
     return (name, role) if name is not None and role is not None else None
 
 
@@ -252,6 +254,8 @@ def _table_qualifies(table: Dict[str, Any]) -> Optional[str]:
         return "pin table with explicit supply roles"
     if header and _RAIL_COL_RE.match(header[0] or ""):
         return f"first column header {header[0]!r} names a rail"
+    if header and header[0].casefold() in {"class", "device class", "component class"}:
+        return None
     if _SUPPLY_HEADING_RE.search(table["heading"] or ""):
         return f"markdown heading {table['heading']!r} names supplies"
     return None
@@ -262,6 +266,11 @@ def _volt_col(header: List[str]) -> Optional[int]:
         if idx and _VOLT_COL_RE.match(h or ""):
             return idx
     return None
+
+
+_RAIL_RETURN_PAIR = re.compile(
+    r"([A-Za-z_]\w*)(?:\s*\(([1-9]\d*)(?:\s+pads?)?\))?\s*/\s*"
+    r"([A-Za-z_]\w*)(?:\s*\(([1-9]\d*)(?:\s+pads?)?\))?", re.I)
 
 
 def _rows_from_table(table: Dict[str, Any], rel: str,
@@ -357,6 +366,14 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         })
         stated_return = (_rail_name(cells[return_col])
                          if return_col is not None and return_col < len(cells) else None)
+        pair = (_RAIL_RETURN_PAIR.fullmatch(cells[name_col])
+                if not pin_columns and _RAIL_COL_RE.fullmatch(header[0]) else None)
+        if pair and pair[1] == name and pair[3] != name and stated_return in (None, pair[3]):
+            stated_return = pair[3]
+            if pair[2]:
+                cand[-1]["pad_count"] = int(pair[2])
+            if pair[4]:
+                cand[-1]["return_pad_count"] = int(pair[4])
         if not stated_return:
             inline_return = re.search(
                 r",\s*(?:return|ground)(?:\s+net)?\s*[:=]?\s*([A-Za-z_]\w*)\b",
@@ -457,6 +474,9 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
                     raise ValueError(f"L21_RETURN_CONFLICT: {key}")
                 by_name[key]["ground_net"] = f["ground_net"]
                 by_name[key]["ground_evidence"] = f["ground_evidence"]
+                for field in ("pad_count", "return_pad_count"):
+                    if field in f:
+                        by_name[key].setdefault(field, f[field])
             continue
         by_name[key] = dict(f)
     rails = [by_name[k] for k in sorted(by_name)]
@@ -532,12 +552,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         for entry in existing:
             if (isinstance(entry, dict) and entry.get("derived_by") == PROGRAM
-                    and entry.get(_NAME_KEY) == r["rail"]
-                    and entry.get(_GROUND_KEY) != r["ground_net"]):
-                entry[_GROUND_KEY] = r["ground_net"]
-                entry["ground_evidence"] = r["ground_evidence"]
-                entry["ground_status"] = "stated in the source supply row"
-                updated += 1
+                    and entry.get(_NAME_KEY) == r["rail"]):
+                fields = {_GROUND_KEY: r["ground_net"], "ground_evidence": r["ground_evidence"],
+                          "ground_status": "stated in the source supply row"}
+                fields.update({key: r[key] for key in ("pad_count", "return_pad_count") if key in r})
+                if any(entry.get(key) != value for key, value in fields.items()):
+                    entry.update(fields)
+                    updated += 1
 
     added: List[Dict[str, Any]] = []
     for r in powers:
@@ -566,6 +587,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
             entry["ground_status"] = "stated in the source supply row"
+            entry.update({key: r[key] for key in ("pad_count", "return_pad_count") if key in r})
         elif ref_gnd is None:
             entry["ground_status"] = (
                 "no ground rail is stated in the design's own documents; "

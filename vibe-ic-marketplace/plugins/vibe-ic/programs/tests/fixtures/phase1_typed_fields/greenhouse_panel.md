@@ -174,3 +174,23 @@ PANEL_ERRORS reset value: 0x6.
 | clk_panel | 8 MHz nominal (6–10 MHz allowed) | external pad PANEL_CLK |
 | clk_link | up to 2 MHz | externally driven per transaction |
 | clk_lamp | nominal 500 kHz when the lamp carrier is enabled | gated internal clock |
+
+## Panel power rails
+
+| Rail | Voltage |
+| --- | --- |
+| LAMP_PWR (3 pads) / LAMP_RTN (2 pads) | 3.2 V |
+| OTHER_GND | 0 V |
+
+## Lamp voltage classes
+
+| Name | Direction | Width | Description |
+| --- | --- | --- | --- |
+| DRIVE_SELECT | Output | 2 | 3.2 V lamp drivers |
+| DAY_SENSE | Input | 1 | 1.1 V sense input |
+
+## Gate voltage classes
+
+| Class | Gate voltage |
+| --- | --- |
+| MODULATOR | 1.1 V |
