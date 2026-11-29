@@ -198,14 +198,16 @@ def test_memory_geometry_requires_real_markdown_blocks(prefix, suffix, separator
     assert not producer._merge_named_memory_geometry([], {"spec.md": text})
 
 
-def test_source_relative_rail_does_not_remove_legacy_ranges(tmp_path):
+@pytest.mark.parametrize("voltage", ["1.8 V ± 0.1 V", "approximately 1.8 V",
+                                    "approx. 1.8 V", "about 1.8 V", "≈ 1.8 V", "~1.8 V"])
+def test_source_relative_rail_does_not_remove_legacy_nominal_voltage(tmp_path, voltage):
     docs = tmp_path / "input" / "docs"
     docs.mkdir(parents=True)
-    (docs / "spec.md").write_text("""## Supplies
+    (docs / "spec.md").write_text(f"""## Supplies
 
 | Rail | Nominal |
 | --- | --- |
-| VDD | 1.8 V ± 0.1 V |
+| VDD | {voltage} |
 | VOUT | VDD - 200 mV |
 """)
     claims = {row["rail"]: row for row in rails.derive(tmp_path)["rails"]}

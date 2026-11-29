@@ -120,6 +120,7 @@ _SUPPLY_HEADING_RE = re.compile(
 _RAIL_EXPRESSION_RE = re.compile(
     r"(?P<reference>[A-Za-z_]\w*)\s*[+\-−]\s*\d+(?:\.\d+)?\s*(?:mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
+_APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately)\s+|[≈~]\s*)", re.I)
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
 # `IOVDD`; `**VDD_CORE**` -> `VDD_CORE`.
@@ -351,7 +352,8 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                         expression = None
             if expression:
                 got = (None, expression[0])
-            elif not typed_expression_row or _VOLT_RE.match(voltage):
+            elif not typed_expression_row or _VOLT_RE.match(
+                    _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", voltage, count=1)):
                 got = _volts(voltage)
             src_col = vcol
         if got is None and not typed_expression_row:
