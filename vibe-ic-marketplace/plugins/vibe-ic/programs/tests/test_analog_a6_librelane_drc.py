@@ -165,8 +165,7 @@ def test_a_runset_that_graded_nothing_is_not_clean(stub, monkeypatch):
     assert A6.run(_project(stub), "blk", IMAGE, None) == 1
 
 
-@pytest.mark.parametrize("supervised", [False, True])
-def test_a6_image_run_uses_shared_container_launcher(monkeypatch, supervised):
+def test_a6_image_probe_uses_shared_container_supervisor(monkeypatch):
     import librelane_contract as contract
     calls = []
 
@@ -176,14 +175,16 @@ def test_a6_image_run_uses_shared_container_launcher(monkeypatch, supervised):
                                 "stderr": ""})()
 
     monkeypatch.setattr(contract, "run_container", run)
-    result = A6._image_run("img", "python3", ["-c", "print('probe')"], supervised=supervised)
+    result = A6._image_run("img", "python3", ["-c", "print('probe')"])
     assert result.returncode == 0
-    expected = {"supervised": True} if supervised else {"probe_deadline_s": contract.PROBE_DEADLINE_S}
-    assert calls[0][1] == expected
-    assert calls[0][0][:3] == ["docker", "run", "--rm"]
+    cmd, options = calls[0]
+    assert options == {"probe_deadline_s": contract.PROBE_DEADLINE_S}
+    assert cmd[:2] == ["docker", "run"]
+    assert "--rm" in cmd[2:-5]
+    assert cmd[-5:] == ["--entrypoint", "python3", "img", "-c", "print('probe')"]
 
 
-def test_capability_unit_copy_preserves_binary_data_under_supervision(tmp_path,
+def test_capability_unit_copy_preserves_binary_data_under_shared_probe(tmp_path,
                                                                        monkeypatch):
     import librelane_contract as contract
     unit_dir = "/deck/testing/testcases/unit"
