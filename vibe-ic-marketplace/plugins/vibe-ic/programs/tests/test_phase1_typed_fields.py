@@ -527,3 +527,41 @@ def test_declarative_blocks_do_not_create_hdl_instances(tmp_path):
     doc = _emit(tmp_path, producer.gen_l9_integration_spec, LOGICAL_BLOCKS, {})
     assert not doc.get("submodules")
     assert all("module" not in row for row in doc.get("logical_blocks", []))
+
+
+CLOCK_AUTHORITY = """
+## Rejected faster alternative
+
+Primary clock is 48 MHz.
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_meter | 48 MHz | external pad REF_IN |
+
+## Selected clocks
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_meter | 12 MHz | external pad REF_IN |
+| clk_serial | up to 3 MHz | host SCLK pad |
+| clk_valve | 250 kHz | internal oscillator |
+"""
+
+
+def test_clock_domains_use_declared_pad_bindings_and_active_rates(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, CLOCK_AUTHORITY)
+    domains = {row["name"]: row for row in doc["clock_domains"]}
+    assert (domains["clk_meter"]["freq_mhz"], domains["clk_meter"]["source_pin"]) == (12, "REF_IN")
+    assert (domains["clk_serial"]["domain_kind"], domains["clk_serial"]["source_pin"]) == (
+        "primary", "SCLK")
+    assert domains["clk_valve"]["domain_kind"] == "secondary"
+    assert domains["clk_valve"].get("source_pin") is None
+    assert 48 not in {row.get("freq_mhz") for row in doc["clock_domains"]}
+
+
+def test_selected_faster_clock_remains_admitted(tmp_path):
+    revised = CLOCK_AUTHORITY.replace("Rejected faster alternative", "Selected faster clock").split(
+        "## Selected clocks")[0]
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, revised)
+    meter = next(row for row in doc["clock_domains"] if row["name"] == "clk_meter")
+    assert meter["freq_mhz"] == 48

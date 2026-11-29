@@ -45567,7 +45567,14 @@ def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
                 entry["freq_low_mhz"] = float(freq.group("low")) * low_scale
             entry["frequency_text"] = cells[freq_col]
         if source_col is not None and source_col < len(cells) and cells[source_col]:
-            entry["source"] = cells[source_col]
+            source = cells[source_col]
+            entry["source"] = source
+            pin = (re.search(r"\b(?:pad|pin)\s+`?([A-Za-z_]\w*)`?(?:\s|$)", source, re.I)
+                   or re.search(r"(?<!\w)`?([A-Za-z_]\w*)`?\s+(?:pad|pin)\b", source, re.I))
+            if pin:
+                entry.update(source_pin=pin[1], domain_kind="primary")
+            elif re.search(r"\b(?:internal|on[- ]chip)\s+oscillator\b", source, re.I):
+                entry.update(source_pin=None, domain_kind="secondary")
         rows.append(entry)
         existing_names.add(name)
     return rows
@@ -45606,6 +45613,10 @@ def _v1_6_459_extract_md_html_fmax(
         if "|" not in header_line:
             continue
         cells = [c.strip() for c in header_line.strip("| \t").split("|")]
+        if (cells and cells[0].strip(" *`").lower() in _CLOCK_DOMAIN_NAME_HEADERS
+                and not _issue3234_position_is_current(
+                    text, sum(len(line) + 1 for line in lines[:header_idx]))):
+            continue
         domain_rows = _clock_domain_table_rows(
             cells, lines, header_idx, fname, existing_names)
         if domain_rows is not None:
@@ -47014,6 +47025,8 @@ def gen_l8_timing_waveform(project: Path,
             _v1_6_345_excluded += 1
             continue
         for m in _RE_L2_FREQ_LITERAL.finditer(text):
+            if not _issue3234_position_is_current(text, m.start()):
+                continue
             try:
                 low = float(m.group("low"))
             except (TypeError, ValueError):

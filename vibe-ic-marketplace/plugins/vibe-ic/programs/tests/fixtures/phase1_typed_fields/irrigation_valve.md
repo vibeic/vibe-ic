@@ -148,3 +148,15 @@ Validate configuration at START_ZONE:
 | --- | --- | --- | --- |
 | Meter sampler | Collect the pulse count | clk_meter | Meter specification |
 | Valve sequencer | Drive zone changes | clk_valve | Valve timing rules |
+
+## Rejected faster alternative
+
+Primary clock is 48 MHz.
+
+## Selected clocks
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_host | up to 3 MHz | host SCLK pad |
+| clk_meter | 12 MHz | internal oscillator |
+| clk_valve | 250 kHz | internal oscillator |
