@@ -54320,8 +54320,49 @@ def _v1_6_511_emit_instantiation_template(
 
 _MEMORY_DIMENSIONS = r"(\d[\d,]*)\s*[x×]\s*(\d[\d,]*)\s*bits?"
 _NAMED_MEMORY_GEOMETRY = re.compile(
-    r"\b(memory|buffer|RAM|ROM|SRAM|FIFO)\s+`?([A-Za-z_]\w*)`?\s+"
-    r"(?:is|has a capacity of)\s+" + _MEMORY_DIMENSIONS + r"\b", re.I)
+    r"\b(memory|buffer|RAM|ROM|SRAM|FIFO)\s+`?([A-Za-z_]\w*)`?"
+    r"(?:\s*:\s*|\s+(?:is|has a capacity of)\s+)" + _MEMORY_DIMENSIONS + r"\b", re.I)
+
+
+_MEMORY_IMPLEMENTATION_ROW = re.compile(
+    r"^\s*(?:the\s+)?`?([A-Za-z_]\w*)`?\s+implementation\s+(?:is|:)\s*"
+    r"(latch[- ]based|flip[- ]flop[- ]based|(?:compiled\s+)?SRAM|ROM)\b(.*)", re.I)
+
+
+def _bind_memory_read_contracts(memories, extracted):
+    by_name = {}
+    for fname, text in extracted.items():
+        lines = text.splitlines(keepends=True)
+        fenced = _v455_fenced(lines)
+        position = 0
+        for line_no, line in enumerate(lines, 1):
+            match = _MEMORY_IMPLEMENTATION_ROW.match(line)
+            current = (match is not None and not fenced[line_no - 1]
+                       and _issue3234_position_is_current(text, position))
+            position += len(line)
+            if not current:
+                continue
+            entry = {"implementation": match[2].lower().replace("latch based", "latch-based")}
+            if latency := re.search(r"\bread latency(?: of|:| is)?\s+(\d+)\s+(?:clock\s+)?cycles?\b",
+                                    match[3], re.I):
+                entry["read_latency_cycles"] = int(latency[1])
+            if re.search(r"\bregistered read\b", match[3], re.I):
+                entry["read_timing"] = "registered"
+            by_name.setdefault(match[1].casefold(), []).append(
+                (entry, {"source": fname, "line": line_no, "quote": line.strip()}))
+    for memory in memories:
+        rows = by_name.get(str(memory.get("name") or "").casefold(), [])
+        if not rows:
+            continue
+        if any(fields != rows[0][0] for fields, _ in rows[1:]):
+            memory["implementation_conflicts"] = [{**fields, "evidence": evidence}
+                                                  for fields, evidence in rows]
+            continue
+        memory.update(rows[0][0])
+        memory["implementation_evidence"] = [evidence for _, evidence in rows]
+        if (memory["implementation"].startswith(("latch", "flip"))
+                and str(memory.get("type") or "").casefold() == "sram"):
+            memory["type"] = memory.get("kind") or "ram"
 
 
 def _merge_named_memory_geometry(aggregated, extracted):
@@ -54499,6 +54540,7 @@ def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
             if len(aggregated) >= 32:
                 break
     l9["memories"] = _merge_named_memory_geometry(aggregated, extracted)
+    _bind_memory_read_contracts(l9["memories"], extracted)
     # v1.6.441 — for #317 P3 ORGANIC. Provenance slot for rejected
     # bare-keyword rows. Always emitted as a list (empty when no
     # rows were dropped) so consumer gates can distinguish "no

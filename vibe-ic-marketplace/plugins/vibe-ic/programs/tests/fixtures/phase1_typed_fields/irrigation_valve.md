@@ -165,3 +165,12 @@ Primary clock is 48 MHz.
 
 Proposed package: QFN with 24 leads and a 5 × 4 mm body.
 The die has 29 die pads.
+
+## Memory
+
+FIFO zone_queue: 16 × 12 bits.
+The zone_queue implementation is latch-based with a registered read and a read latency of 2 cycles.
+
+```verilog
+reg [11:0] zone_queue [0:15];
+```

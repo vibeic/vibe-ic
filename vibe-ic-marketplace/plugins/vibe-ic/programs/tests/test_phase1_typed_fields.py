@@ -615,3 +615,34 @@ The die has 29 die pads.
 def test_package_free_macro_does_not_gain_package_from_ports(tmp_path):
     doc = _emit(tmp_path, producer.gen_l1_datasheet, PAD_TABLE)
     assert doc["package_info"] is None
+
+
+MEMORY_DECLARATION = """
+## Memory
+
+FIFO zone_queue: 16 × 12 bits.
+The zone_queue implementation is latch-based with a registered read and a read latency of 2 cycles.
+
+```verilog
+reg [11:0] zone_queue [0:15];
+```
+
+## Future alternative
+The zone_queue implementation is compiled SRAM with a read latency of 1 cycle.
+"""
+
+
+def test_memory_implementation_and_latency_come_from_active_declaration(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l9_integration_spec, MEMORY_DECLARATION, {})
+    memory = next(row for row in doc["memories"] if row["name"] == "zone_queue")
+    assert (memory["depth"], memory["width"]) == (16, 12)
+    assert (memory["implementation"], memory["read_latency_cycles"]) == ("latch-based", 2)
+    assert memory["read_timing"] == "registered"
+
+
+def test_disagreeing_memory_geometry_is_still_unresolved(tmp_path):
+    text = MEMORY_DECLARATION.replace("reg [11:0]", "reg [8:0]")
+    doc = _emit(tmp_path, producer.gen_l9_integration_spec, text, {})
+    memory = next(row for row in doc["memories"] if row["name"] == "zone_queue")
+    assert memory["geometry_status"] == "SOURCE_CONFLICT"
+    assert (memory["depth"], memory["width"]) == (None, None)
