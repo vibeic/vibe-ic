@@ -32429,8 +32429,9 @@ def _v1_6_482_lift_reset_value_from_prose_around_registers(
                     break
             if not isinstance(text, str) or not text:
                 continue
-        if "current_value_evidence" in r:
-            # A current-value table does not own a neighboring reset literal.
+        if ("current_value_evidence" in r
+                or any(field.get("reset_value_evidence") for field in r.get("fields") or [])):
+            # Current values and per-field resets do not declare a whole-word reset.
             named_reset = re.compile(
                 rf"\s*(?:[-*]\s+)?`?{re.escape(name)}`?\s+reset(?:\s+value)?"
                 r"\s*[:=]\s*`?([^\s`.]+)`?\.?\s*", re.I)
@@ -36056,6 +36057,7 @@ def gen_l4_regmap(project: Path,
     #
     # Chip-AGNOSTIC: pure structural regex over open-standard RST/
     # MD reset-value vocabulary; no chip-class literal.
+    _bind_named_field_rules(registers, extracted)
     _v1_6_482_lift_reset_value_from_prose_around_registers(
         registers, extracted)
 
@@ -36960,7 +36962,6 @@ def gen_l4_regmap(project: Path,
     # canonical value list. Chip-AGNOSTIC.
     if isinstance(_registers_list, list):
         _bind_register_slice_codes(_registers_list, extracted)
-        _bind_named_field_rules(_registers_list, extracted)
         _v1_6_512_encoding_lifted = (
             _v1_6_512_lift_encoding_for_registers(
                 _registers_list, extracted))

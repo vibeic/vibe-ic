@@ -130,6 +130,11 @@ _RE_UNIT_ONLY = re.compile(r"^\s*(hz|khz|mhz|ghz)\s*$", re.IGNORECASE)
 _RE_NUM_UNIT = re.compile(
     r"(?<![\w.])(\d+(?:\.\d+)?)\s*(hz|khz|mhz|ghz)\b", re.IGNORECASE)
 
+# A limit or conditional value does not declare an unconditional operating period.
+_FREQ_LIMIT_PREFIX = re.compile(
+    r"(?:\b(?:up to|at most|at least|max(?:imum)?|min(?:imum)?)|[<>≤≥])\s*[:=]?\s*$", re.I)
+_FREQ_CONDITIONAL_SUFFIX = re.compile(r"\s*(?:nominal\s+)?(?:when|if)\b", re.I)
+
 #: A cell that parses WHOLE as a number. `0.1-10` / `0.1–10` (a Range
 #: column) deliberately does not match — that is what keeps a range from being
 #: read as the target value.
@@ -194,6 +199,9 @@ def _row_frequencies(cells: Sequence[str]) -> List[Tuple[float, str]]:
     # Shape 1 — number and unit adjacent inside one cell.
     for cell in clean:
         for m in _RE_NUM_UNIT.finditer(cell):
+            if (_FREQ_LIMIT_PREFIX.search(cell[:m.start()])
+                    or _FREQ_CONDITIONAL_SUFFIX.match(cell[m.end():])):
+                continue
             try:
                 val = float(m.group(1))
             except ValueError:
@@ -531,6 +539,11 @@ def _apply(project: Path, derived: Dict[str, Any]) -> Dict[str, Any]:
         for _key in _CLOCK_LIST_KEYS:
             for _rec in (d.get(_key) or []):
                 if not isinstance(_rec, dict):
+                    continue
+                if (_rec.get("extraction_strategy") == "clock_domain_table_row"
+                        and _rec.get("freq_mhz") is None
+                        and (_rec.get("freq_high_mhz") is not None or _rec.get("frequency_condition"))):
+                    _conflict = True
                     continue
                 for _k, _conv in (("freq_mhz", lambda v: float(v)),
                                   ("period_ns", lambda v: 1000.0 / float(v)),

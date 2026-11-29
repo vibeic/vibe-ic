@@ -955,6 +955,8 @@ def test_named_safety_fields_keep_individual_reset_and_delayed_apply(tmp_path):
     doc = _emit(tmp_path, producer.gen_l4_regmap, spec)
     regs = {reg["name"]: {field["field_name"]: field for field in reg["fields"]}
             for reg in doc["registers"] if reg.get("fields")}
+    limit = next(row for row in doc["registers"] if row["name"] == "LAMP_LIMIT")
+    assert limit.get("reset_value") in (None, "unspecified")
     ceiling = regs["LAMP_LIMIT"]["CEILING"]
     lock = regs["LAMP_LIMIT"]["LOCK"]
     assert ceiling["reset_value"] == "0x48"
@@ -1126,3 +1128,26 @@ def test_scoped_lifecycle_rules_stay_on_their_fields_states_and_sequences(tmp_pa
     command = next(row for row in l3["opcodes"] if row["name"] == "SET_BRIGHTNESS")
     sequence, = l12["behavioral_sequences"]
     assert sequence["lifecycle"] == command["lifecycle"]
+
+
+def test_clock_frequency_fill_keeps_upper_only_and_conditional_periods_open(tmp_path):
+    import l8_doc_clock_freq_synth as clock_filler
+
+    spec = """
+## Active clocks
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_steady | 8 MHz | external pad STEADY_CLK |
+| clk_link | up to 2 MHz | externally driven per transaction |
+| clk_lamp | nominal 500 kHz when the lamp carrier is enabled | gated internal clock |
+"""
+    _emit(tmp_path, producer.gen_l8_timing_waveform, spec)
+    clock_filler.main([str(tmp_path), "--apply"])
+    path = tmp_path / "phase1/generated_docs/L8_RTL_CONSTANTS.json"
+    doc = json.loads(path.read_text())
+    domains = {row["name"]: row for row in doc["clock_domains"]}
+    assert domains["clk_steady"]["freq_mhz"] == 8
+    assert not doc.get("clock_mhz")
+    for name in ("clk_link", "clk_lamp"):
+        assert all(domains[name].get(key) is None for key in ("freq_hz", "freq_mhz", "period_ns"))
