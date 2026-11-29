@@ -405,20 +405,18 @@ def _default_lef_roots(proj: Path) -> List[Path]:
     ADJACENT to what its consumer measures, which is the same defect shape as
     running with no call site at all.
 
-    So the consumer's own glob list is the single source of truth, imported
-    rather than copied: a root added there can never silently go unsearched
-    here. `input/pdk` is retained on top of it — the full PDK is a legitimate
-    place to find a hard macro, and `_hard_macros_with_pg` already filters
-    std cells out by CLASS, not by path.
+    The consumer's glob list scopes the default to staged design macro
+    views. A vendor library under input/pdk is a catalog, so its presence
+    alone declares no rail for the design.
     """
-    roots: List[Path] = [proj / "input" / "pdk"]
+    roots: List[Path] = []
     try:
         from l21_macro_supply_rail_declared_check import (
             _MACRO_LEF_GLOBS as _consumer_globs)
     except Exception:                                       # noqa: BLE001
         # Never let the producer die because the consumer moved; fall back to
         # the historical default rather than searching nothing.
-        return roots + [proj / "input" / "pdk_local"]
+        return [proj / "input" / "pdk_local"]
     for pat in _consumer_globs:
         # "input/macros/**/*.lef" -> the "input/macros" root; rglob in
         # _collect_macros already supplies the recursion.

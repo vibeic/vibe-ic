@@ -68,22 +68,18 @@ requirements, or grant design decisions that the source leaves open.
 
 ## Workflow
 
-### Step 1 — run the deterministic gate
+### Step 1 — read the Phase 1 extraction coverage report
 
-Compare each source requirement with its owning generated field and downstream consumer. Preserve its meaning, units, bounds and authority; missing or misclassified content remains open extraction work.
+Open `<project>/reports/phase1/extraction_coverage_report.json`, written by the
+Phase 1 document runner. Use its literal-coverage counts and available samples
+to locate candidate omissions. Record the report as `NOT_MEASURED` if it is
+unavailable.
 
-Reads:
-* `<project>/input_doc/*.txt` (preferred) and
-  `<project>/input/docs/*.txt` (fallback)
-* `<project>/generated_docs/L*.json`
+### Step 2 — compare the source with the owning fields and consumers
 
-Writes `<project>/reports/phase1_input_vs_generated_completeness.json`
-with per-doc `{distinct, captured, captured_pct, missing_sample}`.
-
-### Step 2 — AI semantic review per flagged doc
-
-For every doc with `verdict ∈ {FAIL, WARN}`, OR every doc whose
-`captured_pct < 0.95`:
+Prioritize the documents and facts flagged by the report. Review the admitted
+source against the generated fields, including facts the literal scan credited.
+Preserve meaning, units, bounds and authority.
 
 1. **Read the source doc** end-to-end. Identify every:
    - numeric+unit value (timing, voltage, current, frequency)
@@ -93,8 +89,9 @@ For every doc with `verdict ∈ {FAIL, WARN}`, OR every doc whose
    - command name / response code
    - test scenario / mode
    - structured table row
-2. **Grep generated_docs/** for each fact (substring match across
-   all L*.json). Mark each as **present** or **missing**.
+2. **Check the owning field** for each fact. Verify that the downstream
+   consumer can use the captured value. Mark missing or misclassified facts
+   as open extraction work.
 3. **Classify each missing fact**:
    - **Real factual content** (a value the chip needs) → must
      land in an L doc. Pick the right L layer:
@@ -211,11 +208,11 @@ Write `<project>/reports/phase1_completeness_deep_review.md` with:
 # Phase 1 Completeness Deep Review
 
 **Verdict**: PASS / WARN / FAIL / INCOMPLETE
-**Deterministic gate verdict (before AI patch)**: <verdict>
-**Deterministic gate verdict (after AI patch)**:  <verdict>
+**Extraction coverage before review**: <counts and report path, or NOT_MEASURED>
+**Extraction coverage after review**: <counts and report path, or NOT_MEASURED>
 
 ## Docs reviewed
-- <doc_name>: <captured_pct_before> → <captured_pct_after>
+- <doc_name>: <owning fields checked and remaining omissions>
 - ...
 
 ## AI patches applied
@@ -249,9 +246,8 @@ Write `<project>/reports/phase1_completeness_deep_review.md` with:
 
 * It does not invent values. Every documentary sidecar addition
   must be traceable to a real admitted input source.
-* It does not waive the deterministic gate. If after AI patches
-  the deterministic gate is still FAIL, the project is FAIL —
-  AI cannot waive its way to PASS.
+* A failing native extraction check stays FAIL after AI review until a rerun
+  meets its original limit.
 * It does not modify input docs.
 * It does not touch `extraction_patterns.json` (that belongs to
   `phase1_coverage_report_gen`) or directly edit generated L documents;

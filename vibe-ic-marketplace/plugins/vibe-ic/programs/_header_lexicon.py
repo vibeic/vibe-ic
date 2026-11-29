@@ -48,6 +48,8 @@ _NAME = {
     # English single-word + multi-word.
     "signal", "signals", "port", "ports", "pin", "pins", "name",
     "port name", "signal name", "pin name",
+    # A chip-level pad list names its rows `Pad`.
+    "pad", "pads", "pad name",
     "port group", "pin group", "signal group", "port groups",
     # v0.3.4 — #491 R4: sub-port family (group-detail tables headed
     # `Sub-port | ...` under a port-group row).

@@ -667,21 +667,24 @@ def detect_ic_class(project_dir: Path,
     WAIVE target, structured-field minimums, no-protocol N/A escapes)
     between enforced and N/A on the SAME project. `refresh=True` forces a
     re-inference AND re-persists (the runner's detect step uses it so the
-    persisted truth is the run's own detection). An `unknown` inference is
-    never persisted (fail-closed must stay re-inferable once docs land).
+    persisted truth is the run's own detection). An `unknown` inference
+    stays re-inferable. A refresh that finds new register control replaces
+    the old profile even when no specific mixed-signal class applies.
     """
     project = Path(project_dir)
     persisted = project / "reports" / "ic_class.json"
     if not refresh and persisted.is_file():
         try:
             d = json.loads(persisted.read_text())
-            if isinstance(d, dict) and d.get("ic_class"):
+            if isinstance(d, dict) and d.get("ic_class") not in (None, "", "unknown"):
                 return d
         except (OSError, ValueError):
             pass  # unreadable persistence → fall through to inference
     profile = _detect_ic_class_infer(project)
-    if project.is_dir() and profile.get("ic_class") not in (None, "",
-                                                            "unknown"):
+    classified = profile.get("ic_class") not in (None, "", "unknown")
+    register_control_refresh = (refresh and persisted.is_file() and profile["is_mixed_signal"]
+                                and profile["has_register_map"])
+    if project.is_dir() and (classified or register_control_refresh):
         try:
             persisted.parent.mkdir(parents=True, exist_ok=True)
             persisted.write_text(
@@ -730,6 +733,7 @@ def _detect_ic_class_infer(project_dir: Path) -> Dict[str, Any]:
         "has_lab_calibration": False,
         "has_analog": False,
         "has_fsm": False,
+        "has_register_map": False,
         "is_pure_analog": False,
         "is_pure_digital": False,
         "is_mixed_signal": False,
@@ -771,6 +775,14 @@ def _detect_ic_class_infer(project_dir: Path) -> Dict[str, Any]:
         _l5_has_analog(l5) or _l1_declares_analog_class(l1)
     )
     profile["has_fsm"] = _l6_has_fsm(l6)
+    registers = (l4 or {}).get("registers") or []
+    profile["has_register_map"] = any(
+        isinstance(row, dict) and row.get("name") not in (None, "", "__TODO__")
+        and (type(row.get("address_int")) is int
+             or re.fullmatch(r"0x[0-9a-f]+", str(row.get("address") or ""), re.I))
+        for row in registers)
+    has_digital_control = (profile["has_command_protocol"] or profile["has_fsm"]
+                           or profile["has_register_map"])
 
     raw_proto = _l2_protocol_type(l2)
     l3_phys = _l3_physical_layer_text(l3)
@@ -781,16 +793,15 @@ def _detect_ic_class_infer(project_dir: Path) -> Dict[str, Any]:
     # Mixed-signal inference
     profile["is_mixed_signal"] = (
         profile["has_analog"] and
-        (profile["has_command_protocol"] or profile["has_fsm"])
+        has_digital_control
     )
     profile["is_pure_analog"] = (
         profile["has_analog"]
-        and not profile["has_command_protocol"]
-        and not profile["has_fsm"]
+        and not has_digital_control
     )
     profile["is_pure_digital"] = (
         not profile["has_analog"]
-        and (profile["has_command_protocol"] or profile["has_fsm"])
+        and has_digital_control
     )
 
     # Class assignment
@@ -992,6 +1003,8 @@ def _detect_ic_class_infer(project_dir: Path) -> Dict[str, Any]:
 
     profile["ic_class"] = "unknown"
     profile["decisive_evidence"] = (
+        "analog blocks and an addressable register map require digital control; "
+        "no more specific class matched" if profile["is_mixed_signal"] and profile["has_register_map"] else
         "no classification branch matched → unknown (fail-closed)")
     return profile
 

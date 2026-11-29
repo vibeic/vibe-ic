@@ -122,6 +122,7 @@ import json
 import re
 import shutil
 import subprocess
+from time import time_ns
 import sys
 from collections import Counter
 from dataclasses import dataclass, field, asdict
@@ -1514,6 +1515,27 @@ def _i454_signal_column(row_line, hex_token):
         if idx >= 0:
             return row_line[idx + len(tok):].lstrip(" \t|,")
     return ""
+
+
+_REGISTER_TABLE_ADDRESS_HEADERS = _hlex.tokens_for("address") - {
+    "number", "num", "csr num", "csr number", "編號", "编号"}
+
+
+def _row_in_register_table(text, pos):
+    """True when ``pos`` lies in a pipe-table row whose table header has an
+    address column and no opcode column. Such a table is a register map: a
+    hex value in one of its cells (an error code, a reset value) is not a
+    command encoding."""
+    lines = text[:text.find("\n", pos) if "\n" in text[pos:] else len(text)
+                 ].split("\n")
+    i = len(lines) - 1
+    if not lines[i].lstrip().startswith("|"):
+        return False
+    while i > 0 and lines[i - 1].lstrip().startswith("|"):
+        i -= 1
+    header = {c.strip(" *`").lower() for c in lines[i].strip().strip("|").split("|")}
+    return bool(header & _REGISTER_TABLE_ADDRESS_HEADERS) and not (
+        header & _hlex.tokens_for("opcode"))
 
 
 def _i454_non_command_row_reason(row_line, hex_token):
@@ -5208,6 +5230,9 @@ class _PinTableRoles(TypedDict, total=False):
     group: int
     package_pins: Tuple[int, ...]
     package_grouping: bool
+    voltage_class: int
+    reset_state: int
+    pad_list: bool
 
 
 def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
@@ -5232,6 +5257,14 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
             roles["description"] = i
     if "name" not in roles or "direction" not in roles:
         return None
+    if cells[roles["name"]].strip(" *`").lower() in {"pad", "pads", "pad name"}:
+        for i, raw in enumerate(cells):
+            title = raw.strip(" *`").lower()
+            if title in {"voltage", "voltage class"}:
+                roles.setdefault("voltage_class", i)
+            elif title in {"reset", "reset state"}:
+                roles.setdefault("reset_state", i)
+        roles["pad_list"] = "voltage_class" in roles or "reset_state" in roles
     # With an explicit direction column, Type names the payload rather than
     # repeating input/output. Preserve legacy Type-as-direction tables.
     explicit_direction = next((i for i, raw in enumerate(cells)
@@ -5498,7 +5531,9 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             ):
                 continue
             dir_full = _DIR_ABBR_TO_FULL.get(raw_dir)
-            if dir_full not in {"input", "output", "inout"}:
+            if roles.get("pad_list") and raw_dir in {"power", "ground"}:
+                dir_full = raw_dir
+            if dir_full is None:
                 # The direction cell is not a real direction keyword
                 # (e.g. the "Type"-column header matched but its body
                 # holds `Clock` / `Data`). Skip — never emit a row with
@@ -5541,6 +5576,12 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                     "type_ref": ((cells[type_i] or "").strip(" *`").strip()
                                  if type_i is not None and type_i < len(cells) else None),
                     "description": desc_arg,
+                    "pad_list": roles.get("pad_list", False),
+                    "pad_attributes": {
+                        key: cells[roles[key]].strip(" *`")
+                        for key in ("voltage_class", "reset_state")
+                        if key in roles and roles[key] < len(cells)
+                        and cells[roles[key]].strip(" *`")},
                     "source_row": " | ".join(cells)[:120],
                     "_width_declared": width_i is not None,
                     "_package_pin": {
@@ -8106,6 +8147,7 @@ def extract_text_pipeline(project: Path,
     _RASTER_EXT = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif")
 
     out: Dict[str, str] = {}
+    active_targets = set()
     skipped: List[Dict[str, str]] = []
 
     for f in sorted(src_dir.rglob("*")):
@@ -8155,6 +8197,7 @@ def extract_text_pipeline(project: Path,
             try:
                 out[stem_out + (suf or "")] = target.read_text(
                     encoding="utf-8", errors="ignore")
+                active_targets.add(target)
             except Exception:
                 pass
             continue
@@ -8204,6 +8247,7 @@ def extract_text_pipeline(project: Path,
         # Use the encoded stem + original suffix as the map key so
         # downstream provenance citations are unambiguous.
         out[stem_out + (suf or "")] = text
+        active_targets.add(target)
 
     # v1.6.446 — for #315 R2 ORGANIC. Physical-distinct, byte-identical
     # README files (common multi-IP / open-source layout: chip-root
@@ -8656,11 +8700,23 @@ def extract_text_pipeline(project: Path,
         target = dst_dir / disk_name
         try:
             target.write_text(chip_text, encoding="utf-8")
+            active_targets.add(target)
         except Exception as e:
             print(f"[WARN] failed to persist chip-root doc "
                   f"{chip_key!r} → {target}: {e}",
                   file=sys.stderr)
             continue
+
+    # Force extraction is a reconciliation with the admitted source set.
+    # Retain old derivatives outside the active reader's directory.
+    if force:
+        retired = sorted(path for path in dst_dir.glob("*.txt")
+                         if path.is_file() and path not in active_targets)
+        if retired:
+            archive = dst_dir.parent / "archive" / f"input_doc-{time_ns()}"
+            archive.mkdir(parents=True)
+            for path in retired:
+                path.rename(archive / path.name)
 
     # Emit the skip log. Empty list = clean run; non-empty = audit
     # surface for what was visited but not extracted.
@@ -14479,10 +14535,36 @@ def _typed_block_multiplicity_refusal(typed: Dict[str, Dict[str, Any]],
 
 def _apply_typed_block_multiplicity(blocks: List[Dict[str, Any]],
                                     typed: Dict[str, Dict[str, Any]],
-                                    extracted: Optional[Dict[str, str]] = None) -> None:
+                                    extracted: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """A typed count the document does not contradict is an explicit count."""
     by_name = {blk.get("name"): blk for blk in blocks if isinstance(blk, dict)}
-    declared = _declared_analog_blocks(extracted) if typed else {}
+    declared = _declared_analog_blocks(extracted or {})
+    refusals = []
+    for name, row in declared.items():
+        if name in typed:
+            continue
+        count = row["count"]
+        reason = row.get("invalid")
+        if row.get("conflict"):
+            reason = "conflicting block declarations"
+        elif count != len(row["instances"]):
+            reason = reason or "declared count does not equal the number of instances"
+        block = by_name.get(name)
+        if block is not None and (block.get("type") != row["type"]
+                                  or block.get("count") not in (None, count)):
+            reason = reason or "block name has incompatible declarations"
+        if reason:
+            refusals.append({"name": name, "reason": reason, "evidence": row["evidence"]})
+            continue
+        if block is None:
+            block = {"name": name, "type": row["type"]}
+            blocks.append(block)
+        block.update(count=count, multiplicity=count, instances=row["instances"],
+                     multiplicity_evidence={"count": count, "low_confidence": False,
+                                            "declaration": row["evidence"]},
+                     evidence=f"{row['evidence']['doc']}:{row['evidence']['line']}")
+        if row["spec"] is not None or not block.get("spec"):
+            block.update(spec=row["spec"], low_confidence=row["spec"] is None)
     for name, answer in typed.items():
         blk = by_name.get(name)
         if blk is None and name in declared:
@@ -14509,6 +14591,7 @@ def _apply_typed_block_multiplicity(blocks: List[Dict[str, Any]],
             "count": count, "low_confidence": False,
             "typed_answer": {"answer": f"answers.{TYPED_BLOCK_MULTIPLICITY_KEY}.{name}",
                              "citation": answer["citation"]}}
+    return refusals
 
 
 def _v466_apply_spurious_block_guard(blocks, extracted, ic_name):
@@ -15650,7 +15733,7 @@ def _is_real_port_token(tok, l1_chip_name=None, pin=None):
     _has_port_table_provenance = _v2060_record_declares_a_port_table(_pin)
     _dir = str(_pin.get("mode") or _pin.get("direction") or "").strip().lower()
     _has_functional_dir = _dir in ("input", "output", "inout", "in", "out")
-    if up in _POWER_RAIL_TOKENS and not _has_functional_dir:
+    if up in _POWER_RAIL_TOKENS and not (_has_functional_dir or _pin.get("declared_pad")):
         return False
     if up in _NON_PORT_NARRATIVE_TOKENS and not _has_port_table_provenance:
         return False
@@ -22608,6 +22691,8 @@ def gen_l1_datasheet(project: Path,
                  optional: Optional[bool] = None,
                  interface_metadata: Optional[Dict[str, Any]] = None,
                  type_ref: Optional[str] = None,
+                 pad_attributes: Optional[Dict[str, str]] = None,
+                 pad_list: bool = False,
                  ) -> None:
         """v1.6.248 — shared pin-emit helper. Used by the legacy
         `input|output|inout` keyword scan AND the new RST grid /
@@ -22668,7 +22753,7 @@ def gen_l1_datasheet(project: Path,
         if not _is_real_port_token(
                 name, ic_name,
                 pin={"extraction_strategy": extraction_strategy,
-                     "mode": mode}):
+                     "mode": mode, "declared_pad": pad_list}):
             return
         # v1.6.337 — for #235 P3 ORGANIC. Use the gated helper so
         # io_standard is None (and `no_io_standard_in_input=true`)
@@ -22728,6 +22813,9 @@ def gen_l1_datasheet(project: Path,
         # from the RTL top as advisory, not FAIL.
         if optional:
             entry["optional"] = True
+        entry.update(pad_attributes or {})
+        if pad_list:
+            entry["declared_pad"] = True
         if interface_metadata and mode == "interface":
             entry.update({key: interface_metadata.get(key)
                           for key in _REQ_RSP_INTERFACE_FIELDS})
@@ -22743,6 +22831,9 @@ def gen_l1_datasheet(project: Path,
         prev = pins[existing_idx]
         new_score = _port_entry_score(entry)
         prev_score = _port_entry_score(prev)
+        if bool(entry.get("declared_pad")) != bool(prev.get("declared_pad")):
+            pins[existing_idx] = entry if entry.get("declared_pad") else prev
+            return
         if _is_req_rsp_interface(entry) != _is_req_rsp_interface(prev):
             # A logical bundle must not inherit a physical interpretation
             # from a less-specific keyword/bullet extractor of the same row.
@@ -22753,7 +22844,8 @@ def gen_l1_datasheet(project: Path,
                 new_score = max(new_score, prev_score + 1)
             winner, loser = (entry, prev) if new_score > prev_score else (prev, entry)
         for k in ("width", "msb", "lsb", "width_symbolic",
-                  "description", "io_standard", "type_ref"):
+                  "description", "io_standard", "type_ref",
+                  "voltage_class", "reset_state"):
             if _is_req_rsp_interface(winner) and k != "description":
                 continue
             if winner.get(k) in (None, "", "see datasheet") \
@@ -23090,6 +23182,8 @@ def gen_l1_datasheet(project: Path,
                 source_row=_row_v032.get("source_row") or "",
                 optional=_row_v032.get("optional"),
                 type_ref=_row_v032.get("type_ref"),
+                pad_attributes=_row_v032.get("pad_attributes"),
+                pad_list=_row_v032.get("pad_list", False),
             )
             if len(ev) < 24:
                 ev.append({
@@ -23678,6 +23772,7 @@ def gen_l1_datasheet(project: Path,
     # didn't mention a package keyword and had no pins. That dict
     # was identical across all such projects (cross-IC fingerprint
     # match). Emit None when no real package info was extracted.
+    declared_pads = [pin for pin in pins if pin.get("declared_pad")]
     inferred_pkg = _infer_package(extracted)
     # v1.6.340 — for #237 P1. Honor "see datasheet" sentinel regardless of
     # whether L9.top_ports list is non-empty. RTL top_ports are an L9
@@ -23695,7 +23790,7 @@ def gen_l1_datasheet(project: Path,
         _v1_6_340_no_package_in_input = True
     else:
         package_info = {"package_type": inferred_pkg,
-                        "pin_count": len(pins),
+                        "pin_count": len(declared_pads or pins),
                         "evidence": "input/docs/"}
 
     # v1.6.105 — for #37. Drop the "see datasheet" placeholder string
@@ -23914,6 +24009,9 @@ def gen_l1_datasheet(project: Path,
     pins = _v455_sanitize_and_merge_pins(
         pins, extracted, ic_name,
         register_exclusions_out=_v2090_register_exclusions)
+
+    if declared_pads:
+        pins = [pin for pin in pins if pin.get("declared_pad")]
 
     from _pin_interface_conditions import project_pin_conditions
     project_pin_conditions(pins, condition_sources, _ELECTRICAL_UNITS | _TIMING_UNITS)
@@ -26429,6 +26527,83 @@ def _reflect_crc_poly(poly_hex: Optional[str]) -> Optional[str]:
         return None
 
 
+_EXPLICIT_COMMAND_OPCODE = re.compile(
+    r"(?<![\w.])`?(?P<name>[A-Z][A-Z0-9_]+)`?\s*\(\s*(?i:opcode)"
+    r"\s*[:=]?\s*`?(?P<hex>0[xX][0-9A-Fa-f]{1,2})`?\s*\)")
+_REQUEST_OPCODE = re.compile(r"\bopcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
+_RESPONSE_OPCODE = re.compile(r"\bresponse\s+opcode\s*[:=]?\s*`?(0x[0-9a-f]{1,2})\b", re.I)
+
+
+def _declared_command_opcodes(extracted):
+    for fname, text in extracted.items():
+        if _v1_6_558_is_image_derived_source(fname):
+            continue
+        lines = (text or "").splitlines()
+        fenced = _v455_fenced(lines)
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for index, line in enumerate(lines):
+            if fenced[index] or "|" in line:
+                continue
+            for match in _EXPLICIT_COMMAND_OPCODE.finditer(line):
+                yield match["name"], match["hex"], None, f"{source}:line {index + 1}"
+        for index, row in _declared_pipe_rows(lines, fenced):
+            name = row.get("command") or row.get("command name") or row.get("mnemonic")
+            if not name:
+                continue
+            inline = _EXPLICIT_COMMAND_OPCODE.fullmatch(name)
+            if inline:
+                name = inline["name"]
+            elif not re.fullmatch(r"[A-Za-z_]\w*", name):
+                continue
+            body = " ".join(value for key, value in row.items()
+                            if key in {"command", "description", "request", "encoding", "response"})
+            response = _RESPONSE_OPCODE.search(body)
+            request = _REQUEST_OPCODE.search(_RESPONSE_OPCODE.sub("", body))
+            key = row.get("opcode") or (inline["hex"] if inline else request[1] if request else None)
+            if key and re.fullmatch(r"0x[0-9a-f]{1,2}", key, re.I):
+                yield name.upper(), key, response[1] if response else None, f"{source}:line {index + 1}"
+
+
+def _declared_packet_formats(extracted, opcodes):
+    names = {op["name"] for op in opcodes if op.get("name")}
+    formats = []
+    for fname, text in extracted.items():
+        lines = (text or "").splitlines()
+        fenced = _v455_fenced(lines)
+        tables = dict(_declared_pipe_rows(lines, fenced))
+        headers = [i for i, line in enumerate(lines)
+                   if not fenced[i] and re.match(r"^\s*#{1,6}\s+", line)]
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for start, end in zip(headers, headers[1:] + [len(lines)]):
+            if not re.search(r"\b(?:block|packet|frame)\b", lines[start], re.I):
+                continue
+            section = "\n".join(lines[i] for i in range(start, end) if not fenced[i])
+            mentioned = set(re.findall(r"\b[A-Za-z_]\w*\b", section)) & names
+            if len(mentioned) != 1:
+                continue
+            fields = []
+            for index in range(start + 1, end):
+                row = tables.get(index, {})
+                name = row.get("field")
+                size = row.get("bytes") or row.get("byte count")
+                if name and size and re.fullmatch(r"\d+(?:,\d{3})*", size):
+                    fields.append({"name": name, "bytes": int(size.replace(",", "")),
+                                   "evidence": {"doc": source, "line": index + 1}})
+            if not fields:
+                continue
+            packet = {"command": next(iter(mentioned)), "fields": fields,
+                      "evidence": {"doc": source, "line": start + 1}}
+            total = re.search(r"\btotal (?:block |packet |frame )?size\s*(?:is|:|=)\s*"
+                              r"(\d+(?:,\d{3})*)\s+bytes?\b", section, re.I)
+            if total:
+                packet["total_bytes"] = int(total[1].replace(",", ""))
+            order = re.search(r"\b(least|most) significant byte first\b", section, re.I)
+            if order:
+                packet["word_byte_order"] = "little_endian" if order[1].lower() == "least" else "big_endian"
+            formats.append(packet)
+    return formats
+
+
 def gen_l3_cmd_protocol(project: Path,
                         extracted: Dict[str, str],
                         l2: dict) -> LDocResult:
@@ -26475,7 +26650,7 @@ def gen_l3_cmd_protocol(project: Path,
     # heading (optional `#` markdown prefix). Body-text mentions
     # in the middle of a sentence no longer trigger the gate.
     _opcode_table_heading_re = re.compile(
-        r"(?im)^\s*#*\s*(opcode|command)\s+(table|set|map)\s*$"
+        r"(?im)^\s*#*\s*(?:\d+(?:\.\d+)*\.?\s+)?(?:(?:opcode|command)\s+(?:table|set|map)|commands|opcodes)\s*$"
     )
     opcode_table_evidence = any(
         _opcode_table_heading_re.search(body or "")
@@ -26727,6 +26902,8 @@ def gen_l3_cmd_protocol(project: Path,
                 _row_line = text[_row_start:
                                  _row_end if _row_end != -1 else None]
                 _refuse = _i454_non_command_row_reason(_row_line, hex_b)
+                if not _refuse and _row_in_register_table(text, m.start()):
+                    _refuse = "register_table_row"
                 if _refuse:
                     non_command_row_refusals.append({
                         "hex": key,
@@ -26738,13 +26915,29 @@ def gen_l3_cmd_protocol(project: Path,
                 opcodes.append({
                     "hex": key, "name": name,
                     "rx_len": "var", "tx_len": "var",
-                    "response_opcode_hex": f"0x{(int(hex_b,16)+1):02X}",
+                    # The row states a request encoding only; a response
+                    # opcode exists only where a document states one.
+                    "response_opcode_hex": None,
                     "pre_wake_allowed": name.startswith("GET_ID"),
                     "evidence": f"input/docs/{fname}",
                 })
                 if len(ev) < 18:
                     ev.append({"literal": f"{key} {name}",
                                "label": "opcode declaration"})
+
+    for name, literal, response, source in _declared_command_opcodes(extracted):
+        key = f"0x{int(literal, 16):02X}"
+        if key in seen_opcodes:
+            for op in opcodes:
+                if response and op["hex"] == key and op["name"] == name:
+                    op["response_opcode_hex"] = f"0x{int(response, 16):02X}"
+            continue
+        seen_opcodes.add(key)
+        opcodes.append({
+            "hex": key, "name": name, "rx_len": "var", "tx_len": "var",
+            "response_opcode_hex": f"0x{int(response, 16):02X}" if response else None,
+            "pre_wake_allowed": False, "evidence": source,
+        })
 
     # Strategy 3 (v1.6.115 / #36 Bug 8): SD-spec CMD table picker.
     # Lines like ``CMD0 - Reset`` / ``ACMD41 - SD_SEND_OP_COND`` /
@@ -27313,7 +27506,9 @@ def gen_l3_cmd_protocol(project: Path,
             tx_n = int(tx_len_v) if isinstance(tx_len_v, int) else None
         except Exception:
             tx_n = None
-        if tx_n and tx_n >= 2:
+        if rsp is None:
+            tmpl = []
+        elif tx_n and tx_n >= 2:
             tmpl = [{"byte_offset": 0,
                      "value": rsp,
                      "description": "response opcode echo"}]
@@ -27414,11 +27609,13 @@ def gen_l3_cmd_protocol(project: Path,
     no_payload_semantics_in_input = _flag_no_X_in_input(
         payload_semantics_extracted, evidence, "payload_semantics")
 
+    packet_formats = _declared_packet_formats(extracted, enriched_opcodes)
     content = {
         "schema_version": 2,
         "doc_class": "cmd_protocol",
         "ic_name": ic_name,
         "opcodes": enriched_opcodes,
+        **({"packet_formats": packet_formats} if packet_formats else {}),
         "no_opcodes_in_input": no_opcodes_in_input,
         # v1.6.130 (#51 Fix 1) — placeholder-content visibility.
         "placeholder_opcode_count": placeholder_opcode_count,
@@ -33971,6 +34168,54 @@ def _g19_post_emit_backfill_register_offsets(project: Path) -> None:
         pass
 
 
+_REGISTER_ACCESS_RESET = re.compile(
+    r"\s*(?:every|all)\s+`?([A-Za-z/]+)`?\s+(?:fields?|registers?)\s+"
+    r"resets?\s+to\s+`?0(?:x0+)?`?\.?\s*", re.I)
+
+
+def _bind_register_table_sources(registers, extracted):
+    """Keep conflicting summary declarations visible after register deduplication."""
+    claims = {}
+    resets = {}
+    for fname, text in extracted.items():
+        lines = (text or "").splitlines()
+        fenced = _v455_fenced(lines)
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for index, line in enumerate(lines):
+            match = _REGISTER_ACCESS_RESET.fullmatch(line)
+            if match and not fenced[index]:
+                resets[(source, match[1].upper())] = index + 1
+        for index, row in _declared_pipe_rows(lines, fenced):
+            address = row.get("address") or row.get("offset") or row.get("addr")
+            name = row.get("register") or row.get("name") or row.get("register name")
+            access = row.get("access") or row.get("r/w")
+            if not name or not access or not re.fullmatch(r"0x[0-9a-f]+", address or "", re.I):
+                continue
+            claims.setdefault((int(address, 16), name), []).append({
+                "evidence": source, "line": index + 1, "access": access.upper(),
+                "description": row.get("fields") or row.get("description") or "",
+                "default": row.get("reset value") or row.get("reset") or row.get("default") or "",
+            })
+    for entry in registers:
+        source = entry.get("evidence")
+        access = entry.get("access")
+        rows = claims.get((entry.get("address_int"), entry.get("name")), [])
+        owner = next((row for row in rows if row["evidence"] == source), None)
+        if owner:
+            conflicts = [row for row in rows if row["evidence"] != source
+                         and any(owner[k] and row[k] and owner[k] != row[k]
+                                 for k in ("access", "description", "default"))]
+            if conflicts:
+                entry["source_conflicts"] = conflicts
+        line = resets.get((source, access))
+        if (line and not entry.get("default") and not entry.get("source_conflicts")
+                and entry.get("reset_value") in (None, "", "unspecified")
+                and all(field.get("access") in (None, "", access)
+                        for field in entry.get("fields") or [])):
+            entry["default"] = entry["reset_value"] = "0"
+            entry["reset_value_source"] = f"{source}:{line}"
+
+
 def gen_l4_regmap(project: Path,
                   extracted: Dict[str, str]) -> LDocResult:
     """L4: register / OTP layout + IP macro reference.
@@ -34281,18 +34526,18 @@ def gen_l4_regmap(project: Path,
             # fall through to the flat-row path (would duplicate).
             return
         key = f"{addr}:{name}:{bits}" if bits else f"{addr}:{name}"
-        if key in seen_register_names:
-            return
-        seen_register_names.add(key)
         entry: Dict[str, Any] = {
             "address": addr,
             "address_int": int(addr, 16) if addr.startswith("0x") else None,
             "name": name,
             "access": access.upper().replace("\\", "/"),
             "default": default or "",
-            "description": desc.strip()[:200],
+            "description": desc.strip(),
             "evidence": f"input/docs/{fname}",
         }
+        if key in seen_register_names:
+            return
+        seen_register_names.add(key)
         if bits:
             entry["bits"] = bits
         registers.append(entry)
@@ -35136,8 +35381,11 @@ def gen_l4_regmap(project: Path,
 
     # Explicit same-source name/address bit tables precede the lossy
     # WHOLE_REG fallback; existing richer producer fields remain authoritative.
-    from _named_register_fields import attach_named_fields
+    from _named_register_fields import attach_cell_fields, attach_named_fields, cell_enumeration
     attach_named_fields(registers, extracted)
+    attach_cell_fields(registers)
+
+    _bind_register_table_sources(registers, extracted)
 
     # v1.6.278 — for #134 round-4 ORGANIC field-agent counter-evidence.
     # Summary-table-only WHOLE_REG promotion. Many registers on real RV
@@ -35178,6 +35426,9 @@ def gen_l4_regmap(project: Path,
         )
         if whole is None:
             continue
+        values = cell_enumeration(desc or "")
+        if values:
+            whole["enumerated_values"] = values
         r["fields"] = [whole]
 
     # v1.6.481 — for #346 P3 ORGANIC. Register-level access inheritance
@@ -38781,10 +39032,10 @@ def gen_l5_adi_spec(project: Path,
     # real spec table is never mistaken for a product-name hallucination.
     _v466_spurious = _v466_apply_spurious_block_guard(
         blocks, extracted, ic_name)
-    _apply_typed_block_multiplicity(blocks, typed, extracted)
-    if typed:
-        _typed_names = {blk.get("name") for blk in blocks if isinstance(blk, dict)}
-        _v466_spurious = [blk for blk in _v466_spurious if blk.get("name") not in _typed_names]
+    declared_block_refusals = _apply_typed_block_multiplicity(blocks, typed, extracted)
+    if blocks:
+        admitted_names = {blk.get("name") for blk in blocks if isinstance(blk, dict)}
+        _v466_spurious = [blk for blk in _v466_spurious if blk.get("name") not in admitted_names]
         _no_analog_flag = False
     # Strip the #466 private bookkeeping keys before serialisation.
     _v466_strip_internal_fields(blocks)
@@ -38833,6 +39084,8 @@ def gen_l5_adi_spec(project: Path,
             "source_documents": [f"input/docs/{f}" for f in
                                  sorted(extracted.keys())],
         }
+        if declared_block_refusals:
+            content["declared_analog_block_refusals"] = declared_block_refusals
         # Empty evidence: keyword evidence on a no-analog project is the
         # shared-blob vector this skeleton exists to eliminate.
         return _write_l_doc(project, "L5_ADI_SPEC", content, {})
@@ -38859,6 +39112,8 @@ def gen_l5_adi_spec(project: Path,
         "electrical_specs": elec_specs,
         "design_parameters": design_parameters,
     }
+    if declared_block_refusals:
+        content["declared_analog_block_refusals"] = declared_block_refusals
     if _v613_adi_present:
         content["signaling_summary"] = (
             "Mixed-signal data converter: analog conversion core with a digital "
@@ -40981,6 +41236,26 @@ def gen_l6_control_logic(project: Path,
                               f"{len(_members)} state(s), bound to "
                               f"{', '.join(_mach.get('state_signals') or [])}"),
                 })
+
+    regmap = _try_load_l_doc(project, "L4_REGMAP") or {}
+    for register in regmap.get("registers") or []:
+        name = register.get("name") or ""
+        if not re.search(r"(?:^|_)STATE(?:_|$)", name, re.I) or register.get("source_conflicts"):
+            continue
+        for field in register.get("fields") or []:
+            values = field.get("enumerated_values") or []
+            if not isinstance(values, list) or not values or not all(
+                    isinstance(v, dict) and isinstance(v.get("code"), str)
+                    and re.fullmatch(r"[A-Za-z_]\w*", str(v.get("meaning") or ""))
+                    for v in values):
+                continue
+            machine = f"{name}.{field.get('field_name') or 'state'}"
+            extracted_states.extend({
+                "name": v["meaning"], "encoding": v["code"],
+                "fsm_machine": machine, "evidence": register.get("evidence"),
+                "source_kind": "register_state_encoding",
+                "extraction_strategy": "register_table_cell_fields",
+            } for v in values)
 
     if extracted_states:
         # Tier A — real state-name evidence present in the docs.
@@ -43575,6 +43850,68 @@ def _declared_clock_groups(extracted: Dict[str, str], refusals=None) -> List[dic
     return groups
 
 
+def _declared_pipe_rows(lines, fenced):
+    """Yield header and data rows outside fenced examples, with source lines."""
+    headers = []
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if fenced[index] or not _v0_3_2_is_pipe_row(line):
+            headers = []
+        elif (index + 1 < len(lines)
+              and _v0_3_2_is_sep_row(lines[index + 1].strip())):
+            headers = [cell.strip(" *`").lower()
+                       for cell in _v0_3_2_split_pipe_cells(line)]
+        elif headers and not _v0_3_2_is_sep_row(line):
+            cells = [cell.strip(" *`") for cell in _v0_3_2_split_pipe_cells(line)]
+            if len(cells) == len(headers):
+                yield index, dict(zip(headers, cells))
+
+
+def _declared_timing_rows(extracted):
+    crossings, events, rules = [], [], []
+    for fname, text in (extracted or {}).items():
+        lines = (text or "").splitlines()
+        fenced = _v455_fenced(lines)
+        source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
+        for index, row in _declared_pipe_rows(lines, fenced):
+            evidence = {"doc": source, "line": index + 1, "quote": lines[index].strip()}
+            signal = row.get("signal")
+            from_domain = row.get("from domain") or row.get("source domain")
+            to_domain = row.get("to domain") or row.get("destination domain")
+            method = row.get("method") or row.get("synchronizer") or row.get("synchroniser")
+            if signal and from_domain and to_domain and method:
+                crossings.append({"signal": signal, "from_domain": from_domain,
+                                  "to_domain": to_domain, "method": method, "evidence": evidence})
+            name = row.get("event")
+            register = row.get("register") or row.get("controlling register") or row.get("set by")
+            tick = re.fullmatch(r"(\d+)(?:\s+ticks?)?", row.get("tick") or row.get("ticks") or "", re.I)
+            time = row.get("time")
+            if name and signal and register and (tick or time):
+                event = {"name": name, "signal": signal, "register": register, "evidence": evidence}
+                if tick:
+                    event["tick"] = int(tick[1])
+                if time:
+                    event["time"] = time
+                events.append(event)
+        in_validity = False
+        for index, raw in enumerate(lines):
+            if fenced[index]:
+                continue
+            heading = re.match(r"^\s*#{1,6}\s+(.+)", raw)
+            if heading:
+                in_validity = bool(re.search(r"\b(?:validity rules|commit(?:-time)? (?:rules|constraints))\b",
+                                             heading[1], re.I))
+            if not in_validity:
+                continue
+            rule = re.match(r"^\s*[-*]\s+`?([A-Za-z_]\w*)`?\s*:\s*(.+)", raw)
+            if rule:
+                rules.append({"register": rule[1], "condition": rule[2].strip(),
+                              "evidence": {"doc": source, "line": index + 1,
+                                           "quote": raw.strip()}})
+    return {"clock_domain_crossings": crossings, "timing_events": events,
+            "timing_validity_rules": rules}
+
+
 def _structured_connectivity(extracted):
     import phase1_declared_connectivity as declared
     return declared.project(extracted, _issue3234_position_is_current)
@@ -43599,6 +43936,7 @@ def _apply_structured_clock_groups(content, extracted):
         else:
             admitted.setdefault(name, row)
     content["clock_groups"] = list(admitted.values())
+    content.update({key: rows for key, rows in _declared_timing_rows(extracted).items() if rows})
     if refusals:
         content["declared_clock_group_refusals"] = refusals
 
@@ -44790,6 +45128,71 @@ def _v1_6_510_classify_md_clock_domain(
     return "synthesis_fmax" if synth_header_count >= 2 else "chip_internal"
 
 
+_CLOCK_DOMAIN_NAME_HEADERS = {"domain", "clock domain", "clock", "clock name"}
+_CLOCK_SOURCE_HEADERS = {"source", "clock source", "origin"}
+_RE_CLOCK_FREQUENCY = re.compile(
+    r"(?i)(?:(?P<low>\d+(?:\.\d+)?)\s*(?P<low_unit>[kMG]?Hz)?\s*(?:[-\u2013\u2014]|to)\s*)?"
+    r"(?P<high>\d+(?:\.\d+)?)\s*(?P<unit>[kMG]?)Hz\b")
+_FREQUENCY_UNIT_MHZ = {"": 1e-6, "k": 1e-3, "m": 1.0, "g": 1e3}
+
+
+def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
+                             header_idx: int, fname: str,
+                             existing_names: Set[str]
+                             ) -> Optional[List[Dict[str, Any]]]:
+    """Rows of a table whose first column is the clock domain.
+
+    Such a table declares the design's own clock domains: each row is one
+    domain, named by that column. Returns None for any other table (the
+    caller then reads it as an fmax table)."""
+    lowered = [c.strip(" *`").lower() for c in header_cells]
+    if not lowered or lowered[0] not in _CLOCK_DOMAIN_NAME_HEADERS:
+        return None
+    name_col = 0
+    freq_col = next((i for i, c in enumerate(lowered)
+                     if c.startswith(("frequency", "freq"))), None)
+    if freq_col is None or header_idx + 1 >= len(lines) or not _is_pipe_table_align(lines[header_idx + 1].strip()):
+        return None
+    source_col = next((i for i, c in enumerate(lowered)
+                       if c in _CLOCK_SOURCE_HEADERS), None)
+    rows: List[Dict[str, Any]] = []
+    for idx in range(header_idx + 1, len(lines)):
+        line = lines[idx]
+        if "|" not in line:
+            break
+        cells = [c.strip() for c in line.strip("| \t").split("|")]
+        if all(re.fullmatch(r"[\s:\-]*", c) for c in cells) or name_col >= len(cells):
+            continue
+        name = cells[name_col].strip(" *`")
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or name in existing_names:
+            continue
+        entry: Dict[str, Any] = {
+            "name": name, "role": "clock_domain",
+            "freq_mhz": None, "freq_low_mhz": None, "freq_high_mhz": None,
+            "reset_strategy": "unspecified",
+            "evidence": {"file": f"input/docs/{fname}", "line": idx + 1,
+                         "matched_substring": line.strip()[:120]},
+            "extraction_strategy": "clock_domain_table_row",
+        }
+        freq = (_RE_CLOCK_FREQUENCY.search(cells[freq_col])
+                if freq_col is not None and freq_col < len(cells) else None)
+        if freq:
+            scale = _FREQUENCY_UNIT_MHZ[freq.group("unit").lower()]
+            high = float(freq.group("high")) * scale
+            # The highest stated frequency is the one a constraint must meet.
+            entry["freq_mhz"] = entry["freq_high_mhz"] = high
+            low_unit = freq.group("low_unit")
+            low_scale = _FREQUENCY_UNIT_MHZ[low_unit[:-2].lower()] if low_unit else scale
+            if freq.group("low"):
+                entry["freq_low_mhz"] = float(freq.group("low")) * low_scale
+            entry["frequency_text"] = cells[freq_col]
+        if source_col is not None and source_col < len(cells) and cells[source_col]:
+            entry["source"] = cells[source_col]
+        rows.append(entry)
+        existing_names.add(name)
+    return rows
+
+
 def _v1_6_459_extract_md_html_fmax(
         text: str,
         fname: str,
@@ -44823,6 +45226,11 @@ def _v1_6_459_extract_md_html_fmax(
         if "|" not in header_line:
             continue
         cells = [c.strip() for c in header_line.strip("| \t").split("|")]
+        domain_rows = _clock_domain_table_rows(
+            cells, lines, header_idx, fname, existing_names)
+        if domain_rows is not None:
+            out.extend(domain_rows)
+            continue
         fmax_col_idx: Optional[int] = None
         for ci, cell in enumerate(cells):
             if _V1_6_459_RE_MD_TABLE_FMAX_HEADER.match(
@@ -53449,6 +53857,66 @@ def _v1_6_511_emit_instantiation_template(
     l9["no_internal_wires_in_input"] = no_iw_flag
 
 
+_MEMORY_DIMENSIONS = r"(\d[\d,]*)\s*[x×]\s*(\d[\d,]*)\s*bits?"
+_NAMED_MEMORY_GEOMETRY = re.compile(
+    r"\b(memory|buffer|RAM|ROM|SRAM|FIFO)\s+`?([A-Za-z_]\w*)`?\s+"
+    r"(?:is|has a capacity of)\s+" + _MEMORY_DIMENSIONS + r"\b", re.I)
+
+
+def _merge_named_memory_geometry(aggregated, extracted):
+    declared = {}
+    for fname, text in extracted.items():
+        if not isinstance(text, str):
+            continue
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        matches = []
+        for index, line in enumerate(lines):
+            if not fenced[index]:
+                for match in _NAMED_MEMORY_GEOMETRY.finditer(line):
+                    if not _v0_1_62_analog_kw_negated(line, match.start(), match.end()):
+                        matches.append((index, *match.groups()))
+        for index, row in _declared_pipe_rows(lines, fenced):
+            for kind in ("memory", "buffer", "ram", "rom", "fifo"):
+                name = row.get(kind)
+                geometry = re.fullmatch(_MEMORY_DIMENSIONS, row.get("geometry") or row.get("size") or "", re.I)
+                if name and re.fullmatch(r"[A-Za-z_]\w*", name) and geometry:
+                    matches.append((index, kind, name, *geometry.groups()))
+                    break
+        for index, kind, name, depth, width in matches:
+            depth, width = int(depth.replace(",", "")), int(width.replace(",", ""))
+            if not depth or not width:
+                continue
+            entry = declared.setdefault(name, {"name": name, "kind": "rom" if kind.lower() == "rom" else "ram",
+                                               "type": kind.lower(), "evidence_file": fname,
+                                               "port_count": None, "geometry_claims": [],
+                                               "extraction_strategy": "named_memory_geometry"})
+            entry["geometry_claims"].append({
+                "width": width, "depth": depth, "kind": "prose_geometry",
+                "source": fname, "line": index + 1, "source_text": lines[index].strip(),
+            })
+
+    remaining = []
+    for row in aggregated:
+        entry = declared.get(row.get("name"))
+        if entry is None:
+            remaining.append(row)
+            continue
+        if row.get("port_count"):
+            entry["port_count"] = row["port_count"]
+        claims = row.get("geometry_claims") or []
+        entry["geometry_claims"].extend({**claim, "source": row["evidence_file"]} for claim in claims)
+    for entry in declared.values():
+        dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
+        conflict = len({pair for pair in dimensions if None not in pair}) > 1
+        resolved = len(dimensions) == 1 and None not in next(iter(dimensions))
+        entry["geometry_status"] = "SOURCE_CONFLICT" if conflict else "RESOLVED" if resolved else "UNRESOLVED"
+        entry["width"], entry["depth"] = next(iter(dimensions)) if resolved else (None, None)
+        entry["low_confidence"] = not resolved
+        remaining.append(entry)
+    return remaining
+
+
 def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
     """v1.6.426 — for #303 P2 ORGANIC. Walk all input_doc/*.txt
     bodies, run the memory prose walker, dedupe across files, and
@@ -53569,7 +54037,7 @@ def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
                     break
             if len(aggregated) >= 32:
                 break
-    l9["memories"] = aggregated
+    l9["memories"] = _merge_named_memory_geometry(aggregated, extracted)
     # v1.6.441 — for #317 P3 ORGANIC. Provenance slot for rejected
     # bare-keyword rows. Always emitted as a list (empty when no
     # rows were dropped) so consumer gates can distinguish "no
@@ -54728,7 +55196,8 @@ def gen_l9_integration_spec(project: Path,
             # typed-width fields so the L9↔RTL gate sees doc-declared
             # optionality on L9.top_ports too.
             for _k in ("width", "msb", "lsb", "width_symbolic",
-                       "optional", "type_ref", "declared_width", "width_recovery"):
+                       "optional", "type_ref", "declared_width", "width_recovery",
+                       "declared_pad", "voltage_class", "reset_state"):
                 _v = p.get(_k)
                 if _v is not None:
                     entry_l9[_k] = _v
@@ -69640,25 +70109,6 @@ def main() -> int:
     # input projects is fsm_state_catalogue=[] + no_otp_fsm_in_input
     # =true via the null+flag convention.
 
-    # v1.6.107 (#38) — oracle-guard self-check. Walk every emitted
-    # L*.json and assert no string field carries forbidden tokens
-    # (phase2, phase3, stage1/rtl, harvested from *.sv, /rtl/). On
-    # violation: log per-violation paths to reports/phase1/
-    # oracle_leak_log.json, emit ERROR to stderr, and force phase1
-    # exit with non-zero so the orchestrator knows protocol failed.
-    _oracle_violations = _scan_generated_docs_for_oracle_leak(project)
-    if _oracle_violations:
-        sys.stderr.write(
-            "ERROR: phase1 RTL-as-oracle leak detected — phase1 is "
-            "forbidden from reading the IP's own RTL or downstream "
-            "build artefacts (issue #38). Violations:\n")
-        for v in _oracle_violations:
-            sys.stderr.write(f"  {v}\n")
-        sys.stderr.write(
-            f"  (full log: reports/phase1/oracle_leak_log.json — "
-            f"{len(_oracle_violations)} total)\n")
-        sys.exit(2)
-
     # v1.6.81 — closes issue #12 follow-up. Defensive scaffold purge.
     # Field agent verified v1.6.79/v1.6.80 still emit AID-class
     # scaffolds across all 11 IC fixtures for L7.debug_observability,
@@ -71315,6 +71765,27 @@ def main() -> int:
     except Exception as _l19_prose_err:
         print(f"      L19 prose constraints emit FAILED (fail-open): "
               f"{_l19_prose_err}", file=sys.stderr)
+
+    # L19 has now been regenerated. Review the current documents, including
+    # L19's current citations, before handing them to a downstream phase.
+    # v1.6.107 (#38) — oracle-guard self-check. Walk every emitted
+    # L*.json and assert no string field carries forbidden tokens
+    # (phase2, phase3, stage1/rtl, harvested from *.sv, /rtl/). On
+    # violation: log per-violation paths to reports/phase1/
+    # oracle_leak_log.json, emit ERROR to stderr, and force phase1
+    # exit with non-zero so the orchestrator knows protocol failed.
+    _oracle_violations = _scan_generated_docs_for_oracle_leak(project)
+    if _oracle_violations:
+        sys.stderr.write(
+            "ERROR: phase1 RTL-as-oracle leak detected — phase1 is "
+            "forbidden from reading the IP's own RTL or downstream "
+            "build artefacts (issue #38). Violations:\n")
+        for v in _oracle_violations:
+            sys.stderr.write(f"  {v}\n")
+        sys.stderr.write(
+            f"  (full log: reports/phase1/oracle_leak_log.json — "
+            f"{len(_oracle_violations)} total)\n")
+        sys.exit(2)
 
     # A sibling layer carrying a requirement is not enough when Phase 2/3 read
     # L9/L19. Preserve design-owned integration, sign-off, and typed tape-out
@@ -73195,7 +73666,7 @@ def main() -> int:
     pct, report = emit_coverage_report(project, extracted, results)
     print(f"      overall.pct = {pct:.1f}% "
           f"(target ≥80%; FAIL if --strict)")
-    print(f"      → {project / 'reports' / 'extraction_coverage_report.json'}")
+    print(f"      → {_pl.report_path(project, 'extraction_coverage_report.json')}")
 
     total_todo = sum(r.todo_count for r in results)
     total_ev = sum(r.evidence_count for r in results)
@@ -73294,7 +73765,8 @@ def main() -> int:
     print("After this runner completes, AI MUST invoke the "
           "`phase1-completeness-deep-review` skill to verify every "
           "fact in input docs lands in generated_docs/L*.json. "
-          "Deterministic gate: phase1_doc_input_completeness_check.py.")
+          "Use reports/phase1/extraction_coverage_report.json to locate omissions, "
+          "then compare the admitted source against each owning field and consumer.")
 
     # ------------------------------------------------------------------
     # CLOCK CONTRACT — one clock name declares exactly one period.

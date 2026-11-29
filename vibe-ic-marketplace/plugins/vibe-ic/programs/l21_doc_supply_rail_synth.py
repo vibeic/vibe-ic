@@ -113,6 +113,8 @@ _SUPPLY_HEADING_RE = re.compile(
 
 # A voltage literal, in volts or millivolts. Deliberately NOT matching W / mW /
 # A / mA / Hz: a power or current table is not a supply-level table.
+_RAIL_VOLTAGE_EXPRESSION_RE = re.compile(
+    r"[A-Za-z_]\w*\s*[+\-−]\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
@@ -295,18 +297,21 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         name = _rail_name(cells[0])
         if not name:
             continue
-        got = None
-        src_col = None
-        if vcol is not None and vcol < len(cells):
-            got = _volts(cells[vcol])
+        voltage_expression = None
+        if vcol is not None:
+            if vcol >= len(cells):
+                continue
             src_col = vcol
-        if got is None:
-            for idx, c in enumerate(cells):
-                if idx == 0:
-                    continue
-                got = _volts(c)
+            if _RAIL_VOLTAGE_EXPRESSION_RE.fullmatch(cells[vcol]):
+                voltage_expression = cells[vcol]
+                got = (None, voltage_expression)
+            else:
+                got = _volts(cells[vcol])
+        else:
+            got = None
+            for src_col, cell in enumerate(cells[1:], 1):
+                got = _volts(cell)
                 if got is not None:
-                    src_col = idx
                     break
         if got is None:
             continue
@@ -321,6 +326,7 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             },
             "why_table": why,
             "voltage_literal": matched,
+            **({"voltage_expression": voltage_expression} if voltage_expression else {}),
             "heading": table["heading"],
             "_col": src_col,
         })
@@ -523,6 +529,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "voltage_evidence": {**r["evidence"],
                                  "matched_text": r["voltage_literal"]},
         }
+        if r.get("voltage_expression"):
+            entry["voltage_expression"] = r["voltage_expression"]
+            entry["voltage_status"] = "expression stated in the design's own documents"
         if r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
             entry["ground_status"] = "stated in source Return column"
