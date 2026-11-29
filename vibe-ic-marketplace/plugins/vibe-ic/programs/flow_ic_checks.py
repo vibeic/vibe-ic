@@ -432,11 +432,51 @@ class GlitchNoise(Step):
                    for case in cases if case.get("reason") == "pending"]
         # Two-stage numerics only where the PDK met the pre-registered criteria (glitch.TWO_STAGE).
         two_stage = glitch.TWO_STAGE.get(str(self.config.get("PDK")))
+        progress_file = root / "glitch_progress.json"
+        progress_temp = progress_file.with_suffix(".tmp")
+        progress = {}
+        corner_of = {id(case): position for position, (_, _, cases, *_) in enumerate(analysed)
+                     for case in cases}
+
+        def settle_round(name, selected):
+            counts = [dict(corner=corner, total=0, done=0, candidate_decided=0,
+                           default_transient=0, window=0, ref_b=0) for corner in corners]
+            for case, _ in selected:
+                counts[corner_of[id(case)]]["total"] += 1
+            progress[name] = counts
+            last = float("-inf")
+
+            def publish():
+                nonlocal last
+                last = time.monotonic()
+                try:
+                    progress_temp.write_text(json.dumps(progress) + "\n")
+                    progress_temp.replace(progress_file)
+                except OSError:
+                    pass  # Live progress is observational and never affects the verdict.
+
+            def on_settled(case, result):
+                count = counts[corner_of[id(case)]]
+                count["done"] += 1
+                attempts = {item["attempt"] for item in result.get("passes", ())}
+                count["candidate_decided"] += bool(two_stage and result.get("numerics") == two_stage["candidate"])
+                count["default_transient"] += bool(attempts & {"probe", "aligned"})
+                count["window"] += "window" in attempts
+                count["ref_b"] += any(attempt.startswith("reference_") for attempt in attempts)
+                if time.monotonic() - last >= 5:
+                    publish()
+
+            publish()
+            result = glitch.settle(
+                selected, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
+                ground=self.config["GND_PIN"], folder=root / name, run=tier2_run,
+                seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage,
+                on_settled=on_settled)
+            publish()
+            return result
+
         if cells and tech.is_dir():
-            report["tier2"] = glitch.settle(
-                pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
-                ground=self.config["GND_PIN"], folder=root / "tier2",
-                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage)
+            report["tier2"] = settle_round("tier2", pending)
         else:
             extra["no_cell_spice"] = len(pending)
         for corner, spef, cases, libraries, key, _, slews in analysed:
@@ -464,10 +504,8 @@ class GlitchNoise(Step):
             if not reopened:
                 break
             rounds += 1
-            report.setdefault("tier2_reopened", []).append({"nets": sorted(nets), **glitch.settle(
-                reopened, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
-                ground=self.config["GND_PIN"], folder=root / f"tier2_reopen_{rounds}",
-                run=tier2_run, seconds=glitch.SIMULATION_SECONDS, workers=decks, two_stage=two_stage)})
+            report.setdefault("tier2_reopened", []).append(
+                {"nets": sorted(nets), **settle_round(f"tier2_reopen_{rounds}", reopened)})
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
             for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
