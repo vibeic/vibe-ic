@@ -1236,7 +1236,8 @@ def _production_test_grading(project, directory, *, state, config):
 
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
-                          model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None):
+                          model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None,
+                          shard_spans=None, fault_shards=None):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -1265,9 +1266,13 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     stub_file = work / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     logic = grader.liberty_logic(libraries)
-    report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
-                          jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
-                          project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan)
+    if fault_shards is None:
+        report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
+                              jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
+                              project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan,
+                              **({"prepare_shards": shard_spans} if shard_spans is not None else {}))
+    else:
+        report = grader.merge_fault_shards(work, fault_shards)
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
