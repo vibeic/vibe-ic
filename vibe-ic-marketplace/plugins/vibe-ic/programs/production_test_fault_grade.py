@@ -1177,7 +1177,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
                primary["netlist"], *map(str, models)]
     report["command"] = command
 
-    def run(span, bench):
+    def run(span):
         first, last = span
         completed = subprocess.run([*command, "--max-time", f"{duration * (last - first + 2)}ps",
                                     f"+FIRST={first}", f"+LAST={last}"], capture_output=True, text=True)
@@ -1370,12 +1370,12 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         from flow_native_verification import skipped_conditioned_timing_checks
 
         skipped = skipped_conditioned_timing_checks(compile_transcript)
-        bench["skipped"] = skipped
+        bench_run["skipped"] = skipped
         if skipped:
             report["skipped_conditioned_timing_checks"] = skipped
     binding = None
 
-    def run(span):
+    def run(span, bench):
         first, last = span
         for attempt in (1, 2):
             process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
