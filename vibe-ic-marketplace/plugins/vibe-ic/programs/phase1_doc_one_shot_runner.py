@@ -135,6 +135,7 @@ import _input_corpus_scope as _ics
 import sdc_constraints as _sdc
 import floorplan_contract as _fpc
 from _analog_block_intent import is_physical_esd_check
+from _phase1_typed_cell import fenced_lines as _v455_fenced
 from l_doc_consumer_contract import project_relative_source, REQUIREMENT_FRAMING_RE
 from _prose_polarity import is_denied as _prose_is_denied
 from _prose_polarity import sentence_scope as _prose_sentence_scope
@@ -14527,6 +14528,7 @@ def _declared_analog_blocks(extracted: Dict[str, str]) -> Dict[str, Dict[str, An
 
     identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
     blocks: Dict[str, Dict[str, Any]] = {}
+    excluded = {"reserved", "unused", "nc", "disabled", "unassigned"}
     for data, evidence, error in documents(extracted or {}, _issue3234_position_is_current):
         declared = data.get("analog_blocks") if not error else None
         for block in declared if isinstance(declared, list) else []:
@@ -14535,6 +14537,8 @@ def _declared_analog_blocks(extracted: Dict[str, str]) -> Dict[str, Dict[str, An
             name, kind, rows = block.get("name"), block.get("type"), block.get("instances")
             if (not isinstance(name, str) or not identifier.match(name)
                     or not isinstance(kind, str) or not identifier.match(kind)
+                    or name.lower() in excluded or kind.lower() in excluded
+                    or block.get("status") not in (None, "active", "required")
                     or not isinstance(rows, list) or not rows):
                 continue
             names = [row.get("name") if isinstance(row, dict) else None for row in rows]
@@ -14542,7 +14546,8 @@ def _declared_analog_blocks(extracted: Dict[str, str]) -> Dict[str, Dict[str, An
             row = {"name": name, "type": kind, "instances": names, "count": count,
                    "spec": block.get("spec") if isinstance(block.get("spec"), dict) else None,
                    "evidence": evidence}
-            if (any(not isinstance(item, str) or not identifier.match(item) for item in names)
+            if (any(not isinstance(item, str) or not identifier.match(item)
+                    or item.lower() in excluded for item in names)
                     or len(set(map(str, names))) != len(names)):
                 row["invalid"] = "instance names must be unique identifiers"
             elif count is not None and type(count) is not int:
@@ -14551,6 +14556,11 @@ def _declared_analog_blocks(extracted: Dict[str, str]) -> Dict[str, Dict[str, An
             if prior and any(prior[k] != row[k] for k in ("type", "instances", "count", "spec")):
                 row["conflict"] = True
             kept = blocks.setdefault(name, row)
+            if row.get("conflict"):
+                claims = kept.setdefault("source_conflicts", [
+                    {key: kept[key] for key in ("type", "instances", "count", "spec", "evidence")}
+                ])
+                claims.append({key: row[key] for key in ("type", "instances", "count", "spec", "evidence")})
             kept.update({key: row[key] for key in ("conflict", "invalid") if key in row})
     return blocks
 
@@ -14587,10 +14597,41 @@ def _typed_block_multiplicity_refusal(typed: Dict[str, Dict[str, Any]],
 
 def _apply_typed_block_multiplicity(blocks: List[Dict[str, Any]],
                                     typed: Dict[str, Dict[str, Any]],
-                                    extracted: Optional[Dict[str, str]] = None) -> None:
+                                    extracted: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """A typed count the document does not contradict is an explicit count."""
     by_name = {blk.get("name"): blk for blk in blocks if isinstance(blk, dict)}
-    declared = _declared_analog_blocks(extracted) if typed else {}
+    declared = _declared_analog_blocks(extracted or {})
+    refusals = []
+    for name, row in declared.items():
+        if name in typed:
+            continue
+        count = row["count"]
+        if count is None and not row.get("conflict"):
+            continue
+        reason = row.get("invalid")
+        if row.get("conflict"):
+            reason = "conflicting block declarations"
+        elif count != len(row["instances"]):
+            reason = reason or "declared count does not equal the number of instances"
+        block = by_name.get(name)
+        if block is not None and (block.get("type") != row["type"]
+                                  or block.get("count") not in (None, count)):
+            reason = reason or "block name has incompatible declarations"
+        if reason:
+            refusal = {"name": name, "reason": reason, "evidence": row["evidence"]}
+            if row.get("source_conflicts"):
+                refusal["source_conflicts"] = row["source_conflicts"]
+            refusals.append(refusal)
+            continue
+        if block is None:
+            block = {"name": name, "type": row["type"]}
+            blocks.append(block)
+        block.update(count=count, multiplicity=count, instances=row["instances"],
+                     multiplicity_evidence={"count": count, "low_confidence": False,
+                                            "declaration": row["evidence"]},
+                     evidence=f"{row['evidence']['doc']}:{row['evidence']['line']}")
+        if row["spec"] is not None or not block.get("spec"):
+            block.update(spec=row["spec"], low_confidence=row["spec"] is None)
     for name, answer in typed.items():
         blk = by_name.get(name)
         if blk is None and name in declared:
@@ -14617,6 +14658,7 @@ def _apply_typed_block_multiplicity(blocks: List[Dict[str, Any]],
             "count": count, "low_confidence": False,
             "typed_answer": {"answer": f"answers.{TYPED_BLOCK_MULTIPLICITY_KEY}.{name}",
                              "citation": answer["citation"]}}
+    return refusals
 
 
 def _v466_apply_spurious_block_guard(blocks, extracted, ic_name):
@@ -37577,20 +37619,6 @@ def _v455_name_by_unit(rows: List[dict], btype: str) -> None:
             row["name_raw"], row["name"] = row["name"], "Sampling rate"
 
 
-def _v455_fenced(lines: List[str]) -> List[bool]:
-    """Per line: is it a code-fence line or inside a fenced code block?"""
-    out: List[bool] = []
-    fence = None
-    for line in lines:
-        m = re.match(r"\s{0,3}(`{3,}|~{3,})", line)
-        if m and fence in (None, m.group(1)[0]):
-            fence = None if fence else m.group(1)[0]
-            out.append(True)
-        else:
-            out.append(fence is not None)
-    return out
-
-
 def _v455_heading_above(lines: List[str], start: int, fenced: List[bool]
                         ) -> Tuple[str, bool, str, str]:
     """(heading line, directly above?, lead paragraph, parent heading) for the
@@ -38911,10 +38939,10 @@ def gen_l5_adi_spec(project: Path,
     # real spec table is never mistaken for a product-name hallucination.
     _v466_spurious = _v466_apply_spurious_block_guard(
         blocks, extracted, ic_name)
-    _apply_typed_block_multiplicity(blocks, typed, extracted)
-    if typed:
-        _typed_names = {blk.get("name") for blk in blocks if isinstance(blk, dict)}
-        _v466_spurious = [blk for blk in _v466_spurious if blk.get("name") not in _typed_names]
+    declared_block_refusals = _apply_typed_block_multiplicity(blocks, typed, extracted)
+    if blocks:
+        admitted_names = {blk.get("name") for blk in blocks if isinstance(blk, dict)}
+        _v466_spurious = [blk for blk in _v466_spurious if blk.get("name") not in admitted_names]
         _no_analog_flag = False
     # Strip the #466 private bookkeeping keys before serialisation.
     _v466_strip_internal_fields(blocks)
@@ -38963,6 +38991,8 @@ def gen_l5_adi_spec(project: Path,
             "source_documents": [f"input/docs/{f}" for f in
                                  sorted(extracted.keys())],
         }
+        if declared_block_refusals:
+            content["declared_analog_block_refusals"] = declared_block_refusals
         # Empty evidence: keyword evidence on a no-analog project is the
         # shared-blob vector this skeleton exists to eliminate.
         return _write_l_doc(project, "L5_ADI_SPEC", content, {})
@@ -38989,6 +39019,8 @@ def gen_l5_adi_spec(project: Path,
         "electrical_specs": elec_specs,
         "design_parameters": design_parameters,
     }
+    if declared_block_refusals:
+        content["declared_analog_block_refusals"] = declared_block_refusals
     if _v613_adi_present:
         content["signaling_summary"] = (
             "Mixed-signal data converter: analog conversion core with a digital "
@@ -53579,6 +53611,86 @@ def _v1_6_511_emit_instantiation_template(
     l9["no_internal_wires_in_input"] = no_iw_flag
 
 
+_MEMORY_DIMENSIONS = re.compile(
+    r"([0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\s*[x×]\s*([0-9]{1,6})\s*bits?",
+    re.I)
+_MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
+
+
+def _merge_named_memory_geometry(aggregated, extracted):
+    from _phase1_typed_cell import is_identifier, typed_cell, visible_table_lines
+
+    declared = {}
+    for fname, text in extracted.items():
+        if not isinstance(text, str):
+            continue
+        lines = text.splitlines()
+        visible = visible_table_lines(lines)
+        for start, end, _ in _v1_6_400_iter_pipe_tables("\n".join(visible)):
+            if start == end or not _v0_3_2_is_sep_row(visible[start + 1]):
+                continue
+            headers = [typed_cell(cell).casefold()
+                       for cell in _v0_3_2_split_pipe_cells(visible[start])]
+            if len(headers) != len(_v0_3_2_split_pipe_cells(visible[start + 1])):
+                continue
+            name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
+            size_cols = {"geometry", "size"} & set(headers)
+            if len(headers) != len(set(headers)) or len(name_cols) != 1 or len(size_cols) != 1:
+                continue
+            kind = next(iter(name_cols))
+            size_col = next(iter(size_cols))
+            for i in range(start + 2, end + 1):
+                cells = _v0_3_2_split_pipe_cells(visible[i])
+                if len(cells) != len(headers):
+                    continue
+                original = dict(zip(headers, cells))
+                row = {key: typed_cell(value) for key, value in original.items()}
+                name = row[kind]
+                dimensions = _MEMORY_DIMENSIONS.fullmatch(row[size_col])
+                if (not is_identifier(name)
+                        or name.lower() in _MEMORY_MARKERS or not dimensions
+                        or (original.get("status") and row["status"].lower() not in {"active", "required"})):
+                    continue
+                depth, width = int(dimensions[1].replace(",", "")), int(dimensions[2])
+                if not depth or not width:
+                    continue
+                entry = declared.setdefault(name, {"name": name,
+                    "kind": {"sram": "ram"}.get(kind, kind), "type": kind,
+                    "evidence_file": fname, "port_count": None, "geometry_claims": [],
+                    "extraction_strategy": "named_memory_geometry"})
+                entry["geometry_claims"].append({
+                    "width": width, "depth": depth, "kind": "table_geometry",
+                    "source": fname, "line": i + 1, "source_text": lines[i].strip(),
+                })
+
+    remaining = []
+    for row in aggregated:
+        entry = declared.get(row.get("name"))
+        if entry is None:
+            remaining.append(row)
+            continue
+        for key, value in row.items():
+            if key != "geometry_claims" and value is not None:
+                entry.setdefault(key, value)
+        if row.get("port_count"):
+            entry["port_count"] = row["port_count"]
+        claims = row.get("geometry_claims") or []
+        entry["geometry_claims"].extend({**claim, "source": row["evidence_file"]} for claim in claims)
+    for entry in declared.values():
+        dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
+        complete = {pair for pair in dimensions if None not in pair}
+        resolved = len(complete) == 1
+        if resolved:
+            width, depth = next(iter(complete))
+            resolved = all((w is None or w == width) and (d is None or d == depth)
+                           for w, d in dimensions)
+        entry["geometry_status"] = "RESOLVED" if resolved else "SOURCE_CONFLICT"
+        entry["width"], entry["depth"] = next(iter(complete)) if resolved else (None, None)
+        entry["low_confidence"] = not resolved
+        remaining.append(entry)
+    return remaining
+
+
 def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
     """v1.6.426 — for #303 P2 ORGANIC. Walk all input_doc/*.txt
     bodies, run the memory prose walker, dedupe across files, and
@@ -53699,7 +53811,7 @@ def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
                     break
             if len(aggregated) >= 32:
                 break
-    l9["memories"] = aggregated
+    l9["memories"] = _merge_named_memory_geometry(aggregated, extracted)
     # v1.6.441 — for #317 P3 ORGANIC. Provenance slot for rejected
     # bare-keyword rows. Always emitted as a list (empty when no
     # rows were dropped) so consumer gates can distinguish "no

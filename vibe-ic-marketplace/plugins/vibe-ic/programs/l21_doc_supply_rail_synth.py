@@ -79,6 +79,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from _phase1_typed_cell import is_identifier, typed_cell, visible_table_lines
+
 PROGRAM = "l21_doc_supply_rail_synth"
 VERSION = "1.0.0"
 
@@ -113,6 +115,8 @@ _SUPPLY_HEADING_RE = re.compile(
 
 # A voltage literal, in volts or millivolts. Deliberately NOT matching W / mW /
 # A / mA / Hz: a power or current table is not a supply-level table.
+_RAIL_EXPRESSION_RE = re.compile(
+    r"(?P<reference>[A-Za-z_]\w*)\s*[+\-−]\s*\d+(?:\.\d+)?\s*(?:mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
@@ -130,6 +134,7 @@ _NOT_A_RAIL = {
     "item", "items", "name", "names", "signal", "signals", "pin", "pins",
     "rail", "rails", "supply", "supplies", "net", "nets", "domain", "domains",
     "voltage", "voltages", "level", "levels", "total", "sum", "n", "a",
+    "reserved", "unused", "nc", "disabled", "unassigned",
 }
 
 # A rail whose NAME says it is the return path. Electrical convention, not a
@@ -157,7 +162,7 @@ def _strip_md(cell: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _split_row(line: str) -> List[str]:
+def _split_row(line: str, *, normalize: bool = True) -> List[str]:
     """`| a | b |` -> ['a', 'b']. Leading/trailing empties from the outer pipes
     are dropped; interior empties are KEPT so column indices stay aligned."""
     s = line.strip()
@@ -168,7 +173,7 @@ def _split_row(line: str) -> List[str]:
         cells = cells[1:]
     if cells and cells[-1].strip() == "":
         cells = cells[:-1]
-    return [_strip_md(c) for c in cells]
+    return [_strip_md(c) if normalize else c.strip() for c in cells]
 
 
 def _is_separator(cells: List[str]) -> bool:
@@ -201,7 +206,7 @@ def _tables(text: str) -> List[Dict[str, Any]]:
     1-based source line of each row."""
     out: List[Dict[str, Any]] = []
     heading = ""
-    lines = text.splitlines()
+    lines = visible_table_lines(text.splitlines())
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -216,7 +221,7 @@ def _tables(text: str) -> List[Dict[str, Any]]:
             continue
         # A table is header, separator, then >=1 data row.
         sep = _split_row(lines[i + 1]) if i + 1 < len(lines) else []
-        if not _is_separator(sep):
+        if len(sep) != len(cells) or not _is_separator(sep):
             i += 1
             continue
         header = cells
@@ -226,10 +231,11 @@ def _tables(text: str) -> List[Dict[str, Any]]:
             rc = _split_row(lines[j])
             if not rc:
                 break
-            if not _is_separator(rc):
+            if len(rc) == len(header) and not _is_separator(rc):
                 rows.append((j + 1, rc))
             j += 1
         out.append({"heading": heading, "header": header, "rows": rows,
+                    "raw_rows": {line_no: lines[line_no - 1] for line_no, _ in rows},
                     "header_line": i + 1})
         i = j
     return out
@@ -297,14 +303,25 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             continue
         got = None
         src_col = None
+        expression = None
         if vcol is not None and vcol < len(cells):
-            got = _volts(cells[vcol])
+            voltage = cells[vcol]
+            raw_row = table.get("raw_rows", {}).get(line_no)
+            if raw_row is not None and _RAIL_EXPRESSION_RE.fullmatch(voltage):
+                raw_cells = _split_row(raw_row, normalize=False)
+                bare_cells = [typed_cell(raw_cells[idx]) for idx in (0, vcol)]
+                if bare_cells[0] == name:
+                    expression = _RAIL_EXPRESSION_RE.fullmatch(bare_cells[1])
+                    if expression and not is_identifier(expression["reference"]):
+                        expression = None
+            if expression:
+                got = (None, expression[0])
+            elif _VOLT_RE.fullmatch(voltage):
+                got = _volts(voltage)
             src_col = vcol
-        if got is None:
-            for idx, c in enumerate(cells):
-                if idx == 0:
-                    continue
-                got = _volts(c)
+        elif vcol is None:
+            for idx, cell in enumerate(cells[1:], 1):
+                got = _volts(cell)
                 if got is not None:
                     src_col = idx
                     break
@@ -324,6 +341,8 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             "heading": table["heading"],
             "_col": src_col,
         })
+        if expression:
+            cand[-1].update(voltage_expression=expression[0], reference_net=expression["reference"])
         if return_col is not None and return_col < len(cells):
             stated_return = _rail_name(cells[return_col])
             if stated_return:
@@ -414,6 +433,22 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
     for f in found:
         key = f["rail"]
         if key in by_name:
+            prior = by_name[key]
+            if (prior.get("voltage_conflicts") or prior.get("voltage_expression")
+                    or f.get("voltage_expression")):
+                def voltage_claim(row):
+                    return {field: row[field] for field in (
+                        "voltage_v", "voltage_expression", "reference_net", "evidence")
+                            if field in row}
+
+                if prior.get("voltage_conflicts"):
+                    prior["voltage_conflicts"].append(voltage_claim(f))
+                elif (prior.get("voltage_v"), prior.get("voltage_expression")) != (
+                        f.get("voltage_v"), f.get("voltage_expression")):
+                    prior["voltage_conflicts"] = [voltage_claim(prior), voltage_claim(f)]
+                    prior["voltage_v"] = None
+                    prior.pop("voltage_expression", None)
+                    prior.pop("reference_net", None)
             by_name[key].setdefault("also_stated_in", []).append(f["evidence"])
             if f.get("ground_net"):
                 if by_name[key].get("ground_net") not in (None, f["ground_net"]):
@@ -511,7 +546,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         entry: Dict[str, Any] = {
             _NAME_KEY: r["rail"],
             _POWER_KEY: r["rail"],
-            _GROUND_KEY: r.get("ground_net") or ref_gnd,
+            _GROUND_KEY: r.get("ground_net") or (
+                None if r.get("reference_net") or r.get("voltage_conflicts") else ref_gnd),
             "derived_by": PROGRAM,
             "derived_from": {
                 "doc_supply_table": r["why_table"],
@@ -523,10 +559,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             "voltage_evidence": {**r["evidence"],
                                  "matched_text": r["voltage_literal"]},
         }
+        if r.get("voltage_expression"):
+            entry.update(voltage_expression=r["voltage_expression"], reference_net=r["reference_net"])
+        if r.get("voltage_conflicts"):
+            entry["voltage_conflicts"] = r["voltage_conflicts"]
+            entry["voltage_status"] = "conflicting voltage declarations"
+            entry.pop("voltage_evidence")
         if r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
             entry["ground_status"] = "stated in source Return column"
-        elif ref_gnd is None:
+        elif entry[_GROUND_KEY] is None:
             entry["ground_status"] = (
                 "no ground rail is stated in the design's own documents; "
                 "not invented here -- the return path must be declared by the "
