@@ -175,8 +175,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
     if spool:
-        from flow_ppa_spool import (collect, deadline, discard_job, larger_memory, memory_killed,
-                                    not_returned, publish, trial_resources)
+        from flow_ppa_spool import (collect, discard_job, larger_memory, memory_killed,
+                                    publish, trial_resources)
         from _eda_pin import image_reference
         outbox, result_directory = (Path(path).resolve() for path in spool)
         if outbox == result_directory or any(path.is_relative_to(project)
@@ -195,21 +195,18 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
             return publish(project, outbox, candidate, cpus=cpus,
                            flow_args=flow_args, level=level, image=image, avg_cpus=average, **resources)
 
-        reference_deadline = deadline()
         reference_job = submit_spool(baseline)
         report_path.write_text(json.dumps({"state": "REFERENCE_PENDING", "ppa_level": level,
             "executor": "spool", "spool_job": reference_job}, indent=2) + "\n")
         while reference is None:
             reference = collect(reference_job, result_directory, output / baseline[0])
-            if reference is None and time.monotonic() >= reference_deadline:
-                reference = not_returned(reference_job, output / baseline[0], baseline)
             if reference is not None and larger_memory(reference):
                 # Our own memory limit stopped the job; the need is above it.
                 discard_job(outbox, reference_job)
                 discard_job(result_directory, reference_job)
                 shutil.rmtree(output / baseline[0], ignore_errors=True)
                 reference_job = submit_spool(baseline, measured=False, memory_gib=larger_memory(reference))
-                reference_deadline, reference = deadline(), None
+                reference = None
                 report_path.write_text(json.dumps({"state": "REFERENCE_PENDING", "ppa_level": level,
                     "executor": "spool", "spool_job": reference_job}, indent=2) + "\n")
             if reference is None:
@@ -256,16 +253,14 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                           cpu_budget_per_job=cpus, jobs=None)
             for index in indices:
                 job = submit_spool(candidates[index])
-                pending_jobs[index] = (job, deadline())
+                pending_jobs[index] = job
                 rows[index].update(state="QUEUED", spool_job=job)
                 report_path.write_text(json.dumps(report, indent=2) + "\n")
             discard_job(outbox, reference_job)
             discard_job(result_directory, reference_job)
             while pending_jobs:
-                for index, (job, expires) in list(pending_jobs.items()):
+                for index, job in list(pending_jobs.items()):
                     completed = collect(job, result_directory, output / rows[index]["name"])
-                    if completed is None and time.monotonic() >= expires:
-                        completed = not_returned(job, output / rows[index]["name"], candidates[index])
                     larger = larger_memory(completed) if completed is not None else None
                     if larger or (completed is not None and index not in first_attempts
                                   and memory_killed(completed) and "memory_gib" in trial_resources(reference)):
@@ -278,7 +273,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                         discard_job(result_directory, job)
                         shutil.rmtree(output / rows[index]["name"], ignore_errors=True)
                         job = submit_spool(candidates[index], measured=False, memory_gib=larger)
-                        pending_jobs[index] = (job, deadline())
+                        pending_jobs[index] = job
                         rows[index] = {"name": rows[index]["name"], "project": str(output / rows[index]["name"]),
                                        "overrides": candidates[index][1], "state": "QUEUED", "exit_code": None,
                                        "rows": [], "metrics": {}, "all_pass": False, "spool_job": job,

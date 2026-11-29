@@ -347,11 +347,10 @@ def finish_report(report, level2, output):
 def spooled(project, output, *, cpus, spool, samples):
     """Queue native searches after Level 2 has already fanned out and returned."""
     from _eda_pin import image_reference
-    from flow_ppa_spool import publish, collect, deadline, discard_job, not_returned
+    from flow_ppa_spool import publish, collect, discard_job
 
     outbox, results = map(Path, spool)
     output.mkdir(parents=True, exist_ok=True)
-    expires = deadline()
     job = publish(project, outbox, ("native-level3", {}), cpus=cpus,
                   flow_args=(), level=3,
                   image=os.environ.get("VIBEIC_EDA_IMAGE") or image_reference(),
@@ -360,8 +359,6 @@ def spooled(project, output, *, cpus, spool, samples):
     row = None
     while row is None:
         row = collect(job, results, output / "project")
-        if row is None and time.monotonic() >= expires:
-            row = not_returned(job, output / "project", ("native-level3", {}))
         if row is None:
             time.sleep(1)
     result = row.get("native_report")
