@@ -65,7 +65,7 @@ def _pdk_entries(project, paths, *, image=None, view="LEF"):
                 "'bytes':len(data)})\n"
                 "print(json.dumps(rows))\n")
         argv = native_argv(project, "python3", ["-c", code, *map(str, external)], image=image)
-        cp = run_container(argv, probe_deadline_s=60)
+        cp = run_container(argv, supervised=True)
         if cp.returncode:
             raise ValueError(f"CURRENT_IMAGE_{view}_UNAVAILABLE: {image}: {cp.stderr[-1000:]}")
         try:
