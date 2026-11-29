@@ -471,7 +471,7 @@ class ContainerRunner(KLayoutRunner):
                  "{{json .Mounts}}\t{{json .HostConfig.Tmpfs}}", self._c],
                 capture_output=True, text=True, timeout=30)
             dif = subprocess.run(["docker", "diff", self._c],
-                                 capture_output=True, text=True, timeout=300)
+                                 capture_output=True, text=True)
         except (OSError, subprocess.SubprocessError) as exc:
             return False, f"container mounts/diff unanswerable: {exc}", record
         if ins.returncode != 0 or dif.returncode != 0:
