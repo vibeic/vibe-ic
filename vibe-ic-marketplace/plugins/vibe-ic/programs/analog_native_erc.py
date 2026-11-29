@@ -186,7 +186,8 @@ def run(project: Path, block: str, *, container: str, lvs_deck: str,
     transcript = work / "klayout.log"
     # Fetch exactly the transitive source closure from the actual native image.
     fetch = """import json,re\nfrom pathlib import Path\nfiles={}\ndef visit(p):\n p=p.resolve()\n if str(p) in files:return\n t=p.read_text();files[str(p)]=t\n for n in re.findall(r'^\\s*#\\s*%include\\s+(\\S+)\\s*$',t,re.M):visit(p.parent/n)\nroot=Path(__DECK__).resolve()\nvisit(root)\nprint('ERC_SOURCE='+json.dumps({'root':str(root),'files':files}))\n""".replace("__DECK__", repr(lvs_deck))
-    rc, out, err = pv._docker_exec_raw(container, "python3 -c " + shlex.quote(fetch))
+    rc, out, err = pv._docker_exec(container, "python3 -c " + shlex.quote(fetch),
+                                   marker="ERC_SOURCE=")
     if rc:
         transcript.write_text(out + err)
         return {"status": "NOT_MEASURED", "detail": "foundry native ERC source closure unavailable", "outputs": [str(transcript)]}

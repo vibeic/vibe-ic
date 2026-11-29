@@ -1590,7 +1590,8 @@ def read_technology(project: Path, value, container: str, work: Path) -> tuple[s
     else:
         import analog_a6_native_pv as pv
         fetch="""import re,json\nfrom pathlib import Path\nf={}\ndef visit(p):\n p=p.resolve()\n if str(p) in f:return\n t=p.read_text();f[str(p)]=t\n for n in re.findall(r'^\\s*include\\s+(\\S+)\\s*$',t,re.M):\n  c=p.parent/n;visit(c if c.suffix else c.with_suffix('.tech'))\nr=Path(__PATH__).resolve();visit(r)\nprint('EM_TECH='+json.dumps({'root':str(r),'files':f}))\n""".replace('__PATH__',repr(str(target)))
-        rc,out,err=pv._docker_exec_raw(container,'python3 -c '+shlex.quote(fetch))
+        rc,out,err=pv._docker_exec(container,'python3 -c '+shlex.quote(fetch),
+                                    marker='EM_TECH=')
         if rc:raise ValueError('native extraction technology unavailable: '+err)
         messages=[x[len('EM_TECH='):] for x in out.splitlines() if x.startswith('EM_TECH=')]
         if len(messages)!=1:raise ValueError('native material source closure absent')

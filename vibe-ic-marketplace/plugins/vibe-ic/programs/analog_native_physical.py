@@ -337,7 +337,7 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
                 if path in seen:
                     return ""
                 seen.add(path)
-                text = ars._docker(container, f"cat {shlex.quote(str(path))}")
+                text = ars._docker(container, f"cat {shlex.quote(str(path))}", timeout=None)
                 if text.returncode:
                     raise OSError(f"layout extraction technology unreadable: {path}: {text.stderr}")
                 parts = []

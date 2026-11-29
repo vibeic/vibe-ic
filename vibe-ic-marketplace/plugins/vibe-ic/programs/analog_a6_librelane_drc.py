@@ -124,15 +124,17 @@ def native_device_cell_rules(attribution: Optional[dict]) -> set:
 
 
 def _image_run(image: str, entrypoint: str, args: List[str],
-               docker: str = "docker") -> "subprocess.CompletedProcess":
+               docker: str = "docker", *, supervised: bool = False
+               ) -> "subprocess.CompletedProcess":
     """One throw-away container of the pinned image: a PDK file lives there
     and nowhere on this host."""
     import _docker_memory as _dmem
     from librelane_contract import PROBE_DEADLINE_S, run_container
+    bounds = {"supervised": True} if supervised else {"probe_deadline_s": PROBE_DEADLINE_S}
     return run_container(
         [docker, "run", *_vtmp.docker_mounts(), "--rm", *_dmem.docker_memory_flags(),
          "--entrypoint", entrypoint, image, *args],
-        probe_deadline_s=PROBE_DEADLINE_S)
+        **bounds)
 
 
 def image_extra_runsets(image: str, main_runset: str) -> List[str]:
@@ -444,7 +446,7 @@ def _capability_controls(arm: "_Arm", block: str, image: str,
             labels = None
         if labels is None:
             cp = _image_run(image, "python3", ["-c", _auth.UNIT_LABEL_SCRIPT,
-                                               unit_dir])
+                                               unit_dir], supervised=True)
             labels = _auth.parse_unit_labels(cp.stdout) or {}
             write_json(cache, {"image": image, "unit_dir": unit_dir,
                                "labels": labels})
@@ -458,14 +460,11 @@ def _capability_controls(arm: "_Arm", block: str, image: str,
             top = ((labels or {}).get(tc) or {}).get("top") or []
             dst = cap_root / "unit" / tc
             if not dst.is_file():
-                import _docker_memory as _dmem
-                from librelane_contract import PROBE_DEADLINE_S, run_container
-                cp = run_container(
-                    ["docker", "run", *_vtmp.docker_mounts(), "--rm", *_dmem.docker_memory_flags(),
-                     "--entrypoint", "python3", image, "-c",
-                     "import base64,pathlib,sys;print(" + repr(_UNIT_PAYLOAD_MARKER) +
+                cp = _image_run(
+                    image, "python3",
+                    ["-c", "import base64,pathlib,sys;print(" + repr(_UNIT_PAYLOAD_MARKER) +
                      "+base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode())",
-                     f"{unit_dir}/{tc}"], probe_deadline_s=PROBE_DEADLINE_S)
+                     f"{unit_dir}/{tc}"], supervised=True)
                 if cp.returncode or not cp.stdout:
                     results[tc] = None
                     continue

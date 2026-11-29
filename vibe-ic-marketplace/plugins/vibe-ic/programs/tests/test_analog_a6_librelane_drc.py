@@ -177,8 +177,11 @@ def test_a6_image_probe_uses_shared_container_supervisor(monkeypatch):
     monkeypatch.setattr(contract, "run_container", run)
     result = A6._image_run("img", "python3", ["-c", "print('probe')"])
     assert result.returncode == 0
-    assert calls[0][1] == {"probe_deadline_s": contract.PROBE_DEADLINE_S}
-    assert calls[0][0][:3] == ["docker", "run", "--rm"]
+    cmd, options = calls[0]
+    assert options == {"probe_deadline_s": contract.PROBE_DEADLINE_S}
+    assert cmd[:2] == ["docker", "run"]
+    assert "--rm" in cmd[2:-5]
+    assert cmd[-5:] == ["--entrypoint", "python3", "img", "-c", "print('probe')"]
 
 
 def test_capability_unit_copy_preserves_binary_data_under_shared_probe(tmp_path,
@@ -207,7 +210,7 @@ def test_capability_unit_copy_preserves_binary_data_under_shared_probe(tmp_path,
                             {"/deck/main.lydrc": {}}, ["M1.a"])
     assert (cache.parent / "unit/unit.gds").read_bytes() == raw
     assert len(calls) == 1
-    assert calls[0][1] == {"probe_deadline_s": contract.PROBE_DEADLINE_S}
+    assert calls[0][1] == {"supervised": True}
     assert calls[0][0][-1] == f"{unit_dir}/unit.gds"
 
 
