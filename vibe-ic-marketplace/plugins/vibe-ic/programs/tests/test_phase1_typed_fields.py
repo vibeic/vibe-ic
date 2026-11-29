@@ -1088,3 +1088,19 @@ def test_l12_uses_only_documented_steps_for_a_no_reply_command(tmp_path):
     ]
     assert all("latency_us" not in step and "next_state" not in step
                for step in sequence["steps"])
+
+
+def test_register_codes_keep_explicit_binary_radix_and_inline_meanings(tmp_path):
+    fixture = Path(__file__).parent / "fixtures/phase1_typed_fields/register_code_formats.md"
+    spec = fixture.read_text()
+    doc = _emit(tmp_path, producer.gen_l4_regmap, spec)
+    fields = {reg["name"]: reg["fields"][0] for reg in doc["registers"] if reg.get("fields")}
+    assert fields["VENT_STATUS"]["enumerated_values"] == [
+        {"code": "0b0000", "meaning": "Closed"},
+        {"code": "0b0010", "meaning": "Half open"},
+        {"code": "0b1000", "meaning": "Fully open"},
+    ]
+    assert [row["meaning"] for row in fields["SHADE_CFG"]["enumerated_values"]] == [
+        "Manual control", "Automatic glare control",
+    ]
+    assert not fields["LAMP_CFG3"].get("enumerated_values")

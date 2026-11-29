@@ -28703,8 +28703,8 @@ _REGISTER_CODE = r"(?:0x[0-9a-f]+|0b[01]+|\d+'[bdh][0-9a-f_]+|\d+)"
 _REGISTER_CODE_HEADING = re.compile(
     r"(.*?)\s*(?:\bbits?\s*)?\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]"
     r"(?:\s*[:–—-]?\s+[^\[\]]+)?", re.I)
-_REGISTER_CODE_BULLET = re.compile(
-    rf"[-*]\s+`?({_REGISTER_CODE})`?\s*(?:=|:)\s*(.+)", re.I)
+_REGISTER_CODE_PAIR = re.compile(
+    rf"`?({_REGISTER_CODE})`?\s*(?:=|:)\s*(.+)", re.I)
 _REGISTER_CODE_DEFAULT = re.compile(
     rf"(?:[-*]\s+)?default(?:\s+code)?\s*[:=]\s*`?({_REGISTER_CODE})`?\.?", re.I)
 
@@ -28724,7 +28724,7 @@ def _bind_register_slice_codes(registers, extracted):
             owner = _REGISTER_CODE_HEADING.fullmatch(heading)
             if not owner:
                 continue
-            name = owner[1].strip()
+            name = re.sub(r"^.*?\b(?:codes?|encodings?)\s+for\s+", "", owner[1], flags=re.I).strip()
             names = [name] if re.fullmatch(r"[A-Za-z_]\w*", name) else _members(name)
             if not names:
                 continue
@@ -28733,14 +28733,22 @@ def _bind_register_slice_codes(registers, extracted):
             entries, defaults = [], set()
             for _, row in _declared_pipe_rows(body, body_fenced):
                 code = row.get("code") or row.get("value") or ""
+                if binary := row.get("binary code"):
+                    code = "0b" + binary if re.fullmatch(r"[01]+", binary) else binary
                 meaning = row.get("meaning") or row.get("mode") or row.get("description") or ""
                 if meaning and re.fullmatch(_REGISTER_CODE, code, re.I):
                     entries.append((code, meaning))
             for line, blocked in zip(body, body_fenced):
                 if blocked:
                     continue
-                if pair := _REGISTER_CODE_BULLET.fullmatch(line.strip()):
-                    entries.append((pair[1], pair[2]))
+                if bullet := re.fullmatch(r"\s*[-*]\s+(.+)", line):
+                    if pair := _REGISTER_CODE_PAIR.fullmatch(bullet[1]):
+                        entries.append((pair[1], pair[2]))
+                if inline := re.search(r"(?:^|[.;]\s+)\s*codes\s*:\s*(.+?)\.?\s*$", line, re.I):
+                    pairs = [_REGISTER_CODE_PAIR.fullmatch(part.strip())
+                             for part in re.split(r"[;,]", inline[1])]
+                    if len(pairs) >= 2 and all(pairs):
+                        entries.extend((pair[1], pair[2]) for pair in pairs)
                 if default := _REGISTER_CODE_DEFAULT.fullmatch(line.strip()):
                     defaults.add(default[1])
             try:
