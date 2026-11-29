@@ -24088,7 +24088,8 @@ def gen_l1_datasheet(project: Path,
         register_exclusions_out=_v2090_register_exclusions)
 
     if declared_pads:
-        pins = [pin for pin in pins if pin.get("declared_pad")]
+        pins = [pin for pin in pins if pin.get("declared_pad")
+                or _v2060_record_declares_a_port_table(pin)]
 
     from _pin_interface_conditions import project_pin_conditions
     project_pin_conditions(pins, condition_sources, _ELECTRICAL_UNITS | _TIMING_UNITS)

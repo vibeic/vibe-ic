@@ -817,3 +817,23 @@ def test_supply_row_can_state_voltage_and_return_with_the_rail_name(tmp_path):
     rows = {row["rail"]: row for row in derive(tmp_path)["rails"]}
     assert (rows["CIRC_PWR"]["voltage_v"], rows["CIRC_PWR"]["ground_net"]) == (3.6, "CIRC_RTN")
     assert rows["CIRC_RTN"]["use"] == "GROUND"
+
+
+def test_partial_pad_list_keeps_independent_logical_ports_and_reset(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    l1 = _emit(tmp_path, producer.gen_l1_datasheet, spec)
+    pins = {row["name"]: row for row in l1["pin_table"]}
+    assert pins["VENT_OPEN"]["declared_pad"]
+    assert pins["LAMP_DATA"]["width"] == 3
+    assert not pins["LAMP_DATA"].get("declared_pad")
+    assert "RESET_N" in pins
+    assert "INTERNAL_NODE" not in pins
+
+    extracted = {"spec.md": spec}
+    l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, extracted, {}).path.read_text())
+    producer._v1_6_369_emit_reset_domains(l9, extracted)
+    assert {row["name"].upper() for row in l9["top_ports"]} == {
+        "VENT_OPEN", "LAMP_DATA", "RESET_N",
+    }
+    assert {row["name"].upper() for row in l9["reset_domains"]} == {"RESET_N"}
+    assert pins["PANEL_SUPPLY"]["mode"] == "power"
