@@ -593,12 +593,16 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
 
 
 @pytest.mark.parametrize("step", ["A06", "A07"])
-@pytest.mark.parametrize("wrong_source", ["project", "netlist", "spec", "topology", "testbench"])
+@pytest.mark.parametrize("wrong_source", ["project", "netlist", "spec", "topology", "testbench", "deck", "log", "capture"])
 def test_incremental_study_refuses_another_projects_point(tmp_path, step, wrong_source):
     project, settings, directory, record = _method_record(tmp_path / "current")
     _, _, _, foreign = _method_record(tmp_path / "foreign")
     if wrong_source == "project":
         record = foreign
+    elif wrong_source == "log":
+        record["executions"] = foreign["executions"]
+    elif wrong_source == "capture":
+        record["capture"] = foreign["capture"]
     else:
         record["native_inputs"][wrong_source] = foreign["native_inputs"][wrong_source]
         if wrong_source == "netlist":
@@ -615,7 +619,8 @@ def test_incremental_study_refuses_another_projects_point(tmp_path, step, wrong_
         {"container": "", "image": "test-image", "cpus": 2, "workers": 2},
         lambda *args: calls.append(args) or {"returncode": 2}, step)
     assert row["status"] == "NOT_MEASURED" and row["measurements"] == {}
-    assert "differ from the current method" in row["detail"]
+    assert ("outside its declared phase directory" if wrong_source == "capture"
+            else "differ from the current method") in row["detail"]
     assert len(calls) == 1 and calls[0][1][-2:] == ["--limit-points", "1"]
 
 
@@ -642,6 +647,61 @@ def test_nominal_score_does_not_replay_points_from_another_series(tmp_path):
     assert row["status"] == "NOT_MEASURED" and row["measurements"] == {}
     assert "outside the current native series" in row["detail"]
     assert not (foreign_dir / "decoder-replay.json").exists()
+
+
+@pytest.mark.parametrize("invalid", ["missing", "empty", "nan", "truncated", "duplicate", "stale", "foreign"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path, invalid, reverse):
+    project, settings, control, record = _method_record(tmp_path / "current")
+    series = control.parent
+    common = json.loads(settings.read_text())
+    failed = series / "point-001"
+    failed.mkdir()
+    log = failed / "ngspice.log"
+    log.write_text(";;RESIDUAL_FAIL native current\n")
+    deck = failed / "conversion.sp"
+    deck.write_bytes((control / "conversion.sp").read_bytes())
+    failure = {**record, "settings": capture.phase_settings(common, 1),
+               "native_inputs": {**record["native_inputs"], "deck": {"path": str(deck)}},
+               "executions": [{"returncode": 1, "log": str(log)}]}
+    current_failure = failed / "result.json"
+    current_failure.write_text(json.dumps(failure))
+    sibling = series / "point-002"
+    sibling.mkdir()
+    bad = sibling / "result.json"
+    if invalid == "empty":
+        bad.write_text("")
+    elif invalid == "nan":
+        bad.write_text(json.dumps({**record, "settings": {"phase_index": float("nan")}}))
+    elif invalid == "truncated":
+        bad.write_text('{"settings":')
+    elif invalid == "duplicate":
+        bad = current_failure
+    elif invalid == "stale":
+        bad.write_text(json.dumps({**record, "settings": capture.phase_settings(common, 3)}))
+    elif invalid == "foreign":
+        _, _, foreign, _ = _method_record(tmp_path / "foreign")
+        bad = foreign / "result.json"
+    paths = [current_failure, bad]
+    if reverse:
+        paths.reverse()
+    score = series / "score.json"
+    score.write_text(json.dumps({"points": [{"path": str(path)} for path in paths]}))
+    entry = {"kind": "incremental_capture", "settings": str(settings), "result": str(score)}
+    options = {"container": "", "image": "test-image", "cpus": 2, "workers": 2}
+    result = capture.consume_study(project, "converter", entry, options,
+                                   lambda *args: {"returncode": 2}, "A07")
+    assert result["status"] == "FAIL", result
+    assert result["measurements"] == {}
+
+    if invalid == "duplicate":
+        bad = control / "result.json"
+    invalid_paths = [control / "result.json", bad]
+    score.write_text(json.dumps({"points": [{"path": str(path)} for path in invalid_paths]}))
+    result = capture.consume_study(project, "converter", entry, options,
+                                   lambda *args: {"returncode": 2}, "A07")
+    assert result["status"] == "NOT_MEASURED", result
+    assert result["measurements"] == {}
 
 
 @pytest.mark.parametrize("environment,expected", [("tool-image", "PASS"), (None, "NOT_MEASURED")])

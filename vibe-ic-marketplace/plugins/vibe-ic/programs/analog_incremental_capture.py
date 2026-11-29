@@ -1464,28 +1464,47 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
     return result
 
 
-def replay_score(path: Path, *, point_directory: Path | None = None) -> dict:
+def replay_score(path: Path, *, check_nominal_point=None) -> dict:
     """Consumer API: reconstruct a score from current native point evidence.
 
     Cached status/measurements are deliberately not authority. The point
     files, captures, logs and consumed inputs own the recomputed result.
+    A nominal consumer checks point ownership before replay and preserves an
+    owned execution failure even when another indexed point is unusable.
     """
     try:
         cached = json.loads(Path(path).read_text())
         entries = cached.get("points")
         if not isinstance(entries, list) or not entries:
             raise ValueError("score lacks its native point files")
-        points, seen = [], set()
+        series_directory = Path(path).resolve().parent
+        points, seen, invalid = [], set(), None
         for entry in entries:
-            point_path = Path(entry["path"]).resolve()
-            if point_directory is not None and point_path.parent.parent != point_directory:
-                raise ValueError("score references a point outside the current native series")
-            if point_path in seen or not point_path.is_file():
-                raise ValueError("native point file is missing, duplicated or changed")
-            seen.add(point_path)
-            point = json.loads(point_path.read_text())
+            try:
+                point_path = Path(entry["path"]).resolve()
+                if check_nominal_point is not None and point_path.parent.parent != series_directory:
+                    raise ValueError("score references a point outside the current native series")
+                if point_path in seen or not point_path.is_file():
+                    raise ValueError("native point file is missing, duplicated or changed")
+                seen.add(point_path)
+                point = json.loads(point_path.read_text())
+                if check_nominal_point is not None:
+                    index = point["settings"]["phase_index"]
+                    check_nominal_point(point, index, point_path)
+                    if native_execution_failure(point):
+                        return {"status": "FAIL", "detail": "native conversion execution failed",
+                                "phase_index": index, "outputs": [str(path), str(point_path)]}
+                    if not _capture_at_point(point, point_path.parent):
+                        raise ValueError("native capture is outside its declared phase directory")
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                if check_nominal_point is None:
+                    raise
+                invalid = invalid or exc
+                continue
             point["_receipt_path"] = str(point_path)
             points.append(point)
+        if invalid is not None:
+            raise invalid
         settings = points[0]["settings"]
         spec = json.loads(Path(points[0]["native_inputs"]["spec"]["path"]).read_text())
         result = coherent_sndr(points, settings["series_length"], settings["tone_bin"], source_enob_min(spec))
@@ -1495,6 +1514,13 @@ def replay_score(path: Path, *, point_directory: Path | None = None) -> dict:
         return result
     except (KeyError, OSError, TypeError, ValueError) as exc:
         return {"status": "NOT_MEASURED", "detail": "native incremental score unavailable: " + str(exc)}
+
+
+def _capture_at_point(record, directory):
+    capture = record.get("capture")
+    path = capture.get("path") if isinstance(capture, dict) else None
+    return isinstance(path, str) and Path(path).resolve() in (
+        directory / "conversion.dat", directory / "conversion.dat.gz")
 
 
 def prepare_deck(template: Path, spec: dict, topology: dict, settings: dict, destination: Path,
@@ -1804,10 +1830,17 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         control_path = score_path.parent / "point-000/result.json"
         def bindings_current(record, index):
             views = record.get("native_inputs") or {}
+            directory = score_path.parent.resolve() / f"point-{index:03d}"
+            deck = views.get("deck") if isinstance(views, dict) else None
+            executions = record.get("executions") or []
             matched = (record.get("project") == str(project)
                        and isinstance(views, dict)
                        and all(isinstance(views.get(role), dict) and views[role].get("path") == view["path"]
                                for role, view in expected.items())
+                       and isinstance(deck, dict) and deck.get("path") == str(directory / "conversion.sp")
+                       and isinstance(executions, list)
+                       and all(isinstance(execution, dict) and execution.get("log") == str(directory / "ngspice.log")
+                               for execution in executions)
                        and record.get("settings") == phase_settings(common, index))
             if not matched:
                 return False, "native point project, inputs or settings differ from the current method"
@@ -1816,6 +1849,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             matched, reason = bindings_current(record, index)
             if not matched:
                 return False, reason
+            if not _capture_at_point(record, control_path.parent.resolve()):
+                return False, "native capture is outside its declared phase directory"
             return validate_point(record)
         def native_failure(record):
             return native_execution_failure(record)
@@ -1874,15 +1909,18 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         def actual_score():
             if not score_path.is_file():
                 return {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"}
-            scored = replay_score(score_path, point_directory=score_path.parent.resolve())
-            for item in scored.get("points") or []:
-                record = json.loads(Path(item["path"]).read_text())
-                current, reason = current_point(record, record.get("settings", {}).get("phase_index", -1))
-                if not current:
-                    if scored["status"] == "FAIL" and bindings_current(record, record["settings"]["phase_index"])[0] and native_failure(record):
-                        continue
-                    return {"status": "NOT_MEASURED", "detail": reason}
-            return scored
+
+            series_directory = score_path.parent.resolve()
+
+            def check_point(record, index, point_path):
+                if (type(index) is not int or not 0 <= index < common["series_length"]
+                        or point_path != series_directory / f"point-{index:03d}" / "result.json"):
+                    raise ValueError("native point is outside its declared phase directory")
+                matched, reason = bindings_current(record, index)
+                if not matched:
+                    raise ValueError(reason)
+
+            return replay_score(score_path, check_nominal_point=check_point)
         scored = actual_score()
         if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)
