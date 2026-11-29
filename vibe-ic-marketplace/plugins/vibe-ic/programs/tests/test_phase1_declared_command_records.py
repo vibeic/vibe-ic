@@ -157,3 +157,18 @@ def test_placeholder_is_not_a_competing_command_name(tmp_path):
     assert claim["name"] == "TAKE_SAMPLE"
     assert claim["rx_len"] == 2
     assert not l3.get("command_source_conflicts")
+
+
+def test_historical_command_table_does_not_declare_current_request(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    spec = "## Historical design example\n\n" + table
+    assert not _l3(tmp_path, {"spec.md": spec})["opcodes"]
+
+
+def test_historical_opcode_width_does_not_limit_current_request(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    history = "\n\n## Historical design example\n\nAll request opcodes are 4 bits wide."
+    result = _l3(tmp_path, {"spec.md": table + history})
+    command, = result["opcodes"]
+    assert command["hex"] == "0x21"
+    assert not result.get("command_source_conflicts")

@@ -125,6 +125,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field, asdict
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 import _path_layout as _pl
@@ -26569,6 +26570,7 @@ def _command_request_rows(extracted):
     from _phase1_typed_cell import typed_cell
 
     for filename, text in extracted.items():
+        offsets = list(accumulate(map(len, text.splitlines(keepends=True)), initial=0))
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             typed_headers = set(headers) - {"description", "notes"}
@@ -26577,6 +26579,8 @@ def _command_request_rows(extracted):
             if {_COMMAND_REQUEST_COLUMNS[k] for k in typed_headers} != {"name", "opcode", "length"}:
                 continue
             for line, quote, cells in rows:
+                if not _issue3234_position_is_current(text, offsets[line - 1]):
+                    continue
                 roles = {}
                 for header, raw in zip(headers, cells):
                     if header in typed_headers:
@@ -26600,11 +26604,12 @@ def _command_request_limits(extracted):
 
     limits = []
     for filename, text in extracted.items():
-        for line, quote in enumerate(iter_visible_lines(text), 1):
+        offsets = accumulate(map(len, text.splitlines(keepends=True)), initial=0)
+        for line, (offset, quote) in enumerate(zip(offsets, iter_visible_lines(text)), 1):
             for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
                                    ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
                 match = pattern.fullmatch(quote.strip())
-                if not match:
+                if not match or not _issue3234_position_is_current(text, offset):
                     continue
                 literal = match[1]
                 try:
