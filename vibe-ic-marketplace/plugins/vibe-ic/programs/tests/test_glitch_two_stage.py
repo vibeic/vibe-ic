@@ -96,7 +96,9 @@ def test_without_two_stage_only_the_original_decks_run(monkeypatch, tmp_path):
 
 
 def test_two_stage_is_listed_only_for_pdks_that_met_the_criteria():
-    assert set(glitch.TWO_STAGE) == {"gf180mcuD"}  # sky130A: the WP5 tuning matrix was never completed
+    assert set(glitch.TWO_STAGE) == {"gf180mcuD", "sky130A"}  # each met WP5.6 and WP5.7 on its own measured sets
+    sky = glitch.TWO_STAGE["sky130A"]
+    assert sky["candidate"] == "C2" and sky["candidate_error_v"] < sky["base_error_v"]
     entry = glitch.TWO_STAGE["gf180mcuD"]
     assert entry["candidate"] == "C2" and "reltol=1e-4" in entry["options"]
     assert entry["candidate_error_v"] < entry["base_error_v"]  # WP5.6 (2): candidate no worse than the original
