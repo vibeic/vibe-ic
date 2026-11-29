@@ -6,6 +6,8 @@ No reset values, reserved-bit behavior, or access policy are inferred here.
 """
 import re
 
+from _phase1_typed_cell import typed_cell
+
 _HEADING = re.compile(r'^#{1,6}\s+`*([A-Za-z_]\w*)`*\s+Register\s*\(\s*(0x[0-9a-f]+)\s*\)\s*Bit\s+Fields\s*$', re.I)
 _BITS = re.compile(r'^(\d+)(?:\s*[-:]\s*(\d+))?$')
 
@@ -127,7 +129,7 @@ def _identifier(cell):
 
 def _table_rows(tables):
     for source, header, rows in tables:
-        header = [cell.strip("`").casefold() for cell in header]
+        header = [typed_cell(cell).casefold() for cell in header]
         columns = {}
         for role, names in _COLUMN_NAMES.items():
             matches = [i for i, col in enumerate(header) if col in names]
@@ -138,8 +140,12 @@ def _table_rows(tables):
         for line, quote, cells in rows:
             if len(cells) != len(header):
                 continue
-            values = {role: cells[i].strip("`") for role, i in columns.items()
+            values = {role: typed_cell(cells[i]) for role, i in columns.items()
                       if role != "description"}
+            attributes = [role for role in ("access", "reset", "value", "meaning")
+                          if role in columns and cells[columns[role]].strip()]
+            if attributes and not any(values[role] for role in attributes):
+                continue
             address = _numeric(values["address"])
             name = values["register"]
             if address is None or not _identifier(name):
@@ -174,7 +180,7 @@ def _attach_explicit_fields(reg, rows):
         high, low = claims[0][:2]
         width = high - low + 1
         if any(row[:2] != (high, low) for row in claims):
-            conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+            conflicts.update(((row[-1]["evidence"], row[-1]["line"]), row[-1]) for row in claims)
             continue
         field = {"field_name": name, "bits": str(low) if high == low else f"{high}:{low}",
                  "extraction_strategy": _EXPLICIT_FIELD}
@@ -182,8 +188,9 @@ def _attach_explicit_fields(reg, rows):
             field["description"] = claims[0][3]
         for key, parse in (("access", lambda s: _ACCESS.get(s.upper())), ("reset", _numeric)):
             values = {parse(row[2].get(key, "")) for row in claims} - {None}
-            if len(values) > 1:
-                conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+            if len(values) > 1 or (key == "reset" and any(
+                    value.bit_length() > width for value in values)):
+                conflicts.update(((row[-1]["evidence"], row[-1]["line"]), row[-1]) for row in claims)
             elif values:
                 value = next(iter(values))
                 field[key] = str(value)
@@ -194,7 +201,7 @@ def _attach_explicit_fields(reg, rows):
             if value is not None and value.bit_length() <= width and _identifier(meaning):
                 meanings.setdefault(value, set()).add(meaning)
         if any(len(names) > 1 for names in meanings.values()):
-            conflicts.update((row[-1]["line"], row[-1]) for row in claims)
+            conflicts.update(((row[-1]["evidence"], row[-1]["line"]), row[-1]) for row in claims)
         elif meanings:
             field["encoding"] = [
                 {"code": str(value), "pattern": f"{value:0{width}b}", "meaning": next(iter(names))}
@@ -204,7 +211,7 @@ def _attach_explicit_fields(reg, rows):
         spans.append((low, high))
     spans.sort()
     if any(left[1] >= right[0] for left, right in zip(spans, spans[1:])):
-        conflicts.update((row[-1]["line"], row[-1]) for row in rows)
+        conflicts.update(((row[-1]["evidence"], row[-1]["line"]), row[-1]) for row in rows)
     elif typed:
         reg["fields"] = typed
     if conflicts:
@@ -217,7 +224,7 @@ def apply_explicit_register_tables(registers, tables, add_register):
     fields = {}
     for key, cells, description, claim in _table_rows(tables):
         if {"bits", "field"} <= cells.keys():
-            fields.setdefault(key, []).append((cells, description, claim))
+            fields.setdefault(key[1:], []).append((cells, description, claim))
         elif "field" not in cells and "bits" not in cells:
             access = _ACCESS.get(cells.get("access", "").upper())
             reset = _numeric(cells.get("reset", ""))
@@ -264,7 +271,7 @@ def apply_explicit_register_tables(registers, tables, add_register):
             reg.pop("reset_value_kind", None)
         elif reset and reg.get("reset_value") in (None, "", "unspecified"):
             reg["reset_value"] = str(next(iter(reset)))
-    for key, rows in fields.items():
-        if key in existing:
-            _attach_explicit_fields(existing[key], rows)
+    for (_, address, name), reg in existing.items():
+        if rows := fields.get((address, name)):
+            _attach_explicit_fields(reg, rows)
     return appended

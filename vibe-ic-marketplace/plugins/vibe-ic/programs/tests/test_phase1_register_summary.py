@@ -158,3 +158,49 @@ def test_reordered_summary_post_emit_does_not_duplicate_or_resolve(tmp_path):
     assert reg["access"] == ""
     assert reg["reset_value"] == "unspecified"
     assert len(reg["source_conflicts"]) == 2
+
+
+def test_incomplete_markdown_cells_do_not_supply_access_reset_or_enum(tmp_path):
+    text = SUMMARY + HEADER + "| CTRL | 0x10 | 1:0 | sel | RO` | `1 | `2 | SLEEP` |"
+    reg = next(row for row in produce(tmp_path, text) if row["name"] == "CTRL")
+    assert all(field.get("field_name") != "sel" for field in reg["fields"])
+    assert reg["access"] == "RW"
+    assert _check(tmp_path, {}) == 2
+
+
+def test_explicit_field_reset_must_fit_the_field_width(tmp_path):
+    claim = "| CTRL | 0x10 | 0 | sel | RO | 0x04 | 0 | CAPTURE |"
+    reg = next(row for row in produce(tmp_path, SUMMARY + HEADER + claim)
+               if row["name"] == "CTRL")
+    field, = reg["fields"]
+    assert "reset" not in field
+    assert any(row["quote"] == claim for row in reg["source_conflicts"])
+
+
+def test_field_conflicts_retain_claims_at_same_line_in_multiple_files(tmp_path):
+    first = SUMMARY + HEADER + "| CTRL | 0x10 | 1:0 | sel | RO | 0 | 1 | CAPTURE |"
+    second = first.replace("RO | 0 |", "RW | 3 |")
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    sources = {"spec.md": first, "supplement.md": second}
+    for name, text in sources.items():
+        (docs / name).write_text(text)
+    result = gen_l4_regmap(tmp_path, sources)
+    reg, = json.loads(result.path.read_text())["registers"]
+    field, = reg["fields"]
+    assert not {"access", "reset"} & field.keys()
+    assert {row["evidence"] for row in reg["source_conflicts"]} == {
+        "input/docs/spec.md", "input/docs/supplement.md",
+    }
+
+
+
+def test_whole_cell_code_spans_and_markup_are_distinct(tmp_path):
+    claim = "| `CTRL` | `0x10` | `1:0` | `sel` | `RO` | ` 1 ` | `2` | `SLEEP` |"
+    extra = "| CTRL | 0x10 | 2 | limit | RW | `**1**` | 0 | `**CLEAR**` |"
+    reg = next(row for row in produce(tmp_path, SUMMARY + HEADER + claim + "\n" + extra)
+               if row["name"] == "CTRL")
+    sel, limit = reg["fields"]
+    assert (sel["access"], sel["reset"]) == ("RO", "1")
+    assert sel["encoding"][0]["meaning"] == "SLEEP"
+    assert not {"reset", "encoding"} & limit.keys()
