@@ -26567,6 +26567,38 @@ _DISPATCH_ROLES = {
 }
 
 
+def _crc_dispatch_cell(role, raw, crc_fields):
+    from _phase1_typed_cell import typed_cell
+
+    value = typed_cell(raw)
+    word = value.lower()
+    if role == "crc parameter":
+        return _CRC_PARAMETER_COLUMNS.get(word)
+    if role == "status":
+        if word in {"active", "required", "supported"} | _DISPATCH_EXCLUDED:
+            return word
+    elif role == "reply policy":
+        if word in {"none", "no reply", "no response"}:
+            return word
+    elif role == "opcode":
+        if _DISPATCH_OPCODE.fullmatch(value):
+            return f"0x{int(value, 16):02X}"
+    elif role == "value" and "width_bits" not in crc_fields:
+        if re.fullmatch(r"0x[0-9a-f]+", value, re.I):
+            return "0x" + value[2:].upper()
+    else:
+        match = (re.fullmatch(r"([1-9][0-9]*)\s+bits?", value, re.I)
+                 if role == "value" else _DISPATCH_UINT.fullmatch(value))
+        if match:
+            try:
+                number = int(match[1])
+            except ValueError:
+                return None
+            if role != "rx_len" or number > 0:
+                return number
+    return None
+
+
 def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
     from _phase1_table_scanner import iter_pipe_tables
     from _phase1_typed_cell import typed_cell
@@ -26577,10 +26609,11 @@ def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
             header = [typed_cell(cell).casefold() for cell in raw_header]
             columns = set(header)
             crc_table = {"crc parameter", "value"} <= columns <= _CRC_COLUMNS
-            dispatch_table = (columns <= _DISPATCH_ROLES.keys()
+            dispatch_table = (columns - {"description"} <= _DISPATCH_ROLES.keys()
                               and bool(columns & {"opcode", "reserved opcode"}))
             if not (crc_table or dispatch_table):
                 continue
+            required = {"crc parameter", "value"} if crc_table else {"opcode"}
             for line, quote, cells in rows:
                 if crc_table and crc_table_rows is not None:
                     crc_table_rows.setdefault(filename, set()).add(line)
@@ -26589,78 +26622,44 @@ def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
                     if name != "description":
                         role = name if crc_table else _DISPATCH_ROLES[name]
                         roles.setdefault(role, []).append((name, cell))
-                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
-                source = f"input/docs/{filename}:line {line}"
-                claim = {"evidence": source, "quote": quote}
-                if competing:
-                    claim["competing_cells"] = competing
-                    if crc_table:
-                        fields = {_CRC_PARAMETER_COLUMNS.get(typed_cell(raw).lower())
-                                  for _, raw in roles["crc parameter"]} - {None}
-                        for field in sorted(fields or {source}):
-                            crc.setdefault(field, []).append(claim)
-                    else:
-                        keys = {f"0x{int(value, 16):02X}" for _, raw in roles["opcode"]
-                                if _DISPATCH_OPCODE.fullmatch(value := typed_cell(raw))}
-                        for key in sorted(keys or {source}):
-                            dispatch.setdefault(key, []).append(claim)
-                    continue
-                original = dict(zip(header, cells))
-                row = {key: typed_cell(value) for key, value in original.items()
-                       if key != "description"}
-                field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
-                value = row.get("value", "")
-                status = row.get("status", "").lower()
-                if (crc_table and field
-                        and (status in {"active", "required", "supported"}
-                             or not original.get("status"))):
-                    if field == "width_bits":
-                        width = re.fullmatch(r"([1-9][0-9]*)\s+bits?", value, re.I)
-                        if width:
-                            try:
-                                crc.setdefault(field, []).append({**claim, "value": int(width[1])})
-                            except ValueError:
-                                pass
-                    elif re.fullmatch(r"0x[0-9a-f]+", value, re.I):
-                        crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
-                code = row.get("reserved opcode") or row.get("opcode")
-                if not dispatch_table or not _DISPATCH_OPCODE.fullmatch(code or ""):
-                    continue
-                key = f"0x{int(code, 16):02X}"
-                status = row.get("dispatch status", row.get("status", "")).lower()
-                if (original.get("dispatch status", original.get("status"))
-                        and status not in {"active", "required", "supported"} | _DISPATCH_EXCLUDED):
-                    continue
-                for field, names in (
-                    ("rx_len", ("rx length", "request length")),
-                    ("tx_len", ("tx length", "reply length")),
-                ):
-                    present = [name for name in names if original.get(name)]
-                    if not present:
+                crc_fields = [_crc_dispatch_cell("crc parameter", raw, ())
+                              for _, raw in roles.get("crc parameter", ())]
+                values = {}
+                for role, entries in roles.items():
+                    if role not in required and len(entries) == 1 and not entries[0][1]:
                         continue
-                    length = _DISPATCH_UINT.fullmatch(row[present[0]])
-                    if len(present) != 1 or not length:
+                    parsed = [_crc_dispatch_cell(role, raw, crc_fields) for _, raw in entries]
+                    if None in parsed:
                         break
-                    try:
-                        value = int(length[1])
-                    except ValueError:
-                        break
-                    if field == "rx_len" and value == 0:
-                        break
-                    claim[field] = value
+                    values[role] = parsed
                 else:
-                    policy = row.get("reply policy", "").lower()
-                    if original.get("reply policy") and policy not in {"none", "no reply", "no response"}:
+                    source = f"input/docs/{filename}:line {line}"
+                    claim = {"evidence": source, "quote": quote}
+                    competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
+                    claims = crc if crc_table else dispatch
+                    identity = "crc parameter" if crc_table else "opcode"
+                    if competing:
+                        claim["competing_cells"] = competing
+                        for key in dict.fromkeys(values[identity]):
+                            claims.setdefault(key, []).append(claim)
                         continue
-                    if "reserved opcode" in row or status in _DISPATCH_EXCLUDED:
+                    row = {role: entries[0] for role, entries in values.items()}
+                    key = row[identity]
+                    excluded = row.get("status") in _DISPATCH_EXCLUDED
+                    if crc_table:
+                        if not excluded:
+                            crc.setdefault(key, []).append({**claim, "value": row["value"]})
+                        continue
+                    if "reserved opcode" in columns or excluded:
                         reserved.setdefault(key, []).append(source)
                         continue
-                    if policy:
+                    claim.update({field: row[field] for field in ("rx_len", "tx_len") if field in row})
+                    if "reply policy" in row:
                         if claim.get("tx_len", 0):
                             claim["reply_conflict"] = True
                         else:
                             claim["tx_len"] = 0
-                    if any(field in claim for field in ("rx_len", "tx_len")):
+                    if "rx_len" in claim or "tx_len" in claim:
                         dispatch.setdefault(key, []).append(claim)
     return crc, dispatch, reserved
 
@@ -27292,7 +27291,7 @@ def gen_l3_cmd_protocol(project: Path,
             crc_conflicts[field] = rows
     width = crc_values.get("width_bits")
     polynomial_fields = ("polynomial_hex", "polynomial_reflected_hex")
-    for field in polynomial_fields:
+    for field in (*polynomial_fields, "xorout_hex"):
         value = crc_values.get(field)
         if value and ("width_bits" in crc_conflicts
                       or (width is not None and int(value, 16).bit_length() > width)):

@@ -278,3 +278,35 @@ def test_crc_description_does_not_supply_legacy_crc_configuration(tmp_path):
     assert crc["polynomial_hex"] is None
     assert crc["init_hex"] is None
     assert crc["bit_order"] is None
+
+
+@pytest.mark.parametrize(("header", "row"), [
+    ("CRC Parameter | Value | Value", "Final XOR | 0xA5 | undefined"),
+    ("CRC Parameter | CRC Parameter | Value", "Final XOR | unknown | 0xA5"),
+    ("Opcode | Rx Length | Request Length", "0x21 | 2 | 02"),
+    ("Opcode | Rx Length | Request Length", "0x21 | 2 | "),
+    ("Opcode | Dispatch Status | Status", "0x21 | active | mystery"),
+    ("Opcode | Reserved Opcode | Request Length", "0x21 | 0x42 | undefined"),
+])
+def test_invalid_typed_cell_cannot_create_competing_role_conflict(header, row):
+    delimiter = " | ".join("---" for _ in header.split("|"))
+    text = f"| {header} |\n| {delimiter} |\n| {row} |\n"
+    assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
+
+
+def test_final_xor_must_fit_declared_crc_width(tmp_path):
+    text = CRC + "| Width | 8 bits |\n| Final XOR | 0x100 |\n"
+    crc = _l3(tmp_path, {"spec.md": text})["crc_parameters"]
+    assert crc["xorout_hex"] is None
+    assert {row["value"] for row in crc["source_conflicts"]["xorout_hex"]} == {8, "0x100"}
+
+
+@pytest.mark.parametrize("description", ["", "Required.", "Reserved, do not use this opcode."])
+def test_dispatch_description_presence_is_inert(description):
+    text = f"""| Opcode | Rx Length | Description |
+| --- | --- | --- |
+| 0x21 | 2 bytes | {description} |
+"""
+    _, dispatch, reserved = producer._declared_crc_dispatch({"spec.md": text})
+    assert dispatch["0x21"][0]["rx_len"] == 2
+    assert not reserved
