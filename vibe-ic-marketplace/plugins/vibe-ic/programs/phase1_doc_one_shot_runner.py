@@ -43772,52 +43772,94 @@ def _declared_timing_rows(extracted):
                     continue
                 columns = {}
                 for header, cell in zip(headers, cells):
-                    columns.setdefault(_DECLARED_TIMING_ROLES.get(header, header), []).append(cell)
+                    role = _DECLARED_TIMING_ROLES.get(header, header)
+                    columns.setdefault(role, []).append((header, cell))
                 roles = columns.keys()
                 if not ({"domain", "frequency"} <= roles <= _CLOCK_COLUMNS
                         or roles == _CDC_COLUMNS or roles == _EVENT_COLUMNS):
                     continue
-                if any(len(values) != 1 for key, values in columns.items() if key != "frequency"):
+                values = {role: [typed_cell(raw) for _, raw in entries]
+                          for role, entries in columns.items()}
+                identifier_roles = ("domain", "signal", "from domain", "to domain", "event", "register")
+                if any(not timing_identifier(value) for role in identifier_roles
+                       for value in values.get(role, ())):
                     continue
-                original = {key: values[0] for key, values in columns.items() if len(values) == 1}
-                row = {key: typed_cell(value) for key, value in original.items()}
-                if "status" in columns and (len(columns["status"]) != 1 or (
-                        original["status"] and row["status"].lower() not in {"active", "selected", "required"})):
+                statuses = values.get("status", ())
+                if any((raw or len(statuses) > 1)
+                       and status.lower() not in {"active", "selected", "required"}
+                       for (_, raw), status in zip(columns.get("status", ()), statuses)):
                     continue
-                evidence = {"file": source, "line": line,
-                            "matched_substring": quote.strip()}
-                name = row.get("domain")
-                if timing_identifier(name):
-                    rates = [_declared_clock_rate(typed_cell(cell)) for cell in columns["frequency"]]
+                competing = {role: entries for role, entries in columns.items() if len(entries) > 1}
+                evidence = {"file": source, "line": line, "matched_substring": quote.strip()}
+                claim = {"evidence": evidence}
+                if competing:
+                    claim["competing_cells"] = competing
+                if "domain" in values:
+                    rates = [_declared_clock_rate(value) for value in values["frequency"]]
                     if any(rate is None for rate in rates):
                         continue
-                    for hz, limit, rate in rates:
-                        clock = {"name": name, "role": "clock_domain", **rate, "evidence": evidence}
-                        if len(rates) > 1:
-                            clock["source_conflict"] = True
-                        if original.get("source"):
-                            clock["source_text"] = original["source"]
-                        clocks.append((clock, hz, limit))
-                signal = row.get("signal")
-                start = row.get("from domain")
-                end = row.get("to domain")
-                method = row.get("method")
-                if (all(timing_identifier(value) for value in (signal, start, end))
-                        and (method or "").lower() in _CDC_METHODS):
-                    crossings.append({"signal": signal, "from_domain": start, "to_domain": end,
-                                      "method": method, "evidence": evidence})
-                event = row.get("event")
-                register = row.get("register")
-                tick = re.fullmatch(r"([1-9][0-9]*)(?:\s+ticks?)?", row.get("tick") or "", re.I)
-                if (all(timing_identifier(value) for value in (event, signal, register))
-                        and tick):
+                    names = {name.casefold(): name for name in reversed(values["domain"])}
+                    for name in names.values():
+                        for hz, limit, rate in rates:
+                            clock = {**claim, "name": name, "role": "clock_domain", **rate}
+                            if competing:
+                                clock["source_conflict"] = True
+                            if "source" in columns and len(columns["source"]) == 1:
+                                source_text = columns["source"][0][1]
+                                if source_text:
+                                    clock["source_text"] = source_text
+                            clocks.append((clock, hz, limit))
+                elif "method" in values:
+                    if any(method.lower() not in _CDC_METHODS for method in values["method"]):
+                        continue
+                    crossings.append({**claim, **{
+                        role.replace(" ", "_"): value[0]
+                        for role, value in values.items() if len(value) == 1
+                    }})
+                else:
+                    ticks = [re.fullmatch(r"([1-9][0-9]*)(?:\s+ticks?)?", value, re.I)
+                             for value in values["tick"]]
+                    if not all(ticks):
+                        continue
                     try:
-                        tick_value = int(tick[1])
+                        values["tick"] = [int(tick[1]) for tick in ticks]
                     except ValueError:
                         continue
-                    events.append({"name": event, "signal": signal, "register": register,
-                                   "tick": tick_value, "evidence": evidence})
+                    events.append({**claim, **{
+                        ("name" if role == "event" else role): value[0]
+                        for role, value in values.items() if len(value) == 1
+                    }})
     return clocks, crossings, events
+
+
+def _merge_timing_claims(rows, identity, attributes):
+    groups = {}
+    for index, row in enumerate(rows):
+        key = tuple(row.get(field) for field in identity)
+        if None in key:
+            # An ambiguous identity cannot be joined to an unrelated claim.
+            groups[index] = [row]
+            continue
+        key = tuple(value.casefold() if field in {"from_domain", "to_domain"} else value
+                    for field, value in zip(identity, key))
+        groups.setdefault(key, []).append(row)
+
+    result = []
+    for claims in groups.values():
+        signatures = set()
+        for row in claims:
+            signature = tuple(row.get(field) for field in attributes)
+            if attributes == ("method",) and signature[0] is not None:
+                method = signature[0].lower().replace("synchroniser", "synchronizer")
+                signature = (method.replace("grey", "gray").replace("asynchronous fifo", "async fifo"),)
+            signatures.add(signature)
+        if len(signatures) > 1 or any("competing_cells" in row for row in claims):
+            record = {field: claims[0][field] for field in identity if field in claims[0]}
+            record.update(source_conflict=True, source_conflicts=claims)
+            result.append(record)
+        else:
+            result.extend(claims)
+    return result
 
 
 def _apply_declared_timing_rows(project, content, extracted):
@@ -43858,17 +43900,20 @@ def _apply_declared_timing_rows(project, content, extracted):
                     })
             if (len(rates) > 1 or any(row.get("source_conflict") for row, _, _ in rows)
                     or sdc_conflicts):
-                claims = [{key: row[key] for key in
-                           ("frequency_text", "freq_mhz", "freq_high_mhz", "evidence")}
+                claims = [{key: row[key] for key in (
+                            "frequency_text", "freq_mhz", "freq_high_mhz", "evidence",
+                            "competing_cells", "source_text") if key in row}
                           for row, _, _ in rows]
                 record.update(source_conflict=True, source_conflicts=claims + sdc_conflicts,
                               freq_mhz=None, freq_high_mhz=None)
             named.append(record)
         content["declared_clock_domains"] = named
     if crossings:
-        content["clock_domain_crossings"] = crossings
+        content["clock_domain_crossings"] = _merge_timing_claims(
+            crossings, ("signal", "from_domain", "to_domain"), ("method",))
     if events:
-        content["timing_events"] = events
+        content["timing_events"] = _merge_timing_claims(
+            events, ("name",), ("tick", "signal", "register"))
 
 
 def _structured_connectivity(extracted):

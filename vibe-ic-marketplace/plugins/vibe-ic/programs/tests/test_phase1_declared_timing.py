@@ -360,3 +360,65 @@ def test_later_equal_frequency_columns_still_conflict(tmp_path):
     clock, = result["declared_clock_domains"]
     assert clock["source_conflict"]
     assert [row["evidence"]["line"] for row in clock["source_conflicts"]] == [3, 7, 7]
+
+
+def test_competing_clock_domain_columns_keep_both_sources(tmp_path):
+    result = _timing(tmp_path, """| Domain | Clock name | Frequency |
+| --- | --- | --- |
+| core_clk | io_clk | 20 MHz |
+""")
+    clocks = result["declared_clock_domains"]
+    assert {row["name"] for row in clocks} == {"core_clk", "io_clk"}
+    for row in clocks:
+        assert row["source_conflict"] and row["freq_mhz"] is None
+        claim, = row["source_conflicts"]
+        assert claim["competing_cells"]["domain"] == [
+            ["domain", "core_clk"], ["clock name", "io_clk"]]
+
+
+def test_crossing_competing_columns_leave_no_selected_method(tmp_path):
+    result = _timing(tmp_path, """| Signal | From domain | To domain | Method | Synchronizer |
+| --- | --- | --- | --- | --- |
+| data | core_clk | io_clk | handshake | handshake |
+| ready | core_clk | io_clk | handshake | not specified |
+| ready | core_clk | io_clk | handshake | async fifo |
+""")
+    crossings = {row["signal"]: row for row in result["clock_domain_crossings"]}
+    for row in crossings.values():
+        assert row["source_conflict"] and "method" not in row
+        claim, = row["source_conflicts"]
+        assert len(claim["competing_cells"]["method"]) == 2
+    assert crossings["ready"]["source_conflicts"][0]["evidence"]["line"] == 5
+
+
+def test_disagreeing_crossings_and_timing_events_keep_all_sources(tmp_path):
+    specs = {
+        "a.md": """| Signal | From domain | To domain | Method |
+| --- | --- | --- | --- |
+| data | core_clk | io_clk | handshake |
+
+| Event | Tick | Signal | Register |
+| --- | --- | --- | --- |
+| launch | 2 | data | CTRL |
+""",
+        "b.md": """| Signal | From domain | To domain | Method |
+| --- | --- | --- | --- |
+| data | CORE_CLK | IO_CLK | async fifo |
+| data | core_clk | aux_clk | async fifo |
+
+| Event | Tick | Signal | Register |
+| --- | --- | --- | --- |
+| launch | 3 | data | CTRL |
+""",
+    }
+    result = json.loads(producer.gen_l8_timing_waveform(tmp_path, specs).path.read_text())
+    crossing, other_crossing = result["clock_domain_crossings"]
+    event, = result["timing_events"]
+    assert crossing["source_conflict"] and "method" not in crossing
+    assert {row["method"] for row in crossing["source_conflicts"]} == {"handshake", "async fifo"}
+    assert other_crossing["to_domain"] == "aux_clk" and other_crossing["method"] == "async fifo"
+    assert event["source_conflict"] and "tick" not in event
+    assert {row["tick"] for row in event["source_conflicts"]} == {2, 3}
+    for record in (crossing, event):
+        assert {row["evidence"]["file"] for row in record["source_conflicts"]} == {
+            "input/docs/a.md", "input/docs/b.md"}
