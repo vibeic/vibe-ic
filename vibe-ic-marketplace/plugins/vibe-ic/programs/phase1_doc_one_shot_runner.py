@@ -12590,6 +12590,122 @@ def _infer_pin_function(pin_name: str,
     return "see datasheet"
 
 
+_PAD_DIRECTIONS = {
+    "input": "input", "in": "input", "output": "output", "out": "output",
+    "inout": "inout", "bidir": "inout", "bidirectional": "inout",
+    "power": "power", "ground": "ground",
+}
+_PAD_TYPES = {"analog", "digital", "mixed-signal", "clock", "reset", "signal",
+              *_PAD_DIRECTIONS}
+_PAD_RESETS = {"hi-z", "high-z", "0", "1", "low", "high", "high impedance"}
+
+
+def _explicit_pad_rows(extracted):
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    for filename, text in extracted.items():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        visible = "\n".join("" if hidden else line for line, hidden in zip(lines, fenced))
+        for start, end, _ in _v1_6_400_iter_pipe_tables(visible):
+            if start == end or not _v0_3_2_is_sep_row(lines[start + 1]):
+                continue
+            headers = [typed_cell(cell).casefold()
+                       for cell in _v0_3_2_split_pipe_cells(lines[start])]
+            if len(set(headers)) != len(headers) or "pad" not in headers:
+                continue
+            if not ({"direction", "type"} & set(headers)):
+                continue
+            for i in range(start + 2, end + 1):
+                cells = _v0_3_2_split_pipe_cells(lines[i])
+                if len(cells) != len(headers) or _v0_3_2_is_sep_row(lines[i]):
+                    break
+                row = dict(zip(headers, map(typed_cell, cells)))
+                name = row["pad"]
+                pad_type = row.get("type", "").lower()
+                direction = row.get("direction", pad_type).lower()
+                mode = _PAD_DIRECTIONS.get(direction)
+                if (not is_identifier(name)
+                        or name.lower() in {"nc", "reserved", "unused"} or not mode
+                        or (pad_type and pad_type not in _PAD_TYPES)):
+                    continue
+                claim = {"name": name, "mode": mode, "direction": mode,
+                         "evidence": f"input/docs/{filename}:{i + 1}",
+                         "quote": lines[i]}
+                if pad_type:
+                    claim["pad_type"] = pad_type
+                width = row.get("width", "")
+                if re.fullmatch(r"[1-9][0-9]*", width):
+                    try:
+                        claim["width"] = int(width)
+                    except ValueError:
+                        pass
+                voltage = row.get("voltage class", "")
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)", voltage, re.I):
+                    claim["voltage_class"] = voltage
+                resets = {row[key].lower() for key in ("reset state", "reset")
+                          if row.get(key, "").lower() in _PAD_RESETS}
+                if len(resets) == 1:
+                    claim["reset_state"] = next(iter(resets))
+                original = dict(zip(headers, cells))
+                if description := original.get("description") or original.get("function"):
+                    claim["description"] = description
+                yield claim
+
+
+def _carry_explicit_pads(pins, extracted):
+    by_name = {_canon_port_name(pin["name"]): pin for pin in pins if pin.get("name")}
+    declarations = {}
+    for text in extracted.values():
+        for port in _ppx.extract_code_block_ports(text, hdl_only=True):
+            name = _canon_port_name(port["name"])
+            declarations.setdefault(name, []).append(port)
+    grouped = {}
+    for claim in _explicit_pad_rows(extracted):
+        name = _canon_port_name(claim["name"])
+        grouped.setdefault(name, []).append(claim)
+    conflicts = []
+    for name, rows in grouped.items():
+        directions = {row["mode"] for row in rows}
+        widths = {row["width"] for row in rows if "width" in row}
+        pin = by_name.get(name)
+        hdl = {(port.get("dir"), port.get("width"), port.get("width_symbolic"))
+               for port in declarations.get(name, [])}
+        attrs = {key: {row[key] for row in rows if key in row}
+                 for key in ("pad_type", "voltage_class", "reset_state")}
+        attribute_conflict = any(len(values) > 1 for values in attrs.values())
+        if len(hdl) == 1 and pin is not None:
+            direction, width, symbolic = next(iter(hdl))
+            if direction:
+                pin.update(mode=direction, direction=direction)
+            if pin.get("width") != width or symbolic:
+                pin["width"] = width
+                pin.pop("msb", None)
+                pin.pop("lsb", None)
+            if symbolic:
+                pin["width_symbolic"] = symbolic
+            if directions != {direction} or (widths and widths != {width}):
+                conflicts.append({"pad": name, "hdl_direction": direction,
+                                  "hdl_width": width, "rows": rows})
+        elif len(directions) > 1 or len(widths) > 1 or len(hdl) > 1 or attribute_conflict:
+            conflicts.append({"pad": name, "rows": rows})
+        else:
+            if pin is None:
+                pin = {key: value for key, value in rows[0].items() if key != "quote"}
+                if widths:
+                    width = next(iter(widths))
+                    pin.update(width=width, msb=width - 1, lsb=0)
+                pin.update(from_port_table=True, declared_pad=True, rtl_name=name,
+                           board_name=pin["name"], aliases=[])
+                pins.append(pin)
+            for key, values in attrs.items():
+                if values:
+                    pin.setdefault(key, next(iter(values)))
+            if rows[0].get("description"):
+                pin["pad_description"] = rows[0]["description"]
+    return conflicts
+
+
 def _infer_package(extracted: dict) -> str:
     concat = " ".join(extracted.values()).lower()
     for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp"):
@@ -23915,6 +24031,13 @@ def gen_l1_datasheet(project: Path,
         pins, extracted, ic_name,
         register_exclusions_out=_v2090_register_exclusions)
 
+    pad_conflicts = _carry_explicit_pads(pins, extracted)
+    if any(pin.get("declared_pad") for pin in pins):
+        no_pin_table_in_input = False
+        if package_info is not None:
+            # An explicit pad table may cover only one pad class.
+            package_info["pin_count"] = None
+
     from _pin_interface_conditions import project_pin_conditions
     project_pin_conditions(pins, condition_sources, _ELECTRICAL_UNITS | _TIMING_UNITS)
 
@@ -23928,6 +24051,7 @@ def gen_l1_datasheet(project: Path,
         # so downstream Tier-2 / packaging gates can distinguish "no
         # package keyword in input" from "real package_info present".
         "no_package_in_input": _v1_6_340_no_package_in_input,
+        **({"pad_table_conflicts": pad_conflicts} if pad_conflicts else {}),
         "pin_table": pins,
         "no_pin_table_in_input": no_pin_table_in_input,
         "electrical_specs": e_specs,
@@ -54753,7 +54877,8 @@ def gen_l9_integration_spec(project: Path,
             # typed-width fields so the L9↔RTL gate sees doc-declared
             # optionality on L9.top_ports too.
             for _k in ("width", "msb", "lsb", "width_symbolic",
-                       "optional", "type_ref", "declared_width", "width_recovery"):
+                       "optional", "type_ref", "declared_width", "width_recovery",
+                       "pad_type", "voltage_class", "reset_state", "declared_pad"):
                 _v = p.get(_k)
                 if _v is not None:
                     entry_l9[_k] = _v
@@ -66080,7 +66205,8 @@ def _v1_6_369_emit_reset_domains(l9: dict, extracted: dict,
         if isinstance(extracted, dict) else ""
     )
     for port in ports:
-        if not isinstance(port, dict):
+        if not isinstance(port, dict) or port.get("declared_pad"):
+            # A newly projected physical pad supplies no reset domain.
             continue
         name = port.get("name") or port.get("port_name") or ""
         if not name or name in seen_names:
@@ -66561,6 +66687,8 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
             # legacy `_RE_RESET_PORT_v1_6_311` (kept above as a
             # historical marker) missed `_ni` entirely.
             declared = declared_resets.get(name_raw)
+            if p.get("declared_pad") and not declared:
+                continue
             # flow/rtl_conventions.json#reset_port_naming: rst_<domain>_n[i].
             domain_reset = (not declared and not _RE_RESET_PORT_v1_6_316.match(name_lc)
                             and p.get("direction") == "input"
