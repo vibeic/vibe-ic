@@ -10,7 +10,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import time
 import uuid
 
 
@@ -238,24 +237,6 @@ def finish(root, code):
         metrics.write_text(json.dumps(row, indent=2) + "\n")
 
     shutil.copyfile(metrics, reports / "trial.json")
-
-
-def deadline():
-    """Bound queue/return waiting, separately from native engineering limits."""
-    seconds = float(os.environ.get("VIBEIC_PPA_SPOOL_TIMEOUT_SECONDS", 7 * 24 * 3600))
-    if not 0 < seconds < float("inf"):
-        raise ValueError("VIBEIC_PPA_SPOOL_TIMEOUT_SECONDS must be positive and finite")
-    return time.monotonic() + seconds
-
-
-def not_returned(job, destination, variant):
-    name, overrides = variant
-    return {"name": name, "project": str(destination), "overrides": overrides,
-            "exit_code": None, "all_pass": False, "rows": [], "metrics": {},
-            "resolved_settings": {}, "native_activity": {}, "violation_metrics": {},
-            "state": "NOT_MEASURED", "spool_job": job,
-            "detail": "No complete native result returned before the spool wait deadline "
-                      "(VIBEIC_PPA_SPOOL_TIMEOUT_SECONDS); no retry was submitted"}
 
 
 def collect(job, results, destination):

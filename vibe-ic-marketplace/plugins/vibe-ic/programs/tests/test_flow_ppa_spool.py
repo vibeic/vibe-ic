@@ -138,9 +138,11 @@ def test_container_launch_failure_stays_unmeasured(tmp_path):
 
 
 def test_missing_trial_stops_waiting_without_a_retry(tmp_path, monkeypatch):
+    """An unfinished remote trial stays pending until its terminal result."""
     project = tmp_path / 'project'
     project.mkdir()
     published = []
+    pending_polls = []
 
     def publish(project, outbox, variant, **kwargs):
         published.append(variant[0])
@@ -148,7 +150,13 @@ def test_missing_trial_stops_waiting_without_a_retry(tmp_path, monkeypatch):
 
     def collect(job, results, destination):
         if job != 'reference':
-            return None
+            pending_polls.append(job)
+            if len(pending_polls) == 1:
+                return None
+            return {'name': job, 'project': str(destination),
+                    'overrides': {'FP_CORE_UTIL': 35}, 'exit_code': 125,
+                    'all_pass': False, 'state': 'NOT_MEASURED', 'rows': [],
+                    'metrics': {}, 'detail': 'worker returned a launch failure'}
         return {'name': job, 'project': str(destination), 'overrides': {},
                 'exit_code': 0, 'all_pass': True, 'state': 'COMPLETED',
                 'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
@@ -156,7 +164,7 @@ def test_missing_trial_stops_waiting_without_a_retry(tmp_path, monkeypatch):
 
     monkeypatch.setattr(spool, 'publish', publish)
     monkeypatch.setattr(spool, 'collect', collect)
-    monkeypatch.setattr(spool, 'deadline', lambda: 0)
+    monkeypatch.setenv('VIBEIC_PPA_SPOOL_TIMEOUT_SECONDS', '0')
     monkeypatch.setattr(flow_explore, 'variants', lambda *a, **kw:
                         [('reference', {}), ('missing', {'FP_CORE_UTIL': 35})])
     report = flow_explore.explore(project, tmp_path / 'output', ppa_level=2,
@@ -165,7 +173,8 @@ def test_missing_trial_stops_waiting_without_a_retry(tmp_path, monkeypatch):
     assert report['state'] == 'COMPLETE' and report['planned_trials'] == 2
     assert row['state'] == 'NOT_MEASURED' and not row['all_pass']
     assert row['overrides'] == {'FP_CORE_UTIL': 35}
-    assert 'deadline' in row['detail'] and 'no retry' in row['detail']
+    assert row['detail'] == 'worker returned a launch failure'
+    assert pending_polls == ['missing', 'missing']
     assert published == ['reference', 'missing']
 
 
