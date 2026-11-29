@@ -87,7 +87,6 @@ import re
 import shutil
 import tarfile
 import vibeic_temp as tempfile
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -137,10 +136,9 @@ STALL_GRACE_S = 1800
 #: never change what is judged:
 #:     d=${VIBEIC_ISA_SUITE_CACHE:-${TMPDIR:-/tmp}/vibeic_isa_suites}; mkdir -p $d
 #:     for each suite in isa_suites.lock.json:
-#:         curl -sSL --max-time 1800 -o $d/<commit>.part <tarball_url>
+#:         curl -sSL -o $d/<commit>.part <tarball_url>
 #:         echo "<tarball_sha256>  $d/<commit>.part" | sha256sum -c - \
 #:             && mv $d/<commit>.part $d/<commit>.tar.gz
-FETCH_DEADLINE_S = 300
 FETCH_MAX_BYTES = 64 * 1024 * 1024
 FETCH_CHUNK_BYTES = 64 * 1024
 FETCH_IO_TIMEOUT_S = 1
@@ -233,20 +231,13 @@ def extract_verified(data: bytes, suite: Dict[str, Any], dest: Path
 
 def default_fetch(url: str) -> bytes:
     import urllib.request
-    deadline = time.monotonic() + FETCH_DEADLINE_S
     chunks: List[bytes] = []
     total = 0
     with urllib.request.urlopen(  # noqa: S310 — public, lock-pinned input
-            url, timeout=min(FETCH_IO_TIMEOUT_S, FETCH_DEADLINE_S)) as r:
-        # read1 returns available bytes without waiting to fill the chunk. A
-        # streaming peer cannot evade the monotonic deadline by trickling.
-        read1 = r.read1
+            url, timeout=FETCH_IO_TIMEOUT_S) as r:
+        # Keep the socket inactivity timeout while the archive is streaming.
         while True:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"overall fetch deadline {FETCH_DEADLINE_S}s exceeded")
-            chunk = read1(min(FETCH_CHUNK_BYTES, FETCH_MAX_BYTES - total + 1))
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"overall fetch deadline {FETCH_DEADLINE_S}s exceeded")
+            chunk = r.read1(min(FETCH_CHUNK_BYTES, FETCH_MAX_BYTES - total + 1))
             if not chunk:
                 return b"".join(chunks)
             total += len(chunk)
