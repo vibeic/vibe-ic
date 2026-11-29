@@ -3615,8 +3615,6 @@ def blacklist_candidates(log_text, unproven, proven):
 #: gold's post-`memory_map` word set BY RUNNING YOSYS on the gold, the way
 #: `paired.ys` did by hand; the second reads pass 1's own unproven list.
 _MEM_PROBE_TEE = "lec_gold_mem_words.txt"
-#: The probe is `prep + memory_map` on the GOLD alone — seconds, not a proof.
-_MEM_PROBE_TIMEOUT_S = 900
 
 
 def memory_probe_script(gold_read_cmd: str, top: str, tee_path: str) -> str:
@@ -5751,7 +5749,7 @@ print(json.dumps({'outputs':outputs}))
                                  encoding="utf-8")
                 launched, _raw = run_yosys_equiv(
                     container, str(probe.resolve()),
-                    timeout=_MEM_PROBE_TIMEOUT_S, workdir=equiv_workdir,
+                    timeout=None, workdir=equiv_workdir,
                     required_paths=_execution_inputs(str(probe.resolve())),
                     required_dirs=([equiv_workdir] if equiv_workdir else []))
                 if launched and tee.is_file():
