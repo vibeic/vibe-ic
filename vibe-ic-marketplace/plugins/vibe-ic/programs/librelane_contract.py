@@ -3276,7 +3276,7 @@ Path(output, "flow_gates.json").write_text(json.dumps({
            '-v', f'{pdk_root.resolve()}:/pdk:ro', *_plugin_args(step_ids),
            '--entrypoint', 'python3', image, '-c', script, str(runtime_design),
            str(requested), str(root), pdk, str(project.resolve()), image]
-    result = run_container(cmd, probe_deadline_s=PROBE_DEADLINE_S, log=root / 'resolution.log')
+    result = run_container(cmd, supervised=True, log=root / 'resolution.log')
     (root / 'resolution.log').write_text(result.stdout + '\n' + result.stderr)
     if result.returncode:
         raise Refusal('LL_CONFIG_RESOLUTION_FAILED', str(root / 'resolution.log'))
@@ -3551,7 +3551,7 @@ def resolve_step_config(project: Path, image: str, source: Path, output: Path,
     result = run_container([docker, 'run', *_vtmp.docker_mounts(), *_dmem.docker_memory_flags(), '--rm', *volumes,
                             *_plugin_args([step_id]),
                             '--entrypoint', 'python3', image, '-c', script],
-                           probe_deadline_s=PROBE_DEADLINE_S)
+                           supervised=True)
     if result.returncode or not output.is_file():
         raise Refusal('LL_CONFIG_RESOLVE_FAILED',
                       (result.stderr or result.stdout)[-1000:])
