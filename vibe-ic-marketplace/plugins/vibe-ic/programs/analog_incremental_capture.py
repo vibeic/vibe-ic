@@ -1839,11 +1839,31 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             return validate_point(record)
         def native_failure(record):
             return native_execution_failure(record)
+        def series_failure():
+            # A failed conversion can stop the producer before it writes the score.
+            series_directory = score_path.parent.resolve()
+            for index in range(common["series_length"]):
+                point_path = series_directory / f"point-{index:03d}" / "result.json"
+                if not point_path.is_file() or point_path.resolve() != point_path:
+                    continue
+                try:
+                    record = json.loads(point_path.read_text())
+                    if isinstance(record, dict) and bindings_current(record, index)[0] and native_failure(record):
+                        return {"status": "FAIL", "detail": "native conversion execution failed",
+                                "phase_index": index, "outputs": [str(point_path)]}
+                except (OSError, ValueError):
+                    continue
+            return None
         def read_control():
             if not control_path.is_file():
                 return None, "first native reset conversion has not completed"
-            record = json.loads(control_path.read_text())
-            current, why = current_point(record, 0)
+            try:
+                record = json.loads(control_path.read_text())
+                if not isinstance(record, dict):
+                    return None, "first native reset conversion record is malformed"
+                current, why = current_point(record, 0)
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                return None, "first native reset conversion unavailable: " + str(exc)
             if not current:
                 return record, why
             return record, ""
@@ -1858,16 +1878,21 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             if receipt.get("log"):
                 row["outputs"].append(str(receipt["log"]))
         control, why = read_control()
+        if why and str(step).upper() == "A07" and (failure := series_failure()):
+            return {**row, **failure}
         if why:
             invoke(1)
             control, why = read_control()
         if control:
             row["native_inputs"] = control.get("native_inputs") or {}
             row["outputs"].append(str(control_path))
-            if control.get("capture", {}).get("path"):
-                row["outputs"].append(control["capture"]["path"])
+            capture = control.get("capture")
+            if isinstance(capture, dict) and capture.get("path"):
+                row["outputs"].append(capture["path"])
             row["executions"] += control.get("executions") or []
         if why:
+            if str(step).upper() == "A07" and (failure := series_failure()):
+                return {**row, **failure}
             matched = bindings_current(control, 0)[0] if control else False
             row["status"] = "FAIL" if matched and native_failure(control) else "NOT_MEASURED"
             row["detail"] = why
@@ -1888,6 +1913,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                 conversion = decoded_point(control)["conversions"][0]
                 _nominal_condition(control, conversion, common["nominal_condition"])
             except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+                if failure := series_failure():
+                    return {**row, **failure, "outputs": row["outputs"] + failure["outputs"]}
                 row["detail"] = "nominal ENOB condition: " + str(exc)
                 return row
 
@@ -1908,19 +1935,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                       else {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"})
             if scored["status"] != "NOT_MEASURED":
                 return scored
-            # A failed conversion can stop the producer before it writes the score.
-            for index in range(1, common["series_length"]):
-                point_path = series_directory / f"point-{index:03d}" / "result.json"
-                if not point_path.is_file() or point_path.resolve() != point_path:
-                    continue
-                try:
-                    record = json.loads(point_path.read_text())
-                    if isinstance(record, dict) and bindings_current(record, index)[0] and native_failure(record):
-                        return {"status": "FAIL", "detail": "native conversion execution failed",
-                                "phase_index": index, "outputs": [str(point_path)]}
-                except (OSError, ValueError):
-                    continue
-            return scored
+            return series_failure() or scored
         scored = actual_score()
         if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)

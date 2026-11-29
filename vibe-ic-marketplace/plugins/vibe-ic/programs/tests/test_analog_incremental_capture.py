@@ -705,6 +705,20 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
     assert result["measurements"] == {}
 
     if invalid == "missing-score":
+        control_path = control / "result.json"
+        for content in (None, "", '{"settings":', "[]", json.dumps({**record, "capture": None}),
+                        json.dumps({**record, "project": str(tmp_path / "other-project")}),
+                        json.dumps({**record, "settings": {**common, "phase_index": float("nan")}}),
+                        json.dumps({**record, "settings": capture.phase_settings(common, 2)})):
+            control_path.unlink()
+            if content is not None:
+                control_path.write_text(content)
+            result = capture.consume_study(project, "converter", entry, options,
+                                           lambda *args: {"returncode": 2}, "A07")
+            assert result["status"] == "FAIL", result
+            assert result["measurements"] == {} and str(current_failure) in result["outputs"]
+            control_path.write_text(json.dumps(record))
+
         for mismatch in (
             {"project": str(tmp_path / "other-project")},
             {"settings": capture.phase_settings(common, 2)},
