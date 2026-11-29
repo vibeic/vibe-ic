@@ -53579,6 +53579,98 @@ def _v1_6_511_emit_instantiation_template(
     l9["no_internal_wires_in_input"] = no_iw_flag
 
 
+_MEMORY_DIMENSIONS = re.compile(
+    r"([1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*[x×]\s*([1-9][0-9]*)\s*bits?",
+    re.I)
+_MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
+
+
+def _merge_named_memory_geometry(aggregated, extracted):
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    declared = {}
+    for fname, text in extracted.items():
+        if not isinstance(text, str):
+            continue
+        for raw_headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).casefold() for cell in raw_headers]
+            name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
+            size_cols = {"geometry", "size"} & set(headers)
+            if not name_cols or not size_cols:
+                continue
+            if set(headers) - name_cols - size_cols - {"status"}:
+                continue
+            for line, quote, cells in rows:
+                roles = {}
+                for header, cell in zip(headers, cells):
+                    role = "name" if header in name_cols else "geometry" if header in size_cols else "status"
+                    roles.setdefault(role, []).append((header, cell))
+                names = [(kind, typed_cell(raw)) for kind, raw in roles["name"]]
+                if any(not is_identifier(name) or name.lower() in _MEMORY_MARKERS
+                       for _, name in names):
+                    continue
+                statuses = roles.get("status", [])
+                if any((raw or len(statuses) > 1)
+                       and typed_cell(raw).lower() not in {"active", "required"}
+                       for _, raw in statuses):
+                    continue
+                dimensions = [_MEMORY_DIMENSIONS.fullmatch(typed_cell(raw))
+                              for _, raw in roles["geometry"]]
+                if not all(dimensions):
+                    continue
+                try:
+                    sizes = [(int(size[1].replace(",", "")), int(size[2])) for size in dimensions]
+                except ValueError:
+                    continue
+                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
+                claim = {"kind": "table_geometry", "source": fname, "line": line,
+                         "source_text": quote.strip()}
+                if competing:
+                    claim["competing_cells"] = competing
+                else:
+                    (depth, width), = sizes
+                    claim.update(width=width, depth=depth)
+                named = set()
+                for kind, name in names:
+                    if name in named:
+                        continue
+                    named.add(name)
+                    entry = declared.setdefault(name, {"name": name,
+                        "kind": "ram" if kind == "sram" else kind, "type": kind,
+                        "evidence_file": fname, "port_count": None, "geometry_claims": [],
+                        "extraction_strategy": "named_memory_geometry"})
+                    entry["geometry_claims"].append(claim)
+
+    remaining = []
+    for row in aggregated:
+        entry = declared.get(row.get("name"))
+        if entry is None:
+            remaining.append(row)
+            continue
+        for key, value in row.items():
+            if key != "geometry_claims" and value is not None:
+                entry.setdefault(key, value)
+        if row.get("port_count"):
+            entry["port_count"] = row["port_count"]
+        claims = row.get("geometry_claims") or []
+        entry["geometry_claims"].extend({**claim, "source": row["evidence_file"]} for claim in claims)
+    for entry in declared.values():
+        dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
+        complete = {pair for pair in dimensions if None not in pair}
+        resolved = len(complete) == 1 and not any("competing_cells" in claim
+                                                 for claim in entry["geometry_claims"])
+        if resolved:
+            width, depth = next(iter(complete))
+            resolved = all((w is None or w == width) and (d is None or d == depth)
+                           for w, d in dimensions)
+        entry["geometry_status"] = "RESOLVED" if resolved else "SOURCE_CONFLICT"
+        entry["width"], entry["depth"] = next(iter(complete)) if resolved else (None, None)
+        entry["low_confidence"] = not resolved
+        remaining.append(entry)
+    return remaining
+
+
 def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
     """v1.6.426 — for #303 P2 ORGANIC. Walk all input_doc/*.txt
     bodies, run the memory prose walker, dedupe across files, and
@@ -53699,7 +53791,7 @@ def _v1_6_426_emit_memories(l9: dict, extracted: dict, project=None) -> None:
                     break
             if len(aggregated) >= 32:
                 break
-    l9["memories"] = aggregated
+    l9["memories"] = _merge_named_memory_geometry(aggregated, extracted)
     # v1.6.441 — for #317 P3 ORGANIC. Provenance slot for rejected
     # bare-keyword rows. Always emitted as a list (empty when no
     # rows were dropped) so consumer gates can distinguish "no

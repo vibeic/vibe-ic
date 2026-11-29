@@ -119,8 +119,7 @@ def test_a_table_with_no_stated_level_is_deliberately_not_read(tmp_path):
     read — that would have undone a decision the program's author took from a
     measured false positive, so it is pinned here instead.
 
-    Requiring a level is what keeps a SPEC table from becoming power intent: see
-    the majority / same-column guards below.
+    The producer reads the voltage from a value cell, leaving notes as text.
     """
     doc = """\
 # L9
@@ -146,9 +145,7 @@ def test_a_spec_table_under_a_supply_sounding_heading_is_rejected(tmp_path):
     column. A fabricated rail in the layer the PDN is built from is worse than
     declaring nothing.
 
-    It is rejected structurally -- only 1 of 7 data rows contributes, below the
-    majority floor -- not by blacklisting the word `Dropout`, so the rejection
-    generalises to every spec table.
+    A note column cannot supply a voltage value.
     """
     doc = """\
 # L9

@@ -76,8 +76,12 @@ import argparse
 import json
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from _phase1_table_scanner import iter_pipe_tables
+from _phase1_typed_cell import is_identifier, typed_cell
 
 PROGRAM = "l21_doc_supply_rail_synth"
 VERSION = "1.0.0"
@@ -105,6 +109,7 @@ _RAIL_COL_RE = re.compile(
 _VOLT_COL_RE = re.compile(
     r"^\s*(?:voltage|voltages|volts?|level|levels|nominal|nom\.?|value|"
     r"v|vdd|supply\s*voltage|typ\.?|typical)\s*$", re.I)
+_RETURN_COL_RE = re.compile(r"return(?:\s+net)?|ground(?:\s+net)?", re.I)
 
 # Heading signal.
 _SUPPLY_HEADING_RE = re.compile(
@@ -113,7 +118,11 @@ _SUPPLY_HEADING_RE = re.compile(
 
 # A voltage literal, in volts or millivolts. Deliberately NOT matching W / mW /
 # A / mA / Hz: a power or current table is not a supply-level table.
+_RAIL_EXPRESSION_RE = re.compile(
+    r"(?P<reference>[A-Za-z][A-Za-z0-9_]*)\s*(?P<operator>[+\-−])\s*"
+    r"(?P<offset>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>mV|V)", re.I)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
+_APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately)\s+|[≈~]\s*)", re.I)
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
 # `IOVDD`; `**VDD_CORE**` -> `VDD_CORE`.
@@ -130,6 +139,7 @@ _NOT_A_RAIL = {
     "item", "items", "name", "names", "signal", "signals", "pin", "pins",
     "rail", "rails", "supply", "supplies", "net", "nets", "domain", "domains",
     "voltage", "voltages", "level", "levels", "total", "sum", "n", "a",
+    "reserved", "unused", "nc", "disabled", "unassigned",
 }
 
 # A rail whose NAME says it is the return path. Electrical convention, not a
@@ -202,6 +212,11 @@ def _tables(text: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     heading = ""
     lines = text.splitlines()
+    typed_rows = {
+        line_number: ([_strip_md(cell) for cell in header], cells)
+        for header, rows in iter_pipe_tables(text)
+        for line_number, _, cells in rows
+    }
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -230,6 +245,8 @@ def _tables(text: str) -> List[Dict[str, Any]]:
                 rows.append((j + 1, rc))
             j += 1
         out.append({"heading": heading, "header": header, "rows": rows,
+                    "typed_rows": {line_no: typed_rows[line_no][1] for line_no, _ in rows
+                                   if line_no in typed_rows and typed_rows[line_no][0] == header},
                     "header_line": i + 1})
         i = j
     return out
@@ -254,59 +271,78 @@ def _volt_col(header: List[str]) -> Optional[int]:
 
 def _rows_from_table(table: Dict[str, Any], rel: str,
                      why: str) -> List[Dict[str, Any]]:
-    """The rails this table STATES, or nothing.
-
-    A row contributes only when it yields BOTH a leading identifier and a
-    voltage. The TABLE then contributes only when its contributing rows form a
-    coherent supply table, by two structural tests that are the load-bearing
-    anti-false-positive guards:
-
-    * **Majority.** At least half the data rows must contribute. A supply table
-      states a level on (nearly) every row; a SPEC table happens to mention
-      volts on one of them.
-    * **Same column.** Every contributing row must take its voltage from the
-      SAME column index. In a supply table the level lives in a level column;
-      in a spec table a stray voltage turns up in a free-text note.
-
-    Both were written from a measured false positive, and the measurement is
-    worth keeping because it is the exact shape this program must not have. On a
-    real mixed-signal cell the heading qualifier admitted::
-
-        ## Block B — `ldo` : low-dropout regulator (×1, supplies one modulator core)
-        | Spec | Target | Range | Unit | Note |
-        | Dropout | ≤ 0.5 | — | V | headroom (1.8 IOVDD − 1.2 CORE = 0.6 V available) |
-
-    -- the heading contains the word "supplies", so a *spec* named `Dropout`
-    was extracted as a 0.6 V power rail, with the 0.6 V scraped out of a
-    parenthetical in a NOTE. That is a fabricated rail in the layer the PDN is
-    built from, which is worse than declaring nothing. It is rejected here
-    because only 1 of that table's 7 data rows contributes (14 %, below the
-    majority floor) -- a structural property, not a blacklist of the word
-    `Dropout`, so it generalises to every spec table rather than to that one.
-    """
+    """Read each supply row from its level column or a legacy value cell."""
     header = table["header"]
     vcol = _volt_col(header)
     return_col = next((i for i, cell in enumerate(header)
-                       if re.fullmatch(r"return(?:\s+net)?|ground(?:\s+net)?", _strip_md(cell), re.I)), None)
+                       if _RETURN_COL_RE.fullmatch(cell)), None)
+    expression_roles = {"rail": [], "voltage": [], "return": []}
+    for index, column in enumerate(header):
+        if _RAIL_COL_RE.fullmatch(column):
+            expression_roles["rail"].append(index)
+        elif _VOLT_COL_RE.fullmatch(column):
+            expression_roles["voltage"].append(index)
+        elif _RETURN_COL_RE.fullmatch(column):
+            expression_roles["return"].append(index)
+    recognized = sum(len(indices) for indices in expression_roles.values())
+    expression_columns = (vcol is not None and _RAIL_COL_RE.fullmatch(header[0])
+                          and recognized + sum(cell.lower() == "use" for cell in header) == len(header))
+    competing = {role: indices for role, indices in expression_roles.items() if len(indices) > 1}
+    opaque_columns = {"use", "note", "notes", "description", "desc", "comment", "comments", "remarks"}
     cand: List[Dict[str, Any]] = []
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
+            continue
+        raw_cells = table.get("typed_rows", {}).get(line_no)
+        typed_expression_row = expression_columns and raw_cells is not None
+        if typed_expression_row and competing:
+            names = [typed_cell(raw_cells[i]) for i in expression_roles["rail"]]
+            if any(not is_identifier(name) or name.lower() in _NOT_A_RAIL for name in names):
+                continue
+            returns = [raw_cells[i] for i in expression_roles["return"]]
+            if any((raw or len(returns) > 1) and not is_identifier(typed_cell(raw))
+                   for raw in returns):
+                continue
+            voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
+            if any(not (_VOLT_RE.fullmatch(value) or _RAIL_EXPRESSION_RE.fullmatch(value))
+                   for value in voltages):
+                continue
+            evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
+            claim = {"evidence": evidence, "competing_cells": {
+                role: [(header[i], raw_cells[i]) for i in indices]
+                for role, indices in competing.items()
+            }}
+            for rail in dict.fromkeys(names):
+                cand.append({"rail": rail, "voltage_v": None, "voltage_literal": None,
+                             "voltage_conflicts": [claim], "evidence": evidence,
+                             "why_table": why, "heading": table["heading"]})
             continue
         name = _rail_name(cells[0])
         if not name:
             continue
         got = None
-        src_col = None
+        expression = None
         if vcol is not None and vcol < len(cells):
-            got = _volts(cells[vcol])
-            src_col = vcol
-        if got is None:
-            for idx, c in enumerate(cells):
-                if idx == 0:
+            voltage = cells[vcol]
+            if typed_expression_row and _RAIL_EXPRESSION_RE.fullmatch(voltage):
+                bare_cells = [typed_cell(raw_cells[idx]) for idx in (0, vcol)]
+                stated_return = raw_cells[return_col] if return_col is not None else ""
+                if (bare_cells[0] == name and is_identifier(name)
+                        and (not stated_return or is_identifier(typed_cell(stated_return)))):
+                    expression = _RAIL_EXPRESSION_RE.fullmatch(bare_cells[1])
+                    if expression and not is_identifier(expression["reference"]):
+                        expression = None
+            if expression:
+                got = (None, expression[0])
+            elif not typed_expression_row or _VOLT_RE.match(
+                    _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", voltage, count=1)):
+                got = _volts(voltage)
+        if got is None and not typed_expression_row:
+            for column, cell in zip(header[1:], cells[1:]):
+                if column.lower() in opaque_columns:
                     continue
-                got = _volts(c)
+                got = _volts(cell)
                 if got is not None:
-                    src_col = idx
                     break
         if got is None:
             continue
@@ -322,23 +358,15 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             "why_table": why,
             "voltage_literal": matched,
             "heading": table["heading"],
-            "_col": src_col,
         })
+        if expression:
+            cand[-1].update(voltage_expression=expression[0], reference_net=expression["reference"])
         if return_col is not None and return_col < len(cells):
             stated_return = _rail_name(cells[return_col])
             if stated_return:
                 cand[-1]["ground_net"] = stated_return
                 cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
 
-    n_rows = len([1 for _ln, c in table["rows"] if len(c) >= 2])
-    if not cand or not n_rows:
-        return []
-    if len({c["_col"] for c in cand}) != 1:
-        return []
-    if len(cand) * 2 < n_rows:
-        return []
-    for c in cand:
-        c.pop("_col", None)
     return cand
 
 
@@ -386,6 +414,19 @@ def doc_sources(proj: Path, doc_globs: Optional[List[str]] = None
     return _doc_sources(proj, doc_globs)
 
 
+def _voltage_identity(row: Dict[str, Any]) -> Tuple[Any, ...]:
+    expression = row.get("voltage_expression")
+    if expression is None:
+        return ("absolute", row["voltage_v"])
+    match = _RAIL_EXPRESSION_RE.fullmatch(expression)
+    _, digits, exponent = Decimal(match["offset"]).as_tuple()
+    if match["unit"].lower() == "mv":
+        exponent -= 3
+    # Build the signed offset in volts without context-rounded arithmetic.
+    offset = Decimal((int(match["operator"] != "+"), digits, exponent))
+    return ("relative", match["reference"], offset)
+
+
 def derive(proj: Path, doc_globs: Optional[List[str]] = None
            ) -> Dict[str, Any]:
     """Every rail the design's own documents STATE, with evidence.
@@ -414,6 +455,27 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
     for f in found:
         key = f["rail"]
         if key in by_name:
+            prior = by_name[key]
+            if (prior.get("voltage_conflicts") or f.get("voltage_conflicts")
+                    or prior.get("voltage_expression") or f.get("voltage_expression")):
+                def voltage_claim(row):
+                    return {field: row[field] for field in (
+                        "voltage_v", "voltage_expression", "reference_net", "evidence")
+                            if field in row}
+
+                if prior.get("voltage_conflicts") or f.get("voltage_conflicts"):
+                    prior["voltage_conflicts"] = (
+                        (prior.get("voltage_conflicts") or [voltage_claim(prior)])
+                        + (f.get("voltage_conflicts") or [voltage_claim(f)])
+                    )
+                    prior["voltage_v"] = None
+                    prior.pop("voltage_expression", None)
+                    prior.pop("reference_net", None)
+                elif _voltage_identity(prior) != _voltage_identity(f):
+                    prior["voltage_conflicts"] = [voltage_claim(prior), voltage_claim(f)]
+                    prior["voltage_v"] = None
+                    prior.pop("voltage_expression", None)
+                    prior.pop("reference_net", None)
             by_name[key].setdefault("also_stated_in", []).append(f["evidence"])
             if f.get("ground_net"):
                 if by_name[key].get("ground_net") not in (None, f["ground_net"]):
@@ -511,7 +573,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         entry: Dict[str, Any] = {
             _NAME_KEY: r["rail"],
             _POWER_KEY: r["rail"],
-            _GROUND_KEY: r.get("ground_net") or ref_gnd,
+            _GROUND_KEY: r.get("ground_net") or (
+                None if r.get("reference_net") or r.get("voltage_conflicts") else ref_gnd),
             "derived_by": PROGRAM,
             "derived_from": {
                 "doc_supply_table": r["why_table"],
@@ -523,10 +586,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             "voltage_evidence": {**r["evidence"],
                                  "matched_text": r["voltage_literal"]},
         }
+        if r.get("voltage_expression"):
+            entry.update(voltage_expression=r["voltage_expression"], reference_net=r["reference_net"])
+        if r.get("voltage_conflicts"):
+            entry["voltage_conflicts"] = r["voltage_conflicts"]
+            entry["voltage_status"] = "conflicting voltage declarations"
+            entry.pop("voltage_evidence")
         if r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
             entry["ground_status"] = "stated in source Return column"
-        elif ref_gnd is None:
+        elif entry[_GROUND_KEY] is None:
             entry["ground_status"] = (
                 "no ground rail is stated in the design's own documents; "
                 "not invented here -- the return path must be declared by the "
