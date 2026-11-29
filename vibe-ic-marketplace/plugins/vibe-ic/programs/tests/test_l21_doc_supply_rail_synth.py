@@ -167,6 +167,23 @@ def test_a_spec_table_under_a_supply_sounding_heading_is_rejected(tmp_path):
     assert not names, f"a spec table produced power intent: {names}"
 
 
+@pytest.mark.parametrize(("headers", "heading", "expected"), [
+    ("Spec | Target | Unit", "Regulator (supplies the core)", set()),
+    ("Rail | Target | Unit", "Regulator", {"Dropout"}),
+    ("Name | Nominal | Unit", "Supplies", {"Dropout"}),
+])
+def test_heading_only_requires_a_level_column(tmp_path, headers, heading, expected):
+    text = f"""## {heading}
+
+| {headers} |
+|---|---|---|
+| Dropout | 0.6 V | V |
+| PSRR | 60 | dB |
+| Settling | 10 | us |
+"""
+    assert _names(derive(_project(tmp_path, text))["rails"]) == expected
+
+
 # ---------------------------------------------------------------------------
 # The property that matters: the gate it exists to satisfy
 # ---------------------------------------------------------------------------

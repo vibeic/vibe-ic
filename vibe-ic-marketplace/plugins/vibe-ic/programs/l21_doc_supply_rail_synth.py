@@ -257,7 +257,7 @@ def _table_qualifies(table: Dict[str, Any]) -> Optional[str]:
     header = table["header"]
     if header and _RAIL_COL_RE.match(header[0] or ""):
         return f"first column header {header[0]!r} names a rail"
-    if _SUPPLY_HEADING_RE.search(table["heading"] or ""):
+    if _SUPPLY_HEADING_RE.search(table["heading"] or "") and _volt_col(header) is not None:
         return f"markdown heading {table['heading']!r} names supplies"
     return None
 
@@ -274,6 +274,7 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
     """Read each supply row from its level column or a legacy value cell."""
     header = table["header"]
     vcol = _volt_col(header)
+    names_rail = _RAIL_COL_RE.fullmatch(header[0]) is not None
     return_col = next((i for i, cell in enumerate(header)
                        if _RETURN_COL_RE.fullmatch(cell)), None)
     expression_roles = {"rail": [], "voltage": [], "return": []}
@@ -285,7 +286,7 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         elif _RETURN_COL_RE.fullmatch(column):
             expression_roles["return"].append(index)
     recognized = sum(len(indices) for indices in expression_roles.values())
-    expression_columns = (vcol is not None and _RAIL_COL_RE.fullmatch(header[0])
+    expression_columns = (vcol is not None and names_rail
                           and recognized + sum(cell.lower() == "use" for cell in header) == len(header))
     competing = {role: indices for role, indices in expression_roles.items() if len(indices) > 1}
     opaque_columns = {"use", "note", "notes", "description", "desc", "comment", "comments", "remarks"}
@@ -337,7 +338,7 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             elif not typed_expression_row or _VOLT_RE.match(
                     _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", voltage, count=1)):
                 got = _volts(voltage)
-        if got is None and not typed_expression_row:
+        if got is None and not typed_expression_row and names_rail:
             for column, cell in zip(header[1:], cells[1:]):
                 if column.lower() in opaque_columns:
                     continue
