@@ -5672,7 +5672,8 @@ for cell in ([library] if library.id == 'cell' else library.children):
 print(json.dumps({'outputs':outputs}))
 """
             _lib_rc, _lib_result, _lib_err = _docker_exec_raw(
-                container, "python3 -c " + shlex.quote(query) + " " + shlex.quote(liberty))
+                container, "python3 -c " + shlex.quote(query) + " " + shlex.quote(liberty),
+                timeout=None)
             if _lib_rc == 0:
                 _lib_result = json.loads(_lib_result)
                 _scan_fsm_restore = scan_fsm_mapping(
