@@ -1532,7 +1532,7 @@ def _run_ngspice(container, sp_in_container, cwd=None, deck_text=None,
                 jc = run("@cat", [json_path], cwd=cwd)
                 json_meas = parse_json_measure_sidecar(jc.get("stdout", ""))
             else:
-                jc = _docker(container, f"cat {shlex.quote(json_path)} 2>/dev/null")
+                jc = _docker(container, f"cat {shlex.quote(json_path)} 2>/dev/null", timeout=0)
                 json_meas = parse_json_measure_sidecar(jc.stdout)
         except Exception:
             json_meas = None
@@ -2544,7 +2544,7 @@ def _pdk_has_section(container, pdk_lib, section):
     if sections is None:
         r = _docker(container,
                     f"grep -ioE '^[[:space:]]*\\.lib[[:space:]]+[A-Za-z_]+' "
-                    f"{shlex.quote(pdk_lib)} 2>/dev/null")
+                    f"{shlex.quote(pdk_lib)} 2>/dev/null", timeout=0)
         sections = set()
         for ln in (r.stdout or "").splitlines():
             # re.I: the grep already matched case-insensitively, so a lib that
@@ -2996,7 +2996,7 @@ def _make_lib_reader(container):
         except OSError:
             pass
         try:
-            r = _docker(container, f"cat {shlex.quote(str(path))} 2>/dev/null")
+            r = _docker(container, f"cat {shlex.quote(str(path))} 2>/dev/null", timeout=0)
             if r.returncode == 0 and (r.stdout or "").strip():
                 return r.stdout
         except Exception:
