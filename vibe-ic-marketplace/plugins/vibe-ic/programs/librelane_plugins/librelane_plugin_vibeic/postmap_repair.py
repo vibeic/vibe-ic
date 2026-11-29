@@ -52,7 +52,7 @@ class PostMapRepair(ResizerStep):
             "tee -o " + quoted(reports / "stat.json") + " stat -json -liberty " + quoted(libs[0]) + "\n")
         argv = ["yosys", "-Q", "-T", "-s", str(script)]
         with (folder / "statistics.log").open("w") as log:
-            result = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+            result = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT)
         if result.returncode:
             raise StepError("post-map native statistics failed; see statistics.log")
         stat = json.loads((reports / "stat.json").read_text())
