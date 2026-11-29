@@ -45828,6 +45828,8 @@ _RE_CLOCK_FREQUENCY = re.compile(
     r"(?i)(?:(?P<low>\d+(?:\.\d+)?)\s*(?P<low_unit>[kMG]?Hz)?\s*(?:[-\u2013\u2014]|to)\s*)?"
     r"(?P<high>\d+(?:\.\d+)?)\s*(?P<unit>[kMG]?)Hz\b")
 _FREQUENCY_UNIT_MHZ = {"": 1e-6, "k": 1e-3, "m": 1.0, "g": 1e3}
+_NONCURRENT_CLOCK_ROW = re.compile(
+    r"\b(?:comparison only|rejected alternative|not used)\b", re.I)
 
 
 def _clock_table_frequency_fields(text):
@@ -45842,15 +45844,20 @@ def _clock_table_frequency_fields(text):
         if 0 <= low <= high <= 100:
             fields.update(duty_min_percent=low, duty_max_percent=high)
     previous_end = 0
+    upper_bound_only = False
     for frequency in _RE_CLOCK_FREQUENCY.finditer(text):
         qualifier = text[previous_end:frequency.start()]
+        suffix = text[frequency.end():]
         previous_end = frequency.end()
         scale = _FREQUENCY_UNIT_MHZ[frequency["unit"].lower()]
         high = float(frequency["high"]) * scale
         if re.search(r"\b(?:example|e\.g\.)\s*[:=]?\s*$", qualifier, re.I):
             fields["freq_example_mhz"] = high
-        elif re.search(r"\bnominal(?:ly)?\s*[:=]?\s*$", qualifier, re.I):
+        elif (re.search(r"\bnominal(?:ly)?\s*[:=]?\s*$", qualifier, re.I)
+              or re.match(r"\s+nominal\b", suffix, re.I)):
             fields["freq_nominal_mhz"] = high
+            if condition := re.match(r"\s*(?:nominal\s+)?when\s+([^;.)]+)", suffix, re.I):
+                fields["frequency_condition"] = condition[1].strip()
         elif re.search(r"(?:\b(?:approximately|approx\.?|about)|[~≈])\s*$", qualifier, re.I):
             fields["freq_approx_mhz"] = high
         elif frequency["low"]:
@@ -45860,9 +45867,16 @@ def _clock_table_frequency_fields(text):
             fields["freq_high_mhz"] = high
         elif re.search(r"\b(?:minimum|min|at least)\s*[:=]?\s*$", qualifier, re.I):
             fields["freq_low_mhz"] = high
+        elif re.search(r"(?:\b(?:up to|at most|maximum|max)|[≤<])\s*[:=]?\s*$", qualifier, re.I):
+            fields["freq_high_mhz"] = high
+            upper_bound_only = True
         elif not formula:
             fields.setdefault("freq_high_mhz", high)
-    active = fields.get("freq_high_mhz", fields.get("freq_nominal_mhz"))
+    active = fields.get("freq_nominal_mhz")
+    if active is None and not upper_bound_only:
+        active = fields.get("freq_high_mhz")
+    if fields.get("frequency_condition"):
+        active = None
     if active is not None:
         fields["freq_mhz"] = active
     return fields
@@ -45896,7 +45910,8 @@ def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
         if all(re.fullmatch(r"[\s:\-]*", c) for c in cells) or name_col >= len(cells):
             continue
         name = cells[name_col].strip(" *`")
-        if not re.fullmatch(r"[A-Za-z_]\w*", name) or name in existing_names:
+        if (not re.fullmatch(r"[A-Za-z_]\w*", name) or name in existing_names
+                or _NONCURRENT_CLOCK_ROW.search(line)):
             continue
         entry: Dict[str, Any] = {
             "name": name, "role": "clock_domain",
@@ -45915,8 +45930,12 @@ def _clock_domain_table_rows(header_cells: List[str], lines: List[str],
                    or re.search(r"(?<!\w)`?([A-Za-z_]\w*)`?\s+(?:pad|pin)\b", source, re.I))
             if pin:
                 entry.update(source_pin=pin[1], domain_kind="primary")
-            elif re.search(r"\b(?:internal|on[- ]chip)\s+oscillator\b", source, re.I):
+            elif re.search(r"\bexternal(?:ly)?\b", source, re.I):
+                entry["domain_kind"] = "primary"
+            elif re.search(r"\b(?:internal|on[- ]chip)\s+(?:oscillator|clock)\b", source, re.I):
                 entry.update(source_pin=None, domain_kind="secondary")
+            if re.search(r"\bper[- ]transaction\b", source, re.I):
+                entry["per_transaction"] = True
         rows.append(entry)
         existing_names.add(name)
     return rows
@@ -47403,6 +47422,8 @@ def gen_l8_timing_waveform(project: Path,
                 row_end = len(text)
             if _neg_md_line_is_table_row(text, row_start, row_end):
                 clock_context = text[row_start:row_end]
+                if _NONCURRENT_CLOCK_ROW.search(clock_context):
+                    continue
             else:
                 before = re.split(r"[;,\n]|[.!?](?=\s|$)", text[window_start:m.start()])[-1]
                 after = re.split(r"[;,\n]|[.!?](?=\s|$)", text[m.end():window_end], maxsplit=1)[0]

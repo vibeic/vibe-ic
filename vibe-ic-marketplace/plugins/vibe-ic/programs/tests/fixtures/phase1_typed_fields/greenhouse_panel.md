@@ -165,3 +165,12 @@ PANEL_ERRORS reset value: 0x6.
 
 - Reset: 0
 - Write rule: Once set, freezes both limit fields until reset.
+
+## Panel clock declarations
+
+| Domain | Frequency | Source |
+| --- | --- | --- |
+| clk_unused | 33 MHz | comparison only |
+| clk_panel | 8 MHz nominal (6–10 MHz allowed) | external pad PANEL_CLK |
+| clk_link | up to 2 MHz | externally driven per transaction |
+| clk_lamp | nominal 500 kHz when the lamp carrier is enabled | gated internal clock |

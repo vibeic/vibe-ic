@@ -964,3 +964,18 @@ def test_named_safety_fields_keep_individual_reset_and_delayed_apply(tmp_path):
     assert lock["write_rule"] == "Once set, freezes both limit fields until reset."
     assert "write_rule" not in regs["LAMP_SHADOW"]["CEILING"]
     assert not regs["LAMP_SHADOW"]["CEILING"].get("reset_value")
+
+
+def test_clock_comparison_and_limits_preserve_nominal_and_transaction_roles(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, spec)
+    domains = {row["name"]: row for row in doc["clock_domains"]}
+    assert "clk_unused" not in domains
+    panel = domains["clk_panel"]
+    assert (panel["freq_mhz"], panel["freq_low_mhz"], panel["freq_high_mhz"]) == (8, 6, 10)
+    link = domains["clk_link"]
+    assert (link["freq_mhz"], link["freq_high_mhz"], link["domain_kind"]) == (None, 2, "primary")
+    assert link["per_transaction"]
+    lamp = domains["clk_lamp"]
+    assert lamp["freq_nominal_mhz"] == 0.5
+    assert lamp["frequency_condition"] == "the lamp carrier is enabled"
