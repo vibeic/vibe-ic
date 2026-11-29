@@ -54666,17 +54666,48 @@ def _bind_memory_read_contracts(memories, extracted):
                 entry["read_timing"] = "registered"
             by_name.setdefault(match[1].casefold(), []).append(
                 (entry, {"source": fname, "line": line_no, "quote": line.strip()}))
+        tables = {}
+        for index, row in _declared_pipe_rows(lines, fenced):
+            if set(row) != {"field", "value"}:
+                continue
+            start = index
+            while start > 0 and _v0_3_2_is_pipe_row(lines[start - 1].strip()):
+                start -= 1
+            tables.setdefault(start, []).append((index, row["field"].casefold(), row["value"]))
+        for start, table in tables.items():
+            if not _issue3234_position_is_current(text, sum(map(len, lines[:start]))):
+                continue
+            names = [value for _, field, value in table if field in {"name", "memory name", "buffer name"}]
+            if len(names) != 1 or not re.fullmatch(r"[A-Za-z_]\w*", names[0]):
+                continue
+            for index, field, value in table:
+                entry = {}
+                if field in {"implementation", "selected implementation"}:
+                    if implementation := _MEMORY_IMPLEMENTATION_ROW.fullmatch(
+                            f"{names[0]} implementation is {value}"):
+                        entry["implementation"] = implementation[2].lower().replace("latch based", "latch-based")
+                elif field in {"read timing", "read latency"}:
+                    if re.search(r"\bregistered\b", value, re.I):
+                        entry["read_timing"] = "registered"
+                    if latency := re.search(r"\b(\d+|one)[ -]+(?:clock(?: cycles?)?|cycles?)\b", value, re.I):
+                        entry["read_latency_cycles"] = 1 if latency[1].lower() == "one" else int(latency[1])
+                elif field == "read clock" and re.fullmatch(r"[A-Za-z_]\w*", value):
+                    entry["read_clock"] = value
+                if entry:
+                    by_name.setdefault(names[0].casefold(), []).append((
+                        entry, {"source": fname, "line": index + 1, "quote": lines[index].strip()}))
     for memory in memories:
         rows = by_name.get(str(memory.get("name") or "").casefold(), [])
         if not rows:
             continue
-        if any(fields != rows[0][0] for fields, _ in rows[1:]):
+        merged = {key: value for fields, _ in rows for key, value in fields.items()}
+        if any(merged[key] != value for fields, _ in rows for key, value in fields.items()):
             memory["implementation_conflicts"] = [{**fields, "evidence": evidence}
                                                   for fields, evidence in rows]
             continue
-        memory.update(rows[0][0])
+        memory.update(merged)
         memory["implementation_evidence"] = [evidence for _, evidence in rows]
-        if (memory["implementation"].startswith(("latch", "flip"))
+        if (str(memory.get("implementation") or "").startswith(("latch", "flip"))
                 and str(memory.get("type") or "").casefold() == "sram"):
             memory["type"] = memory.get("kind") or "ram"
 

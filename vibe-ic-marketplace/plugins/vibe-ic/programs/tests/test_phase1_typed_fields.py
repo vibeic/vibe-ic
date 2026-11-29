@@ -1019,3 +1019,14 @@ def test_crc_result_after_final_xor_does_not_declare_a_parameter(tmp_path):
             "the worked result after final XOR = 0xEAE4.")
     doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, spec, {})
     assert doc["crc_parameters"]["xorout_hex"] != "0xEAE4"
+
+
+def test_named_memory_lifecycle_table_binds_to_packed_array_geometry(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l9_integration_spec, spec, {})
+    memories = {row["name"]: row for row in doc["memories"]}
+    history = memories["lamp_history_mem"]
+    assert (history["depth"], history["width"]) == (12, 10)
+    assert (history["implementation"], history["read_latency_cycles"]) == ("latch-based", 1)
+    assert (history["read_timing"], history["read_clock"]) == ("registered", "clk_lamp")
+    assert "implementation" not in memories["lamp_debug_mem"]

@@ -207,3 +207,27 @@ PANEL_ERRORS reset value: 0x6.
 ## Panel frame integrity
 
 CRC-16 uses a reflected polynomial 0xA001, initial value 0x3C51, and final XOR 0x6982; the worked check vector gives result 0xEAE4.
+
+## Lamp buffer
+Buffer lamp_history_mem: 12 × 10 bits.
+Buffer lamp_debug_mem: 8 × 10 bits.
+
+| Field | Value |
+| --- | --- |
+| Name | lamp_history_mem |
+| Selected implementation | latch-based |
+| Read timing | registered, one-clock read |
+| Read clock | clk_lamp |
+| Alternative implementation | compiled SRAM |
+
+```verilog
+reg [9:0] lamp_history_mem [0:11];
+reg [9:0] lamp_debug_mem [0:7];
+```
+
+## Future memory alternative
+
+| Field | Value |
+| --- | --- |
+| Name | lamp_history_mem |
+| Selected implementation | compiled SRAM |
