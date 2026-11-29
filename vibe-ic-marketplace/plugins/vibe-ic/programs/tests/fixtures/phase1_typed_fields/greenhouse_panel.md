@@ -203,3 +203,7 @@ PANEL_ERRORS reset value: 0x6.
 | WAKE | connector input + analog alert → clk_panel | Sticky request | | |
 | RESET_N | reset pad → clk_panel and clk_lamp | | Asynchronous | Synchronous per destination |
 | AMBIG | clk_panel or clk_lamp → clk_link | Synchronizer | | |
+
+## Panel frame integrity
+
+CRC-16 uses a reflected polynomial 0xA001, initial value 0x3C51, and final XOR 0x6982; the worked check vector gives result 0xEAE4.

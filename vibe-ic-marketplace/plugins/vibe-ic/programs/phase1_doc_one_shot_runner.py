@@ -27461,11 +27461,10 @@ def gen_l3_cmd_protocol(project: Path,
         for paragraph in re.split(r"\n\s*\n", text):
             if not re.search(r"\bCRC\b|\bCRC\d", paragraph, re.I):
                 continue
-            for line in paragraph.splitlines():
-                if re.search(r"\b(?:worked|example|computed|result|after)\b", line, re.I):
-                    continue
-                match = xorout_pattern.search(line)
-                if match:
+            for clause in re.split(r"[;,\n]|[.!?](?=\s|$)", paragraph):
+                match = xorout_pattern.search(clause)
+                if match and not re.search(
+                        r"\b(?:worked|example|computed|result|after)\b", clause[:match.start()], re.I):
                     crc_xorout_hex = "0x" + match.group(1).upper()
                     ev = evidence.setdefault(f"input/docs/{fname}", [])
                     if len(ev) < 24:

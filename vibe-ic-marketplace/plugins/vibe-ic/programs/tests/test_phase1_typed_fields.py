@@ -1006,3 +1006,16 @@ def test_crossing_rows_keep_qualified_endpoints_and_asymmetric_reset_phases(tmp_
     assert reset["to_members"] == ["clk_panel", "clk_lamp"]
     assert (reset["assertion"], reset["release"]) == (
         "Asynchronous", "Synchronous per destination")
+
+
+def test_crc_parameter_clause_survives_a_check_vector_on_the_same_line(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, spec, {})
+    assert doc["crc_parameters"]["xorout_hex"] == "0x6982"
+
+
+def test_crc_result_after_final_xor_does_not_declare_a_parameter(tmp_path):
+    spec = ("CRC-16 uses a reflected polynomial 0xA001, initial value 0x3C51; "
+            "the worked result after final XOR = 0xEAE4.")
+    doc = _emit(tmp_path, producer.gen_l3_cmd_protocol, spec, {})
+    assert doc["crc_parameters"]["xorout_hex"] != "0xEAE4"
