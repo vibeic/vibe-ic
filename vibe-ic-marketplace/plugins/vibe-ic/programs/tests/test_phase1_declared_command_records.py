@@ -82,3 +82,13 @@ def test_conflicting_legacy_request_length_reports_both_sources(tmp_path):
     assert {row["evidence"] for row in result["command_source_conflicts"]["0x9A"]} == {
         "input/docs/command_protocol.txt", "input/docs/spec.md:line 3",
     }
+
+
+@pytest.mark.parametrize("notes", ["", " | CRC polynomial 0x8005; CRC init 0xFF; payload format: 3 bytes"])
+def test_request_record_supplies_no_payload_or_crc_contract(tmp_path, notes):
+    header = "Command | Request Opcode | Request Length" + (" | Notes" if notes else "")
+    result = _l3(tmp_path, {"spec.md": _table(header, "FETCH_DATA | 0x9A | 3" + notes)})
+    assert result["opcodes"][0]["rx_len"] == 3
+    assert result["payload_semantics"] is None
+    assert result["no_payload_semantics_in_input"] is True
+    assert result["crc_parameters"] is None
