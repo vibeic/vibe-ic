@@ -609,12 +609,6 @@
   },
   {
    "file": "gen_program_inventory.py",
-   "line": "capture_output=True, text=True, timeout=600)",
-   "count": 1,
-   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
-  },
-  {
-   "file": "gen_program_inventory.py",
    "line": "capture_output=True, timeout=180)",
    "count": 1,
    "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"

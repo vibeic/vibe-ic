@@ -161,15 +161,14 @@ def test_an_ordinary_two_dot_range_is_untouched(tmp_path):
 
 
 def test_every_git_call_is_bounded():
-    """A gate that can run for an unbounded time is a gate whose caller's
-    timeout becomes its verdict — which is exactly how a slow walk became an
-    NDA finding."""
+    """Close unused stdin and distinguish a stalled scan from a verdict."""
     src = _SCANNER.read_text(encoding="utf-8")
     body = "\n".join(l for l in src.splitlines()
                      if not l.lstrip().startswith("#"))
-    assert "timeout=_GIT_TIMEOUT_S" in body
-    assert "TimeoutExpired" in body
-    assert N._GIT_TIMEOUT_S <= 60, "an inner bound above 60 s can outlive the harness"
+    assert 'proc = _pr.run(["git",' in body
+    assert "stdin=subprocess.DEVNULL" in body
+    assert "except _pr.Stalled" in body
+    assert "timeout=" not in body
 
 
 def test_the_hook_says_NOT_CHECKED_rather_than_FAILED_when_a_gate_cannot_run():

@@ -60,7 +60,8 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import _commercial_pdk as _cpdk  # noqa: E402
+import _commercial_pdk as _cpdk
+import _progress_run as _pr  # noqa: E402
 
 GATE_NAME = "nda_diff_scan_check"
 
@@ -142,15 +143,6 @@ def scan_unified_diff(diff: str) -> List[DiffFinding]:
 # ---------------------------------------------------------------------------
 # Git access for --rev-range.
 # ---------------------------------------------------------------------------
-#: Bound every git call. vibe-ic#640: `git diff <sha> --not --remotes` does not
-#: REJECT the rev-list selectors — it BLOCKS, reading stdin, with zero output and
-#: empty stderr. Unbounded, the scan simply never returned; the caller's own
-#: timeout then surfaced as a non-zero exit that `run_gate` rendered as a
-#: positive NDA finding. 55 s stays under the 60 s inner ceiling this repo
-#: enforces, and a real `git diff` over a branch runs in well under a second.
-_GIT_TIMEOUT_S = 55
-
-
 def _git(repo: Path, *args: str) -> Tuple[int, str, str]:
     try:
         # errors="replace" (vibe-ic#640 follow-on). `text=True` decodes git's
@@ -170,14 +162,11 @@ def _git(repo: Path, *args: str) -> Tuple[int, str, str]:
         # pattern, so substitution can only ever remove a match, never add one —
         # and the bytes it replaces are, by construction, not text a token could
         # be spelled in.
-        proc = subprocess.run(["git", "-C", str(repo), *args],
-                              capture_output=True, text=True,
-                              errors="replace",
-                              timeout=_GIT_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        # An honest error, never a finding and never a clean scan.
-        return 124, "", (f"git {' '.join(args)[:120]} did not return within "
-                         f"{_GIT_TIMEOUT_S}s")
+        proc = _pr.run(["git", "-C", str(repo), *args],
+                       stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, errors="replace")
+    except _pr.Stalled as exc:
+        return _pr.RC_STALLED, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
 
 

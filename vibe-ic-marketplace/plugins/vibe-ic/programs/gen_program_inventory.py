@@ -693,7 +693,7 @@ def regenerate_index() -> tuple[str, str]:
     try:
         rc = subprocess.run(
             [sys.executable, str(INDEX_GENERATOR), "--out", str(INDEX_MD)],
-            capture_output=True, text=True, timeout=600)
+            capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError) as exc:
         return INDEX_FAILED, f"could not run {INDEX_GENERATOR.name}: {exc!r}"
     if rc.returncode != 0:
