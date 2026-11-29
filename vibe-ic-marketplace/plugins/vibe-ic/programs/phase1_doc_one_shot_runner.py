@@ -12686,9 +12686,13 @@ def _infer_pin_function(pin_name: str,
     return "see datasheet"
 
 
+_PACKAGE_SHAPE = r"(?:(\d+)[ -]lead\s+)?(QFN|QFP|SOIC|TSOP|BGA|WLCSP)\b(.*)"
 _PACKAGE_LINE = re.compile(
-    r"^\s*(?:[-*]\s+)?(?:(proposed|selected)\s+)?package(?: type)?\s*:\s*"
-    r"(?:(\d+)[ -]lead\s+)?(QFN|QFP|SOIC|TSOP|BGA|WLCSP)\b(.*)", re.I)
+    r"^\s*(?:[-*]\s+)?(?:(proposed|selected|alternative)\s+)?package(?: type)?\s*:\s*"
+    + _PACKAGE_SHAPE, re.I)
+_PACKAGE_PROSE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:the |an )?(selected|alternative)\s+package\s+is\s+(?:an?\s+)?"
+    + _PACKAGE_SHAPE, re.I)
 
 
 def _declared_package_details(extracted):
@@ -12700,7 +12704,7 @@ def _declared_package_details(extracted):
         for line_no, line in enumerate(lines, 1):
             if fenced[line_no - 1]:
                 continue
-            if match := _PACKAGE_LINE.match(line):
+            if match := (_PACKAGE_LINE.match(line) or _PACKAGE_PROSE.match(line)):
                 row = {"package_type": match[3].upper(),
                        "evidence": f"input/docs/{fname}:line {line_no}"}
                 if match[1]:
@@ -12714,12 +12718,16 @@ def _declared_package_details(extracted):
                 if body:
                     row["body_dimensions_mm"] = [float(body[1]), float(body[2])]
                 statements.append(row)
-            if count := re.search(r"\b(?:(\d+)\s+die pads?\b|die pad count\s*:\s*(\d+)\b)", line, re.I):
+            if count := re.search(
+                    r"\b(?:(\d+)\s+die pads?\b|die pad (?:count|budget)\s*:\s*(\d+)\b)", line, re.I):
                 pad_counts.add(int(count[1] or count[2]))
-    selected = [row for row in statements if row.get("status") != "proposed"] or statements
-    if not selected:
+    primary = [row for row in statements if row.get("status") != "alternative"]
+    if not primary:
         return {}
-    details = selected[0]
+    details = next((row for row in primary if row.get("status") == "selected"),
+                   next((row for row in primary if "status" not in row), primary[0]))
+    if alternatives := [row for row in statements if row.get("status") == "alternative"]:
+        details["alternatives"] = alternatives
     if len(pad_counts) == 1:
         details["die_pad_count"] = next(iter(pad_counts))
     return details

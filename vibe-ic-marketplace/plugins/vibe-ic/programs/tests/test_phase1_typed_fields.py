@@ -1030,3 +1030,14 @@ def test_named_memory_lifecycle_table_binds_to_packed_array_geometry(tmp_path):
     assert (history["implementation"], history["read_latency_cycles"]) == ("latch-based", 1)
     assert (history["read_timing"], history["read_clock"]) == ("registered", "clk_lamp")
     assert "implementation" not in memories["lamp_debug_mem"]
+
+
+def test_selected_package_prose_preserves_independent_lead_and_die_pad_totals(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, spec)
+    package = doc["package_info"]
+    assert (package["package_type"], package["pin_count"], package["die_pad_count"]) == (
+        "QFN", 28, 31)
+    assert package["body_dimensions_mm"] == [5, 6]
+    alternative, = package["alternatives"]
+    assert (alternative["pin_count"], alternative["body_dimensions_mm"]) == (36, [6, 6])

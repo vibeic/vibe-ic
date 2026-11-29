@@ -231,3 +231,12 @@ reg [9:0] lamp_debug_mem [0:7];
 | --- | --- |
 | Name | lamp_history_mem |
 | Selected implementation | compiled SRAM |
+
+## Package selection
+
+The selected package is a 28-lead QFN with a 5 × 6 mm body.
+An alternative package is a 36-lead QFN with a 6 × 6 mm body.
+
+## Pad budget
+
+Die pad budget: 31 pads in total, including down-bonded pads.
