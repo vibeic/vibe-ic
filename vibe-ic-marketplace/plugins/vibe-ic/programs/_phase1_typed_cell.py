@@ -12,6 +12,8 @@ def typed_cell(text: str) -> str:
     value = text.strip()
     if re.fullmatch(r"`[^`]+`", value):
         value = value[1:-1].strip()
+    if is_identifier(value):
+        return value
     return "" if _MARKUP.search(value) else value
 
 

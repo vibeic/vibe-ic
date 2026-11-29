@@ -206,14 +206,14 @@ def test_whole_cell_code_spans_and_markup_are_distinct(tmp_path):
     assert not {"reset", "encoding"} & limit.keys()
 
 
-@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y"])
+@pytest.mark.parametrize("name", ["_X_", "*X*", "__X__", "~X~", "X_Y", "X__Y__Z"])
 def test_register_field_and_enum_use_identifier_grammar(tmp_path, name):
     field_row = f"| CTRL | 0x10 | 1:0 | {name} | RO | 0 | 1 | ACTIVE |"
     enum_row = f"| CTRL | 0x10 | 3:2 | mode | RO | 0 | 1 | {name} |"
     registers = produce(tmp_path, SUMMARY + HEADER + field_row + "\n" + enum_row)
     reg = next(row for row in registers if row["name"] == "CTRL")
     fields = {field["field_name"]: field for field in reg["fields"]}
-    if name == "X_Y":
+    if name in {"X_Y", "X__Y__Z"}:
         assert fields[name]["encoding"][0]["meaning"] == "ACTIVE"
         assert fields["mode"]["encoding"][0]["meaning"] == name
     else:
