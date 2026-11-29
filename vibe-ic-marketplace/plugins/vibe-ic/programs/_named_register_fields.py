@@ -6,7 +6,7 @@ No reset values, reserved-bit behavior, or access policy are inferred here.
 """
 import re
 
-from _phase1_typed_cell import typed_cell
+from _phase1_typed_cell import is_identifier, typed_cell
 
 _HEADING = re.compile(r'^#{1,6}\s+`*([A-Za-z_]\w*)`*\s+Register\s*\(\s*(0x[0-9a-f]+)\s*\)\s*Bit\s+Fields\s*$', re.I)
 _BITS = re.compile(r'^(\d+)(?:\s*[-:]\s*(\d+))?$')
@@ -95,7 +95,6 @@ def attach_named_fields(registers, extracted):
 
 
 _EXPLICIT_FIELD = "register_field_columns"
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LITERAL = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)")
 _ACCESS = {"R": "RO", "W": "WO", "R/W": "RW", "RW": "RW", "RO": "RO",
            "WO": "WO", "W1C": "W1C", "RW1C": "RW1C", "RC": "RC",
@@ -124,7 +123,7 @@ def _numeric(cell):
 
 
 def _identifier(cell):
-    return bool(_IDENTIFIER.fullmatch(cell)) and cell.lower() not in _MARKERS
+    return is_identifier(cell) and cell.lower() not in _MARKERS
 
 
 def _table_rows(tables):
