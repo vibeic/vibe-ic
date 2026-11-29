@@ -674,19 +674,19 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
     if rebuilt["duplicate_pin_records_or_events"]:
         raise ValueError("Duplicate native pin records or same-time events")
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
-    timeline, *_ = serial_scan_stil._timeline(native, roles)
     clock, enable = controls["clock"], controls["scan_enable"]
     active = "U" if shift_value else "D"
     level, shifts, captures, falls = {}, [], [], []
-    for time, name, event, _ in timeline:
-        if roles[name] != "In" or event not in ("D", "U"):
-            continue
-        if name == clock and event == "U":
-            edges = shifts if level.get(enable) == active else captures
-            edges.append(int(time * 1000))
-        elif name == clock:
-            falls.append(int(time * 1000))
-        level[name] = event
+    for _, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for time, name, event, _ in events:
+            if roles[name] != "In" or event not in ("D", "U"):
+                continue
+            if name == clock and event == "U":
+                edges = shifts if level.get(enable) == active else captures
+                edges.append(int(time * 1000))
+            elif name == clock:
+                falls.append(int(time * 1000))
+            level[name] = event
     patterns = []
     for pattern in rebuilt["patterns"]:
         launch = int(pattern["edge"] * 1000)
@@ -1177,7 +1177,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
                primary["netlist"], *map(str, models)]
     report["command"] = command
 
-    def run(span):
+    def run(span, bench):
         first, last = span
         completed = subprocess.run([*command, "--max-time", f"{duration * (last - first + 2)}ps",
                                     f"+FIRST={first}", f"+LAST={last}"], capture_output=True, text=True)
@@ -1370,7 +1370,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         from flow_native_verification import skipped_conditioned_timing_checks
 
         skipped = skipped_conditioned_timing_checks(compile_transcript)
-        bench_run["skipped"] = skipped
+        bench["skipped"] = skipped
         if skipped:
             report["skipped_conditioned_timing_checks"] = skipped
     binding = None
@@ -1378,21 +1378,21 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     def run(span):
         first, last = span
         for attempt in (1, 2):
-            process = subprocess.run([vvp, "-n", str(bench_run["binary"]), *plusargs[:1], f"+FIRST={first}",
+            process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
                                       f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-            (directory / f"{bench_run['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+            (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
             if process.returncode >= 0:
                 break
             # The simulator died by a signal: run the same span once more, and keep the record.
             crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
-        if split_checks and span == (-1, -1) and bench_run["prefix"] == "parallel":
+        if split_checks and span == (-1, -1) and bench["prefix"] == "parallel":
             transcript = process.stdout + process.stderr
-            parallel_skipped = bench_run["skipped"]
+            parallel_skipped = bench["skipped"]
             if native_sdf.sdf_split_annotation_issue(
                     sdf_file, sdf["mtm"], transcript, split_checks, binding,
                     skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
                 return process.returncode, []
-        return process.returncode, _completed_vvp_records(process, span, bench_run["finish"])
+        return process.returncode, _completed_vvp_records(process, span, bench["finish"])
 
     if split_checks:
         def probe(command):
@@ -1406,9 +1406,26 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             report.update(status="NOT_MEASURED", detail=issue)
             return report
     has_scan = bool(native.get("scan_chains"))
-    if not parallel_scan or fresh or golden_only:
+    mode = {"mode": "serial", "why": "the serial program grades every fault"}
+    if parallel_scan and not fresh and not golden_only:
+        parallel_run = bench_run.copy()
+
+        def prepare_parallel():
+            return _parallel_scan_bench(
+                parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
+                iverilog, lambda span: run(span, parallel_run), parallel_run, timed=bool(sdf))
+
+        # The two controls use separate simulator processes and native logs.
+        # Do not run any fault spans until the serial control has passed.
+        if jobs > 1:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(prepare_parallel)
+                golden_exit, golden = run((-1, -1), bench_run)
+        else:
+            golden_exit, golden = run((-1, -1), bench_run)
+    else:
         del native
-    golden_exit, golden = run((-1, -1))
+        golden_exit, golden = run((-1, -1), bench_run)
     log = (directory / "vvp_-1_-1.log").read_text()
     annotation_issue = ""
     if sdf:
@@ -1464,12 +1481,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if fresh and has_scan:
         report.update(status="NOT_MEASURED", detail="Bridged scan grading needs independent scan initialization; only golden replay ran.")
         return report
-    report["fault_simulation"] = {"mode": "serial", "why": "the serial program grades every fault"}
     if parallel_scan and not fresh:
-        report["fault_simulation"] = _parallel_scan_bench(
-            parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
-            iverilog, run, bench_run, timed=bool(sdf))
+        mode = pending.result() if jobs > 1 else prepare_parallel()
+        bench_run = parallel_run
         del native
+    report["fault_simulation"] = mode
     # The mode, and a serial fallback's reason, are on disk before the first fault runs.
     (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
     print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)
@@ -1481,7 +1497,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     results = {}
     exits = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for code, found in pool.map(run, spans):
+        for code, found in pool.map(lambda span: run(span, bench_run), spans):
             # A fresh replay stops at its first hard mismatch; a fault it did not detect ran every compare.
             if any((checks == "0" or int(misses) > int(checks)
                     or (fresh and (int(checks) > int(golden[0][5]) if hard0 == "1" else checks != golden[0][5]))

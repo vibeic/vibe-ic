@@ -12,6 +12,7 @@ native ATPG source data. The same native cycles drive the timed replay.
 """
 from __future__ import annotations
 
+from collections import deque
 from decimal import Decimal
 from itertools import groupby
 import json
@@ -209,24 +210,24 @@ def expected_two_pattern(project, context, metadata):
     return patterns
 
 
-def _timeline(native, roles):
-    """Every native pin event on one absolute time axis, cycle by cycle."""
+def _cycle_events(native, roles):
+    """Yield validated cycles in time order without retaining the program timeline."""
     from native_stil_readback import _name, _time
 
-    timeline, start, iddq = [], Decimal(0), []
-    duplicates = 0
+    start = Decimal(0)
     for index, cycle in enumerate(native["cycles"]):
         if cycle.get("iddq"):
-            iddq.append(start)
+            yield start, start, (), 0, True
             continue
         if "pins" not in cycle:
             continue  # a user statement (ParametricMeasure) between cycles
         pins = [(_name(pin["name"]), pin) for pin in cycle["pins"]]
         names = {name for name, _ in pins}
-        duplicates += len(pins) - len(names)
+        duplicates = len(pins) - len(names)
         if names != roles.keys():
             raise ValueError("A native cycle does not carry every declared signal")
         period = _time(cycle["period"])
+        events = []
         for name, pin in pins:
             times = set()
             for event in pin["events"]:
@@ -235,9 +236,21 @@ def _timeline(native, roles):
                     raise ValueError("A native event lies outside its cycle")
                 duplicates += time in times
                 times.add(time)
-                timeline.append((start + time, name, event["event"], index))
-        start += period
-    return sorted(timeline, key=lambda item: item[0]), iddq, start, duplicates
+                events.append((start + time, name, event["event"], index))
+        end = start + period
+        yield start, end, sorted(events, key=lambda item: item[0]), duplicates, False
+        start = end
+
+
+def _timeline(native, roles):
+    """Every native pin event on one absolute time axis, cycle by cycle."""
+    timeline, iddq, end, duplicates = [], [], Decimal(0), 0
+    for start, end, events, repeated, measure in _cycle_events(native, roles):
+        if measure:
+            iddq.append(start)
+        timeline.extend(events)
+        duplicates += repeated
+    return timeline, iddq, end, duplicates
 
 
 def rebuild(native, controls, scan_enable_level=1):
@@ -271,15 +284,21 @@ def rebuild(native, controls, scan_enable_level=1):
             or roles.get(enable) != "In" or [_name(c) for c in chain["clocks"]] != [clock]
             or (scan_in, scan_out) != (controls["scan_in"], controls["scan_out"])):
         raise ValueError("Native ScanChain pins do not match the documented scan interface")
-    timeline, iddq, end, duplicates = _timeline(native, roles)
-    changes = {time for time, name, event, _ in timeline
-               if roles[name] == "In" and name != clock and event in ("D", "U")}
-    edges = {time for time, name, event, _ in timeline if name == clock and event == "U"}
-    if changes & edges:
-        raise ValueError("An input changes at a clock edge")
+    iddq, end, duplicates = [], Decimal(0), 0
+
+    def scan_events():
+        nonlocal end, duplicates
+        for start, end, events, repeated, measure in _cycle_events(native, roles):
+            if measure:
+                iddq.append(start)
+            duplicates += repeated
+            yield from events
+
     active = "U" if scan_enable_level else "D"
-    level, register, patterns, window, extra = {}, [None] * len(cells), [], [], []
-    origin = [None] * len(cells)  # "si" while a cell holds shifted-in data, "capture" after a capture
+    level, patterns, window, extra = {}, [], [], []
+    register = deque([None] * len(cells), maxlen=max(1, len(cells)))
+    # "si" while a cell holds shifted-in data, "capture" after a capture.
+    origin = register.copy()
     chain = {"checks": 0, "mismatches": 0}
     since, last = None, None  # shift edges since the last capture; kind of the last edge
 
@@ -300,37 +319,44 @@ def rebuild(native, controls, scan_enable_level=1):
                 extra.append((name, event))
         return []
 
-    for time, name, event, _ in timeline:
-        if roles[name] == "In" and event in ("D", "U"):
-            if name == clock and event == "U":
-                if level.get(enable) == active:
-                    window = settle("shift")
-                    register = [{"D": "0", "U": "1"}.get(level.get(scan_in))] + register[:-1]
-                    origin = ["si"] + origin[:-1]
-                    since = None if since is None else since + 1
-                    last = "shift"
-                else:
-                    outputs = {}
-                    for pin, value in settle("capture"):
-                        outputs.setdefault(pin, set()).add(value)
-                    frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
-                                        if pin != clock and roles[pin] == "In"}, "outputs": outputs}
-                    if last == "capture":
-                        patterns[-1]["frames"].append(frame)
+    for _, events in groupby(scan_events(), key=lambda item: item[0]):
+        row = list(events)
+        edge = any(name == clock and event == "U" for _, name, event, _ in row)
+        if edge and any(roles[name] == "In" and name != clock and event in ("D", "U")
+                        for _, name, event, _ in row):
+            raise ValueError("An input changes at a clock edge")
+        for time, name, event, _ in row:
+            if roles[name] == "In" and event in ("D", "U"):
+                if name == clock and event == "U":
+                    if level.get(enable) == active:
+                        window = settle("shift")
+                        register.appendleft({"D": "0", "U": "1"}.get(level.get(scan_in)))
+                        origin.appendleft("si")
+                        since = None if since is None else since + 1
+                        last = "shift"
                     else:
-                        patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
-                                         "unload": {}, "edge": time})
-                    window, since, last = [], 0, "capture"
-                    origin = ["capture"] * len(cells)
-            level[name] = event
-        elif roles[name] == "Out" and event in ("L", "H", "X"):
-            if event == "X":
-                continue
-            if time in edges:
-                raise ValueError("An output strobe coincides with a clock edge")
-            window.append((name, event))
-        else:
-            raise ValueError("Unsupported native event " + str(event) + " on " + name)
+                        outputs = {}
+                        for pin, value in settle("capture"):
+                            outputs.setdefault(pin, set()).add(value)
+                        frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
+                                            if pin != clock and roles[pin] == "In"}, "outputs": outputs}
+                        if last == "capture":
+                            patterns[-1]["frames"].append(frame)
+                        else:
+                            patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
+                                             "unload": {}, "edge": time})
+                        window, since, last = [], 0, "capture"
+                        origin.clear()
+                        origin.extend(["capture"] * len(cells))
+                level[name] = event
+            elif roles[name] == "Out" and event in ("L", "H", "X"):
+                if event == "X":
+                    continue
+                if edge:
+                    raise ValueError("An output strobe coincides with a clock edge")
+                window.append((name, event))
+            else:
+                raise ValueError("Unsupported native event " + str(event) + " on " + name)
     settle("end")
     points = []
     for time in iddq:
@@ -522,9 +548,6 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
     from native_stil_readback import _name
 
     roles = {_name(item["name"]): item["role"] for item in native["signals"]}
-    timeline, _, end, duplicates = _timeline(native, roles)
-    if duplicates:
-        raise ValueError("Duplicate native pin records or same-time events")
     input_pads = {}
     physical_inouts = {port.name: port for port in ports if port.direction == "inout"} if pad_inputs is not None else {}
     if physical_inouts:
@@ -571,8 +594,17 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
     table, previous = Path(table), Decimal(0)
     delays = table.with_suffix(".waits")
     rows = checks = 0
+    end = Decimal(0)
+
+    def timed_events():
+        nonlocal end
+        for _, end, events, duplicates, _ in _cycle_events(native, roles):
+            if duplicates:
+                raise ValueError("Duplicate native pin records or same-time events")
+            yield from events
+
     with table.open("w") as words, delays.open("w") as waits:
-        for time, group in groupby(timeline, key=lambda item: item[0]):
+        for time, group in groupby(timed_events(), key=lambda item: item[0]):
             word = seen = 0
             for _, name, event, _ in group:
                 if event == "X" and roles[name] == "Out":
