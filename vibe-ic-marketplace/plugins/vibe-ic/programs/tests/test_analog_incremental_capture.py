@@ -632,16 +632,21 @@ def test_native_method_requires_one_completed_transient_log(tmp_path, bad_log):
     assert not capture.validate_point(record)[0]
 
 
-@pytest.mark.parametrize("artifact", ["result.json", "conversion.sp", "conversion.dat"])
+@pytest.mark.parametrize("artifact", ["result.json", "conversion.sp", "conversion.dat", "phase-directory"])
 @pytest.mark.parametrize("later_failure", [False, True])
 def test_native_control_refuses_foreign_artifact_without_masking_failure(tmp_path, artifact, later_failure):
     project, settings, control, record = _method_record(tmp_path / "current")
     _, _, foreign, _ = _method_record(tmp_path / "foreign")
     # Keep the contents and embedded paths identical so only the file's origin differs.
-    local = control / artifact
-    (foreign / artifact).write_bytes(local.read_bytes())
-    local.unlink()
-    local.symlink_to(foreign / artifact)
+    if artifact == "phase-directory":
+        other = foreign.parent / "copied-control"
+        control.rename(other)
+        control.symlink_to(other, target_is_directory=True)
+    else:
+        local = control / artifact
+        (foreign / artifact).write_bytes(local.read_bytes())
+        local.unlink()
+        local.symlink_to(foreign / artifact)
     if later_failure:
         failed = control.parent / "point-001"
         failed.mkdir()

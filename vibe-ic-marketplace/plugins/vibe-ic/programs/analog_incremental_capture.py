@@ -1875,7 +1875,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         def read_control():
             if not control_path.is_file():
                 return None, "first native reset conversion has not completed"
-            if control_path.is_symlink():
+            if control_path.resolve() != score_path.parent.resolve() / "point-000" / "result.json":
                 return None, "first native reset conversion record is outside its declared phase directory"
             try:
                 record = json.loads(control_path.read_text())
