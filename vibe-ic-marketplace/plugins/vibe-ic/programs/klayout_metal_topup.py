@@ -1,0 +1,161 @@
+"""Add rule-legal metal fill inside the density windows a native check failed.
+
+Run by ``flow_density_topup.DensityTopUp`` through KLayout's Python module:
+
+    TOPUP_GDS=<in.gds> TOPUP_CONFIG=<cfg.json> TOPUP_OUT=<out.gds>
+    TOPUP_REPORT=<report.json> TOPUP_CELL=<top> python3 klayout_metal_topup.py
+
+Every number comes from the config, which the step derives from the PDK's
+technology LEF (width, spacing table, minimum area, density window and step,
+manufacturing grid) and from the native density report (which windows failed).
+
+The fill is a lattice of squares. The square side is the smallest on-grid side
+that meets both the minimum width and the minimum area, and it stays narrower
+than the narrowest wide-metal row of the spacing table, so the squares only
+need the table's base spacing between themselves. Every existing shape on the
+layer number (circuit metal and earlier fill) is kept out by the base spacing,
+and the parts of it that are at least as wide as a wide-metal row are kept out
+by that row's spacing.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+
+
+def snap_up(value, grid):
+    """`value` raised to the next multiple of `grid` (integers, dbu)."""
+    return value if grid <= 1 else -(-value // grid) * grid
+
+
+def square_side(width, area, grid):
+    """Smallest on-grid square side (dbu) meeting the minimum width and area."""
+    return snap_up(max(int(width), int(math.ceil(math.sqrt(area)))), grid)
+
+
+def window_boxes(bbox, tiles, window, step):
+    """Native density windows as (l, b, r, t) dbu boxes, clipped to `bbox`.
+
+    `bbox` is the layout extent the native check steps over; window (x, y)
+    starts `x` and `y` steps from its lower-left corner.
+    """
+    left, bottom, right, top = bbox
+    boxes = []
+    for x, y in tiles:
+        l, b = left + x * step, bottom + y * step
+        boxes.append((l, b, min(l + window[0], right), min(b + window[1], top)))
+    return boxes
+
+
+def phases(pitch, grid):
+    """Lattice origins for successive passes: the base grid, then half pitch."""
+    half = max(snap_up(pitch // 2, grid), grid)
+    return [(0, 0), (half, 0), (0, half), (half, half)]
+
+
+def cut_positions(low, high, origin, pitch, side, period):
+    """Coordinates that split the room every `period` lattice steps.
+
+    Each cut lies in the gap after a square of the lattice anchored at
+    `origin`, so splitting the room there loses no square; it only keeps
+    each polygon the fill engine scans small."""
+    start = origin + ((low - origin) // pitch) * pitch
+    return list(range(start + side, high, pitch * period))
+
+
+def fill_layer(layout, top, spec, grid):
+    import pya
+
+    dbu = layout.dbu
+    to_dbu = lambda um: int(round(float(um) / dbu))
+    number = int(spec["layer"][0])
+    side = square_side(to_dbu(spec["width_um"]), float(spec["area_um2"]) / dbu / dbu, grid)
+    space = to_dbu(spec["space_um"])
+    wide = sorted((to_dbu(w), to_dbu(s)) for w, s in spec.get("wide_spacing_um", []))
+    if wide and side >= wide[0][0]:
+        return {"name": spec["name"], "skipped": "square would be wide metal"}
+    pitch = snap_up(side + space, grid)
+
+    shapes = pya.Region()
+    for index in layout.layer_indexes():
+        if layout.get_info(index).layer == number:
+            shapes += pya.Region(top.begin_shapes_rec(index))
+    bbox = top.bbox()
+    extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+    if spec.get("whole_die"):
+        boxes = [extent]
+    else:
+        boxes = window_boxes(extent, spec["tiles"],
+                             [to_dbu(v) for v in spec["window_um"]], to_dbu(spec["step_um"]))
+    zone = pya.Region()
+    for box in boxes:
+        zone.insert(pya.Box(*box))
+    zone.merge()
+    reach = max([space, *(w + s for w, s in wide)])
+    shapes = (shapes & zone.sized(reach)).merged()
+
+    # Square-cornered growth: the clearance holds in every direction.
+    blocked = shapes.sized(space, space, 5)
+    for width, spacing in wide:
+        # Keep parts whose width reaches the row's threshold, then clear them
+        # by the row's spacing.
+        half = max(width // 2 - 1, 1)
+        blocked += shapes.sized(-half).sized(half).sized(spacing, spacing, 5)
+    for box in spec.get("keepout_boxes_um", []):
+        blocked.insert(pya.Box(*[to_dbu(v) for v in box]))
+    blocked.merge()
+
+    target = layout.layer(number, int(spec["fill_datatype"]))
+    cell = layout.create_cell(f"{top.name}_topup_{spec['name']}")
+    square = layout.create_cell(f"{top.name}_topup_{spec['name']}_square")
+    square.shapes(target).insert(pya.Box(0, 0, side, side))
+    footprint = pya.Box(0, 0, side, side)
+    placed = pya.Region()
+    for ox, oy in phases(pitch, grid):
+        room = (zone - blocked - placed.sized(space, space, 5)).merged()
+        if room.is_empty():
+            break
+        area = room.bbox()
+        cuts = pya.Region()
+        for x in cut_positions(area.left, area.right, ox, pitch, side, 32):
+            cuts.insert(pya.Box(x, area.bottom, x + 1, area.top))
+        for y in cut_positions(area.bottom, area.top, oy, pitch, side, 32):
+            cuts.insert(pya.Box(area.left, y, area.right, y + 1))
+        room = room - cuts
+        before = cell.child_instances()
+        cell.fill_region(room, square.cell_index(), footprint, pya.Vector(pitch, 0),
+                         pya.Vector(0, pitch), pya.Point(ox, oy))
+        if cell.child_instances() == before:
+            continue
+        placed = pya.Region(cell.begin_shapes_rec(target)).merged()
+    top.insert(pya.CellInstArray(cell.cell_index(), pya.Trans()))
+
+    area = float(zone.area())
+    old = (shapes & zone).area() / area if area else 0.0
+    return {"name": spec["name"], "layer": [number, int(spec["fill_datatype"])],
+            "square_um": side * dbu, "pitch_um": pitch * dbu, "space_um": space * dbu,
+            "wide_spacing_um": [[w * dbu, s * dbu] for w, s in wide],
+            "windows": len(boxes), "squares": placed.count(),
+            "zone_coverage_before": round(old, 4),
+            "zone_coverage_added": round((placed & zone).area() / area if area else 0.0, 4)}
+
+
+def main():
+    import pya
+
+    config = json.loads(open(os.environ["TOPUP_CONFIG"]).read())
+    layout = pya.Layout()
+    layout.read(os.environ["TOPUP_GDS"])
+    name = os.environ.get("TOPUP_CELL")
+    top = layout.cell(name) if name else layout.top_cell()
+    grid = max(int(round(float(config["mfg_grid_um"]) / layout.dbu)), 1)
+    layers = [fill_layer(layout, top, spec, grid) for spec in config["layers"]]
+    layout.write(os.environ["TOPUP_OUT"])
+    with open(os.environ["TOPUP_REPORT"], "w") as stream:
+        json.dump({"layers": layers}, stream, indent=2)
+        stream.write("\n")
+
+
+if __name__ == "__main__":
+    main()

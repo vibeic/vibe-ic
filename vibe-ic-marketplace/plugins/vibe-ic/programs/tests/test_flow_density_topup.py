@@ -1,7 +1,9 @@
 import gzip
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ pytest.importorskip("librelane")
 from librelane.common import Path as NativePath
 from librelane.config import Config
 from librelane.state import DesignFormat, State
-from librelane.steps import StepException
+from librelane.steps import StepError, StepException
 import flow_density_topup as density
 import flow_engine as engine
 
@@ -21,7 +23,8 @@ import flow_engine as engine
 def native_density_report(errors=0):
     layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
     tiles = max(1, errors)
-    rows = [f"Stepped area density results (total tiles = {tiles}):",
+    rows = [f"XTILES: {tiles + 9}", "YTILES: 10",
+            f"Stepped area density results (total tiles = {tiles}):",
             "Side adjustment = 1.000", "Top adjustment = 1.000"]
     for layer in layers:
         rows.append(f"{layer} Density:")
@@ -36,6 +39,13 @@ def native_density_report(errors=0):
 
 
 REPORT = native_density_report()
+
+
+def density_report_id(value):
+    # Preserve existing test IDs when the native fixture gains grid dimensions.
+    if isinstance(value, str) and value.startswith("XTILES:"):
+        return value.split("\n", 2)[2]
+    return None
 
 
 @pytest.fixture
@@ -64,6 +74,12 @@ def driver(tmp_path):
         def run_magic(self, *args, **kwargs):
             return density.DensityTopUp.run_magic(self, *args, **kwargs)
 
+        def top_up_metals(self, *args, **kwargs):
+            return density.DensityTopUp.top_up_metals(self, *args, **kwargs)
+
+        def warn(self, message):
+            self.warning = message
+
         def extract_env(self, kwargs):
             return kwargs, os.environ.copy()
 
@@ -74,6 +90,8 @@ def driver(tmp_path):
                 assert Path(command[4]).name == "insert_cell.py"
                 paths = dict(item.split("=", 1) for item in command if "=" in item)
                 assert Path(paths["input"]).name == Path(paths["output"]).name == "unit.gds"
+                if getattr(self, "simulate_missing_merge", False):
+                    return {"returncode": 0}
                 with gzip.open(paths["insert"], "rb") as stream:
                     Path(paths["output"]).write_bytes(Path(paths["input"]).read_bytes() + stream.read())
                 Path(log_to).write_text("merge test double\n")
@@ -84,13 +102,14 @@ def driver(tmp_path):
                     result.check_returncode()
                 return {"returncode": result.returncode}
 
-    def check_report(report, exit_code=0):
+    def check_report(report, exit_code=0, *, absolute_source=False):
         (helpers / "check_density.py").write_text(
             "import pathlib, sys\n"
-            "assert len(sys.argv) == 2\n"
+            "assert len(sys.argv) == 3 and sys.argv[2] == '-report-total'\n"
             "source = pathlib.Path(sys.argv[1])\n"
             "assert source.name == 'unit.gds' and not source.is_absolute()\n"
             "assert source.read_bytes() == (b'layout' if source.is_symlink() else b'layoutpattern')\n"
+            f"print('Running density checks on file', source.absolute() if {absolute_source!r} else source)\n"
             f"print({report!r})\n"
             f"sys.exit({exit_code})\n")
 
@@ -123,10 +142,33 @@ def test_magic_adopted_layout_and_native_logs_outlive_run_scratch(driver):
     assert {"fill.log", "merge.log", "density.log"} <= {p.name for p in step_dir.iterdir()}
 
 
-@pytest.mark.parametrize("report", ["", "Done!\n", REPORT, "FOM Density: 0.400\nDone!\n"])
+@pytest.mark.parametrize("report", ["", "Done!\n", REPORT, "FOM Density: 0.400\nDone!\n"],
+                         ids=density_report_id)
 def test_magic_requires_completed_measured_density_report(driver, report):
     step, state, write_report = driver
     write_report(report)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+
+def test_stale_combined_layout_cannot_supply_a_magic_pass(driver):
+    step, state, _ = driver
+    stale = Path(step.step_dir) / "checked" / "unit.gds"
+    stale.parent.mkdir()
+    stale.write_bytes(b"layoutpattern")
+    step.simulate_missing_merge = True
+    with pytest.raises(StepException, match="native fill merge left no combined GDS"):
+        density.DensityTopUp.run_magic(step, state)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda text: text.replace("Tile (0, 0):   0.500", "Tile (0, 0):   NaN", 1),
+    lambda text: text.replace("Tile (1, 0):   0.300", "Tile (0, 0):   0.300", 1),
+    lambda text: text.replace("Whole-chip (global) density results:", "Other project output:"),
+])
+def test_malformed_density_report_cannot_clear_native_findings(driver, damage):
+    step, state, write_report = driver
+    write_report(damage(native_density_report(2)) + "Done!\n")
     with pytest.raises(StepException, match="incomplete or unmeasured"):
         density.DensityTopUp.run_magic(step, state)
 
@@ -135,6 +177,122 @@ def test_magic_clean_report_produces_magic_zero(driver):
     step, state, _ = driver
     _, metrics = density.DensityTopUp.run_magic(step, state)
     assert metrics == {"magic__density_error__count": 0}
+
+
+def test_sky130_reconciles_native_density_total(tmp_path):
+    layout = tmp_path / "current" / "unit.gds"
+    header = f"Running density checks on file {layout}\n"
+    report = native_density_report(2)
+    finding = "***Error:  FOM Density < 33%\n"
+    footer = "Done! Density violations: 2\n"
+    clean = "Done! Density violations: 0\n"
+    assert density._magic_density_count(header + report + footer, "sky130A", source=layout) == 2
+    assert density._magic_density_count(header + REPORT + clean, "sky130A", source=layout) == 0
+    for omitted in (1, 2):
+        damaged = header + report.replace(finding, "", omitted) + footer
+        assert density._magic_density_count(damaged, "sky130A", source=layout) == 2
+        with pytest.raises(ValueError, match="violation total disagrees"):
+            density._magic_density_findings(damaged, "sky130A", source=layout)
+    for bad_footer in ("", "Done!\n", "Done! Density violations: NaN\n", clean + clean):
+        with pytest.raises(ValueError, match="missing or invalid native density total"):
+            density._magic_density_count(header + REPORT + bad_footer, "sky130A", source=layout)
+        assert density._magic_density_count(header + report + bad_footer, "sky130A", source=layout) == 2
+    for duplicate in (clean + footer, footer + clean):
+        assert density._magic_density_count(header + REPORT + duplicate, "sky130A", source=layout) == 2
+    for bad_header in ("", header + header, header.replace("/current/", "/foreign/")):
+        with pytest.raises(ValueError, match="does not name the current layout"):
+            density._magic_density_count(bad_header + REPORT + clean, "sky130A", source=layout)
+
+
+def test_magic_resolves_the_native_footer_before_publishing_zero(driver):
+    step, state, write_report = driver
+    write_report(REPORT + "Done!\n", absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+    write_report(REPORT + "Done! Density violations: 0\n", absolute_source=True)
+    _, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 0}
+
+
+def test_mixed_layout_report_preserves_only_current_density_evidence(driver):
+    step, state, write_report = driver
+    foreign = Path(step.step_dir) / "foreign" / "unit.gds"
+    suffix = f"Running density checks on file {foreign}\nDone! Density violations: 10\n"
+    for current_footer in ("Done! Density violations: 0\n", ""):
+        write_report(REPORT + current_footer + suffix, absolute_source=True)
+        with pytest.raises(StepException, match="incomplete or unmeasured"):
+            density.DensityTopUp.run_magic(step, state)
+
+    write_report(REPORT + "Done! Density violations: 2\n" + suffix, absolute_source=True)
+    _, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+
+
+def test_foreign_density_banner_with_tab_cannot_supply_violations(driver):
+    step, state, write_report = driver
+    foreign = Path(step.step_dir) / "foreign" / "unit.gds"
+    suffix = f"Running density checks on file\t{foreign}\nDone! Density violations: 99\n"
+    write_report(REPORT + "Done! Density violations: 0\n" + suffix, absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+
+@pytest.mark.parametrize("bad_line", ["XTILES", "stepped-header"])
+def test_absolute_native_density_keeps_positive_total_with_damaged_metadata(driver, bad_line):
+    step, state, write_report = driver
+    if bad_line == "XTILES":
+        report = REPORT.replace("XTILES: 10", "XTILES: ?", 1)
+    else:
+        report = REPORT.replace("total tiles = 1", "total tiles = ?", 1)
+    assert report != REPORT
+    foreign = Path(step.step_dir) / "foreign" / "unit.gds"
+    suffix = f"Running density checks on file\t{foreign}\nDone! Density violations: 99\n"
+    write_report(report + "Done! Density violations: 10\n" + suffix, absolute_source=True)
+    _, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 10}
+
+
+def test_truncated_density_report_preserves_only_current_observed_violations(driver):
+    step, state, write_report = driver
+    global_header = "Whole-chip (global) density results:"
+    truncated = native_density_report(2).split(global_header)[0]
+    write_report(truncated, absolute_source=True)
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+    layout = Path(str(views[DesignFormat.GDS]))
+    assert layout == Path(step.step_dir) / "checked" / "unit.gds"
+    with pytest.raises(ValueError, match="unexpected native density record"):
+        density._magic_density_findings(
+            (Path(step.step_dir) / "density.log").read_text(), "sky130A", source=layout)
+
+    write_report(REPORT.split(global_header)[0], absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
+
+    foreign = layout.parent.parent / "other_project" / layout.name
+    report = f"Running density checks on file {foreign}\n{truncated}"
+    with pytest.raises(ValueError, match="does not name the current layout"):
+        density._magic_density_count(report, "sky130A", source=layout)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda text: text.replace("Tile (0, 0):   0.500", "Tile (0, 0):   NaN", 1),
+    lambda text: text.replace("Tile (0, 0):   0.500\n", "", 1),
+    lambda text: text.replace("Tile (0, 0):   0.500\n", "Tile (0, 0):   0.500\n" * 2, 1),
+], ids=["nan", "short", "duplicate"])
+def test_damaged_density_details_preserve_current_native_positive_total(driver, damage):
+    step, state, write_report = driver
+    for footer in (
+        "Done! Density violations: 2\n",
+        "Done! Density violations: 0\nDone! Density violations: 2\n",
+        "Done! Density violations: 2\nDone! Density violations: 0\n",
+    ):
+        write_report(damage(REPORT) + footer, absolute_source=True)
+        _, metrics = density.DensityTopUp.run_magic(step, state)
+        assert metrics == {density.MAGIC_METRIC: 2}
+    write_report(damage(REPORT) + "Done! Density violations: 0\n", absolute_source=True)
+    with pytest.raises(StepException, match="incomplete or unmeasured"):
+        density.DensityTopUp.run_magic(step, state)
 
 
 @pytest.mark.parametrize("missing", ["PDK_ROOT", "check_density.py"])
@@ -226,7 +384,8 @@ def test_positive_magic_result_keeps_filled_candidate_and_native_failure(driver)
     assert observed[0]["value"] == 98 and observed[0]["limit"] == 0
 
 
-@pytest.mark.parametrize("report,exit_code", [("Done!\n", 0), (REPORT + "Done!\n", 1)])
+@pytest.mark.parametrize("report,exit_code", [("Done!\n", 0), (REPORT + "Done!\n", 1)],
+                         ids=density_report_id)
 def test_incomplete_or_failed_magic_repair_remains_unmeasured(driver, report, exit_code):
     step, state, write_report = driver
     state = State(state, metrics={density.METRIC: 2})
@@ -328,7 +487,7 @@ def test_configured_klayout_producer_missing_count_cannot_use_magic_count(driver
     REPORT.replace("MET1 Density:\nTile (0, 0):   0.500\n", "MET1 Density:\n"),
     REPORT.replace("MET2 Density:\nTile (0, 0)", "MET2 Density:\nTile (48, 12)"),
     REPORT.replace("MET3 Density: 0.500\n", "MET3 Density: 0.300\n***Erro: MET3 Density < 35%\n"),
-])
+], ids=density_report_id)
 def test_completed_but_incomplete_or_malformed_report_cannot_pass(driver, body):
     step, state, write_report = driver
     write_report(body + "Done!\n")
@@ -374,3 +533,291 @@ def test_density_rejects_orphan_findings_and_indented_duplicate_headers(driver, 
     write_report(prefix + REPORT + "Done!\n")
     with pytest.raises(StepException, match="incomplete or unmeasured"):
         density.MagicDensity.run(step, state)
+
+
+SKY130_LIKE_TLEF = """
+MANUFACTURINGGRID 0.005 ;
+LAYER li1
+  TYPE ROUTING ;
+  WIDTH 0.17 ;
+  SPACING 0.17 ;
+  AREA 0.0561 ;
+END li1
+LAYER met1
+  TYPE ROUTING ;
+  WIDTH 0.14 ;
+  SPACINGTABLE
+     PARALLELRUNLENGTH 0
+     WIDTH 0 0.14
+     WIDTH 3 0.28 ;
+  AREA 0.083 ;
+  DENSITYCHECKWINDOW 700 700 ;
+  DENSITYCHECKSTEP 70 ;
+END met1
+LAYER met2
+  TYPE ROUTING ;
+  WIDTH 0.14 ;
+  SPACINGTABLE
+     PARALLELRUNLENGTH 0
+     WIDTH 0 0.14
+     WIDTH 3 0.28 ;
+  AREA 0.0676 ;
+  DENSITYCHECKWINDOW 700 700 ;
+  DENSITYCHECKSTEP 70 ;
+END met2
+LAYER met3
+  TYPE ROUTING ;
+  WIDTH 0.3 ;
+  SPACING 0.3 ;
+  AREA 0.24 ;
+END met3
+"""
+
+SKY130_LIKE_MAP = """
+met1    LEFPIN,NET,SPNET,PIN,VIA 68  20
+met1    LEFPIN,PIN               68  16
+met2    LEFPIN,NET,SPNET,PIN,VIA 69  20
+met3    LEFPIN,NET,SPNET,PIN,VIA 70  20
+"""
+
+
+def metal_report(failures, whole=()):
+    """Native report with MET<n> findings at the given tiles."""
+    layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
+    tiles = [(x, 0) for x in range(3)]
+    rows = [f"XTILES: {len(tiles) + 9}", "YTILES: 10",
+            f"Stepped area density results (total tiles = {len(tiles)}):",
+            "Side adjustment = 1.000", "Top adjustment = 1.000"]
+    for layer in layers:
+        rows.append(f"{layer} Density:")
+        for tile in tiles:
+            low = (layer, tile) in failures
+            rows.append(f"Tile ({tile[0]}, {tile[1]}):   " + ("0.330" if low else "0.500"))
+            if low:
+                rows.append(f"***Error:  {layer} Density < 35%")
+    rows.append("Whole-chip (global) density results:")
+    for layer in layers:
+        rows.append(f"{layer} Density: " + ("0.300" if layer in whole else "0.500"))
+        if layer in whole:
+            rows.append(f"***Error:  {layer} Density < 35%")
+    return "\n".join(rows) + "\nDone!\n"
+
+
+def test_native_findings_keep_section_floor_and_window():
+    text = metal_report({("MET2", (1, 0)), ("MET2", (2, 0))}, whole=("MET1",))
+    assert density._magic_density_findings(text, "sky130A") == [
+        ("MET2", "<", 35, (1, 0)), ("MET2", "<", 35, (2, 0)), ("MET1", "<", 35, None)]
+    assert density._magic_density_count(text, "sky130A") == 3
+
+
+def test_density_rejects_the_same_missing_interior_tile_in_every_layer():
+    text = metal_report({("MET2", (1, 0))})
+    short = text.replace("total tiles = 3", "total tiles = 2").replace(
+        "Tile (1, 0):   0.330\n***Error:  MET2 Density < 35%\n", "").replace(
+        "Tile (1, 0):   0.500\n", "")
+
+    assert density._magic_density_count(text, "sky130A") == 1
+    with pytest.raises(ValueError, match="incomplete native density tile grid"):
+        density._magic_density_count(short, "sky130A")
+
+
+def test_density_rejects_a_missing_edge_with_a_smaller_summary_total():
+    text = metal_report({("MET2", (2, 0))})
+    short = text.replace("total tiles = 3", "total tiles = 2").replace(
+        "Tile (2, 0):   0.330\n***Error:  MET2 Density < 35%\n", "").replace(
+        "Tile (2, 0):   0.500\n", "")
+
+    assert density._magic_density_count(text, "sky130A") == 1
+    with pytest.raises(ValueError, match="incomplete native density tile grid"):
+        density._magic_density_count(short, "sky130A")
+
+
+@pytest.mark.parametrize("bad_width", ["", "XTILES: NaN\n", "XTILES: 0\n",
+                                        "XTILES: 12\nXTILES: 12\n"])
+def test_density_refuses_invalid_native_grid_dimensions(bad_width):
+    text = metal_report(set()).replace("XTILES: 12\n", bad_width)
+    with pytest.raises(ValueError, match="invalid native density tile dimensions"):
+        density._magic_density_count(text, "sky130A")
+
+
+def test_techlef_fill_rules_read_minimum_width_area_spacing_and_density_window():
+    rules = density.techlef_fill_rules(SKY130_LIKE_TLEF)
+    assert rules["met1"] == {"width_um": 0.14, "area_um2": 0.083, "space_um": 0.14,
+                             "wide_spacing_um": [[3.0, 0.28]], "window_um": [700.0, 700.0],
+                             "step_um": 70.0}
+    assert rules["met2"]["area_um2"] == 0.0676
+    # No declared density window: nothing is assumed for the layer.
+    assert "met3" not in rules and "li1" not in rules
+
+
+def gds_bytes(pairs):
+    record = lambda kind, data_type, body=b"": struct.pack(">HBB", 4 + len(body), kind, data_type) + body
+    out = record(0x00, 0x02, struct.pack(">h", 600))
+    for layer, data_type in pairs:
+        out += (record(0x08, 0x00) + record(0x0D, 0x02, struct.pack(">h", layer))
+                + record(0x0E, 0x02, struct.pack(">h", data_type))
+                + record(0x10, 0x03, struct.pack(">10i", *([0] * 10))) + record(0x11, 0x00))
+    return out + record(0x04, 0x00)
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_gds_layer_datatypes_read_plain_and_gzip_streams(tmp_path, compressed):
+    data = gds_bytes([(68, 99), (69, 99), (68, 99)])
+    path = tmp_path / ("p.gds.gz" if compressed else "p.gds")
+    path.write_bytes(gzip.compress(data) if compressed else data)
+    assert density.gds_layer_datatypes(path) == {(68, 99), (69, 99)}
+
+
+def test_metal_topup_layers_fill_reported_windows_on_generator_datatype():
+    findings = [("MET2", "<", 35, (25, 3)), ("MET2", "<", 35, (24, 3)), ("MET1", "<", 35, None),
+                ("FOM", "<", 33, (1, 1)), ("MET3", "<", 35, (0, 0))]
+    layers = density.metal_topup_layers(findings, SKY130_LIKE_MAP, SKY130_LIKE_TLEF,
+                                        {(68, 99), (69, 99), (65, 99)})
+    assert [layer["name"] for layer in layers] == ["met1", "met2"]
+    met1, met2 = layers
+    assert met1["whole_die"] and "tiles" not in met1
+    assert met2["tiles"] == [[24, 3], [25, 3]]
+    assert met2["layer"] == [69, 20] and met2["fill_datatype"] == 99
+    assert met2["space_um"] == 0.14 and met2["wide_spacing_um"] == [[3.0, 0.28]]
+    # A generator that left no single fill datatype on the layer: no top-up.
+    assert density.metal_topup_layers(findings, SKY130_LIKE_MAP, SKY130_LIKE_TLEF,
+                                      {(69, 99), (69, 98)}) == []
+
+
+def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_path, monkeypatch):
+    step, state, _ = driver
+    tlef, layer_map = tmp_path / "tech.tlef", tmp_path / "layers.map"
+    tlef.write_text(SKY130_LIKE_TLEF)
+    layer_map.write_text(SKY130_LIKE_MAP)
+    step.config = {**step.config, "TECH_LEFS": {"nom_*": str(tlef)}, "KLAYOUT_DEF_LAYER_MAP": str(layer_map)}
+    odb_path = tmp_path / "unit.odb"
+    odb_path.write_bytes(b"odb")
+    def_path = tmp_path / "unit.def"
+    def_path.write_text("DESIGN unit ;\n")
+    state = State({DesignFormat.GDS: state[DesignFormat.GDS], DesignFormat.ODB: NativePath(str(odb_path)),
+                   DesignFormat.DEF: NativePath(str(def_path))},
+                  metrics={density.MAGIC_METRIC: 2})
+    helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
+    (helpers / "check_density.py").write_text(
+        "import pathlib, sys\n"
+        "print('Running density checks on file', sys.argv[1])\n"
+        "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
+        f"print({metal_report({('MET2', (1, 0))})!r} if data == b'layoutpattern' else {metal_report(set())!r})\n")
+    monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
+    block = SimpleNamespace(getName=lambda: "unit")
+    def keepouts(config, path, spacing, *, streamed_def):
+        assert Path(str(streamed_def)) == def_path
+        return [[0, 0, 1, 1]], True, block
+
+    monkeypatch.setattr(density, "placed_keepout_boxes", keepouts)
+    seen = {}
+
+    def run_pya_script(command, log_to, env, **kwargs):
+        seen.update(json.loads(Path(env["TOPUP_CONFIG"]).read_text()))
+        assert Path(command[-1]).name == "klayout_metal_topup.py"
+        Path(env["TOPUP_OUT"]).write_bytes(Path(env["TOPUP_GDS"]).read_bytes() + b"topup")
+        Path(env["TOPUP_REPORT"]).write_text("{}\n")
+        Path(log_to).write_text("top-up test double\n")
+        return {"returncode": 0}
+
+    step.run_pya_script = run_pya_script
+    views, metrics = density.DensityTopUp.run(step, state)
+    adopted = Path(str(views[DesignFormat.GDS]))
+    assert adopted.read_bytes() == b"layoutpatterntopup"
+    assert adopted.parent == Path(step.step_dir) / "topup"
+    assert metrics == {density.MAGIC_METRIC: 0}
+    assert seen["mfg_grid_um"] == 0.005
+    (layer,) = seen["layers"]
+    assert layer["name"] == "met2" and layer["tiles"] == [[1, 0]]
+    assert layer["keepout_boxes_um"] == [[0, 0, 1, 1]]
+    assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
+    assert (Path(step.step_dir) / "topup/density.log").is_file()
+
+    without_def = State({DesignFormat.GDS: state[DesignFormat.GDS],
+                         DesignFormat.ODB: state[DesignFormat.ODB]}, metrics=state.metrics)
+    views, metrics = density.DensityTopUp.run(step, without_def)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert "needs the stream-out DEF" in step.warning
+
+    check = density.check_magic_density
+
+    def incomplete_recheck(step, source, report, environment, **kwargs):
+        if source.parent.name == "topup":
+            raise StepException("NOT_MEASURED: incomplete recheck")
+        return check(step, source, report, environment, **kwargs)
+
+    monkeypatch.setattr(density, "check_magic_density", incomplete_recheck)
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+
+
+    monkeypatch.setattr(density, "check_magic_density", check)
+    block.getName = lambda: "another_project"
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert "does not name the current design" in step.warning
+
+
+@pytest.mark.parametrize("replacement", ["missing", "moved", "foreign", "matching"])
+def test_topup_uses_the_streamed_pad_placement(tmp_path, monkeypatch, replacement):
+    import _pad_ring
+
+    odb_path = tmp_path / "unit.odb"
+    odb_path.write_bytes(b"odb")
+    def_path = tmp_path / "unit.def"
+    active_box = ("pad", True, (10.0, 10.0, 11.0, 11.0))
+    replacements = {
+        "missing": {},
+        "moved": {"pad0": ("pad", True, (11.0, 10.0, 12.0, 11.0))},
+        "foreign": {"pad1": active_box},
+        "matching": {"pad0": active_box},
+    }
+    routed = SimpleNamespace(getName=lambda: "unit", placements=replacements[replacement])
+    streamed = SimpleNamespace(getName=lambda: "unit", placements={"pad0": active_box})
+    database = SimpleNamespace(getChip=lambda: SimpleNamespace(getBlock=lambda: routed))
+    monkeypatch.setitem(sys.modules, "odb", SimpleNamespace(
+        read_db=lambda database, path: None,
+        dbDatabase=SimpleNamespace(create=lambda: database),
+    ))
+    monkeypatch.setattr(density, "protected_placements", lambda config, block: block.placements)
+
+    @contextmanager
+    def read_def(path, *, tech_lefs, lefs):
+        assert path == def_path
+        yield streamed
+
+    monkeypatch.setattr(_pad_ring, "def_block", read_def)
+    config = {"TECH_LEFS": {"*": "tech.lef"}}
+    if replacement == "matching":
+        boxes, pads, _ = density.placed_keepout_boxes(config, odb_path, 0.25, streamed_def=def_path)
+        assert pads and boxes == [[9.75, 9.75, 11.25, 11.25]]
+    else:
+        with pytest.raises(StepException, match="placements disagree"):
+            density.placed_keepout_boxes(config, odb_path, 0.25, streamed_def=def_path)
+
+
+@pytest.mark.parametrize("error", [StepError("top-up tool failed"), OSError("missing technology LEF")])
+def test_optional_topup_error_preserves_the_measured_native_failure(driver, monkeypatch, error):
+    step, state, write_report = driver
+    state = State(state, metrics={density.MAGIC_METRIC: 1})
+    write_report(native_density_report(1) + "Done!\n")
+
+    def unavailable(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(step, "top_up_metals", unavailable)
+    views, metrics = density.DensityTopUp.run(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 1}
+    assert str(error) in step.warning
+
+
+def test_magic_without_metal_rules_keeps_generator_result(driver, monkeypatch):
+    step, state, report = driver
+    report(native_density_report(2) + "Done!\n")
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 2}
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"

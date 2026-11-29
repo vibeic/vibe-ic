@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 743
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 743)
+- **Total programs (excluding helpers / shims):** 744
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 744)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 742 |
+| `any` | 743 |
 
 ## Alphabetical listing
 
@@ -394,6 +394,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `isa_suite_producer` | any | — | run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion. |
 | `jesd204_protocol_synth` | any | v0.1.91 | JESD204B / JESD204C converter-to-logic serial-interface protocol synth. |
 | `jtag_protocol_synth` | any | — | IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth. |
+| `klayout_metal_topup` | any | — | Add rule-legal metal fill inside the density windows a native check failed. |
 | `klayout_pdk_lvs` | any | — | net-correct KLayout transistor-level layout extraction for LVS. |
 | `kmap_grid_synth` | any | — | Emit input-specified complete Karnaugh grid structures, or return None. |
 | `kmap_sop_synth` | any | — | Emit input-specified complete Karnaugh map structures, or return None. |
@@ -795,7 +796,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (742 programs)
+### `any` (743 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1165,6 +1166,7 @@ _(no programs in this group)_
 - `isa_suite_producer` — run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion.
 - `jesd204_protocol_synth` — JESD204B / JESD204C converter-to-logic serial-interface protocol synth.  _[v0.1.91]_
 - `jtag_protocol_synth` — IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth.
+- `klayout_metal_topup` — Add rule-legal metal fill inside the density windows a native check failed.
 - `klayout_pdk_lvs` — net-correct KLayout transistor-level layout extraction for LVS.
 - `kmap_grid_synth` — Emit input-specified complete Karnaugh grid structures, or return None.
 - `kmap_sop_synth` — Emit input-specified complete Karnaugh map structures, or return None.
