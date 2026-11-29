@@ -649,7 +649,10 @@ def test_nominal_score_does_not_replay_points_from_another_series(tmp_path):
     assert not (foreign_dir / "decoder-replay.json").exists()
 
 
-@pytest.mark.parametrize("invalid", ["missing", "empty", "nan", "truncated", "duplicate", "stale", "foreign"])
+@pytest.mark.parametrize("invalid", [
+    "missing", "empty", "nan", "truncated", "duplicate", "stale", "foreign",
+    "missing-score", "empty-score", "truncated-score", "wrong-shape-score",
+])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path, invalid, reverse):
     project, settings, control, record = _method_record(tmp_path / "current")
@@ -686,7 +689,14 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
     if reverse:
         paths.reverse()
     score = series / "score.json"
-    score.write_text(json.dumps({"points": [{"path": str(path)} for path in paths]}))
+    if invalid == "empty-score":
+        score.write_text("")
+    elif invalid == "truncated-score":
+        score.write_text('{"points":')
+    elif invalid == "wrong-shape-score":
+        score.write_text("[]")
+    elif invalid != "missing-score":
+        score.write_text(json.dumps({"points": [{"path": str(path)} for path in paths]}))
     entry = {"kind": "incremental_capture", "settings": str(settings), "result": str(score)}
     options = {"container": "", "image": "test-image", "cpus": 2, "workers": 2}
     result = capture.consume_study(project, "converter", entry, options,
@@ -694,8 +704,29 @@ def test_nominal_score_preserves_current_failure_beside_unusable_point(tmp_path,
     assert result["status"] == "FAIL", result
     assert result["measurements"] == {}
 
+    if invalid == "missing-score":
+        for mismatch in (
+            {"project": str(tmp_path / "other-project")},
+            {"settings": capture.phase_settings(common, 2)},
+        ):
+            current_failure.write_text(json.dumps({**failure, **mismatch}))
+            result = capture.consume_study(project, "converter", entry, options,
+                                           lambda *args: {"returncode": 2}, "A07")
+            assert result["status"] == "NOT_MEASURED", result
+
+        current_failure.rename(failed / "excluded-test-record.json")
+
+        def failed_series(*args):
+            current_failure.write_text(json.dumps(failure))
+            return {"returncode": 1}
+
+        result = capture.consume_study(project, "converter", entry, options, failed_series, "A07")
+        assert result["status"] == "FAIL", result
+        assert str(current_failure) in result["outputs"]
+
     if invalid == "duplicate":
         bad = control / "result.json"
+    current_failure.rename(failed / "excluded-test-record.json")
     invalid_paths = [control / "result.json", bad]
     score.write_text(json.dumps({"points": [{"path": str(path)} for path in invalid_paths]}))
     result = capture.consume_study(project, "converter", entry, options,

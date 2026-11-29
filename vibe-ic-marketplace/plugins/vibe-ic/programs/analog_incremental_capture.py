@@ -1469,42 +1469,27 @@ def replay_score(path: Path, *, check_nominal_point=None) -> dict:
 
     Cached status/measurements are deliberately not authority. The point
     files, captures, logs and consumed inputs own the recomputed result.
-    A nominal consumer checks point ownership before replay and preserves an
-    owned execution failure even when another indexed point is unusable.
+    A nominal consumer checks point ownership before replay.
     """
     try:
         cached = json.loads(Path(path).read_text())
-        entries = cached.get("points")
+        entries = cached.get("points") if isinstance(cached, dict) else None
         if not isinstance(entries, list) or not entries:
             raise ValueError("score lacks its native point files")
         series_directory = Path(path).resolve().parent
-        points, seen, invalid = [], set(), None
+        points, seen = [], set()
         for entry in entries:
-            try:
-                point_path = Path(entry["path"]).resolve()
-                if check_nominal_point is not None and point_path.parent.parent != series_directory:
-                    raise ValueError("score references a point outside the current native series")
-                if point_path in seen or not point_path.is_file():
-                    raise ValueError("native point file is missing, duplicated or changed")
-                seen.add(point_path)
-                point = json.loads(point_path.read_text())
-                if check_nominal_point is not None:
-                    index = point["settings"]["phase_index"]
-                    check_nominal_point(point, index, point_path)
-                    if native_execution_failure(point):
-                        return {"status": "FAIL", "detail": "native conversion execution failed",
-                                "phase_index": index, "outputs": [str(path), str(point_path)]}
-                    if not _capture_at_point(point, point_path.parent):
-                        raise ValueError("native capture is outside its declared phase directory")
-            except (KeyError, OSError, TypeError, ValueError) as exc:
-                if check_nominal_point is None:
-                    raise
-                invalid = invalid or exc
-                continue
+            point_path = Path(entry["path"]).resolve()
+            if check_nominal_point is not None and point_path.parent.parent != series_directory:
+                raise ValueError("score references a point outside the current native series")
+            if point_path in seen or not point_path.is_file():
+                raise ValueError("native point file is missing, duplicated or changed")
+            seen.add(point_path)
+            point = json.loads(point_path.read_text())
+            if check_nominal_point is not None:
+                check_nominal_point(point, point["settings"]["phase_index"], point_path)
             point["_receipt_path"] = str(point_path)
             points.append(point)
-        if invalid is not None:
-            raise invalid
         settings = points[0]["settings"]
         spec = json.loads(Path(points[0]["native_inputs"]["spec"]["path"]).read_text())
         result = coherent_sndr(points, settings["series_length"], settings["tone_bin"], source_enob_min(spec))
@@ -1907,9 +1892,6 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                 return row
 
         def actual_score():
-            if not score_path.is_file():
-                return {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"}
-
             series_directory = score_path.parent.resolve()
 
             def check_point(record, index, point_path):
@@ -1919,8 +1901,26 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                 matched, reason = bindings_current(record, index)
                 if not matched:
                     raise ValueError(reason)
+                if not _capture_at_point(record, point_path.parent):
+                    raise ValueError("native capture is outside its declared phase directory")
 
-            return replay_score(score_path, check_nominal_point=check_point)
+            scored = (replay_score(score_path, check_nominal_point=check_point) if score_path.is_file()
+                      else {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"})
+            if scored["status"] != "NOT_MEASURED":
+                return scored
+            # A failed conversion can stop the producer before it writes the score.
+            for index in range(1, common["series_length"]):
+                point_path = series_directory / f"point-{index:03d}" / "result.json"
+                if not point_path.is_file() or point_path.resolve() != point_path:
+                    continue
+                try:
+                    record = json.loads(point_path.read_text())
+                    if isinstance(record, dict) and bindings_current(record, index)[0] and native_failure(record):
+                        return {"status": "FAIL", "detail": "native conversion execution failed",
+                                "phase_index": index, "outputs": [str(point_path)]}
+                except (OSError, ValueError):
+                    continue
+            return scored
         scored = actual_score()
         if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)
