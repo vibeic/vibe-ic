@@ -488,7 +488,7 @@ def _recover_debug_mux_output_width(text: str, ports: List[Dict[str, Any]]) -> N
     target['extraction_strategy'] += '+functional_mux_repair_intent'
 
 
-def extract_code_block_ports(text: str) -> List[Dict[str, Any]]:
+def extract_code_block_ports(text: str, *, hdl_only: bool = False) -> List[Dict[str, Any]]:
     """Every port a document DECLARES in a Verilog/SystemVerilog code region or
     in a markdown signal table (or, see `extract_structured_spec_ports`, under
     a structured spec's `ports:` key), each carrying the source line it was
@@ -514,20 +514,21 @@ def extract_code_block_ports(text: str) -> List[Dict[str, Any]]:
     # Tables first: they are precise on the whole text and are the shape a spec
     # writes its interface in when it writes one at all, so on a name both
     # shapes carry, the table's entry is the one kept.
-    table, _notes = _parse_md_table_ports(text, union=True)
-    rows = _signal_table_rows(text)
-    for prt in table:
-        if prt.name in seen:
-            continue
-        seen.add(prt.name)
-        ctx = rows.get(prt.name, {})
-        out.append({"name": prt.name, "dir": prt.direction,
-                    "width": _stated_width(ctx.get("width_cell", "")),
-                    "width_cell": ctx.get("width_cell", ""),
-                    "source": "markdown_signal_table",
-                    "source_line": ctx.get("row", ""),
-                    "description": ctx.get("description") or None,
-                    "extraction_strategy": SIGNAL_TABLE_PORT_STRATEGY})
+    if not hdl_only:
+        table, _notes = _parse_md_table_ports(text, union=True)
+        rows = _signal_table_rows(text)
+        for prt in table:
+            if prt.name in seen:
+                continue
+            seen.add(prt.name)
+            ctx = rows.get(prt.name, {})
+            out.append({"name": prt.name, "dir": prt.direction,
+                        "width": _stated_width(ctx.get("width_cell", "")),
+                        "width_cell": ctx.get("width_cell", ""),
+                        "source": "markdown_signal_table",
+                        "source_line": ctx.get("row", ""),
+                        "description": ctx.get("description") or None,
+                        "extraction_strategy": SIGNAL_TABLE_PORT_STRATEGY})
     for a, b in _verilog_region_spans(text):
         raw = text[a:b]
         # Both blank in place (comment / subprogram characters become spaces and
@@ -558,11 +559,12 @@ def extract_code_block_ports(text: str) -> List[Dict[str, Any]]:
                     "extraction_strategy": CODE_REGION_PORT_STRATEGY})
     # A structured spec states its ports as data. Last, so on a name a table or
     # a code region also declares, the existing entry and its provenance stand.
-    for entry in extract_structured_spec_ports(text):
-        if entry["name"] not in seen:
-            seen.add(entry["name"])
-            out.append(entry)
-    _recover_debug_mux_output_width(text, out)
+    if not hdl_only:
+        for entry in extract_structured_spec_ports(text):
+            if entry["name"] not in seen:
+                seen.add(entry["name"])
+                out.append(entry)
+        _recover_debug_mux_output_width(text, out)
     return out
 
 
