@@ -105,6 +105,7 @@ except ImportError:  # pragma: no cover
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _ppa import canonical_json as cj  # noqa: E402
+import _progress_run as _pr  # noqa: E402
 
 __all__ = [
     "SCHEMA_REGISTRY", "SCHEMA_RUN", "REGISTRY_REL",
@@ -1457,9 +1458,8 @@ class ClosureController:
         json_out = self.workdir / f"measure_{domain.name.replace('.', '_')}_{tag}.json"
         argv = domain.build_argv(self.impl_root, json_out)
         try:
-            proc = subprocess.run(argv, capture_output=True, text=True,
-                                  cwd=str(self.impl_root))
-        except (OSError, subprocess.SubprocessError) as exc:
+            proc = _pr.run(argv, capture_output=True, text=True, cwd=str(self.impl_root))
+        except (OSError, subprocess.SubprocessError, _pr.Stalled) as exc:
             return Measurement(
                 implementation_root=str(self.impl_root),
                 domain=domain.name, metric=domain.metric, status="NOT_MEASURED",
