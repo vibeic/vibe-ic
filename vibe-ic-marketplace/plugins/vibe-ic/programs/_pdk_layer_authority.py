@@ -298,9 +298,10 @@ class ContainerReader:
     @staticmethod
     def _docker(container: str, argv: List[str]) -> Tuple[int, str]:
         import subprocess
+        probe = argv[0] == "test" or argv[:3] == ["python3", "-c", _REALPATH_SCRIPT]
         try:
             cp = subprocess.run(["docker", "exec", *_vtmp.container_env(), container] + argv,
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True, timeout=120 if probe else None)
         except (OSError, subprocess.SubprocessError):
             return 127, ""
         return cp.returncode, cp.stdout
@@ -372,16 +373,15 @@ class ImageReader:
     def _docker(image: str, argv: List[str]) -> Tuple[int, str]:
         import subprocess
         # The memory ceiling every container-creating argv in programs/ carries
-        # (`test_container_memory_ceiling`). A one-line `ls`/`cat` probe cannot
-        # plausibly grow, but "this one is small" is the judgement that rule
-        # refuses to re-make per call site.
+        # (`test_container_memory_ceiling`).
         import _docker_memory as _dmem
+        probe = argv[0] == "test" or argv[:3] == ["python3", "-c", _REALPATH_SCRIPT]
         try:
             cp = subprocess.run(
                 ["docker", "run", *_vtmp.docker_mounts(), *_dmem.docker_memory_flags(),
                  "--rm", "--init", "--entrypoint", "/bin/sh",
                  image, "-c", " ".join(shlex.quote(a) for a in argv)],
-                capture_output=True, text=True, timeout=180)
+                capture_output=True, text=True, timeout=180 if probe else None)
         except (OSError, subprocess.SubprocessError):
             return 127, ""
         return cp.returncode, cp.stdout

@@ -1887,7 +1887,7 @@ def container_reader(container: str) -> Callable[[str], Optional[str]]:
             return None
         try:
             r = subprocess.run(_ce.docker_exec_argv(container, "cat", path),
-                               capture_output=True, text=True, timeout=30,
+                               capture_output=True, text=True,
                                errors="replace")
             if r.returncode == 0:
                 return r.stdout
