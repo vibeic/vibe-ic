@@ -87,51 +87,6 @@ class StepResult:
         _V.validate_step_row(self)
 
 
-def _docker_exec_argv_with_deadline(cmd: List[str],
-                                    timeout: int) -> List[str]:
-    """Give a `docker exec ... bash -lc <script>` argv its OWN container-side
-    deadline, `margin` seconds before the host's.
-
-    `_run` is the generic subprocess helper, but several call sites hand it a
-    FULL docker-exec argv (`docker exec -w <dir> <container> bash -lc "<tool>"`)
-    rather than going through `_docker_exec`. Those bypass every container-side
-    bound, and a host `subprocess.run` timeout kills only the `docker exec`
-    CLIENT — the tool inside the container is ORPHANED and runs on unsupervised.
-
-    Measured 2026-07-22: the Phase-2 generic synth is dispatched exactly this
-    way. Its 300 s cap fired, the step was recorded as timed out and the runner
-    moved on, and its yosys+abc were still running EIGHTEEN MINUTES later,
-    holding 6.0 GB and a full core inside a `--cpus=12 --memory=48g` container
-    that the replacement step was sharing. Both invocations wrote the same
-    output netlist path, so the orphan could also overwrite the good artifact
-    produced by the step that replaced it.
-
-    Rewrites only the true `docker exec … bash -lc <script>` shape; any other
-    argv (notably `docker cp`) is returned untouched. chip/tool-AGNOSTIC.
-    """
-    # LOCAL ROUTE: `[bash, -lc, <script>]`. The orphan this function exists
-    # to prevent is NOT a container phenomenon — a host `subprocess.run`
-    # timeout kills the shell it started and leaves the tool it spawned
-    # running just the same — so the script gets its own deadline here too.
-    if len(cmd) == 3 and cmd[0] in ("bash", "sh") and cmd[1] in ("-lc", "-c"):
-        try:
-            import _docker_watchdog as _dw
-            return [cmd[0], cmd[1],
-                    _dw.wrap_with_container_timeout(cmd[2], timeout)]
-        except Exception:  # nosec — never let hardening break the call
-            return cmd
-    if len(cmd) < 5 or cmd[0] != "docker" or cmd[1] != "exec":
-        return cmd
-    if cmd[-2] != "-lc" or cmd[-3] not in ("bash", "sh"):
-        return cmd
-    try:
-        import _docker_watchdog as _dw
-        wrapped = _dw.wrap_with_container_timeout(cmd[-1], timeout)
-    except Exception:  # nosec — never let hardening break the call
-        return cmd
-    return list(cmd[:-1]) + [wrapped]
-
-
 def _run(cmd: List[str], cwd: Optional[Path] = None,
          timeout: int = 600,
          env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
@@ -141,26 +96,9 @@ def _run(cmd: List[str], cwd: Optional[Path] = None,
     tolerance, not a deadline: a job whose process tree keeps moving (output,
     CPU or I/O) runs to completion however long that legitimately takes, and
     only a job that has stopped moving entirely is killed — reported as rc 124,
-    the code every existing consumer already handles.
-
-    A `docker exec … bash -lc <script>` argv still gets its own container-side
-    backstop (`_docker_exec_argv_with_deadline`), pinned to the hard ceiling:
-    killing the host `docker exec` CLIENT does not reach the tool inside the
-    container, so without it a killed job leaves an ORPHAN."""
+    the code every existing consumer already handles. Container jobs use
+    _docker_exec with a marker so that a stall reaps the in-container tree."""
     import _watchdog as _wd
-    # The container-side backstop stays — it is what stops an ORPHAN (measured
-    # 2026-07-22: yosys+abc still running 18 min after a 300 s cap fired, free
-    # to overwrite the good netlist). But it is now pinned to the CEILING, not
-    # to `timeout`: an anti-orphan backstop and a runtime GUESS are different
-    # things, and only the guess was producing verdicts.
-    cmd = _docker_exec_argv_with_deadline(cmd, _wd.DEFAULT_HARD_CEILING_S)
-    # `timeout` no longer bounds RUNTIME. It is read as the caller's declared
-    # IDLE tolerance — how long this job may show no progress at all before it
-    # is called hung — which is a question about the JOB, not about the host.
-    # A slow host, a big design or a loaded machine no longer manufacture a
-    # verdict: the audit comment three call-sites down already admitted a fixed
-    # 300 s "killed flow_compliance mid-run on large SoCs (155k+ filler
-    # projects legitimately need 8-9 min)".
     res = _wd.run_host_supervised(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -343,7 +281,7 @@ def _docker_exec_raw(container: str, cmd: str, timeout: int = 600
 
 
 def _docker_exec(container: str, cmd: str, timeout: int = 600, *,
-                 marker=None, log_path=None) -> Tuple[int, str, str]:
+                 marker=None, log_path=None, quiet=True) -> Tuple[int, str, str]:
     """Run a shell command inside a Docker container.
 
     marker=None → `_docker_exec_raw` (simple bounded wall-clock, short probes).
@@ -357,7 +295,8 @@ def _docker_exec(container: str, cmd: str, timeout: int = 600, *,
     import _docker_watchdog as _dw
     return _dw.run_docker_supervised(
         container, cmd, marker, docker_exec_raw=_docker_exec_raw,
-        exec_argv=_exec_argv, log_path=log_path)
+        exec_argv=lambda c, script: _exec_argv(c, script, quiet=quiet),
+        log_path=log_path)
 
 
 def _tool_in_container(container: str, tool: str) -> bool:
@@ -913,8 +852,6 @@ def _run_iverilog_stage(argv: List[str], run_dir: Path, container: str,
     if mounted is not None:
         return mounted
     if not in_container:
-        # host execution; a plain argv passes through _run's
-        # docker-exec-deadline rewriter untouched.
         return _run(argv, cwd=run_dir, timeout=timeout)
     import shlex as _shlex
     c_dir = _to_container_path(str(run_dir), container)
@@ -5842,12 +5779,13 @@ def step_fpga_compile(project: Path, top_name: str,
                f"export PATH='{quartus_rootdir}/bin:{quartus_rootdir}/linux64':\"$PATH\" && "
                f"cd {fpga_dir} && {host_quartus_sh} --flow compile {base} "
                f"2>&1 | tee compile.log"]
+        rc, out, err = _run(cmd, timeout=1800)
     elif _container_has_quartus_sh(container):
-        cmd = _exec_argv(
+        rc, out, err = _docker_exec(
             container,
             f"cd {project.as_posix()}/fpga && "
             f"quartus_sh --flow compile {base} 2>&1 | tee compile.log",
-            quiet=False)
+            marker=str(fpga_dir), quiet=False)
     else:
         return StepResult(
             "fpga_compile", "NOT_MEASURED",
@@ -5858,7 +5796,6 @@ def step_fpga_compile(project: Path, top_name: str,
             "Install Quartus or set $QUARTUS_ROOTDIR; "
             "this is an environment gap, not a design FAIL.",
          reason_class=_V.ReasonClass.TOOL_ABSENT)
-    rc, out, err = _run(cmd, timeout=1800)
 
     log_content = ""
     if log.is_file():
