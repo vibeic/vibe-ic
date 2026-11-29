@@ -44253,6 +44253,7 @@ def _declared_timing_rows(extracted):
                     event["reference"] = reference
                 events.append(event)
         in_validity = False
+        operation = None
         for index, raw in enumerate(lines):
             if fenced[index]:
                 continue
@@ -44260,13 +44261,33 @@ def _declared_timing_rows(extracted):
             if heading:
                 in_validity = bool(re.search(r"\b(?:validity rules|commit(?:-time)? (?:rules|constraints))\b",
                                              heading[1], re.I))
-            if not in_validity:
+                operation = None
                 continue
+            intro = re.fullmatch(
+                r"\s*(?i:validate (?:the )?configuration (?:at|on)|"
+                r"configuration (?:is )?validated (?:at|on))\s+"
+                r"`?([A-Za-z_]\w*)`?\s*:", raw)
+            if intro:
+                operation = intro[1]
+                continue
+            bullet = re.match(r"^\s*[-*]\s+(.+)", raw)
+            if operation and not bullet and raw.strip():
+                operation = None
+            evidence = {"doc": source, "line": index + 1, "quote": raw.strip()}
             rule = re.match(r"^\s*[-*]\s+`?([A-Za-z_]\w*)`?\s*:\s*(.+)", raw)
-            if rule:
+            if in_validity and rule:
                 rules.append({"register": rule[1], "condition": rule[2].strip(),
-                              "evidence": {"doc": source, "line": index + 1,
-                                           "quote": raw.strip()}})
+                              "evidence": evidence})
+            elif operation and bullet:
+                condition = bullet[1]
+                operands = list(dict.fromkeys(re.findall(
+                    r"\b(?:[A-Za-z_]\w*\.[A-Za-z_]\w*|[A-Z][A-Z0-9_]+)\b", condition)))
+                operators = re.findall(r"<=|>=|[≤≥<>]|\b(?:not in|outside)\b", condition, re.I)
+                if operands and operators:
+                    rules.append({"operation": operation, "condition": condition,
+                                  "operands": operands, "operators": [
+                                      op.replace("≤", "<=").replace("≥", ">=").lower()
+                                      for op in operators], "evidence": evidence})
     return {"clock_domain_crossings": crossings, "timing_events": events,
             "timing_validity_rules": rules}
 

@@ -468,3 +468,31 @@ def test_voltage_class_does_not_make_a_signal_a_supply(tmp_path):
     (docs / "rails.md").write_text("".join(
         ["## Signal voltage classes", SUPPLY_TABLES.split("## Signal voltage classes")[1]]))
     assert {rail["rail"] for rail in derive(tmp_path)["rails"]} == {"TEST_PWR"}
+
+
+ADMISSION_RULES = """
+## Job setup
+
+Validate configuration at START_ZONE:
+- OPEN_TICK + DWELL_TICKS ≤ CYCLE_TICKS.
+- 4 ticks ≤ FLUSH_TICK < PERIOD_TICKS.
+
+## Worked example
+- SAMPLE_TICK < END_TICK.
+"""
+
+
+def test_configuration_admission_bullets_bind_operation_and_inequality(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, ADMISSION_RULES)
+    rules = doc["timing_validity_rules"]
+    assert [r["operation"] for r in rules] == ["START_ZONE", "START_ZONE"]
+    assert rules[0]["operands"] == ["OPEN_TICK", "DWELL_TICKS", "CYCLE_TICKS"]
+    assert rules[0]["operators"] == ["<="]
+    assert rules[1]["operators"] == ["<=", "<"]
+    assert rules[1]["condition"] == "4 ticks ≤ FLUSH_TICK < PERIOD_TICKS."
+
+
+def test_an_inequality_in_a_worked_example_does_not_declare_a_rule(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform,
+                "## Worked example\n- SAMPLE_TICK < END_TICK.\n")
+    assert not doc.get("timing_validity_rules")
