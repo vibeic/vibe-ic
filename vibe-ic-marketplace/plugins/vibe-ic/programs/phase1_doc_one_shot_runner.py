@@ -26565,36 +26565,26 @@ _DISPATCH_COLUMNS = {"opcode", "reserved opcode", "dispatch status", "status", "
 
 
 def _declared_crc_dispatch(extracted):
-    from _phase1_typed_cell import typed_cell, visible_table_lines
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import typed_cell
 
     crc, dispatch, reserved = {}, {}, {}
     for filename, text in extracted.items():
-        lines = text.splitlines()
-        visible_lines = visible_table_lines(lines)
-        for start, end, _ in _v1_6_400_iter_pipe_tables("\n".join(visible_lines)):
-            if start == end:
-                continue
-            separator = _v0_3_2_split_pipe_cells(visible_lines[start + 1])
-            if not separator or any(not re.fullmatch(r":?-+:?", cell) for cell in separator):
-                continue
-            header = [typed_cell(cell).lower()
-                      for cell in _v0_3_2_split_pipe_cells(visible_lines[start])]
-            if len(header) != len(set(header)) or len(header) != len(separator):
-                continue
+        for raw_header, rows in iter_pipe_tables(text):
+            header = [typed_cell(cell).casefold() for cell in raw_header]
             columns = set(header)
+            if len(header) != len(columns):
+                continue
             crc_table = {"crc parameter", "value"} <= columns <= _CRC_COLUMNS
             dispatch_table = (columns <= _DISPATCH_COLUMNS
                               and len(columns & {"opcode", "reserved opcode"}) == 1)
             if not (crc_table or dispatch_table):
                 continue
-            for i in range(start + 2, end + 1):
-                cells = _v0_3_2_split_pipe_cells(visible_lines[i])
-                if len(cells) != len(header):
-                    continue
+            for line, quote, cells in rows:
                 original = dict(zip(header, cells))
                 row = {key: typed_cell(value) for key, value in original.items()}
-                source = f"input/docs/{filename}:line {i + 1}"
-                claim = {"evidence": source, "quote": lines[i]}
+                source = f"input/docs/{filename}:line {line}"
+                claim = {"evidence": source, "quote": quote}
                 field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
                 value = row.get("value", "")
                 status = row.get("status", "").lower()
