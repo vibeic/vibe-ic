@@ -22,6 +22,10 @@ _HTML_BLOCK_TAG = re.compile(
 )
 _BLANK = re.compile(r"^[ \t]*$")
 _LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_HEADING = re.compile(r"(#{1,6})[ \t]+(.+)")
+_NONCURRENT_HEADING = re.compile(
+    r"\b(?:examples?|options?|alternatives?|hypothetical|historical|legacy)\b", re.I,
+)
 _OTHER_BLOCK = re.compile(r">|#{1,6}(?:[ \t]|$)")
 _TAG_NAME = r"[A-Za-z][A-Za-z0-9-]*"
 _ATTRIBUTE = r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'=<>`]+))?"""
@@ -32,7 +36,7 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _PIPE_OR_ESCAPE = re.compile(r"\\+|\|")
 
 
-def iter_visible_lines(text: str) -> Iterator[str]:
+def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
     """Yield visible top-level text, masking other blocks without shifting lines."""
     fence = ""
     fence_indent = 0
@@ -74,12 +78,30 @@ def iter_visible_lines(text: str) -> Iterator[str]:
                 if html_end is not None:
                     if html_end.search(content):
                         html_end = None
-                elif not item and not _OTHER_BLOCK.match(content):
-                    paragraph = bool(content)
+                elif not item and (not _OTHER_BLOCK.match(content)
+                                   or (keep_headings and _HEADING.fullmatch(content))):
+                    paragraph = bool(content) and not _OTHER_BLOCK.match(content)
                     yield line
                     continue
         paragraph = False
         yield ""
+
+
+def noncurrent_section_lines(text: str) -> set[int]:
+    """Return line numbers inside an example or historical ATX section."""
+    levels = []
+    excluded = set()
+    for number, line in enumerate(iter_visible_lines(text, keep_headings=True), 1):
+        heading = _HEADING.fullmatch(line.lstrip(" \t"))
+        if heading:
+            level = len(heading[1])
+            while levels and levels[-1] >= level:
+                levels.pop()
+            if _NONCURRENT_HEADING.search(heading[2]):
+                levels.append(level)
+        if levels:
+            excluded.add(number)
+    return excluded
 
 
 def _pipe_cells(line: str) -> list[str]:

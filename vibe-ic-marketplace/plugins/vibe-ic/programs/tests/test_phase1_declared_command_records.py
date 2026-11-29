@@ -160,15 +160,17 @@ def test_placeholder_is_not_a_competing_command_name(tmp_path):
     assert not l3.get("command_source_conflicts")
 
 
-def test_historical_command_table_does_not_declare_current_request(tmp_path):
+@pytest.mark.parametrize("subheading", ["", "### Parts\n\n"])
+def test_historical_command_table_does_not_declare_current_request(tmp_path, subheading):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
-    spec = "## Historical design example\n\n" + table
+    spec = "## Historical design example\n\n" + subheading + table
     assert not _l3(tmp_path, {"spec.md": spec})["opcodes"]
 
 
-def test_historical_opcode_width_does_not_limit_current_request(tmp_path):
+@pytest.mark.parametrize("subheading", ["", "### Parts\n\n"])
+def test_historical_opcode_width_does_not_limit_current_request(tmp_path, subheading):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
-    history = "\n\n## Historical design example\n\nAll request opcodes are 4 bits wide."
+    history = "\n\n## Historical design example\n\n" + subheading + "All request opcodes are 4 bits wide."
     result = _l3(tmp_path, {"spec.md": table + history})
     command, = result["opcodes"]
     assert command["hex"] == "0x21"
