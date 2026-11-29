@@ -573,7 +573,8 @@ def validate_point(record: dict) -> tuple:
     views = record.get("native_inputs") or {}
     if not declared_dut_consumed(views):
         return False, "declared native DUT is absent from the executed include closure"
-    if not (record.get("incremental_decode") or {}).get("native_timing"):
+    declaration = record.get("incremental_decode")
+    if not isinstance(declaration, dict) or not declaration.get("native_timing"):
         return False, "legacy native capture lacks source-derived transfer phase probes"
     capture = record.get("capture") or {}
     path = Path(capture.get("path") or "__missing_conversion_capture__")
@@ -587,18 +588,35 @@ def validate_point(record: dict) -> tuple:
     except (OSError, EOFError, ValueError):
         return False, "compressed native capture cannot be read losslessly"
     executions = record.get("executions") or []
-    if not executions:
-        return False, "native execution is absent"
-    for execution in executions:
-        log = Path(execution.get("log") or "__missing_conversion_log__")
-        if execution.get('returncode') != 0 or not log.is_file():
-            return False, "native conversion did not complete with its recorded log"
-        if native_failed(log.read_text(errors="replace")):
-            return False, "native conversion log reports a numerical/analysis failure"
+    if len(executions) != 1:
+        return False, "native conversion requires one execution"
+    execution = executions[0]
+    log = Path(execution.get("log") or "__missing_conversion_log__")
+    if execution.get("returncode") != 0 or not log.is_file() or log.is_symlink():
+        return False, "native conversion did not complete with its recorded log"
+    transcript = log.read_text(errors="replace")
+    if native_failed(transcript):
+        return False, "native conversion log reports a numerical/analysis failure"
+    native_rows = list(re.finditer(r"(?m)^[ \t]*No\. of Data Rows[ \t]*:[ \t]*(.*)$", transcript))
+    if len(native_rows) != 1 or not re.fullmatch(r"[1-9][0-9]*", native_rows[0][1].strip()):
+        return False, "native conversion log lacks one positive transient row count"
+    rows = native_rows[0]
+    titles = list(re.finditer(r"(?m)^Circuit:[ \t]*(\S.*)$", transcript))
+    footers = list(re.finditer(r"(?m)^Note: Simulation executed from \.control section[ \t]*$", transcript))
+    if len(titles) != 1 or len(footers) != 1 or not titles[0].end() < rows.start() < footers[0].start():
+        return False, "native conversion log lacks the complete batch transcript"
     try:
-        decoded = decode_capture(path, tuple(record["clock"]), record["incremental_decode"], record["settings"])
+        deck_path = Path(views["deck"]["path"])
+        if deck_path.is_symlink():
+            return False, "native conversion deck is outside its declared phase directory"
+        with deck_path.open(errors="replace") as deck:
+            if titles[0][1].strip().casefold() != deck.readline().strip().casefold():
+                return False, "native conversion log circuit differs from the prepared deck"
+        decoded = decode_capture(path, tuple(record["clock"]), declaration, record["settings"])
     except (OSError, EOFError, ValueError, KeyError, TypeError) as exc:
         return False, "native capture cannot be decoded: " + str(exc)
+    if rows[1].strip() != str(decoded["rows_read"]):
+        return False, "native transient row count differs from the capture"
     if not decoded.get("conversions"):
         return False, "no complete observed native reset conversion"
     return True, "current native reset-aligned conversion"
@@ -1464,24 +1482,30 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
     return result
 
 
-def replay_score(path: Path) -> dict:
+def replay_score(path: Path, *, check_nominal_point=None) -> dict:
     """Consumer API: reconstruct a score from current native point evidence.
 
     Cached status/measurements are deliberately not authority. The point
     files, captures, logs and consumed inputs own the recomputed result.
+    A nominal consumer checks point ownership before replay.
     """
     try:
         cached = json.loads(Path(path).read_text())
-        entries = cached.get("points")
+        entries = cached.get("points") if isinstance(cached, dict) else None
         if not isinstance(entries, list) or not entries:
             raise ValueError("score lacks its native point files")
+        series_directory = Path(path).resolve().parent
         points, seen = [], set()
         for entry in entries:
             point_path = Path(entry["path"]).resolve()
+            if check_nominal_point is not None and point_path.parent.parent != series_directory:
+                raise ValueError("score references a point outside the current native series")
             if point_path in seen or not point_path.is_file():
                 raise ValueError("native point file is missing, duplicated or changed")
             seen.add(point_path)
             point = json.loads(point_path.read_text())
+            if check_nominal_point is not None:
+                check_nominal_point(point, point["settings"]["phase_index"], point_path)
             point["_receipt_path"] = str(point_path)
             points.append(point)
         settings = points[0]["settings"]
@@ -1493,6 +1517,13 @@ def replay_score(path: Path) -> dict:
         return result
     except (KeyError, OSError, TypeError, ValueError) as exc:
         return {"status": "NOT_MEASURED", "detail": "native incremental score unavailable: " + str(exc)}
+
+
+def _capture_at_point(record, directory):
+    capture = record.get("capture")
+    path = capture.get("path") if isinstance(capture, dict) else None
+    return isinstance(path, str) and Path(path).resolve() in (
+        directory / "conversion.dat", directory / "conversion.dat.gz")
 
 
 def prepare_deck(template: Path, spec: dict, topology: dict, settings: dict, destination: Path,
@@ -1801,22 +1832,58 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             settings_path = effective
         control_path = score_path.parent / "point-000/result.json"
         def bindings_current(record, index):
-            matched = record.get("settings") == phase_settings(common, index)
+            views = record.get("native_inputs") or {}
+            directory = score_path.parent.resolve() / f"point-{index:03d}"
+            deck = views.get("deck") if isinstance(views, dict) else None
+            executions = record.get("executions") or []
+            matched = (record.get("project") == str(project)
+                       and isinstance(views, dict)
+                       and all(isinstance(views.get(role), dict) and views[role].get("path") == view["path"]
+                               for role, view in expected.items())
+                       and isinstance(deck, dict) and deck.get("path") == str(directory / "conversion.sp")
+                       and isinstance(executions, list)
+                       and all(isinstance(execution, dict) and execution.get("log") == str(directory / "ngspice.log")
+                               for execution in executions)
+                       and record.get("settings") == phase_settings(common, index))
             if not matched:
-                return False, "native point inputs/settings/image differ from the current method"
+                return False, "native point project, inputs or settings differ from the current method"
             return True, ""
         def current_point(record, index):
             matched, reason = bindings_current(record, index)
             if not matched:
                 return False, reason
+            if not _capture_at_point(record, control_path.parent.resolve()):
+                return False, "native capture is outside its declared phase directory"
             return validate_point(record)
         def native_failure(record):
             return native_execution_failure(record)
+        def series_failure():
+            # A failed conversion can stop the producer before it writes the score.
+            series_directory = score_path.parent.resolve()
+            for index in range(common["series_length"]):
+                point_path = series_directory / f"point-{index:03d}" / "result.json"
+                if not point_path.is_file() or point_path.resolve() != point_path:
+                    continue
+                try:
+                    record = json.loads(point_path.read_text())
+                    if isinstance(record, dict) and bindings_current(record, index)[0] and native_failure(record):
+                        return {"status": "FAIL", "detail": "native conversion execution failed",
+                                "phase_index": index, "outputs": [str(point_path)]}
+                except (OSError, ValueError):
+                    continue
+            return None
         def read_control():
             if not control_path.is_file():
                 return None, "first native reset conversion has not completed"
-            record = json.loads(control_path.read_text())
-            current, why = current_point(record, 0)
+            if control_path.resolve() != score_path.parent.resolve() / "point-000" / "result.json":
+                return None, "first native reset conversion record is outside its declared phase directory"
+            try:
+                record = json.loads(control_path.read_text())
+                if not isinstance(record, dict):
+                    return None, "first native reset conversion record is malformed"
+                current, why = current_point(record, 0)
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                return None, "first native reset conversion unavailable: " + str(exc)
             if not current:
                 return record, why
             return record, ""
@@ -1831,16 +1898,21 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             if receipt.get("log"):
                 row["outputs"].append(str(receipt["log"]))
         control, why = read_control()
+        if why and str(step).upper() == "A07" and (failure := series_failure()):
+            return {**row, **failure}
         if why:
             invoke(1)
             control, why = read_control()
         if control:
             row["native_inputs"] = control.get("native_inputs") or {}
             row["outputs"].append(str(control_path))
-            if control.get("capture", {}).get("path"):
-                row["outputs"].append(control["capture"]["path"])
+            capture = control.get("capture")
+            if isinstance(capture, dict) and capture.get("path"):
+                row["outputs"].append(capture["path"])
             row["executions"] += control.get("executions") or []
         if why:
+            if str(step).upper() == "A07" and (failure := series_failure()):
+                return {**row, **failure}
             matched = bindings_current(control, 0)[0] if control else False
             row["status"] = "FAIL" if matched and native_failure(control) else "NOT_MEASURED"
             row["detail"] = why
@@ -1861,21 +1933,29 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                 conversion = decoded_point(control)["conversions"][0]
                 _nominal_condition(control, conversion, common["nominal_condition"])
             except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+                if failure := series_failure():
+                    return {**row, **failure, "outputs": row["outputs"] + failure["outputs"]}
                 row["detail"] = "nominal ENOB condition: " + str(exc)
                 return row
 
         def actual_score():
-            if not score_path.is_file():
-                return {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"}
-            scored = replay_score(score_path)
-            for item in scored.get("points") or []:
-                record = json.loads(Path(item["path"]).read_text())
-                current, reason = current_point(record, record.get("settings", {}).get("phase_index", -1))
-                if not current:
-                    if scored["status"] == "FAIL" and bindings_current(record, record["settings"]["phase_index"])[0] and native_failure(record):
-                        continue
-                    return {"status": "NOT_MEASURED", "detail": reason}
-            return scored
+            series_directory = score_path.parent.resolve()
+
+            def check_point(record, index, point_path):
+                if (type(index) is not int or not 0 <= index < common["series_length"]
+                        or point_path != series_directory / f"point-{index:03d}" / "result.json"):
+                    raise ValueError("native point is outside its declared phase directory")
+                matched, reason = bindings_current(record, index)
+                if not matched:
+                    raise ValueError(reason)
+                if not _capture_at_point(record, point_path.parent):
+                    raise ValueError("native capture is outside its declared phase directory")
+
+            scored = (replay_score(score_path, check_nominal_point=check_point) if score_path.is_file()
+                      else {"status": "NOT_MEASURED", "detail": "full native held-input series has not completed"})
+            if scored["status"] != "NOT_MEASURED":
+                return scored
+            return series_failure() or scored
         scored = actual_score()
         if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)
