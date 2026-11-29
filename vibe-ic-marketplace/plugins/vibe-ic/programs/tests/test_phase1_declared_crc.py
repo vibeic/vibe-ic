@@ -168,14 +168,14 @@ def test_crc_dispatch_requires_closed_visible_tables_with_valid_cells(text):
     assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
 
 
-def test_crc_value_prohibited_in_a_followup_sentence_stays_source_text():
+def test_crc_description_without_typed_status_leaves_rows_as_source_text():
     text = """| CRC Parameter | Value | Description |
 |---|---|---|
 | Final XOR | 0xFFFF | Legacy value. This value must not be used. |
 | Forward Polynomial | 0x1021 | Approved polynomial. |
 """
     crc, _, _ = producer._declared_crc_dispatch({"spec.md": text})
-    assert set(crc) == {"polynomial_hex"}
+    assert not crc
 
 
 def test_dispatch_request_length_accepts_large_values_and_rejects_zero():
@@ -203,3 +203,37 @@ def test_dispatch_reply_length_does_not_expand_a_payload_without_source(tmp_path
 def test_crc_tables_require_real_markdown_blocks(prefix, suffix, separator):
     text = f"{prefix}| CRC Parameter | Value |\n{separator}\n| Final XOR | 0x0123 |{suffix}"
     assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
+
+
+@pytest.mark.parametrize(("headers", "cells", "role", "column_cells"), [
+    ("CRC Parameter | Value | Value", "Final XOR | 0xA5 | 0x5A", "value",
+     [["value", "0xA5"], ["value", "0x5A"]]),
+    ("Opcode | Rx Length | Request Length", "0x21 | 2 | 2", "rx_len",
+     [["rx length", "2"], ["request length", "2"]]),
+    ("Opcode | Reserved Opcode | Request Length", "0x21 | 0x42 | 2", "opcode",
+     [["opcode", "0x21"], ["reserved opcode", "0x42"]]),
+    ("Opcode | Dispatch Status | Status", "0x21 | active | reserved", "status",
+     [["dispatch status", "active"], ["status", "reserved"]]),
+])
+def test_duplicate_typed_columns_keep_both_cells(tmp_path, headers, cells, role, column_cells):
+    separator = " | ".join("---" for _ in headers.split("|"))
+    text = f"| {headers} |\n| {separator} |\n| {cells} |\n"
+    l3 = _l3(tmp_path, {"spec.md": text})
+    conflicts = l3["crc_parameters"]["source_conflicts"] if role == "value" else l3["dispatch_source_conflicts"]
+    claims = next(iter(conflicts.values()))
+    assert claims[0]["competing_cells"][role] == column_cells
+    assert claims[0]["quote"] == f"| {cells} |"
+    assert not l3["opcodes"]
+    assert not l3.get("reserved_dispatch_opcodes")
+
+
+@pytest.mark.parametrize("description", ["Approved polynomial.", "Do not use this value."])
+def test_crc_description_is_carried_without_affecting_typed_status(description):
+    text = f"""| CRC Parameter | Value | Status | Description |
+|---|---|---|---|
+| Final XOR | 0xA5 | active | {description} |
+"""
+    crc, _, _ = producer._declared_crc_dispatch({"spec.md": text})
+    claim, = crc["xorout_hex"]
+    assert claim["value"] == "0xA5"
+    assert claim["quote"].endswith(f"| {description} |")

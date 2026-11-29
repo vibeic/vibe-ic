@@ -26555,13 +26555,14 @@ _CRC_PARAMETER_COLUMNS = {
 _DISPATCH_UINT = re.compile(r"([0-9]+)(?:\s+bytes?)?", re.I)
 _DISPATCH_EXCLUDED = {"reserved", "unused", "nc", "disabled", "forbidden", "prohibited"}
 _DISPATCH_OPCODE = re.compile(r"0x[0-9a-f]{1,2}", re.I)
-_CRC_EXCLUSION = re.compile(
-    r"\b(?:(?:do not|never) use|(?:shall|must) not be used|reserved|forbidden|prohibited)\b",
-    re.I,
-)
 _CRC_COLUMNS = {"crc parameter", "value", "status", "description"}
-_DISPATCH_COLUMNS = {"opcode", "reserved opcode", "dispatch status", "status", "rx length",
-                     "request length", "tx length", "reply length", "reply policy"}
+_DISPATCH_ROLES = {
+    "opcode": "opcode", "reserved opcode": "opcode",
+    "dispatch status": "status", "status": "status",
+    "rx length": "rx_len", "request length": "rx_len",
+    "tx length": "tx_len", "reply length": "tx_len",
+    "reply policy": "reply policy",
+}
 
 
 def _declared_crc_dispatch(extracted):
@@ -26573,24 +26574,42 @@ def _declared_crc_dispatch(extracted):
         for raw_header, rows in iter_pipe_tables(text):
             header = [typed_cell(cell).casefold() for cell in raw_header]
             columns = set(header)
-            if len(header) != len(columns):
-                continue
             crc_table = {"crc parameter", "value"} <= columns <= _CRC_COLUMNS
-            dispatch_table = (columns <= _DISPATCH_COLUMNS
-                              and len(columns & {"opcode", "reserved opcode"}) == 1)
+            dispatch_table = (columns <= _DISPATCH_ROLES.keys()
+                              and bool(columns & {"opcode", "reserved opcode"}))
             if not (crc_table or dispatch_table):
                 continue
             for line, quote, cells in rows:
-                original = dict(zip(header, cells))
-                row = {key: typed_cell(value) for key, value in original.items()}
+                roles = {}
+                for name, cell in zip(header, cells):
+                    if name != "description":
+                        role = name if crc_table else _DISPATCH_ROLES[name]
+                        roles.setdefault(role, []).append((name, cell))
+                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
                 source = f"input/docs/{filename}:line {line}"
                 claim = {"evidence": source, "quote": quote}
+                if competing:
+                    claim["competing_cells"] = competing
+                    if crc_table:
+                        fields = {_CRC_PARAMETER_COLUMNS.get(typed_cell(raw).lower())
+                                  for _, raw in roles["crc parameter"]} - {None}
+                        for field in sorted(fields or {source}):
+                            crc.setdefault(field, []).append(claim)
+                    else:
+                        keys = {f"0x{int(value, 16):02X}" for _, raw in roles["opcode"]
+                                if _DISPATCH_OPCODE.fullmatch(value := typed_cell(raw))}
+                        for key in sorted(keys or {source}):
+                            dispatch.setdefault(key, []).append(claim)
+                    continue
+                original = dict(zip(header, cells))
+                row = {key: typed_cell(value) for key, value in original.items()
+                       if key != "description"}
                 field = _CRC_PARAMETER_COLUMNS.get(row.get("crc parameter", "").lower())
                 value = row.get("value", "")
                 status = row.get("status", "").lower()
                 if (crc_table and field and re.fullmatch(r"0x[0-9a-f]{1,8}", value, re.I)
-                        and (not original.get("status") or status in {"active", "required", "supported"})
-                        and not _CRC_EXCLUSION.search(row.get("description", ""))):
+                        and (status in {"active", "required", "supported"}
+                             or not (original.get("status") or "description" in columns))):
                     crc.setdefault(field, []).append({**claim, "value": "0x" + value[2:].upper()})
                 code = row.get("reserved opcode") or row.get("opcode")
                 if not dispatch_table or not _DISPATCH_OPCODE.fullmatch(code or ""):
@@ -27245,8 +27264,8 @@ def gen_l3_cmd_protocol(project: Path,
     qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(extracted)
     crc_values, crc_conflicts = {}, {}
     for field, rows in qualified.items():
-        values = {row["value"] for row in rows}
-        if len(values) == 1:
+        values = {row["value"] for row in rows if "value" in row}
+        if len(values) == 1 and not any("competing_cells" in row for row in rows):
             crc_values[field] = next(iter(values))
         else:
             crc_values[field] = None
@@ -27519,6 +27538,11 @@ def gen_l3_cmd_protocol(project: Path,
 
     for op in opcodes:
         rows = dispatch_claims.get(op.get("hex"), [])
+        if any("competing_cells" in row for row in rows):
+            op.update(rx_len=None, tx_len=None, source_conflicts=rows)
+            op["response_opcode_hex"] = None
+            op.pop("response_payload_template_extracted", None)
+            continue
         for field in ("rx_len", "tx_len"):
             values = {row[field] for row in rows if field in row}
             if len(values) > 1:
@@ -27533,6 +27557,8 @@ def gen_l3_cmd_protocol(project: Path,
             op.pop("response_payload_template_extracted", None)
             if not op.get("source_conflicts"):
                 op["reply_policy"] = "none"
+    competing_dispatch = {key: rows for key, rows in dispatch_claims.items()
+                          if any("competing_cells" in row for row in rows)}
     if reserved_dispatch:
         opcodes = [op for op in opcodes if op.get("hex") not in reserved_dispatch]
 
@@ -27706,6 +27732,8 @@ def gen_l3_cmd_protocol(project: Path,
         "non_command_row_refusal_count": len(non_command_row_refusals),
         "non_command_row_refusals": non_command_row_refusals[:32],
     }
+    if competing_dispatch:
+        content["dispatch_source_conflicts"] = competing_dispatch
     if reserved_dispatch:
         content["reserved_dispatch_opcodes"] = [
             {"hex": code, "evidence": source, **(
