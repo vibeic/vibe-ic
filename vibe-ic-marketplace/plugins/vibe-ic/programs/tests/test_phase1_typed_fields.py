@@ -241,3 +241,34 @@ def test_detailed_register_row_does_not_override_conflicting_access(tmp_path):
     assert fault["access"] == "RO"
     assert "declared_current_value" not in fault
     assert fault["source_conflicts"][0]["access"] == "RW"
+
+
+CROSSING_TABLE = """
+## Clock crossings
+
+| Index | Signal | From → to | Method | Condition |
+| --- | --- | --- | --- | --- |
+| 1 | sample_ready | clk_meter → clk_valve | two-stage synchronizer | Rising edge |
+| 2 | zone_status | clk_host ↔ clk_valve | handshake | While enabled |
+| 3 | packet_data | clk_host → clk_valve | stable bus | After request |
+| 4 | ambiguous_signal | clk_host or clk_valve | handshake | |
+
+A timing sketch shows valve_event → immediate_update.
+"""
+
+
+def test_combined_clock_crossing_column_keeps_endpoints(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, CROSSING_TABLE)
+    crossings = {entry["signal"]: entry for entry in doc.get("clock_domain_crossings", [])}
+    assert (crossings["sample_ready"]["from_domain"],
+            crossings["sample_ready"]["to_domain"]) == ("clk_meter", "clk_valve")
+    assert crossings["zone_status"]["bidirectional"] is True
+    assert crossings["packet_data"]["condition"] == "After request"
+    assert set(crossings) == {"sample_ready", "zone_status", "packet_data"}
+
+
+def test_ambiguous_or_unrelated_arrows_do_not_declare_crossings(tmp_path):
+    text = "\n".join(row for row in CROSSING_TABLE.splitlines()
+                     if not row.startswith(("| 1 ", "| 2 ", "| 3 ")))
+    doc = _emit(tmp_path, producer.gen_l8_timing_waveform, text)
+    assert not doc.get("clock_domain_crossings")

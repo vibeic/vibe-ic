@@ -70,3 +70,10 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 | --- | --- | --- | --- | --- |
 | 0x90 | FLOW_COUNT | ro | [7:0] pulses | 0x2A |
 | 0x94 | SERVICE_STATE | ro | [2:0] state | 0x02 |
+
+## Clock crossings
+
+| Index | Signal | From → to | Method | Condition |
+| --- | --- | --- | --- | --- |
+| 1 | sample_ready | clk_meter → clk_valve | two-stage synchronizer | Rising edge |
+| 2 | zone_status | clk_host ↔ clk_valve | handshake | While enabled |

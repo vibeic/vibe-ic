@@ -43991,9 +43991,21 @@ def _declared_timing_rows(extracted):
             from_domain = row.get("from domain") or row.get("source domain")
             to_domain = row.get("to domain") or row.get("destination domain")
             method = row.get("method") or row.get("synchronizer") or row.get("synchroniser")
+            combined = (row.get("from → to") or row.get("from -> to")
+                        or row.get("from/to") or row.get("from to") or "")
+            pair = re.fullmatch(
+                r"`?([A-Za-z_]\w*)`?\s*(↔|<->|⇄|→|->)\s*`?([A-Za-z_]\w*)`?",
+                combined)
+            if pair and not (from_domain or to_domain):
+                from_domain, to_domain = pair[1], pair[3]
             if signal and from_domain and to_domain and method:
-                crossings.append({"signal": signal, "from_domain": from_domain,
-                                  "to_domain": to_domain, "method": method, "evidence": evidence})
+                crossing = {"signal": signal, "from_domain": from_domain,
+                            "to_domain": to_domain, "method": method, "evidence": evidence}
+                if pair and pair[2] in {"↔", "<->", "⇄"}:
+                    crossing["bidirectional"] = True
+                if condition := row.get("condition"):
+                    crossing["condition"] = condition
+                crossings.append(crossing)
             name = row.get("event")
             register = row.get("register") or row.get("controlling register") or row.get("set by")
             tick_text = row.get("tick") or row.get("ticks") or ""
