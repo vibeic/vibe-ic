@@ -164,3 +164,21 @@ def test_memory_geometry_accepts_complete_spans_and_requires_valid_status():
 def test_markdown_italics_do_not_supply_typed_cells():
     text = "| Memory | Geometry |\n| --- | --- |\n| _RAM_A_ | 32 x 8 bits |"
     assert not producer._merge_named_memory_geometry([], {"spec.md": text})
+
+
+@pytest.mark.parametrize("table", [
+    "| Buffer | Geometry | Remarks |\n|---|---|---|\n| SCRATCH | 64 x 8 bits | test only |",
+    "\n    | Buffer | Geometry |\n    |---|---|\n    | SCRATCH | 64 x 8 bits |",
+])
+def test_typed_memory_requires_closed_block_level_table(table):
+    assert not producer._merge_named_memory_geometry([], {"spec.md": table})
+
+
+@pytest.mark.parametrize("table", [
+    "| Rail | Nominal | Mode |\n|---|---|---|\n| VGATE | VHEAD - 2 V | standby |",
+    "| Rail | Nominal | Return |\n|---|---|---|\n| VGATE | VHEAD - 2 V | AGND[3:0] |",
+    "\n\t| Rail | Nominal |\n\t|---|---|\n\t| VGATE | VHEAD - 2 V |",
+])
+def test_typed_supply_expression_requires_closed_table_with_valid_cells(table):
+    tables = rails._tables("## Supplies\n\n" + table)
+    assert all(not rails._rows_from_table(entry, "spec.md", "supply table") for entry in tables)

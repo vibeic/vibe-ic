@@ -35,7 +35,8 @@ def fenced_lines(lines: list[str]) -> list[bool]:
 
 
 def visible_table_lines(lines: list[str]) -> list[str]:
-    """Mask fenced blocks and HTML comments while keeping source line numbers."""
-    visible = "\n".join("" if hidden else line for line, hidden in zip(lines, fenced_lines(lines)))
+    """Mask code blocks and HTML comments while keeping source line numbers."""
+    visible = "\n".join("" if hidden or re.match(r"^(?: {4}| {0,3}\t)", line) else line
+                        for line, hidden in zip(lines, fenced_lines(lines)))
     return re.sub(r"<!--.*?(?:-->|\Z)", lambda match: re.sub(r"[^\n]", " ", match[0]),
                   visible, flags=re.S).split("\n")

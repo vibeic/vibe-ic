@@ -294,6 +294,9 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
     vcol = _volt_col(header)
     return_col = next((i for i, cell in enumerate(header)
                        if re.fullmatch(r"return(?:\s+net)?|ground(?:\s+net)?", _strip_md(cell), re.I)), None)
+    expression_columns = (vcol is not None and _RAIL_COL_RE.fullmatch(header[0])
+                          and all(i in (0, vcol, return_col) or cell.lower() == "use"
+                                  for i, cell in enumerate(header)))
     cand: List[Dict[str, Any]] = []
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
@@ -307,10 +310,12 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         if vcol is not None and vcol < len(cells):
             voltage = cells[vcol]
             raw_row = table.get("raw_rows", {}).get(line_no)
-            if raw_row is not None and _RAIL_EXPRESSION_RE.fullmatch(voltage):
+            if expression_columns and raw_row is not None and _RAIL_EXPRESSION_RE.fullmatch(voltage):
                 raw_cells = _split_row(raw_row, normalize=False)
                 bare_cells = [typed_cell(raw_cells[idx]) for idx in (0, vcol)]
-                if bare_cells[0] == name:
+                stated_return = raw_cells[return_col] if return_col is not None else ""
+                if (bare_cells[0] == name and is_identifier(name)
+                        and (not stated_return or is_identifier(typed_cell(stated_return)))):
                     expression = _RAIL_EXPRESSION_RE.fullmatch(bare_cells[1])
                     if expression and not is_identifier(expression["reference"]):
                         expression = None

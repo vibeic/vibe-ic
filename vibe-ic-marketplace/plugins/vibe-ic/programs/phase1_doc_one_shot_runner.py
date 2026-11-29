@@ -53637,6 +53637,8 @@ def _merge_named_memory_geometry(aggregated, extracted):
             size_cols = {"geometry", "size"} & set(headers)
             if len(headers) != len(set(headers)) or len(name_cols) != 1 or len(size_cols) != 1:
                 continue
+            if set(headers) - name_cols - size_cols - {"status"}:
+                continue
             kind = next(iter(name_cols))
             size_col = next(iter(size_cols))
             for i in range(start + 2, end + 1):
