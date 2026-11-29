@@ -126,15 +126,18 @@ def cell_enumeration(text, width=None):
     return [{'code': m[1], 'meaning': m[2].strip()} for m in pairs]
 
 
-def cell_fields(cell):
-    """Fields stated inside one register-table cell, or None.
+_QUANTITY_BEFORE_SLICE = re.compile(
+    r"(\d+(?:\.\d+)?\s+[A-Za-zµ]+)\s*\(\s*(\[\s*\d+"
+    r"(?:\s*:\s*\d+)?\s*\])\s*\)"
+)
 
-    None means the cell is not such a list (no leading bit range, a range
-    without a name, overlapping ranges or a repeated name); the caller
-    keeps its whole-register fallback and the cell text stays a description.
-    """
+
+def cell_fields(cell, register_name=None):
+    """Parse a field list, allowing unnamed slices in an explicit Fields cell."""
     if not isinstance(cell, str):
         return None
+    if register_name and (quantity := _QUANTITY_BEFORE_SLICE.fullmatch(cell.strip())):
+        cell = f"{quantity[2]} {quantity[1]}"
     # An item starts the cell or follows a separator; a range mentioned
     # inside a field's own description is part of that description.
     items = [m for m in _CELL_ITEM.finditer(cell)
@@ -142,21 +145,34 @@ def cell_fields(cell):
     if not items or cell[:items[0].start()].strip():
         return None
     fields, spans, names = [], [], set()
-    for i, m in enumerate(items):
-        name = m[5]
-        hi_text, lo_text = (m[1], m[2]) if m[1] is not None else (m[3], m[4])
-        try:
-            lo, hi = sorted((int(hi_text), int(lo_text or hi_text)))
-        except ValueError:
-            return None
+    pending_bits = []
+    for i, match in enumerate(items):
+        name = match[5]
+        hi_text, lo_text = (match[1], match[2]) if match[1] is not None else (match[3], match[4])
+        lo, hi = sorted((int(hi_text), int(lo_text or hi_text)))
+        end = items[i + 1].start() if i + 1 < len(items) else len(cell)
+        tail = cell[match.end():end].strip()
+        rest = re.sub(r'^[:=-]\s*', '', tail.strip(',;').strip())
+        if (register_name and not name and not rest and lo == hi
+                and tail == ',' and i + 1 < len(items)):
+            pending_bits.append(lo)
+            continue
+        if pending_bits:
+            group = sorted([*pending_bits, lo])
+            if (not name or hi != lo
+                    or len(group) != len(set(group)) or len(group) != group[-1] - group[0] + 1):
+                return None
+            lo, hi = group[0], group[-1]
+            rest = f"{name} {rest}".strip()
+            name = f"BITS_{hi}_{lo}"
+            pending_bits.clear()
+        if not name and register_name:
+            name = register_name if len(items) == 1 else f"BITS_{hi}_{lo}"
         if (not name or name in names
-                or any(lo <= b and hi >= a for a, b in spans)):
+                or any(lo <= old_hi and hi >= old_lo for old_lo, old_hi in spans)):
             return None
         names.add(name)
         spans.append((lo, hi))
-        end = items[i + 1].start() if i + 1 < len(items) else len(cell)
-        rest = cell[m.end():end].strip().strip(',;').strip()
-        rest = re.sub(r'^[:=-]\s*', '', rest)
         field = {'bits': str(lo) if lo == hi else f'{hi}:{lo}',
                  'field_name': name, 'description': rest,
                  'extraction_strategy': 'register_table_cell_fields'}

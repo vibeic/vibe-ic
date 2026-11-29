@@ -81,3 +81,37 @@ def test_conflicting_pad_direction_is_explicit(tmp_path):
     zone = next(row for row in doc["pin_table"] if row["name"] == "ZONE_EN")
     assert zone["direction_conflict"] == {"pad_table": "input", "logical_table": "output"}
     assert "width" not in zone
+
+
+REGISTER_TABLE = """
+## Register map
+
+| Address | Name | Access | Fields | Notes |
+| --- | --- | --- | --- | --- |
+| 0x54 | VALVE_PHASE | RO | [3:0] | |
+| 0x58 | PULSE_LIMIT | RW | [7:0] 5–90 seconds | |
+| 0x5C | WINDOW_DURATION | RO | 30 seconds ([7:0]) | |
+| 0x60 | ZONE_GATE | RW | bit 2, bit 3 gate flags; bit 4 valve_latch | |
+| 0x64 | MISC_CONTROL | RW | Reserved word | bit 7 is mentioned |
+| 0x68 | OVERLAP | RW | [3:0] start, [2:1] stop | |
+"""
+
+
+def test_register_cell_preserves_unnamed_ranges_and_local_meaning(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, REGISTER_TABLE)
+    fields = {reg["name"]: reg["fields"] for reg in doc["registers"]}
+    phase, = fields["VALVE_PHASE"]
+    assert (phase["bits"], phase["field_name"]) == ("3:0", "VALVE_PHASE")
+    limit, = fields["PULSE_LIMIT"]
+    assert (limit["bits"], limit["description"]) == ("7:0", "5–90 seconds")
+    duration, = fields["WINDOW_DURATION"]
+    assert (duration["bits"], duration["description"]) == ("7:0", "30 seconds")
+    assert [(f["bits"], f["description"]) for f in fields["ZONE_GATE"]] == [
+        ("3:2", "gate flags"), ("4", "")]
+
+
+def test_register_notes_and_overlaps_do_not_declare_fields(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l4_regmap, REGISTER_TABLE)
+    fields = {reg["name"]: reg["fields"] for reg in doc["registers"]}
+    assert [field["bits"] for field in fields["MISC_CONTROL"]] == ["WHOLE_REG"]
+    assert [field["bits"] for field in fields["OVERLAP"]] == ["WHOLE_REG"]

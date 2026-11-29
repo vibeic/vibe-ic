@@ -34225,7 +34225,9 @@ _REGISTER_ACCESS_RESET = re.compile(
 
 
 def _bind_register_table_sources(registers, extracted):
-    """Keep conflicting summary declarations visible after register deduplication."""
+    """Bind explicit field cells and retain conflicting summary declarations."""
+    from _named_register_fields import cell_fields
+
     claims = {}
     resets = {}
     for fname, text in extracted.items():
@@ -34245,6 +34247,7 @@ def _bind_register_table_sources(registers, extracted):
             claims.setdefault((int(address, 16), name), []).append({
                 "evidence": source, "line": index + 1, "access": access.upper(),
                 "description": row.get("fields") or row.get("description") or "",
+                "fields_cell": row.get("fields"),
                 "default": row.get("reset value") or row.get("reset") or row.get("default") or "",
             })
     for entry in registers:
@@ -34257,7 +34260,13 @@ def _bind_register_table_sources(registers, extracted):
                          and any(owner[k] and row[k] and owner[k] != row[k]
                                  for k in ("access", "description", "default"))]
             if conflicts:
-                entry["source_conflicts"] = conflicts
+                entry["source_conflicts"] = [
+                    {key: value for key, value in row.items() if key != "fields_cell"}
+                    for row in conflicts]
+            if not entry.get("fields") and not entry.get("bits") and owner["fields_cell"]:
+                fields = cell_fields(owner["fields_cell"], register_name=entry.get("name"))
+                if fields:
+                    entry["fields"] = fields
         line = resets.get((source, access))
         if (line and not entry.get("default") and not entry.get("source_conflicts")
                 and entry.get("reset_value") in (None, "", "unspecified")

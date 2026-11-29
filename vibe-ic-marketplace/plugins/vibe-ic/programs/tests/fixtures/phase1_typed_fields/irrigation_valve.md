@@ -33,3 +33,12 @@ and final XOR 0x6982. The bits are transmitted LSB first.
 ## Command list
 
 - SAMPLE_ZONE (opcode 0x69): Read the selected zone.
+
+## Register map
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0x54 | VALVE_PHASE | RO | [3:0] |
+| 0x58 | PULSE_LIMIT | RW | [7:0] 5–90 seconds |
+| 0x5C | WINDOW_DURATION | RO | 30 seconds ([7:0]) |
+| 0x60 | ZONE_GATE | RW | bit 2, bit 3 gate flags; bit 4 valve_latch |
