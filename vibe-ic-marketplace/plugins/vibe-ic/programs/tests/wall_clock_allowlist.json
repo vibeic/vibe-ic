@@ -645,12 +645,6 @@
   },
   {
    "file": "lec_run.py",
-   "line": "container, f\"sha256sum -- {shlex.quote(path)} 2>/dev/null\", timeout=60)",
-   "count": 1,
-   "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
-  },
-  {
-   "file": "lec_run.py",
    "line": "r = _docker(container, cmd, timeout=60)",
    "count": 1,
    "class": "P: short probe / file read / fetch / dev tooling (see AUDIT.md)"
