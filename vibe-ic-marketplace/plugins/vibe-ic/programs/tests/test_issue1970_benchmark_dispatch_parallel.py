@@ -342,7 +342,8 @@ def test_runner_process_disposition_does_not_confuse_gate_results(
 
 def test_timeout_retains_the_partial_output(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEIC_SOLVE_RUNNER_TIMEOUT_S", "1")
-    def timeout(*_args, **_kwargs):
+    def timeout(*_args, **kwargs):
+        assert "timeout" not in kwargs
         raise subprocess.TimeoutExpired("runner", 1, output=b"partial stdout", stderr=b"partial stderr")
     monkeypatch.setattr(bd.subprocess, "run", timeout)
     outcome = bd._RunnerBudget(1, 1, 0).run([sys.executable, str(PROGRAMS / "vibe_ic_one_shot_runner.py"), str(tmp_path)])
