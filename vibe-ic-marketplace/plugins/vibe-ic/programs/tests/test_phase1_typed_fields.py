@@ -1104,3 +1104,25 @@ def test_register_codes_keep_explicit_binary_radix_and_inline_meanings(tmp_path)
         "Manual control", "Automatic glare control",
     ]
     assert not fields["LAMP_CFG3"].get("enumerated_values")
+
+
+def test_scoped_lifecycle_rules_stay_on_their_fields_states_and_sequences(tmp_path):
+    fixture = Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md"
+    spec = fixture.read_text()
+    l4 = _emit(tmp_path / "registers", producer.gen_l4_regmap, spec)
+    regs = {reg["name"]: reg["fields"][0] for reg in l4["registers"] if reg.get("fields")}
+    assert regs["LAMP_CFG0"]["apply_boundary"] == "At the first latch boundary."
+    assert [row["kind"] for row in regs["LAMP_CFG0"]["lifecycle"]] == ["preserve"]
+    assert "lifecycle" not in regs["LAMP_CFG1"]
+
+    l6 = _emit(tmp_path / "control", producer.gen_l6_control_logic, spec)
+    states = {state["name"]: state for state in l6["fsm_states"]}
+    assert [row["condition"] for row in states["APPLY_LAMP"]["lifecycle"]] == [
+        "Commit on latch acknowledgement"]
+    assert "lifecycle" not in states["FINISH_LAMP"]
+
+    l3 = _emit(tmp_path / "commands", producer.gen_l3_cmd_protocol, spec, {})
+    l12 = _emit(tmp_path / "behavior", producer.gen_l12_behavioral, spec, l3)
+    command = next(row for row in l3["opcodes"] if row["name"] == "SET_BRIGHTNESS")
+    sequence, = l12["behavioral_sequences"]
+    assert sequence["lifecycle"] == command["lifecycle"]

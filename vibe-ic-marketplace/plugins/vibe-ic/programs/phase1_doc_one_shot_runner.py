@@ -26667,6 +26667,9 @@ _RESERVED_COMMAND = re.compile(
     r"^\s*(?:[-*]\s+)?(?:retired\s+)?opcode\s+`?(0x[0-9a-f]{1,2})`?"
     r"\s+is\s+reserved\.?\s*$", re.I)
 
+_LIFECYCLE_KINDS = ("apply", "precedence", "preserve", "ownership", "range", "allocate")
+_LIFECYCLE_LABELS = "|".join(_LIFECYCLE_KINDS)
+
 
 def _declared_command_opcodes(extracted):
     for fname, text in extracted.items():
@@ -26693,7 +26696,7 @@ def _declared_command_opcodes(extracted):
             rejected = _COMMAND_REFUSAL.fullmatch(line)
             reserved = _RESERVED_COMMAND.fullmatch(line)
             rule = re.fullmatch(
-                r"\s*[-*]\s+(Apply|Precedence|Preserve|Ownership|Range|Allocate)\s*:\s*(.+)",
+                rf"\s*[-*]\s+({_LIFECYCLE_LABELS})\s*:\s*(.+)",
                 line, re.I) if lifecycle_owner else None
             if not (declarations or accepted or rejected or reserved or rule):
                 continue
@@ -28795,9 +28798,10 @@ def _bind_named_field_rules(registers, extracted):
             offset = start
             for index, raw in enumerate(lines):
                 match = re.fullmatch(
-                    r"\s*[-*]\s+(Reset|Write rule|Apply)\s*:\s*(.+?)\s*", raw, re.I)
+                    rf"\s*[-*]\s+(reset|write rule|{_LIFECYCLE_LABELS})\s*:\s*(.+?)\s*", raw, re.I)
                 if match and not fenced[index] and _issue3234_position_is_current(text, offset):
-                    key = (register.casefold(), field.casefold(), roles[match[1].lower()])
+                    label = match[1].lower()
+                    key = (register.casefold(), field.casefold(), roles.get(label, label))
                     declarations.setdefault(key, []).append({
                         "value": match[2], "source": source, "line": text.count("\n", 0, offset) + 1})
                 offset += len(raw)
@@ -28814,6 +28818,12 @@ def _bind_named_field_rules(registers, extracted):
         if len(fields) != 1:
             continue
         target = fields[0]
+        if role in _LIFECYCLE_KINDS:
+            target.setdefault("lifecycle", []).extend(
+                {"kind": role, "condition": claim["value"],
+                 "evidence": {"source": claim["source"], "line": claim["line"]}}
+                for claim in claims)
+            continue
         values = {claim["value"] for claim in claims}
         if role == "reset_value":
             width = _v1_6_512_field_width(target)
@@ -40523,7 +40533,8 @@ def _fsm_encoding_rows(text):
         literal = row.get("encoding") or row.get("code") or ""
         if (re.fullmatch(r"[A-Za-z_]\w*", state)
                 and re.fullmatch(r"(?:0x[0-9a-f]+|0b[01]+|\d+|'?[bdh][0-9a-f]+|\d+'[bdh][0-9a-f]+)", literal, re.I)):
-            yield heading, state, literal, row.get("behaviour") or row.get("behavior"), index + 1
+            lifecycle = {key: row[key] for key in _LIFECYCLE_KINDS if row.get(key)}
+            yield heading, state, literal, row.get("behaviour") or row.get("behavior"), index + 1, lifecycle
 
 
 def _bind_fsm_encoding_tables(states, extracted):
@@ -40531,13 +40542,14 @@ def _bind_fsm_encoding_tables(states, extracted):
     reserved = []
     for fname, text in extracted.items():
         source = str(fname) if str(fname).startswith("input/") else f"input/docs/{fname}"
-        for heading, name, encoding, behavior, line in _fsm_encoding_rows(text):
+        for heading, name, encoding, behavior, line, lifecycle in _fsm_encoding_rows(text):
             machine = f"doc:{source}#{heading}"
             evidence = {"doc": source, "line": line}
             if name.casefold() == "reserved":
                 reserved.append({"fsm_machine": machine, "encoding": encoding, "evidence": evidence})
             else:
-                declarations.setdefault((source, machine, name), []).append((encoding, behavior, evidence))
+                declarations.setdefault((source, machine, name), []).append(
+                    (encoding, behavior, evidence, lifecycle))
     for (source, machine, name), rows in declarations.items():
         same_state = [state for state in states
                       if state.get("name") == name and not state.get("declared_type")
@@ -40558,6 +40570,9 @@ def _bind_fsm_encoding_tables(states, extracted):
             state["encoding_conflicts"] = codes
         if rows[0][1]:
             state["description"] = rows[0][1]
+        if lifecycle := [{"kind": kind, "condition": condition, "evidence": evidence}
+                         for _, _, evidence, rules in rows for kind, condition in rules.items()]:
+            state["lifecycle"] = lifecycle
     known = {(source, name) for source, _, name in declarations}
     states[:] = [state for state in states if state.get("fsm_machine")
                  or state.get("declared_type")
@@ -59439,8 +59454,9 @@ def gen_l12_behavioral(project: Path,
                        evidence=f"input/docs/{fname}:line {start + 1}")
             if owner and (command := commands.get(owner[1].casefold())):
                 row["command"] = command["name"]
-                if "reply_policy" in command:
-                    row["reply_policy"] = command["reply_policy"]
+                for field in ("reply_policy", "lifecycle"):
+                    if field in command:
+                        row[field] = command[field]
             sequences.append(row)
             evidence.setdefault(f"input/docs/{fname}", []).append({
                 "literal": sequence["steps"][0]["action"], "label": "numbered usage sequence"})

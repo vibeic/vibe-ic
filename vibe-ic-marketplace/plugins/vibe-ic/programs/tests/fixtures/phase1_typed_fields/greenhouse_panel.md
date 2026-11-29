@@ -253,3 +253,16 @@ Die pad budget: 31 pads in total, including down-bonded pads.
 1. Assert the panel chip select.
 2. Write the brightness command and one setting byte.
 3. Deassert the panel chip select.
+
+### LAMP_CFG0.PROFILE
+
+- Apply: At the first latch boundary.
+- Preserve: The previous channel selection while busy.
+
+## Panel state encoding
+
+| State | Encoding | Behavior | Ownership |
+| --- | --- | --- | --- |
+| WAIT_LATCH | 0b00 | Await latch | Retain the pending setting |
+| APPLY_LAMP | 0b01 | Change brightness | Commit on latch acknowledgement |
+| FINISH_LAMP | 0b10 | End command | |
