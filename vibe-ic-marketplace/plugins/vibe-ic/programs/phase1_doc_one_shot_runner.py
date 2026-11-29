@@ -26545,6 +26545,87 @@ def _reflect_crc_poly(poly_hex: Optional[str]) -> Optional[str]:
         return None
 
 
+_COMMAND_REQUEST_COLUMNS = {
+    "command": "name",
+    "opcode": "opcode",
+    "request opcode": "opcode",
+    "request length": "length",
+}
+_COMMAND_REQUEST_SOURCE = "declared_command_request"
+
+
+def _merge_command_requests(opcodes, extracted):
+    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_typed_cell import is_identifier, typed_cell
+
+    claims, by_opcode, by_name = [], {}, {}
+    for filename, text in extracted.items():
+        for raw_headers, rows in iter_pipe_tables(text):
+            headers = [typed_cell(cell).casefold() for cell in raw_headers]
+            typed_headers = set(headers) - {"description", "notes"}
+            if not typed_headers <= _COMMAND_REQUEST_COLUMNS.keys():
+                continue
+            if {_COMMAND_REQUEST_COLUMNS[k] for k in typed_headers} != {"name", "opcode", "length"}:
+                continue
+            for line, quote, cells in rows:
+                roles = {}
+                for header, raw in zip(headers, cells):
+                    if header in typed_headers:
+                        roles.setdefault(_COMMAND_REQUEST_COLUMNS[header], []).append((header, raw))
+                names = [typed_cell(raw) for _, raw in roles["name"]]
+                codes = [typed_cell(raw) for _, raw in roles["opcode"]]
+                lengths = [typed_cell(raw) for _, raw in roles["length"]]
+                if (not all(is_identifier(name) and name.casefold() not in {"reserved", "unused"}
+                            for name in names)
+                        or not all(re.fullmatch(r"0x[0-9a-f]{1,2}", code, re.I) for code in codes)
+                        or not all(re.fullmatch(r"[1-9][0-9]*", length) for length in lengths)):
+                    continue
+                try:
+                    request_lengths = [int(length) for length in lengths]
+                except ValueError:
+                    continue
+                keys = tuple(dict.fromkeys(f"0x{int(code, 16):02X}" for code in codes))
+                identities = tuple(dict.fromkeys(name.casefold() for name in names))
+                claim = {"evidence": f"input/docs/{filename}:line {line}", "quote": quote}
+                competing = {role: entries for role, entries in roles.items() if len(entries) > 1}
+                if competing:
+                    claim["competing_cells"] = competing
+                else:
+                    claim.update(name=names[0], hex=keys[0], rx_len=request_lengths[0])
+                index = len(claims)
+                claims.append(claim)
+                for key in keys:
+                    by_opcode.setdefault(key, []).append((index, identities))
+                for identity in identities:
+                    by_name.setdefault(identity, []).append(index)
+
+    conflicts = {}
+    for key, declarations in by_opcode.items():
+        related = sorted({index for _, identities in declarations
+                          for identity in identities for index in by_name[identity]})
+        claim = claims[related[0]]
+        if len(related) > 1 or "competing_cells" in claim:
+            conflicts[key] = [claims[index] for index in related]
+            continue
+        existing = [opcode for opcode in opcodes if str(opcode.get("hex")).upper() == key.upper()
+                    or str(opcode.get("name")).casefold() == claim["name"].casefold()]
+        disagreements = [opcode for opcode in existing
+                         if str(opcode.get("hex")).upper() != key.upper()
+                         or str(opcode.get("name")).casefold() != claim["name"].casefold()
+                         or (type(opcode.get("rx_len")) is int and opcode["rx_len"] != claim["rx_len"])]
+        if disagreements:
+            conflicts[key] = [claim] + [
+                {field: opcode.get(field) for field in ("name", "hex", "rx_len", "evidence")}
+                for opcode in disagreements
+            ]
+        elif existing:
+            for opcode in existing:
+                opcode["rx_len"] = claim["rx_len"]
+        else:
+            opcodes.append({**claim, "extraction_strategy": _COMMAND_REQUEST_SOURCE})
+    return conflicts
+
+
 def gen_l3_cmd_protocol(project: Path,
                         extracted: Dict[str, str],
                         l2: dict) -> LDocResult:
@@ -27469,6 +27550,8 @@ def gen_l3_cmd_protocol(project: Path,
             new_op["len_max"] = len_max
         enriched_opcodes.append(new_op)
 
+    command_conflicts = _merge_command_requests(enriched_opcodes, extracted)
+
     # v1.6.57 — closes GitHub issue #4 emitter half (L3). Empty
     # opcodes list is the structurally-correct signal when the input
     # has no command protocol; emit `no_opcodes_in_input: true` in
@@ -27572,6 +27655,8 @@ def gen_l3_cmd_protocol(project: Path,
         "non_command_row_refusal_count": len(non_command_row_refusals),
         "non_command_row_refusals": non_command_row_refusals[:32],
     }
+    if command_conflicts:
+        content["command_source_conflicts"] = command_conflicts
     return _write_l_doc(project, "L3_CMD_PROTOCOL", content, evidence)
 
 
@@ -57313,7 +57398,7 @@ def gen_l10_test_cases(project: Path,
         # stamp; downstream `op_hex` consumers see only opcodes
         # with a real host-byte literal. Chip-AGNOSTIC.
         op_hex = op.get("hex")
-        if not op_hex:
+        if not op_hex or op.get("extraction_strategy") == _COMMAND_REQUEST_SOURCE:
             continue
         cases.append({
             "name": f"send_{op.get('name', 'OP').lower()}_happy",
@@ -58199,7 +58284,7 @@ def gen_l12_behavioral(project: Path,
         # `hex` host-byte field; skip them from L12 host→device
         # behavioral-sequence emit so the loop doesn't KeyError.
         op_hex = op.get("hex")
-        if not op_hex:
+        if not op_hex or op.get("extraction_strategy") == _COMMAND_REQUEST_SOURCE:
             continue
         sequences.append({
             "name": f"sequence_{op.get('name','op').lower()}",
