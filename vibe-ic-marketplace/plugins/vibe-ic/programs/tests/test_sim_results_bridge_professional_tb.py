@@ -12,6 +12,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 PROG = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROG))
 import _sim_results_bridge as SRB  # noqa: E402
@@ -51,6 +53,23 @@ def test_parse_junit_pass(tmp_path):
     # producer that wrote it — more than one producer writes into this slot.
     assert s == {"suite_names": ["tb_spm"], "tests": 1, "failures": 0,
                  "errors": 0, "skipped": 0, "passed": 1}
+
+
+@pytest.mark.parametrize(("tag", "counter"), [
+    ("failure", "failures"),
+    ("error", "errors"),
+    ("skipped", "skipped"),
+])
+@pytest.mark.parametrize("metadata", ["", ' tests="1" failures="0" errors="0" skipped="0"'])
+def test_parse_junit_preserves_case_outcome(tmp_path, tag, counter, metadata):
+    report = tmp_path / "results.xml"
+    report.write_text(f'<testsuites><testsuite{metadata}>'
+                      f'<testcase classname="bench" name="case"><{tag}/></testcase>'
+                      '</testsuite></testsuites>')
+    result = SRB.parse_junit(report)
+    assert result["tests"] == 1
+    assert result[counter] == 1
+    assert result["passed"] == 0
 
 
 def test_parse_junit_connectivity_bridge_is_none(tmp_path):
