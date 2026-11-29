@@ -65,6 +65,8 @@ def graph(instances, tied, ports=PORTS, keep_mux=(), extra_readers=()):
     for name, _ in ports:
         netnames[name] = {"bits": [bit(name)]}
     for kind, name, conns in instances:
+        cells[name] = {"type": "$scopeinfo", "attributes": {"module": kind},
+                       "port_directions": {}, "connections": {}}
         for pin, net in conns.items():
             netnames.setdefault(net, {"bits": [bit(net)]})
             netnames[f"{name}.{pin}"] = {"bits": [bit(net)], "attributes": {"hdlname": f"{name} {pin}"}}
@@ -198,6 +200,23 @@ def test_same_top_graphs_cannot_relieve_a_rewired_scan_reader(tmp_path):
     assert summary(bind(selection, simulated)) == (
         [("b", "D", ["s_b.SE", "s_b.SI", "succ_b.SI"])], ["a", "c"],
     )
+
+
+def test_same_top_graphs_cannot_relieve_a_replaced_scan_reader(tmp_path):
+    selection = project(tmp_path, graph(SCAN, False), graph(SCAN, True))
+    simulated = [
+        ("sdff_inverted_select" if name == "succ_b" else kind, name, conns)
+        for kind, name, conns in SCAN
+    ]
+    assert summary(bind(selection, simulated))[1] == ["b"]
+
+
+def test_same_top_graphs_cannot_relieve_a_chain_with_rewired_capture_clock(tmp_path):
+    selection = project(tmp_path, graph(SCAN, False), graph(SCAN, True))
+    simulated = copy.deepcopy(SCAN)
+    second_stage = next(conns for _, name, conns in simulated if name == "t_b")
+    second_stage["CLK"] = "x"
+    assert summary(bind(selection, simulated))[1] == ["b"]
 
 
 def test_a_scan_pin_read_in_both_graphs_stays_unbound(tmp_path):

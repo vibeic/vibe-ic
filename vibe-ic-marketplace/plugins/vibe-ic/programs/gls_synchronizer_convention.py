@@ -408,7 +408,9 @@ def _graph_at(path: str, stamp: Tuple[int, int]) -> Dict[str, object]:
                     if direction == "input":
                         select = tuple(cell["connections"].get("S", ())) if cell["type"] == "$_MUX_" else ()
                         read_arcs[owner, bit].add((port, select))
-    return {"path": path, "top": top, "ports": module["ports"], "pins": pins,
+    masters = {name: cell["attributes"]["module"] for name, cell in module["cells"].items()
+               if cell["type"] == "$scopeinfo" and cell.get("attributes", {}).get("module")}
+    return {"path": path, "top": top, "ports": module["ports"], "pins": pins, "masters": masters,
             "nets": {name: net["bits"] for name, net in module["netnames"].items()},
             "readers": dict(readers), "drivers": dict(drivers), "read_arcs": dict(read_arcs),
             "port_bits": {bit for port in module["ports"].values() for bit in port["bits"]}}
@@ -504,6 +506,16 @@ def _overlay_bind(record, mode, graphs, netlist_text, netlist_path, models) -> O
             set_aside.add((first, pin))
     if not set_aside:
         return None
+    # The cut must describe the simulated cells, not a same-named scan
+    # successor with different semantics or a pair with a different clock.
+    masters = {_plain(m[2]): m[1] for m in _INSTANCE_RE.finditer(source)}
+    affected = {first, second} | {name for name, _ in set_aside}
+    if any(g["masters"].get(name) != masters[name] for g in (untied, tied) for name in affected):
+        return None
+    for name in (first, second):
+        if any(untied["nets"].get(non_supply_net) != untied["pins"].get((name, pin), ())
+               for pin, non_supply_net in cells[name].items() if non_supply_net not in _SUPPLIES):
+            return None
     # A missing functional reader alone does not prove that its input was
     # disabled by the scan mode. Confirm how the original graph reads it.
     select = tuple(untied["ports"][mode["pin"]]["bits"])
