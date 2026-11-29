@@ -12666,6 +12666,45 @@ def _infer_pin_function(pin_name: str,
     return "see datasheet"
 
 
+_PACKAGE_LINE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:(proposed|selected)\s+)?package(?: type)?\s*:\s*"
+    r"(?:(\d+)[ -]lead\s+)?(QFN|QFP|SOIC|TSOP|BGA|WLCSP)\b(.*)", re.I)
+
+
+def _declared_package_details(extracted):
+    statements = []
+    pad_counts = set()
+    for fname, text in extracted.items():
+        lines = text.splitlines()
+        fenced = _v455_fenced(lines)
+        for line_no, line in enumerate(lines, 1):
+            if fenced[line_no - 1]:
+                continue
+            if match := _PACKAGE_LINE.match(line):
+                row = {"package_type": match[3].upper(),
+                       "evidence": f"input/docs/{fname}:line {line_no}"}
+                if match[1]:
+                    row["status"] = match[1].lower()
+                leads = re.search(r"\b(\d+)\s+leads?\b", match[4], re.I)
+                count = match[2] or (leads[1] if leads else None)
+                if count:
+                    row["pin_count"] = int(count)
+                body = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:×|x)\s*"
+                                 r"(\d+(?:\.\d+)?)\s*mm\b", match[4], re.I)
+                if body:
+                    row["body_dimensions_mm"] = [float(body[1]), float(body[2])]
+                statements.append(row)
+            if count := re.search(r"\b(?:(\d+)\s+die pads?\b|die pad count\s*:\s*(\d+)\b)", line, re.I):
+                pad_counts.add(int(count[1] or count[2]))
+    selected = [row for row in statements if row.get("status") != "proposed"] or statements
+    if not selected:
+        return {}
+    details = selected[0]
+    if len(pad_counts) == 1:
+        details["die_pad_count"] = next(iter(pad_counts))
+    return details
+
+
 def _infer_package(extracted: dict) -> str:
     concat = " ".join(extracted.values()).lower()
     for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp"):
@@ -23828,7 +23867,8 @@ def gen_l1_datasheet(project: Path,
     else:
         package_info = {"package_type": inferred_pkg,
                         "pin_count": len(declared_pads or pins),
-                        "evidence": "input/docs/"}
+                        "evidence": "input/docs/",
+                        **_declared_package_details(extracted)}
 
     # v1.6.105 — for #37. Drop the "see datasheet" placeholder string
     # for L1.ordering_info.vendor. Same null+flag pattern as #15 / #19.

@@ -596,3 +596,22 @@ def test_upper_bound_only_clock_does_not_gain_a_lower_bound(tmp_path):
     assert host["freq_high_mhz"] == 3
     assert host["freq_low_mhz"] is None
     assert "freq_nominal_mhz" not in host
+
+
+def test_declared_package_leads_and_die_pads_are_independent(tmp_path):
+    spec = PAD_TABLE + """
+## Package
+Proposed package: QFN with 24 leads and a 5 × 4 mm body.
+The die has 29 die pads.
+"""
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, spec)
+    package = doc["package_info"]
+    assert (package["package_type"], package["pin_count"], package["die_pad_count"]) == (
+        "QFN", 24, 29)
+    assert package["body_dimensions_mm"] == [5, 4]
+    assert package["status"] == "proposed"
+
+
+def test_package_free_macro_does_not_gain_package_from_ports(tmp_path):
+    doc = _emit(tmp_path, producer.gen_l1_datasheet, PAD_TABLE)
+    assert doc["package_info"] is None

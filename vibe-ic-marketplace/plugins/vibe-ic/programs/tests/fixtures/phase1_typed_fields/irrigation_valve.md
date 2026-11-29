@@ -160,3 +160,8 @@ Primary clock is 48 MHz.
 | clk_host | up to 3 MHz | host SCLK pad |
 | clk_meter | nominal 12 MHz; 10–14 MHz; duty 45–55% | internal oscillator |
 | clk_valve | 250 kHz | internal oscillator |
+
+## Package
+
+Proposed package: QFN with 24 leads and a 5 × 4 mm body.
+The die has 29 die pads.
