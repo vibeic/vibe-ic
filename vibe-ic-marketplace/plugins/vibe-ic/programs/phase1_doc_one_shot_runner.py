@@ -28769,6 +28769,48 @@ def _bind_register_slice_codes(registers, extracted):
             fields[0]["enumeration_default"] = default
 
 
+def _bind_named_field_rules(registers, extracted):
+    declarations = {}
+    roles = {"reset": "reset_value", "write rule": "write_rule", "apply": "apply_boundary"}
+    for source, text in extracted.items():
+        for start, end, register, field in _l4_encoding_heading_scopes(text):
+            lines = text[start:end].splitlines(keepends=True)
+            fenced = _v455_fenced(lines)
+            offset = start
+            for index, raw in enumerate(lines):
+                match = re.fullmatch(
+                    r"\s*[-*]\s+(Reset|Write rule|Apply)\s*:\s*(.+?)\s*", raw, re.I)
+                if match and not fenced[index] and _issue3234_position_is_current(text, offset):
+                    key = (register.casefold(), field.casefold(), roles[match[1].lower()])
+                    declarations.setdefault(key, []).append({
+                        "value": match[2], "source": source, "line": text.count("\n", 0, offset) + 1})
+                offset += len(raw)
+    registers_by_name = {}
+    for register in registers:
+        registers_by_name.setdefault(str(register.get("name") or "").casefold(), []).append(register)
+    for (register, field, role), claims in declarations.items():
+        owners = registers_by_name.get(register, [])
+        if len(owners) != 1:
+            continue
+        fields = [item for item in owners[0].get("fields") or []
+                  if str(item.get("field_name") or "").casefold() == field
+                  and item.get("role") != "reserved"]
+        if len(fields) != 1:
+            continue
+        target = fields[0]
+        values = {claim["value"] for claim in claims}
+        if role == "reset_value":
+            width = _v1_6_512_field_width(target)
+            values = {_v1_6_482_normalize_reset_value(value.strip("`")) for value in values}
+            if not width or None in values or any(int(value, 16).bit_length() > width for value in values):
+                continue
+        if len(values) == 1 and target.get(role) in (None, "", "unspecified"):
+            target[role] = next(iter(values))
+            target[f"{role}_evidence"] = claims
+        elif len(values) > 1:
+            target[f"{role}_conflicts"] = claims
+
+
 def _v1_6_512_lift_field_encoding(
         field: Dict[str, Any],
         window_text: str) -> int:
@@ -36892,6 +36934,7 @@ def gen_l4_regmap(project: Path,
     # canonical value list. Chip-AGNOSTIC.
     if isinstance(_registers_list, list):
         _bind_register_slice_codes(_registers_list, extracted)
+        _bind_named_field_rules(_registers_list, extracted)
         _v1_6_512_encoding_lifted = (
             _v1_6_512_lift_encoding_for_registers(
                 _registers_list, extracted))

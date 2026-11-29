@@ -948,3 +948,19 @@ def test_register_detail_rows_use_own_reset_instead_of_adjacent_message(tmp_path
     assert {claim["value"] for claim in regs["PANEL_ERRORS"]["reset_value_conflicts"]} == {
         "0x4", "0x6",
     }
+
+
+def test_named_safety_fields_keep_individual_reset_and_delayed_apply(tmp_path):
+    spec = (Path(__file__).parent / "fixtures/phase1_typed_fields/greenhouse_panel.md").read_text()
+    doc = _emit(tmp_path, producer.gen_l4_regmap, spec)
+    regs = {reg["name"]: {field["field_name"]: field for field in reg["fields"]}
+            for reg in doc["registers"] if reg.get("fields")}
+    ceiling = regs["LAMP_LIMIT"]["CEILING"]
+    lock = regs["LAMP_LIMIT"]["LOCK"]
+    assert ceiling["reset_value"] == "0x48"
+    assert ceiling["write_rule"] == "New ceiling can only decrease."
+    assert ceiling["apply_boundary"] == "Before the next latch pulse."
+    assert lock["reset_value"] == "0x0"
+    assert lock["write_rule"] == "Once set, freezes both limit fields until reset."
+    assert "write_rule" not in regs["LAMP_SHADOW"]["CEILING"]
+    assert not regs["LAMP_SHADOW"]["CEILING"].get("reset_value")

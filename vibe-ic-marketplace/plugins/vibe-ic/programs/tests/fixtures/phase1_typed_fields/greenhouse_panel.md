@@ -147,3 +147,21 @@ Reset value: 0x5A.
 VENT_ATTEMPTS reset value: 0x2.
 PANEL_ERRORS reset value: 0x4.
 PANEL_ERRORS reset value: 0x6.
+
+## Protection registers
+
+| Address | Name | Access | Fields |
+| --- | --- | --- | --- |
+| 0xA0 | LAMP_LIMIT | RW | [7:0] CEILING; bit 8 LOCK |
+| 0xA4 | LAMP_SHADOW | RW | [7:0] CEILING |
+
+### LAMP_LIMIT.CEILING
+
+- Reset: 72
+- Write rule: New ceiling can only decrease.
+- Apply: Before the next latch pulse.
+
+### LAMP_LIMIT.LOCK
+
+- Reset: 0
+- Write rule: Once set, freezes both limit fields until reset.
