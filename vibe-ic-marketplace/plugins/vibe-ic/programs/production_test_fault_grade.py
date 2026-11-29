@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -546,7 +547,7 @@ def _behaviourless_modules(model_texts):
 
 
 def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source, facts, directory, flags,
-                         netlist, iverilog, run, bench_run, *, timed=False):
+                         netlist, iverilog, run, bench_run, *, timed=False, range_header=False):
     """Switch `bench_run` to the parallel scan-load bench when it applies and its fault-free run
     matches every compare it makes; the fault_simulation record either way."""
     controls, shift_value = parallel_scan["controls"], parallel_scan["shift_value"]
@@ -563,6 +564,8 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         parallel = parallel_bench(source, plan, nets, directory / "events.hex")
     except (ValueError, KeyError) as exc:
         return {"mode": "serial", "why": f"parallel scan load not applicable: {exc}"}
+    if range_header:
+        parallel = _with_fault_range_header(parallel, '$size(p_load)')
     tb = directory / "parallel_fault_grade_tb.v"
     tb.write_text(parallel)
     finish_site = f"{tb}:{parallel.splitlines().index('$finish;') + 1}"
@@ -1123,8 +1126,23 @@ def functional_parametric_frames(traces, ports, sdc_text, clocks_s, plan):
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
+_RANGE_RE = re.compile(r"^FAULT_RANGE (-?\d+) (-?\d+) ([1-9]\d*) ([1-9]\d*)$", re.M)
 _VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf error)\b|warning\b[^\n]*\$readmem[hb]\b)",
                            re.I | re.M)
+
+
+def _with_fault_range_header(source, patterns):
+    last = 'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;'
+    header = ('$display("FAULT_RANGE %0d %0d %0d %0d", '
+              f'fault_first, fault_last, {patterns}, $size(events));')
+    return source.replace(last, last + "\n" + header, 1)
+
+
+def _fault_range_header(transcript, span):
+    headers = _RANGE_RE.findall(transcript)
+    if len(headers) != 1 or tuple(map(int, headers[0][:2])) != tuple(span):
+        raise ValueError("Missing or invalid native Icarus fault range.")
+    return headers[0][2:]
 
 
 def _completed_vvp_records(process, span, finish):
@@ -1233,7 +1251,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None):
+          fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1253,8 +1271,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     level that shifts}) grades the faults with the scan state set directly (parallel_bench),
     pattern by pattern, after the serial program's own fault-free replay has passed: only where
     every state element is a scan cell, the chain is a buffer path and the parallel fault-free
-    run matches every compare it makes. Otherwise the serial program grades every fault."""
+    run matches every compare it makes. Otherwise the serial program grades every fault.
+
+    `prepare_shards` is the reference job's span count. Prepare the exact
+    native bench and qualify its controls for later execution of those spans.
+    The default grades and reduces all spans in this call.
+    """
     directory = Path(directory)
+    if prepare_shards is not None:
+        if prepare_shards < 1 or golden_only:
+            raise ValueError("Fault sharding requires a positive span count and fault grading.")
+        directory = directory.resolve()
+        (directory / "fault_shards.json").unlink(missing_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
     text = Path(netlist).read_text()
@@ -1324,9 +1352,12 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         except (OSError, ValueError) as exc:
             return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
         plusargs = ["-sdf-info", f"+FLOW_SDF={sdf_file}", f"+FLOW_SDF_MTM={sdf['mtm']}"]
+    # The serial bench treats the entire tester program as one pattern.
+    # Keep the unmodified source for deriving the parallel scan bench.
+    serial_source = _with_fault_range_header(source, '1') if prepare_shards is not None else source
     tb = directory / "production_fault_grade_tb.v"
-    tb.write_text(source)
-    finish_site = f"{tb}:{source.splitlines().index('$finish;') + 1}"
+    tb.write_text(serial_source)
+    finish_site = f"{tb}:{serial_source.splitlines().index('$finish;') + 1}"
     finish = re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)")
     binary = directory / "grade.vvp"
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
@@ -1376,15 +1407,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     binding = None
 
     def run(span, bench):
-        first, last = span
-        for attempt in (1, 2):
-            process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
-                                      f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-            (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
-            if process.returncode >= 0:
-                break
-            # The simulator died by a signal: run the same span once more, and keep the record.
-            crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
+        process = _run_vvp_span(vvp, directory, span, bench, plusargs, crashes)
         if split_checks and span == (-1, -1) and bench["prefix"] == "parallel":
             transcript = process.stdout + process.stderr
             parallel_skipped = bench["skipped"]
@@ -1413,7 +1436,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         def prepare_parallel():
             return _parallel_scan_bench(
                 parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
-                iverilog, lambda span: run(span, parallel_run), parallel_run, timed=bool(sdf))
+                iverilog, lambda span: run(span, parallel_run), parallel_run,
+                timed=bool(sdf), range_header=prepare_shards is not None)
 
         # The two controls use separate simulator processes and native logs.
         # Do not run any fault spans until the serial control has passed.
@@ -1490,23 +1514,47 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
     print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)
     total = 2 * len(sites)
-    step = max(1, -(-total // max(1, jobs)))
+    span_count = jobs if prepare_shards is None else prepare_shards
+    step = max(1, -(-total // max(1, span_count)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
     if fresh:
         spans = [(fault, fault) for fault in range(total)]
-    results = {}
-    exits = []
+    if prepare_shards is not None:
+        _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
+        report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
+        return report
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for code, found in pool.map(lambda span: run(span, bench_run), spans):
-            # A fresh replay stops at its first hard mismatch; a fault it did not detect ran every compare.
-            if any((checks == "0" or int(misses) > int(checks)
-                    or (fresh and (int(checks) > int(golden[0][5]) if hard0 == "1" else checks != golden[0][5]))
-                    or (hard0 == hard1 == "1" and (int(misses) == 0 or not 1 <= int(row) <= facts["rows"])))
-                   for _, hard0, hard1, _, row, checks, misses in found):
-                found = []
-            exits.append(code)
-            for fault, hard0, hard1, soft, row, _checks, _miss in found:
-                results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
+        return _fault_report(report, sites, facts, golden[0][5], fresh, spans,
+                             pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, binary)
+
+
+def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
+    first, last = span
+    for attempt in (1, 2):
+        process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
+                                  f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
+        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        if process.returncode >= 0:
+            break
+        # Retry the same span once after a signal.
+        crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
+    return process
+
+
+def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, crashes, vvp, binary):
+    model, total = report["model"], report["faults"]
+    unmodeled = report.get("not_modeled_sites", [])
+    results, exits = {}, []
+    for code, found in records:
+        # A fresh replay stops at its first hard mismatch; a fault it did not detect ran every compare.
+        if any((checks == "0" or int(misses) > int(checks)
+                or (fresh and (int(checks) > int(golden_checks) if hard0 == "1" else checks != golden_checks))
+                or (hard0 == hard1 == "1" and (int(misses) == 0 or not 1 <= int(row) <= facts["rows"])))
+               for _, hard0, hard1, _, row, checks, misses in found):
+            found = []
+        exits.append(code)
+        for fault, hard0, hard1, soft, row, _checks, _miss in found:
+            results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     missing = [fault for fault in range(total) if fault not in results]
     if missing:
         failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
@@ -1561,6 +1609,106 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         "classes": classes,
     })
     return report
+
+
+def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, facts, crashes):
+    # The compiled bench has absolute table paths. Mount this directory at
+    # the same path on every worker. Never recompile or change process spans.
+    paths = [Path(bench["binary"])]
+    if bench["prefix"] == "parallel":
+        paths += [directory / name for name in ("p_load.hex", "p_exp.hex", "p_mask.hex", "p_in.hex", "p_known.hex",
+                                                "p_rows.hex", "parallel_events.hex", "parallel_events.waits")]
+    else:
+        paths += [directory / "events.hex", directory / "events.waits"]
+    paths += [Path(arg.split("=", 1)[1]) for arg in plusargs if arg.startswith("+FLOW_SDF=")]
+    times = directory / "fault_row_times.bin"
+    with times.open("wb") as stream:
+        array("q", facts["times_ps"]).tofile(stream)
+    paths.append(times)
+    plan = {
+        "files": list(map(str, sorted(paths))),
+        "bench": {"binary": str(bench["binary"]), "prefix": bench["prefix"], "finish": bench["finish"].pattern},
+        "plusargs": plusargs, "spans": spans, "report": report, "sites": sites,
+        "facts": {key: facts[key] for key in ("rows", "preload_cycles", "readback_strobes")},
+        "crashes": crashes,
+    }
+    pending = directory / "fault_shards.json.part"
+    pending.write_text(json.dumps(plan) + "\n")
+    pending.replace(directory / "fault_shards.json")
+
+
+def _fault_shard_plan(directory):
+    return json.loads((Path(directory) / "fault_shards.json").read_text())
+
+
+def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
+    """Run an inclusive range of complete prepared simulator spans."""
+    plan = _fault_shard_plan(directory)
+    spans = [span for span in plan["spans"] if first <= span[0] and span[1] <= last]
+    if not spans or spans[0][0] != first or spans[-1][1] != last:
+        raise ValueError("The range must begin and end on prepared simulator span boundaries.")
+    output = Path(output)
+    bench = dict(plan["bench"])
+    finish = re.compile(bench["finish"])
+
+    def run(span):
+        crashes = []
+        process = _run_vvp_span(vvp, output.parent, span, bench, plan["plusargs"], crashes)
+        records = _completed_vvp_records(process, span, finish)
+        headers = [match[0] for match in _RANGE_RE.finditer(process.stdout)]
+        if records:
+            _fault_range_header(process.stdout, span)
+        return {"span": span, "exit": process.returncode, "crashes": crashes,
+                "header": "\n".join(headers),
+                "records": ["FAULT_GRADE " + " ".join(record) for record in records]}
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        spans = list(pool.map(run, spans))
+    pending = output.with_suffix(output.suffix + ".part")
+    pending.write_text(json.dumps({"spans": spans}) + "\n")
+    pending.replace(output)
+    return all(span["records"] for span in spans)
+
+
+def merge_fault_shards(directory, outputs, *, vvp="vvp"):
+    """Reduce the entire native fault population with the normal grader."""
+    try:
+        directory = Path(directory)
+        plan = _fault_shard_plan(directory)
+        serial = (directory / "vvp_-1_-1.log").read_text()
+        prefix = plan["bench"]["prefix"]
+        control = serial if prefix == "vvp" else (directory / f"{prefix}_-1_-1.log").read_text()
+        dimensions = _fault_range_header(control, (-1, -1))
+        golden, = _GRADE_RE.findall(serial)
+        expected = {tuple(span) for span in plan["spans"]}
+        found = {}
+        for path in outputs:
+            shard = json.loads(Path(path).read_text())
+            for span in shard["spans"]:
+                key = tuple(span["span"])
+                if key not in expected or key in found:
+                    raise ValueError("Unexpected or duplicate Icarus fault span.")
+                if _fault_range_header(span["header"], key) != dimensions:
+                    raise ValueError("Icarus fault range pattern or row count differs from the control.")
+                records = [_GRADE_RE.fullmatch(line) for line in span["records"]]
+                first, last = key
+                if (span["exit"] != 0 or len(records) != last - first + 1
+                        or any(not match or match[1] != str(fault) for fault, match in enumerate(records, first))):
+                    raise ValueError("Invalid or incomplete Icarus fault output.")
+                found[key] = (0, [match.groups() for match in records], span["crashes"])
+        if found.keys() != expected:
+            raise ValueError("Missing Icarus fault spans.")
+        times = array("q")
+        times.frombytes((directory / "fault_row_times.bin").read_bytes())
+        spans = [tuple(span) for span in plan["spans"]]
+        crashes = plan["crashes"] + [crash for span in spans for crash in found[span][2]]
+        report = plan["report"]
+        return _fault_report(report, plan["sites"], {**plan["facts"], "times_ps": times},
+                             golden[5], report.get("fresh_replay", False), spans,
+                             (found[span][:2] for span in spans), crashes, vvp,
+                             directory / "grade.vvp")
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        return {"tool": "Icarus Verilog", "status": "NOT_MEASURED", "detail": str(exc)}
 
 
 def liberty_logic(liberty_paths):
