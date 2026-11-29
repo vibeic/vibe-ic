@@ -86,7 +86,7 @@ def test_dispatch_preserves_lengths_and_no_reply(tmp_path):
     source = """Command table
 01 1 0 21 WRITE_WORD
 01 1 0 FE DEBUG
-""" + DISPATCH + """| 0x21 | active | 04 | 0 | no reply |
+""" + DISPATCH + """| 0x21 | active | 4 | 0 | no reply |
 | 0xFE | reserved | 1 | 0 | |
 """
     docs = {"command_protocol.txt": source}
@@ -149,7 +149,7 @@ def test_prohibited_crc_table_values_remain_source_text():
 | CRC Parameter | Value | Status | Description |
 |---|---|---|---|
 | Final XOR | 0xFFFF | forbidden | |
-| Forward Polynomial | 0x1021 | | Do not use this value |
+| Forward Polynomial | 0x1021 | prohibited | Do not use this value |
 | Reflected Polynomial | 0xA001 | active | Approved polynomial |
 """
     crc, dispatch, reserved = producer._declared_crc_dispatch({"spec.md": text})
@@ -168,14 +168,24 @@ def test_crc_dispatch_requires_closed_visible_tables_with_valid_cells(text):
     assert producer._declared_crc_dispatch({"spec.md": text}) == ({}, {}, {})
 
 
-def test_crc_description_without_typed_status_leaves_rows_as_source_text():
-    text = """| CRC Parameter | Value | Description |
-|---|---|---|
-| Final XOR | 0xFFFF | Legacy value. This value must not be used. |
-| Forward Polynomial | 0x1021 | Approved polynomial. |
-"""
+@pytest.mark.parametrize("description", ["", "Approved value.", "Do not use this value."])
+def test_crc_description_without_status_is_inert(description):
+    text = "| CRC Parameter | Value | Description |\n|---|---|---|\n"
+    text += f"| Final XOR | 0xA5 | {description} |\n"
     crc, _, _ = producer._declared_crc_dispatch({"spec.md": text})
-    assert not crc
+    claim, = crc["xorout_hex"]
+    assert claim["value"] == "0xA5"
+
+
+@pytest.mark.parametrize("length, policy", [
+    ("garbage", ""), ("02", ""), ("2", "maybe later"),
+])
+def test_invalid_reserved_dispatch_does_not_exclude(length, policy):
+    text = DISPATCH + "| 0x21 | active | 2 | | |\n"
+    text += f"| 0x21 | reserved | {length} | | {policy} |\n"
+    _, dispatch, reserved = producer._declared_crc_dispatch({"spec.md": text})
+    assert dispatch["0x21"][0]["rx_len"] == 2
+    assert not reserved
 
 
 def test_dispatch_request_length_accepts_large_values_and_rejects_zero():

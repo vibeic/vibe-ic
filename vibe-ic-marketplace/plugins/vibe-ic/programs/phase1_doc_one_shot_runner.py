@@ -26554,7 +26554,7 @@ _CRC_PARAMETER_COLUMNS = {
     "final xor": "xorout_hex",
     "xorout": "xorout_hex",
 }
-_DISPATCH_UINT = re.compile(r"([0-9]+)(?:\s+bytes?)?", re.I)
+_DISPATCH_UINT = re.compile(r"(0|[1-9][0-9]*)(?:\s+bytes?)?", re.I)
 _DISPATCH_EXCLUDED = {"reserved", "unused", "nc", "disabled", "forbidden", "prohibited"}
 _DISPATCH_OPCODE = re.compile(r"0x[0-9a-f]{1,2}", re.I)
 _CRC_COLUMNS = {"crc parameter", "value", "status", "description"}
@@ -26567,7 +26567,7 @@ _DISPATCH_ROLES = {
 }
 
 
-def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
+def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
     from _phase1_table_scanner import iter_pipe_tables
     from _phase1_typed_cell import typed_cell
 
@@ -26582,8 +26582,8 @@ def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
             if not (crc_table or dispatch_table):
                 continue
             for line, quote, cells in rows:
-                if crc_table and "description" in columns and crc_description_rows is not None:
-                    crc_description_rows.setdefault(filename, set()).add(line)
+                if crc_table and crc_table_rows is not None:
+                    crc_table_rows.setdefault(filename, set()).add(line)
                 roles = {}
                 for name, cell in zip(header, cells):
                     if name != "description":
@@ -26613,7 +26613,7 @@ def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
                 status = row.get("status", "").lower()
                 if (crc_table and field
                         and (status in {"active", "required", "supported"}
-                             or not (original.get("status") or "description" in columns))):
+                             or not original.get("status"))):
                     if field == "width_bits":
                         width = re.fullmatch(r"([1-9][0-9]*)\s+bits?", value, re.I)
                         if width:
@@ -26628,11 +26628,8 @@ def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
                     continue
                 key = f"0x{int(code, 16):02X}"
                 status = row.get("dispatch status", row.get("status", "")).lower()
-                if "reserved opcode" in row or status in _DISPATCH_EXCLUDED:
-                    reserved.setdefault(key, []).append(source)
-                    continue
                 if (original.get("dispatch status", original.get("status"))
-                        and status not in {"active", "required", "supported"}):
+                        and status not in {"active", "required", "supported"} | _DISPATCH_EXCLUDED):
                     continue
                 for field, names in (
                     ("rx_len", ("rx length", "request length")),
@@ -26654,6 +26651,9 @@ def _declared_crc_dispatch(extracted, *, crc_description_rows=None):
                 else:
                     policy = row.get("reply policy", "").lower()
                     if original.get("reply policy") and policy not in {"none", "no reply", "no response"}:
+                        continue
+                    if "reserved opcode" in row or status in _DISPATCH_EXCLUDED:
+                        reserved.setdefault(key, []).append(source)
                         continue
                     if policy:
                         if claim.get("tx_len", 0):
@@ -27192,13 +27192,12 @@ def gen_l3_cmd_protocol(project: Path,
                             "opcode/Mnemonic)",
                     })
 
-    crc_description_rows = {}
+    crc_table_rows = {}
     qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(
-        extracted, crc_description_rows=crc_description_rows)
+        extracted, crc_table_rows=crc_table_rows)
     legacy_crc_docs = dict(extracted)
-    for filename, rows in crc_description_rows.items():
-        # Structured rows have their own parser. Free-text descriptions in
-        # those rows must not supply values to the legacy prose reader.
+    for filename, rows in crc_table_rows.items():
+        # The table parser owns these rows, including when Description is absent.
         legacy_crc_docs[filename] = "\n".join(
             "" if line in rows else row
             for line, row in enumerate(extracted[filename].splitlines(), 1))
