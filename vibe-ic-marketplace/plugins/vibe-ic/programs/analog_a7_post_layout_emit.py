@@ -1130,7 +1130,7 @@ def run(project: Path, block: str, container: str, image: str,
         # The technology is read inside the image: it is the image's PDK.
         cp = ars._docker(container, f"cat {tech} "
                          f"$(sed -n 's/^ *include  *//p' {tech} | "
-                         f"sed 's#^#{tech.parent}/#; s#$#.tech#') 2>/dev/null")
+                         f"sed 's#^#{tech.parent}/#; s#$#.tech#') 2>/dev/null", timeout=None)
         if cp.returncode != 0 or not cp.stdout.strip():
             return _refuse(record, record_path, "A7_TECH_UNREADABLE",
                            f"{tech} could not be read in {container}",

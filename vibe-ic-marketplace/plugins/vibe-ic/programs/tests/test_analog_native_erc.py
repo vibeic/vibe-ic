@@ -128,9 +128,12 @@ def test_producer_consumes_native_bulk_evidence_and_retains_failure(tmp_path, mo
     bdir.mkdir(parents=True)
     gds = bdir / "neutral.gds"; gds.write_bytes(b"original layout")
     sources = {"/pdk/main.lvs": _source()}
-    monkeypatch.setattr(pv, "_docker_exec_raw", lambda *a, **k: (0, "[INFO] shell environment\nERC_SOURCE=" + json.dumps({"root": "/pdk/main.lvs", "files": sources}) + "\n", ""))
     def native(container, command, **kwargs):
         argv = shlex.split(command)
+        if argv[:2] == ["python3", "-c"]:
+            assert kwargs["marker"] == "ERC_SOURCE="
+            payload = json.dumps({"root": "/pdk/main.lvs", "files": sources})
+            return 0, "[INFO] shell environment\nERC_SOURCE=" + payload + "\n", ""
         fields = [argv[i+1] for i, a in enumerate(argv[:-1]) if a == "-rd"]
         output = Path(next(x.split("=", 1)[1] for x in fields if x.startswith("erc_json=")))
         output.write_text(json.dumps({"extracted_devices": 2, "mos_bodies": [{"metal_tied": True}]}))
