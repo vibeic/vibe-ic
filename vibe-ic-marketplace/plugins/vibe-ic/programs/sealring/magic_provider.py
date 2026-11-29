@@ -78,7 +78,7 @@ def main():
             geometry_source=os.environ.get('MAGIC_PROVIDER_GEOMETRY_SOURCE'),
             input_gds=str(src), input_gds_sha256=sha(src))
         p = subprocess.run(command, cwd=str(workspace), capture_output=True,
-                           text=True, timeout=3300)
+                           text=True)
         (workspace / 'stdout.log').write_text(p.stdout)
         (workspace / 'stderr.log').write_text(p.stderr)
         result.update(generator_rc=p.returncode, stdout=str(workspace/'stdout.log'),

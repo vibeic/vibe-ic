@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 #: Execution budget per solved net (all nets run concurrently); not a limit.
-SOLVER_SECONDS = 1200
 
 
 def spef_totals(path):
@@ -150,7 +149,7 @@ def correlate(cfg):
                'method': 'FasterCap Maxwell-matrix block of the net versus OpenRCX D_NET total per RC corner; '
                          'routing only, no cell internals; neighbor geometry clipped at the halo; no accuracy limit'}
     halo = int(round(cfg['halo_um'] / ly.dbu))
-    budget = cfg.get('timeout_seconds', SOLVER_SECONDS)
+    budget = cfg.get('timeout_seconds')
     running = {}
     for role, net in picks.items():
         if role not in cfg.get("roles", picks):
@@ -180,8 +179,9 @@ def correlate(cfg):
         stream = (out/f'{role}.log').open('w')
         running[role] = (subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
                                           cwd=out, start_new_session=True), stream, safe, time.time())
-    deadline, ended = time.time() + budget, {}
-    while len(ended) < len(running) and time.time() < deadline:
+    deadline = time.monotonic() + budget if budget is not None else None
+    ended = {}
+    while len(ended) < len(running) and (deadline is None or time.monotonic() < deadline):
         ended.update({role: time.time() for role, (process, *_) in running.items()
                       if role not in ended and process.poll() is not None})
         time.sleep(1)
