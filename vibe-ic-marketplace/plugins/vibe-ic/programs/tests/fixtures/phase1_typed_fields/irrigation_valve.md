@@ -174,3 +174,8 @@ The zone_queue implementation is latch-based with a registered read and a read l
 ```verilog
 reg [11:0] zone_queue [0:15];
 ```
+
+## Reset timing
+
+RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_valve and clk_host with 2 stages.
+RESET_N minimum pulse width: 14 ns.

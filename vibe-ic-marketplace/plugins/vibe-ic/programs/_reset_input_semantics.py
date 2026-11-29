@@ -99,6 +99,56 @@ def phase_declarations(text):
                'polarity': polarity if polarity in ('active_low', 'active_high') else 'unknown',
                'line': number, 'quote': raw.strip()}
 
+    yield from _prose_domain_declarations(text)
+
+
+def _prose_domain_declarations(text):
+    """A named reset clause may give separate assertion and domain release."""
+    from _prose_polarity import is_denied
+
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = current_clause(raw)
+        header = re.match(r"^\s*`?([A-Za-z_]\w*)`?\s*:\s*", line)
+        polarity = _POLARITY.search(line)
+        if not (header and polarity and re.search(r"\breset\b", line, re.I)
+                and not is_denied(line, ignore_bracketed=False)):
+            continue
+        facts = list(_prose_phases(line))
+        assertions = {fact["mode"] for fact in facts if fact["phase"] == "assertion"}
+        releases = [fact for fact in facts if fact["phase"] == "release" and fact["clocks"]]
+        if len(assertions) != 1 or not releases:
+            continue
+        for fact in releases:
+            stages = set(fact["stages"])
+            for clock in sorted(fact["clocks"]):
+                yield {"reset": header[1].lower(), "clock": clock,
+                       "assertion": next(iter(assertions)), "release": fact["mode"],
+                       "release_clock": clock,
+                       "release_stages": next(iter(stages)) if len(stages) == 1 else "unknown",
+                       "deassertion_guard_ns": "unknown",
+                       "polarity": "active_" + polarity[1].lower(),
+                       "line": number, "quote": raw.strip()}
+
+
+def _minimum_reset_pulse(name, extracted):
+    pulse = re.compile(
+        r"^\s*`?" + re.escape(name) + r"`?\s+(?:minimum|min\.)\s+"
+        r"(?:reset\s+)?pulse(?: width)?\s*[:=]\s*(\d+(?:\.\d+)?)\s*(ps|ns|us|µs|ms)\b",
+        re.I)
+    scale = {"ps": 0.001, "ns": 1, "us": 1000, "µs": 1000, "ms": 1000000}
+    claims = []
+    for source, text in extracted.items():
+        for number, raw in enumerate(text.splitlines(), 1):
+            if match := pulse.match(current_clause(raw)):
+                value = float(match[1]) * scale[match[2].lower()]
+                if 0 < value < float("inf"):
+                    claims.append((value, {"file": source, "line": number, "quote": raw.strip()}))
+    values = {value for value, _ in claims}
+    if len(values) == 1:
+        return {"minimum_pulse_width_ns": next(iter(values)),
+                "minimum_pulse_width_basis": [basis for _, basis in claims]}
+    return {}
+
 
 def reset_domain_bindings(name, extracted):
     """Merge the same explicit domain declaration without choosing a conflict."""
@@ -109,8 +159,9 @@ def reset_domain_bindings(name, extracted):
             if row['reset'] == name:
                 groups.setdefault(row['clock'], []).append((source, source_sha256, row))
     result = []
+    pulse = _minimum_reset_pulse(name, extracted) if groups else {}
     for clock, rows in groups.items():
-        binding = {'clock': clock}
+        binding = {'clock': clock, **pulse}
         for field in ('assertion', 'release', 'release_clock', 'release_stages',
                       'deassertion_guard_ns', 'polarity'):
             values = {row[field] for _, _, row in rows}

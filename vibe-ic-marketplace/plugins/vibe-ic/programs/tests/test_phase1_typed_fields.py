@@ -646,3 +646,49 @@ def test_disagreeing_memory_geometry_is_still_unresolved(tmp_path):
     memory = next(row for row in doc["memories"] if row["name"] == "zone_queue")
     assert memory["geometry_status"] == "SOURCE_CONFLICT"
     assert (memory["depth"], memory["width"]) == (None, None)
+
+
+RESET_LIFECYCLE = """
+# Greenhouse timer
+
+**Chip name:** `GREENHOUSE_TIMER`
+
+## Ports
+
+| Pad | Direction | State in reset | Purpose |
+| --- | --- | --- | --- |
+| RESET_N | Input | Low | Reset |
+| SCLK | Input | Low | Host clock |
+
+## Reset timing
+
+RESET_N: active-low reset, asynchronous assertion, synchronous release to clk_valve and clk_host with 2 stages.
+RESET_N minimum pulse width: 14 ns.
+"""
+
+
+def _emit_reset(tmp_path, text):
+    _emit(tmp_path, producer.gen_l1_datasheet, text)
+    extracted = {"spec.md": text}
+    doc = json.loads(producer.gen_l9_integration_spec(tmp_path, extracted, {}).path.read_text())
+    producer._v1_6_369_emit_reset_domains(doc, extracted)
+    return doc
+
+
+def test_reset_lifecycle_preserves_asymmetric_domain_phases_and_pulse_width(tmp_path):
+    doc = _emit_reset(tmp_path, RESET_LIFECYCLE)
+    reset, = doc["reset_domains"]
+    assert (reset["polarity"], reset["sync"]) == ("active_low", "asynchronous")
+    assert {row["clock"] for row in reset["domain_bindings"]} == {"clk_host", "clk_valve"}
+    for row in reset["domain_bindings"]:
+        assert (row["assertion"], row["release"], row["release_clock"]) == (
+            "asynchronous", "synchronous", row["clock"])
+        assert row["minimum_pulse_width_ns"] == 14
+
+
+def test_reset_contradiction_does_not_select_one_assertion_mode(tmp_path):
+    text = RESET_LIFECYCLE + "\nRESET_N has synchronous assertion.\n"
+    doc = _emit_reset(tmp_path, text)
+    reset, = doc["reset_domains"]
+    assert reset["sync"] == "unknown"
+    assert all(row["assertion"] == "unknown" for row in reset["domain_bindings"])
