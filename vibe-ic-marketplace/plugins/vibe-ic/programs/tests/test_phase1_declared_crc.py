@@ -142,3 +142,17 @@ def test_table_crc_does_not_claim_unspecified_wire_behavior(tmp_path):
     assert crc.get("xorout_hex") is None
     assert crc.get("residue_check_hex") is None
     assert crc.get("reset_at_break") is None
+
+
+def test_prohibited_crc_table_values_remain_source_text():
+    text = """
+| CRC Parameter | Value | Status | Description |
+|---|---|---|---|
+| Final XOR | 0xFFFF | forbidden | |
+| Forward Polynomial | 0x1021 | | Do not use this value |
+| Reflected Polynomial | 0xA001 | active | Approved polynomial |
+"""
+    crc, dispatch, reserved = producer._declared_crc_dispatch({"spec.md": text})
+    assert set(crc) == {"polynomial_reflected_hex"}
+    assert not dispatch
+    assert not reserved
