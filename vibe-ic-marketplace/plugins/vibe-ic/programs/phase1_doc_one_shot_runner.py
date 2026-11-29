@@ -26599,7 +26599,7 @@ def _crc_dispatch_cell(role, raw, crc_fields):
     return None
 
 
-def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
+def _declared_crc_dispatch(extracted, *, crc_dispatch_table_rows=None):
     from _phase1_table_scanner import iter_pipe_tables
     from _phase1_typed_cell import typed_cell
 
@@ -26615,8 +26615,8 @@ def _declared_crc_dispatch(extracted, *, crc_table_rows=None):
                 continue
             required = {"crc parameter", "value"} if crc_table else {"opcode"}
             for line, quote, cells in rows:
-                if crc_table and crc_table_rows is not None:
-                    crc_table_rows.setdefault(filename, set()).add(line)
+                if crc_dispatch_table_rows is not None:
+                    crc_dispatch_table_rows.setdefault(filename, set()).add(line)
                 roles = {}
                 for name, cell in zip(header, cells):
                     if name != "description":
@@ -27191,12 +27191,12 @@ def gen_l3_cmd_protocol(project: Path,
                             "opcode/Mnemonic)",
                     })
 
-    crc_table_rows = {}
+    crc_dispatch_table_rows = {}
     qualified, dispatch_claims, reserved_dispatch = _declared_crc_dispatch(
-        extracted, crc_table_rows=crc_table_rows)
+        extracted, crc_dispatch_table_rows=crc_dispatch_table_rows)
     legacy_crc_docs = dict(extracted)
-    for filename, rows in crc_table_rows.items():
-        # The table parser owns these rows, including when Description is absent.
+    for filename, rows in crc_dispatch_table_rows.items():
+        # Typed table rows cannot supply legacy CRC prose hints.
         legacy_crc_docs[filename] = "\n".join(
             "" if line in rows else row
             for line, row in enumerate(extracted[filename].splitlines(), 1))

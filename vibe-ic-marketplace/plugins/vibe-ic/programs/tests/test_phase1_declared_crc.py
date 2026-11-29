@@ -310,3 +310,15 @@ def test_dispatch_description_presence_is_inert(description):
     _, dispatch, reserved = producer._declared_crc_dispatch({"spec.md": text})
     assert dispatch["0x21"][0]["rx_len"] == 2
     assert not reserved
+
+
+@pytest.mark.parametrize("description", [
+    "Read status",
+    "Legacy polynomial 0x8005 and initial value 0xFF.",
+])
+def test_dispatch_description_does_not_supply_legacy_crc_configuration(tmp_path, description):
+    text = f"""| Opcode | Rx Length | Description |
+| --- | --- | --- |
+| 0x21 | 2 bytes | {description} |
+"""
+    assert _l3(tmp_path, {"spec.md": text})["crc_parameters"] is None
