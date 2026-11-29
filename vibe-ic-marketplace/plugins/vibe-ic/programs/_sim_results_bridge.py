@@ -105,9 +105,15 @@ def parse_junit(path: Path) -> Optional[Dict[str, Any]]:
             return 0
 
     tests = sum(_int(s, "tests") for s in suites)
-    failures = sum(_int(s, "failures") for s in suites)
-    errors = sum(_int(s, "errors") for s in suites)
-    skipped = sum(_int(s, "skipped") for s in suites)
+    def outcome_count(suite: ET.Element, counter: str, tag: str) -> int:
+        # Cocotb can emit testcase outcomes without suite totals. An explicit
+        # outcome also survives a contradictory zero in the suite summary.
+        observed = sum(case.find(tag) is not None for case in suite.findall("testcase"))
+        return max(_int(suite, counter), observed)
+
+    failures = sum(outcome_count(s, "failures", "failure") for s in suites)
+    errors = sum(outcome_count(s, "errors", "error") for s in suites)
+    skipped = sum(outcome_count(s, "skipped", "skipped") for s in suites)
     # Some emitters omit the tests= attribute; fall back to counting <testcase>.
     if tests == 0:
         tc = sum(1 for s in suites for _ in s.iter("testcase"))

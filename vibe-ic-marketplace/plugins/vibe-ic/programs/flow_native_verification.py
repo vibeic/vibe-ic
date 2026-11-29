@@ -1745,7 +1745,10 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     if "clock_observation" in row:
                         row["clock_observation"]["trace"] = str(compressed)
                 summary = parse_junit(work / "results.xml")
-                verdict = (summary if summary and summary["tests"] > 0 and not summary["skipped"] else None)
+                verdict = None
+                if summary and summary["tests"] > 0:
+                    if summary["failures"] or summary["errors"] or not summary["skipped"]:
+                        verdict = summary
                 failures = verdict["failures"] + verdict["errors"] if verdict else None
                 passed = verdict["passed"] if verdict else None
                 total = verdict["tests"] if verdict else None
