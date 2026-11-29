@@ -148,3 +148,18 @@ def test_pad_typed_cells_require_complete_code_spans(tmp_path):
     assert ports["por_n"].get("width") != 3
     l9 = json.loads((tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
     assert "por_n" not in {row["name"] for row in l9.get("reset_domains", [])}
+
+
+def test_post_emit_does_not_derive_reset_polarity_from_new_pad_name(tmp_path):
+    from phase1_doc_one_shot_runner import _post_emit_mirror_clock_resets_to_l9_v1_6_311
+
+    table = """
+| Pad | Direction | Reset state | Function |
+| --- | --- | --- | --- |
+| RST_N | input | Hi-Z | Asynchronous reset, active low |
+"""
+    _, ports = produce(tmp_path, "# Peripheral\n" + table)
+    assert ports["rst_n"]["reset_state"].lower() == "hi-z"
+    _post_emit_mirror_clock_resets_to_l9_v1_6_311(tmp_path)
+    l9 = json.loads((tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
+    assert "rst_n" not in {row["name"] for row in l9.get("resets", [])}

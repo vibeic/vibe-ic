@@ -66657,6 +66657,8 @@ def _post_emit_mirror_clock_resets_to_l9_v1_6_311(
             # legacy `_RE_RESET_PORT_v1_6_311` (kept above as a
             # historical marker) missed `_ni` entirely.
             declared = declared_resets.get(name_raw)
+            if p.get("declared_pad") and not declared:
+                continue
             # flow/rtl_conventions.json#reset_port_naming: rst_<domain>_n[i].
             domain_reset = (not declared and not _RE_RESET_PORT_v1_6_316.match(name_lc)
                             and p.get("direction") == "input"
