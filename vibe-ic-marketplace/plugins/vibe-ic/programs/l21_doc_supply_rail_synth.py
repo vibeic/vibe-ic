@@ -81,7 +81,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from _phase1_table_scanner import iter_pipe_tables
+from _phase1_table_scanner import iter_pipe_tables, noncurrent_section_lines
 from _phase1_typed_cell import is_identifier, typed_cell
 
 PROGRAM = "l21_doc_supply_rail_synth"
@@ -119,11 +119,15 @@ _SUPPLY_HEADING_RE = re.compile(
 
 # A voltage literal, in volts or millivolts. Deliberately NOT matching W / mW /
 # A / mA / Hz: a power or current table is not a supply-level table.
+_RAIL_OFFSET = r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
 _RAIL_EXPRESSION_RE = re.compile(
     r"(?P<reference>[A-Za-z][A-Za-z0-9_]*)\s*(?P<operator>[+\-−])\s*"
-    r"(?P<offset>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>mV|V)", re.I)
+    rf"(?P<offset>{_RAIL_OFFSET})\s*(?P<unit>mV|V)", re.I)
+_RELATIVE_VOLTAGE_TEXT = re.compile(
+    r"[A-Za-z][A-Za-z0-9_]*\s*[+\-−]\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)\b", re.I,
+)
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
-_APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately)\s+|[≈~]\s*)", re.I)
+_APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately|nominally)\s+|[≈~]\s*)", re.I)
 _VOLTAGE_TOLERANCE_RE = re.compile(r"\s*±\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)$")
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
@@ -216,10 +220,12 @@ def _tables(text: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     heading = ""
     lines = text.splitlines()
+    excluded_lines = noncurrent_section_lines(text)
     typed_rows = {
         line_number: ([_strip_md(cell) for cell in header], cells)
         for header, rows in iter_pipe_tables(text)
         for line_number, _, cells in rows
+        if line_number not in excluded_lines
     }
     i = 0
     while i < len(lines):
@@ -295,11 +301,13 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                           and recognized + sum(cell.lower() in opaque_columns for cell in header) == len(header))
     competing = {role: indices for role, indices in expression_roles.items() if len(indices) > 1}
     cand: List[Dict[str, Any]] = []
+    legacy: List[Tuple[int, Dict[str, Any]]] = []
     for line_no, cells in table["rows"]:
         if len(cells) < 2:
             continue
         raw_cells = table.get("typed_rows", {}).get(line_no)
         typed_expression_row = expression_columns and raw_cells is not None
+        return_conflict = None
         if typed_expression_row and competing:
             names = [typed_cell(raw_cells[i]) for i in expression_roles["rail"]]
             if any(not is_identifier(name) or name.lower() in _NOT_A_RAIL for name in names):
@@ -309,26 +317,39 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                    for raw in returns):
                 continue
             voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
-            if any(not ((_VOLT_RE.fullmatch(value) and _volts(value))
-                        or _RAIL_EXPRESSION_RE.fullmatch(value))
-                   for value in voltages):
-                continue
-            evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
-            claim = {"evidence": evidence, "competing_cells": {
-                role: [(header[i], raw_cells[i]) for i in indices]
-                for role, indices in competing.items()
-            }}
-            for rail in dict.fromkeys(names):
-                cand.append({"rail": rail, "voltage_v": None, "voltage_literal": None,
-                             "voltage_conflicts": [claim], "evidence": evidence,
-                             "why_table": why, "heading": table["heading"]})
-            continue
+            valid = [bool((_VOLT_RE.fullmatch(value) and _volts(value))
+                          or _RAIL_EXPRESSION_RE.fullmatch(value)) for value in voltages]
+            if not all(valid):
+                # A malformed alias has no authority to erase a valid nominal
+                # value already read by the primary column.
+                if not (_VOLT_RE.fullmatch(voltages[0]) and valid[0]
+                        and not (competing.keys() - {"voltage"})):
+                    continue
+            else:
+                evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
+                claims = {role: [(header[i], raw_cells[i]) for i in indices]
+                          for role, indices in competing.items()}
+                if "return" in claims:
+                    return_conflict = {"evidence": evidence, "competing_cells": {
+                        "return": claims.pop("return"),
+                    }}
+                if claims:
+                    claim = {"evidence": evidence, "competing_cells": claims}
+                    for rail in dict.fromkeys(names):
+                        row = {"rail": rail, "voltage_v": None, "voltage_literal": None,
+                               "voltage_conflicts": [claim], "evidence": evidence,
+                               "why_table": why, "heading": table["heading"]}
+                        if return_conflict:
+                            row["ground_conflicts"] = [return_conflict]
+                        cand.append(row)
+                    continue
         name = typed_cell(raw_cells[0]) if typed_expression_row else _rail_name(cells[0])
         if not name:
             continue
         stated_return = None
         got = None
         expression = None
+        src_col = vcol
         if vcol is not None and vcol < len(cells):
             voltage = cells[vcol]
             if typed_expression_row:
@@ -351,19 +372,20 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                     level = _VOLTAGE_TOLERANCE_RE.sub("", level, count=1)
                     if _VOLT_RE.fullmatch(level):
                         got = _volts(level)
-            else:
+            elif not _RELATIVE_VOLTAGE_TEXT.search(voltage):
                 got = _volts(voltage)
         if got is None and vcol is None and names_rail:
-            for column, cell in zip(header[1:], cells[1:]):
-                if column.lower() in opaque_columns:
+            for index, (column, cell) in enumerate(zip(header[1:], cells[1:]), 1):
+                if column.lower() in opaque_columns or _RELATIVE_VOLTAGE_TEXT.search(cell):
                     continue
                 got = _volts(cell)
                 if got is not None:
+                    src_col = index
                     break
         if got is None:
             continue
         volts, matched = got
-        cand.append({
+        row = {
             "rail": name,
             "voltage_v": volts,
             "evidence": {
@@ -374,16 +396,27 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             "why_table": why,
             "voltage_literal": matched,
             "heading": table["heading"],
-        })
+        }
         if expression:
-            cand[-1].update(voltage_expression=expression[0], reference_net=expression["reference"])
+            row.update(voltage_expression=expression[0], reference_net=expression["reference"])
         if not typed_expression_row and return_col is not None and return_col < len(cells):
             stated_return = _rail_name(cells[return_col])
-        if stated_return:
-            cand[-1]["ground_net"] = stated_return
-            cand[-1]["ground_evidence"] = dict(cand[-1]["evidence"])
+        if return_conflict:
+            row["ground_conflicts"] = [return_conflict]
+        elif stated_return:
+            row["ground_net"] = stated_return
+            row["ground_evidence"] = dict(row["evidence"])
+        if typed_expression_row:
+            cand.append(row)
+        else:
+            legacy.append((src_col, row))
 
-    return cand
+    # Preserve the legacy scanner's same-column and majority checks. Strict
+    # typed rows are independently admitted by their own declared columns.
+    if len({column for column, _ in legacy}) == 1 and (
+            len(legacy) * 2 >= sum(len(cells) >= 2 for _, cells in table["rows"])):
+        cand.extend(row for _, row in legacy)
+    return sorted(cand, key=lambda row: row["evidence"]["line"])
 
 
 def _doc_sources(proj: Path, doc_globs: Optional[List[str]] = None
@@ -493,7 +526,11 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
                     prior.pop("voltage_expression", None)
                     prior.pop("reference_net", None)
             by_name[key].setdefault("also_stated_in", []).append(f["evidence"])
-            if f.get("ground_net"):
+            if prior.get("ground_conflicts") or f.get("ground_conflicts"):
+                prior.setdefault("ground_conflicts", []).extend(f.get("ground_conflicts", []))
+                prior.pop("ground_net", None)
+                prior.pop("ground_evidence", None)
+            elif f.get("ground_net"):
                 if by_name[key].get("ground_net") not in (None, f["ground_net"]):
                     raise ValueError(f"L21_RETURN_CONFLICT: {key}")
                 by_name[key]["ground_net"] = f["ground_net"]
@@ -590,7 +627,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             _NAME_KEY: r["rail"],
             _POWER_KEY: r["rail"],
             _GROUND_KEY: r.get("ground_net") or (
-                None if r.get("reference_net") or r.get("voltage_conflicts") else ref_gnd),
+                None if (r.get("reference_net") or r.get("voltage_conflicts")
+                         or r.get("ground_conflicts")) else ref_gnd),
             "derived_by": PROGRAM,
             "derived_from": {
                 "doc_supply_table": r["why_table"],
@@ -608,7 +646,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             entry["voltage_conflicts"] = r["voltage_conflicts"]
             entry["voltage_status"] = "conflicting voltage declarations"
             entry.pop("voltage_evidence")
-        if r.get("ground_net"):
+        if r.get("ground_conflicts"):
+            entry["ground_conflicts"] = r["ground_conflicts"]
+            entry["ground_status"] = "conflicting Return columns"
+        elif r.get("ground_net"):
             entry["ground_evidence"] = r["ground_evidence"]
             entry["ground_status"] = "stated in source Return column"
         elif entry[_GROUND_KEY] is None:

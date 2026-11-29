@@ -169,8 +169,8 @@ def test_a_spec_table_under_a_supply_sounding_heading_is_rejected(tmp_path):
 
 @pytest.mark.parametrize(("headers", "heading", "expected"), [
     ("Spec | Target | Unit", "Regulator (supplies the core)", set()),
-    ("Rail | Target | Unit", "Regulator", {"Dropout"}),
-    ("Name | Nominal | Unit", "Supplies", {"Dropout"}),
+    ("Rail | Target | Unit", "Regulator", set()),
+    ("Name | Nominal | Unit", "Supplies", set()),
 ])
 def test_heading_only_requires_a_level_column(tmp_path, headers, heading, expected):
     text = f"""## {heading}

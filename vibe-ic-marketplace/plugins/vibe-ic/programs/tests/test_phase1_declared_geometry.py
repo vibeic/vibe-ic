@@ -242,9 +242,15 @@ def test_supply_competing_columns_are_unresolved(tmp_path, headers, cells, role,
     separator = " | ".join("---" for _ in headers.split("|"))
     (docs / "spec.md").write_text(f"| {headers} |\n| {separator} |\n| {cells} |\n")
     row, = rails.derive(tmp_path)["rails"]
-    assert row["voltage_v"] is None and "voltage_expression" not in row
+    assert row["voltage_v"] is None
     assert "ground_net" not in row
-    claim, = row["voltage_conflicts"]
+    if role == "return":
+        assert row["voltage_expression"] == "VHEAD - 6 V"
+        assert "voltage_conflicts" not in row
+        claim, = row["ground_conflicts"]
+    else:
+        assert "voltage_expression" not in row
+        claim, = row["voltage_conflicts"]
     assert claim["competing_cells"][role] == expected
 
 
@@ -380,3 +386,49 @@ It uses no historical buffers.
 | HIST_BUF | 128 x 16 bits |
 """
     assert not producer._merge_named_memory_geometry([], {"spec.md": doc})
+
+
+@pytest.mark.parametrize("spec, expected", [
+    ("~~~md\n| Rail | Nominal |\n|---|---|\n| VIO | VTOP - 4 V |\n"
+     "| AUX_A | na |\n| AUX_B | na |\n~~~", {}),
+    ("| Rail | Nominal |\n|---|---|\n| VIO | VTOP - 4 V | extra |\n"
+     "| AUX_A | na |\n| AUX_B | na |", {}),
+    ("| Rail | Requirement |\n|---|---|\n| VIO | Never apply 5 V |\n"
+     "| ZZ_A | na |\n| ZZ_B | na |", {}),
+    ("| Rail | Nominal |\n|---|---|\n| VREF | VTOP - 04 V |", {}),
+    ("| Rail | Nominal | Voltage |\n|---|---|---|\n| VIO | 1.8 V | VTOP - 04 V |",
+     {"VIO": 1.8}),
+    ("| Rail | Nominal | Return | Ground |\n|---|---|---|---|\n| VIO | 1.8 V | VSSA | VSSA |",
+     {"VIO": 1.8}),
+    ("| Rail | Nominal |\n|---|---|\n| VIO | nominally 1.8 V |", {"VIO": 1.8}),
+    ("## Historical design example\n### Parts\n\n| Rail | Nominal |\n|---|---|\n"
+     "| VOLD | VTOP - 4 V |\n\n## Current design\n\n| Rail | Nominal |\n|---|---|\n"
+     "| VIO | 1.8 V |", {"VIO": 1.8}),
+])
+def test_review_supply_projection_preserves_cell_authority(tmp_path, spec, expected):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "spec.md").write_text(spec)
+    rows = rails.derive(tmp_path)["rails"]
+    assert {row["rail"]: row["voltage_v"] for row in rows} == expected
+
+
+def test_review_memory_types_conflict_across_files():
+    rows = producer._merge_named_memory_geometry([], {
+        "a.md": "| ROM | Geometry |\n|---|---|\n| TILE | 64 x 8 bits |",
+        "b.md": "| FIFO | Geometry |\n|---|---|\n| TILE | 64 x 8 bits |",
+    })
+    row, = rows
+    assert row["geometry_status"] == "SOURCE_CONFLICT"
+    assert row["kind"] is None and row["type"] is None
+    assert {(claim["source"], claim["memory_type"]) for claim in row["geometry_claims"]} == {
+        ("a.md", "rom"), ("b.md", "fifo"),
+    }
+
+
+def test_review_nested_historical_memory_is_excluded():
+    text = ("## Historical design example\n### Parts\n\n| Buffer | Geometry |\n|---|---|\n"
+            "| PAST | 64 x 8 bits |\n\n## Current design\n\n| Buffer | Geometry |\n|---|---|\n"
+            "| LIVE | 32 x 8 bits |")
+    rows = producer._merge_named_memory_geometry([], {"spec.md": text})
+    assert [row["name"] for row in rows] == ["LIVE"]

@@ -53586,13 +53586,14 @@ _MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
 
 
 def _merge_named_memory_geometry(aggregated, extracted):
-    from _phase1_table_scanner import iter_pipe_tables
+    from _phase1_table_scanner import iter_pipe_tables, noncurrent_section_lines
     from _phase1_typed_cell import is_identifier, typed_cell
 
     declared = {}
     for fname, text in extracted.items():
         if not isinstance(text, str):
             continue
+        excluded_lines = noncurrent_section_lines(text)
         offsets = []
         position = 0
         for raw in text.splitlines(keepends=True):
@@ -53607,7 +53608,7 @@ def _merge_named_memory_geometry(aggregated, extracted):
             if set(headers) - name_cols - size_cols - {"status"}:
                 continue
             for line, quote, cells in rows:
-                if not _issue3234_position_is_current(text, offsets[line - 1]):
+                if line in excluded_lines or not _issue3234_position_is_current(text, offsets[line - 1]):
                     continue
                 roles = {}
                 for header, cell in zip(headers, cells):
@@ -53647,7 +53648,7 @@ def _merge_named_memory_geometry(aggregated, extracted):
                         "kind": "ram" if kind == "sram" else kind, "type": kind,
                         "evidence_file": fname, "port_count": None, "geometry_claims": [],
                         "extraction_strategy": "named_memory_geometry"})
-                    entry["geometry_claims"].append(claim)
+                    entry["geometry_claims"].append({**claim, "memory_type": kind})
 
     remaining = []
     for row in aggregated:
@@ -53665,7 +53666,11 @@ def _merge_named_memory_geometry(aggregated, extracted):
     for entry in declared.values():
         dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
         complete = {pair for pair in dimensions if None not in pair}
-        resolved = len(complete) == 1 and not any("competing_cells" in claim
+        types = {claim["memory_type"] for claim in entry["geometry_claims"]
+                 if claim.get("memory_type")}
+        if len(types) > 1:
+            entry["kind"] = entry["type"] = None
+        resolved = len(types) == 1 and len(complete) == 1 and not any("competing_cells" in claim
                                                  for claim in entry["geometry_claims"])
         if resolved:
             width, depth = next(iter(complete))
