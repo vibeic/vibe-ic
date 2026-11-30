@@ -21,6 +21,7 @@ _POWER_JSON_START = "OPENSTA_DESIGN_POWER_JSON:"
 _POWER_JSON_END = "OPENSTA_DESIGN_POWER_JSON_END:"
 _POWER_COLUMNS = ("internal", "switching", "leakage", "total")
 _POWER_GROUPS = ("Sequential", "Combinational", "Clock", "Macro", "Pad", "Total")
+_POWER_NUMBER = r"[0-9]\.\d{9}e[+-]\d{2,3}"
 
 
 class _PowerObject(dict):
@@ -89,17 +90,28 @@ def _workload_power(stdout, *, core_scope, corner):
     except ValueError:
         annotated = 0
 
-    display_rows = re.findall(r"^[ \t]*Total[ \t]+([^\n]*)", display, re.M)
+    display_rows = re.findall(r"^[ \t]*Total[ \t]+[^\n]*", display, re.M)
+    headings = list(re.finditer(
+        r"^Group +Internal +Switching +Leakage +Total *\n"
+        r" +Power +Power +Power +Power \(Watts\) *$", display, re.M))
+    total_end = headings[0][0].index("\n") if len(headings) == 1 else 0
     display_totals = set()
+    aligned_totals = set()
     for row in display_rows:
         # OpenSTA prints four distinct scientific-notation values and a share.
-        # A split or shifted column is not an independent power observation.
-        fields = row.split()
-        if (len(fields) in {4, 5} and all(re.fullmatch(r"[0-9]\.\d{9}e[+-]\d{2,3}", field)
-                                         for field in fields[:4])):
+        fields = row.split()[1:]
+        if len(fields) in {4, 5} and all(re.fullmatch(_POWER_NUMBER, field) for field in fields[:4]):
             powers = tuple(map(float, fields[:4]))
             if all(map(math.isfinite, powers)):
                 display_totals.add(powers)
+        elif total_end:
+            # Native columns are right-aligned. When a neighbouring field is
+            # damaged, the intact Total can still establish a violation.
+            field = re.search(r"[ \t](" + _POWER_NUMBER + r")$", row[:total_end])
+            if field and (len(row) == total_end or row[total_end:total_end + 1].isspace()):
+                value = float(field[1])
+                if math.isfinite(value):
+                    aligned_totals.add(value)
 
     documents, intact_json = _design_power_documents(sections, closing)
     design = documents[0] if len(documents) == 1 else None
@@ -118,11 +130,14 @@ def _workload_power(stdout, *, core_scope, corner):
                      if type(value) is float and math.isfinite(value) and value >= 0}
     if not complete and len(native_totals) == 1:
         metrics[total_key] = next(iter(native_totals))
+    if total is None and total_key not in metrics and len(aligned_totals) == 1:
+        metrics[total_key] = next(iter(aligned_totals))
     if total is None and total_key not in metrics and len(display_totals) == 1:
         total = next(iter(display_totals))
     metrics.update({f"power__{column}__corner:{corner}": value
                     for column, value in zip(_POWER_COLUMNS, total or ())})
-    conflicting = [{total_key: value} for value in sorted(native_totals | {row[-1] for row in display_totals})
+    observed_totals = native_totals | aligned_totals | {row[-1] for row in display_totals}
+    conflicting = [{total_key: value} for value in sorted(observed_totals)
                    if value != metrics.get(total_key)]
     display_complete = (len(display_rows) == 1 and display_totals == {total}
                         and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))

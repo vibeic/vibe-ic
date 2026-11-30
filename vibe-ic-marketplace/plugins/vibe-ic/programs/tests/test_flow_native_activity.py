@@ -223,6 +223,23 @@ def test_opensta_design_json_preserves_failure_with_damaged_display(tmp_path, na
     assert _grade_workload(tmp_path, _design_power_output(display, payload)) == ("FAIL", 0.008)
 
 
+@pytest.mark.parametrize("damage", ["blank", "nan", "split"])
+@pytest.mark.parametrize("suffix", ["missing", "disagreeing"])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_damaged_opensta_columns_keep_aligned_total(
+        tmp_path, native_power_report, damage, suffix, total, status):
+    leakage = {"blank": "               ", "nan": "            NaN", "split": "7.5124 3626e-07"}[damage]
+    display = (
+        "Annotated 1 pin activities.\n"
+        "Group                       Internal       Switching         Leakage           Total\n"
+        "                               Power           Power           Power           Power (Watts)\n"
+        f"Total                5.923760124e-03 2.136650961e-03 {leakage} {total:.9e} 100.0%\n"
+    )
+    if suffix == "disagreeing":
+        display = _design_power_output(display, native_power_report(0.001)[1])
+    assert _grade_workload(tmp_path, display) == (status, total)
+
+
 @pytest.mark.parametrize("display_total,json_total,bound,verdict", [
     (0.008, 0.001, "< 5 mW", ("FAIL", 0.008)),
     (0.001, 0.008, "< 5 mW", ("FAIL", 0.008)),
