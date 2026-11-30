@@ -1408,6 +1408,27 @@ def test_parallel_plan_reads_load_window_and_unload_from_the_serial_program():
         assert rd < rf < re_ and times[re_] % 10000 == 5000      # the window ends at the next shift edge
 
 
+def test_serial_control_merge_checks_second_warmup_and_following_unload():
+    ranges = [(0, 0, 0, 30, 34), (10, 20, 30, 60, 60)]
+    warmup_strobe = (25, "SERIAL_OVERLAP 25 1 1 1")
+    unload_strobe = (33, "SERIAL_OVERLAP 33 1 0 0")
+    parts = [
+        (("-1", "0", "0", "0", "34", "5", "0"), [warmup_strobe, unload_strobe]),
+        (("-1", "0", "0", "0", "60", "8", "0"),
+         [(11, "SERIAL_OVERLAP 11 1 1 x"), warmup_strobe, unload_strobe]),
+    ]
+    assert grader._merge_serial_controls(parts, ranges) == (("-1", "0", "0", "0", "60", "13", "0"), "")
+    report, strobes = parts[1]
+    for index in (1, 2):
+        bad = strobes.copy()
+        row, line = bad[index]
+        bad[index] = (row, line[:-1] + "x")
+        record, reason = grader._merge_serial_controls([parts[0], (report, bad)], ranges)
+        assert record is None and reason == "chunk 1 differs in the second warm-up or its unload"
+    record, reason = grader._merge_serial_controls(parts, [ranges[0], (10, 20, 31, 60, 60)])
+    assert record is None and reason == "owned serial row ranges are not contiguous"
+
+
 def _grade_par(tmp_path, name, netlist, parallel):
     import shutil
     if not shutil.which("iverilog") or not shutil.which("vvp"):
