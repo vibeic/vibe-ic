@@ -223,6 +223,63 @@ def test_implemented_cdc_keeps_unmodeled_pad_lef_pins(tmp_path, lef_key, crossin
         assert pad["connections"][pin] == graph["ports"][port]["bits"]
 
 
+@pytest.mark.parametrize("load,expected", [("sync_data", 0), ("pad_output", None), ("datum", 1)])
+def test_native_packaged_cdc_checks_opaque_pad_fanout(tmp_path, load, expected):
+    if not shutil.which("yosys"):
+        pytest.skip("Native Yosys is required")
+    from flow_chip_inputs import _publish_chip_l9
+    from l_doc_consumer_contract import L9_INTERFACE
+
+    lef, liberty, routed = [tmp_path / name for name in ("pad.lef", "cells.lib", "routed.v")]
+    lef.write_text("""VERSION 5.8 ;
+MACRO OPAQUE_PAD
+ CLASS PAD INPUT ;
+ SIZE 1 BY 1 ;
+ PIN PAD
+  DIRECTION INPUT ;
+  USE SIGNAL ;
+ END PAD
+ PIN Y
+  DIRECTION OUTPUT ;
+  USE SIGNAL ;
+ END Y
+END OPAQUE_PAD
+""")
+    liberty.write_text('library(neutral) { cell(STORAGE) { '
+                       'ff(IQ,IQN) { clocked_on:"C"; next_state:"D"; } '
+                       'pin(C) { direction:input; clock:true; } pin(D) { direction:input; } '
+                       'pin(Q) { direction:output; function:"IQ"; } } }\n')
+    routed.write_text('module unit_chip(input clk, datum, sync_data, output q);\n'
+                      'wire pad_output;\n'
+                      '(* keep *) OPAQUE_PAD retained_pad(.PAD(datum), .Y(pad_output));\n'
+                      f'STORAGE capture(.C(clk), .D({load}), .Q(q)); endmodule\n')
+    ports = [{"name": name, "direction": "output" if name == "q" else "input", "width": 1}
+             for name in ("clk", "datum", "sync_data", "q")]
+    source = [{"file": "input/interface.md", "line": 2}]
+    rows = [ports[0], {**ports[1], "timing_class": "asynchronous", "timing_class_sources": source},
+            {**ports[2], "timing_class": "synchronous", "timing_class_sources": source}, ports[3]]
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / L9_INTERFACE).write_text(json.dumps(
+        {"top_module": "unit", "top_ports": rows, "ports": rows, "top_module_pins": rows}))
+    chip = tmp_path / "work/flow/chip"
+    chip.mkdir(parents=True)
+    published = _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
+    result = execute(tmp_path, tmp_path / "native", {"adapter": "implemented_cdc"}, {},
+                     state={"nl": str(routed)},
+                     config={"DESIGN_NAME": "unit_chip", "DEFAULT_CORNER": "typical",
+                             "LIB": {"typical": [str(liberty)]}, "PAD_LEFS": [str(lef)]},
+                     chip_l9=published)
+    assert result["exit_code"] == 0, result
+    reports = {Path(path).name: Path(path) for path in result["reports"]}
+    for name in ("graph_raw.json", "graph.json"):
+        cells = json.loads(reports["graph.json"].with_name(name).read_text())["modules"]["unit_chip"]["cells"]
+        assert cells["retained_pad"]["type"] == "OPAQUE_PAD"
+    cdc = json.loads(reports["cdc.json"].read_text())
+    assert cdc["crossings"]["decoded_flops"] == 1
+    assert result["metrics"].get("new_unexplained_crossings") == expected, result
+
+
 @pytest.mark.parametrize("source,physical,pad_role", [
     ("core_rtl", False, None), ("netlist_only", False, None),
     ("explicit", True, None), ("core_rtl", True, "PAD_LIBS"),
@@ -567,6 +624,8 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "opaque_pad_changed_instance", "opaque_pad_raw_load", "opaque_pad_duplicate_output",
     "opaque_pad_empty_output", "opaque_pad_nan_output", "opaque_pad_bad_connection",
     "opaque_pad_dead_end", "opaque_pad_dead_end_synchronous", "opaque_pad_dead_end_unclassified",
+    "opaque_pad_missing_citation", "opaque_pad_empty_citation", "opaque_pad_nan_citation",
+    "opaque_pad_short_citation", "opaque_pad_duplicate_citation",
     "stale_package_copy", "missing_handoff",
     "stale_top_ports_alias", "stale_ports_alias", "stale_top_module_pins_alias",
     "short_timing_record", "empty_timing_sources", "missing_timing_class",
@@ -755,6 +814,16 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         elif damage == "opaque_pad_dead_end_unclassified":
             active["top_ports"][1].pop("timing_class")
             active["top_ports"][1].pop("timing_class_sources")
+        elif damage == "opaque_pad_missing_citation":
+            active["top_ports"][1].pop("timing_class_sources")
+        elif damage == "opaque_pad_empty_citation":
+            active["top_ports"][1]["timing_class_sources"] = []
+        elif damage == "opaque_pad_nan_citation":
+            active["top_ports"][1]["timing_class_sources"] = [{"file": "input/interface.md", "line": float("nan")}]
+        elif damage == "opaque_pad_short_citation":
+            active["top_ports"][1]["timing_class_sources"] = [{"file": "input/interface.md"}]
+        elif damage == "opaque_pad_duplicate_citation":
+            active["top_ports"][1]["timing_class_sources"] *= 2
         if damage.startswith("opaque_pad_dead_end"):
             unchanged_zero.add(damage)
 

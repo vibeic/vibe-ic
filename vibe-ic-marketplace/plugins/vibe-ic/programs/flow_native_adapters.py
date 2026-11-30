@@ -511,12 +511,17 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
             registers = {(flop.name, len(flop.q)) for flop in netlist.flops}
             if registers != {(flop.name, len(flop.q)) for flop in elaborated.flops}:
                 declared["problem"] = declared["problem"] or "CDC graph normalization changed registers"
-        classified_bits = {bit for name in declared["classified"] for bit in netlist.ports[name][1]}
+        classified = declared["classified"]
+        classified_bits = {bit for name in classified for bit in netlist.ports[name][1]}
+        incomplete_bits = {bit for name in classified.intersection(declared["undeclared"])
+                           for bit in netlist.ports[name][1]}
         for instance, pad in netlist.cells.items():
-            if (pad["type"] in pad_types
-                    and any(classified_bits.intersection(bits) for bits in pad["connections"].values())
-                    and (elaborated is None or not all(
-                        _opaque_pad_dead_end(view, instance, pad["type"], declared["classified"])
+            if pad["type"] not in pad_types:
+                continue
+            pins = {bit for bits in pad["connections"].values() for bit in bits}
+            if (classified_bits & pins
+                    and (incomplete_bits & pins or elaborated is None or not all(
+                        _opaque_pad_dead_end(view, instance, pad["type"], classified)
                         for view in (netlist, elaborated)))):
                 declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
                 break
