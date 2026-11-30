@@ -1390,6 +1390,36 @@ def test_scan_chain_nets_trace_the_buffer_path_and_refuse_anything_else():
                                   "si", "so", ["s0", "s1"])[0] == ("si_core", "q0")
 
 
+def test_transition_fault_classes_respect_branches_and_mixed_fanout():
+    netlist = (PAR_NETLIST.replace("input a;", "input a;\n  input test_reset;")
+              .replace("  SDFF s0", "  BUF clock_buf (.I(clk), .Z(clock_net));\n  SDFF s0")
+              .replace(".CLK(clk)", ".CLK(clock_net)")
+              .replace(".SI(si)", ".SI(sib)")
+              .replace("endmodule", """  BUF scan_buf (.I(si), .Z(sib));
+  BUF reset_buf (.I(test_reset), .Z(rst));
+  DFFR reset_sink (.D(clock_net), .CLK(se), .RN(rst), .Q(unused));
+endmodule"""))
+    logic = {
+        **PAR_LOGIC,
+        "SDFF": {**PAR_LOGIC["SDFF"], "clock_inputs": {"CLK"}},
+        "DFFR": {"outputs": {"Q"}, "sequential": True, "clock_inputs": {"CLK"},
+                 "asynchronous_inputs": {"RN"}},
+    }
+    classes = grader.transition_fault_classes(netlist, "chip", logic, _par_program()["scan_chains"],
+                                             control_ports=("se", "test_reset"))
+    assert list(classes) == grader.fault_sites(netlist, "chip")[1]
+    assert all(row["reason"] for row in classes.values())
+    assert {site: classes[site]["class"] for site in (
+        "clk", "clock_buf.Z", "reset_sink.D", "se", "s0.SE", "reset_buf.Z",
+        "reset_sink.RN", "scan_buf.I", "s1.SI", "s0.Q", "s1.Q", "g0.A1", "y",
+    )} == {
+        "clk": "clock", "clock_buf.Z": "clock", "reset_sink.D": "data",
+        "se": "clock", "s0.SE": "control", "reset_buf.Z": "control",
+        "reset_sink.RN": "control", "scan_buf.I": "scan_path", "s1.SI": "scan_path",
+        "s0.Q": "data", "s1.Q": "data", "g0.A1": "data", "y": "data",
+    }
+
+
 def test_parallel_plan_reads_load_window_and_unload_from_the_serial_program():
     import serial_scan_stil
     native = _par_program()
