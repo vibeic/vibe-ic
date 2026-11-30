@@ -790,12 +790,21 @@ def parse_l10_case_stdout(text: str) -> Dict[str, object]:
     marker as its opposite; here a transcript that carries no verdict line at
     all returns None, which the caller records as NOT_EXECUTED with its reason
     rather than folding into pass or fail."""
-    shared = parse_self_check_stdout(text)
-    if shared.get("verdict") is not None:
-        return shared
+    # A case may print a named status and a numeric summary. Keep a reported
+    # failure regardless of marker order or an accompanying successful summary.
+    counts = list(_ORACLE_RESULT_RE.finditer(text or ""))
+    for marker in counts:
+        measured = parse_self_check_stdout(marker[0])
+        if measured["passed"] < measured["total"]:
+            return measured
     if _L10_FAIL_RE.search(text or ""):
         return {"verdict": "FAIL", "passed": 0, "total": 1,
                 "marker": "L10_TB_FAIL"}
+    if len(counts) > 1:
+        return {"verdict": None, "passed": 0, "total": 0, "marker": None}
+    shared = parse_self_check_stdout(text)
+    if shared.get("verdict") is not None:
+        return shared
     if _L10_PASS_RE.search(text or ""):
         return {"verdict": "PASS", "passed": 1, "total": 1,
                 "marker": "L10_TB_PASS"}

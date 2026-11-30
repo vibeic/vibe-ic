@@ -201,6 +201,30 @@ def test_the_shared_oracle_marker_still_wins_when_present():
     assert v["verdict"] == "PASS" and v["total"] == 7
 
 
+@pytest.mark.parametrize("failure,counts", [
+    ("[TB alpha] FAIL", (0, 1)),
+    ("ORACLE_TB_DONE pass=6/7", (6, 7)),
+])
+@pytest.mark.parametrize("pass_first", [False, True])
+def test_a_successful_summary_cannot_mask_a_reported_failure(failure, counts, pass_first):
+    lines = ["ORACLE_TB_DONE pass=7/7", failure]
+    if not pass_first:
+        lines.reverse()
+    verdict = SG.parse_l10_case_stdout("\n".join(lines))
+    assert verdict["verdict"] == "FAIL"
+    assert (verdict["passed"], verdict["total"]) == counts
+
+
+def test_repeated_successful_summaries_do_not_measure_one_case():
+    verdict = SG.parse_l10_case_stdout("ORACLE_TB_DONE pass=7/7\nORACLE_TB_DONE pass=7/7\n")
+    assert verdict["verdict"] is None
+
+
+def test_empty_summary_cannot_mask_a_reported_failure():
+    verdict = SG.parse_l10_case_stdout("ORACLE_TB_DONE pass=0/0\nORACLE_TB_DONE pass=0/1\n")
+    assert (verdict["verdict"], verdict["passed"], verdict["total"]) == ("FAIL", 0, 1)
+
+
 # ------------------------- R-0915-67(2): a killed case is named as killed
 
 def test_the_sim_exit_code_is_kept_not_discarded():
