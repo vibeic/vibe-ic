@@ -2961,12 +2961,13 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         deck_dir = folder / f"deck_{number:04d}"
         place_w = deck_dir / "window"
 
-        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None):
-            return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None,
+                   model_path=models_path):
+            return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
                                  directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
                                  start_delay=start_delay, numerics=numerics)
 
-        def record_shadow(aligned, result, stepped, numerics=None):
+        def record_shadow(aligned, result, stepped, numerics=None, model_path=models_path):
             import glitch_judgement_shadow as shadow
 
             diagnostic = deck_dir / "judgement_shadow"
@@ -2976,7 +2977,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 case, aligned, spef, slews,
                 lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", execute_shadow, period),
                 lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
-                                               execute_shadow, offsets, shifts, numerics=numerics))
+                                               execute_shadow, offsets, shifts, numerics=numerics, model_path=model_path))
             if stepped and numerics is None:
                 native_alignment = result.get("alignment") or {}
                 offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
@@ -2987,7 +2988,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             if aligned.get("receiver_max_v") is not None:
                 def replay_shadow(offsets, instrument, start_delay=0.0):
                     return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(execute_shadow),
-                                  offsets, aligned["shifts"], start_delay=start_delay, numerics=numerics)
+                                  offsets, aligned["shifts"], start_delay=start_delay, numerics=numerics,
+                                  model_path=model_path)
 
                 judgement_shadow[id(case)] = replay_shadow
 
@@ -2995,7 +2997,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if two_stage:
             def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
-                                     folder / f"deck_{number:04d}" / "candidate", candidate_run, place, slews,
+                                     deck_dir / "candidate", candidate_run, place, slews,
                                      timing=timing, numerics=two_stage)
 
             reduced_models = Path(place) / "candidate_models.sp"
@@ -3018,12 +3020,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 trial = candidate(candidate_models)
             if has_reduced_models and (trial.get("error") or any(
                     attempt["retry"] for attempt in trial.get("passes", ()))):
-                trial = candidate(models_path)
+                candidate_models = models_path
+                trial = candidate(candidate_models)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
                 if judgement_shadow is not None:
-                    # C2 supplied the aligned native result; keep its numerical settings for offset replays.
-                    record_shadow(trial, trial, (), numerics=two_stage)
+                    record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                                 deck_dir, run, place, slews, timing=timing)

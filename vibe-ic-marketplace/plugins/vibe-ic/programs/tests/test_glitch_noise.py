@@ -1011,9 +1011,11 @@ def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypat
     settings = glitch.TWO_STAGE["gf180mcuD"]
     trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}}
     calls = []
+    candidate_models = tmp_path / "candidate_models.sp"
+    candidate_models.touch()
 
-    def simulate(*_, **kwargs):
-        calls.append(kwargs["numerics"])
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        calls.append((models, kwargs["numerics"]))
         return trial
 
     def alignment(case, aligned, spef, slews, waveforms, replay):
@@ -1025,7 +1027,9 @@ def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypat
     monkeypatch.setattr(glitch, "deck_gap", lambda *_: None)
     monkeypatch.setattr(glitch, "simulate_case", simulate)
     monkeypatch.setattr(glitch, "candidate_decides", lambda *_: True)
-    monkeypatch.setattr(glitch, "resolve", lambda pending, seconds, simulate, workers: simulate(*pending[0]))
+    monkeypatch.setattr(
+        glitch, "resolve", lambda pending, seconds, simulate, workers, **kwargs: simulate(*pending[0]),
+    )
     monkeypatch.setattr(shadow, "alignment", alignment)
 
     def native(*_):
@@ -1034,12 +1038,13 @@ def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypat
     replays = {}
     result = glitch.settle([(case, ("corner", spef, libs, None))], cell_sources=[], tech_dir=tmp_path,
                            power=power, ground=ground, folder=tmp_path, run=native, seconds=None,
-                           workers=1, two_stage=settings, judgement_shadow=replays)
+                           workers=1, two_stage=settings, judgement_shadow=replays,
+                           prepared_views={"corner": (tmp_path, cells, models, ports)})
     assert result["numerics"] == settings["candidate"]
     assert result["receiver_max_v"] == trial["receiver_max_v"]
     assert case["alignment_shadow"] == {"status": "PASS"}
     assert id(case) in replays
-    assert calls == [settings, settings]
+    assert calls == [(candidate_models, settings), (candidate_models, settings)]
 
 
 def test_shadow_alignment_detects_owner_two_source_counterexample():

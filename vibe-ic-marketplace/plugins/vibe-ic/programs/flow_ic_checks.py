@@ -590,7 +590,15 @@ class GlitchNoise(Step):
             if judgement_shadow:
                 import glitch_judgement_shadow as shadow
 
-                report["judgement_shadow"]["corners"][entry] = shadow.report_cases(cases, spef, libraries, shadow_replays)
+                diagnostics = shadow.report_cases(cases, spef, libraries, shadow_replays)
+                if shards is not None:
+                    for case in cases:
+                        if "simulation" in case and "alignment_shadow" not in case:
+                            diagnostics["alignment"].append({
+                                "net": case["net"], "state": case["state"], "original_status": case["verdict"],
+                                "status": "NOT_MEASURED", "reason": "no shadow replay for this sharded transient",
+                            })
+                report["judgement_shadow"]["corners"][entry] = diagnostics
         corners = list(report["corners"].values())
         count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
         report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
