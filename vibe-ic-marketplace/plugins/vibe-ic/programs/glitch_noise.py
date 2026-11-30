@@ -24,7 +24,8 @@ limit of ours.
 """
 from __future__ import annotations
 
-from contextlib import suppress
+from collections import deque
+from contextlib import nullcontext, suppress
 import gzip
 import heapq
 import itertools
@@ -1591,13 +1592,16 @@ _BATCH_SOURCE = re.compile(r"(v\w* \S+ \S+) (PWL|EXP)\(([^)]+)\)", re.I)
 _BATCH_ERROR = re.compile(r"^\s*(?:error|fatal)\b|\btran simulation\(s\) aborted\b", re.I | re.M)
 
 
-def _alter_source_timing(probe, aligned):
+def _transient_edits(probe, aligned, *, reference=False):
     probe_lines, aligned_lines = probe.splitlines(), aligned.splitlines()
     if len(probe_lines) != len(aligned_lines):
         return None
     commands = []
     for old, new in zip(probe_lines, aligned_lines):
         if old == new:
+            continue
+        if reference and old == ".option method=gear" and new == f".option method=gear {REFERENCE_OPTIONS}":
+            commands.append(f"option {REFERENCE_OPTIONS}")
             continue
         before, after = _BATCH_SOURCE.fullmatch(old), _BATCH_SOURCE.fullmatch(new)
         if not before or not after or before.group(1, 2) != after.group(1, 2):
@@ -1616,9 +1620,10 @@ def _alter_source_timing(probe, aligned):
     return commands
 
 
-class _CandidateBatch:
-    def __init__(self, run):
+class _TransientBatch:
+    def __init__(self, run, *, followups=1):
         self.run = run
+        self.followups = followups
         self.process = None
 
     def __enter__(self):
@@ -1626,6 +1631,10 @@ class _CandidateBatch:
 
     def __exit__(self, *_):
         self.finish()
+
+    def _send(self, commands):
+        with self.inputs.popleft() as stream:
+            stream.write("*ng_script\n" + commands)
 
     def finish(self, commands=""):
         from _watchdog import _default_kill
@@ -1635,9 +1644,8 @@ class _CandidateBatch:
             return None
         self.process = None
         try:
-            if process.poll() is None:
-                process.stdin.write("*ng_script\n" + commands)
-                process.stdin.close()
+            if process.poll() is None and self.inputs:
+                self._send(commands)
             output = process.stdout.read()
             self.log.write(output)
             return subprocess.CompletedProcess(process.args, process.wait(), output, "")
@@ -1645,41 +1653,19 @@ class _CandidateBatch:
             return None
         finally:
             if process.poll() is None:
-                _default_kill(process, "candidate batch cleanup")
+                _default_kill(process, "transient batch cleanup")
             self.watcher.join()
-            with suppress(BrokenPipeError):
-                process.stdin.close()
+            for stream in self.inputs:
+                with suppress(BrokenPipeError):
+                    stream.close()
             process.stdout.close()
             self.log.close()
 
-    def start(self, path, header, control, cwd):
-        import _progress_run
-        from _watchdog import ProgressMeter, _default_kill, host_tree_progress, supervise
+    def _ready(self):
+        return f"echo {_BATCH_PROBE_READY}\nsource {self.sources.popleft()}\n"
 
-        script = path.with_name("probe_aligned.sp")
-        script.write_text(f"{header}\n.control\n{control}echo {_BATCH_PROBE_READY}\n"
-                          "source /dev/stdin\n.endc\n.end\n")
-        self.log = path.with_name("candidate_batch.log").open("w")
-        try:
-            process = subprocess.Popen(["stdbuf", "-oL", "-eL", "ngspice", "-b", script],
-                                       cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, start_new_session=True)
-        except OSError:
-            self.log.close()
-            return None
-        self.process = process
-        self.header = header
-        meter = ProgressMeter(size_fn=lambda: os.fstat(self.log.fileno()).st_size,
-                              cpu_fn=lambda: host_tree_progress(process.pid))
-        looks = _progress_run.DEFAULT_STALL_LOOKS
-        poll = max(min(_progress_run._poll_interval(),
-                       (_progress_run.outer_stall_window_s() or 0) * _progress_run._INNER_SHARE / looks
-                       or _progress_run._poll_interval()),
-                   _progress_run.spawn_floor_s() * 2)
-        self.watcher = threading.Thread(target=supervise, args=(process, meter.sample, _default_kill),
-                                        kwargs={"poll_s": poll, "stall_grace_s": looks * poll,
-                                                "hard_ceiling_s": _progress_run.HARD_CEILING_S})
-        self.watcher.start()
+    def _completed(self):
+        process = self.process
         lines = []
         for line in process.stdout:
             self.log.write(line)
@@ -1693,20 +1679,74 @@ class _CandidateBatch:
         self.finish()
         return None
 
+    def start(self, path, header, control, cwd):
+        import _progress_run
+        from _watchdog import ProgressMeter, _default_kill, host_tree_progress, supervise
+
+        staged = self.followups > 1
+        script = path.with_name("transient_batch.sp" if staged else "probe_aligned.sp")
+        self.log = path.with_name("transient_batch.log" if staged else "candidate_batch.log").open("w")
+        readers, writers = [], []
+        try:
+            for _ in range(self.followups - 1):
+                reader, writer = os.pipe()
+                readers.append(reader)
+                writers.append(os.fdopen(writer, "w"))
+            # A native source script runs after EOF. Give each later script its own inherited pipe.
+            self.sources = deque(["/dev/stdin", *(f"/dev/fd/{fd}" for fd in readers)])
+            script.write_text(f"{header}\n.control\n{control}{self._ready()}.endc\n.end\n")
+            process = subprocess.Popen(["stdbuf", "-oL", "-eL", "ngspice", "-b", script],
+                                       cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                                       pass_fds=tuple(readers))
+        except OSError:
+            for writer in writers:
+                writer.close()
+            self.log.close()
+            return None
+        finally:
+            for reader in readers:
+                os.close(reader)
+        self.inputs = deque([process.stdin, *writers])
+        self.process = process
+        self.header = header
+        meter = ProgressMeter(size_fn=lambda: os.fstat(self.log.fileno()).st_size,
+                              cpu_fn=lambda: host_tree_progress(process.pid))
+        looks = _progress_run.DEFAULT_STALL_LOOKS
+        poll = max(min(_progress_run._poll_interval(),
+                       (_progress_run.outer_stall_window_s() or 0) * _progress_run._INNER_SHARE / looks
+                       or _progress_run._poll_interval()),
+                   _progress_run.spawn_floor_s() * 2)
+        self.watcher = threading.Thread(target=supervise, args=(process, meter.sample, _default_kill),
+                                        kwargs={"poll_s": poll, "stall_grace_s": looks * poll,
+                                                "hard_ceiling_s": _progress_run.HARD_CEILING_S})
+        self.watcher.start()
+        return self._completed()
+
     def __call__(self, argv, cwd):
         path = Path(argv[-1])
         if path.name in ("probe.sp", "aligned.sp"):
             header, _, control = path.read_text().partition("\n.control\n")
             control, _, _ = control.partition(".endc")
-            if path.name == "probe.sp":
+            if path.name == "probe.sp" and self.process is None:
                 if result := self.start(path, header, control, cwd):
                     return result
             elif self.process is not None:
-                if edits := _alter_source_timing(self.header, header):
+                edits = _transient_edits(self.header, header, reference=self.followups > 1)
+                if edits is not None:
                     commands = "destroy $curplot\n" + "\n".join(edits) + "\n" + control
-                    result = self.finish(commands)
-                    if result and not result.returncode and not _BATCH_ERROR.search(result.stdout):
-                        return result
+                    if self.sources:
+                        try:
+                            self._send(commands + self._ready())
+                            if result := self._completed():
+                                self.header = header
+                                return result
+                        except OSError:
+                            pass
+                    else:
+                        result = self.finish(commands)
+                        if result and not result.returncode and not _BATCH_ERROR.search(result.stdout):
+                            return result
         self.finish()
         path.with_suffix(".txt").unlink(missing_ok=True)
         return self.run(argv, cwd)
@@ -2955,12 +2995,17 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         execute = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)
         timing = {"spice_views": view_seconds, "deck_generation": 0.0, "ngspice": 0.0, "waveform_read": 0.0}
 
-        def run(argv, cwd):
+        def timed(driver, argv, cwd):
             began = time.monotonic()
             try:
-                return execute(argv, cwd)
+                return driver(argv, cwd)
             finally:
                 timing["ngspice"] += time.monotonic() - began
+
+        def run(argv, cwd):
+            return timed(execute, argv, cwd)
+
+        can_batch = batch_candidates and seconds is None
         spent = []
         if two_stage:
             def candidate(model_path, candidate_run=run):
@@ -2971,15 +3016,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             reduced_models = Path(place) / "candidate_models.sp"
             has_reduced_models = reduced_models.is_file()
             candidate_models = reduced_models if has_reduced_models else models_path
-            if (batch_candidates and seconds is None
-                    and (has_reduced_models or Path(tech_dir).parent.parent.name == "gf180mcuD")):
-                with _CandidateBatch(execute) as batch:
+            if can_batch and (has_reduced_models or Path(tech_dir).parent.parent.name == "gf180mcuD"):
+                with _TransientBatch(execute) as batch:
                     def run_batch(argv, cwd):
-                        began = time.monotonic()
-                        try:
-                            return batch(argv, cwd)
-                        finally:
-                            timing["ngspice"] += time.monotonic() - began
+                        return timed(batch, argv, cwd)
 
                     trial = candidate(candidate_models, run_batch)
                 if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
@@ -2992,30 +3032,35 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                folder / f"deck_{number:04d}", run, place, slews, timing=timing)
-        place_w = folder / f"deck_{number:04d}" / "window"
-        result = window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
-            case, spef, libs, cells_path, models_path, power, ground, ports,
-            place_w, run, place, slews, offsets=offsets, shifts=shifts, timing=timing),
-            spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
-            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-            stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
-        if not two_stage:
-            return {**result, "stage_seconds": timing}
-        passes = [*spent, *result.get("passes", ())]
-        if not reference_decides(case, result, two_stage["base_error_v"]):
-            return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
-        offsets = (result.get("alignment") or {}).get("offsets_s") if (
-            result.get("alignment") or {}).get("mode") == "timing_window" else None
-        reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                  folder / f"deck_{number:04d}" / "reference", run, place, slews,
-                                  offsets=offsets, shifts=result.get("shifts"), timing=timing,
-                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
-        passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
-        decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
-        return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
-                "original_receivers_level_v": result.get("receivers_level_v")}
+        batch = _TransientBatch(execute, followups=3) if can_batch and two_stage else nullcontext()
+        with batch as downstream:
+            def transient(argv, cwd):
+                return timed(downstream or execute, argv, cwd)
+
+            aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                    folder / f"deck_{number:04d}", transient, place, slews, timing=timing)
+            place_w = folder / f"deck_{number:04d}" / "window"
+            result = window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
+                case, spef, libs, cells_path, models_path, power, ground, ports,
+                place_w, transient, place, slews, offsets=offsets, shifts=shifts, timing=timing),
+                spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
+                reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
+            if not two_stage:
+                return {**result, "stage_seconds": timing}
+            passes = [*spent, *result.get("passes", ())]
+            if not reference_decides(case, result, two_stage["base_error_v"]):
+                return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
+            offsets = (result.get("alignment") or {}).get("offsets_s") if (
+                result.get("alignment") or {}).get("mode") == "timing_window" else None
+            reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                      folder / f"deck_{number:04d}" / "reference", transient, place, slews,
+                                      offsets=offsets, shifts=result.get("shifts"), timing=timing,
+                                      numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
+            passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
+            decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
+            return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
+                    "original_receivers_level_v": result.get("receivers_level_v")}
 
     if collect_records is not None:
         return collect_records(simulation_records(pending, simulate, workers))
