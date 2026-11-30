@@ -1,0 +1,154 @@
+Default cvcrc in default.cvcrc
+CVC: Circuit Validation Check  Version 1.1.7
+CVC: Log output to /native/cvc/report.declared_max.rpt
+CVC: Error output to /native/cvc/report.declared_max.rpt.error.gz
+CVC: Debug output to /native/cvc/report.declared_max.rpt.debug.gz
+CVC: Start: Sun Nov 29 13:02:29 2026
+
+Using the following parameters for CVC (Circuit Validation Check) from /native/cvc/cvcrc.declared_max
+CVC_TOP = 'design'
+CVC_NETLIST = '/native/cvc/design.cdl'
+CVC_MODE = 'design'
+CVC_MODEL_FILE = '/native/cvc/models'
+CVC_POWER_FILE = '/native/cvc/top.declared_max.power'
+CVC_FUSE_FILE = ''
+CVC_REPORT_FILE = '/native/cvc/report.declared_max.rpt'
+CVC_REPORT_TITLE = 'CVC $CVC_TOP'
+CVC_CIRCUIT_ERROR_LIMIT = '100'
+CVC_SEARCH_LIMIT = '100'
+CVC_LEAK_LIMIT = '0.0002'
+CVC_SOI = 'false'
+CVC_SCRC = 'false'
+CVC_VTH_GATES = 'false'
+CVC_MIN_VTH_GATES = 'false'
+CVC_IGNORE_VTH_FLOATING = 'false'
+CVC_IGNORE_NO_LEAK_FLOATING = 'false'
+CVC_LEAK_OVERVOLTAGE = 'true'
+CVC_LOGIC_DIODES = 'false'
+CVC_ANALOG_GATES = 'true'
+CVC_BACKUP_RESULTS = 'false'
+CVC_MOS_DIODE_ERROR_THRESHOLD = '0'
+CVC_SHORT_ERROR_THRESHOLD = '0'
+CVC_BIAS_ERROR_THRESHOLD = '0'
+CVC_FORWARD_ERROR_THRESHOLD = '0'
+CVC_FLOATING_ERROR_THRESHOLD = '0'
+CVC_GATE_ERROR_THRESHOLD = '0'
+CVC_LEAK?_ERROR_THRESHOLD = '0'
+CVC_EXPECTED_ERROR_THRESHOLD = '0'
+CVC_OVERVOLTAGE_ERROR_THRESHOLD = '0'
+CVC_PARALLEL_CIRCUIT_PORT_LIMIT = '0'
+CVC_CELL_ERROR_LIMIT_FILE = ''
+CVC_CELL_CHECKSUM_FILE = ''
+CVC_LARGE_CIRCUIT_SIZE = '10000000'
+CVC_NET_CHECK_FILE = ''
+CVC_MODEL_CHECK_FILE = ''
+End of parameters
+
+CVC: Reading device model settings...
+CVC: Reading power settings...
+CVC: Parsing netlist /native/cvc/design.cdl
+
+Read 113 circuits, 145128 instances, 1369 devices
+Cdl fixed data size 2535612
+Usage CDL: Time: 0  Memory: 78320  I/O: 16  Swap: 0
+CVC: Counting and linking...
+CVC: Assigning IDs ...
+Usage DB: Time: 0  Memory: 98284  I/O: 16  Swap: 0
+CVC: 176557(176557) instances, 115826(115826) nets, 498048(498048) devices.
+Setting power for mode...
+Setting models...
+CVC: Setting models ...
+Setting model tolerances...
+CVC: Shorting switches...
+ model short...
+	Shorted 0 short
+Setting instance power...
+CVC: Linking devices...
+
+Usage EQUIV: Time: 2  Memory: 136940  I/O: 32  Swap: 0
+Power nets 65
+CVC: Shorting non conducting resistors...
+CVC: Calculating resistor voltages...
+Usage RES: Time: 2  Memory: 136940  I/O: 32  Swap: 0
+Power nets 65
+CVC: Calculating min/max voltages...
+Processing trivial nets found 24875 trivial nets
+CVC: Ignoring invalid calculations...
+CVC:   Removed 0 calculations
+Copying master nets
+CVC: Ignoring non-conducting devices...
+CVC:   Ignored 0 devices
+Usage MIN/MAX1: Time: 3  Memory: 140012  I/O: 32  Swap: 0
+Power nets 39236
+! Checking forward bias diode errors:
+
+! Checking nmos gate vs source errors:
+
+! Checking pmos gate vs source errors:
+
+Usage ERROR: Time: 3  Memory: 143084  I/O: 32  Swap: 0
+Saving min/max voltages...
+CVC: Propagating Simulation voltages 1...
+Usage SIM1: Time: 3  Memory: 146156  I/O: 32  Swap: 0
+Power nets 39236
+Saving simulation voltages...
+CVC: Propagating Simulation voltages 3...
+Usage SIM2: Time: 4  Memory: 147436  I/O: 32  Swap: 0
+Power nets 39236
+Added 0 latch voltages
+CVC: Calculating min/max voltages...
+Processing trivial nets found 8346 trivial nets
+CVC: Ignoring invalid calculations...
+CVC:   Removed 739 calculations
+Copying master nets
+CVC: Ignoring non-conducting devices...
+CVC:   Ignored 1204 devices
+Usage MIN/MAX2: Time: 4  Memory: 148460  I/O: 32  Swap: 0
+Power nets 53855
+! Checking nmos source/drain vs bias errors:
+
+! Checking pmos source/drain vs bias errors:
+
+CVC: Isolated cell modes unresolved sky130_fd_io__gpiov2_amux_drvr_ls at /native/cvc//cell-modes-nH0CWy
+CVC: Isolated cell modes unresolved sky130_fd_io__gpiov2_amux_ctl_ls at /native/cvc//cell-modes-XiSP62
+CVC: Isolated cell modes unresolved sky130_fd_io__gpio_dat_ls at /native/cvc//cell-modes-8WyBfe
+CVC: Isolated cell modes unresolved sky130_fd_io__gpio_dat_ls at /native/cvc//cell-modes-MjsPGd
+CVC: Isolated cell modes unresolved sky130_fd_io__com_ctl_ls at /native/cvc//cell-modes-U8zkMH
+CVC: Isolated cell modes unresolved sky130_fd_io__com_ctl_ls at /native/cvc//cell-modes-UFxMOg
+CVC: Isolated cell modes unresolved sky130_fd_io__com_ctl_ls at /native/cvc//cell-modes-474Mim
+CVC: Isolated cell modes unresolved sky130_fd_io__com_ctl_ls at /native/cvc//cell-modes-J8Po2Z
+! Checking overvoltage errors
+
+! Checking nmos possible leak errors:
+
+! Checking pmos possible leak errors:
+
+! Checking mos floating input errors:
+
+! Checking expected values:
+
+CVC: Error Counts
+CVC: Fuse Problems:         0
+CVC: Min Voltage Conflicts: 0
+CVC: Max Voltage Conflicts: 0
+CVC: Leaks:                 0
+CVC: LDD drain->source:     0
+CVC: HI-Z Inputs:           0
+CVC: Forward Bias Diodes:   0
+CVC: NMOS Source vs Bulk:   0
+CVC: NMOS Gate vs Source:   2618
+CVC: NMOS Possible Leaks:   0
+CVC: PMOS Source vs Bulk:   0
+CVC: PMOS Gate vs Source:   88
+CVC: PMOS Possible Leaks:   0
+CVC: Overvoltage-VBG:       0
+CVC: Overvoltage-VBS:       0
+CVC: Overvoltage-VDS:       118209
+CVC: Overvoltage-VGS:       412762
+CVC: Model errors:          0
+CVC: Unexpected voltage :   0
+CVC: Total:                 533677
+Usage Total: Time: 6  Memory: 149484  I/O: 6888  Swap: 0
+Virtual net update/access 1413481/34683404
+CVC: Log output to /native/cvc/report.declared_max.rpt
+CVC: End: Sun Nov 29 13:02:47 2026

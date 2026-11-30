@@ -125,6 +125,48 @@ def test_cvc_uses_native_report_not_process_success(tmp_path, monkeypatch, total
     assert "$signoff_" not in (tmp_path / "cvcrc").read_text()
 
 
+
+def test_cvc_preserves_stdout_findings_and_runs_the_maximum_with_duplicate_ground(tmp_path, monkeypatch):
+    from flow_native_adapters import Commands
+    import signoff_inputs
+
+    recipe = tmp_path / "technology/libs.tech/librelane/cvc"
+    recipe.mkdir(parents=True)
+    for name in ("models", "cdl.awk", "power.awk"):
+        (recipe / name).write_text("native recipe")
+    (recipe / "cvcrc").write_text("$CVC_SCRIPTS_DIR/models\n$signoff_tmpfiles/$DESIGN_NAME.cdl\n"
+                                  "$signoff_tmpfiles/$CVC_TOP.power\n$signoff_reports/$CVC_TOP.rpt")
+    cdl = tmp_path / "technology/libs.ref/cells/cdl/cells.cdl"
+    cdl.parent.mkdir(parents=True)
+    cdl.write_text("native cells")
+    source = tmp_path / "actual.spice"
+    source.write_text(".subckt design supply ground\n.ends\n")
+    monkeypatch.setattr(signoff_inputs, "declared_supply_maxima",
+                        lambda project, rails: ({"supply": 1.95}, {}))
+    invocations = []
+
+    def run(self, argv):
+        if argv[0] != "cvc_rv":
+            return SimpleNamespace(returncode=0, stdout="supply power 1.8\nground power 0\n")
+        invocations.append(argv[1].name)
+        if argv[1].name != "cvcrc":
+            return SimpleNamespace(returncode=0, stdout="CVC: Overvoltage-VGS: 530971\n")
+        (tmp_path / "report.rpt").write_text(
+            "CVC: 2(2) instances, 4(4) nets, 2(2) devices.\nCVC: Total: 0\nCVC: End: now\n")
+        return SimpleNamespace(returncode=0, stdout="CVC: Total: 13\n")
+
+    monkeypatch.setattr(Commands, "run", run)
+    step = SimpleNamespace(step_dir=str(tmp_path), config={"PDK_ROOT": str(tmp_path),
+        "PDK": "technology", "STD_CELL_LIBRARY": "cells", "VDD_NETS": ["supply"],
+        "GND_NETS": ["ground", "ground"], "DESIGN_NAME": "design"})
+    metrics = checks.ElectricalRules.run(step, {DesignFormat.SPICE: str(source),
+                                               DesignFormat.NETLIST: "actual.v"})[1]
+    assert invocations == ["cvcrc", "cvcrc.declared_max"]
+    assert (tmp_path / "top.power").read_text().count("ground power 0") == 2
+    assert metrics["cvc_electrical_errors"] == 13
+    assert metrics["cvc_overvoltage_errors_at_declared_max_supply"] == 530971
+
+
 def test_ic_profile_keeps_published_engineering_tools_and_original_limits(tmp_path):
     from flow_engine import choose_tool, design_features, predicate
     from flow_engine import TABLE, read_json

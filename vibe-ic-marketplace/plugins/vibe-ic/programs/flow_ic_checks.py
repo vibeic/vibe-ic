@@ -72,7 +72,7 @@ class ElectricalRules(Step):
 
     def run(self, state_in, **kwargs):
         from flow_native_adapters import Commands
-        from flow109_final_perc import _parse_native_cvc_report
+        from flow109_final_perc import _cvc_positive_count, _cvc_report_text, _parse_native_cvc_report
         from _cvc_pdk import assemble_cdl, normalize_cdl, power_setup
 
         root = Path(self.step_dir).resolve()
@@ -108,18 +108,28 @@ class ElectricalRules(Step):
             text = text.replace(old, str(new))
         config = root / "cvcrc"
         config.write_text(text)
-        completed(commands.run(["cvc_rv", config]), "CVC")
         report = root / "report.rpt"
-        parsed = _parse_native_cvc_report(report.read_text() if report.is_file() else "")
+        report.unlink(missing_ok=True)
+        process = commands.run(["cvc_rv", config])
+        completed(process, "CVC")
+        disk = _cvc_report_text(report)
+        parsed = _parse_native_cvc_report(disk)
+        nominal_complete = parsed["result"] in {"PASS", "FAIL"}
+        positive = max(_cvc_positive_count(disk), _cvc_positive_count(getattr(process, "stdout", "") or ""))
+        if positive:
+            parsed.update(result="FAIL", error_count_lower_bound=positive,
+                          note=f"Native CVC reports at least {positive} electrical error(s).")
         (root / "cvc.json").write_text(json.dumps(parsed, indent=2) + "\n")
         metrics = {}
         total = parsed["counts"].get("Total")
-        if parsed["result"] in {"PASS", "FAIL"} or total:
+        if positive:
+            metrics["cvc_electrical_errors"] = positive
+        elif nominal_complete:
             metrics["cvc_electrical_errors"] = total
         for name in ("instances", "nets", "devices"):
             if parsed[name] is not None:
                 metrics[f"cvc_{name}"] = parsed[name]
-        if parsed["result"] in {"PASS", "FAIL"}:
+        if nominal_complete:
             metrics.update(declared_max_supply_overvoltage(root, text, commands, self.config.get("DESIGN_DIR")))
         return {}, metrics
 
@@ -187,7 +197,7 @@ def overvoltage_coverage(parsed, text):
 def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     """Rerun the same native CVC deck and rating table with each rail at its declared maximum."""
     import gzip
-    from flow109_final_perc import _parse_native_cvc_report
+    from flow109_final_perc import _cvc_positive_count, _cvc_report_text, _parse_native_cvc_report
     from signoff_inputs import declared_supply_maxima
 
     record_path = root / "cvc_declared_max_supply.json"
@@ -210,21 +220,29 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     config = root / "cvcrc.declared_max"
     config.write_text(cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
                       .replace(str(root / "report.rpt"), str(report)))
+    process = commands.run(["cvc_rv", config])
+    text = _cvc_report_text(report)
+    positive = max(_cvc_positive_count(stream, _OVERVOLTAGE, electrical=False)
+                   for stream in (text, getattr(process, "stdout", "") or ""))
     try:
-        completed(commands.run(["cvc_rv", config]), "CVC at the declared maximum supply")
+        completed(process, "CVC at the declared maximum supply")
     except (StepError, StepException) as exc:
-        # The nominal CVC verdict stands; this added measurement records its own tool failure.
-        record_path.write_text(json.dumps({**record, "not_measured": str(exc)}, indent=2) + "\n")
-        return {}
+        if not positive:
+            record_path.write_text(json.dumps({**record, "not_measured": str(exc)}, indent=2) + "\n")
+            return {}
+        record["report_note"] = str(exc)
     errors = Path(f"{report}.error.gz")
     try:
-        text = report.read_text() if report.is_file() else ""
-        listed = overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else []
+        listed = []
+        if errors.is_file():
+            with gzip.open(errors, "rt") as stream:
+                listed = overvoltage_errors(stream.read())
     except (OSError, EOFError, zlib.error, ValueError, IndexError) as exc:
-        # The nominal CVC verdict stands; this added measurement records its unreadable output.
-        record_path.write_text(json.dumps({**record, "not_measured": f"CVC output at the declared maximum "
-                                           f"is unreadable: {type(exc).__name__}: {exc}"}, indent=2) + "\n")
-        return {}
+        reason = f"CVC output at the declared maximum is unreadable: {type(exc).__name__}: {exc}"
+        if not positive:
+            record_path.write_text(json.dumps({**record, "not_measured": reason}, indent=2) + "\n")
+            return {}
+        record["error_listing_error"] = reason
     parsed = _parse_native_cvc_report(text)
     models = used_models(text)
     record.update(declared_max_rails=maxima, result=parsed["result"], counts=parsed["counts"],
@@ -232,11 +250,15 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
                   not_judged_unrated_models={n: m for n, m in models.items()
                                              if m["kind"] not in ("nmos", "pmos") and not m["ratings"]},
                   overvoltage=listed)
-    if parsed["result"] not in {"PASS", "FAIL"}:
+    if positive:
+        record.update(result="FAIL", overvoltage_count_lower_bound=positive)
+        count, reason = positive, None
+    elif parsed["result"] not in {"PASS", "FAIL"}:
         record["not_measured"] = parsed.get("note") or "CVC did not complete at the declared maximum"
         record_path.write_text(json.dumps(record, indent=2) + "\n")
         return {}
-    count, reason = overvoltage_coverage(parsed, text)
+    else:
+        count, reason = overvoltage_coverage(parsed, text)
     if count is None:
         record["not_measured"] = reason
     record_path.write_text(json.dumps(record, indent=2) + "\n")

@@ -267,7 +267,11 @@ def test_a_corrupt_deflate_stream_behind_a_valid_header_keeps_the_nominal_verdic
     with pytest.raises(Exception):
         gzip.decompress(bytes(payload))
     metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"], overvoltage), payload=bytes(payload))
-    assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]
+    if sum(overvoltage):
+        assert metrics == {"cvc_overvoltage_errors_at_declared_max_supply": sum(overvoltage)}
+        assert "unreadable" in record(tmp_path)["error_listing_error"]
+    else:
+        assert metrics == {} and "unreadable" in record(tmp_path)["not_measured"]
 
 
 PAD_SENTENCE = ("IO supply pins by name: the pad-ring IO supply net VDDIO_PAD, with the VDDIO_Q and VDDA "
@@ -288,3 +292,42 @@ def test_an_instance_pin_net_is_not_bound_below_its_nominal_or_by_another_pin(mo
     assert maxima is None
     assert record["rails"]["/u_io/VDD"]["not_measured"] == "no declaration names this rail"
     assert record["rails"]["/u_io/VDDX"]["not_measured"] == "no declaration names this rail"
+
+
+def test_native_cvc_report_line_mutations_preserve_main_counts():
+    import re
+    from flow109_final_perc import _cvc_positive_count, _parse_native_cvc_report
+
+    fixtures = Path(__file__).with_name("fixtures") / "cvc"
+    disk = (fixtures / "report.declared_max.rpt").read_text()
+    live = (fixtures / "command.stdout").read_text()
+    overvoltage = ("Overvoltage-VBG", "Overvoltage-VBS", "Overvoltage-VDS", "Overvoltage-VGS")
+
+    def check(report, stdout):
+        old = _parse_native_cvc_report(report)["counts"]
+        assert max(map(_cvc_positive_count, (report, stdout))) >= old.get("Total", 0)
+        assert max(_cvc_positive_count(stream, overvoltage, electrical=False)
+                   for stream in (report, stdout)) >= sum(old.get(name, 0) for name in overvoltage)
+
+    def mutations(native):
+        lines = native.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            # Include clipping inside the quotes: this is the original send-back.
+            for replacement in ("", "\n", line[:len(line)//2] + "\n", line + line,
+                                re.sub(r"[^:=]+$", " NaN\n", line.rstrip()),
+                                re.sub(r"([^'\n])'\n$", "'\n", line)):
+                yield "".join([*lines[:index], replacement, *lines[index+1:]])
+            other = (index + 1) % len(lines)
+            reordered = list(lines)
+            reordered[index], reordered[other] = reordered[other], reordered[index]
+            yield "".join(reordered)
+
+
+    check(disk, live)
+    for report in mutations(disk):
+        check(report, live)
+        check(report, "")
+    for stdout in mutations(live):
+        check(disk, stdout)
+        check("", stdout)
+    check(disk + "CVC:\n Total: 600000\n", live)

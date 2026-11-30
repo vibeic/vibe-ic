@@ -17,6 +17,30 @@ import librelane_contract
 REQUIRED_MANUAL = {"Latch-up / well-tap (spacing + device-physics)"}
 
 _CVC_COUNT_RE = re.compile(r"^CVC:\s+([^:]+):\s+(\d+)\s*$", re.M)
+_CVC_ELECTRICAL_CATEGORIES = (
+    "Fuse Problems", "Min Voltage Conflicts", "Max Voltage Conflicts", "Leaks",
+    "LDD drain->source", "HI-Z Inputs", "Forward Bias Diodes", "NMOS Source vs Bulk",
+    "NMOS Gate vs Source", "NMOS Possible Leaks", "PMOS Source vs Bulk", "PMOS Gate vs Source",
+    "PMOS Possible Leaks", "Overvoltage-VBG", "Overvoltage-VBS", "Overvoltage-VDS",
+    "Overvoltage-VGS", "Model errors", "Unexpected voltage",
+)
+
+
+def _cvc_positive_count(text, categories=_CVC_ELECTRICAL_CATEGORIES, *, electrical=True):
+    """Preserve a native finding even if the report cannot establish a zero."""
+    counts = {}
+    for name, value in _CVC_COUNT_RE.findall(text):
+        name = name.strip()
+        counts[name] = max(counts.get(name, 0), int(value))
+    total = counts.get("Total", 0) if electrical else 0
+    return max(total, sum(counts.get(name, 0) for name in categories))
+
+
+def _cvc_report_text(report):
+    try:
+        return report.read_text()
+    except (OSError, UnicodeError):
+        return ""
 
 
 def _parse_native_cvc_report(text: str) -> Dict[str, Any]:
