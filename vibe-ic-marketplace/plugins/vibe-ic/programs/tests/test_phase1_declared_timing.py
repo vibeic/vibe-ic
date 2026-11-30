@@ -702,6 +702,20 @@ def test_named_clock_keeps_source_from_a_separate_rate_row(tmp_path, second_rate
     assert clock["freq_mhz"] == (25 if second_rate.startswith("at most") else None)
 
 
+@pytest.mark.parametrize("raw_first", [False, True])
+def test_named_clock_source_markup_does_not_create_a_conflict(tmp_path, raw_first):
+    rows = ["| core_clk | 25 MHz | PLL_A |", "| core_clk | 25 MHz | **PLL_A** |"]
+    if raw_first:
+        rows.reverse()
+    doc = "| Domain | Frequency | Source |\n| --- | --- | --- |\n"
+    clock, = _timing(tmp_path, doc + "\n".join(rows))["declared_clock_domains"]
+    assert not clock.get("source_conflict")
+    assert clock["source_text"] == "PLL_A"
+    assert clock["freq_mhz"] == 25
+    evidence = clock.get("source_evidence", clock["evidence"])
+    assert evidence["line"] == (4 if raw_first else 3)
+
+
 @pytest.mark.parametrize("prefix", [
     "## History",
     "## Reserved for future use",

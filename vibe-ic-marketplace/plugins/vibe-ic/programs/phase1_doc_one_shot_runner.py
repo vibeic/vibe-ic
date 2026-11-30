@@ -43909,7 +43909,9 @@ def _apply_declared_timing_rows(project, content, extracted):
                              or any({"domain", "frequency"} & row.get("competing_cells", {}).keys()
                                     for row, _, _ in rows))
             source_rows = [row for row, _, _ in rows if row.get("source_text")]
-            source_values = {typed_cell(row["source_text"]) for row in source_rows}
+            comparable_sources = [(value, row) for row in source_rows
+                                  if (value := typed_cell(row["source_text"]))]
+            source_values = {value for value, _ in comparable_sources}
             source_conflict = len(source_values) > 1 or any(
                 "source" in row.get("competing_cells", {}) for row, _, _ in rows)
             table_conflict = any(row.get("source_conflict") for row, _, _ in rows)
@@ -43957,10 +43959,13 @@ def _apply_declared_timing_rows(project, content, extracted):
                     record.update(freq_mhz=None, freq_high_mhz=None)
             if source_conflict:
                 record.pop("source_text", None)
-            elif source_rows and "source_text" not in record:
-                source_row = source_rows[0]
-                record.update(source_text=source_row["source_text"],
-                              source_evidence=source_row["evidence"])
+            elif source_rows and not typed_cell(record.get("source_text", "")):
+                # Keep the original text when it is the only source. Markup
+                # that cannot be normalized cannot displace a comparable cell.
+                source_row = comparable_sources[0][1] if comparable_sources else source_rows[0]
+                if source_row["source_text"] != record.get("source_text"):
+                    record.update(source_text=source_row["source_text"],
+                                  source_evidence=source_row["evidence"])
             named.append(record)
         content["declared_clock_domains"] = named
     if crossings:
