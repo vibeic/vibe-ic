@@ -22,7 +22,7 @@ def test_command_record_keeps_exact_request_length_without_reply(tmp_path, suffi
     if suffix:
         row += " | Response opcode 0xEF is forbidden."
     result = _l3(tmp_path, {"spec.md": _table(header, row)})
-    command, = result["opcodes"]
+    command, = result["declared_command_requests"]
     assert (command["name"], command["hex"], command["rx_len"]) == ("FETCH_DATA", "0x9A", 1000000)
     assert command.get("response_opcode_hex") is None
     assert not command.get("response_payload_template")
@@ -37,6 +37,7 @@ def test_command_record_keeps_exact_request_length_without_reply(tmp_path, suffi
 ])
 def test_invalid_command_record_yields_no_typed_claim(tmp_path, headers, row):
     result = _l3(tmp_path, {"spec.md": _table(headers, row)})
+    assert not result.get("declared_command_requests")
     assert not result["opcodes"]
     assert not result.get("command_source_conflicts")
 
@@ -47,6 +48,7 @@ def test_duplicate_command_identity_keeps_both_sources(tmp_path, second):
     docs = {"one.md": _table(header, "FETCH_DATA | 0x9A | 3"),
             "two.md": _table(header, second)}
     result = _l3(tmp_path, docs)
+    assert not result.get("declared_command_requests")
     assert not result["opcodes"]
     claim = result["command_source_conflicts"]["0x9A"]
     assert {row["evidence"] for row in claim} == {
@@ -58,6 +60,7 @@ def test_valid_competing_opcode_cells_are_unresolved(tmp_path):
     table = _table("Command | Request Opcode | Opcode | Request Length",
                    "FETCH_DATA | 0x9A | 0x9A | 3")
     result = _l3(tmp_path, {"spec.md": table})
+    assert not result.get("declared_command_requests")
     assert not result["opcodes"]
     claim, = result["command_source_conflicts"]["0x9A"]
     assert claim["competing_cells"]["opcode"] == [
@@ -70,7 +73,9 @@ def test_request_only_command_creates_no_reply_expectation(tmp_path):
     l3 = _l3(tmp_path, docs)
     l10 = json.loads(producer.gen_l10_test_cases(tmp_path, docs, l3).path.read_text())
     l12 = json.loads(producer.gen_l12_behavioral(tmp_path, docs, l3).path.read_text())
-    assert l3["opcodes"][0]["rx_len"] == 3
+    assert l3["declared_command_requests"][0]["rx_len"] == 3
+    assert not l3["opcodes"]
+    assert l10["known_answer_vector_census"]["transport"]["kind"] == "undeclared"
     assert "send_fetch_data_happy" not in json.dumps(l10)
     assert "sequence_fetch_data" not in json.dumps(l12)
 
@@ -88,7 +93,7 @@ def test_conflicting_legacy_request_length_reports_both_sources(tmp_path):
 def test_request_record_supplies_no_payload_or_crc_contract(tmp_path, notes):
     header = "Command | Request Opcode | Request Length" + (" | Notes" if notes else "")
     result = _l3(tmp_path, {"spec.md": _table(header, "FETCH_DATA | 0x9A | 3" + notes)})
-    assert result["opcodes"][0]["rx_len"] == 3
+    assert result["declared_command_requests"][0]["rx_len"] == 3
     assert result["payload_semantics"] is None
     assert result["no_payload_semantics_in_input"] is True
     assert result["crc_parameters"] is None
@@ -130,7 +135,7 @@ def test_declared_request_opcode_fits_explicit_width(tmp_path):
 def test_non_specification_block_cannot_limit_command_request(tmp_path, block):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
     l3 = _l3(tmp_path, {"spec.md": f"{table}\n\n{block}"})
-    command, = l3["opcodes"]
+    command, = l3["declared_command_requests"]
     assert command["rx_len"] == 2
     assert not l3.get("command_source_conflicts")
 
@@ -168,7 +173,7 @@ def test_placeholder_is_not_a_competing_command_name(tmp_path):
 def test_historical_command_table_does_not_declare_current_request(tmp_path, subheading):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
     spec = "## Historical design example\n\n" + subheading + table
-    assert not _l3(tmp_path, {"spec.md": spec})["opcodes"]
+    assert not _l3(tmp_path, {"spec.md": spec}).get("declared_command_requests")
 
 
 @pytest.mark.parametrize("subheading", ["", "### Parts\n\n"])
@@ -176,7 +181,7 @@ def test_historical_opcode_width_does_not_limit_current_request(tmp_path, subhea
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
     history = "\n\n## Historical design example\n\n" + subheading + "All request opcodes are 4 bits wide."
     result = _l3(tmp_path, {"spec.md": table + history})
-    command, = result["opcodes"]
+    command, = result["declared_command_requests"]
     assert command["hex"] == "0x21"
     assert not result.get("command_source_conflicts")
 
@@ -187,5 +192,5 @@ def test_setext_history_keeps_command_rows_and_bounds_in_source_text(tmp_path):
     text = (table + "\n\nHistorical interface example\n----------------------------\n\n"
             + historical + "\n\nAll request opcodes are 4 bits wide.")
     l3 = _l3(tmp_path, {"spec.md": text})
-    assert [claim["name"] for claim in l3["opcodes"]] == ["TAKE_SAMPLE"]
+    assert [claim["name"] for claim in l3["declared_command_requests"]] == ["TAKE_SAMPLE"]
     assert not l3.get("command_source_conflicts")

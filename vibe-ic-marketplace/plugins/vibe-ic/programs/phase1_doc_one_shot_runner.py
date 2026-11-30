@@ -26552,7 +26552,6 @@ _COMMAND_REQUEST_COLUMNS = {
     "request opcode": "opcode",
     "request length": "length",
 }
-_COMMAND_REQUEST_SOURCE = "declared_command_request"
 _COMMAND_REQUEST_LENGTH_LIMIT = re.compile(
     r"(?:the[ \t]+)?request(?:[ \t]+frame)?[ \t]+length[ \t]+"
     r"(?:(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most|max(?:imum)?)"
@@ -26654,7 +26653,7 @@ def _merge_command_requests(opcodes, request_rows, limits):
         for identity in identities:
             by_name.setdefault(identity, []).append(index)
 
-    conflicts = {}
+    requests, conflicts = [], {}
     for key, declarations in by_opcode.items():
         related = sorted({index for _, identities in declarations
                           for identity in identities for index in by_name[identity]})
@@ -26688,8 +26687,8 @@ def _merge_command_requests(opcodes, request_rows, limits):
                     opcode["name"] = claim["name"]
                 opcode["rx_len"] = claim["rx_len"]
         else:
-            opcodes.append({**claim, "extraction_strategy": _COMMAND_REQUEST_SOURCE})
-    return conflicts
+            requests.append(claim)
+    return requests, conflicts
 
 
 def gen_l3_cmd_protocol(project: Path,
@@ -27625,7 +27624,9 @@ def gen_l3_cmd_protocol(project: Path,
         enriched_opcodes.append(new_op)
 
     request_limits = _command_request_limits(extracted) if request_rows else ()
-    command_conflicts = _merge_command_requests(enriched_opcodes, request_rows, request_limits)
+    command_requests, command_conflicts = _merge_command_requests(
+        enriched_opcodes, request_rows, request_limits,
+    )
 
     # v1.6.57 — closes GitHub issue #4 emitter half (L3). Empty
     # opcodes list is the structurally-correct signal when the input
@@ -27683,8 +27684,7 @@ def gen_l3_cmd_protocol(project: Path,
     # If we have real opcodes with payload templates, the canonical
     # cross-reference is meaningful evidence (not a hardcode); preserve
     # it for AID-class projects whose opcodes were extracted.
-    if payload_semantics_extracted is None and any(
-            op.get("extraction_strategy") != _COMMAND_REQUEST_SOURCE for op in enriched_opcodes):
+    if payload_semantics_extracted is None and enriched_opcodes:
         payload_semantics_extracted = "see opcodes[].response_payload_template"
     no_payload_semantics_in_input = _flag_no_X_in_input(
         payload_semantics_extracted, evidence, "payload_semantics")
@@ -27731,6 +27731,8 @@ def gen_l3_cmd_protocol(project: Path,
         "non_command_row_refusal_count": len(non_command_row_refusals),
         "non_command_row_refusals": non_command_row_refusals[:32],
     }
+    if command_requests:
+        content["declared_command_requests"] = command_requests
     if command_conflicts:
         content["command_source_conflicts"] = command_conflicts
     return _write_l_doc(project, "L3_CMD_PROTOCOL", content, evidence)
@@ -57474,7 +57476,7 @@ def gen_l10_test_cases(project: Path,
         # stamp; downstream `op_hex` consumers see only opcodes
         # with a real host-byte literal. Chip-AGNOSTIC.
         op_hex = op.get("hex")
-        if not op_hex or op.get("extraction_strategy") == _COMMAND_REQUEST_SOURCE:
+        if not op_hex:
             continue
         cases.append({
             "name": f"send_{op.get('name', 'OP').lower()}_happy",
@@ -58360,7 +58362,7 @@ def gen_l12_behavioral(project: Path,
         # `hex` host-byte field; skip them from L12 host→device
         # behavioral-sequence emit so the loop doesn't KeyError.
         op_hex = op.get("hex")
-        if not op_hex or op.get("extraction_strategy") == _COMMAND_REQUEST_SOURCE:
+        if not op_hex:
             continue
         sequences.append({
             "name": f"sequence_{op.get('name','op').lower()}",
