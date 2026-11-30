@@ -90,12 +90,16 @@ def test_spice_case_simulates_every_analysed_corner_and_names_its_sample(tmp_pat
                                                         (0, False, None), (3, False, 3)])
 def test_cvc_uses_native_report_not_process_success(tmp_path, monkeypatch, total, complete, expected):
     from flow_native_adapters import Commands
+    from programs.tests.test_cvc_declared_max_supply import write_native_outputs
     recipe = tmp_path / "technology/libs.tech/librelane/cvc"
     recipe.mkdir(parents=True)
     for name in ("models", "cdl.awk", "power.awk"):
         (recipe / name).write_text("native recipe")
-    (recipe / "cvcrc").write_text("$CVC_SCRIPTS_DIR/models\n$signoff_tmpfiles/$DESIGN_NAME.cdl\n"
-                                  "$signoff_tmpfiles/$CVC_TOP.power\n$signoff_reports/$CVC_TOP.rpt")
+    (recipe / "cvcrc").write_text("CVC_MODEL_FILE = $CVC_SCRIPTS_DIR/models\n"
+                                  "CVC_NETLIST = $signoff_tmpfiles/$DESIGN_NAME.cdl\n"
+                                  "CVC_POWER_FILE = $signoff_tmpfiles/$CVC_TOP.power\n"
+                                  "CVC_REPORT_FILE = $signoff_reports/$CVC_TOP.rpt\n"
+                                  "CVC_TOP = $DESIGN_NAME\nCVC_SOI = 'false'\n")
     cdl = tmp_path / "technology/libs.ref/cells/cdl/cells.cdl"
     cdl.parent.mkdir(parents=True)
     cdl.write_text("native cells")
@@ -108,7 +112,13 @@ def test_cvc_uses_native_report_not_process_success(tmp_path, monkeypatch, total
     def run(self, argv):
         calls.append(list(map(str, argv)))
         if argv[0] == "cvc_rv":
-            (tmp_path / "report.rpt").write_text(report)
+            output = tmp_path / "report.rpt"
+            if complete:
+                stdout = write_native_outputs(argv[1].read_text(), output, report)
+            else:
+                output.write_text(report)
+                stdout = report
+            return SimpleNamespace(returncode=0, stdout=stdout)
         stdout = ("supply power 1.8\nground power 0\n" if argv[0] == "awk" and argv[-1] == "actual.v"
                   else "native converted input")
         return SimpleNamespace(returncode=0, stdout=stdout)

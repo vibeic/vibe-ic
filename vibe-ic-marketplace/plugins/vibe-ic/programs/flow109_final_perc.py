@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import vibeic_temp as _vtmp
 
+import gzip
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
+from time import mktime, strptime, time
 from typing import Any, Dict, Optional
+import zlib
 
 import _path_layout as _pl
 from _atomic_artefact import write_json
@@ -41,6 +44,72 @@ def _cvc_report_text(report):
         return report.read_text()
     except (OSError, UnicodeError):
         return ""
+
+
+def _cvc_complete_summary(text, cvcrc, report, started):
+    """Return the native count and archive fields only for the current complete run."""
+    for name in ("CVC_TOP", "CVC_NETLIST", "CVC_MODEL_FILE", "CVC_POWER_FILE", "CVC_REPORT_FILE", "CVC_SOI"):
+        setting = rf"^{name}[ \t]*=[ \t]*([^\n]+)$"
+        expected = re.findall(setting, cvcrc, re.M)
+        if len(expected) != 1:
+            return None
+        value = expected[0].strip().strip("'")
+        if not value or re.findall(setting, text, re.M) != [f"'{value}'"]:
+            return None
+    categories = (*_CVC_ELECTRICAL_CATEGORIES, "Total")
+    if value == "true":
+        categories = tuple(name for name in categories if not name.endswith("Source vs Bulk"))
+    elif value != "false":
+        return None
+    if text.count("CVC: Error Counts\n") != 1:
+        return None
+    lines = text.split("CVC: Error Counts\n", 1)[1].splitlines()[:len(categories)]
+    strict = [re.fullmatch(r"CVC:[ \t]+([^:]+):[ \t]+([0-9]+)[ \t]*", line) for line in lines]
+    if len(strict) != len(categories) or not all(strict):
+        return None
+    fields = [(field[1].strip(), int(field[2])) for field in strict]
+    whole_report = [(name.strip(), int(count)) for name, count in _CVC_COUNT_RE.findall(text)
+                    if name.strip() in (*_CVC_ELECTRICAL_CATEGORIES, "Total")]
+    if (tuple(name for name, _ in fields) != categories or whole_report != fields
+            or fields[-1][1] != sum(count for _, count in fields[:-1])):
+        return None
+    population = re.findall(r"^CVC: (\d+)\((\d+)\) instances, (\d+)\((\d+)\) nets, "
+                            r"(\d+)\((\d+)\) devices\.$", text, re.M)
+    if len(population) != 1 or not all(map(int, population[0])):
+        return None
+    starts, ends = (re.findall(rf"^CVC: {name}: ([^\n]+)$", text, re.M) for name in ("Start", "End"))
+    if len(starts) != 1 or len(ends) != 1:
+        return None
+    start, end = (mktime(strptime(stamp, "%a %b %d %H:%M:%S %Y")) for stamp in (starts[0], ends[0]))
+    if not (int(started) <= start <= end <= int(time())):
+        return None
+    context = re.escape(f"CVC: Error archive for {report} (process ")
+    context += r"[1-9][0-9]*" + re.escape(f", start {starts[0]})")
+    archive = re.findall(rf"^({context})\nCVC: Error archive gzip bytes: ([0-9]+)\n"
+                         r"CVC: Error archive gzip CRC32: ([0-9]+)\n", text, re.M)
+    if len(archive) != 1 or text.count("CVC: Error archive for ") != 1:
+        return None
+    if not text.index("CVC: Error Counts\n") < text.index(archive[0][0]) < text.index("CVC: End: "):
+        return None
+    return population[0], fields, starts[0], ends[0], archive[0]
+
+
+def _cvc_zero_supported(report, disk, stdout, cvcrc, started):
+    """Only a zero requires corroboration from every native output."""
+    try:
+        summary = _cvc_complete_summary(disk, cvcrc, report, started)
+        if not summary or summary != _cvc_complete_summary(stdout, cvcrc, report, started):
+            return False
+        context, size, crc = summary[-1]
+        compressed = Path(f"{report}.error.gz").read_bytes()
+        if len(compressed) != int(size):
+            return False
+        detail = gzip.decompress(compressed)
+        return (zlib.crc32(detail) == int(crc)
+                and detail.startswith((context + "\n\n").encode())
+                and detail.endswith(b"CVC: Error archive finished\n"))
+    except (OSError, EOFError, OverflowError, ValueError, zlib.error):
+        return False
 
 
 def _parse_native_cvc_report(text: str) -> Dict[str, Any]:

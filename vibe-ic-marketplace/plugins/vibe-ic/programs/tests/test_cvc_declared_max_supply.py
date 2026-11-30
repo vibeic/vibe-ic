@@ -1,5 +1,8 @@
 """CVC over-voltage at the declared maximum supply: same deck, same rating table, only rail voltages change."""
 import gzip
+import re
+from time import ctime, time
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,26 +134,61 @@ def report(models, overvoltage=(0, 0, 0, 0), model_errors=0, leaks=0):
             + f"CVC: Total:                 {sum(overvoltage) + (model_errors or 0) + leaks}\nCVC: End: now\n")
 
 
-def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False, payload=None):
+
+def write_native_outputs(config, report_path, text, errors="", *, stamp=None):
+    from flow109_final_perc import _CVC_ELECTRICAL_CATEGORIES
+
+    stamp = stamp or ctime()
+    context = f"CVC: Error archive for {report_path} (process 123, start {stamp})"
+    detail = (context + "\n\n! Switch shorts\n\n! Finished\n\n" + errors
+              + "\n! Checking expected values:\n\n! Finished\n\nCVC: Error archive finished\n").encode()
+    compressed = gzip.compress(detail)
+    Path(f"{report_path}.error.gz").write_bytes(compressed)
+    echoes = [f"{name} = '{value.strip(chr(39))}'" for line in config.splitlines()
+              for name, sep, value in [line.partition(" = ")] if sep]
+    population, *others = text.splitlines()
+    models = [line for line in others if line.startswith((" Model>", "ModelList>"))]
+    if models:
+        [model_file] = re.findall(r"^CVC_MODEL_FILE = ([^\n]+)$", config, re.M)
+        models = [f"ModelList> filename {model_file}" if line.startswith("ModelList> filename ")
+                  else line for line in models]
+        devices = sum(int(line.split()[2]) for line in models if line.startswith(" Model>"))
+        population = re.sub(r"\d+\(\d+\) devices", f"{devices}({devices}) devices", population)
+    counts = {name.strip(): int(value) for name, value in re.findall(r"^CVC: ([^:\n]+): +([0-9]+)$", text, re.M)}
+    summary = [f"CVC: {name}: {counts.get(name, 0)}" for name in (*_CVC_ELECTRICAL_CATEGORIES, "Total")
+               if name != "Model errors" or name in counts or not models]
+    output = "\n".join([*echoes, f"CVC: Start: {stamp}", population, *models, "CVC: Error Counts",
+                        *summary, context, f"CVC: Error archive gzip bytes: {len(compressed)}",
+                        f"CVC: Error archive gzip CRC32: {zlib.crc32(detail)}",
+                        f"CVC: End: {stamp}", ""])
+    report_path.write_text(output)
+    return output
+
+
+def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False, payload=None, change=None):
     import flow_ic_checks
     stated(monkeypatch, (SENTENCE, [4.5, 5.0, 5.5]))
     (tmp_path / "top.power").write_text("VSS power 0.0\nVDD power 5.0\n#define std_input min@VSS max@VDD\n")
     cvcrc = (f"CVC_MODEL_FILE = {tmp_path / 'models'}\nCVC_POWER_FILE = {tmp_path / 'top.power'}\n"
-             f"CVC_REPORT_FILE = {tmp_path / 'report.rpt'}\n")
+             f"CVC_REPORT_FILE = {tmp_path / 'report.rpt'}\nCVC_TOP = unit\nCVC_SOI = 'false'\n"
+             f"CVC_NETLIST = {tmp_path / 'design.cdl'}\n")
     seen = []
 
     def run(argv):
-        seen.append(Path(argv[1]).read_text())
+        cfg = Path(argv[1]).read_text()
+        seen.append(cfg)
+        stdout = ""
         if returncode == 0:
-            (tmp_path / "report.declared_max.rpt").write_text(text)
+            output = tmp_path / "report.declared_max.rpt"
+            archive = Path(f"{output}.error.gz")
+            stdout = write_native_outputs(cfg, output, text, errors)
             if payload is not None:
-                (tmp_path / "report.declared_max.rpt.error.gz").write_bytes(payload)
+                archive.write_bytes(payload)
             elif corrupt:
-                (tmp_path / "report.declared_max.rpt.error.gz").write_bytes(b"not a gzip stream")
-            else:
-                with gzip.open(tmp_path / "report.declared_max.rpt.error.gz", "wt") as stream:
-                    stream.write(errors)
-        return SimpleNamespace(returncode=returncode)
+                archive.write_bytes(b"not a gzip stream")
+            if change:
+                stdout = change(cfg, output, archive, stdout)
+        return SimpleNamespace(returncode=returncode, stdout=stdout)
 
     metrics = flow_ic_checks.declared_max_supply_overvoltage(tmp_path, cvcrc, SimpleNamespace(run=run), tmp_path)
     return metrics, cvcrc, seen
@@ -159,6 +197,54 @@ def rerun(monkeypatch, tmp_path, text, errors="", returncode=0, corrupt=False, p
 def record(tmp_path):
     import json
     return json.loads((tmp_path / "cvc_declared_max_supply.json").read_text())
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "nan", "truncated", "duplicate", "stale", "foreign"])
+@pytest.mark.parametrize("source", ["summary", "archive"])
+def test_native_cvc_zero_requires_current_complete_outputs(tmp_path, damage, source):
+    from flow109_final_perc import _cvc_zero_supported
+
+    path = tmp_path / "report.rpt"
+    cfg = (f"CVC_MODEL_FILE = {tmp_path / 'models'}\nCVC_POWER_FILE = {tmp_path / 'top.power'}\n"
+           f"CVC_REPORT_FILE = {path}\nCVC_TOP = unit\nCVC_SOI = 'false'\n"
+           f"CVC_NETLIST = {tmp_path / 'design.cdl'}\n")
+    archive = Path(f"{path}.error.gz")
+    sample = report(MODELS["rated"])
+    stale = write_native_outputs(cfg, path, sample, stamp=ctime(time() - 3600))
+    old = archive.read_bytes()
+    foreign = tmp_path / "other.rpt"
+    write_native_outputs(cfg.replace(str(path), str(foreign)), foreign, sample)
+    started = time()
+    current = write_native_outputs(cfg, path, sample)
+    assert _cvc_zero_supported(path, current, current, cfg, started)
+    if source == "summary":
+        changed = {
+            "missing": current.replace("CVC: Overvoltage-VGS: 0\n", ""),
+            "empty": "",
+            "nan": current.replace("CVC: Total: 0", "CVC: Total: NaN"),
+            "truncated": current.split("CVC: End:")[0],
+            "duplicate": current.replace("CVC: Total: 0", "CVC:\n Total: 0\nCVC: Total: 0"),
+            "stale": stale,
+            "foreign": current.replace("CVC_TOP = 'unit'", "CVC_TOP = 'other'"),
+        }[damage]
+        assert not _cvc_zero_supported(path, changed, changed, cfg, started)
+        assert not _cvc_zero_supported(path, current, changed, cfg, started)
+    else:
+        compressed = archive.read_bytes()
+        detail = gzip.decompress(compressed)
+        if damage == "missing":
+            archive.unlink()
+        else:
+            archive.write_bytes({
+                "empty": b"",
+                "nan": gzip.compress(detail.replace(b"! Switch shorts", b"NaN")),
+                "truncated": gzip.compress(detail.splitlines(keepends=True)[0] +
+                                            b"CVC: Error archive finished\n"),
+                "duplicate": gzip.compress(detail + detail),
+                "stale": old,
+                "foreign": Path(f"{foreign}.error.gz").read_bytes(),
+            }[damage])
+        assert not _cvc_zero_supported(path, current, current, cfg, started)
 
 
 def test_rerun_uses_the_same_deck_with_only_the_rails_raised(monkeypatch, tmp_path):

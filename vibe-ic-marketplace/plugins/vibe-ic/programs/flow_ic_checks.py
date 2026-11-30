@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import zlib
 from pathlib import Path
+from time import time
 
 from librelane.state import DesignFormat
 from librelane.steps import Step, StepError, StepException
@@ -72,7 +74,9 @@ class ElectricalRules(Step):
 
     def run(self, state_in, **kwargs):
         from flow_native_adapters import Commands
-        from flow109_final_perc import _cvc_positive_count, _cvc_report_text, _parse_native_cvc_report
+        from flow109_final_perc import (
+            _cvc_positive_count, _cvc_report_text, _cvc_zero_supported, _parse_native_cvc_report,
+        )
         from _cvc_pdk import assemble_cdl, normalize_cdl, power_setup
 
         root = Path(self.step_dir).resolve()
@@ -109,27 +113,30 @@ class ElectricalRules(Step):
         config = root / "cvcrc"
         config.write_text(text)
         report = root / "report.rpt"
+        started = time()
         process = commands.run(["cvc_rv", config])
         completed(process, "CVC")
         disk = _cvc_report_text(report)
         parsed = _parse_native_cvc_report(disk)
         nominal_complete = parsed["result"] in {"PASS", "FAIL"}
-        positive = max(_cvc_positive_count(disk), _cvc_positive_count(getattr(process, "stdout", "") or ""))
+        stdout = getattr(process, "stdout", "") or ""
+        positive = max(_cvc_positive_count(disk), _cvc_positive_count(stdout))
+        metrics = {}
         if positive:
             parsed.update(result="FAIL", error_count_lower_bound=positive,
                           note=f"Native CVC reports at least {positive} electrical error(s).")
-        (root / "cvc.json").write_text(json.dumps(parsed, indent=2) + "\n")
-        metrics = {}
-        total = parsed["counts"].get("Total")
-        if positive:
             metrics["cvc_electrical_errors"] = positive
-        elif nominal_complete:
-            metrics["cvc_electrical_errors"] = total
         for name in ("instances", "nets", "devices"):
             if parsed[name] is not None:
                 metrics[f"cvc_{name}"] = parsed[name]
         if nominal_complete:
             metrics.update(declared_max_supply_overvoltage(root, text, commands, self.config.get("DESIGN_DIR")))
+        if nominal_complete and not positive:
+            if _cvc_zero_supported(report, disk, stdout, text, started):
+                metrics["cvc_electrical_errors"] = 0
+            else:
+                parsed.update(result="INCOMPLETE", note="Native CVC zero lacks its current complete archive or summary.")
+        (root / "cvc.json").write_text(json.dumps(parsed, indent=2) + "\n")
         return {}, metrics
 
 
@@ -156,15 +163,18 @@ def overvoltage_errors(text):
 
 
 _OVERVOLTAGE = ("Overvoltage-VBG", "Overvoltage-VBS", "Overvoltage-VDS", "Overvoltage-VGS")
+_CVC_MODEL = re.compile(r"^[ \t]*Model>[ \t]+(\S+)[ \t]+(\d+)[ \t]+(\w)->(\w+)[ \t]+Parameters>([^\n]*)$", re.M)
 
 
 def used_models(text):
     """Native CVC ModelList: each model with devices in the design, its device kind and voltage ratings."""
     models = {}
-    for match in re.finditer(r"^\s*Model>\s+(\S+)\s+(\d+)\s+(\w)->(\w+)\s+Parameters>(.*)$", text, re.M):
+    for match in _CVC_MODEL.finditer(text):
         if int(match[2]):
+            ratings = re.findall(r"\b(Vgs|Vds|Vbg|Vbs)=([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+                                 r"(?:[Ee][+-]?\d+)?)(?=\s|$)", match[5])
             models[match[1]] = {"devices": int(match[2]), "kind": match[4],
-                                "ratings": sorted(set(re.findall(r"\b(Vgs|Vds|Vbg|Vbs)=", match[5])))}
+                                "ratings": sorted({name for name, value in ratings if math.isfinite(float(value))})}
     return models
 
 
@@ -181,7 +191,7 @@ def overvoltage_coverage(parsed, text):
         return total, None  # a device beyond its rating is an error whatever else is unrated
     models = used_models(text)
     transistors = {name: item for name, item in models.items() if item["kind"] in ("nmos", "pmos")}
-    unrated = sorted(name for name, item in transistors.items() if not item["ratings"])
+    unrated = sorted(name for name, item in transistors.items() if not {"Vgs", "Vds"}.issubset(item["ratings"]))
     if "Model errors" not in parsed["counts"]:
         return None, "CVC report has no Model errors count"
     if parsed["counts"]["Model errors"] != 0:
@@ -190,13 +200,22 @@ def overvoltage_coverage(parsed, text):
         return None, "the CVC model list shows no MOS transistor in the design"
     if unrated:
         return None, f"transistor model(s) without a CVC voltage rating: {', '.join(unrated)}"
+    model_file = re.findall(r"^CVC_MODEL_FILE = '([^'\n]+)'$", text, re.M)
+    model_list = re.findall(r"^ModelList> ([^\n]+)$", text, re.M)
+    model_rows = _CVC_MODEL.findall(text)
+    if (len(model_file) != 1 or model_list != [f"filename {model_file[0]}", "end"]
+            or len({row[0] for row in model_rows}) != len(model_rows)
+            or sum(int(row[1]) for row in model_rows) != parsed["devices"]):
+        return None, "CVC model list does not cover the native device population"
     return 0, None
 
 
 def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     """Rerun the same native CVC deck and rating table with each rail at its declared maximum."""
     import gzip
-    from flow109_final_perc import _cvc_positive_count, _cvc_report_text, _parse_native_cvc_report
+    from flow109_final_perc import (
+        _cvc_positive_count, _cvc_report_text, _cvc_zero_supported, _parse_native_cvc_report,
+    )
     from signoff_inputs import declared_supply_maxima
 
     record_path = root / "cvc_declared_max_supply.json"
@@ -217,12 +236,15 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     report.unlink(missing_ok=True)
     Path(f"{report}.error.gz").unlink(missing_ok=True)
     config = root / "cvcrc.declared_max"
-    config.write_text(cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
-                      .replace(str(root / "report.rpt"), str(report)))
+    maximum_cvcrc = cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
+    maximum_cvcrc = maximum_cvcrc.replace(str(root / "report.rpt"), str(report))
+    config.write_text(maximum_cvcrc)
+    started = time()
     process = commands.run(["cvc_rv", config])
     text = _cvc_report_text(report)
+    stdout = getattr(process, "stdout", "") or ""
     positive = max(_cvc_positive_count(stream, _OVERVOLTAGE, electrical=False)
-                   for stream in (text, getattr(process, "stdout", "") or ""))
+                   for stream in (text, stdout))
     try:
         completed(process, "CVC at the declared maximum supply")
     except (StepError, StepException) as exc:
@@ -258,6 +280,8 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
         return {}
     else:
         count, reason = overvoltage_coverage(parsed, text)
+        if count == 0 and (listed or not _cvc_zero_supported(report, text, stdout, maximum_cvcrc, started)):
+            count, reason = None, "Native CVC zero lacks its current complete archive or summary."
     if count is None:
         record["not_measured"] = reason
     record_path.write_text(json.dumps(record, indent=2) + "\n")
