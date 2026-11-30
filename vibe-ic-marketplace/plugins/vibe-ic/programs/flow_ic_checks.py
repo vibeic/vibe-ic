@@ -109,7 +109,6 @@ class ElectricalRules(Step):
         config = root / "cvcrc"
         config.write_text(text)
         report = root / "report.rpt"
-        report.unlink(missing_ok=True)
         process = commands.run(["cvc_rv", config])
         completed(process, "CVC")
         disk = _cvc_report_text(report)
