@@ -26565,12 +26565,14 @@ _COMMAND_NAME_PLACEHOLDERS = (None, "", "OPCODE_NAME_UNKNOWN", "TODO")
 
 
 def _command_request_rows(extracted):
-    from _phase1_table_scanner import iter_pipe_tables, noncurrent_section_lines
+    from _phase1_table_scanner import iter_pipe_tables, iter_visible_lines, noncurrent_section_lines
     from _phase1_typed_cell import typed_cell
 
     for filename, text in extracted.items():
         excluded_lines = noncurrent_section_lines(text)
-        offsets = list(accumulate(map(len, text.splitlines(keepends=True)), initial=0))
+        visible = tuple(iter_visible_lines(text, keep_headings=True))
+        context = "\n".join(visible)
+        offsets = list(accumulate((len(line) + 1 for line in visible), initial=0))
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             typed_headers = set(headers) - {"description", "notes"}
@@ -26579,7 +26581,7 @@ def _command_request_rows(extracted):
             if {_COMMAND_REQUEST_COLUMNS[k] for k in typed_headers} != {"name", "opcode", "length"}:
                 continue
             for line, quote, cells in rows:
-                if line in excluded_lines or not _issue3234_position_is_current(text, offsets[line - 1]):
+                if line in excluded_lines or not _issue3234_position_is_current(context, offsets[line - 1]):
                     continue
                 roles = {}
                 for header, raw in zip(headers, cells):
@@ -26605,12 +26607,14 @@ def _command_request_limits(extracted):
     limits = []
     for filename, text in extracted.items():
         excluded_lines = noncurrent_section_lines(text)
-        offsets = accumulate(map(len, text.splitlines(keepends=True)), initial=0)
-        for line, (offset, quote) in enumerate(zip(offsets, iter_visible_lines(text)), 1):
+        visible = tuple(iter_visible_lines(text, keep_headings=True))
+        context = "\n".join(visible)
+        offsets = accumulate((len(line) + 1 for line in visible), initial=0)
+        for line, (offset, quote) in enumerate(zip(offsets, visible), 1):
             for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
                                    ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
                 match = pattern.fullmatch(quote.strip())
-                if not match or line in excluded_lines or not _issue3234_position_is_current(text, offset):
+                if not match or line in excluded_lines or not _issue3234_position_is_current(context, offset):
                     continue
                 literal = match[1]
                 try:

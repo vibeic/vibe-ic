@@ -195,3 +195,16 @@ def test_setext_history_keeps_command_rows_and_bounds_in_source_text(tmp_path):
     l3 = _l3(tmp_path, {"spec.md": text})
     assert [claim["name"] for claim in l3["declared_command_requests"]] == ["TAKE_SAMPLE"]
     assert not l3.get("command_source_conflicts")
+
+
+def test_multiline_setext_history_cannot_declare_request(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "PAST | 0x23 | 3")
+    text = f"Historical command examples for the\nprevious layout\n=============================\n\n{table}"
+    assert not _l3(tmp_path, {"spec.md": text}).get("declared_command_requests")
+
+
+def test_fenced_heading_cannot_hide_current_request(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text = f"~~~md\n## Historical design example\n~~~\n\n{table}"
+    command, = _l3(tmp_path, {"spec.md": text})["declared_command_requests"]
+    assert command["name"] == "TAKE_SAMPLE"
