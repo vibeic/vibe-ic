@@ -135,7 +135,7 @@ def test_opensta_design_power_allows_native_output_after_json(tmp_path, native_p
 
 
 @pytest.mark.parametrize("damage", [
-    "missing", "truncated", "duplicate", "duplicated_frame", "truncated_duplicate",
+    "missing", "truncated", "duplicate", "duplicated_frame", "truncated_duplicate", "missing_duplicate_colon",
 ])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_opensta_json_frame_damage_cannot_pass_or_hide_failure(tmp_path, native_power_report, damage, total, status):
@@ -150,6 +150,8 @@ def test_opensta_json_frame_damage_cannot_pass_or_hide_failure(tmp_path, native_
         stdout += closing
     elif damage == "truncated_duplicate":
         stdout += "  " + closing.rstrip()
+    elif damage == "missing_duplicate_colon":
+        stdout += closing.rstrip(":\n")
     else:
         stdout += _design_power_output("", native_power_report(0.001)[1])
     assert _grade_workload(tmp_path, stdout) == (status, total)
@@ -235,9 +237,32 @@ def test_conflicting_opensta_totals_keep_each_original_bound(
 
 
 @pytest.mark.parametrize("report", [
+    "Annotated 1 pin activities.\n  Annotated NaN pin activities.\n",
+    "  Annotated 2 pin activit\nAnnotated 1 pin activities.\n",
+    "Annotated 1 pin activities.\n  Annotated   pin activities.\n",
+])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_noncore_annotation_duplicate_cannot_pass_or_hide_failure(
+        tmp_path, native_power_report, report, total, status):
+    display, payload = native_power_report(total)
+    display = report + display.split("\n", 1)[1]
+    assert _grade_workload(tmp_path, _design_power_output(display, payload)) == (status, total)
+
+
+@pytest.mark.parametrize("group", ["Pad", "Total"])
+def test_opensta_json_keeps_readable_total_when_other_fields_are_missing(tmp_path, native_power_report, group):
+    display, _ = native_power_report(0.001)
+    _, payload = native_power_report(0.008)
+    design = json.loads(payload)
+    del design[group]["leakage"]
+    assert _grade_workload(tmp_path, _design_power_output(display, json.dumps(design))) == ("FAIL", 0.008)
+
+
+@pytest.mark.parametrize("report", [
     "", "CORE_WORKLOAD_ANNOTATIONS: \n", "CORE_WORKLOAD_ANNOTATIONS: NaN\n",
     "CORE_WORKLOAD_ANNOTATIONS: 1.\n", "CORE_WORKLOAD_ANNOTATIONS: 1\n" * 2,
     "CORE_WORKLOAD_ANNOTATIONS: 1\n  CORE_WORKLOAD_ANNOTATIONS:\n",
+    "CORE_WORKLOAD_ANNOTATIONS: 1\n  CORE_WORKLOAD_ANNOTATIONS\n",
     "input   1\n user other_instance/a\n", "input   1\n user stale_project/a\n",
 ])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])

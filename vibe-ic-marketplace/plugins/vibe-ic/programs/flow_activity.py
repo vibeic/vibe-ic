@@ -36,15 +36,16 @@ def _workload_power(stdout, *, core_scope, corner):
     display, marker, remainder = stdout.partition(opening)
     payload, end, _ = remainder.partition(closing)
     frame_lines = [line for line in stdout.splitlines()
-                   if line.lstrip().startswith((_POWER_JSON_START, _POWER_JSON_END))]
+                   if line.lstrip().startswith(_POWER_JSON_START.rstrip(":"))]
     framed = bool(end and frame_lines == [_POWER_JSON_START, _POWER_JSON_END])
     if core_scope:
-        count_lines = re.findall(r"^[ \t]*CORE_WORKLOAD_ANNOTATIONS:[^\n]*$", stdout, re.M)
+        count_lines = re.findall(r"^[ \t]*CORE_WORKLOAD_ANNOTATIONS\b[^\n]*$", stdout, re.M)
         counts = re.findall(r"^CORE_WORKLOAD_ANNOTATIONS: ([0-9]+)$", display, re.M)
-        if len(count_lines) != 1:
-            counts = []
     else:
-        counts = re.findall(r"^Annotated ([^\n]*) pin activit(?:y|ies)\.$", display, re.M)
+        count_lines = re.findall(r"^[ \t]*Annotated[ \t]+(?:\S+[ \t]+)?pin\b[^\n]*$", stdout, re.M)
+        counts = re.findall(r"^Annotated ([0-9]+) pin activit(?:y|ies)\.$", display, re.M)
+    if len(count_lines) != 1:
+        counts = []
     if counts == ["0"]:
         # A contradictory listing cannot qualify a pass, but its presence keeps
         # the numeric evidence available to the original bounds.
@@ -80,14 +81,20 @@ def _workload_power(stdout, *, core_scope, corner):
             for value in (group.get(column) for column in _POWER_COLUMNS))
         for group in (design.get(name) for name in _POWER_GROUPS))
     total = tuple(design["Total"][column] for column in _POWER_COLUMNS) if complete else None
-    if total is None and len(display_totals) == 1:
-        total = next(iter(display_totals))
-
     metrics = {"activity__annotated_pin_count": annotated} if annotated else {}
+    total_key = f"power__total__corner:{corner}"
+    if not complete and isinstance(design, dict) and set(design) <= set(_POWER_GROUPS):
+        # An unrelated missing field cannot discard the native design Total.
+        total_group = design.get("Total")
+        value = total_group.get("total") if isinstance(total_group, dict) else None
+        if type(value) is float and math.isfinite(value) and value >= 0:
+            metrics[total_key] = value
+    if total is None and total_key not in metrics and len(display_totals) == 1:
+        total = next(iter(display_totals))
     metrics.update({f"power__{column}__corner:{corner}": value
                     for column, value in zip(_POWER_COLUMNS, total or ())})
-    conflicting = [{f"power__total__corner:{corner}": row[-1]}
-                   for row in sorted(display_totals) if row != total]
+    conflicting = [{total_key: value} for value in sorted({row[-1] for row in display_totals})
+                   if value != metrics.get(total_key)]
     display_complete = (len(display_rows) == 1 and display_totals == {total}
                         and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))
     return metrics, bool(framed and complete and annotated and display_complete), conflicting
