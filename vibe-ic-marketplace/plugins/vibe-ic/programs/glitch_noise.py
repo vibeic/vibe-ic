@@ -2962,25 +2962,26 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                      folder / f"deck_{number:04d}" / "candidate", candidate_run, place, slews,
                                      timing=timing, numerics=two_stage)
 
-            candidate_models = Path(place) / "candidate_models.sp"
-            if candidate_models.is_file():
-                if batch_candidates and seconds is None:
-                    with _CandidateBatch(execute) as batch:
-                        def run_batch(argv, cwd):
-                            began = time.monotonic()
-                            try:
-                                return batch(argv, cwd)
-                            finally:
-                                timing["ngspice"] += time.monotonic() - began
+            reduced_models = Path(place) / "candidate_models.sp"
+            has_reduced_models = reduced_models.is_file()
+            candidate_models = reduced_models if has_reduced_models else models_path
+            if (batch_candidates and seconds is None
+                    and (has_reduced_models or Path(tech_dir).parent.parent.name == "gf180mcuD")):
+                with _CandidateBatch(execute) as batch:
+                    def run_batch(argv, cwd):
+                        began = time.monotonic()
+                        try:
+                            return batch(argv, cwd)
+                        finally:
+                            timing["ngspice"] += time.monotonic() - began
 
-                        trial = candidate(candidate_models, run_batch)
-                    if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
-                        trial = candidate(candidate_models)
-                else:
-                    trial = candidate(candidate_models)
+                    trial = candidate(candidate_models, run_batch)
                 if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
-                    trial = candidate(models_path)
+                    trial = candidate(candidate_models)
             else:
+                trial = candidate(candidate_models)
+            if has_reduced_models and (trial.get("error") or any(
+                    attempt["retry"] for attempt in trial.get("passes", ()))):
                 trial = candidate(models_path)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
