@@ -45,9 +45,15 @@ def _design_power_documents(sections, closing):
     documents = []
     intact = len(sections) == 1
     for section in sections:
-        payload, end, _ = section.partition(closing)
+        payload, end, trailer = section.partition(closing)
         payload = payload.lstrip()
         intact = intact and bool(end)
+        # A second design object in the same stdout cannot qualify a pass.
+        # Keep its readable Total available to the original bounds.
+        trailing_object = re.search(r"^[ \t]*\{", trailer, re.M)
+        if trailing_object:
+            payload += "\n" + trailer[trailing_object.start():]
+            intact = False
         while payload:
             try:
                 document, offset = decoder.raw_decode(payload)
