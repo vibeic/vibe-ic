@@ -2051,6 +2051,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                             first_stages["records"], module[1], instance, first_stage_list)
                         reports.append(first_stage_list)
                         invocation.append(first_stage.OPTION + str(first_stage_list))
+                if clock_trace is not None:
+                    # This case directory may be reused after an interrupted run.
+                    clock_trace.unlink(missing_ok=True)
                 completed = (commands.run(invocation, cwd=work)
                              if built is not None and not built.returncode else built)
                 transcript = completed.stdout + completed.stderr if completed is not None else ""
