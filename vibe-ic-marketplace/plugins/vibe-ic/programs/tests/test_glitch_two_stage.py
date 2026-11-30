@@ -22,17 +22,12 @@ def test_native_reuse_alters_only_stimulus_timing():
     assert glitch._transient_edits(probe, aligned.replace("VA0 pad 0", "VA0 gate 0")) is None
 
 
-def test_native_reuse_applies_only_the_explicit_reference_options():
+def test_native_reuse_requires_identical_models_and_options():
     default = ".option method=gear"
     reference = f"{default} {glitch.REFERENCE_OPTIONS}"
 
-    assert glitch._transient_edits(default, reference, reference=True) == [
-        f"option {glitch.REFERENCE_OPTIONS}",
-    ]
     assert glitch._transient_edits(default, reference) is None
-    assert glitch._transient_edits(reference, default, reference=True) is None
-    assert glitch._transient_edits(".include candidate_models.sp", ".include models_used.sp",
-                                   reference=True) is None
+    assert glitch._transient_edits(".include candidate_models.sp", ".include models_used.sp") is None
 
 
 def test_candidate_model_pruning_preserves_complete_selected_cards(tmp_path):

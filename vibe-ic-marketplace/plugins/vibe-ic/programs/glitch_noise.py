@@ -1592,16 +1592,13 @@ _BATCH_SOURCE = re.compile(r"(v\w* \S+ \S+) (PWL|EXP)\(([^)]+)\)", re.I)
 _BATCH_ERROR = re.compile(r"^\s*(?:error|fatal)\b|\btran simulation\(s\) aborted\b", re.I | re.M)
 
 
-def _transient_edits(probe, aligned, *, reference=False):
+def _transient_edits(probe, aligned):
     probe_lines, aligned_lines = probe.splitlines(), aligned.splitlines()
     if len(probe_lines) != len(aligned_lines):
         return None
     commands = []
     for old, new in zip(probe_lines, aligned_lines):
         if old == new:
-            continue
-        if reference and old == ".option method=gear" and new == f".option method=gear {REFERENCE_OPTIONS}":
-            commands.append(f"option {REFERENCE_OPTIONS}")
             continue
         before, after = _BATCH_SOURCE.fullmatch(old), _BATCH_SOURCE.fullmatch(new)
         if not before or not after or before.group(1, 2) != after.group(1, 2):
@@ -1732,7 +1729,7 @@ class _TransientBatch:
                 if result := self.start(path, header, control, cwd):
                     return result
             elif self.process is not None:
-                edits = _transient_edits(self.header, header, reference=self.followups > 1)
+                edits = _transient_edits(self.header, header)
                 if edits is not None:
                     commands = "destroy $curplot\n" + "\n".join(edits) + "\n" + control
                     if self.sources:
@@ -3032,7 +3029,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        batch = _TransientBatch(execute, followups=3) if can_batch and two_stage else nullcontext()
+        batch = _TransientBatch(execute, followups=2) if can_batch and two_stage else nullcontext()
         with batch as downstream:
             def transient(argv, cwd):
                 return timed(downstream or execute, argv, cwd)
@@ -3046,21 +3043,21 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                 stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
-            if not two_stage:
-                return {**result, "stage_seconds": timing}
-            passes = [*spent, *result.get("passes", ())]
-            if not reference_decides(case, result, two_stage["base_error_v"]):
-                return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
-            offsets = (result.get("alignment") or {}).get("offsets_s") if (
-                result.get("alignment") or {}).get("mode") == "timing_window" else None
-            reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                      folder / f"deck_{number:04d}" / "reference", transient, place, slews,
-                                      offsets=offsets, shifts=result.get("shifts"), timing=timing,
-                                      numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
-            passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
-            decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
-            return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
-                    "original_receivers_level_v": result.get("receivers_level_v")}
+        if not two_stage:
+            return {**result, "stage_seconds": timing}
+        passes = [*spent, *result.get("passes", ())]
+        if not reference_decides(case, result, two_stage["base_error_v"]):
+            return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
+        offsets = (result.get("alignment") or {}).get("offsets_s") if (
+            result.get("alignment") or {}).get("mode") == "timing_window" else None
+        reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                  folder / f"deck_{number:04d}" / "reference", run, place, slews,
+                                  offsets=offsets, shifts=result.get("shifts"), timing=timing,
+                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
+        passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
+        decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
+        return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
+                "original_receivers_level_v": result.get("receivers_level_v")}
 
     if collect_records is not None:
         return collect_records(simulation_records(pending, simulate, workers))
