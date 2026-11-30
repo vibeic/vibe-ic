@@ -43908,8 +43908,8 @@ def _apply_declared_timing_rows(project, content, extracted):
                              or bool(nominal and ceilings and max(nominal) > min(ceilings))
                              or any({"domain", "frequency"} & row.get("competing_cells", {}).keys()
                                     for row, _, _ in rows))
-            source_values = {typed_cell(row["source_text"]) for row, _, _ in rows
-                             if row.get("source_text")}
+            source_rows = [row for row, _, _ in rows if row.get("source_text")]
+            source_values = {typed_cell(row["source_text"]) for row in source_rows}
             source_conflict = len(source_values) > 1 or any(
                 "source" in row.get("competing_cells", {}) for row, _, _ in rows)
             table_conflict = any(row.get("source_conflict") for row, _, _ in rows)
@@ -43955,8 +43955,12 @@ def _apply_declared_timing_rows(project, content, extracted):
                 record.update(source_conflict=True, source_conflicts=claims + sdc_claims)
                 if rate_conflict or sdc_conflict:
                     record.update(freq_mhz=None, freq_high_mhz=None)
-                if source_conflict:
-                    record.pop("source_text", None)
+            if source_conflict:
+                record.pop("source_text", None)
+            elif source_rows and "source_text" not in record:
+                source_row = source_rows[0]
+                record.update(source_text=source_row["source_text"],
+                              source_evidence=source_row["evidence"])
             named.append(record)
         content["declared_clock_domains"] = named
     if crossings:

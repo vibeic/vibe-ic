@@ -689,6 +689,19 @@ def test_named_clock_reconciles_source_claims(tmp_path, separate_files, second_s
         assert clock["source_text"] == "PLL_A"
 
 
+@pytest.mark.parametrize("second_rate", ["at most 30 MHz", "40 MHz"])
+def test_named_clock_keeps_source_from_a_separate_rate_row(tmp_path, second_rate):
+    result = _timing(tmp_path, f"""| Domain | Frequency | Source |
+| --- | --- | --- |
+| core_clk | 25 MHz | |
+| core_clk | {second_rate} | PLL_A |
+""")
+    clock, = result["declared_clock_domains"]
+    assert clock["source_text"] == "PLL_A"
+    assert clock["source_evidence"]["line"] == 4
+    assert clock["freq_mhz"] == (25 if second_rate.startswith("at most") else None)
+
+
 @pytest.mark.parametrize("prefix", [
     "## History",
     "## Reserved for future use",
