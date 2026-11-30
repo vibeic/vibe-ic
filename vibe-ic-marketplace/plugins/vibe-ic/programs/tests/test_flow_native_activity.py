@@ -111,7 +111,7 @@ def _grade_workload(tmp_path, stdout, *, core_scope="", bound="< 5 mW"):
     steps = [{"ran": True, "exit_code": 0, "status": "PASS"}]
     if not complete:
         steps.append({"ran": False, "exit_code": None, "status": "NOT_MEASURED"})
-    steps += [{"name": "OpenSTA display Total", "ran": True, "exit_code": 0, "metrics": item}
+    steps += [{"name": "OpenSTA alternate Total", "ran": True, "exit_code": 0, "metrics": item}
               for item in conflicting]
     row = {"name": "functional_activity_and_external_loads", "title": "Functional activity", "checks": []}
     tool = {"kind": "adapter", "check_readers": ["flow_config.declared_power_checks"]}
@@ -256,6 +256,45 @@ def test_opensta_json_keeps_readable_total_when_other_fields_are_missing(tmp_pat
     design = json.loads(payload)
     del design[group]["leakage"]
     assert _grade_workload(tmp_path, _design_power_output(display, json.dumps(design))) == ("FAIL", 0.008)
+
+
+@pytest.mark.parametrize("failure_first", [True, False])
+@pytest.mark.parametrize("damage", ["frame", "group", "field"])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_duplicate_native_power_preserves_both_totals(
+        tmp_path, native_power_report, failure_first, damage, total, status):
+    display, low = native_power_report(0.001)
+    _, high = native_power_report(total)
+    if damage == "frame":
+        first, second = (high, low) if failure_first else (low, high)
+        stdout = _design_power_output(display, first) + _design_power_output("", second)
+    else:
+        low_design, high_design = json.loads(low), json.loads(high)
+        first, second = (high_design, low_design) if failure_first else (low_design, high_design)
+        if damage == "group":
+            payload = json.dumps(first)[:-1] + ', "Total": ' + json.dumps(second["Total"]) + "}"
+        else:
+            payload = json.dumps(first)[:-2] + f', "total": {second["Total"]["total"]}' + "}}"
+        stdout = _design_power_output(display, payload)
+    verdict, value = _grade_workload(tmp_path, stdout)
+    assert verdict == status
+    if status == "FAIL":
+        assert value == total
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_opensta_duplicate_non_total_group_cannot_hide_failure(tmp_path, native_power_report, total, status):
+    display, _ = native_power_report(0.001)
+    _, high = native_power_report(total)
+    stdout = _design_power_output(display, high[:-1] + ', "Pad": {}}')
+    assert _grade_workload(tmp_path, stdout) == (status, total)
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_truncated_opensta_terminator_preserves_readable_total(tmp_path, native_power_report, total, status):
+    display, _ = native_power_report(0.001)
+    _, payload = native_power_report(total)
+    assert _grade_workload(tmp_path, _design_power_output(display, payload)[:-8]) == (status, total)
 
 
 @pytest.mark.parametrize("report", [

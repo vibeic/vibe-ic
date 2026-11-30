@@ -23,21 +23,42 @@ _POWER_COLUMNS = ("internal", "switching", "leakage", "total")
 _POWER_GROUPS = ("Sequential", "Combinational", "Clock", "Macro", "Pad", "Total")
 
 
-def _unique_power_keys(pairs):
-    values = dict(pairs)
-    if len(values) != len(pairs):
-        raise ValueError("Duplicate key in OpenSTA design power JSON")
-    return values
+class _PowerObject(dict):
+    def __init__(self, pairs):
+        super().__init__()
+        self.duplicates = []
+        for key, value in pairs:
+            if key in self:
+                self.duplicates.append((key, value))
+            else:
+                self[key] = value
+
+    def values_for(self, key):
+        if key in self:
+            yield self[key]
+        yield from (value for name, value in self.duplicates if name == key)
+
+
+def _design_power_documents(sections, closing):
+    decoder = json.JSONDecoder(object_pairs_hook=_PowerObject, parse_int=float)
+    for section in sections:
+        payload, end, _ = section.partition(closing)
+        try:
+            document = decoder.decode(payload) if end else decoder.raw_decode(payload.lstrip())[0]
+        except ValueError:
+            continue
+        if isinstance(document, _PowerObject) and set(document) <= set(_POWER_GROUPS):
+            yield document
 
 
 def _workload_power(stdout, *, core_scope, corner):
-    opening = "\n" + _POWER_JSON_START + "\n"
+    opening = r"^" + _POWER_JSON_START + "\n"
     closing = "\n" + _POWER_JSON_END + "\n"
-    display, marker, remainder = stdout.partition(opening)
-    payload, end, _ = remainder.partition(closing)
+    display, *sections = re.split(opening, stdout, flags=re.M)
     frame_lines = [line for line in stdout.splitlines()
                    if line.lstrip().startswith(_POWER_JSON_START.rstrip(":"))]
-    framed = bool(end and frame_lines == [_POWER_JSON_START, _POWER_JSON_END])
+    framed = (len(sections) == 1 and closing in sections[0]
+              and frame_lines == [_POWER_JSON_START, _POWER_JSON_END])
     if core_scope:
         count_lines = re.findall(r"^[ \t]*CORE_WORKLOAD_ANNOTATIONS\b[^\n]*$", stdout, re.M)
         counts = re.findall(r"^CORE_WORKLOAD_ANNOTATIONS: ([0-9]+)$", display, re.M)
@@ -69,31 +90,28 @@ def _workload_power(stdout, *, core_scope, corner):
             if all(map(math.isfinite, powers)):
                 display_totals.add(powers)
 
-    design = None
-    if marker:
-        try:
-            design = json.loads(payload, object_pairs_hook=_unique_power_keys, parse_int=float)
-        except ValueError:
-            pass
-    complete = isinstance(design, dict) and set(design) == set(_POWER_GROUPS) and all(
-        isinstance(group, dict) and set(group) == set(_POWER_COLUMNS) and all(
+    documents = list(_design_power_documents(sections, closing))
+    design = documents[0] if len(documents) == 1 else None
+    complete = design is not None and not design.duplicates and set(design) == set(_POWER_GROUPS) and all(
+        isinstance(group, _PowerObject) and not group.duplicates and set(group) == set(_POWER_COLUMNS) and all(
             type(value) is float and math.isfinite(value) and value >= 0
             for value in (group.get(column) for column in _POWER_COLUMNS))
         for group in (design.get(name) for name in _POWER_GROUPS))
     total = tuple(design["Total"][column] for column in _POWER_COLUMNS) if complete else None
     metrics = {"activity__annotated_pin_count": annotated} if annotated else {}
     total_key = f"power__total__corner:{corner}"
-    if not complete and isinstance(design, dict) and set(design) <= set(_POWER_GROUPS):
-        # An unrelated missing field cannot discard the native design Total.
-        total_group = design.get("Total")
-        value = total_group.get("total") if isinstance(total_group, dict) else None
-        if type(value) is float and math.isfinite(value) and value >= 0:
-            metrics[total_key] = value
+    # Keep every readable native Total for the original bounds, even when
+    # incomplete or duplicate output prevents a pass.
+    native_totals = {value for document in documents for group in document.values_for("Total")
+                     if isinstance(group, _PowerObject) for value in group.values_for("total")
+                     if type(value) is float and math.isfinite(value) and value >= 0}
+    if not complete and len(native_totals) == 1:
+        metrics[total_key] = next(iter(native_totals))
     if total is None and total_key not in metrics and len(display_totals) == 1:
         total = next(iter(display_totals))
     metrics.update({f"power__{column}__corner:{corner}": value
                     for column, value in zip(_POWER_COLUMNS, total or ())})
-    conflicting = [{total_key: value} for value in sorted({row[-1] for row in display_totals})
+    conflicting = [{total_key: value} for value in sorted(native_totals | {row[-1] for row in display_totals})
                    if value != metrics.get(total_key)]
     display_complete = (len(display_rows) == 1 and display_totals == {total}
                         and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))
@@ -681,7 +699,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         if not complete:
             value = result("NOT_MEASURED", "OpenSTA left incomplete or conflicting workload power evidence.",
                            metrics, reports)
-            value["native_steps"] += [{"name": "OpenSTA display Total", "ran": True,
+            value["native_steps"] += [{"name": "OpenSTA alternate Total", "ran": True,
                                        "exit_code": 0, "metrics": item} for item in conflicting]
             return value
         return result("PASS", f"Vector activity from {activity['tb']} at {corner}; "
