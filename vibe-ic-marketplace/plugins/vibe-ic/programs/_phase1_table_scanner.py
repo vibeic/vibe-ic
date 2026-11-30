@@ -37,12 +37,15 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _PIPE_OR_ESCAPE = re.compile(r"\\+|\|")
 
 
-def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
+def iter_visible_lines(
+    text: str, *, keep_headings: bool = False, exclude_container_continuations: bool = False,
+) -> Iterator[str]:
     """Keep original source lines and mask non-table blocks."""
     fence = ""
     fence_indent = 0
     html_end = None
     paragraph = False
+    list_indent = 0
     for line in text.splitlines():
         content = line.lstrip(" \t")
         leading = line[:len(line) - len(content)]
@@ -61,6 +64,12 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
                 fence_indent = 0
         elif indent < 4:
             item = _LIST_MARKER.match(content)
+            if exclude_container_continuations and content:
+                if list_indent and indent >= list_indent:
+                    paragraph = False
+                    yield ""
+                    continue
+                list_indent = len((leading + item[0]).expandtabs(4)) if item else 0
             body = content[item.end():] if item else content
             marker = _FENCE.fullmatch(body)
             if marker and (marker[1][0] == "~" or "`" not in marker[2]):
@@ -88,9 +97,13 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
         yield ""
 
 
-def noncurrent_section_lines(text: str) -> set[int]:
+def noncurrent_section_lines(
+    text: str, *, exclude_container_continuations: bool = False,
+) -> set[int]:
     """Return line numbers inside an example or historical heading."""
-    visible_lines = list(iter_visible_lines(text, keep_headings=True))
+    visible_lines = list(iter_visible_lines(
+        text, keep_headings=True, exclude_container_continuations=exclude_container_continuations,
+    ))
     table_scan_lines = [
         "" if _HEADING.fullmatch(line.lstrip(" \t")) else line
         for line in visible_lines
@@ -155,10 +168,13 @@ def _pipe_cells(line: str) -> list[str]:
 
 
 def iter_pipe_tables(
-    text: str,
+    text: str, *, exclude_container_continuations: bool = False,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
-    for _, _, headers, rows in _pipe_tables(list(iter_visible_lines(text))):
+    visible_lines = list(iter_visible_lines(
+        text, exclude_container_continuations=exclude_container_continuations,
+    ))
+    for _, _, headers, rows in _pipe_tables(visible_lines):
         yield headers, rows
 
 

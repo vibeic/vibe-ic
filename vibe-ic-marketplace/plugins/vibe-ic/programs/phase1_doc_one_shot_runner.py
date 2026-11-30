@@ -43760,14 +43760,16 @@ def _declared_timing_rows(extracted):
         if not text or _v1_6_345_is_reference_doc_path(filename):
             continue
         source = f"input/docs/{filename}"
-        excluded_lines = noncurrent_section_lines(text)
-        context = "".join(f"{line}\n" for line in iter_visible_lines(text, keep_headings=True))
+        excluded_lines = noncurrent_section_lines(text, exclude_container_continuations=True)
+        context = "".join(f"{line}\n" for line in iter_visible_lines(
+            text, keep_headings=True, exclude_container_continuations=True,
+        ))
         offsets = []
         position = 0
         for raw in context.splitlines(keepends=True):
             offsets.append(position)
             position += len(raw)
-        for raw_headers, rows in iter_pipe_tables(text):
+        for raw_headers, rows in iter_pipe_tables(text, exclude_container_continuations=True):
             headers = [typed_cell(cell).lower() for cell in raw_headers]
             for line, quote, cells in rows:
                 if line in excluded_lines or not _issue3234_position_is_current(context, offsets[line - 1]):

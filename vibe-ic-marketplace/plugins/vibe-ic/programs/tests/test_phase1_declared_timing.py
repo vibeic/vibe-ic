@@ -504,3 +504,16 @@ def test_fenced_heading_cannot_hide_current_named_clock(tmp_path):
 """
     l8 = _timing(tmp_path, text)
     assert [clock["name"] for clock in l8["declared_clock_domains"]] == ["live_clk"]
+
+
+@pytest.mark.parametrize("indent", ["", "  "])
+def test_named_clock_table_after_list_blank_respects_indentation(tmp_path, indent):
+    rows = [
+        "| Domain | Frequency |",
+        "| --- | --- |",
+        "| core_clk | 20 MHz |",
+    ]
+    table = "\n".join(indent + row for row in rows)
+    l8 = _timing(tmp_path, f"- Historical example:\n\n{table}\n")
+    expected = [] if indent else ["core_clk"]
+    assert [clock["name"] for clock in l8.get("declared_clock_domains", [])] == expected
