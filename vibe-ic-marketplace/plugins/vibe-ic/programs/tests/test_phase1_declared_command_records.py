@@ -287,6 +287,7 @@ def test_duplicate_requests_keep_other_conflicting_source_evidence(tmp_path, pro
     "Request length must not exceed 0x01 bytes\nonly in the obsolete mode.",
     "> Historical example:\nRequest length must not exceed 0x01 bytes.",
     "- Historical example:\n  Request length must not exceed 0x01 bytes.",
+    "- Historical example:\n\n  Request length must not exceed 0x01 bytes.",
 ])
 def test_request_bound_requires_a_current_standalone_paragraph(tmp_path, paragraph):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
@@ -323,6 +324,14 @@ def test_reserved_command_scope_cannot_declare_active_requests(tmp_path, heading
     assert not result.get("declared_command_requests")
     assert not result.get("command_source_conflicts")
     assert not result["opcodes"]
+
+
+@pytest.mark.parametrize(("indent", "active"), [("  ", False), ("", True)])
+def test_command_table_after_list_blank_respects_indentation(tmp_path, indent, active):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text = "- Historical example:\n\n" + "\n".join(indent + line for line in table.splitlines())
+    result = _l3(tmp_path, {"spec.md": text})
+    assert bool(result.get("declared_command_requests")) is active
 
 
 def test_current_command_heading_ends_a_reserved_table_leadin(tmp_path):

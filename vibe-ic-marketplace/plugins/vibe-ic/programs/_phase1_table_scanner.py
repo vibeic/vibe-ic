@@ -46,6 +46,7 @@ def iter_visible_lines(
     html_end = None
     paragraph = False
     container = False
+    list_indent = 0
     for line in text.splitlines():
         content = line.lstrip(" \t")
         leading = line[:len(line) - len(content)]
@@ -65,6 +66,13 @@ def iter_visible_lines(
         elif indent < 4:
             item = _LIST_MARKER.match(content)
             if exclude_container_continuations:
+                if list_indent and content and indent >= list_indent:
+                    container = True
+                    paragraph = False
+                    yield ""
+                    continue
+                if content:
+                    list_indent = len((leading + item[0]).expandtabs(4)) if item else 0
                 if item or content.startswith(">"):
                     container = True
                 elif not content or _HEADING.fullmatch(content):
