@@ -99,6 +99,7 @@ def iter_visible_lines(
 
 def noncurrent_section_lines(
     text: str, *, exclude_container_continuations: bool = False,
+    additional_heading: re.Pattern[str] | None = None,
 ) -> set[int]:
     """Return line numbers inside an example or historical heading."""
     visible_lines = list(iter_visible_lines(
@@ -135,7 +136,8 @@ def noncurrent_section_lines(
         if heading is not None:
             while levels and levels[-1] >= level:
                 levels.pop()
-            if _NONCURRENT_HEADING.search(heading):
+            if (_NONCURRENT_HEADING.search(heading)
+                    or (additional_heading and additional_heading.search(heading))):
                 levels.append(level)
                 if setext:
                     excluded.update(range(number - len(paragraph), number))

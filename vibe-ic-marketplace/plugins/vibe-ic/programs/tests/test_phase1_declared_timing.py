@@ -411,13 +411,12 @@ def test_competing_clock_domain_columns_keep_both_sources(tmp_path):
 | --- | --- | --- |
 | core_clk | io_clk | 20 MHz |
 """)
-    clocks = result["declared_clock_domains"]
-    assert {row["name"] for row in clocks} == {"core_clk", "io_clk"}
-    for row in clocks:
-        assert row["source_conflict"] and row["freq_mhz"] is None
-        claim, = row["source_conflicts"]
-        assert claim["competing_cells"]["domain"] == [
-            ["domain", "core_clk"], ["clock name", "io_clk"]]
+    clock, = result["declared_clock_domains"]
+    assert clock["name"] is None
+    assert clock["source_conflict"] and clock["freq_mhz"] is None
+    claim, = clock["source_conflicts"]
+    assert claim["competing_cells"]["domain"] == [
+        ["domain", "core_clk"], ["clock name", "io_clk"]]
 
 
 def test_crossing_competing_columns_leave_no_selected_method(tmp_path):
@@ -766,3 +765,87 @@ def test_empty_atx_heading_ends_history_clock_scope(tmp_path, history):
 | live_clk | 20 MHz |
 """
     assert [row["name"] for row in _timing(tmp_path, doc)["declared_clock_domains"]] == ["live_clk"]
+
+
+@pytest.mark.parametrize("prefix", [
+    "The following clocks must not be used:",
+    "Do not enable these clocks:",
+    "## Disabled clock domains",
+])
+def test_disabled_clock_tables_have_no_named_claim(tmp_path, prefix):
+    table = "| Domain | Frequency |\n|---|---|\n| retired_clk | 21 MHz |\n"
+    assert not _timing(tmp_path, f"{prefix}\n\n{table}").get("declared_clock_domains")
+
+
+@pytest.mark.parametrize("sdc, expected_mhz", [
+    ("set_cmd_units -time ps\ncreate_clock -name sys_clk -period 40000 [get_ports sys_clk]\n", None),
+    ("set_cmd_units -time ps\ncreate_clock -name sys_clk -period 40 [get_ports sys_clk]\n", 25000),
+    ("create_clock -name sys_clk -period 80 [get_ports sys_clk]\n"
+     "create_clock -name sys_clk -period 40 [get_ports sys_clk]\n", None),
+    ("create_clock -name sys_clk -period 80 [get_ports sys_clk]\n"
+     "delete_clock [get_clocks sys_clk]\n", None),
+    ("create_clock -period 80 sys_clk\n", 12.5),
+])
+def test_named_clock_compares_effective_sdc(tmp_path, sdc, expected_mhz):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    (constraints / "timing.sdc").write_text(sdc)
+    doc = "| Domain | Frequency |\n|---|---|\n| sys_clk | 25 MHz |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    if expected_mhz is None:
+        assert clock["freq_mhz"] == 25
+        assert not clock.get("source_conflict")
+    else:
+        assert clock["freq_mhz"] is None
+        assert clock["source_conflicts"][-1]["freq_mhz"] == expected_mhz
+
+
+def test_clock_source_accepts_complete_multi_backtick_span(tmp_path):
+    doc = "| Domain | Frequency | Source | Clock source |\n|---|---|---|---|\n"
+    doc += "| aux_clk | 23 MHz | ``PLL`` | PLL |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert clock["freq_mhz"] == 23
+    assert clock["source_conflict"]
+    assert clock["source_conflicts"][0]["competing_cells"]["source"] == [
+        ["source", "``PLL``"], ["clock source", "PLL"]]
+
+
+def test_clock_with_competing_identity_does_not_conflict_with_named_row(tmp_path):
+    doc = """| Domain | Clock name | Frequency |
+|---|---|---|
+| aux_clk | ref_clk | 12 MHz |
+
+| Domain | Frequency |
+|---|---|
+| aux_clk | 13 MHz |
+"""
+    rows = _timing(tmp_path, doc)["declared_clock_domains"]
+    named, = [row for row in rows if row.get("name")]
+    unresolved, = [row for row in rows if not row.get("name")]
+    assert named["name"] == "aux_clk" and named["freq_mhz"] == 13
+    assert not named.get("source_conflict")
+    assert unresolved["source_conflict"]
+    assert unresolved["competing_cells"]["domain"] == [["domain", "aux_clk"], ["clock name", "ref_clk"]]
+
+
+def test_event_register_conflict_preserves_tick_and_signal(tmp_path):
+    doc = """| Event | Tick | Signal | Register | Set by |
+|---|---|---|---|---|
+| send | 12 | status | CTRL | CONF |
+"""
+    event, = _timing(tmp_path, doc)["timing_events"]
+    assert event["source_conflict"] and "register" not in event
+    assert (event["tick"], event["signal"]) == (12, "status")
+
+
+def test_equal_clock_upper_bounds_keep_both_sources(tmp_path):
+    header = "| Domain | Frequency |\n|---|---|\n"
+    docs = {
+        "a.md": header + "| sys_clk | at most 25 MHz |\n\n" + header + "| sys_clk | 25 MHz |\n",
+        "b.md": header + "| SYS_CLK | at most 25000 kHz |\n",
+    }
+    result = json.loads(producer.gen_l8_timing_waveform(tmp_path, docs).path.read_text())
+    clock, = result["declared_clock_domains"]
+    assert clock["freq_mhz"] == clock["freq_high_mhz"] == 25
+    assert [claim["evidence"]["file"] for claim in clock["frequency_limits"]] == [
+        "input/docs/a.md", "input/docs/b.md"]

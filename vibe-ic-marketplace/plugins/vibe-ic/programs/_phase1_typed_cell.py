@@ -10,8 +10,9 @@ _MARKUP = re.compile(r"`|\*|~~|<[^>]*>|!?\[[^\]]*\]\(|\\.")
 def typed_cell(text: str) -> str:
     """Return bare text or one complete code span; reject remaining markup."""
     value = text.strip()
-    if re.fullmatch(r"`[^`]+`", value):
-        value = value[1:-1].strip()
+    span = re.fullmatch(r"(`+)([^`]+)\1", value)
+    if span:
+        value = span[2].strip()
     return "" if _MARKUP.search(value) else value
 
 

@@ -26,6 +26,7 @@ if _os.path.dirname(_os.path.abspath(__file__)) not in _sys.path:
     _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 
 import re
+import math
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -85,6 +86,9 @@ _NAME_RE = re.compile(r"-name\s+\{?\s*([A-Za-z_]\w*)", re.IGNORECASE)
 _CLOCK_PERIOD_LITERAL = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _CLOCK_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:/-]*")
 _GET_PORTS = re.compile(r"\[get_ports\s+(.+?)\s*\]")
+_GET_CLOCKS = re.compile(r"\[get_clocks\s+(.+?)\s*\]")
+_TIME_UNITS_PER_SECOND = {"s": 1, "ms": 10**3, "us": 10**6, "ns": 10**9,
+                          "ps": 10**12, "fs": 10**15}
 _SCALAR_VAR = re.compile(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))")
 
 
@@ -177,7 +181,8 @@ def collect_create_clocks(project: Path,
         out.extend({"period_ns": clock["period_ns"],
                     "port_name": clock["port_name"], "name": clock["name"],
                     "source": str(sdc)}
-                   | ({"period_text": clock["period_text"], "line": clock["line"]}
+                   | ({key: clock[key] for key in (
+                       "period_text", "line", "time_unit", "time_units_per_second")}
                       if include_period_text else {})
                    for clock in create_clocks_in_text(text, include_period_text=include_period_text)
                    if clock["period_ns"] is not None)
@@ -196,12 +201,12 @@ def _literal_clock_word(kind, value, variables):
 
 
 
-def _literal_clock_port(kind, value, variables):
+def _literal_clock_selector(kind, value, variables, selector):
     from _tcl_syntax import tcl_words
 
     if kind != "bare":
         return None
-    match = _GET_PORTS.fullmatch(value)
+    match = selector.fullmatch(value)
     if not match:
         return None
     words = tcl_words(match[1], 0)
@@ -221,12 +226,23 @@ def _literal_create_clocks(text: str) -> List[Dict]:
     line_breaks = [match.start() for match in re.finditer("\n", text)]
     script = re.sub(r"\\\n[ \t]*", lambda match: " " * len(match[0]), text)
     variables = {}
-    clocks = []
+    clocks = {}
+    time_unit = "ns"
     for offset, command in tcl_commands(script):
         words = tcl_words(command, offset)
         kind, verb, start = words[0]
+        if kind == "bare" and verb == "delete_clock" and len(words) == 2:
+            word = words[1][:2]
+            name = _literal_clock_word(*word, variables)
+            if word == ("bare", "-all"):
+                clocks.clear()
+            else:
+                name = name or _literal_clock_selector(*word, variables, _GET_CLOCKS)
+                if isinstance(name, str) and _CLOCK_NAME.fullmatch(name):
+                    clocks.pop(name, None)
+            continue
         if any(word_kind != "braced" and "[" in value
-               and _literal_clock_port(word_kind, value, variables) is None
+               and _literal_clock_selector(word_kind, value, variables, _GET_PORTS) is None
                for word_kind, value, _ in words[1:]):
             # An opaque command substitution can mutate any recorded scalar.
             variables.clear()
@@ -240,10 +256,16 @@ def _literal_create_clocks(text: str) -> List[Dict]:
                     continue
                 value = _literal_clock_word(*words[2][:2], variables)
                 if value is None:
-                    port = _literal_clock_port(*words[2][:2], variables)
+                    port = _literal_clock_selector(*words[2][:2], variables, _GET_PORTS)
                     if port:
                         value = (port,)
                 variables[name] = value
+            continue
+        if kind == "bare" and verb == "set_cmd_units":
+            for option, value in zip(words[1::2], words[2::2]):
+                if option[:2] == ("bare", "-time"):
+                    unit = _literal_clock_word(*value[:2], variables)
+                    time_unit = unit if isinstance(unit, str) and unit in _TIME_UNITS_PER_SECOND else None
             continue
         if kind != "bare" or verb != "create_clock":
             # An uninspected command may change the variables.
@@ -251,10 +273,11 @@ def _literal_create_clocks(text: str) -> List[Dict]:
             continue
 
         period_text = port = name = None
-        named = False
+        named = add = False
+        target_seen = invalid_target = False
         arguments = iter(words[1:])
         for kind, value, _ in arguments:
-            if kind == "bare" and value in {"-period", "-name", "-waveform"}:
+            if kind == "bare" and value in {"-period", "-name", "-waveform", "-comment"}:
                 argument = next(arguments, None)
                 literal = _literal_clock_word(*argument[:2], variables) if argument else None
                 if value == "-period":
@@ -264,18 +287,39 @@ def _literal_create_clocks(text: str) -> List[Dict]:
                     name = literal
                 continue
             if kind == "bare" and value == "-add":
+                add = True
                 continue
+            if target_seen:
+                invalid_target = True
+                break
+            target_seen = True
             target = _literal_clock_word(kind, value, variables)
-            port = target[0] if isinstance(target, tuple) else _literal_clock_port(
-                kind, value, variables)
-        if (not isinstance(period_text, str) or not _CLOCK_PERIOD_LITERAL.fullmatch(period_text)
-                or (named and (not isinstance(name, str) or not _CLOCK_NAME.fullmatch(name)))):
+            if isinstance(target, tuple):
+                port = target[0]
+            elif isinstance(target, str) and _CLOCK_NAME.fullmatch(target):
+                port = target
+            else:
+                port = _literal_clock_selector(kind, value, variables, _GET_PORTS)
+        clock_name = name if named else port
+        if (invalid_target or (add and not named)
+                or not isinstance(clock_name, str) or not _CLOCK_NAME.fullmatch(clock_name)
+                or not isinstance(period_text, str) or not _CLOCK_PERIOD_LITERAL.fullmatch(period_text)):
             continue
-        clocks.append({"period_ns": float(period_text),
-                       "port_name": port,
-                       "name": name, "line": bisect_right(line_breaks, start) + 1,
-                       "period_text": period_text})
-    return clocks
+        period = float(period_text)
+        if not math.isfinite(period) or period <= 0:
+            continue
+        if not add and port:
+            clocks = {key: clock for key, clock in clocks.items() if clock["port_name"] != port}
+        if time_unit is None:
+            clocks.pop(clock_name, None)
+            continue
+        units_per_second = _TIME_UNITS_PER_SECOND[time_unit]
+        clocks[clock_name] = {"period_ns": period * (10**9 / units_per_second),
+                              "port_name": port, "name": name,
+                              "line": bisect_right(line_breaks, start) + 1,
+                              "period_text": period_text, "time_unit": time_unit,
+                              "time_units_per_second": units_per_second}
+    return list(clocks.values())
 
 
 def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> List[Dict]:

@@ -43749,8 +43749,11 @@ def _declared_clock_rate(frequency):
 
 
 _NONCURRENT_TIMING_LEADIN = re.compile(
-    r"(?i)^\s*(?:do\s+not\s+use\b|(?:an?\s+)?illustrative\s+example\b)"
+    r"(?i)^\s*(?:do\s+not\s+(?:use|enable)\b|"
+    r"(?:(?:the\s+following|these)\s+)?clocks?\s+must\s+not\s+be\s+(?:used|enabled)\b|"
+    r"(?:an?\s+)?illustrative\s+example\b)"
 )
+_NONCURRENT_TIMING_HEADING = re.compile(r"\bdisabled\s+clock(?:\s+domain)?s?\b", re.I)
 
 
 def _declared_timing_rows(extracted):
@@ -43767,7 +43770,9 @@ def _declared_timing_rows(extracted):
         if not text or _v1_6_345_is_reference_doc_path(filename):
             continue
         source = f"input/docs/{filename}"
-        excluded_lines = noncurrent_section_lines(text, exclude_container_continuations=True)
+        excluded_lines = noncurrent_section_lines(
+            text, exclude_container_continuations=True, additional_heading=_NONCURRENT_TIMING_HEADING,
+        )
         context = "".join(f"{line}\n" for line in iter_visible_lines(
             text, keep_headings=True, exclude_container_continuations=True,
         ))
@@ -43822,15 +43827,14 @@ def _declared_timing_rows(extracted):
                     rates = [_declared_clock_rate(value) for value in values["frequency"]]
                     if any(rate is None for rate in rates):
                         continue
-                    names = {name.casefold(): name for name in reversed(values["domain"])}
-                    for name in names.values():
-                        for hz, limit, rate in rates:
-                            clock = {**claim, "name": name, "role": "clock_domain", **rate}
-                            if competing:
-                                clock["source_conflict"] = True
-                            if len(source_cells) == 1 and source_cells[0][1]:
-                                clock["source_text"] = source_cells[0][1]
-                            clocks.append((clock, hz, limit))
+                    name = values["domain"][0] if len(values["domain"]) == 1 else None
+                    for hz, limit, rate in rates:
+                        clock = {**claim, "name": name, "role": "clock_domain", **rate}
+                        if competing:
+                            clock["source_conflict"] = True
+                        if len(source_cells) == 1 and source_cells[0][1]:
+                            clock["source_text"] = source_cells[0][1]
+                        clocks.append((clock, hz, limit))
                 elif "method" in values:
                     if any(method.lower() not in _CDC_METHODS for method in values["method"]):
                         continue
@@ -43877,6 +43881,10 @@ def _merge_timing_claims(rows, identity, attributes):
             signatures.add(signature)
         if len(signatures) > 1 or any("competing_cells" in row for row in claims):
             record = {field: claims[0][field] for field in identity if field in claims[0]}
+            for field in attributes:
+                values = {row.get(field) for row in claims}
+                if len(values) == 1 and None not in values:
+                    record[field] = values.pop()
             record.update(source_conflict=True, source_conflicts=claims)
             result.append(record)
         else:
@@ -43893,16 +43901,18 @@ def _apply_declared_timing_rows(project, content, extracted):
 
         from _phase1_typed_cell import typed_cell
 
-        by_name = {}
+        groups = {}
         for row, hz, limit in clocks:
-            by_name.setdefault(row["name"].lower(), []).append((row, hz, limit))
+            evidence = row["evidence"]
+            key = row["name"].casefold() if row["name"] else (evidence["file"], evidence["line"])
+            groups.setdefault(key, []).append((row, hz, limit))
         sdc_by_name = {}
         for spec in _sdc.collect_create_clocks(project, include_period_text=True):
             name = spec["name"] or spec["port_name"]
             if name and math.isfinite(spec["period_ns"]) and spec["period_ns"] > 0:
                 sdc_by_name.setdefault(name.lower(), []).append(spec)
         named = []
-        for name, rows in by_name.items():
+        for name, rows in groups.items():
             record = rows[0][0].copy()
             rates = {(hz, limit) for _, hz, limit in rows}
             nominal = {hz for hz, limit in rates if not limit}
@@ -43923,7 +43933,7 @@ def _apply_declared_timing_rows(project, content, extracted):
             for spec in sdc_by_name.get(name, ()):
                 period = spec["period_ns"]
                 period_text = spec["period_text"]
-                sdc_hz = 10**9 / Fraction(Decimal(period_text))
+                sdc_hz = spec["time_units_per_second"] / Fraction(Decimal(period_text))
                 sdc_conflict |= any(sdc_hz > hz if limit else sdc_hz != hz for hz, limit in rates)
                 # Retain the literal when the reciprocal exceeds float range.
                 try:
@@ -43936,6 +43946,8 @@ def _apply_declared_timing_rows(project, content, extracted):
                     "evidence": {"file": project_relative_source(spec["source"], project)[0],
                                  "line": spec["line"]},
                 })
+                if spec["time_unit"] != "ns":
+                    sdc_claims[-1]["time_unit"] = spec["time_unit"]
             if not (rate_conflict or sdc_conflict):
                 if nominal:
                     record = next(row.copy() for row, _, limit in rows if not limit)
@@ -43947,7 +43959,7 @@ def _apply_declared_timing_rows(project, content, extracted):
                                       frequency_limit_evidence=ceiling["evidence"])
                     else:
                         record = ceiling.copy()
-                    if len(ceilings) > 1:
+                    if sum(limit for _, _, limit in rows) > 1:
                         record["frequency_limits"] = [
                             {key: row[key] for key in ("frequency_text", "freq_high_mhz", "evidence")}
                             for row, _, limit in rows if limit
