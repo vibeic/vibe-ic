@@ -251,8 +251,10 @@ END OPAQUE_PAD
                        'pin(Q) { direction:output; function:"IQ"; } } }\n')
     routed.write_text('module unit_chip(input clk, datum, sync_data, output q);\n'
                       'wire pad_output;\n'
-                      '(* keep *) OPAQUE_PAD retained_pad(.PAD(datum), .Y(pad_output));\n'
-                      f'STORAGE capture(.C(clk), .D({load}), .Q(q)); endmodule\n')
+                      '(* keep *)\n'
+                      'OPAQUE_PAD retained_pad(.PAD(datum), .Y(pad_output));\n'
+                      f'STORAGE capture(.C(clk), .D({load}), .Q(q));\n'
+                      'endmodule\n')
     ports = [{"name": name, "direction": "output" if name == "q" else "input", "width": 1}
              for name in ("clk", "datum", "sync_data", "q")]
     source = [{"file": "input/interface.md", "line": 2}]
@@ -271,8 +273,9 @@ END OPAQUE_PAD
                      config={"DESIGN_NAME": "unit_chip", "DEFAULT_CORNER": "typical",
                              "LIB": {"typical": [str(liberty)]}, "PAD_LEFS": [str(lef)]},
                      chip_l9=published)
-    assert result["exit_code"] == 0, result
     reports = {Path(path).name: Path(path) for path in result["reports"]}
+    assert result["exit_code"] == 0, "\n".join(
+        path.read_text()[-3000:] for name, path in reports.items() if name.endswith(".log"))
     for name in ("graph_raw.json", "graph.json"):
         cells = json.loads(reports["graph.json"].with_name(name).read_text())["modules"]["unit_chip"]["cells"]
         assert cells["retained_pad"]["type"] == "OPAQUE_PAD"
