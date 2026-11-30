@@ -1551,3 +1551,22 @@ def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path,
     native_hits.insert(0, native_hits[0])
     outputs[0].write_text(json.dumps(document))
     assert grader.merge_fault_shards(directory, outputs)["status"] == "NOT_MEASURED"
+
+
+def test_sta_screen_keeps_undetected_faults_in_full_population(tmp_path):
+    sites = ["clk", "gate.I", "gate.Z"]
+    report = {"model": "transition", "faults": 6, "sta_screened_fault_ids": [2, 3]}
+    spans = list(grader._unscreened_spans(0, 5, {2, 3}))
+    assert spans == [(0, 1), (4, 5)]
+    records = [(0, [("0", "1", "1", "0", "1", "2", "1"),
+                    ("1", "0", "0", "0", "0", "2", "0")]),
+               (0, [("4", "0", "0", "0", "0", "2", "0"),
+                    ("5", "0", "0", "0", "0", "2", "0")])]
+    grade = grader._fault_report(report, sites, {"rows": 1, "times_ps": [10], "preload_cycles": 2,
+                                               "readback_strobes": 2},
+                                "2", False, spans, records, [], "vvp", tmp_path / "grade.vvp")
+    assert grade["status"] == "PASS"
+    assert grade["faults"] == 6
+    assert grade["fault_coverage_pct"] == 100 / 6
+    assert grade["classes"]["detected"] == ["clk str"]
+    assert grade["classes"]["undetected"] == ["clk stf", "gate.I str", "gate.I stf", "gate.Z str", "gate.Z stf"]

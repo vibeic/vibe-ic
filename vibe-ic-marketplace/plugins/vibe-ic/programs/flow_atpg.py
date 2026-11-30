@@ -659,7 +659,7 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config, state=None):
+def small_delay(project, directory, *, config, state=None, sta_screen=False):
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
@@ -697,7 +697,8 @@ def small_delay(project, directory, *, config, state=None):
               "declared sdd_margin_fraction x clock period" if fraction is not None else
               f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
-                                                              margin_ns=float(data.get("margin_ns") or 0))
+                                                              margin_ns=float(data.get("margin_ns") or 0),
+                                                              **({"sta_screen": True} if sta_screen else {}))
     native["sdd_native_small_delay_source"] = origin
     native_detail = f"Small-delay size {data.get('margin_ns')} ns from the {origin}. " + native_detail
     metrics.update(native)
@@ -715,7 +716,7 @@ def small_delay(project, directory, *, config, state=None):
             "detail": native_detail + " " + estimate}
 
 
-def _native_small_delay(project, directory, *, state, config, margin_ns):
+def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False):
     """Native SDD fault coverage: transition patterns generated on this implementation, written as
     the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
     delay of the disclosed margin at every transition fault site of the chip pins."""
@@ -759,7 +760,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns):
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
         model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]},
-        parallel_scan=parallel_scan)
+        parallel_scan=parallel_scan, **({"sta_screen": True} if sta_screen else {}))
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
@@ -1237,7 +1238,7 @@ def _production_test_grading(project, directory, *, state, config):
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
                           model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None,
-                          shard_spans=None, fault_shards=None):
+                          shard_spans=None, fault_shards=None, sta_screen=False):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule."""
     import production_test_fault_grade as grader
@@ -1266,11 +1267,17 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     stub_file = work / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     logic = grader.liberty_logic(libraries)
+    screen = {}
+    if sta_screen and parallel_scan and sdf:
+        from flow_dft_steps import scan_intent
+
+        _, reset = scan_intent(sdf["project"])
+        screen = {"sta_screen": {"libraries": libraries, "reset": reset["signal"]}}
     if fault_shards is None:
         report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded, work,
                               jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
                               project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan,
-                              **({"prepare_shards": shard_spans} if shard_spans is not None else {}))
+                              **({"prepare_shards": shard_spans} if shard_spans is not None else {}), **screen)
     else:
         report = grader.merge_fault_shards(work, fault_shards)
     if report.get("status") != "PASS":
