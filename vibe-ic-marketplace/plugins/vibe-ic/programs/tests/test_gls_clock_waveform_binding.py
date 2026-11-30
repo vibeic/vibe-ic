@@ -10,6 +10,27 @@ from flow_native_adapters import Commands
 from flow_native_verification import gls
 
 
+def test_native_named_failure_survives_the_simulators_successful_exit(tmp_path):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
+        pytest.skip('Native Icarus is required')
+    from test_flow_native_verification import gls_fixture
+
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    source = bench.read_text()
+    passing_summary = '$display("ORACLE_TB_DONE pass=1/1");'
+    assert passing_summary in source
+    bench.write_text(source.replace(passing_summary, passing_summary + '\n$display("[TB tb_unit] FAIL");'))
+
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    row, = result['native_steps']
+    assert row['exit_code'] == 0
+    assert row['sdf_errors'] == 0 and row['sdf_delays_applied'] > 0
+    assert row['status'] == 'FAIL' and result['metrics']['gls_failures'] == 1
+
+
 @pytest.mark.parametrize('probe_status', ['PASS', 'NOT_MEASURED', 'FAIL'])
 @pytest.mark.parametrize('stop_on_failure', [False, True])
 def test_completed_probe_activity_replaces_only_unused_later_dumps(tmp_path, probe_status, stop_on_failure):
