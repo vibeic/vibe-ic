@@ -469,8 +469,12 @@ def test_disagreeing_crossings_and_timing_events_keep_all_sources(tmp_path):
 
 
 
-def test_named_timing_rows_exclude_nested_historical_sections(tmp_path):
-    l8 = _timing(tmp_path, """## Historical design example
+@pytest.mark.parametrize("heading", [
+    "## Historical design example",
+    "Historical design example\n-------------------------",
+])
+def test_named_timing_rows_exclude_nested_historical_sections(tmp_path, heading):
+    l8 = _timing(tmp_path, f"""{heading}
 ### Parts
 
 | Domain | Frequency |
