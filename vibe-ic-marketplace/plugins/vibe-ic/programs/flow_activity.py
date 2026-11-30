@@ -41,14 +41,25 @@ class _PowerObject(dict):
 
 def _design_power_documents(sections, closing):
     decoder = json.JSONDecoder(object_pairs_hook=_PowerObject, parse_int=float)
+    documents = []
+    intact = len(sections) == 1
     for section in sections:
         payload, end, _ = section.partition(closing)
-        try:
-            document = decoder.decode(payload) if end else decoder.raw_decode(payload.lstrip())[0]
-        except ValueError:
-            continue
-        if isinstance(document, _PowerObject) and set(document) <= set(_POWER_GROUPS):
-            yield document
+        payload = payload.lstrip()
+        intact = intact and bool(end)
+        while payload:
+            try:
+                document, offset = decoder.raw_decode(payload)
+            except ValueError:
+                intact = False
+                break
+            payload = payload[offset:].lstrip()
+            intact = intact and not payload
+            if isinstance(document, _PowerObject) and set(document) <= set(_POWER_GROUPS):
+                documents.append(document)
+            else:
+                intact = False
+    return documents, intact
 
 
 def _workload_power(stdout, *, core_scope, corner):
@@ -90,7 +101,7 @@ def _workload_power(stdout, *, core_scope, corner):
             if all(map(math.isfinite, powers)):
                 display_totals.add(powers)
 
-    documents = list(_design_power_documents(sections, closing))
+    documents, intact_json = _design_power_documents(sections, closing)
     design = documents[0] if len(documents) == 1 else None
     complete = design is not None and not design.duplicates and set(design) == set(_POWER_GROUPS) and all(
         isinstance(group, _PowerObject) and not group.duplicates and set(group) == set(_POWER_COLUMNS) and all(
@@ -115,7 +126,7 @@ def _workload_power(stdout, *, core_scope, corner):
                    if value != metrics.get(total_key)]
     display_complete = (len(display_rows) == 1 and display_totals == {total}
                         and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))
-    return metrics, bool(framed and complete and annotated and display_complete), conflicting
+    return metrics, bool(framed and intact_json and complete and annotated and display_complete), conflicting
 
 
 def _paths(value, project, corner):

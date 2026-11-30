@@ -259,7 +259,7 @@ def test_opensta_json_keeps_readable_total_when_other_fields_are_missing(tmp_pat
 
 
 @pytest.mark.parametrize("failure_first", [True, False])
-@pytest.mark.parametrize("damage", ["frame", "group", "field"])
+@pytest.mark.parametrize("damage", ["frame", "unframed_document", "group", "field"])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_duplicate_native_power_preserves_both_totals(
         tmp_path, native_power_report, failure_first, damage, total, status):
@@ -268,6 +268,9 @@ def test_duplicate_native_power_preserves_both_totals(
     if damage == "frame":
         first, second = (high, low) if failure_first else (low, high)
         stdout = _design_power_output(display, first) + _design_power_output("", second)
+    elif damage == "unframed_document":
+        first, second = (high, low) if failure_first else (low, high)
+        stdout = _design_power_output(display, first + "\n" + second)
     else:
         low_design, high_design = json.loads(low), json.loads(high)
         first, second = (high_design, low_design) if failure_first else (low_design, high_design)
@@ -295,6 +298,14 @@ def test_truncated_opensta_terminator_preserves_readable_total(tmp_path, native_
     display, _ = native_power_report(0.001)
     _, payload = native_power_report(total)
     assert _grade_workload(tmp_path, _design_power_output(display, payload)[:-8]) == (status, total)
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_damaged_opensta_json_suffix_preserves_readable_total(tmp_path, native_power_report, total, status):
+    display, _ = native_power_report(0.001)
+    _, payload = native_power_report(total)
+    stdout = _design_power_output(display, payload + '\n{"Total":')
+    assert _grade_workload(tmp_path, stdout) == (status, total)
 
 
 @pytest.mark.parametrize("report", [
