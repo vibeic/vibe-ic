@@ -872,10 +872,13 @@ def _functional_record(project, route, config=None):
                 states.setdefault(str(case['name']), []).append(case.get('state'))
     failed = [name for name, rows in states.items() if _fsf.FAILED in rows]
     duplicate = [name for name, rows in states.items() if len(rows) > 1]
+    missing = sorted(seeds - states.keys())
     if failed and verdict != _fsf.FAIL:
         verdict, detail = _fsf.FAIL, f"Functional oracle failed for: {', '.join(failed)}."
     elif duplicate and verdict == _fsf.PASS:
         verdict, detail = _fsf.NOT_MEASURED, f"Duplicate functional case rows: {', '.join(duplicate)}."
+    elif missing and verdict == _fsf.PASS:
+        verdict, detail = _fsf.NOT_MEASURED, f"Missing selected functional case rows: {', '.join(missing)}."
     return {'name': _fsf.PROGRAM, 'ran': True, 'exit_code': 1 if verdict == _fsf.FAIL else 0,
             'status': verdict if verdict in (_fsf.PASS, _fsf.FAIL) else 'NOT_MEASURED',
             'detail': detail}

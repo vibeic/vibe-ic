@@ -198,6 +198,43 @@ def test_duplicate_functional_cases_do_not_release_patterns(tmp_path, states, st
     assert FH._functional_record(project, {})["status"] == status
 
 
+@pytest.mark.parametrize("damage", ["empty", "foreign", "non_list", "missing",
+                                     "truncated", "non_object"])
+def test_release_withholds_pass_for_incomplete_functional_cases(tmp_path, damage):
+    project = _project(tmp_path)
+    rec = S5.plant(project)
+    if damage == "empty":
+        rec["cases"] = []
+    elif damage == "foreign":
+        rec["cases"][0]["name"] = "other_case"
+    elif damage == "non_list":
+        rec["cases"] = float("nan")
+    elif damage == "missing":
+        del rec["cases"]
+    payload = json.dumps(rec)
+    if damage == "truncated":
+        payload = payload[:-1]
+    elif damage == "non_object":
+        payload = json.dumps([rec])
+    (project / ATE.STEP5_RECORD_REL).write_text(payload)
+    assert FH._functional_record(project, {})["status"] == "NOT_MEASURED"
+    conversion = ATE.emit(project, tmp_path / "patterns", [S5.CASE])
+    assert not conversion["patterns"]
+    assert [row["case"] for row in conversion["not_converted"]] == [S5.CASE]
+
+
+@pytest.mark.parametrize("state,status", [
+    ("passed", "NOT_MEASURED"),
+    ("failed", "FAIL"),
+])
+def test_release_keeps_failure_when_another_selected_case_is_missing(tmp_path, state, status):
+    project = _project(tmp_path)
+    S5.plant(project, state=state)
+    l10 = project / "phase1/generated_docs/L10_TEST_CASES.json"
+    l10.write_text(json.dumps({"test_cases": [{"id": S5.CASE}, {"id": "missing_case"}]}))
+    assert FH._functional_record(project, {})["status"] == status
+
+
 
 
 def test_a_trace_that_no_longer_matches_step5_is_not_converted(tmp_path):
