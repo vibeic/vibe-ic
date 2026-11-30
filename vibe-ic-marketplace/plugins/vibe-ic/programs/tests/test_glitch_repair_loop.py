@@ -277,6 +277,34 @@ def test_engine_repairs_remeasures_and_adopts_only_what_got_no_worse(tmp_path, m
         assert passes[2]["final"] is True
 
 
+
+def test_bounded_repair_resumes_from_published_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: None)
+    routing = script_row(tmp_path, "routing_and_cell_filler",
+                         "import pathlib,sys; pathlib.Path(sys.argv[1], 'state_out.json').write_text('{}')")
+    producer = script_row(tmp_path, loop.PRODUCER, PRODUCER_SCRIPT)
+    check = script_row(tmp_path, loop.CHECK, CHECK_SCRIPT)
+    check["tool"]["report"] = "glitch_noise.json"
+    # Publish a baseline through the public engine with the automatic rewind outside the window.
+    opts = {"table": {"steps": [routing, producer, check]},
+            "route": {"entry_step": routing["name"], "verify_through": loop.CHECK,
+                      "delivery_target": "rtl", "input_contract": "original"}}
+    engine.run(tmp_path, **opts, from_name=routing["name"], to_name=loop.PRODUCER)
+    engine.run(tmp_path, **opts, from_name=loop.CHECK, to_name=loop.CHECK)
+    repair = {"from_name": loop.PRODUCER, "to_name": loop.PRODUCER, "resume_glitch_repair": True}
+    engine.run(tmp_path, **opts, **repair)
+    assert request(tmp_path)["victims"] == {"_0903_": 1}
+    assert (tmp_path / "producer_runs.txt").read_text().count("run") == 2
+    with pytest.raises(ValueError, match="published candidate_signal_integrity result"):
+        engine.run(tmp_path, **opts, **repair)
+    engine.run(tmp_path, **opts, from_name=loop.CHECK, to_name=loop.CHECK, resume_glitch_repair=True)
+    result = engine.run(tmp_path, **opts, **repair)
+    assert result["steps"][-1]["status"] == "PASS"
+    assert (tmp_path / "producer_runs.txt").read_text().count("run") == 2
+    assert ledger(tmp_path)["adopted"] == 1
+
+
 def test_repair_finds_an_escaped_victim_by_its_opendb_name(tmp_path):
     """The report gives the SPEF name (u_core\\.memory_adapter\\.bsel\\[1\\]); OpenDB stores the escaped
     Verilog name with only its brackets escaped (probe gspeed-gvrname-cla on Subservient IC)."""

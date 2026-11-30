@@ -127,6 +127,8 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
     if not reports:
         return None
     report = _read(reports[-1])
+    if not report:
+        return None
     producer = results.get(PRODUCER) or {}
     return {"victims_requested": dict(request.get("victims") or {}),
             "final": bool(request.get("final")),
@@ -183,7 +185,16 @@ def _explain(project: Path, results: dict, text: str) -> None:
     write_json(path, row)
 
 
-def after_check(project: Path, results: dict, rows: list[str]) -> bool:
+def resume_published(project: Path, rows: list[str]) -> bool:
+    """Use the previous bounded run's published rows before replacing the routed design."""
+    results = {name: _read(project / "steps" / name / "result.json") for name in rows}
+    for name, row in results.items():
+        if row.get("name") != name:
+            raise ValueError(f"Glitch repair resume requires a published {name} result.")
+    return after_check(project, results, rows, require_report=True)
+
+
+def after_check(project: Path, results: dict, rows: list[str], *, require_report: bool = False) -> bool:
     """Called once the check row is published, with the selected rows from the producer
     through the check. True: the request was (re)written and the engine must re-run those
     rows from the producer. False: the loop ends here."""
@@ -195,6 +206,8 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     request = _read(project / REQUEST_REL)
     now = measure(project, results, rows, request)
     if now is None:
+        if require_report:
+            raise ValueError("Glitch repair resume requires the published native glitch report.")
         shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
         return False
     if now["cache_hits"] and now["cache_disabled"]:

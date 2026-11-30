@@ -1430,7 +1430,8 @@ def measured_failure(result):
 
 def run(project: Path | str, *, table: dict | None = None, route: dict | None = None,
         from_name: str | None = None, to_name: str | None = None,
-        pdk: str | None = None, keep_temp: bool = False, known_fails: dict | None = None) -> dict:
+        pdk: str | None = None, keep_temp: bool = False, known_fails: dict | None = None,
+        resume_glitch_repair: bool = False) -> dict:
     if diagnostic_path(project):
         raise ValueError("Start from the design project, outside the diagnostic run directory.")
     project = Path(project).resolve()
@@ -1438,7 +1439,7 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
     if known_fails is not None:
         table = table or read_json(TABLE)
         registered = known_fail_registry(known_fails, table)
-        if from_name or to_name:
+        if from_name or to_name or resume_glitch_repair:
             raise ValueError("Known-fail diagnostics require the complete Router-selected run.")
         route = route or select_route(project)
         project = diagnostic_project(project)
@@ -1461,7 +1462,8 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
                                    destination=project / "reports/native") as work:
             try:
                 result = _run(project, table=table, route=route,
-                              from_name=from_name, to_name=to_name, pdk=pdk, registered=registered)
+                              from_name=from_name, to_name=to_name, pdk=pdk, registered=registered,
+                              resume_glitch_repair=resume_glitch_repair)
             finally:
                 if work.publish() is not None:
                     vibeic_temp.relocate_project(project, work.mapping)
@@ -1481,7 +1483,8 @@ class ConcurrentRunRefused(RuntimeError):
 
 def _run(project: Path | str, *, table: dict | None = None, route: dict | None = None,
         from_name: str | None = None, to_name: str | None = None,
-        pdk: str | None = None, registered: dict | None = None) -> dict:
+        pdk: str | None = None, registered: dict | None = None,
+        resume_glitch_repair: bool = False) -> dict:
     project = Path(project).resolve()
     memory_budget_stop()  # kills before this run belong to no row of it
     table = table or read_json(TABLE)
@@ -1532,6 +1535,20 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     restore_directory = None
     first = positions[from_name] if from_name else 1
     last = positions[to_name] if from_name and to_name else len(table["steps"])
+    import glitch_repair_loop as glitch_loop
+    if resume_glitch_repair:
+        names = [row["name"] for row in complete_selection]
+        producer, check = glitch_loop.PRODUCER, glitch_loop.CHECK
+        if not {producer, check} <= set(names):
+            raise ValueError("Glitch repair resume requires both the repair and signal-integrity rows.")
+        repair_rows = names[names.index(producer):names.index(check) + 1]
+        if from_name == producer and to_name == repair_rows[-2]:
+            if not glitch_loop.resume_published(project, repair_rows):
+                return read_json(project / "reports" / "flow_engine.json")
+            # A later continuation must consume a new check, not the baseline just used.
+            (step_root / check / "result.json").unlink()
+        elif (from_name, to_name) != (check, check):
+            raise ValueError("Glitch repair resume requires the bounded repair rows or the check alone.")
     for row in table["steps"][first - 1:last]:
         if row["tool"].get("function") == "step_rtl_gen":
             keep_author_failure(step_root / row["name"])
@@ -1721,8 +1738,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 context.update(config=chain.config, elapsed=context["elapsed"] + time.perf_counter() - beginning)
                 publish(context, native)
 
-    import glitch_repair_loop as glitch_loop
-    glitch_loop.begin(project, [row["name"] for row in selected])
+    if not resume_glitch_repair:
+        glitch_loop.begin(project, [row["name"] for row in selected])
     names = [row["name"] for row in selected]
     repair_rows = (names[names.index(glitch_loop.PRODUCER):names.index(glitch_loop.CHECK) + 1]
                    if {glitch_loop.PRODUCER, glitch_loop.CHECK} <= set(names) else [])
@@ -1888,6 +1905,8 @@ RUN_PARSER.add_argument("--from", dest="from_name")
 RUN_PARSER.add_argument("--to", dest="to_name")
 RUN_PARSER.add_argument("--pdk")
 RUN_PARSER.add_argument("--keep-temp", action="store_true")
+RUN_PARSER.add_argument("--resume-glitch-repair", action="store_true",
+                        help="Continue native glitch repair across bounded physical and check runs")
 RUN_PARSER.add_argument("--with-known-fails", dest="known_fails", type=Path, help="JSON step registry for a diagnostic run")
 _REVIEW_PARSER = _COMMANDS.add_parser("review")
 _REVIEW_PARSER.add_argument("--project", type=Path, required=True)
@@ -1908,7 +1927,7 @@ def main() -> int:
             print(json.dumps(refresh_report(args.project), default=str))
             return 0
         result = run(args.project, from_name=args.from_name, to_name=args.to_name,
-                     pdk=args.pdk, keep_temp=args.keep_temp,
+                     pdk=args.pdk, keep_temp=args.keep_temp, resume_glitch_repair=args.resume_glitch_repair,
                      known_fails=read_known_fails(args.known_fails) if args.known_fails else None)
     except (ValueError, FileNotFoundError, KeyError) as exc:
         print(f"NOT_MEASURED: {exc}", file=sys.stderr)
