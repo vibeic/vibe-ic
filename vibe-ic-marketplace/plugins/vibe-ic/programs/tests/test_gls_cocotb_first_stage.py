@@ -13,8 +13,12 @@ RECORD = {"port": "a", "port_bit_index": 0, "to_domain": "clk", "stage1_cell": "
           "declaration_sources": [{"file": "input/docs/requirements.md", "line": 1}]}
 
 
-@pytest.mark.parametrize("bound", [True, False])
-def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound):
+@pytest.mark.parametrize("bound, acknowledgement", [
+    (False, "current"), (True, "current"), (True, "foreign"), (True, "duplicate"),
+    (True, "zero"), (True, "wrong_count"), (True, "missing"), (True, "truncated"),
+    (True, "nan"),
+])
+def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound, acknowledgement):
     from flow_native_verification import gls
 
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -45,7 +49,21 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
             (Path(cwd) / "results.xml").write_text(
                 '<testsuites><testsuite name="t" tests="1"><testcase name="check" classname="tb_unit"/>'
                 "</testsuite></testsuites>")
-            stdout = "TCHK INFO: notifier off for 2 $setup/$hold check(s) in 1 of 1 listed instance(s) from x\n"
+            listing = Path(cwd) / "synchroniser_first_stages.txt"
+            if acknowledgement == "foreign":
+                listing = project / "earlier-run" / listing.name
+            checks, applied, listed = {
+                "zero": (0, 0, 1), "wrong_count": (2, 1, 2),
+            }.get(acknowledgement, (2, 1, 1))
+            info = (f"TCHK INFO: notifier off for {checks} $setup/$hold check(s) in {applied} "
+                    f"of {listed} listed instance(s) from {listing}\n")
+            info = {
+                "duplicate": info * 2, "missing": "", "truncated": info.split(" from ")[0] + "\n",
+                "nan": info.replace("for 2", "for NaN"),
+            }.get(acknowledgement, info)
+            finding = ("Timing violation: $setup at 1 (module units), interval=0 limit=1, "
+                       "model.v:2, scope=flow_sdf_tb.dut.s1 (notifier off)\n")
+            stdout = info + finding
         self.records.append({"command": argv, "exit_code": 0, "seconds": 0.0, "log": str(directory / "log")})
         return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
@@ -56,6 +74,8 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
                  config={"DESIGN_NAME": "unit", "CELL_VERILOG_MODELS": [str(model)]},
                  first_stage_selection={"records": [dict(RECORD)], "reason": None})
     row = result["native_steps"][0]
+    acknowledged = bound and acknowledgement == "current"
+    assert row["unexcused_timing_violations"] == (0 if acknowledged else 1)
     assert makefiles, result
     listed = [line for line in makefiles[-1].splitlines() if "-tchk-notifier-off=" in line]
     if bound:
@@ -63,8 +83,9 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
         listing = Path(listed[0].split("=", 2)[2])
         assert [line for line in listing.read_text().splitlines() if not line.startswith("#")] == [
             "flow_sdf_tb.dut.s1 D"]
-        assert row["synchroniser_first_stage"]["applied"] is True
-        assert row["synchroniser_first_stage"]["instances_applied"] == 1
+        observer = row["synchroniser_first_stage"]
+        assert observer["applied"] is acknowledged
+        assert observer.get("first_stage_violations", 0) == int(acknowledged)
     else:
         assert listed == []
         assert row["synchroniser_first_stage"]["applied"] is False

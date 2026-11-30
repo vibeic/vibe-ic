@@ -394,7 +394,7 @@ def test_observation_and_row_disclosure(tmp_path):
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
     names = ["tb.dut._2138_"]
     transcript = (
-        "TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from l.txt\n"
+        f"TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from {tmp_path / 'l.txt'}\n"
         "Timing violation: $setup at 301.5 (module units), interval=0.236 limit=0.291, m.v:9712, "
         "scope=tb.dut._2138_ (notifier off)\n"
         "Timing violation: $recovery at 340.7 (module units), interval=0.05 limit=0.2, m.v:9716, scope=tb.dut._2138_\n")
@@ -418,7 +418,7 @@ def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
     scope = "tb.dut._2138_"
-    info = "TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from l.txt\n"
+    info = f"TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from {tmp_path / 'l.txt'}\n"
     prefix = "Timing violation: $hold at 1 (module units), interval=0.1 limit=0.2, cell.v:7, "
     accepted = prefix + f"scope={scope} (notifier off)\n"
     transcript = (

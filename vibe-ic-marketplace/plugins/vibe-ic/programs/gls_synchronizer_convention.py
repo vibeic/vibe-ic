@@ -624,8 +624,12 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
     elif not info:
         row.update(applied=False, reason="the simulator does not support -tchk-notifier-off; "
                                          "every notifier stayed in force")
+    elif (len(info) != 1 or info[0][3] != str(list_path)
+          or int(info[0][0]) == 0
+          or not 0 < int(info[0][1]) <= int(info[0][2]) == len(names)):
+        row.update(applied=False, reason="the simulator did not acknowledge the current first-stage list")
     else:
-        checks, done, listed, _file = info[-1]
+        checks, done, listed, _file = info[0]
         # The native marker is emitted only after vvp binds the list's data pin
         # to a standalone setup/hold check. Match the same bound scope here.
         bound = {name.strip(): record["gls_data_pin"]
