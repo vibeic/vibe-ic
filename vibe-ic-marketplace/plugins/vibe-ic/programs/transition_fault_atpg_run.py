@@ -504,10 +504,20 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
     L.append("  output trig;")
     for b, _, _ in pairs:
         faulty = ", ".join(f"{cid(b)}_{dsuf}" for _, dsuf, _ in copies)
-        L.append(f"  wire {cid(b)}_f1d, {cid(b)}_g2d, {faulty};")
+        signals = f"{cid(b)}_f1d, {cid(b)}_g2d"
+        if targets:
+            L.append(f"  (* keep *) wire {signals};")
+            L.append(f"  wire {faulty};")
+        else:
+            L.append(f"  wire {signals}, {faulty};")
     for n, r in prim_out:
         faulty = ", ".join(n + posuf for _, _, posuf in copies)
-        L.append(f"  wire {r + ' ' if r else ''}{n}_g2, {faulty}, {n}_f1;")
+        width = r + " " if r else ""
+        if targets:
+            L.append(f"  (* keep *) wire {width}{n}_g2, {n}_f1;")
+            L.append(f"  wire {width}{faulty};")
+        else:
+            L.append(f"  wire {width}{n}_g2, {faulty}, {n}_f1;")
 
     def instance(mod, iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -1688,6 +1698,7 @@ def _single_target_batches(project, flat_rel, miter_rel, top, faults, inputs, mo
 def _build_multi_target_script(flat_rel, miter_rel, top, faults, minimum_hits,
                                model_path, show_signals, capture_controls, sat_seconds):
     selections = {}
+    fault_values = []
     commands = [f"read_verilog /work/{flat_rel} /work/{miter_rel}", f"copy {top} {top}_f",
                 "hierarchy -top miter", "flatten"]
     for index, (net, _, stuck, _) in enumerate(faults):
@@ -1700,22 +1711,23 @@ def _build_multi_target_script(flat_rel, miter_rel, top, faults, minimum_hits,
             "select -assert-count 1 @__vibeic_tdf_site",
             "cutpoint @__vibeic_tdf_site",
             "select -clear",
-            f"connect -set {site} {stuck} miter",
-            f"connect -set __tdf_init_{index} f1.{raw} miter",
+            f"connect -nounset -set __tdf_init_{index} f1.{raw} miter",
         ))
+        # Bind the cutpoint in SAT, as in a singleton query. Reconnecting it
+        # in RTLIL can unset separate assignments to aliases of the site.
+        fault_values.append(f"-set {site} {stuck}")
     net, kind, _, _ = faults[0]
     raw = net.removeprefix("\\")
     show = " ".join(f"-show {name}" for name in show_signals)
     controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     sat_timeout = f"-timeout {sat_seconds} " if sat_seconds else ""
     commands.extend((
-        "setattr -set keep 1 " + " ".join(f"w:{name}" for name in show_signals),
-        "opt -fast",
+        "opt -fast -keepdc",
         f"log LOC query for {minimum_hits} of {len(faults)} targets",
         f"log {_SETUP_MARKER}",
         f"log VIBEICTDF {raw} {kind}",
         f"sat -prove trig 0 {sat_timeout}{controls} "
-        f"{show} -dump_json /work/{model_path}",
+        f"{' '.join(fault_values)} {show} -dump_json /work/{model_path}",
         f"log {_END_MARKER}",
     ))
     return _NativeBatch("\n".join(commands) + "\n", selections)
@@ -1775,8 +1787,11 @@ def _multi_target_batches(project, flat_rel, miter_rel, top, prim_in, prim_out, 
                     break
                 if verdict == "DET":
                     hits = simulator.hits(project / model_path, sorted(unhit))
-                    if len(set(hits).intersection(target_indices)) < min(batch_size, 2):
-                        raise ValueError(f"SAT query {attempt} lacks its requested simulated LOC hits")
+                    target_hits = set(hits).intersection(target_indices)
+                    if len(target_hits) < min(batch_size, 2):
+                        raise ValueError(
+                            f"SAT query {attempt} has {len(target_hits)} simulated LOC hits for "
+                            f"{batch_size} targets; see {model_path}")
                     for index in hits:
                         verdicts[index] = "DET"
                         pending.pop(index, None)

@@ -26,11 +26,15 @@ def test_multi_target_native(tmp_path, nets, expected_patterns):
     output r;
     wire a;
     wire b;
+    wire a_alias;
+    wire b_alias;
     assign \q.d  = ~q;
     assign a = q & en;
     assign b = q & aux;
-    assign p = a ^ aux;
-    assign r = b ^ en;
+    assign a_alias = a;
+    assign b_alias = b;
+    assign p = a_alias ^ aux;
+    assign r = b_alias ^ en;
     endmodule
     """
     (tmp_path / "flat.v").write_text(core)
