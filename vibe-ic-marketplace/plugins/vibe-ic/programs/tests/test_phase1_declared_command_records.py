@@ -175,3 +175,13 @@ def test_historical_opcode_width_does_not_limit_current_request(tmp_path, subhea
     command, = result["opcodes"]
     assert command["hex"] == "0x21"
     assert not result.get("command_source_conflicts")
+
+
+def test_setext_history_keeps_command_rows_and_bounds_in_source_text(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    historical = _table("Command | Request Opcode | Request Length", "PAST | 0x23 | 3")
+    text = (table + "\n\nHistorical interface example\n----------------------------\n\n"
+            + historical + "\n\nAll request opcodes are 4 bits wide.")
+    l3 = _l3(tmp_path, {"spec.md": text})
+    assert [claim["name"] for claim in l3["opcodes"]] == ["TAKE_SAMPLE"]
+    assert not l3.get("command_source_conflicts")
