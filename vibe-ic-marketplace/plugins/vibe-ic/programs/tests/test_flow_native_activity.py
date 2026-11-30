@@ -370,6 +370,13 @@ def test_truncated_opensta_terminator_preserves_readable_total(tmp_path, native_
 
 
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_clipped_opensta_outer_brace_preserves_complete_total(tmp_path, native_power_report, total, status):
+    display, _ = native_power_report(0.001)
+    _, payload = native_power_report(total)
+    assert _grade_workload(tmp_path, _design_power_output(display, payload[:-1])) == (status, total)
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_damaged_opensta_json_suffix_preserves_readable_total(tmp_path, native_power_report, total, status):
     display, _ = native_power_report(0.001)
     _, payload = native_power_report(total)

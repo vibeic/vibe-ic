@@ -57,9 +57,17 @@ def _design_power_documents(sections, closing):
         while payload:
             try:
                 document, offset = decoder.raw_decode(payload)
-            except ValueError:
+            except json.JSONDecodeError as error:
                 intact = False
-                break
+                if error.pos != len(payload) or not payload.rstrip().endswith("}"):
+                    break
+                # A clipped outer brace leaves the last group's values intact.
+                # Recover those values only, while keeping the report incomplete.
+                try:
+                    document = decoder.decode(payload + "}")
+                except json.JSONDecodeError:
+                    break
+                offset = len(payload)
             payload = payload[offset:].lstrip()
             intact = intact and not payload
             if isinstance(document, _PowerObject):
