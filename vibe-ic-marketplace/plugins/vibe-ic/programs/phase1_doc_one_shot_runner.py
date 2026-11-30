@@ -26565,8 +26565,10 @@ _COMMAND_REQUEST_LENGTH_RANGE = re.compile(
     re.I,
 )
 _COMMAND_INACTIVE_HEADING = re.compile(
-    r"(?:reserved|prohibited|forbidden) (?:request )?(?:commands?|opcodes?)(?: (?:table|list))?"
-    r"(?:[ 	]+#+)?", re.I,
+    r"(?P<emphasis>\*\*|__|\*|_|)"
+    r"(?:(?:reserved|prohibited|forbidden) (?:request )?(?:commands?|opcodes?)(?: (?:table|list))?"
+    r"|(?:request )?(?:commands?|opcodes?) (?:reserved(?: for future use)?|prohibited|forbidden))"
+    r"(?P=emphasis)(?:[ \t]+#+)?", re.I,
 )
 _COMMAND_INACTIVE_LEADIN = re.compile(
     r"(?:the )?following (?:commands?|opcodes?) (?:are|is) (?:reserved|prohibited|forbidden)"
@@ -26587,7 +26589,7 @@ def _command_request_rows(extracted):
         excluded_lines = noncurrent_section_lines(
             text, additional_headings=_COMMAND_INACTIVE_HEADING, exclude_container_continuations=True,
         )
-        visible = list(iter_visible_lines(text, exclude_container_continuations=True))
+        visible = list(iter_visible_lines(text, keep_headings=True, exclude_container_continuations=True))
         for start, _, raw_headers, rows in iter_pipe_table_blocks(text, exclude_container_continuations=True):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             typed_headers = set(headers) - {"description", "notes"}
@@ -26596,7 +26598,7 @@ def _command_request_rows(extracted):
             if {_COMMAND_REQUEST_COLUMNS[k] for k in typed_headers} != {"name", "opcode", "length"}:
                 continue
             preceding = "\n".join(visible[:start]).rstrip()
-            leadin = re.split(r"\n[ \t]*\n", preceding)[-1]
+            leadin = re.split(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+[^\n]*$|\n[ \t]*\n", preceding)[-1]
             if (_ISSUE3234_NONCURRENT_LEADIN.match(leadin)
                     or _COMMAND_INACTIVE_LEADIN.fullmatch(" ".join(leadin.split()))):
                 continue
@@ -26626,7 +26628,9 @@ def _command_request_limits(extracted):
 
     limits = []
     for filename, text in extracted.items():
-        excluded_lines = noncurrent_section_lines(text, exclude_container_continuations=True)
+        excluded_lines = noncurrent_section_lines(
+            text, additional_headings=_COMMAND_INACTIVE_HEADING, exclude_container_continuations=True,
+        )
         visible = list(iter_visible_lines(text, exclude_container_continuations=True))
         for start, end, _, _ in iter_pipe_table_blocks(text, exclude_container_continuations=True):
             visible[start:end] = [""] * (end - start)

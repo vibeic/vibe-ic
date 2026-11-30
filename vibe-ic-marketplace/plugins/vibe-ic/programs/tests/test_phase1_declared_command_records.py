@@ -312,6 +312,8 @@ def test_request_length_compares_each_explicit_bound(tmp_path, bound, role, valu
 @pytest.mark.parametrize("heading", [
     "## Prohibited Commands",
     "## Reserved Commands",
+    "## **Reserved Commands**",
+    "## Commands reserved for future use",
     "Reserved commands\n=================",
     "## Command Table\n\nThe following commands are reserved and must never execute.",
 ])
@@ -321,6 +323,21 @@ def test_reserved_command_scope_cannot_declare_active_requests(tmp_path, heading
     assert not result.get("declared_command_requests")
     assert not result.get("command_source_conflicts")
     assert not result["opcodes"]
+
+
+def test_current_command_heading_ends_a_reserved_table_leadin(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text = f"The following commands are reserved.\n\n## Current Commands\n\n{table}"
+    result = _l3(tmp_path, {"command_protocol.md": text})
+    assert result["declared_command_requests"][0]["rx_len"] == 2
+
+
+def test_prohibited_command_section_cannot_limit_current_requests(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text = f"{table}\n\n## Prohibited Commands\n\nRequest length must be at most 1 byte."
+    result = _l3(tmp_path, {"command_protocol.md": text})
+    assert not result.get("command_source_conflicts")
+    assert result["declared_command_requests"][0]["rx_len"] == 2
 
 
 def test_setext_heading_can_resume_current_command_scope(tmp_path):
