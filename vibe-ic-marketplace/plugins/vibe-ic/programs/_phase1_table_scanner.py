@@ -90,10 +90,25 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
 
 def noncurrent_section_lines(text: str) -> set[int]:
     """Return line numbers inside an example or historical heading."""
+    visible_lines = list(iter_visible_lines(text, keep_headings=True))
+    table_scan_lines = [
+        "" if _HEADING.fullmatch(line.lstrip(" \t")) else line
+        for line in visible_lines
+    ]
+    table_lines = {
+        number
+        for start, end, _, _ in _pipe_tables(table_scan_lines)
+        for number in range(start + 1, end + 1)
+    }
     levels = []
     excluded = set()
     paragraph = []
-    for number, line in enumerate(iter_visible_lines(text, keep_headings=True), 1):
+    for number, line in enumerate(visible_lines, 1):
+        if number in table_lines:
+            paragraph.clear()
+            if levels:
+                excluded.add(number)
+            continue
         content = line.lstrip(" \t")
         atx = _HEADING.fullmatch(content)
         setext = _SETEXT_UNDERLINE.fullmatch(content) if paragraph else None
@@ -111,7 +126,7 @@ def noncurrent_section_lines(text: str) -> set[int]:
                     excluded.update(range(number - len(paragraph), number))
         if levels:
             excluded.add(number)
-        if heading or not content.strip() or "|" in content or _SETEXT_UNDERLINE.fullmatch(content):
+        if heading or not content.strip() or _SETEXT_UNDERLINE.fullmatch(content):
             paragraph.clear()
         else:
             paragraph.append(content.strip())
@@ -143,7 +158,14 @@ def iter_pipe_tables(
     text: str,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
-    lines = list(iter_visible_lines(text))
+    for _, _, headers, rows in _pipe_tables(list(iter_visible_lines(text))):
+        yield headers, rows
+
+
+def _pipe_tables(
+    lines: list[str],
+) -> Iterator[tuple[int, int, list[str], list[tuple[int, str, list[str]]]]]:
+    """Yield recognized table spans with zero-based, end-exclusive offsets."""
     index = 0
     while index + 1 < len(lines):
         headers = _pipe_cells(lines[index])
@@ -154,6 +176,7 @@ def iter_pipe_tables(
             index += 1
             continue
 
+        start = index
         index += 2
         rows = []
         while index < len(lines):
@@ -169,4 +192,4 @@ def iter_pipe_tables(
             if len(cells) == len(headers):
                 rows.append((index + 1, lines[index], cells))
             index += 1
-        yield headers, rows
+        yield start, index, headers, rows
