@@ -1459,7 +1459,7 @@ def test_serial_control_merge_checks_second_warmup_and_following_unload():
     assert record is None and reason == "owned serial row ranges are not contiguous"
 
 
-def _grade_par(tmp_path, name, netlist, parallel):
+def _grade_par(tmp_path, name, netlist, parallel, **options):
     import shutil
     if not shutil.which("iverilog") or not shutil.which("vvp"):
         pytest.skip("Icarus is in the EDA image, not on this host")
@@ -1469,7 +1469,7 @@ def _grade_par(tmp_path, name, netlist, parallel):
     logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
     return grader.grade(tmp_path / f"{name}.v", "chip", [tmp_path / "cells.v"], tmp_path / f"{name}.json",
                         tmp_path / name, jobs=4, logic=logic,
-                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None)
+                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None, **options)
 
 
 def test_parallel_scan_load_detects_nothing_the_serial_program_does_not(tmp_path):
@@ -1502,3 +1502,52 @@ def test_a_non_scan_state_element_keeps_the_serial_program(tmp_path, monkeypatch
     assert report["fault_simulation"]["mode"] == "serial"
     assert "n0 (DFF) holds state outside the scan chains" in report["fault_simulation"]["why"]
     assert seen and seen[0] == report["fault_simulation"]
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path, parallel):
+    def records(directory):
+        return {int(match[1]): match.groups()
+                for path in directory.glob("*.log")
+                if path.name.startswith(("parallel_", "vvp_"))
+                and path.name.split("_")[1] != "-1"
+                for match in grader._GRADE_RE.finditer(path.read_text())}
+
+    normal = _grade_par(tmp_path, "normal", PAR_NETLIST, parallel)
+    matrix = _grade_par(tmp_path, "matrix", PAR_NETLIST, parallel, all_hits=True)
+    assert matrix["status"] == normal["status"] == "PASS"
+    assert matrix["fault_simulation"]["mode"] == normal["fault_simulation"]["mode"]
+    standard = records(tmp_path / "normal")
+    scored = records(tmp_path / "matrix")
+    hits = matrix["fault_hits"]
+    assert hits
+    if parallel:
+        assert len({hit["pattern"] for hit in hits}) > 1
+    for fault in {hit["fault"] for hit in hits if hit["state"] == 0}:
+        first = next(hit for hit in hits if hit["fault"] == fault and hit["state"] == 0)
+        assert first["row"] == int(standard[fault][4])
+
+    selected = sorted({hit["fault"] for hit in hits})[:2]
+    subset = _grade_par(tmp_path, "subset", PAR_NETLIST, parallel, all_hits=True, fault_subset=selected)
+    assert subset["status"] == "PASS"
+    assert subset["faults"] == normal["faults"]
+    assert subset["fault_hits"] == [hit for hit in hits if hit["fault"] in selected]
+    assert records(tmp_path / "subset") == {fault: scored[fault] for fault in selected}
+    assert subset["fault_coverage_pct"] is None
+
+    _grade_par(tmp_path, "sharded", PAR_NETLIST, parallel, all_hits=True, fault_subset=selected, prepare_shards=2)
+    directory = tmp_path / "sharded"
+    outputs = []
+    for fault in selected:
+        output = tmp_path / f"shard-{fault}.json"
+        assert grader.run_fault_shard(directory, fault, fault, output)
+        outputs.append(output)
+    merged = grader.merge_fault_shards(directory, outputs[::-1])
+    assert merged["status"] == "PASS"
+    assert merged["fault_hits"] == subset["fault_hits"]
+    assert grader.merge_fault_shards(directory, outputs + outputs[:1])["status"] == "NOT_MEASURED"
+
+    document = json.loads(outputs[0].read_text())
+    native_hits = document["spans"][0]["hits"]
+    native_hits.insert(0, native_hits[0])
+    outputs[0].write_text(json.dumps(document))
+    assert grader.merge_fault_shards(directory, outputs)["status"] == "NOT_MEASURED"
