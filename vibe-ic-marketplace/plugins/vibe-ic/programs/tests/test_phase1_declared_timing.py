@@ -473,6 +473,7 @@ def test_disagreeing_crossings_and_timing_events_keep_all_sources(tmp_path):
     "## Historical design example",
     "Historical design example\n-------------------------",
     "Historical design examples for the\nprevious layout\n-----------------------------------",
+    "Historical interface | archived\n-------------------------------",
 ])
 def test_named_timing_rows_exclude_nested_historical_sections(tmp_path, heading):
     l8 = _timing(tmp_path, f"""{heading}
