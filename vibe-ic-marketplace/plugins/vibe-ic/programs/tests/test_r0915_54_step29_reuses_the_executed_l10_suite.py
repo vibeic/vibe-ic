@@ -225,6 +225,27 @@ def test_empty_summary_cannot_mask_a_reported_failure():
     assert (verdict["verdict"], verdict["passed"], verdict["total"]) == ("FAIL", 0, 1)
 
 
+@pytest.mark.parametrize("invalid", [
+    "", "ORACLE_TB_DONE", "ORACLE_TB_DONE pass=", "ORACLE_TB_DONE pass=0/0",
+    "ORACLE_TB_DONE pass=8/7", "ORACLE_TB_DONE pass=7/",
+    "ORACLE_TB_DONE pass=7/7.5", "ORACLE_TB_DONE pass=7/NaN",
+    "unrelated ORACLE_TB_DONE pass=7/7",
+])
+def test_unusable_oracle_summary_cannot_pass_or_hide_a_failure(invalid):
+    assert SG.parse_l10_case_stdout(invalid)["verdict"] is None
+    combined = f"{invalid}\nORACLE_TB_DONE pass=6/7\n"
+    verdict = SG.parse_l10_case_stdout(combined)
+    assert (verdict["verdict"], verdict["passed"], verdict["total"]) == ("FAIL", 6, 7)
+
+
+def test_named_pass_must_match_the_selected_case_when_known():
+    assert SG.parse_l10_case_stdout("[TB foreign] PASS\n", case_id="alpha")["verdict"] is None
+    assert SG.parse_l10_case_stdout("[TB alpha] PASS\n", case_id="alpha")["verdict"] == "PASS"
+    assert SG.parse_l10_case_stdout("[TB alpha] PASS\n[TB alpha] PASS\n")["verdict"] is None
+    combined = "[TB foreign] PASS\n[TB alpha] FAIL\n"
+    assert SG.parse_l10_case_stdout(combined, case_id="alpha")["verdict"] == "FAIL"
+
+
 # ------------------------- R-0915-67(2): a killed case is named as killed
 
 def test_the_sim_exit_code_is_kept_not_discarded():

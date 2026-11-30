@@ -781,9 +781,10 @@ def build_reused_results_log(meta: Dict[str, object], sim_stdout: str) -> str:
 #: NOT_EXECUTED by name rather than silently counted either way.
 _L10_FAIL_RE = re.compile(r"(?m)^\s*\[TB\s+(\S+)\]\s+FAIL\b")
 _L10_PASS_RE = re.compile(r"(?m)^\s*\[TB\s+(\S+)\]\s+PASS\b")
+_L10_ORACLE_LINE_RE = re.compile(r"(?m)^[ \t]*ORACLE_TB_DONE\b[^\r\n]*")
 
 
-def parse_l10_case_stdout(text: str) -> Dict[str, object]:
+def parse_l10_case_stdout(text: str, *, case_id: str | None = None) -> Dict[str, object]:
     """Verdict for ONE L10 case from its gate-level transcript.
 
     Positive checks only. An earlier defect in this lane read the ABSENCE of a
@@ -792,20 +793,28 @@ def parse_l10_case_stdout(text: str) -> Dict[str, object]:
     rather than folding into pass or fail."""
     # A case may print a named status and a numeric summary. Keep a reported
     # failure regardless of marker order or an accompanying successful summary.
-    counts = list(_ORACLE_RESULT_RE.finditer(text or ""))
+    counts = _L10_ORACLE_LINE_RE.findall(text or "")
+    summary = None
     for marker in counts:
-        measured = parse_self_check_stdout(marker[0])
-        if measured["passed"] < measured["total"]:
+        if not _ORACLE_RESULT_RE.fullmatch(marker.strip()):
+            continue
+        measured = parse_self_check_stdout(marker)
+        if 0 <= measured["passed"] < measured["total"]:
             return measured
+        if measured["verdict"] == "PASS":
+            summary = measured
     if _L10_FAIL_RE.search(text or ""):
         return {"verdict": "FAIL", "passed": 0, "total": 1,
                 "marker": "L10_TB_FAIL"}
-    if len(counts) > 1:
+    if len(counts) == 1 and summary is not None:
+        return summary
+    if counts:
         return {"verdict": None, "passed": 0, "total": 0, "marker": None}
-    shared = parse_self_check_stdout(text)
-    if shared.get("verdict") is not None:
-        return shared
-    if _L10_PASS_RE.search(text or ""):
+    generic = _GENERIC_PASS_RE.search(text or "")
+    if generic:
+        return {"verdict": "PASS", "passed": 1, "total": 1, "marker": generic[0]}
+    named = _L10_PASS_RE.findall(text or "")
+    if len(named) == 1 and (case_id is None or named[0] == case_id):
         return {"verdict": "PASS", "passed": 1, "total": 1,
                 "marker": "L10_TB_PASS"}
     return {"verdict": None, "passed": 0, "total": 0, "marker": None}
@@ -1210,7 +1219,7 @@ def _run_l10_suite(project: Path, top: str, container: str, sim_dir: Path,
         text = so.read_text(errors="replace") if so.is_file() else ""
         _size = so.stat().st_size if so.is_file() else 0
         _truncated = bool(text) and not text.endswith("\n")
-        parsed = parse_l10_case_stdout(text)
+        parsed = parse_l10_case_stdout(text, case_id=cid)
         row.update(parsed)
         row["annotated_interconnect_delays"] = len(_ANNOT_RE.findall(text))
         row["sim_rc"] = _rc
@@ -3437,7 +3446,7 @@ def judge_tool_arm(step_dir: Path, manifest: Dict[str, object]) -> Dict[str, obj
             "sdf_errors_unexplained": 0, "modpath_unmatched": 0})
         stdout = Path(str(row.get("stdout") or ""))
         text = stdout.read_text(errors="replace") if stdout.is_file() else ""
-        parsed = (parse_l10_case_stdout(text) if row.get("compile_rc") == 0
+        parsed = (parse_l10_case_stdout(text, case_id=row["case"]) if row.get("compile_rc") == 0
                   else {"verdict": None, "passed": 0, "total": 0, "marker": None})
         census = sdf_annotation_census(text)
         errors = sdf_error_count(text)
