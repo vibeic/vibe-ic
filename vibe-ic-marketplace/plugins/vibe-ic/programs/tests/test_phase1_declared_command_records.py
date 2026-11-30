@@ -288,6 +288,7 @@ def test_duplicate_requests_keep_other_conflicting_source_evidence(tmp_path, pro
     "> Historical example:\nRequest length must not exceed 0x01 bytes.",
     "- Historical example:\n  Request length must not exceed 0x01 bytes.",
     "- Historical example:\n\n  Request length must not exceed 0x01 bytes.",
+    "Request length must not exceed 0x01 bytes.\n    only in the obsolete mode.",
 ])
 def test_request_bound_requires_a_current_standalone_paragraph(tmp_path, paragraph):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
@@ -313,6 +314,9 @@ def test_request_length_compares_each_explicit_bound(tmp_path, bound, role, valu
 @pytest.mark.parametrize("heading", [
     "## Prohibited Commands",
     "## Reserved Commands",
+    "## Commands: reserved",
+    "## Reserved Commands:",
+    "## Command Table\n\nThe following commands are reserved for future use.",
     "## **Reserved Commands**",
     "## Commands reserved for future use",
     "Reserved commands\n=================",
@@ -341,9 +345,10 @@ def test_current_command_heading_ends_a_reserved_table_leadin(tmp_path):
     assert result["declared_command_requests"][0]["rx_len"] == 2
 
 
-def test_prohibited_command_section_cannot_limit_current_requests(tmp_path):
+@pytest.mark.parametrize("heading", ["Prohibited Commands", "Commands: reserved"])
+def test_prohibited_command_section_cannot_limit_current_requests(tmp_path, heading):
     table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
-    text = f"{table}\n\n## Prohibited Commands\n\nRequest length must be at most 1 byte."
+    text = f"{table}\n\n## {heading}\n\nRequest length must be at most 1 byte."
     result = _l3(tmp_path, {"command_protocol.md": text})
     assert not result.get("command_source_conflicts")
     assert result["declared_command_requests"][0]["rx_len"] == 2
@@ -354,3 +359,38 @@ def test_setext_heading_can_resume_current_command_scope(tmp_path):
     result = _l3(tmp_path, {"command_protocol.md":
         f"## Historical examples\n\nCurrent protocol\n================\n\n{table}"})
     assert result["declared_command_requests"][0]["rx_len"] == 2
+
+
+@pytest.mark.parametrize("bound", [
+    "Request length must not exceed 0x01 bytes.",
+    "All request opcodes are 4 bits wide.",
+])
+def test_short_table_row_cannot_supply_a_prose_bound(tmp_path, bound):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"spec.md": f"{table}\n{bound}"})
+    assert not result.get("command_source_conflicts")
+    assert result["declared_command_requests"][0]["rx_len"] == 2
+
+
+@pytest.mark.parametrize(("paragraph", "expected"), [
+    ("Request length must not exceed\n    1 byte.", {"maximum_rx_len": 1}),
+    ("Request length must not exceed 0x01 bytes.\nRequest length must be at least 3 bytes.",
+     {"maximum_rx_len": 1, "minimum_rx_len": 3}),
+    ("Request length must not exceed 0x01 bytes. Request length must be at least 3 bytes.",
+     {"maximum_rx_len": 1, "minimum_rx_len": 3}),
+])
+def test_complete_request_bound_paragraph_retains_all_claims(tmp_path, paragraph, expected):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"spec.md": f"{table}\n\n{paragraph}"})
+    claims = result["command_source_conflicts"]["0x21"]
+    assert {key: claim[key] for claim in claims for key in expected if key in claim} == expected
+
+
+def test_duplicate_request_conflict_includes_equal_legacy_source(tmp_path):
+    table = _table("Command | Request Opcode | Request Length",
+                   "TAKE_SAMPLE | 0x21 | 2", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"command_protocol.md":
+        f"## Command Table\n\n2 4 0 21 [21,A5] [22,33,44,55] TAKE_SAMPLE\n\n{table}"})
+    claims = result["command_source_conflicts"]["0x21"]
+    assert len(claims) == 3
+    assert all(claim["rx_len"] == 2 for claim in claims)

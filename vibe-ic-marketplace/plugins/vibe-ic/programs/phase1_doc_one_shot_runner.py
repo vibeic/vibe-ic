@@ -26567,12 +26567,12 @@ _COMMAND_REQUEST_LENGTH_RANGE = re.compile(
 _COMMAND_INACTIVE_HEADING = re.compile(
     r"(?P<emphasis>\*\*|__|\*|_|)"
     r"(?:(?:reserved|prohibited|forbidden) (?:request )?(?:commands?|opcodes?)(?: (?:table|list))?"
-    r"|(?:request )?(?:commands?|opcodes?) (?:reserved(?: for future use)?|prohibited|forbidden))"
-    r"(?P=emphasis)(?:[ \t]+#+)?", re.I,
+    r"|(?:request )?(?:commands?|opcodes?):? (?:reserved(?: for future use)?|prohibited|forbidden))"
+    r":?(?P=emphasis):?(?:[ \t]+#+)?", re.I,
 )
 _COMMAND_INACTIVE_LEADIN = re.compile(
     r"(?:the )?following (?:commands?|opcodes?) (?:are|is) (?:reserved|prohibited|forbidden)"
-    r"(?: and (?:must|shall) (?:never |not )[a-z ]+)?[.:]?", re.I,
+    r"(?: for future use| and (?:must|shall) (?:never |not )[a-z ]+)?[.:]?", re.I,
 )
 _COMMAND_REQUEST_OPCODE_WIDTH = re.compile(
     r"(?:all[ \t]+)?request[ \t]+opcodes?[ \t]+(?:are|is)[ \t]+"
@@ -26643,25 +26643,32 @@ def _command_request_limits(extracted):
             if line in excluded_lines:
                 continue
             quote = paragraph.group()
-            statement = " ".join(quote.split())
-            ceiling = _COMMAND_REQUEST_LENGTH_LIMIT.fullmatch(statement)
-            bounds = _COMMAND_REQUEST_LENGTH_RANGE.fullmatch(statement)
-            width = _COMMAND_REQUEST_OPCODE_WIDTH.fullmatch(statement)
-            if ceiling:
-                role = "minimum_rx_len" if ceiling["minimum"] else "maximum_rx_len"
-                claims = {role: ceiling["value"]}
-            elif bounds:
-                claims = dict(zip(("minimum_rx_len", "maximum_rx_len"), bounds.groups()))
-            elif width:
-                claims = {"opcode_width_bits": width[1]}
+            # Admit a paragraph only when every sentence is an explicit bound.
+            declarations = []
+            for sentence in re.finditer(r"\S.*?(?:\.(?=\s|$)|\Z)", quote, re.S):
+                statement = " ".join(sentence[0].split())
+                ceiling = _COMMAND_REQUEST_LENGTH_LIMIT.fullmatch(statement)
+                bounds = _COMMAND_REQUEST_LENGTH_RANGE.fullmatch(statement)
+                width = _COMMAND_REQUEST_OPCODE_WIDTH.fullmatch(statement)
+                if ceiling:
+                    role = "minimum_rx_len" if ceiling["minimum"] else "maximum_rx_len"
+                    claims = {role: ceiling["value"]}
+                elif bounds:
+                    claims = dict(zip(("minimum_rx_len", "maximum_rx_len"), bounds.groups()))
+                elif width:
+                    claims = {"opcode_width_bits": width[1]}
+                else:
+                    break
+                try:
+                    values = {role: int(value, 16 if value.lower().startswith("0x") else 10)
+                              for role, value in claims.items()}
+                except ValueError:
+                    break
+                source_line = line + quote.count("\n", 0, sentence.start())
+                declarations.append({"evidence": f"input/docs/{filename}:line {source_line}",
+                                     "quote": sentence[0], **values})
             else:
-                continue
-            try:
-                values = {role: int(value, 16 if value.lower().startswith("0x") else 10)
-                          for role, value in claims.items()}
-            except ValueError:
-                continue
-            limits.append({"evidence": f"input/docs/{filename}:line {line}", "quote": quote, **values})
+                limits.extend(declarations)
     return limits
 
 
@@ -26722,9 +26729,13 @@ def _merge_command_requests(opcodes, request_rows, limits):
                 and any(int(code, 16).bit_length() > limit["opcode_width_bits"] for code in codes))
         ]
         if len(related) > 1 or "competing_cells" in claim or disagreements or out_of_bounds:
+            legacy_claims = [opcode for opcode in existing if opcode in disagreements
+                             or type(opcode.get("rx_len")) is int
+                             or (len(related) > 1
+                                 and opcode.get("name") not in _COMMAND_NAME_PLACEHOLDERS)]
             conflicts[key] = [claims[index] for index in related] + [
                 {field: opcode.get(field) for field in ("name", "hex", "rx_len", "evidence")}
-                for opcode in disagreements
+                for opcode in legacy_claims
             ] + out_of_bounds
         elif existing:
             for opcode in existing:

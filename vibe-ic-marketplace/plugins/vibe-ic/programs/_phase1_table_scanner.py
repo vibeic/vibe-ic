@@ -27,6 +27,7 @@ _SETEXT_UNDERLINE = re.compile(r"(=+|-+)[ \t]*")
 _NONCURRENT_HEADING = re.compile(
     r"\b(?:examples?|options?|alternatives?|hypothetical|historical|legacy)\b", re.I,
 )
+_THEMATIC_BREAK = re.compile(r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}")
 _OTHER_BLOCK = re.compile(r">|#{1,6}(?:[ \t]|$)")
 _TAG_NAME = r"[A-Za-z][A-Za-z0-9-]*"
 _ATTRIBUTE = r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'=<>`]+))?"""
@@ -63,6 +64,10 @@ def iter_visible_lines(
             if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
                 fence = ""
                 fence_indent = 0
+        elif indent >= 4 and paragraph and content and exclude_container_continuations:
+            # An indented code block cannot interrupt an open paragraph.
+            yield line
+            continue
         elif indent < 4:
             item = _LIST_MARKER.match(content)
             if exclude_container_continuations:
@@ -120,7 +125,9 @@ def noncurrent_section_lines(
     ]
     table_lines = {
         number
-        for start, end, _, _ in _pipe_tables(table_scan_lines)
+        for start, end, _, _ in _pipe_tables(
+            table_scan_lines, keep_short_rows=exclude_container_continuations,
+        )
         for number in range(start + 1, end + 1)
     }
     levels = []
@@ -192,18 +199,19 @@ def iter_pipe_table_blocks(
     """Yield table spans with zero-based, end-exclusive offsets."""
     yield from _pipe_tables(list(iter_visible_lines(
         text, exclude_container_continuations=exclude_container_continuations,
-    )))
+    )), keep_short_rows=exclude_container_continuations)
 
 
 def _pipe_tables(
-    lines: list[str],
+    lines: list[str], *, keep_short_rows: bool = False,
 ) -> Iterator[tuple[int, int, list[str], list[tuple[int, str, list[str]]]]]:
     """Yield recognized table spans with zero-based, end-exclusive offsets."""
     index = 0
     while index + 1 < len(lines):
         headers = _pipe_cells(lines[index])
         delimiter = _pipe_cells(lines[index + 1])
-        if (not headers or len(headers) != len(delimiter)
+        if (not headers or lines[index].startswith(("    ", "\t"))
+                or lines[index + 1].startswith(("    ", "\t")) or len(headers) != len(delimiter)
                 or not all(_SEPARATOR_CELL.fullmatch(cell) for cell in delimiter)
                 or all(_SEPARATOR_CELL.fullmatch(cell) for cell in headers)):
             index += 1
@@ -213,16 +221,20 @@ def _pipe_tables(
         index += 2
         rows = []
         while index < len(lines):
-            cells = _pipe_cells(lines[index])
-            if not cells:
+            line = lines[index]
+            content = line.lstrip(" \t")
+            cells = _pipe_cells(line)
+            if not content or _THEMATIC_BREAK.fullmatch(content):
                 break
-            if index + 1 < len(lines):
+            if not cells and not keep_short_rows:
+                break
+            if cells and index + 1 < len(lines):
                 next_cells = _pipe_cells(lines[index + 1])
                 if len(next_cells) == len(cells) and all(
                     _SEPARATOR_CELL.fullmatch(cell) for cell in next_cells
                 ):
                     break
-            if len(cells) == len(headers):
+            if len(cells) == len(headers) and not line.startswith(("    ", "\t")):
                 rows.append((index + 1, lines[index], cells))
             index += 1
         yield start, index, headers, rows
