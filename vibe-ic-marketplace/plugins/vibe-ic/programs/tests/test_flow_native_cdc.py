@@ -265,7 +265,8 @@ END OPAQUE_PAD
     chip = tmp_path / "work/flow/chip"
     chip.mkdir(parents=True)
     published = _publish_chip_l9(tmp_path, chip, "unit", "unit_chip", ports, ports)
-    result = execute(tmp_path, tmp_path / "native", {"adapter": "implemented_cdc"}, {},
+    result = execute(tmp_path, tmp_path / "native", {"adapter": "implemented_cdc"},
+                     {"delivery_target": "gds"},
                      state={"nl": str(routed)},
                      config={"DESIGN_NAME": "unit_chip", "DEFAULT_CORNER": "typical",
                              "LIB": {"typical": [str(liberty)]}, "PAD_LEFS": [str(lef)]},
