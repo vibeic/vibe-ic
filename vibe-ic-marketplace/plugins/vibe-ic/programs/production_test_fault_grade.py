@@ -1590,7 +1590,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
           fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
-          fault_subset=None, all_hits=False):
+          fault_subset=None, all_hits=False, sta_screen=None):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1618,6 +1618,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
 
     `fault_subset` selects integer IDs in the original fault universe.
     `all_hits` replays past hard mismatches and records each hard compare row.
+    `sta_screen` provides the corner's Liberty paths and reset port for opt-in
+    data-site screening. Skipped faults stay in the population as undetected.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -1627,7 +1629,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         (directory / "fault_shards.json").unlink(missing_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
-    text = Path(netlist).read_text()
+    sta_netlist = Path(netlist)
+    text = sta_netlist.read_text()
     ports, sites = fault_sites(text, top)
     if fault_subset is not None:
         selected = list(fault_subset)
@@ -1675,6 +1678,22 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
+    if sta_screen is not None and model == "transition" and not gross and sdf and parallel_scan and not fresh:
+        from sdd_sta_screen import screened_faults
+
+        reset = sta_screen["reset"]
+        classes = transition_fault_classes(text, top, logic, native["scan_chains"],
+                                          control_ports=(parallel_scan["controls"]["scan_enable"], reset))
+        try:
+            screened = screened_faults(directory, sta_netlist, top, sta_screen["libraries"], native,
+                                       sites, classes, set(unmodeled), sdf, delay_ps, parallel_scan, reset)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            screened = []
+            (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {exc}\n")
+        if fault_subset is not None:
+            screened = sorted(set(screened).intersection(fault_subset))
+    else:
+        screened = []
     # The per-fault fault-free run of the program only sets state the scan load would not.
     warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
     if logic and not fresh:
@@ -1722,6 +1741,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "per_fault_warm_up": {"run": warm_up and not facts.get("fresh_replay", False), "why": warm_up_why}}
     if fault_subset is not None:
         report["fault_subset"] = fault_subset
+    if sta_screen is not None:
+        report["sta_screened_fault_ids"] = screened
     if all_hits:
         report["all_hits"] = True
     if model == "transition":
@@ -1905,6 +1926,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
     if fresh or all_hits or fault_subset is not None:
         spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
+    if screened:
+        skipped = set(screened)
+        spans = [span for first, last in spans for span in _unscreened_spans(first, last, skipped)]
     if all_hits:
         facts["hit_windows"] = (_hit_windows(native_for_matrix, parallel_scan)
                                 if has_scan and parallel_scan and bench_run["prefix"] != "parallel" else [])
@@ -1920,6 +1944,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
              for first, last in spans), facts, bench_run["prefix"])
     return report
+
+
+def _unscreened_spans(first, last, skipped):
+    for fault in range(first, last + 1):
+        if fault in skipped:
+            if first < fault:
+                yield first, fault - 1
+            first = fault + 1
+    if first <= last:
+        yield first, last
 
 
 def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
@@ -1950,7 +1984,8 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         for fault, hard0, hard1, soft, row, _checks, _miss in found:
             results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     population = report.get("fault_subset", range(total))
-    missing = [fault for fault in population if fault not in results]
+    screened = set(report.get("sta_screened_fault_ids", ()))
+    missing = [fault for fault in population if fault not in results and fault not in screened]
     if missing:
         failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
         report.update(status="NOT_MEASURED",
@@ -1965,10 +2000,11 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
     first_time, state_dependent = {}, []
     suffix = ("str", "stf") if model == "transition" else ("sa0", "sa1")
     for fault in population:
-        if fault not in results:
+        name = f"{sites[fault // 2]} {suffix[fault % 2]}"
+        if fault in screened:
+            classes["undetected"].append(name)
             continue
         hard0, hard1, soft, row = results[fault]
-        name = f"{sites[fault // 2]} {suffix[fault % 2]}"
         if sites[fault // 2] in unmodeled:
             classes["not_modeled"].append(name)   # simulated fault-free: no verdict either way
         elif hard0 == hard1 == 1:

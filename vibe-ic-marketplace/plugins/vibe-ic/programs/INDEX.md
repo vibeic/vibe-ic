@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 745
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 745)
+- **Total programs (excluding helpers / shims):** 746
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 746)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 744 |
+| `any` | 745 |
 
 ## Alphabetical listing
 
@@ -633,6 +633,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdc_gen` | any | Wave 72 | auto-generate Synopsys Design Constraints (SDC). |
 | `sdc_syntax_check` | any | — | Deterministic compliance check for constraint-gen. |
 | `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to... |
+| `sdd_sta_screen` | any | — | Measure data-site slack on the tester's capture and shift timing with OpenSTA. |
 | `sdf_gate_sim` | any | — | REAL SDF-annotated gate-level simulation (canonical Step 29). |
 | `sdf_timing_limits` | any | — | Conservative SDF timing-limit preparation for GF180 split timing checks. |
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
@@ -797,7 +798,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (744 programs)
+### `any` (745 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1406,6 +1407,7 @@ _(no programs in this group)_
 - `sdc_gen` — auto-generate Synopsys Design Constraints (SDC).  _[Wave 72]_
 - `sdc_syntax_check` — Deterministic compliance check for constraint-gen.
 - `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to...
+- `sdd_sta_screen` — Measure data-site slack on the tester's capture and shift timing with OpenSTA.
 - `sdf_gate_sim` — REAL SDF-annotated gate-level simulation (canonical Step 29).
 - `sdf_timing_limits` — Conservative SDF timing-limit preparation for GF180 split timing checks.
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
