@@ -662,6 +662,33 @@ def test_named_clock_source_column_conflict_keeps_independent_rate(tmp_path):
         ["source", "pll"], ["clock source", "pll"]]
 
 
+@pytest.mark.parametrize("separate_files", [False, True])
+@pytest.mark.parametrize(("second_source", "conflict"), [("PLL_B", True), ("`PLL_A`", False)])
+def test_named_clock_reconciles_source_claims(tmp_path, separate_files, second_source, conflict):
+    header = "| Domain | Frequency | Source |\n| --- | --- | --- |\n"
+    first = "| core_clk | 25 MHz | PLL_A |\n"
+    second = f"| core_clk | 25000 kHz | {second_source} |\n"
+    docs = {"board.md": header + first}
+    if separate_files:
+        docs["timing.md"] = header + second
+    else:
+        docs["board.md"] += second
+    result = json.loads(producer.gen_l8_timing_waveform(tmp_path, docs).path.read_text())
+    clock, = result["declared_clock_domains"]
+    assert clock["freq_mhz"] == 25
+    assert clock.get("source_conflict", False) is conflict
+    if conflict:
+        assert "source_text" not in clock
+        first_claim, second_claim = clock["source_conflicts"]
+        assert [first_claim["source_text"], second_claim["source_text"]] == ["PLL_A", "PLL_B"]
+        assert first_claim["evidence"]["file"] == "input/docs/board.md"
+        assert second_claim["evidence"]["file"] == (
+            "input/docs/timing.md" if separate_files else "input/docs/board.md")
+        assert second_claim["evidence"]["line"] == (3 if separate_files else 4)
+    else:
+        assert clock["source_text"] == "PLL_A"
+
+
 @pytest.mark.parametrize("prefix", [
     "## History",
     "## Reserved for future use",

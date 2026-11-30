@@ -43888,6 +43888,8 @@ def _apply_declared_timing_rows(project, content, extracted):
         from decimal import Decimal
         from fractions import Fraction
 
+        from _phase1_typed_cell import typed_cell
+
         by_name = {}
         for row, hz, limit in clocks:
             by_name.setdefault(row["name"].lower(), []).append((row, hz, limit))
@@ -43906,6 +43908,10 @@ def _apply_declared_timing_rows(project, content, extracted):
                              or bool(nominal and ceilings and max(nominal) > min(ceilings))
                              or any({"domain", "frequency"} & row.get("competing_cells", {}).keys()
                                     for row, _, _ in rows))
+            source_values = {typed_cell(row["source_text"]) for row, _, _ in rows
+                             if row.get("source_text")}
+            source_conflict = len(source_values) > 1 or any(
+                "source" in row.get("competing_cells", {}) for row, _, _ in rows)
             table_conflict = any(row.get("source_conflict") for row, _, _ in rows)
             sdc_conflict = False
             sdc_claims = []
@@ -43941,7 +43947,7 @@ def _apply_declared_timing_rows(project, content, extracted):
                             {key: row[key] for key in ("frequency_text", "freq_high_mhz", "evidence")}
                             for row, _, limit in rows if limit
                         ]
-            if rate_conflict or table_conflict or sdc_conflict:
+            if rate_conflict or source_conflict or table_conflict or sdc_conflict:
                 claims = [{key: row[key] for key in (
                             "frequency_text", "freq_mhz", "freq_high_mhz", "evidence",
                             "competing_cells", "source_text") if key in row}
@@ -43949,7 +43955,7 @@ def _apply_declared_timing_rows(project, content, extracted):
                 record.update(source_conflict=True, source_conflicts=claims + sdc_claims)
                 if rate_conflict or sdc_conflict:
                     record.update(freq_mhz=None, freq_high_mhz=None)
-                if any("source" in row.get("competing_cells", {}) for row, _, _ in rows):
+                if source_conflict:
                     record.pop("source_text", None)
             named.append(record)
         content["declared_clock_domains"] = named
