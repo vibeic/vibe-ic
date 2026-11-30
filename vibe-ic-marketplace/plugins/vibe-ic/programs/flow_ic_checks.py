@@ -302,7 +302,8 @@ class GlitchNoise(Step):
 
     def run(self, state_in, **kwargs):
         try:
-            return self.measure(state_in)
+            directory = os.environ.get("VIBEIC_GLITCH_SHARDS")
+            return self.measure(state_in, shard_directory=directory, complete_missing=True)
         except StepException:
             raise
         except Exception as exc:  # an analysis defect leaves glitch unmeasured, not the SI timer
@@ -425,7 +426,7 @@ class GlitchNoise(Step):
                          "two_stage": glitch.TWO_STAGE.get(str(self.config.get("PDK")))},
         }
 
-    def measure(self, state_in, *, shard_directory=None):
+    def measure(self, state_in, *, shard_directory=None, complete_missing=False):
         import time
         from flow_native_adapters import Commands, container_cpus
         import glitch_deck_cache
@@ -442,7 +443,7 @@ class GlitchNoise(Step):
         if shard_directory is not None:
             from glitch_shards import GlitchShards
             shards = GlitchShards(shard_directory)
-        if shards is not None and shards.prepared.is_file():
+        if shards is not None and (complete_missing or shards.prepared.is_file()):
             prepared = shards.load()
         else:
             prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
@@ -494,12 +495,17 @@ class GlitchNoise(Step):
                     publish()
 
             publish()
+            def simulate(cases, **options):
+                return glitch.settle(
+                    cases, **settings, folder=root / name, run=tier2_run,
+                    seconds=glitch.SIMULATION_SECONDS, workers=decks, **options)
+
             if shards is None:
-                result = glitch.settle(
-                    selected, **settings, folder=root / name, run=tier2_run,
-                    seconds=glitch.SIMULATION_SECONDS, workers=decks, on_settled=on_settled)
+                result = simulate(selected, on_settled=on_settled)
             else:
-                result = shards.merge(name, analysed, selected, settings, decks, on_settled=on_settled)
+                result = shards.merge(
+                    name, analysed, selected, settings, decks, on_settled=on_settled,
+                    simulate_missing=simulate if complete_missing else None)
             publish()
             return result
 
@@ -528,7 +534,7 @@ class GlitchNoise(Step):
                 finally:
                     report["stage_seconds"]["correlate"] = time.monotonic() - began
 
-        if shards is None:
+        if shards is None or complete_missing:
             correlate()
         else:
             shards.correlate(correlate, report, extra)

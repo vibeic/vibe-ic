@@ -954,8 +954,8 @@ def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
     assert shards.load()["slews"] == {"_unannotated": {"u/A"}, "u/A": (0.0, 1.0)}
     monkeypatch.setattr(shards, "_prepare_views", lambda *_: None)
 
-    def merge():
-        return shards.merge("tier2", analysed, pending, {}, 8)
+    def merge(**options):
+        return shards.merge("tier2", analysed, pending, {}, 8, **options)
 
     with pytest.raises(IncompleteRound, match="0/3"):
         merge()
@@ -972,10 +972,19 @@ def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
     with pytest.raises(IncompleteRound, match="2/3"):
         merge()
     assert first == second == third == {"reason": "pending"}
+    def simulate_missing(cases, *, collect_records):
+        assert cases == [(first, None)]
+        collect_records([(0, {"error": "native case 0"}, 2.0, 0.0)])
+
+    partial = merge(simulate_missing=simulate_missing)
+    assert partial["simulated_decks"] == 3
+    assert [case["simulation"]["error"] for case, _ in pending] == [
+        "native case 0", "native case 1", "native case 2"]
+
     publish("3-first", 0, 0, 0)
     duplicate = publish("4-duplicate", 0, 0, 0)
     with pytest.raises(IncompleteRound, match="duplicate"):
-        merge()
+        merge(simulate_missing=simulate_missing)
     duplicate.unlink()
     wrong_round = publish("5-wrong-round", 0, 0, 0, round_name="tier2_reopen_1")
     with pytest.raises(IncompleteRound, match="invalid range"):
