@@ -150,6 +150,30 @@ def test_opensta_display_total_after_json_cannot_pass_or_hide_failure(
     assert _grade_workload(tmp_path, _design_power_output(display, payload) + suffix) == (status, expected)
 
 
+@pytest.mark.parametrize("share", ["0.0%", "99.9%", "999.9%"])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_opensta_damaged_design_total_share_cannot_pass_or_hide_failure(
+        tmp_path, native_power_report, share, total, status):
+    display, payload = native_power_report(total)
+    stdout = _design_power_output(display.replace("100.0%", share), payload)
+    assert _grade_workload(tmp_path, stdout) == (status, total)
+
+
+def test_opensta_zero_design_total_has_native_zero_share(tmp_path, native_power_report):
+    display, payload = native_power_report(0.0)
+    stdout = _design_power_output(display.replace("100.0%", "0.0%"), payload)
+    assert _grade_workload(tmp_path, stdout) == ("PASS", 0.0)
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_opensta_extra_group_cannot_pass_or_hide_design_total(tmp_path, native_power_report, total, status):
+    display, _ = native_power_report(0.001)
+    _, payload = native_power_report(total)
+    design = json.loads(payload)
+    design["foreign_instance"] = design["Pad"]
+    assert _grade_workload(tmp_path, _design_power_output(display, json.dumps(design))) == (status, total)
+
+
 @pytest.mark.parametrize("suffix", ["Total\n", "  Total"])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_bare_duplicate_opensta_total_cannot_pass_or_hide_failure(

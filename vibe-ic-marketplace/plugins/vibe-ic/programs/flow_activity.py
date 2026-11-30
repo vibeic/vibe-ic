@@ -56,10 +56,14 @@ def _design_power_documents(sections, closing):
                 break
             payload = payload[offset:].lstrip()
             intact = intact and not payload
-            if isinstance(document, _PowerObject) and set(document) <= set(_POWER_GROUPS):
-                documents.append(document)
-            else:
-                intact = False
+            if isinstance(document, _PowerObject):
+                groups = document.keys()
+                known_groups = set(_POWER_GROUPS)
+                if groups <= known_groups or groups & (known_groups - {"Total"}):
+                    documents.append(document)
+                    intact = intact and groups <= known_groups
+                    continue
+            intact = False
     return documents, intact
 
 
@@ -142,9 +146,11 @@ def _workload_power(stdout, *, core_scope, corner):
     observed_totals = native_totals | aligned_totals | {row[-1] for row in display_totals}
     conflicting = [{total_key: value} for value in sorted(observed_totals)
                    if value != metrics.get(total_key)]
-    display_complete = (len(display_rows) == 1 and display_rows[0].end() <= len(display)
+    # The native Total row reports its share of itself, or zero at zero watts.
+    display_complete = (total is not None and len(display_rows) == 1
+                        and display_rows[0].end() <= len(display)
                         and display_totals == {total}
-                        and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0][0]))
+                        and display_rows[0][0].split()[-1] == ("100.0%" if total[-1] else "0.0%"))
     return metrics, bool(framed and intact_json and complete and annotated and display_complete), conflicting
 
 
