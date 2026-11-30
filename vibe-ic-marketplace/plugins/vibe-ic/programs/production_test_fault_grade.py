@@ -742,7 +742,7 @@ def _behaviourless_modules(model_texts):
 
 
 def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source, facts, directory, flags,
-                         netlist, iverilog, run, bench_run, *, timed=False, range_header=False):
+                         netlist, iverilog, run, bench_run, *, timed=False, range_header=False, all_hits=False):
     """Switch `bench_run` to the parallel scan-load bench when it applies and its fault-free run
     matches every compare it makes; the fault_simulation record either way."""
     controls, shift_value = parallel_scan["controls"], parallel_scan["shift_value"]
@@ -759,6 +759,8 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         parallel = parallel_bench(source, plan, nets, directory / "events.hex")
     except (ValueError, KeyError) as exc:
         return {"mode": "serial", "why": f"parallel scan load not applicable: {exc}"}
+    if all_hits:
+        parallel = _matrix_bench(parallel, parallel=True)
     if range_header:
         parallel = _with_fault_range_header(parallel, '$size(p_load)')
     tb = directory / "parallel_fault_grade_tb.v"
@@ -1038,6 +1040,47 @@ def parallel_bench(serial_source, plan, chain_nets, table_path):
         source = source.replace(f'$readmemh("{original}", {array_name});', f'$readmemh("{packed}", {array_name});')
         source = source.replace(f'{array_name}[row]', f'{array_name}[row - p_offset]')
     return source
+
+
+def _matrix_bench(source, *, parallel=False):
+    """Emit one hard hit per compare row and initialization state."""
+    source = source.replace("integer checks=0", "integer first_hard, hit_row, hit_count;\ninteger checks=0", 1)
+    old = "if (actual === ~expected)"
+    record = """if (fault >= 0 && actual === ~expected && at != hit_row) begin
+    hit_row = at; hit_count = hit_count + 1;
+    $display("FAULT_HIT %0d %0d %0d %0d %0d", fault, MATRIX_STATE, MATRIX_PATTERN, MATRIX_FIRST, MATRIX_UNLOAD);
+    if (first_hard == 0) first_hard = MATRIX_FIRST;
+end
+"""
+    state = "0" if parallel or "requires one fault per simulator" in source else "state"
+    record = record.replace("MATRIX_STATE", state).replace("MATRIX_PATTERN", "pk + 1" if parallel else "0")
+    record = record.replace("MATRIX_UNLOAD", "(at >= matrix_unload_row)" if parallel else "0")
+    record = record.replace("MATRIX_FIRST", "((at >= matrix_unload_row) ? at : at + 1)" if parallel else "at + 1")
+    if parallel:
+        source = source.replace("integer pk;\n", "")
+        source = source.replace("integer checks=0", "integer pk, matrix_unload_row;\ninteger checks=0", 1)
+        source = source.replace("p_offset = p_rows[4*pk+3];",
+                                "p_offset = p_rows[4*pk+3]; matrix_unload_row = p_rows[4*pk+2];")
+    source = source.replace(old, record + old, 1)
+    source = source.replace("hit_hard = 0; hit_soft = 0;",
+                            "hit_hard = 0; hit_soft = 0; hit_row = -1; first_hard = 0;")
+    if parallel:
+        source = source.replace("checks = 0; errors = 0; hit_hard",
+                                "hit_count = 0; checks = 0; errors = 0; hit_hard", 1)
+        source = source.replace(" && !(fault >= 0 && hit_hard)", "")
+        source = source.replace("if (!(fault >= 0 && hit_hard)) p_observe", "p_observe")
+        source = source.replace("if (hit_hard && first == 0) first = (row > p_rows[4*pk+2]) ? p_rows[4*pk+2] : row;",
+                                "first = first_hard;")
+        source = source.replace("p_rows[4*pk+2], fault >= 0);", "p_rows[4*pk+2], 0);")
+    else:
+        source = source.replace("hard0 = 0; hard1 = 0; soft_any = 0;",
+                                "hard0 = 0; hard1 = 0; soft_any = 0; hit_count = 0;")
+        source = source.replace("fault = fault_first; hit_hard", "fault = fault_first; hit_count = 0; hit_hard")
+        source = source.replace("first = row; end", "first = first_hard ? first_hard : row; end")
+        # Keep the literal serial walk call used to build the fault-free chunk bench.
+        source = source.replace("!(stop_on_hit && hit_hard)", "!(stop_on_hit && hit_hard && fault < 0)")
+    return source.replace('$display("FAULT_GRADE', 'if (fault >= 0) $display("FAULT_HITS_END %0d %0d", fault, hit_count);\n'
+                          '$display("FAULT_GRADE')
 
 
 _PS = {"fs": "0.001", "ps": "1", "ns": "1000", "us": "1000000", "ms": "1000000000", "s": "1000000000000"}
@@ -1326,6 +1369,106 @@ _VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf erro
                            re.I | re.M)
 
 
+_HIT_RE = re.compile(r"FAULT_HIT (\d+) ([01]) (\d+) ([1-9]\d*) ([01])")
+_HITS_END_RE = re.compile(r"FAULT_HITS_END (\d+) (\d+)")
+
+
+def _hit_lines(transcript):
+    return [line for line in transcript.splitlines() if line.lstrip().startswith("FAULT_HIT")]
+
+
+def _matrix_records(lines, grades, rows, prefix, *, fresh=False):
+    """Check the native row population, including an explicit zero-hit record."""
+    lines = iter(lines)
+    for fault, hard0, hard1, _, first, _, _ in grades:
+        hits = {}
+        for line in lines:
+            end = _HITS_END_RE.fullmatch(line)
+            if end:
+                if end[1] != fault or int(end[2]) != len(hits):
+                    raise ValueError("Incomplete or duplicate Icarus fault hits.")
+                break
+            match = _HIT_RE.fullmatch(line)
+            if not match or match[1] != fault:
+                raise ValueError("Unexpected Icarus fault hit.")
+            state, pattern, row, unload = map(int, match.groups()[1:])
+            key = state, pattern, row, unload
+            if (row > rows or (hits and key <= next(reversed(hits)))
+                    or (prefix == "parallel" and (state != 0 or pattern == 0))
+                    or (prefix != "parallel" and (pattern or unload))):
+                raise ValueError("Duplicate or invalid Icarus fault hit row.")
+            hits[key] = None
+        else:
+            raise ValueError("Missing Icarus fault hit count.")
+        first_row = next((row for state, _, row, _ in hits if state == 0), None)
+        second_hit = any(key[0] == 1 for key in hits)
+        if fresh or prefix == "parallel":
+            second_hit = first_row is not None
+        if (bool(first_row) != (hard0 == "1") or (first_row is not None and first_row != int(first))
+                or second_hit != (hard1 == "1")):
+            raise ValueError("Icarus fault hits disagree with FAULT_GRADE.")
+    if next(lines, None) is not None:
+        raise ValueError("Extra Icarus fault hit output.")
+
+
+def _hit_windows(native, scan):
+    """Time-ordered phase changes from the serial tester's scan edges."""
+    from native_stil_readback import _name
+    from serial_scan_stil import _cycle_events
+
+    controls, shift_value = scan["controls"], scan["shift_value"]
+    roles = {_name(item["name"]): item["role"] for item in native["signals"]}
+    width = len(native["scan_chains"][0]["cells"])
+    if not width:
+        return []
+    active = "U" if shift_value else "D"
+    enabled, shifted, pattern, last = None, 0, 0, None
+    windows = []
+    for _, _, events, _, _ in _cycle_events(native, roles):
+        for time, pin, event, _ in events:
+            if pin == controls["scan_enable"]:
+                enabled = event
+            if pin != controls["clock"] or event != "U":
+                continue
+            if enabled == active:
+                shifted += 1
+                if pattern:
+                    phase = ("unload_shift" if shifted <= width else "shift_in", pattern if shifted <= width else pattern + 1)
+                else:
+                    phase = ("chain_test", max(1, (shifted - 1) // width))
+                last = "shift"
+            else:
+                if last != "capture":
+                    pattern += 1
+                shifted, last = 0, "capture"
+                phase = ("capture", pattern)
+            if not windows or windows[-1][1:] != list(phase):
+                windows.append([int(time * 1000), *phase])
+    return windows
+
+
+def _matrix_report(parts, facts, prefix):
+    from bisect import bisect_right
+
+    windows = facts["hit_windows"]
+    times = [window[0] for window in windows]
+    hits = []
+    for lines in parts:
+        for line in lines:
+            match = _HIT_RE.fullmatch(line)
+            if match is None:
+                continue
+            fault, state, pattern, row, unload = map(int, match.groups())
+            time = facts["times_ps"][row - 1]
+            if prefix == "parallel":
+                phase = "unload" if unload else "capture"
+            else:
+                index = bisect_right(times, time) - 1
+                phase, pattern = windows[index][1:] if index >= 0 else ("program", 0)
+            hits.append({"fault": fault, "state": state, "row": row, "pattern": pattern, "phase": phase})
+    return hits
+
+
 def _with_fault_range_header(source, patterns):
     last = 'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;'
     header = ('$display("FAULT_RANGE %0d %0d %0d %0d", '
@@ -1446,7 +1589,8 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
-          fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None):
+          fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
+          fault_subset=None, all_hits=False):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1471,6 +1615,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     `prepare_shards` is the reference job's span count. Prepare the exact
     native bench and qualify its controls for later execution of those spans.
     The default grades and reduces all spans in this call.
+
+    `fault_subset` selects integer IDs in the original fault universe.
+    `all_hits` replays past hard mismatches and records each hard compare row.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -1482,6 +1629,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     native = json.loads(Path(expanded).read_text())
     text = Path(netlist).read_text()
     ports, sites = fault_sites(text, top)
+    if fault_subset is not None:
+        selected = list(fault_subset)
+        if not selected or any(type(fault) is not int or not 0 <= fault < 2 * len(sites) for fault in selected):
+            raise ValueError("Fault subset must contain valid fault IDs.")
+        if len(set(selected)) != len(selected):
+            raise ValueError("Fault subset contains duplicate IDs.")
+        fault_subset = sorted(selected)
     pad_inputs = None
     if project is not None:
         from sdf_gate_sim import declared_dut_binding
@@ -1550,6 +1704,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     # The serial bench treats the entire tester program as one pattern.
     # Keep the unmodified source for deriving the parallel scan bench.
     serial_source = _with_fault_range_header(source, '1') if prepare_shards is not None else source
+    if all_hits:
+        serial_source = _matrix_bench(serial_source)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(serial_source)
     finish_site = f"{tb}:{serial_source.splitlines().index('$finish;') + 1}"
@@ -1564,6 +1720,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "input_pin_branches": len(branches),
               "compile_exit": built.returncode, "model": model,
               "per_fault_warm_up": {"run": warm_up and not facts.get("fresh_replay", False), "why": warm_up_why}}
+    if fault_subset is not None:
+        report["fault_subset"] = fault_subset
+    if all_hits:
+        report["all_hits"] = True
     if model == "transition":
         report.update({"gross_delay_ps" if gross else "small_delay_ps": delay_ps}, not_modeled_sites=unmodeled)
     if sdf:
@@ -1610,7 +1770,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                     sdf_file, sdf["mtm"], transcript, split_checks, binding,
                     skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
                 return process.returncode, []
-        return process.returncode, _completed_vvp_records(process, span, bench["finish"])
+        records = _completed_vvp_records(process, span, bench["finish"])
+        if all_hits and records and span != (-1, -1):
+            try:
+                _matrix_records(_hit_lines(process.stdout), records, facts["rows"], bench["prefix"], fresh=fresh)
+            except ValueError:
+                records = []
+        return process.returncode, records
 
     if split_checks:
         def probe(command):
@@ -1623,6 +1789,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if issue:
             report.update(status="NOT_MEASURED", detail=issue)
             return report
+    native_for_matrix = native if all_hits else None
     has_scan = bool(native.get("scan_chains"))
     mode = {"mode": "serial", "why": "the serial program grades every fault"}
     preparing_parallel = parallel_scan and not fresh and not golden_only
@@ -1656,7 +1823,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             return _parallel_scan_bench(
                 parallel_scan, native, text, top, logic, models, source, facts, directory, flags, netlist,
                 iverilog, lambda span: run(span, parallel_run), parallel_run,
-                timed=bool(sdf), range_header=prepare_shards is not None)
+                timed=bool(sdf), range_header=prepare_shards is not None, all_hits=all_hits)
 
         # The two controls use separate simulator processes and native logs.
         # Do not run any fault spans until the serial control has passed.
@@ -1736,15 +1903,23 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     span_count = jobs if prepare_shards is None else prepare_shards
     step = max(1, -(-total // max(1, span_count)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
-    if fresh:
-        spans = [(fault, fault) for fault in range(total)]
+    if fresh or all_hits or fault_subset is not None:
+        spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
+    if all_hits:
+        facts["hit_windows"] = (_hit_windows(native_for_matrix, parallel_scan)
+                                if has_scan and parallel_scan and bench_run["prefix"] != "parallel" else [])
     if prepare_shards is not None:
         _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
         report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
         return report
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        return _fault_report(report, sites, facts, golden[0][5], fresh, spans,
-                             pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, binary)
+        report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
+                               pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, binary)
+    if all_hits and report["status"] == "PASS":
+        report["fault_hits"] = _matrix_report(
+            (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
+             for first, last in spans), facts, bench_run["prefix"])
+    return report
 
 
 def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
@@ -1774,7 +1949,8 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         exits.append(code)
         for fault, hard0, hard1, soft, row, _checks, _miss in found:
             results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
-    missing = [fault for fault in range(total) if fault not in results]
+    population = report.get("fault_subset", range(total))
+    missing = [fault for fault in population if fault not in results]
     if missing:
         failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
         report.update(status="NOT_MEASURED",
@@ -1788,7 +1964,7 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         classes["not_modeled"] = []
     first_time, state_dependent = {}, []
     suffix = ("str", "stf") if model == "transition" else ("sa0", "sa1")
-    for fault in range(total):
+    for fault in population:
         if fault not in results:
             continue
         hard0, hard1, soft, row = results[fault]
@@ -1811,7 +1987,7 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
-        "fault_coverage_pct": 100.0 * detected / total if total else None,
+        "fault_coverage_pct": 100.0 * detected / total if total and "fault_subset" not in report else None,
         "fault_coverage_definition": ("detected / all transition (slow-to-rise, slow-to-fall) faults of the pin fault "
                                       "universe" if model == "transition" else
                                       "detected / all stuck-at faults of the pin fault universe"),
@@ -1851,6 +2027,8 @@ def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, fact
         "facts": {key: facts[key] for key in ("rows", "preload_cycles", "readback_strobes")},
         "crashes": crashes,
     }
+    if report.get("all_hits"):
+        plan["facts"]["hit_windows"] = facts["hit_windows"]
     pending = directory / "fault_shards.json.part"
     pending.write_text(json.dumps(plan) + "\n")
     pending.replace(directory / "fault_shards.json")
@@ -1877,9 +2055,18 @@ def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
         headers = [match[0] for match in _RANGE_RE.finditer(process.stdout)]
         if records:
             _fault_range_header(process.stdout, span)
-        return {"span": span, "exit": process.returncode, "crashes": crashes,
+        item = {"span": span, "exit": process.returncode, "crashes": crashes,
                 "header": "\n".join(headers),
                 "records": ["FAULT_GRADE " + " ".join(record) for record in records]}
+        if plan["report"].get("all_hits"):
+            hits = _hit_lines(process.stdout)
+            try:
+                _matrix_records(hits, records, plan["facts"]["rows"], bench["prefix"],
+                                fresh=plan["report"].get("fresh_replay", False))
+            except ValueError:
+                item["records"] = []
+            item["hits"] = hits
+        return item
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         spans = list(pool.map(run, spans))
@@ -1900,7 +2087,7 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
         dimensions = _fault_range_header(control, (-1, -1))
         golden, = _GRADE_RE.findall(serial)
         expected = {tuple(span) for span in plan["spans"]}
-        found = {}
+        found, matrix = {}, {}
         for path in outputs:
             shard = json.loads(Path(path).read_text())
             for span in shard["spans"]:
@@ -1914,7 +2101,12 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
                 if (span["exit"] != 0 or len(records) != last - first + 1
                         or any(not match or match[1] != str(fault) for fault, match in enumerate(records, first))):
                     raise ValueError("Invalid or incomplete Icarus fault output.")
-                found[key] = (0, [match.groups() for match in records], span["crashes"])
+                groups = [match.groups() for match in records]
+                if plan["report"].get("all_hits"):
+                    _matrix_records(span["hits"], groups, plan["facts"]["rows"], prefix,
+                                    fresh=plan["report"].get("fresh_replay", False))
+                    matrix[key] = span["hits"]
+                found[key] = (0, groups, span["crashes"])
         if found.keys() != expected:
             raise ValueError("Missing Icarus fault spans.")
         times = array("q")
@@ -1922,10 +2114,12 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
         spans = [tuple(span) for span in plan["spans"]]
         crashes = plan["crashes"] + [crash for span in spans for crash in found[span][2]]
         report = plan["report"]
-        return _fault_report(report, plan["sites"], {**plan["facts"], "times_ps": times},
-                             golden[5], report.get("fresh_replay", False), spans,
-                             (found[span][:2] for span in spans), crashes, vvp,
-                             directory / "grade.vvp")
+        facts = {**plan["facts"], "times_ps": times}
+        report = _fault_report(report, plan["sites"], facts, golden[5], report.get("fresh_replay", False), spans,
+                               (found[span][:2] for span in spans), crashes, vvp, directory / "grade.vvp")
+        if report.get("all_hits") and report["status"] == "PASS":
+            report["fault_hits"] = _matrix_report((matrix[span] for span in spans), facts, prefix)
+        return report
     except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
         return {"tool": "Icarus Verilog", "status": "NOT_MEASURED", "detail": str(exc)}
 
