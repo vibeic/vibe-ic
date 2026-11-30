@@ -220,3 +220,63 @@ def test_fenced_heading_cannot_hide_current_request(tmp_path):
     text = f"~~~md\n## Historical design example\n~~~\n\n{table}"
     command, = _l3(tmp_path, {"spec.md": text})["declared_command_requests"]
     assert command["name"] == "TAKE_SAMPLE"
+
+
+@pytest.mark.parametrize("other", [
+    "```text\nRequest length must not exceed 0x01 bytes.\n```",
+    "<pre>\nRequest length must not exceed 0x01 bytes.\n</pre>",
+    "## Historical example\n\nRequest length must not exceed 0x01 bytes.",
+    "Response length must not exceed 0x01 bytes.",
+    _table("Command | Request Opcode | Request Length | Unknown",
+           "OTHER | 0x44 | 2 | Request length must not exceed 0x01 bytes."),
+    _table("Command | Request Opcode | Request Length",
+           "OTHER | 0x44 | 2 | Request length must not exceed 0x01 bytes."),
+])
+def test_legacy_maximum_is_not_typed_request_authority(tmp_path, other):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"command_protocol.md": f"## Command Table\n0x21 TAKE_SAMPLE\n\n{table}\n\n{other}"})
+    assert result["len_max"] == "0x01"
+    assert not result.get("command_source_conflicts")
+    assert result["opcodes"][0]["rx_len"] == 2
+
+
+def test_explicit_hex_ceiling_uses_the_whole_literal(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 16777217")
+    result = _l3(tmp_path, {"command_protocol.md":
+        f"## Command Table\n0x21 TAKE_SAMPLE\n\n{table}\n\nRequest length must not exceed 0x0100000000 bytes."})
+    assert not result.get("command_source_conflicts")
+    assert result["opcodes"][0]["rx_len"] == 16777217
+
+
+@pytest.mark.parametrize(("bound", "field", "value"), [
+    ("Request length must be at least 3 bytes.", "minimum_rx_len", 3),
+    ("Request length must not\nexceed 1 byte.", "maximum_rx_len", 1),
+])
+@pytest.mark.parametrize("separate", [False, True])
+def test_request_length_reconciles_current_prose_bounds(tmp_path, bound, field, value, separate):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    docs = {"command_protocol.md": table}
+    if separate:
+        docs["limits.md"] = bound
+    else:
+        docs["command_protocol.md"] += "\n\n" + bound
+    result = _l3(tmp_path, docs)
+    request, limit = result["command_source_conflicts"]["0x21"]
+    assert request["rx_len"] == 2
+    assert limit[field] == value
+    assert limit["quote"] == bound
+
+
+@pytest.mark.parametrize(("prose_opcode", "bound", "expected"), [
+    ("0x22", "", {"0x21", "0x31", "0x22"}),
+    ("0x21", "All request opcodes are 4 bits wide.", {"0x21", "0x31"}),
+])
+def test_duplicate_requests_keep_other_conflicting_source_evidence(tmp_path, prose_opcode, bound, expected):
+    table = _table("Command | Request Opcode | Request Length",
+                   "TAKE_SAMPLE | 0x21 | 2", "TAKE_SAMPLE | 0x31 | 4")
+    result = _l3(tmp_path, {"command_protocol.md":
+        f"## Command Table\n{prose_opcode} TAKE_SAMPLE\n\n{table}\n\n{bound}"})
+    claims = result["command_source_conflicts"]["0x21"]
+    assert {claim["hex"] for claim in claims if "hex" in claim} == expected
+    if bound:
+        assert [claim["opcode_width_bits"] for claim in claims if "opcode_width_bits" in claim] == [4]

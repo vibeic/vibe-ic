@@ -26554,7 +26554,8 @@ _COMMAND_REQUEST_COLUMNS = {
 }
 _COMMAND_REQUEST_LENGTH_LIMIT = re.compile(
     r"(?:the[ \t]+)?request(?:[ \t]+frame)?[ \t]+length[ \t]+"
-    r"(?:(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most|max(?:imum)?)"
+    r"(?:(?P<minimum>must[ \t]+be[ \t]+at[ \t]+least|is[ \t]+at[ \t]+least|min(?:imum)?|>=|≥)"
+    r"|(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most|max(?:imum)?|<=|≤)"
     r"[ \t]+(0x[0-9a-f]+|0|[1-9][0-9]*)[ \t]+bytes?[.]?", re.I,
 )
 _COMMAND_REQUEST_OPCODE_WIDTH = re.compile(
@@ -26609,26 +26610,44 @@ def _command_request_limits(extracted):
         excluded_lines = noncurrent_section_lines(text)
         visible = tuple(iter_visible_lines(text, keep_headings=True))
         context = "\n".join(visible)
-        offsets = accumulate((len(line) + 1 for line in visible), initial=0)
-        for line, (offset, quote) in enumerate(zip(offsets, visible), 1):
+        offsets = list(accumulate((len(line) + 1 for line in visible), initial=0))
+        visible = [
+            quote if line not in excluded_lines
+            and _issue3234_position_is_current(context, offsets[line - 1]) else ""
+            for line, quote in enumerate(visible, 1)
+        ]
+        # A standalone declaration may be wrapped across a Markdown paragraph.
+        prose = "\n".join(visible)
+        line, previous = 1, 0
+        for paragraph in re.finditer(r"[^\n]+(?:\n(?![ \t]*(?:\n|$))[^\n]+)*", prose):
+            line += prose.count("\n", previous, paragraph.start())
+            previous = paragraph.start()
             for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
                                    ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
-                match = pattern.fullmatch(quote.strip())
-                if not match or line in excluded_lines or not _issue3234_position_is_current(context, offset):
-                    continue
-                literal = match[1]
-                try:
-                    value = int(literal, 16 if literal.lower().startswith("0x") else 10)
-                except ValueError:
-                    continue
-                limits.append({"evidence": f"input/docs/{filename}:line {line}", "quote": quote, field: value})
+                quote = paragraph.group()
+                match = pattern.fullmatch(" ".join(part.strip() for part in quote.splitlines()))
+                candidates = [(line, quote, match)] if match else [
+                    (line + index, part, pattern.fullmatch(part.strip()))
+                    for index, part in enumerate(quote.splitlines())
+                ]
+                for source_line, source_quote, source_match in candidates:
+                    if not source_match:
+                        continue
+                    literal = source_match[source_match.lastindex]
+                    try:
+                        value = int(literal, 16 if literal.lower().startswith("0x") else 10)
+                    except ValueError:
+                        continue
+                    role = "minimum_rx_len" if source_match.groupdict().get("minimum") else field
+                    limits.append({"evidence": f"input/docs/{filename}:line {source_line}",
+                                   "quote": source_quote, role: value})
     return limits
 
 
 def _merge_command_requests(opcodes, request_rows, limits):
     from _phase1_typed_cell import is_identifier, typed_cell
 
-    claims, by_opcode, by_name = [], {}, {}
+    claims, values, by_opcode, by_name = [], [], {}, {}
     for filename, line, quote, roles in request_rows:
         names = [typed_cell(raw) for _, raw in roles["name"]]
         codes = [typed_cell(raw) for _, raw in roles["opcode"]]
@@ -26652,6 +26671,7 @@ def _merge_command_requests(opcodes, request_rows, limits):
             claim.update(name=names[0], hex=keys[0], rx_len=request_lengths[0])
         index = len(claims)
         claims.append(claim)
+        values.append((keys, identities, request_lengths))
         for key in keys:
             by_opcode.setdefault(key, []).append((index, identities))
         for identity in identities:
@@ -26662,29 +26682,29 @@ def _merge_command_requests(opcodes, request_rows, limits):
         related = sorted({index for _, identities in declarations
                           for identity in identities for index in by_name[identity]})
         claim = claims[related[0]]
-        if len(related) > 1 or "competing_cells" in claim:
-            conflicts[key] = [claims[index] for index in related]
-            continue
-        out_of_bounds = [
-            limit for limit in limits
-            if ("maximum_rx_len" in limit and claim["rx_len"] > limit["maximum_rx_len"])
-            or ("opcode_width_bits" in limit and int(key, 16).bit_length() > limit["opcode_width_bits"])
-        ]
-        if out_of_bounds:
-            conflicts[key] = [claim, *out_of_bounds]
-            continue
-        existing = [opcode for opcode in opcodes if str(opcode.get("hex")).upper() == key.upper()
-                    or str(opcode.get("name")).casefold() == claim["name"].casefold()]
+        names = {name for index in related for name in values[index][1]}
+        codes = {code.upper() for index in related for code in values[index][0]}
+        lengths = {length for index in related for length in values[index][2]}
+        existing = [opcode for opcode in opcodes if str(opcode.get("hex")).upper() in codes
+                    or str(opcode.get("name")).casefold() in names]
         disagreements = [opcode for opcode in existing
                          if str(opcode.get("hex")).upper() != key.upper()
                          or (opcode.get("name") not in _COMMAND_NAME_PLACEHOLDERS
-                             and str(opcode["name"]).casefold() != claim["name"].casefold())
-                         or (type(opcode.get("rx_len")) is int and opcode["rx_len"] != claim["rx_len"])]
-        if disagreements:
-            conflicts[key] = [claim] + [
+                             and str(opcode["name"]).casefold() not in names)
+                         or (type(opcode.get("rx_len")) is int
+                             and any(opcode["rx_len"] != length for length in lengths))]
+        out_of_bounds = [
+            limit for limit in limits
+            if ("maximum_rx_len" in limit and max(lengths) > limit["maximum_rx_len"])
+            or ("minimum_rx_len" in limit and min(lengths) < limit["minimum_rx_len"])
+            or ("opcode_width_bits" in limit
+                and any(int(code, 16).bit_length() > limit["opcode_width_bits"] for code in codes))
+        ]
+        if len(related) > 1 or "competing_cells" in claim or disagreements or out_of_bounds:
+            conflicts[key] = [claims[index] for index in related] + [
                 {field: opcode.get(field) for field in ("name", "hex", "rx_len", "evidence")}
                 for opcode in disagreements
-            ]
+            ] + out_of_bounds
         elif existing:
             for opcode in existing:
                 if opcode.get("name") in _COMMAND_NAME_PLACEHOLDERS:
@@ -27420,7 +27440,6 @@ def gen_l3_cmd_protocol(project: Path,
     # Chip-AGNOSTIC: pure structural gate + comparator-keyword tighten.
     addr_max: Optional[str] = None
     len_max: Optional[str] = None
-    legacy_request_limit = None
     if _v1_6_371_l3_addr_len_eligible(opcodes, l2):
         for fname, text in extracted.items():
             if addr_max and len_max:
@@ -27433,13 +27452,6 @@ def gen_l3_cmd_protocol(project: Path,
                 break
             for m in _V1_6_371_RE_LEN_MAX.finditer(text):
                 len_max = "0x" + m.group(1).upper()
-                if request_rows:
-                    line = text.count("\n", 0, m.start(1)) + 1
-                    legacy_request_limit = {
-                        "evidence": f"input/docs/{fname}:line {line}",
-                        "quote": text.split("\n")[line - 1],
-                        "maximum_rx_len": int(len_max, 16),
-                    }
                 evidence.setdefault(f"input/docs/{fname}", []).append({
                     "literal": m.group(0)[:80],
                     "label": "len_max (extracted, v1.6.371 max-token)"})
@@ -27508,13 +27520,6 @@ def gen_l3_cmd_protocol(project: Path,
                         _m = _V1_6_371_RE_LEN_MAX.search(_dtext)
                         if _m:
                             len_max = "0x" + _m.group(1).upper()
-                            if request_rows:
-                                line = _dtext.count("\n", 0, _m.start(1)) + 1
-                                legacy_request_limit = {
-                                    "evidence": f"{_rel}:line {line}",
-                                    "quote": _dtext.split("\n")[line - 1],
-                                    "maximum_rx_len": int(len_max, 16),
-                                }
                             evidence.setdefault(_rel, []).append({
                                 "literal": _m.group(0)[:80],
                                 "label": "len_max (extracted, "
@@ -27643,8 +27648,6 @@ def gen_l3_cmd_protocol(project: Path,
         enriched_opcodes.append(new_op)
 
     request_limits = _command_request_limits(extracted) if request_rows else []
-    if legacy_request_limit is not None and legacy_request_limit not in request_limits:
-        request_limits.append(legacy_request_limit)
     command_requests, command_conflicts = _merge_command_requests(
         enriched_opcodes, request_rows, request_limits,
     )
