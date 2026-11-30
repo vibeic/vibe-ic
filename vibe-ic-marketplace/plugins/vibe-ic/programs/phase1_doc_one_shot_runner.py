@@ -43749,7 +43749,7 @@ def _declared_clock_rate(frequency):
 
 
 def _declared_timing_rows(extracted):
-    from _phase1_table_scanner import iter_pipe_tables, noncurrent_section_lines
+    from _phase1_table_scanner import iter_pipe_tables, iter_visible_lines, noncurrent_section_lines
     from _phase1_typed_cell import is_identifier, typed_cell
 
     def timing_identifier(value):
@@ -43761,15 +43761,16 @@ def _declared_timing_rows(extracted):
             continue
         source = f"input/docs/{filename}"
         excluded_lines = noncurrent_section_lines(text)
+        context = "".join(f"{line}\n" for line in iter_visible_lines(text, keep_headings=True))
         offsets = []
         position = 0
-        for raw in text.splitlines(keepends=True):
+        for raw in context.splitlines(keepends=True):
             offsets.append(position)
             position += len(raw)
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).lower() for cell in raw_headers]
             for line, quote, cells in rows:
-                if line in excluded_lines or not _issue3234_position_is_current(text, offsets[line - 1]):
+                if line in excluded_lines or not _issue3234_position_is_current(context, offsets[line - 1]):
                     continue
                 columns = {}
                 for header, cell in zip(headers, cells):

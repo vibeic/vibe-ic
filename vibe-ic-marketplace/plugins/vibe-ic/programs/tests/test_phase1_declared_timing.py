@@ -472,6 +472,7 @@ def test_disagreeing_crossings_and_timing_events_keep_all_sources(tmp_path):
 @pytest.mark.parametrize("heading", [
     "## Historical design example",
     "Historical design example\n-------------------------",
+    "Historical design examples for the\nprevious layout\n-----------------------------------",
 ])
 def test_named_timing_rows_exclude_nested_historical_sections(tmp_path, heading):
     l8 = _timing(tmp_path, f"""{heading}
@@ -488,3 +489,17 @@ def test_named_timing_rows_exclude_nested_historical_sections(tmp_path, heading)
 | live_clk | 20 MHz |
 """)
     assert [domain["name"] for domain in l8["declared_clock_domains"]] == ["live_clk"]
+
+
+
+def test_fenced_heading_cannot_hide_current_named_clock(tmp_path):
+    text = """~~~md
+## Historical design example
+~~~
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 20 MHz |
+"""
+    l8 = _timing(tmp_path, text)
+    assert [clock["name"] for clock in l8["declared_clock_domains"]] == ["live_clk"]
