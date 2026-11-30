@@ -446,30 +446,36 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     return overlay
 
 
-def _opaque_pad_dead_end(netlist, instance, pad_type, classified):
-    """Prove the pad has only explicit outputs with no connections elsewhere."""
+def _opaque_pad_dead_end(netlist, instance, pad_type, source_pins, classified):
+    """Describe an unloaded pad for comparison across the two Yosys views."""
     cell = netlist.cells.get(instance, {})
     if cell.get("type") != pad_type:
-        return False
+        return None
     connections = cell["connections"]
     directions = cell.get("port_directions") or {}
-    if connections.keys() != directions.keys() or set(directions.values()) != {"input", "output"}:
-        return False
+    if (connections.keys() != source_pins.keys() or connections.keys() != directions.keys()
+            or set(directions.values()) != {"input", "output"}):
+        return None
     inputs = {bit for pin, bits in connections.items() if directions[pin] == "input" for bit in bits}
-    classified_bits = {bit for name in classified if name in netlist.ports
-                       for bit in netlist.ports[name][1]}
-    if not inputs & classified_bits:
-        return False
     outputs = [bit for pin, bits in connections.items() if directions[pin] == "output" for bit in bits]
     output_bits = set(outputs)
     if (not outputs or any(not bits for bits in connections.values())
             or any(type(bit) is not int for bit in outputs)
             or len(output_bits) != len(outputs) or output_bits & inputs):
-        return False
-    return (not any(output_bits.intersection(bits) for _, bits in netlist.ports.values())
-            and not any(output_bits.intersection(bits)
-                        for name, other in netlist.cells.items() if name != instance
-                        for bits in other["connections"].values()))
+        return None
+    if (any(output_bits.intersection(bits) for _, bits in netlist.ports.values())
+            or any(output_bits.intersection(bits)
+                   for name, other in netlist.cells.items() if name != instance
+                   for bits in other["connections"].values())):
+        return None
+    # Yosys can renumber nets. Compare the port lanes connected to each pin.
+    lanes = {(pin, index, name, lane) for pin, bits in connections.items()
+             if directions[pin] == "input"
+             for index, bit in enumerate(bits)
+             for name in classified if name in netlist.ports
+             for lane, actual in enumerate(netlist.ports[name][1]) if actual == bit}
+    if lanes:
+        return {pin: (directions[pin], len(bits)) for pin, bits in connections.items()}, lanes
 
 
 def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
@@ -502,7 +508,11 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
                             register_names=not implemented)
     declared = declared_async_input_ports(project, netlist, chip_l9=chip_l9)
     elaborated = None
+    mapped = {}
     if chip_l9 is not None:
+        from sdf_gate_sim import _instances
+
+        mapped = _instances(text)
         try:
             elaborated = native.load(pin_graph, top)
         except (native.Refusal, AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -519,12 +529,16 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
             if pad["type"] not in pad_types:
                 continue
             pins = {bit for bits in pad["connections"].values() for bit in bits}
-            if (classified_bits & pins
-                    and (incomplete_bits & pins or elaborated is None or not all(
-                        _opaque_pad_dead_end(view, instance, pad["type"], classified)
-                        for view in (netlist, elaborated)))):
-                declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
-                break
+            if not classified_bits & pins:
+                continue
+            master, source_pins = mapped.get(instance, (None, {}))
+            if not incomplete_bits & pins and elaborated is not None and master == pad["type"]:
+                normalized_pad = _opaque_pad_dead_end(netlist, instance, master, source_pins, classified)
+                if normalized_pad is not None and normalized_pad == _opaque_pad_dead_end(
+                        elaborated, instance, master, source_pins, classified):
+                    continue
+            declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
+            break
     # Disclosed, not judged: data inputs (not clock/reset roots) with no class.
     roots = {netlist.root(f.clk) for f in netlist.flops} | \
         {netlist.root(f.arst) for f in netlist.flops if f.arst is not None}
@@ -554,9 +568,7 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
     pin_scope = None
     if elaborated is not None and not declared["problem"]:
         from gls_synchronizer_convention import chip_pin_scope
-        from sdf_gate_sim import _instances
 
-        mapped = _instances(text)
         source_flops = {flop.name: flop for flop in elaborated.flops}
 
         def pin_scope(flop, index):

@@ -641,6 +641,7 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "opaque_pad_unknown_direction", "opaque_pad_missing_output", "opaque_pad_inout",
     "opaque_pad_changed_instance", "opaque_pad_raw_load", "opaque_pad_duplicate_output",
     "opaque_pad_empty_output", "opaque_pad_nan_output", "opaque_pad_bad_connection",
+    "opaque_pad_short_raw", "opaque_pad_short_both", "opaque_pad_foreign_input",
     "opaque_pad_dead_end", "opaque_pad_dead_end_synchronous", "opaque_pad_dead_end_unclassified",
     "opaque_pad_missing_citation", "opaque_pad_empty_citation", "opaque_pad_nan_citation",
     "opaque_pad_short_citation", "opaque_pad_duplicate_citation",
@@ -844,6 +845,12 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
             active["top_ports"][1]["timing_class_sources"] *= 2
         if damage.startswith("opaque_pad_dead_end"):
             unchanged_zero.add(damage)
+        if damage == "opaque_pad_short_raw":
+            pad["connections"]["Y2"] = [8]
+            pad["port_directions"]["Y2"] = "output"
+        if damage == "opaque_pad_foreign_input":
+            native_ports["other_input"] = {"direction": "input", "bits": [8]}
+            active["top_ports"].append({**timing, "name": "other_input"})
 
     commands_run = []
 
@@ -859,6 +866,11 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
             graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [3], "Y": [7, 7]}}
         if raw and damage == "opaque_pad_nan_output":
             graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [3], "Y": [float("nan")]}}
+        if raw and damage == "opaque_pad_short_raw":
+            graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [3], "Y": [7]},
+                                  "port_directions": {"PAD": "input", "Y": "output"}}
+        if raw and damage == "opaque_pad_foreign_input":
+            graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [8], "Y": [7]}}
         if not raw and damage in {"short_normalized", "foreign_register"}:
             removed = graph_cells.pop("other")
             if damage == "foreign_register":
@@ -873,7 +885,10 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
                         SimpleNamespace(LibertyParser=lambda _: SimpleNamespace(ast=library)))
     monkeypatch.setattr(Commands, "run", provide_graph)
     routed = tmp_path / "routed.v"
-    routed.write_text("module unit_chip;\n  opaque_pad p (.PAD(datum), .Y(pin));\nendmodule\n")
+    pad_pins = ".PAD(datum), .Y(pin)"
+    if damage in {"opaque_pad_short_raw", "opaque_pad_short_both"}:
+        pad_pins += ", .Y2(pin2)"
+    routed.write_text(f"module unit_chip;\n  opaque_pad pad ({pad_pins});\nendmodule\n")
     liberty = tmp_path / "pads.lib"
     liberty.write_text("library(example) {}\n")
     result = execute(tmp_path, tmp_path / "reports", {"adapter": "implemented_cdc"},
