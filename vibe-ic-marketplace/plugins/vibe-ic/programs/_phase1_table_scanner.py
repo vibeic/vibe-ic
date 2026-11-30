@@ -22,10 +22,10 @@ _HTML_BLOCK_TAG = re.compile(
 )
 _BLANK = re.compile(r"^[ \t]*$")
 _LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
-_HEADING = re.compile(r"(#{1,6})[ \t]+(.+)")
+_HEADING = re.compile(r"(#{1,6})(?:[ \t]+(.*)|$)")
 _SETEXT_UNDERLINE = re.compile(r"(=+|-+)[ \t]*")
 _NONCURRENT_HEADING = re.compile(
-    r"\b(?:examples?|options?|alternatives?|hypothetical|historical|legacy)\b", re.I,
+    r"\b(?:examples?|options?|alternatives?|hypothetical|history|historical|legacy|reserved\s+for\s+future\s+use)\b", re.I,
 )
 _OTHER_BLOCK = re.compile(r">|#{1,6}(?:[ \t]|$)")
 _TAG_NAME = r"[A-Za-z][A-Za-z0-9-]*"
@@ -129,10 +129,10 @@ def noncurrent_section_lines(
         setext = _SETEXT_UNDERLINE.fullmatch(content) if paragraph else None
         heading = None
         if atx:
-            level, heading = len(atx[1]), atx[2].rstrip(" \t")
+            level, heading = len(atx[1]), (atx[2] or "").rstrip(" \t")
         elif setext:
             level, heading = 1 if content.startswith("=") else 2, " ".join(paragraph)
-        if heading:
+        if heading is not None:
             while levels and levels[-1] >= level:
                 levels.pop()
             if _NONCURRENT_HEADING.search(heading):
@@ -141,7 +141,7 @@ def noncurrent_section_lines(
                     excluded.update(range(number - len(paragraph), number))
         if levels:
             excluded.add(number)
-        if heading or not content.strip() or _SETEXT_UNDERLINE.fullmatch(content):
+        if heading is not None or not content.strip() or _SETEXT_UNDERLINE.fullmatch(content):
             paragraph.clear()
         else:
             paragraph.append(content.strip())

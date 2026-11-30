@@ -577,3 +577,113 @@ old | placeholder
 | live_clk | 25 MHz |
 """)
     assert [row["name"] for row in l8["declared_clock_domains"]] == ["live_clk"]
+
+
+@pytest.mark.parametrize("sdc, expected_line, expected_period", [
+    ("create_clock -period 30 [get_ports other_clk]; # -name sys_clk\n", None, None),
+    ("create_clock -period 50 [get_ports other_clk]; "
+     "create_clock -name sys_clk -period 40 [get_ports sys_clk]\n", None, None),
+    ("create_clock -period 50 [get_ports other_clk]; "
+     "create_clock -name sys_clk -period 41 [get_ports sys_clk]\n", 1, "41"),
+    ("set p 40\ncreate_clock -name sys_clk -period $p [get_ports sys_clk]\nset p 50\n",
+     None, None),
+    ("set p 50; set copy $p; set p 40\n"
+     "create_clock -name sys_clk -period $copy [get_ports sys_clk]\n", 2, "50"),
+    ('create_clock -name other_clk -period 30 [get_ports {sys_clk; -name sys_clk}]\n',
+     None, None),
+    ('create_clock -period 30 -name {other; -name sys_clk} [get_ports sys_clk]\n',
+     None, None),
+    ('create_clock -name sys_clk -period 5e1 [get_ports sys_clk]\n', 1, "5e1"),
+])
+def test_named_clock_sdc_respects_tcl_command_and_assignment_order(
+    tmp_path, sdc, expected_line, expected_period,
+):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    (constraints / "timing.sdc").write_text(sdc)
+    doc = "| Domain | Frequency |\n|---|---|\n| sys_clk | 25 MHz |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    if expected_line is None:
+        assert clock["freq_mhz"] == 25
+        assert not clock.get("source_conflict")
+    else:
+        assert clock["freq_mhz"] is None
+        table, sdc = clock["source_conflicts"]
+        assert sdc["period_text"] == expected_period
+        assert sdc["evidence"]["line"] == expected_line
+
+
+def test_named_clock_conflict_retains_equal_sdc_claim(tmp_path):
+    constraints = tmp_path / "input" / "constraints"
+    constraints.mkdir(parents=True)
+    (constraints / "timing.sdc").write_text(
+        "create_clock -name sys_clk -period 40.0 [get_ports sys_clk]\n")
+    doc = "| Domain | Frequency | Freq |\n|---|---|---|\n| sys_clk | 25 MHz | 25000 kHz |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert clock["source_conflict"]
+    assert len(clock["source_conflicts"]) == 3
+    assert clock["source_conflicts"][-1]["period_text"] == "40.0"
+
+
+@pytest.mark.parametrize("rows, nominal", [
+    (["20 MHz", "at most 25 MHz", "at most 30 MHz"], 20),
+    (["at most 30 MHz", "at most 25 MHz"], None),
+])
+def test_named_clock_combines_compatible_upper_bounds(tmp_path, rows, nominal):
+    doc = "| Domain | Frequency |\n|---|---|\n" + "".join(
+        f"| sys_clk | {value} |\n" for value in rows)
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert not clock.get("source_conflict")
+    assert clock["freq_mhz"] == nominal
+    assert clock["freq_high_mhz"] == 25
+    assert [bound["frequency_text"] for bound in clock["frequency_limits"]] == [
+        value for value in rows if value.startswith("at most")]
+
+
+def test_named_clock_source_column_conflict_keeps_independent_rate(tmp_path):
+    doc = "| Domain | Frequency | Source | Clock source |\n|---|---|---|---|\n"
+    doc += "| aux_clk | 12 MHz | pll | pll |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert clock["source_conflict"]
+    assert clock["freq_mhz"] == 12
+    assert clock["source_conflicts"][0]["competing_cells"]["source"] == [
+        ["source", "pll"], ["clock source", "pll"]]
+
+
+@pytest.mark.parametrize("prefix", [
+    "## History",
+    "## Reserved for future use",
+    "Do not use the following clocks:",
+    "An illustrative example follows:",
+])
+def test_named_clock_excludes_noncurrent_headings_and_leadins(tmp_path, prefix):
+    doc = f"""{prefix}
+
+| Domain | Frequency |
+| --- | --- |
+| past_clk | 25 MHz |
+
+## Current clocks
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 20 MHz |
+"""
+    assert [row["name"] for row in _timing(tmp_path, doc)["declared_clock_domains"]] == ["live_clk"]
+
+
+@pytest.mark.parametrize("history", ["History", "Historical timing"])
+def test_empty_atx_heading_ends_history_clock_scope(tmp_path, history):
+    doc = f"""## {history}
+
+| Domain | Frequency |
+| --- | --- |
+| past_clk | 25 MHz |
+
+##
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 20 MHz |
+"""
+    assert [row["name"] for row in _timing(tmp_path, doc)["declared_clock_domains"]] == ["live_clk"]

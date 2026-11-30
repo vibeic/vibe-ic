@@ -43748,6 +43748,11 @@ def _declared_clock_rate(frequency):
              "freq_high_mhz": mhz if limit else None})
 
 
+_NONCURRENT_TIMING_LEADIN = re.compile(
+    r"(?i)^\s*(?:do\s+not\s+use\b|(?:an?\s+)?illustrative\s+example\b)"
+)
+
+
 def _declared_timing_rows(extracted):
     from _phase1_table_scanner import (
         iter_pipe_table_blocks, iter_visible_lines, noncurrent_section_lines,
@@ -43777,9 +43782,10 @@ def _declared_timing_rows(extracted):
         ):
             leadin = context[offsets[previous_table_end]:offsets[header_line - 1]]
             previous_table_end = last_line
-            if header_line in excluded_lines or not _issue3234_position_is_current(
-                leadin, len(leadin),
-            ):
+            leadin = re.split(r"(?m)^[ \t]{0,3}#{1,6}(?:[ \t]+[^\n]*|$)", leadin)[-1]
+            paragraph = re.split(r"\n[ \t]*\n", leadin.strip())[-1]
+            if (header_line in excluded_lines or _ISSUE3234_NONCURRENT_LEADIN.match(paragraph)
+                    or _NONCURRENT_TIMING_LEADIN.match(paragraph)):
                 continue
             headers = [typed_cell(cell).lower() for cell in raw_headers]
             for line, quote, cells in rows:
@@ -43896,39 +43902,53 @@ def _apply_declared_timing_rows(project, content, extracted):
             rates = {(hz, limit) for _, hz, limit in rows}
             nominal = {hz for hz, limit in rates if not limit}
             ceilings = {hz for hz, limit in rates if limit}
-            table_conflict = (len(nominal) > 1 or len(ceilings) > 1
-                              or bool(nominal and ceilings and max(nominal) > min(ceilings)))
-            sdc_conflicts = []
+            rate_conflict = (len(nominal) > 1
+                             or bool(nominal and ceilings and max(nominal) > min(ceilings))
+                             or any({"domain", "frequency"} & row.get("competing_cells", {}).keys()
+                                    for row, _, _ in rows))
+            table_conflict = any(row.get("source_conflict") for row, _, _ in rows)
+            sdc_conflict = False
+            sdc_claims = []
             for spec in sdc_by_name.get(name, ()):
                 period = spec["period_ns"]
                 period_text = spec["period_text"]
                 sdc_hz = 10**9 / Fraction(Decimal(period_text))
-                if any(sdc_hz > hz if limit else sdc_hz != hz for hz, limit in rates):
-                    # Retain the literal when the reciprocal exceeds float range.
-                    try:
-                        sdc_mhz = float(sdc_hz / 10**6)
-                    except OverflowError:
-                        sdc_mhz = None
-                    sdc_conflicts.append({
-                        "freq_mhz": sdc_mhz, "period_ns": period,
-                        "period_text": period_text,
-                        "evidence": {"file": project_relative_source(spec["source"], project)[0],
-                                     "line": spec["line"]},
-                    })
-            if (table_conflict or any(row.get("source_conflict") for row, _, _ in rows)
-                    or sdc_conflicts):
+                sdc_conflict |= any(sdc_hz > hz if limit else sdc_hz != hz for hz, limit in rates)
+                # Retain the literal when the reciprocal exceeds float range.
+                try:
+                    sdc_mhz = float(sdc_hz / 10**6)
+                except OverflowError:
+                    sdc_mhz = None
+                sdc_claims.append({
+                    "freq_mhz": sdc_mhz, "period_ns": period,
+                    "period_text": period_text,
+                    "evidence": {"file": project_relative_source(spec["source"], project)[0],
+                                 "line": spec["line"]},
+                })
+            if not (rate_conflict or sdc_conflict):
+                if nominal:
+                    record = next(row.copy() for row, _, limit in rows if not limit)
+                if ceilings:
+                    ceiling = next(row for row, hz, limit in rows if limit and hz == min(ceilings))
+                    record.update(freq_high_mhz=ceiling["freq_high_mhz"])
+                    if nominal:
+                        record.update(frequency_limit_text=ceiling["frequency_text"],
+                                      frequency_limit_evidence=ceiling["evidence"])
+                    if len(ceilings) > 1:
+                        record["frequency_limits"] = [
+                            {key: row[key] for key in ("frequency_text", "freq_high_mhz", "evidence")}
+                            for row, _, limit in rows if limit
+                        ]
+            if rate_conflict or table_conflict or sdc_conflict:
                 claims = [{key: row[key] for key in (
                             "frequency_text", "freq_mhz", "freq_high_mhz", "evidence",
                             "competing_cells", "source_text") if key in row}
                           for row, _, _ in rows]
-                record.update(source_conflict=True, source_conflicts=claims + sdc_conflicts,
-                              freq_mhz=None, freq_high_mhz=None)
-            elif nominal and ceilings:
-                record = next(row.copy() for row, _, limit in rows if not limit)
-                ceiling = next(row for row, _, limit in rows if limit)
-                record.update(freq_high_mhz=ceiling["freq_high_mhz"],
-                              frequency_limit_text=ceiling["frequency_text"],
-                              frequency_limit_evidence=ceiling["evidence"])
+                record.update(source_conflict=True, source_conflicts=claims + sdc_claims)
+                if rate_conflict or sdc_conflict:
+                    record.update(freq_mhz=None, freq_high_mhz=None)
+                if any("source" in row.get("competing_cells", {}) for row, _, _ in rows):
+                    record.pop("source_text", None)
             named.append(record)
         content["declared_clock_domains"] = named
     if crossings:

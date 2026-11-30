@@ -82,10 +82,11 @@ def generated_top_entity_of(path: Path) -> Optional[str]:
 _PERIOD_RE = re.compile(r"-period\s+([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _PORT_RE = re.compile(r"get_ports\s+\{?\s*([A-Za-z_]\w*)", re.IGNORECASE)
 _NAME_RE = re.compile(r"-name\s+\{?\s*([A-Za-z_]\w*)", re.IGNORECASE)
-_CLOCK_LITERAL = r'(\{[^{}]+\}|"[^"]+"|[^\s{}\[\]";]+)'
-_CLOCK_NAME_OPTION = re.compile(r"(?<!\S)-name(?=\s|$)", re.I)
-_CLOCK_NAME_LITERAL = re.compile(rf"(?<!\S)-name\s+{_CLOCK_LITERAL}(?=\s|;|$)", re.I)
-_CLOCK_PORT_LITERAL = re.compile(rf"\[get_ports\s+{_CLOCK_LITERAL}\s*\]", re.I)
+_CLOCK_PERIOD_LITERAL = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_CLOCK_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:/-]*")
+_GET_PORTS = re.compile(r"\[get_ports\s+(.+?)\s*\]")
+_SCALAR_VAR = re.compile(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))")
+
 
 # A real-world SDC (e.g. OpenROAD-flow-scripts `constraint.sdc`) commonly
 # uses Tcl variables rather than literals:
@@ -183,60 +184,113 @@ def collect_create_clocks(project: Path,
     return out
 
 
-def _continued_lines(text: str):
-    start = 1
-    parts = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if not parts:
-            start = lineno
-        if line.endswith("\\"):
-            parts.append(line[:-1])
+def _literal_clock_word(kind, value, variables):
+    if kind == "braced":
+        return value
+    variable = _SCALAR_VAR.fullmatch(value)
+    if variable:
+        return variables.get(variable[1] or variable[2])
+    if not any(char in value for char in "$[]\\"):
+        return value
+    return None
+
+
+
+def _literal_clock_port(kind, value, variables):
+    from _tcl_syntax import tcl_words
+
+    if kind != "bare":
+        return None
+    match = _GET_PORTS.fullmatch(value)
+    if not match:
+        return None
+    words = tcl_words(match[1], 0)
+    if len(words) != 1:
+        return None
+    name = _literal_clock_word(*words[0][:2], variables)
+    return name if isinstance(name, str) and _CLOCK_NAME.fullmatch(name) else None
+
+
+def _literal_create_clocks(text: str) -> List[Dict]:
+    """Read leading Tcl assignments and top-level clock directives without evaluation."""
+    from bisect import bisect_right
+
+    from _tcl_syntax import tcl_commands, tcl_words
+
+    # Keep source coordinates while applying Tcl's backslash-newline prepass.
+    line_breaks = [match.start() for match in re.finditer("\n", text)]
+    script = re.sub(r"\\\n[ \t]*", lambda match: " " * len(match[0]), text)
+    variables = {}
+    clocks = []
+    for offset, command in tcl_commands(script):
+        words = tcl_words(command, offset)
+        kind, verb, start = words[0]
+        if kind == "bare" and verb == "set":
+            if len(words) == 3 and re.fullmatch(r"[A-Za-z0-9_]+", words[1][1]):
+                name = words[1][1]
+                value = _literal_clock_word(*words[2][:2], variables)
+                if value is None:
+                    port = _literal_clock_port(*words[2][:2], variables)
+                    if port:
+                        value = (port,)
+                variables[name] = value
             continue
-        parts.append(line)
-        yield start, " ".join(parts)
-        parts.clear()
+        if kind != "bare" or verb != "create_clock":
+            # An uninspected command may change the variables.
+            variables.clear()
+            continue
+
+        period_text = port = name = None
+        named = False
+        arguments = iter(words[1:])
+        for kind, value, _ in arguments:
+            if kind == "bare" and value in {"-period", "-name", "-waveform"}:
+                argument = next(arguments, None)
+                literal = _literal_clock_word(*argument[:2], variables) if argument else None
+                if value == "-period":
+                    period_text = literal
+                elif value == "-name":
+                    named = True
+                    name = literal
+                continue
+            if kind == "bare" and value == "-add":
+                continue
+            target = _literal_clock_word(kind, value, variables)
+            port = target[0] if isinstance(target, tuple) else _literal_clock_port(
+                kind, value, variables)
+        if (not isinstance(period_text, str) or not _CLOCK_PERIOD_LITERAL.fullmatch(period_text)
+                or (named and (not isinstance(name, str) or not _CLOCK_NAME.fullmatch(name)))):
+            continue
+        clocks.append({"period_ns": float(period_text),
+                       "port_name": port,
+                       "name": name, "line": bisect_right(line_breaks, start) + 1,
+                       "period_text": period_text})
+    return clocks
 
 
 def create_clocks_in_text(text: str, *, include_period_text: bool = False) -> List[Dict]:
-    """Every ``create_clock`` line of ONE SDC text, Tcl ``$var`` references
-    substituted, as ``{period_ns, port_name, name, line}``. ``period_ns`` is
-    ``None`` when the line states no literal period this grammar can read (an
-    ``[expr ...]``, an unset variable): the caller decides whether that is a
-    skip or a refusal, never this reader. The number is in the SDC's own time
-    unit; nothing here converts it. With include_period_text, require a literal
-    command and retain the numeric token before float conversion."""
+    """Read SDC clock directives; the exact-source mode retains the period token."""
+    if include_period_text:
+        return _literal_create_clocks(text)
     variables = _collect_tcl_vars(text)
     out: List[Dict] = []
-    lines = _continued_lines(text) if include_period_text else enumerate(text.splitlines(), 1)
-    for lineno, line in lines:
+    for lineno, line in enumerate(text.splitlines(), 1):
         if "create_clock" not in line.lower():
             continue
         resolved = _substitute_vars(line, variables) if variables else line
         mp = _PERIOD_RE.search(resolved)
-        if include_period_text and (
-            not re.match(r"^\s*create_clock\s", resolved, re.I)
-            or (mp and resolved[mp.end():mp.end() + 1].strip())
-        ):
-            continue
         try:
             period_ns = float(mp.group(1)) if mp else None
         except ValueError:
             period_ns = None
-        mport = (_CLOCK_PORT_LITERAL if include_period_text else _PORT_RE).search(resolved)
-        mname = (_CLOCK_NAME_LITERAL if include_period_text else _NAME_RE).search(resolved)
-        if include_period_text and not mname and _CLOCK_NAME_OPTION.search(resolved):
-            continue
-        name = mname[1] if mname else None
-        port = mport[1] if mport else None
-        if include_period_text:
-            name = name[1:-1] if name and name.startswith(("{", '"')) else name
-            port = port[1:-1] if port and port.startswith(("{", '"')) else port
+        mport = _PORT_RE.search(resolved)
+        mname = _NAME_RE.search(resolved)
         out.append({
             "period_ns": period_ns,
-            "port_name": port,
-            "name": name,
+            "port_name": mport[1] if mport else None,
+            "name": mname[1] if mname else None,
             "line": lineno,
-        } | ({"period_text": mp[1] if mp else None} if include_period_text else {}))
+        })
     return out
 
 
