@@ -849,7 +849,8 @@ def _functional_record(project, route, config=None):
     produced again; its verdict is still this release's native step, so a failed
     functional case FAILs the release as it does when the release produces it."""
     import full_stack_functional_tb as _fsf
-    if not _l10_test_pattern_ids(project):
+    seeds = set(_l10_test_pattern_ids(project))
+    if not seeds:
         return None
     path = _fsf.record_path(project)
     if path.is_file():
@@ -862,10 +863,25 @@ def _functional_record(project, route, config=None):
         target = route.get('delivery_target') if isinstance(route, dict) else None
         rec = _fsf.generate(project, route='DIE' if target in {'gds', 'shippable_gds', 'foundry_handoff'}
                             else 'HARDMACRO', model_resolver=_declared_model_resolver(config))
-    verdict = rec.get('verdict')
+    verdict, detail = rec.get('verdict'), rec.get('reason')
+    cases = rec.get('cases')
+    states = {}
+    if isinstance(cases, list):
+        for case in cases:
+            if isinstance(case, dict) and str(case.get('name')) in seeds:
+                states.setdefault(str(case['name']), []).append(case.get('state'))
+    failed = [name for name, rows in states.items() if _fsf.FAILED in rows]
+    duplicate = [name for name, rows in states.items() if len(rows) > 1]
+    missing = sorted(seeds - states.keys())
+    if failed and verdict != _fsf.FAIL:
+        verdict, detail = _fsf.FAIL, f"Functional oracle failed for: {', '.join(failed)}."
+    elif duplicate and verdict == _fsf.PASS:
+        verdict, detail = _fsf.NOT_MEASURED, f"Duplicate functional case rows: {', '.join(duplicate)}."
+    elif missing and verdict == _fsf.PASS:
+        verdict, detail = _fsf.NOT_MEASURED, f"Missing selected functional case rows: {', '.join(missing)}."
     return {'name': _fsf.PROGRAM, 'ran': True, 'exit_code': 1 if verdict == _fsf.FAIL else 0,
             'status': verdict if verdict in (_fsf.PASS, _fsf.FAIL) else 'NOT_MEASURED',
-            'detail': rec.get('reason')}
+            'detail': detail}
 
 
 def _l10_unreadable(project: Path):

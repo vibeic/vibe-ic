@@ -616,9 +616,10 @@ def _rel(project: Path, path: Path) -> str:
 
 def load_step5(project: Path) -> Optional[dict]:
     try:
-        return json.loads((Path(project) / STEP5_RECORD_REL).read_text())
+        record = json.loads((Path(project) / STEP5_RECORD_REL).read_text())
     except (OSError, ValueError):
         return None
+    return record if isinstance(record, dict) else None
 
 
 def declared_asynchronous_inputs(project: Path, rec: dict, vcd: Path, scope: str) -> Dict[str, Any]:
@@ -672,16 +673,27 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
     res["step5_record"] = {"path": STEP5_RECORD_REL,
                            "sha256": sha256_file(rpath),
                            "verdict": rec.get("verdict")}
-    by_name = {str(c.get("name")): c for c in rec.get("cases") or []
-               if isinstance(c, dict)}
+    by_name = {}
+    cases = rec.get("cases")
+    if isinstance(cases, list):
+        for case in cases:
+            if isinstance(case, dict):
+                by_name.setdefault(str(case.get("name")), []).append(case)
     ports = rec.get("dut_ports")
     levels = undriven_input_levels(project)
     for seed in seeds:
-        case = by_name.get(seed)
-        if case is None:
+        cases = by_name.get(seed, [])
+        if not cases:
             res["not_converted"].append({"case": seed, "reason": (
                 "Step 5 recorded no row for this L10 case")})
             continue
+        if len(cases) != 1:
+            reason = "Step 5 recorded duplicate rows for this L10 case"
+            if any(case.get("state") == "failed" for case in cases):
+                reason += ", including a failed case"
+            res["not_converted"].append({"case": seed, "reason": reason})
+            continue
+        case = cases[0]
         if case.get("state") == "excluded":
             res["excluded"].append({"case": seed, "reason": case.get("reason")})
             continue
@@ -750,7 +762,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     seeds = args.case
     if not seeds:
         rec = load_step5(project) or {}
-        seeds = [str(c.get("name")) for c in rec.get("cases") or []]
+        cases = rec.get("cases")
+        if isinstance(cases, list):
+            seeds = [str(case["name"]) for case in cases
+                     if isinstance(case, dict) and case.get("name")]
     res = emit(project, out_dir, seeds)
     print(json.dumps({k: res[k] for k in ("patterns", "not_converted",
                                           "excluded")}, indent=2))
