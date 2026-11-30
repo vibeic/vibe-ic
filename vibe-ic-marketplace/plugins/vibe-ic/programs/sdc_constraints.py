@@ -226,8 +226,12 @@ def _literal_create_clocks(text: str) -> List[Dict]:
         words = tcl_words(command, offset)
         kind, verb, start = words[0]
         if kind == "bare" and verb == "set":
-            if len(words) == 3 and re.fullmatch(r"[A-Za-z0-9_]+", words[1][1]):
-                name = words[1][1]
+            if len(words) == 3:
+                name = _literal_clock_word(*words[1][:2], variables)
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]+", name):
+                    # The assignment may alias a scalar already recorded.
+                    variables.clear()
+                    continue
                 value = _literal_clock_word(*words[2][:2], variables)
                 if value is None:
                     port = _literal_clock_port(*words[2][:2], variables)
