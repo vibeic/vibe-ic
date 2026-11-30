@@ -16,7 +16,7 @@ RECORD = {"port": "a", "port_bit_index": 0, "to_domain": "clk", "stage1_cell": "
 @pytest.mark.parametrize("bound, acknowledgement", [
     (False, "current"), (True, "current"), (True, "foreign"), (True, "duplicate"),
     (True, "zero"), (True, "wrong_count"), (True, "missing"), (True, "truncated"),
-    (True, "nan"),
+    (True, "nan"), (True, "duplicate_truncated"), (True, "duplicate_nan"),
 ])
 def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound, acknowledgement):
     from flow_native_verification import gls
@@ -60,6 +60,8 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
             info = {
                 "duplicate": info * 2, "missing": "", "truncated": info.split(" from ")[0] + "\n",
                 "nan": info.replace("for 2", "for NaN"),
+                "duplicate_truncated": info + "TCHK INFO: notifier off\n",
+                "duplicate_nan": info + info.replace("for 2", "for NaN"),
             }.get(acknowledgement, info)
             finding = ("Timing violation: $setup at 1 (module units), interval=0 limit=1, "
                        "model.v:2, scope=flow_sdf_tb.dut.s1 (notifier off)\n")

@@ -43,8 +43,9 @@ from typing import Dict, List, Optional, Tuple
 CONVENTION = "flow/rtl_conventions.json#gls_synchroniser_first_stage"
 CDC_ROW = "implemented_netlist_cdc_and_rdc"
 OPTION = "-tchk-notifier-off="
-_INFO_RE = re.compile(r"^TCHK INFO: notifier off for (\d+) \$setup/\$hold check\(s\) in (\d+) of (\d+) "
-                      r"listed instance\(s\) from (.+)$", re.M)
+_INFO_PREFIX = "TCHK INFO: notifier off"
+_INFO_RE = re.compile(re.escape(_INFO_PREFIX) + r" for (\d+) \$setup/\$hold check\(s\) in (\d+) of (\d+) "
+                      r"listed instance\(s\) from (.+)")
 _ERROR_RE = re.compile(r"^TCHK ERROR: (.+)$", re.M)
 VIOLATION_PREFIX = "Timing violation:"
 _VIOLATION_RE = re.compile(r"^\s*\$(setup|hold)\s+at\s+[^,]+,\s+"
@@ -612,7 +613,8 @@ def write_list(records: List[dict], tb_module: str, dut_instance: str, path: Pat
 def observe(transcript: str, selection: Dict[str, object], names: List[str],
             list_path: Optional[Path]) -> Dict[str, object]:
     """What the simulator applied and what the relieved first stages saw."""
-    info = _INFO_RE.findall(transcript)
+    acknowledgements = re.findall(rf"^{re.escape(_INFO_PREFIX)}[^\n]*", transcript, re.M)
+    info = _INFO_RE.fullmatch(acknowledgements[0]) if len(acknowledgements) == 1 else None
     row = {"convention": CONVENTION, "label": label(),
            "cdc_result": selection.get("cdc_result"), "cdc_report": selection.get("cdc_report"),
            "cdc_netlist": selection.get("cdc_netlist"), "gls_netlist": selection.get("gls_netlist"),
@@ -621,15 +623,15 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
            "unbound": selection.get("unbound", []), "list": str(list_path) if list_path else None}
     if not names:
         row.update(applied=False, reason=selection.get("reason"))
-    elif not info:
+    elif not acknowledgements:
         row.update(applied=False, reason="the simulator does not support -tchk-notifier-off; "
                                          "every notifier stayed in force")
-    elif (len(info) != 1 or info[0][3] != str(list_path)
-          or int(info[0][0]) == 0
-          or not 0 < int(info[0][1]) <= int(info[0][2]) == len(names)):
+    elif (not info or info[4] != str(list_path)
+          or int(info[1]) == 0
+          or not 0 < int(info[2]) <= int(info[3]) == len(names)):
         row.update(applied=False, reason="the simulator did not acknowledge the current first-stage list")
     else:
-        checks, done, listed, _file = info[0]
+        checks, done, listed, _file = info.groups()
         # The native marker is emitted only after vvp binds the list's data pin
         # to a standalone setup/hold check. Match the same bound scope here.
         bound = {name.strip(): record["gls_data_pin"]
