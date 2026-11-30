@@ -43750,7 +43750,8 @@ def _declared_clock_rate(frequency):
 
 _NONCURRENT_TIMING_LEADIN = re.compile(
     r"(?i)^\s*(?:do\s+not\s+(?:use|enable)\b|"
-    r"(?:(?:the\s+following|these)\s+)?clocks?\s+must\s+not\s+be\s+(?:used|enabled)\b|"
+    r"(?:(?:the\s+following|these)\s+)?clock(?:\s+domain)?s?\s+"
+    r"(?:must|shall)\s+not\s+be\s+(?:used|enabled)\b|"
     r"(?:an?\s+)?illustrative\s+example\b)"
 )
 _NONCURRENT_TIMING_HEADING = re.compile(r"\bdisabled\s+clock(?:\s+domain)?s?\b", re.I)

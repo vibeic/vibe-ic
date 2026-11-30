@@ -769,6 +769,8 @@ def test_empty_atx_heading_ends_history_clock_scope(tmp_path, history):
 
 @pytest.mark.parametrize("prefix", [
     "The following clocks must not be used:",
+    "The following clock domains must not be used:",
+    "These clock domains shall not be enabled:",
     "Do not enable these clocks:",
     "## Disabled clock domains",
 ])
