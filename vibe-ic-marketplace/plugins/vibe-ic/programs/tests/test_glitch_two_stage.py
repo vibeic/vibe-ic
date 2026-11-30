@@ -2,11 +2,35 @@
 decides only a clear PASS, every other case is decided by the original `tran 2p` decks (REF-B near the margin)."""
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import glitch_noise as glitch
+
+
+def test_candidate_model_pruning_preserves_complete_selected_cards(tmp_path):
+    model = tmp_path / "models_used.sp"
+    parameter = b".param p=1\r\n"
+    selected = b".model fet.2 nmos\r\n* retained comment\r\n + level=54 vth0={p}\r\n"
+    discarded = b".model fet.1 nmos\r\n* discarded bin comment\r\n + level=54\r\n"
+    unbinned = b".model diode d is=1e-14\r\n"
+    model.write_bytes(parameter + discarded + selected + unbinned)
+    ports = {"inv": ["A", "Y", "VPWR", "VGND"], "unused": ["A", "Y"]}
+    spef = {"nets": {"v": {"driver": {"cell": "INV"}, "sinks": []}}}
+
+    def inventory(argv, cwd):
+        assert cwd == tmp_path
+        deck = argv[-1].read_text()
+        assert "Xinventory_0 n0_0 n0_1 vdd 0 inv\n" in deck
+        assert "unused" not in deck
+        assert "show m : l" in deck
+        return SimpleNamespace(returncode=0, stdout="    model      = xinventory_0.x0:fet.2\n", stderr="")
+
+    glitch.prepare_candidate_models(tmp_path, tmp_path / "cells.sp", model, ports, [spef],
+                                    [{"voltage": 1.8}], "VPWR", "VGND", inventory)
+    assert (tmp_path / "candidate_models.sp").read_bytes() == parameter + selected + unbinned
 
 
 def _settle(monkeypatch, tmp_path, outcomes, two_stage, case=None):

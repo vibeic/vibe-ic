@@ -83,6 +83,13 @@ class GlitchShards:
                 # Carry the same native view-generation failure to each affected case.
                 data = {"error": repr(exc)}
             else:
+                tech_dir = Path(settings["tech_dir"])
+                if settings["two_stage"] and tech_dir.parent.parent.name == "sky130A":
+                    from flow_native_adapters import Commands
+
+                    spefs = (spef for _, spef, _, _, view_key, _, _ in analysed if view_key == key)
+                    glitch.prepare_candidate_models(place, cells, models, ports, spefs, libs,
+                                                    settings["power"], settings["ground"], Commands(place).run)
                 data = {"paths": files, "ports": ports}
             place.mkdir(exist_ok=True)
             _publish(meta, lambda stream: stream.write(json.dumps(data).encode()))

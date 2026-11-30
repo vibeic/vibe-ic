@@ -2666,6 +2666,67 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     return cells["path"], models_path, {k.lower(): v for k, v in subckt_ports(text).items()}
 
 
+def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, ground, run):
+    """Keep the original MOS bins ngspice binds to the corner's folded cells.
+
+    Every Tier 2 deck instantiates those cells with their default parameters.
+    The inventory instantiates each cell type once, with the same model file,
+    startup, and binning option. No operating-point or transient analysis runs.
+    """
+    used_cells = set()
+    for spef in spefs:
+        for net in spef["nets"].values():
+            for device in (net["driver"], *net["sinks"]):
+                if device and device.get("cell"):
+                    used_cells.add(device["cell"].lower())
+    used_cells.intersection_update(ports)
+    if not used_cells:
+        return
+
+    bin_card = re.compile(rb"^[ \t]*\.model[ \t]+([a-z0-9_.]+\.\d+)[ \t]+(?:nmos|pmos)\b", re.I)
+    try:
+        lines = Path(models).read_bytes().splitlines(keepends=True)
+        bins = {match[1].lower() for line in lines if (match := bin_card.match(line))}
+        if not bins:
+            return
+        vdd = max(lib["voltage"] for lib in libs)
+        deck = ["* Step 70 candidate model inventory", f".include {models}", f".include {cells}",
+                BINNING, f"VSUP vdd 0 {vdd}"]
+        for i, cell in enumerate(sorted(used_cells)):
+            nodes = ["vdd" if pin == power else "0" if pin == ground else f"n{i}_{j}"
+                     for j, pin in enumerate(ports[cell])]
+            deck.append(f"Xinventory_{i} {' '.join(nodes)} {cell}")
+        deck.extend((".control", "set altshow", "show m : l", "quit", ".endc", ".end"))
+        inventory = Path(place) / "candidate_inventory.sp"
+        inventory.write_text("\n".join(deck) + "\n")
+        native = run(["ngspice", "-b", inventory], place)
+        if native is None or native.returncode or re.search(
+                r"(?im)^\s*(?:error|fatal)\b", (native.stdout or "") + "\n" + (native.stderr or "")):
+            return
+        selected = {name.rsplit(":", 1)[-1].lower().encode() for name in
+                    re.findall(r"(?m)^[ \t]+model[ \t]*=[ \t]*(\S+)[ \t]*$", native.stdout or "")}
+        if not bins & selected or bins <= selected:
+            return
+
+        # A continuation still belongs to its card across intervening comments
+        # or blank lines. Keep the complete original bytes of retained cards.
+        kept, keep = [], True
+        for line in lines:
+            card = line.lstrip()
+            if card and not card.startswith((b"+", b"*", b"$", b"#")):
+                match = bin_card.match(line)
+                keep = not match or match[1].lower() in selected
+            if keep:
+                kept.append(line)
+        reduced = Path(place) / "candidate_models.sp"
+        temporary = reduced.with_suffix(".tmp")
+        temporary.write_bytes(b"".join(kept))
+        temporary.replace(reduced)
+    except OSError:
+        # The ordinary view is still available if the optional optimization fails.
+        return
+
+
 def bounded(run, deadline):
     """`run` with every command stopped at `deadline` (time.monotonic()) by coreutils timeout.
 
@@ -2727,6 +2788,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
     folder = Path(folder)
     unbounded_run = run
     views, lock, numbers = {}, threading.Lock(), itertools.count()
+    candidate_spefs = {}
+    if two_stage and prepared_views is None and Path(tech_dir).parent.parent.name == "sky130A":
+        for _, (key, spef, _, _) in pending:
+            candidate_spefs.setdefault(key, {})[id(spef)] = spef
 
     def view(key, libs):
         if prepared_views is not None:
@@ -2738,6 +2803,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     views[key] = (place, *spice_views(libs, cell_sources, tech_dir, power, ground, place))
                 except Exception as exc:
                     views[key] = (None, repr(exc))
+                else:
+                    if key in candidate_spefs:
+                        prepare_candidate_models(*views[key], candidate_spefs[key].values(),
+                                                 libs, power, ground, unbounded_run)
             return views[key]
 
     def simulate(case, context):
@@ -2763,9 +2832,18 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 timing["ngspice"] += time.monotonic() - began
         spent = []
         if two_stage:
-            trial = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                  folder / f"deck_{number:04d}" / "candidate", run, place, slews,
-                                  timing=timing, numerics=two_stage)
+            def candidate(model_path):
+                return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
+                                     folder / f"deck_{number:04d}" / "candidate", run, place, slews,
+                                     timing=timing, numerics=two_stage)
+
+            candidate_models = Path(place) / "candidate_models.sp"
+            if candidate_models.is_file():
+                trial = candidate(candidate_models)
+                if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
+                    trial = candidate(models_path)
+            else:
+                trial = candidate(models_path)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
