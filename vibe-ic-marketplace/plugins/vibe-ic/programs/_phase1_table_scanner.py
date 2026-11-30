@@ -173,13 +173,23 @@ def iter_pipe_tables(
     text: str, *, exclude_container_continuations: bool = False,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
+    for _, headers, rows in iter_pipe_table_blocks(
+        text, exclude_container_continuations=exclude_container_continuations,
+    ):
+        yield headers, rows
+
+
+def iter_pipe_table_blocks(
+    text: str, *, exclude_container_continuations: bool = False,
+) -> Iterator[tuple[int, list[str], list[tuple[int, str, list[str]]]]]:
+    """Yield each table's 1-based header line, headers and exact-width rows."""
     visible_lines = list(iter_visible_lines(
         text, exclude_container_continuations=exclude_container_continuations,
     ))
-    for _, _, headers, rows in _pipe_tables(
+    for start, _, headers, rows in _pipe_tables(
         visible_lines, contiguous_body=exclude_container_continuations,
     ):
-        yield headers, rows
+        yield start + 1, headers, rows
 
 
 def _pipe_tables(

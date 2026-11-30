@@ -547,3 +547,20 @@ def test_indented_paragraph_continuation_keeps_historical_clock_scope(tmp_path, 
 | old_clk | 20 MHz |
 """)
     assert not l8.get("declared_clock_domains")
+
+
+def test_named_clock_table_respects_example_leadin(tmp_path):
+    l8 = _timing(tmp_path, """## Timing
+
+For example, an earlier design used the following clocks.
+
+| Domain | Frequency |
+| --- | --- |
+| old_clk | 20 MHz |
+| sample_clk | 30 MHz |
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 25 MHz |
+""")
+    assert [row["name"] for row in l8["declared_clock_domains"]] == ["live_clk"]
