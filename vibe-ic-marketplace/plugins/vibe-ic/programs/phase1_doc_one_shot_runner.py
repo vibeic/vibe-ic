@@ -26555,7 +26555,7 @@ _COMMAND_REQUEST_COLUMNS = {
 _COMMAND_REQUEST_SOURCE = "declared_command_request"
 _COMMAND_REQUEST_LENGTH_LIMIT = re.compile(
     r"(?:the[ \t]+)?request(?:[ \t]+frame)?[ \t]+length[ \t]+"
-    r"(?:(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most)"
+    r"(?:(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most|max(?:imum)?)"
     r"[ \t]+(0x[0-9a-f]+|0|[1-9][0-9]*)[ \t]+bytes?[.]?", re.I,
 )
 _COMMAND_REQUEST_OPCODE_WIDTH = re.compile(
