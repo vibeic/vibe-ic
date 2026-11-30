@@ -672,16 +672,25 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
     res["step5_record"] = {"path": STEP5_RECORD_REL,
                            "sha256": sha256_file(rpath),
                            "verdict": rec.get("verdict")}
-    by_name = {str(c.get("name")): c for c in rec.get("cases") or []
-               if isinstance(c, dict)}
+    by_name = {}
+    for case in rec.get("cases") or []:
+        if isinstance(case, dict):
+            by_name.setdefault(str(case.get("name")), []).append(case)
     ports = rec.get("dut_ports")
     levels = undriven_input_levels(project)
     for seed in seeds:
-        case = by_name.get(seed)
-        if case is None:
+        cases = by_name.get(seed, [])
+        if not cases:
             res["not_converted"].append({"case": seed, "reason": (
                 "Step 5 recorded no row for this L10 case")})
             continue
+        if len(cases) != 1:
+            reason = "Step 5 recorded duplicate rows for this L10 case"
+            if any(case.get("state") == "failed" for case in cases):
+                reason += ", including a failed case"
+            res["not_converted"].append({"case": seed, "reason": reason})
+            continue
+        case = cases[0]
         if case.get("state") == "excluded":
             res["excluded"].append({"case": seed, "reason": case.get("reason")})
             continue
