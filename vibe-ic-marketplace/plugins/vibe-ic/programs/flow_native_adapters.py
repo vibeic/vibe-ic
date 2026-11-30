@@ -193,6 +193,7 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     design_input = any((project / root).is_dir() for root in ("input", "phase1/input_doc", "input_doc"))
     problem = None
     rows = {}
+    incomplete_timing = set()
 
     try:
         if chip_l9 is not None or path.exists() or design_input:
@@ -219,10 +220,22 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
                         continue
                 timing_class = port.get("timing_class")
                 sources = port.get("timing_class_sources")
-                if ("timing_class" in port or "timing_class_sources" in port) and not (
-                        isinstance(timing_class, str) and timing_class and isinstance(sources, list) and sources):
-                    problem = problem or f"incomplete timing-class record for {name!r}"
-                    continue
+                if "timing_class" in port or "timing_class_sources" in port:
+                    valid = isinstance(timing_class, str) and timing_class and isinstance(sources, list) and sources
+                    if chip_l9 is None:
+                        if not valid:
+                            problem = problem or f"incomplete timing-class record for {name!r}"
+                            continue
+                    elif netlist.ports.get(name, (None, ()))[0] in {"input", "inout"}:
+                        if not (valid and timing_class in {"asynchronous", "synchronous", "clock", "reset", "unused"}
+                                and all(isinstance(source, dict)
+                                        and isinstance(source.get("file"), str) and source["file"].strip()
+                                        and type(source.get("line")) is int and source["line"] > 0
+                                        and source not in sources[:index]
+                                        for index, source in enumerate(sources))):
+                            incomplete_timing.add(name)
+                            # Still inspect an explicit async declaration for violations.
+                            port = {**port, "timing_class_sources": []}
                 rows[name] = port
             if chip_l9 is not None:
                 shape = {name: (_norm_dir(str(row.get("direction") or "")), row.get("width"))
@@ -236,7 +249,8 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     native_inputs = {name: direction for name, (direction, _) in netlist.ports.items()
                      if direction in {"input", "inout"}}
     ports = {name: row["timing_class_sources"] for name, row in rows.items()
-             if row.get("timing_class") == "asynchronous"}
+             if row.get("timing_class") == "asynchronous"
+             and (chip_l9 is None or name in native_inputs)}
     if problem is None and rows and not rows.keys() & netlist.ports.keys():
         problem = "top port list has no ports in the native top"
     missing = ports.keys() - native_inputs.keys()
@@ -244,13 +258,17 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
         problem = (f"declared asynchronous ports absent as inputs from {netlist.top}: "
                    f"{', '.join(sorted(missing))}")
     ports = {name: sources for name, sources in ports.items() if name in native_inputs}
-    undeclared = [name for name, row in rows.items() if "timing_class" not in row
+    explicit_async = set(ports)
+    if chip_l9 is not None:
+        ports = {name: sources for name, sources in ports.items() if sources}
+    undeclared = [name for name, row in rows.items() if ("timing_class" not in row or name in incomplete_timing)
                   and _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
                   in {"input", "inout"}]
     return {"file": str(path) if path.is_file() else None, "ports": ports,
             "undeclared": undeclared, "problem": problem,
-            **({"classified": {name for name, row in rows.items()
-                                if name in native_inputs and row.get("timing_class")}}
+            **({"explicit_async": explicit_async,
+                "classified": {name for name, row in rows.items()
+                               if name in native_inputs and row.get("timing_class")}}
                if chip_l9 is not None else {})}
 
 
@@ -478,10 +496,15 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
     undeclared = [name for name in declared["undeclared"]
                   if not (name in netlist.ports and set(netlist.ports[name][1]) <= roots)]
     # A port the design declares asynchronous is checked whatever its name.
-    async_findings = {} if mode is not None else None
+    async_findings = {} if mode is not None or chip_l9 is not None else None
+    async_candidates = declared.get("explicit_async", declared["ports"])
     findings += native.judge(netlist, "async_input",
-                             lambda name: name in declared["ports"] or is_probable_async_port(name),
-                             calibrate=False, require_private_stage=implemented, metadata=async_findings)
+                             lambda name: name in async_candidates or is_probable_async_port(name),
+                             calibrate=False, require_private_stage=implemented, metadata=async_findings,
+                             unclassified=set(undeclared) if chip_l9 is not None else ())
+    sampled = sorted(async_findings.get("sampled_unclassified", ())) if chip_l9 is not None else []
+    if sampled and not declared["problem"]:
+        declared["problem"] = f"missing or incomplete timing class for sampled inputs: {', '.join(sampled)}"
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
     unresolved = [r for r in findings if r.get("rule") == "RESET_ROLE_UNRESOLVED"]
@@ -508,6 +531,8 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
                     "synchronisers": native.declared_async_input_synchronisers(
                         netlist, declared["ports"], rejected=rejected, pin_scope=pin_scope) if complete else [],
                     "rejected": rejected, "undeclared_timing_class": undeclared}
+    if chip_l9 is not None:
+        async_inputs["sampled_unclassified"] = sampled
     if declared["problem"]:
         if chip_l9 is not None:
             async_inputs["traversal_complete"] = False

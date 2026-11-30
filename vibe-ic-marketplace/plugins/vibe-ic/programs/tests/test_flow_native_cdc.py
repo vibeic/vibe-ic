@@ -564,7 +564,11 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
     "short_normalized", "foreign_register", "opaque_pad", "stale_package_copy", "missing_handoff",
     "stale_top_ports_alias", "stale_ports_alias", "stale_top_module_pins_alias",
-    "short_timing_record", "empty_timing_sources",
+    "short_timing_record", "empty_timing_sources", "missing_timing_class",
+    "unknown_timing_class", "short_timing_source", "async_without_source",
+    "duplicate_timing_source", "missing_timing_clock", "nan_timing_clock",
+    "unused_input_without_class", "unused_input_bad_record", "output_unused_record",
+    "unclassified_through_logic",
 ])
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch, damage, unsafe):
@@ -626,12 +630,35 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         else:
             authored["top_ports"] = authored["ports"] = authored["top_module_pins"] = rows[:-1]
         canonical.write_text(json.dumps(authored))
-    elif damage in {"short_timing_record", "empty_timing_sources"}:
+    elif damage in {"short_timing_record", "empty_timing_sources", "missing_timing_class",
+                    "unused_input_without_class", "unused_input_bad_record", "output_unused_record",
+                    "unclassified_through_logic"}:
         port = published["top_ports"][1]
         if damage == "short_timing_record":
             port.pop("timing_class")
-        else:
+        elif damage == "empty_timing_sources":
+            port.update(timing_class="synchronous", timing_class_sources=[])
+        elif damage == "unused_input_bad_record":
             port["timing_class_sources"] = []
+        elif damage == "output_unused_record":
+            published["top_ports"][2].update(timing_class="unused", timing_class_sources=[])
+        else:
+            port.pop("timing_class")
+            port.pop("timing_class_sources")
+        active = published
+    elif damage in {"unknown_timing_class", "short_timing_source", "async_without_source",
+                    "duplicate_timing_source", "missing_timing_clock", "nan_timing_clock"}:
+        port = published["top_ports"][1]
+        if damage == "async_without_source":
+            port["timing_class_sources"] = []
+        else:
+            port["timing_class"] = "unknown" if damage == "unknown_timing_class" else "synchronous"
+            if damage == "short_timing_source":
+                port["timing_class_sources"] = [{"file": "input/interface.md"}]
+            elif damage == "duplicate_timing_source":
+                port["timing_class_sources"] *= 2
+            elif damage == "nan_timing_clock":
+                port["timing_class_clock"] = float("nan")
         active = published
     elif damage in {"short", "missing_top", "duplicate_first", "duplicate_last", "wrong_top", "stale_width"}:
         if damage == "short":
@@ -667,10 +694,29 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
                             "wrong_top", "foreign", "stale_after_refusal", "missing_handoff"}:
         native_ports["external_async"] = {"direction": "input", "bits": [6]}
         cells["capture"] = flop(6, 4)
-    if damage in {"short_timing_record", "empty_timing_sources"}:
+    timing_record_cases = {
+        "short_timing_record", "empty_timing_sources", "missing_timing_class",
+        "unknown_timing_class", "short_timing_source", "duplicate_timing_source",
+        "missing_timing_clock", "nan_timing_clock", "unused_input_without_class",
+        "unused_input_bad_record", "output_unused_record", "unclassified_through_logic",
+    }
+    unchanged_zero = {
+        "none", "stale_package_copy", "missing_timing_clock", "nan_timing_clock",
+        "unused_input_without_class", "unused_input_bad_record", "output_unused_record",
+    }
+    if damage in timing_record_cases:
         native_ports["event"] = {"direction": "input", "bits": [6]}
         active["top_ports"].append({**timing, "name": "event"})
         cells["capture"] = flop(6 if unsafe else 2, 4)
+        if damage == "unclassified_through_logic":
+            cells["invert"] = {"type": "$_NOT_", "connections": {"A": [3], "Y": [7]},
+                               "port_directions": {"A": "input", "Y": "output"}}
+            cells["other"] = flop(7, 5)
+        elif damage not in unchanged_zero or damage in {"missing_timing_clock", "nan_timing_clock"}:
+            cells["other"] = flop(3, 5)
+    if damage == "async_without_source" and not unsafe:
+        cells["capture"] = flop(3, 5)
+        cells["other"] = flop(5, 4)
     if damage == "opaque_pad":
         cells["pad"] = {"type": "opaque_pad", "connections": {"PAD": [3], "Y": [7]},
                         "port_directions": {"PAD": "input", "Y": "output"}}
@@ -704,4 +750,10 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
                      chip_l9=active)
     assert commands_run == ["elaborate.ys", "normalize.ys"], result
     verdict = result["metrics"].get("new_unexplained_crossings")
-    assert verdict == (1 if unsafe else 0 if damage in {"none", "stale_package_copy"} else None), result
+    assert verdict == (1 if unsafe else 0 if damage in unchanged_zero else None), result
+    sampled = (timing_record_cases - unchanged_zero) | {"async_without_source"}
+    if damage in sampled | unchanged_zero:
+        report = next(Path(item) for item in result["reports"] if Path(item).name == "cdc.json")
+        cdc = json.loads(report.read_text())
+        assert cdc["async_input_synchronisers"]["sampled_unclassified"] == (
+            ["datum"] if damage in sampled else [])
