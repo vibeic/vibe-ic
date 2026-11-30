@@ -110,7 +110,9 @@ def noncurrent_section_lines(
     ]
     table_lines = {
         number
-        for start, end, _, _ in _pipe_tables(table_scan_lines)
+        for start, end, _, _ in _pipe_tables(
+            table_scan_lines, contiguous_body=exclude_container_continuations,
+        )
         for number in range(start + 1, end + 1)
     }
     levels = []
@@ -127,7 +129,7 @@ def noncurrent_section_lines(
         setext = _SETEXT_UNDERLINE.fullmatch(content) if paragraph else None
         heading = None
         if atx:
-            level, heading = len(atx[1]), atx[2]
+            level, heading = len(atx[1]), atx[2].rstrip(" \t")
         elif setext:
             level, heading = 1 if content.startswith("=") else 2, " ".join(paragraph)
         if heading:
@@ -174,12 +176,14 @@ def iter_pipe_tables(
     visible_lines = list(iter_visible_lines(
         text, exclude_container_continuations=exclude_container_continuations,
     ))
-    for _, _, headers, rows in _pipe_tables(visible_lines):
+    for _, _, headers, rows in _pipe_tables(
+        visible_lines, contiguous_body=exclude_container_continuations,
+    ):
         yield headers, rows
 
 
 def _pipe_tables(
-    lines: list[str],
+    lines: list[str], *, contiguous_body: bool = False,
 ) -> Iterator[tuple[int, int, list[str], list[tuple[int, str, list[str]]]]]:
     """Yield recognized table spans with zero-based, end-exclusive offsets."""
     index = 0
@@ -199,7 +203,7 @@ def _pipe_tables(
             cells = _pipe_cells(lines[index])
             if not cells:
                 break
-            if index + 1 < len(lines):
+            if not contiguous_body and index + 1 < len(lines):
                 next_cells = _pipe_cells(lines[index + 1])
                 if len(next_cells) == len(cells) and all(
                     _SEPARATOR_CELL.fullmatch(cell) for cell in next_cells

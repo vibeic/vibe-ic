@@ -517,3 +517,33 @@ def test_named_clock_table_after_list_blank_respects_indentation(tmp_path, inden
     l8 = _timing(tmp_path, f"- Historical example:\n\n{table}\n")
     expected = [] if indent else ["core_clk"]
     assert [clock["name"] for clock in l8.get("declared_clock_domains", [])] == expected
+
+
+@pytest.mark.parametrize("separator", ["", "\n"])
+def test_named_clock_table_requires_boundary_after_another_table(tmp_path, separator):
+    text = """| Signal | Direction | Description |
+| --- | --- | --- |
+| SAMPLE | input | strobe |
+""" + separator + """| Domain | Frequency |
+| --- | --- |
+| live_clk | 20 MHz |
+"""
+    l8 = _timing(tmp_path, text)
+    expected = ["live_clk"] if separator else []
+    assert [row["name"] for row in l8.get("declared_clock_domains", [])] == expected
+
+
+@pytest.mark.parametrize("continuation", [
+    "Paragraph begins here.\n    # Current timing",
+    "Current timing\n    ====",
+])
+def test_indented_paragraph_continuation_keeps_historical_clock_scope(tmp_path, continuation):
+    l8 = _timing(tmp_path, f"""## Historical example
+
+{continuation}
+
+| Domain | Frequency |
+| --- | --- |
+| old_clk | 20 MHz |
+""")
+    assert not l8.get("declared_clock_domains")
