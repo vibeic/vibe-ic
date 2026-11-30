@@ -367,7 +367,8 @@ def test_cocotb_gls_drives_declared_inputs_through_native_interconnect(tmp_path,
     ("insufficient", False), ("wrong_scope", False), ("bus", False),
     ("stopped_tail", False), ("deadline_tail", False), ("valid_tail", True),
     ("body_limit", False), ("multiline_limit", False), ("interrupted", False),
-    ("native_warning", False),
+    ("native_warning", False), ("truncated_after_cycles", False), ("stale_end", False),
+    ("missing_end", False), ("empty_end", False), ("nan_end", False), ("duplicate_end", False),
 ])
 def test_gls_clock_period_observation_keeps_native_trace_limits(tmp_path, case, qualified):
     from flow_native_verification import _observe_gls_clocks
@@ -403,7 +404,17 @@ def test_gls_clock_period_observation_keeps_native_trace_limits(tmp_path, case, 
     trace.write_text("$timescale 1ps $end\n$scope module flow_sdf_tb $end\n"
         f"$scope module {scope} $end\n$var wire {width} ! tick_pad $end\n"
         "$upscope $end\n$upscope $end\n$enddefinitions $end\n" + changes)
-    diagnostics = "VCD warning: skipping signal tick_pad" if case == "native_warning" else ""
+    end_tick = [line[1:] for line in changes.splitlines() if line.startswith("#")][-1]
+    diagnostics = f"VIBEIC_ACTIVITY_END_S={end_tick}e-12\n"
+    diagnostics = {
+        "native_warning": diagnostics + "VCD warning: skipping signal tick_pad",
+        "truncated_after_cycles": "VIBEIC_ACTIVITY_END_S=60000e-12\n",
+        "stale_end": "VIBEIC_ACTIVITY_END_S=51000e-12\n",
+        "missing_end": "",
+        "empty_end": "VIBEIC_ACTIVITY_END_S=\n",
+        "nan_end": "VIBEIC_ACTIVITY_END_S=NaN\n",
+        "duplicate_end": diagnostics * 2,
+    }.get(case, diagnostics)
     observed = _observe_gls_clocks(trace, {"tick_pad": 25.9e-9}, diagnostics)
     assert observed["qualified"] is qualified, observed
     assert "native VCD resolution" in observed["detail"]
