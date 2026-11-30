@@ -34,11 +34,17 @@ def _workload_power(stdout, *, core_scope, corner):
     opening = "\n" + _POWER_JSON_START + "\n"
     closing = "\n" + _POWER_JSON_END + "\n"
     display, marker, remainder = stdout.partition(opening)
-    payload, end, trailer = remainder.partition(closing)
-    framed = end and not {_POWER_JSON_START, _POWER_JSON_END}.intersection(trailer.splitlines())
-    prefix = r"CORE_WORKLOAD_ANNOTATIONS: " if core_scope else r"Annotated "
-    suffix = "" if core_scope else r" pin activit(?:y|ies)\."
-    counts = re.findall(r"^" + prefix + r"([^\n]*)" + suffix + r"$", display, re.M)
+    payload, end, _ = remainder.partition(closing)
+    frame_lines = [line for line in stdout.splitlines()
+                   if line.lstrip().startswith((_POWER_JSON_START, _POWER_JSON_END))]
+    framed = bool(end and frame_lines == [_POWER_JSON_START, _POWER_JSON_END])
+    if core_scope:
+        count_lines = re.findall(r"^[ \t]*CORE_WORKLOAD_ANNOTATIONS:[^\n]*$", stdout, re.M)
+        counts = re.findall(r"^CORE_WORKLOAD_ANNOTATIONS: ([0-9]+)$", display, re.M)
+        if len(count_lines) != 1:
+            counts = []
+    else:
+        counts = re.findall(r"^Annotated ([^\n]*) pin activit(?:y|ies)\.$", display, re.M)
     if counts == ["0"]:
         # A contradictory listing cannot qualify a pass, but its presence keeps
         # the numeric evidence available to the original bounds.

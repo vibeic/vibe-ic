@@ -134,7 +134,9 @@ def test_opensta_design_power_allows_native_output_after_json(tmp_path, native_p
     assert _grade_workload(tmp_path, stdout) == (status, total)
 
 
-@pytest.mark.parametrize("damage", ["missing", "truncated", "duplicate", "duplicated_frame"])
+@pytest.mark.parametrize("damage", [
+    "missing", "truncated", "duplicate", "duplicated_frame", "truncated_duplicate",
+])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_opensta_json_frame_damage_cannot_pass_or_hide_failure(tmp_path, native_power_report, damage, total, status):
     display, payload = native_power_report(total)
@@ -146,6 +148,8 @@ def test_opensta_json_frame_damage_cannot_pass_or_hide_failure(tmp_path, native_
         stdout = stdout[:-8]
     elif damage == "duplicate":
         stdout += closing
+    elif damage == "truncated_duplicate":
+        stdout += "  " + closing.rstrip()
     else:
         stdout += _design_power_output("", native_power_report(0.001)[1])
     assert _grade_workload(tmp_path, stdout) == (status, total)
@@ -233,6 +237,7 @@ def test_conflicting_opensta_totals_keep_each_original_bound(
 @pytest.mark.parametrize("report", [
     "", "CORE_WORKLOAD_ANNOTATIONS: \n", "CORE_WORKLOAD_ANNOTATIONS: NaN\n",
     "CORE_WORKLOAD_ANNOTATIONS: 1.\n", "CORE_WORKLOAD_ANNOTATIONS: 1\n" * 2,
+    "CORE_WORKLOAD_ANNOTATIONS: 1\n  CORE_WORKLOAD_ANNOTATIONS:\n",
     "input   1\n user other_instance/a\n", "input   1\n user stale_project/a\n",
 ])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
