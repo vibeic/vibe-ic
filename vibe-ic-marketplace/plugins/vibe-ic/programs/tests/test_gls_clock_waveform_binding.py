@@ -1,6 +1,7 @@
 """Native DUT-port clock observation preserves procedural stimulus."""
 import json
 import gzip
+from pathlib import Path
 import shutil
 
 import pytest
@@ -68,8 +69,12 @@ def test_completed_probe_activity_replaces_only_unused_later_dumps(tmp_path, pro
     ('other_module_valid', 'PASS', 24),
     ('literal', 'PASS', 24),
     ('too_few_edges', 'NOT_MEASURED', 24),
+    ('off_edge_finish', 'PASS', 24),
+    ('truncated_trace', 'NOT_MEASURED', 24),
+    ('truncated_trace_with_failure', 'FAIL', 24),
 ])
-def test_native_procedural_clock_is_measured_at_dut_port(tmp_path, case, expected, period, dump_activity):
+def test_native_procedural_clock_is_measured_at_dut_port(
+        tmp_path, monkeypatch, case, expected, period, dump_activity):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
         pytest.skip('Native Icarus is required')
     project, directory = tmp_path / 'project', tmp_path / 'run'
@@ -104,6 +109,23 @@ endmodule
     generator = 'task cycle; begin #STEP; pulse=1; #STEP; pulse=0; end endtask\n'
     count = 1 if case == 'too_few_edges' else 4
     driver = f'initial begin repeat({count}) cycle; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
+    if case == 'off_edge_finish':
+        driver = driver.replace('$finish;', '#1; $finish;')
+    if case == 'truncated_trace_with_failure':
+        driver = driver.replace('pass=1/1', 'pass=0/1')
+    if case.startswith('truncated_trace'):
+        run = Commands.run
+
+        def truncate_trace(commands, argv, cwd=None, **kwargs):
+            result = run(commands, argv, cwd=cwd, **kwargs)
+            if argv[0] == 'vvp' and '-sdf-info' in argv:
+                trace = Path(cwd) / 'flow_clocks.vcd'
+                prefix, separator, _ = trace.read_text().partition('#84000\n')
+                assert separator
+                trace.write_text(prefix)
+            return result
+
+        monkeypatch.setattr(Commands, 'run', truncate_trace)
     if case.startswith('asymmetric'):
         declarations += f'localparam integer LOW={low}, HIGH={high};\n'
         generator = 'task cycle; begin #LOW; pulse=1; #HIGH; pulse=0; end endtask\n'
@@ -164,6 +186,8 @@ endmodule
             assert observed['clocks']['clock_port']['fall_periods'] >= 1
         if case in {'asymmetric_wrong', 'startup_wrong', 'other_module_parameter'}:
             assert 'observed' in observed['detail'] and 'ticks' in observed['detail'], observed
+        if case.startswith('truncated_trace'):
+            assert 'does not end at the simulator completion time' in observed['detail']
     else:
         assert 'always #12 pulse=~pulse;' in prepared
     if case == 'shared_payload_wrong_dut':

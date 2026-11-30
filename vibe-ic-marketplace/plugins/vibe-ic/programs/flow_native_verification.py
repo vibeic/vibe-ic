@@ -1195,8 +1195,7 @@ def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None,
     from ate_pattern_gen import vcd_header, vcd_changes
 
     limit = ("Period observation at native VCD resolution; same-slot glitches suppressed "
-             "by the VCD writer are unobservable. End coverage relies on the native Icarus "
-             "writer's final simulation timestamp and does not establish coverage of externally truncated traces.")
+             "by the VCD writer are unobservable.")
     result = {"qualified": False, "scope": scope, "clocks": {}}
     try:
         if re.search(r"VCD\s+(?:warning|error)|(?:warning|error):[^\n]*dump\s*file", diagnostics, re.I):
@@ -1273,7 +1272,16 @@ def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None,
         result["end_tick"] = final_timestamp
 
         windows = [(0, final_timestamp, False)]
-        if results_xml is not None:
+        if results_xml is None:
+            from sim_activity_dump import completion_record
+
+            end_s = completion_record(diagnostics)["simulation_end_s"]
+            if end_s is None:
+                raise ValueError("The native simulator did not report a unique completion time.")
+            end_tick = int((Decimal(end_s) / tick).to_integral_value(rounding=ROUND_HALF_EVEN))
+            if final_timestamp != end_tick:
+                raise ValueError("The native clock trace does not end at the simulator completion time.")
+        else:
             from xml.etree import ElementTree
             from _sim_results_bridge import parse_junit
             try:
@@ -1975,7 +1983,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 probe = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
                          f'  $dumpvars({depth}, {targets});\nend\n'
                          + ('final $display("VIBEIC_ACTIVITY_END_S=%.17g", $realtime / 1s);\n'
-                            if dump_activity else ''))
+                            if dump_activity or observe_clock_trace else ''))
                 header = r"(?m)^(\s*module\s+" + re.escape(module[1]) + r"\b[^;]*;)"
                 tb_text = re.sub(header, lambda match: match[0] + probe, tb_text, count=1)
             injected.write_text(tb_text if not arm.owns_timing else native.inject_sdf_annotation(
