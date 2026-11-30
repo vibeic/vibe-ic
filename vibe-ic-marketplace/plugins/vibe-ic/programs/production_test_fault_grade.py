@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -505,6 +506,200 @@ def _program_end_inputs(walk_body, table_path, rows):
         if last is not None:
             statements.append(f"{pin}=1'b{last - 1}; ")
     return "".join(statements)
+
+
+def _serial_control_ranges(native, controls, shift_value, times, rows, jobs):
+    """Plan owned serial row ranges with two full loads before each restart.
+
+    The preceding chunk also plays the first owned load of the next chunk:
+    that load shifts out the second warm-up capture.
+    """
+    from bisect import bisect_left
+
+    import serial_scan_stil
+
+    if len(native.get("scan_chains", ())) != 1:
+        return []
+    chain = native["scan_chains"][0]
+    if not chain["cells"] or list(map(_name, chain["clocks"])) != [controls["clock"]]:
+        return []
+    roles = {_name(signal["name"]): signal["role"] for signal in native["signals"]}
+    clock, enable = controls["clock"], controls["scan_enable"]
+    scan_in, scan_out = controls["scan_in"], controls["scan_out"]
+    if (roles.get(scan_in) != "In" or roles.get(scan_out) != "Out"
+            or _name(chain["scan_in"]) != scan_in or _name(chain["scan_out"]) != scan_out):
+        return []
+    active = "U" if shift_value else "D"
+    inputs = {pin for pin, role in roles.items() if role == "In"}
+    level, driven = {}, set()
+    starts, unload_ends, full_loads, unload_checks = [0], {}, {}, {}
+    shifting, shifts, checks = None, 0, 0
+    group = 0
+    for start, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for _, pin, action, _ in events:
+            if pin == clock and action == "U":
+                shift = level.get(enable) == active
+                if shift and shifting is False:
+                    starts.append(bisect_left(times, int(start * 1000)))
+                    group += 1
+                    shifts, checks, driven = 0, 0, set()
+                elif not shift and shifting:
+                    unload_ends[group] = bisect_left(times, int(start * 1000))
+                    full_loads[group] = shifts >= len(chain["cells"]) and driven == inputs
+                    unload_checks[group] = checks
+                if shift and scan_in in level:
+                    shifts += 1
+                shifting = shift
+            if pin in inputs and action in ("D", "U"):
+                level[pin] = action
+                driven.add(pin)
+            elif pin == scan_out and action in ("L", "H"):
+                checks += 1
+    # The final group only unloads, without launching another capture.
+    patterns = len(starts) - 1
+    if not shifting or patterns < 4 or starts[-1] >= rows:
+        return []
+    jobs = min(jobs, patterns // 2)
+    cuts = [index * patterns // jobs for index in range(jobs + 1)]
+    result = []
+    for left, right in zip(cuts, cuts[1:]):
+        if left and not (full_loads.get(left - 2) and full_loads.get(left - 1)
+                         and unload_checks.get(left, 0) >= len(chain["cells"])):
+            return []
+        tail = right == patterns
+        end = rows if tail else starts[right]
+        stop = rows if tail else unload_ends[right]
+        begin, compare = starts[max(0, left - 2)], starts[max(0, left - 1)]
+        if not begin <= compare <= starts[left] < end <= stop:
+            return []
+        result.append((begin, compare, starts[left], end, stop))
+    return result
+
+
+def _serial_chunk_bench(source, rows, table_rows, capacity, directory, tables):
+    """Use the original serial walk and readback with local replay tables."""
+    original = directory / "events.hex"
+    source = re.sub(r"(reg \[\d+:0\] (?:events|waits) \[0:)\d+(\];)",
+                    rf"\g<1>{capacity - 1}\2", source)
+    source = source.replace("integer checks=0", """integer control_id, lo, hi, owned_lo, owned_hi;
+integer head_lo, head_hi, tail_lo;
+reg [63:0] control_epoch;
+reg [8*1024-1:0] event_path, wait_path;
+integer checks=0""", 1)
+    source = source.replace("events[row]", "events[row-lo]").replace("waits[row]", "waits[row-lo]")
+    source = source.replace(f'$readmemh("{original}", events);\n$readmemh("{original.with_suffix(".waits")}", waits);',
+        f'''if (!$value$plusargs("CONTROL_ID=%d", control_id)
+             || !$value$plusargs("CONTROL_LO=%d", lo) || !$value$plusargs("CONTROL_HI=%d", hi)
+             || !$value$plusargs("OWNED_LO=%d", owned_lo) || !$value$plusargs("OWNED_HI=%d", owned_hi)
+             || !$value$plusargs("HEAD_LO=%d", head_lo) || !$value$plusargs("HEAD_HI=%d", head_hi)
+             || !$value$plusargs("TAIL_LO=%d", tail_lo) || !$value$plusargs("CONTROL_EPOCH=%d", control_epoch))
+             $fatal(1, "Missing serial control range");
+        $sformat(event_path, "{tables}/%0d.hex", control_id);
+        $sformat(wait_path, "{tables}/%0d.waits", control_id);
+        $readmemh(event_path, events, 0, (owned_hi == {rows} ? {table_rows} : hi)-lo-1);
+        $readmemh(wait_path, waits, 0, (owned_hi == {rows} ? {table_rows} : hi)-lo-1);
+        if (control_epoch) #(control_epoch / 1000.0);''', 1)
+    source = source.replace(f"walk(0, {rows}, fault >= 0);", "walk(lo, hi, 0);", 1)
+    source = source.replace("if (fault < 0) begin\n", f"if (fault < 0 && owned_hi == {rows}) begin\n", 1)
+    return source.replace("begin if (!quiet) begin checks=checks+1;", f'''begin
+    if (!quiet && ((at >= head_lo && at < head_hi) || (at >= tail_lo && at < hi)))
+        $display("SERIAL_OVERLAP %0d %0d %b %b", at, pin, expected, actual);
+    if (!quiet && at >= owned_lo && (at < owned_hi || owned_hi == {rows})) begin checks=checks+1;''', 1)
+
+
+def _serial_chunk_tables(directory, tables, index, begin, end):
+    for extension in ("hex", "waits"):
+        table = directory / f"events.{extension}"
+        with table.open("rb") as original:
+            width = len(original.readline())
+            original.seek(begin * width)
+            with (tables / f"{index}.{extension}").open("wb") as local:
+                remaining = (end - begin) * width
+                while remaining:
+                    block = original.read(min(remaining, 1024 * 1024))
+                    if not block:
+                        raise ValueError(f"Short serial control table: {table.name}")
+                    local.write(block)
+                    remaining -= len(block)
+
+
+def _merge_serial_controls(parts, ranges):
+    """Reduce native owned counts only after both sides of each overlap agree."""
+    if (ranges[0][2] != 0 or any(left[3] != right[2] for left, right in zip(ranges, ranges[1:]))):
+        return None, "owned serial row ranges are not contiguous"
+    checks = 0
+    preceding = None
+    for index, ((record, overlap), (_, compare, _, _, stop)) in enumerate(zip(parts, ranges, strict=True)):
+        if record[1:4] != ("0", "0", "0") or int(record[4]) != stop or int(record[6]):
+            return None, f"chunk {index} reported a mismatch or an incomplete walk"
+        if index:
+            head = [strobe for row, strobe in overlap if compare <= row < ranges[index - 1][4]]
+            if not head or head != preceding:
+                return None, f"chunk {index} differs in the second warm-up or its unload"
+        if index + 1 < len(ranges):
+            preceding = [strobe for row, strobe in overlap if ranges[index + 1][1] <= row < stop]
+        checks += int(record[5])
+    return ("-1", "0", "0", "0", str(ranges[-1][3]), str(checks), "0"), ""
+
+
+def _chunked_serial_control(source, facts, ranges, directory, flags, netlist, models, iverilog, vvp, plusargs):
+    with tempfile.TemporaryDirectory(prefix="serial_control_", dir=directory) as tables:
+        return _run_serial_controls(source, facts, ranges, directory, Path(tables), flags, netlist, models,
+                                    iverilog, vvp, plusargs)
+
+
+def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlist, models, iverilog, vvp, plusargs):
+    rows, table_rows = facts["rows"], len(facts["times_ps"])
+    capacity = max((table_rows if end == rows else stop) - start for start, _, _, end, stop in ranges)
+    source = _serial_chunk_bench(source, rows, table_rows, capacity, directory, tables)
+    tb = directory / "serial_control_tb.v"
+    binary = tables / "serial_control.vvp"
+    tb.write_text(source)
+    built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
+                            str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
+    (directory / "compile_serial_control.log").write_text(built.stdout + built.stderr)
+    if built.returncode:
+        return None, "chunked serial control did not compile"
+    finish = re.compile(re.escape(f"{tb}:{source.splitlines().index('$finish;') + 1}")
+                        + r": \$finish called at [0-9]+ \([^()]+\)")
+
+    def run(item):
+        index, (start, compare, owned, end, stop) = item
+        _serial_chunk_tables(directory, tables, index, start, table_rows if end == rows else stop)
+        head_end = ranges[index - 1][4] if index else 0
+        tail = ranges[index + 1][1] if index + 1 < len(ranges) else stop
+        epoch = facts["times_ps"][start - 1] if start else 0
+        command = [vvp, "-n", str(binary), *plusargs, "+FIRST=-1", "+LAST=-1", f"+CONTROL_EPOCH={epoch}",
+                   f"+CONTROL_ID={index}", f"+CONTROL_LO={start}", f"+CONTROL_HI={stop}",
+                   f"+OWNED_LO={owned}", f"+OWNED_HI={end}", f"+HEAD_LO={compare}",
+                   f"+HEAD_HI={head_end}", f"+TAIL_LO={tail}"]
+        process = subprocess.run(command, capture_output=True, text=True)
+        transcript = process.stdout + process.stderr
+        (directory / f"serial_control_{index}.log").write_text(transcript)
+        records = _completed_vvp_records(process, (-1, -1), finish)
+        if not records or any(line.startswith("Timing violation:") for line in transcript.splitlines()):
+            return None
+        overlap = [(int(match[1]), match[0]) for match in re.finditer(
+            r"^SERIAL_OVERLAP (\d+) \d+ [01] [01xz]$", transcript, re.M)]
+        return records[0], overlap
+
+    with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+        parts = list(pool.map(run, enumerate(ranges)))
+    if any(part is None for part in parts):
+        return None, "a chunk had an incomplete Icarus transcript or a timing violation"
+    record, issue = _merge_serial_controls(parts, ranges)
+    if record and int(record[5]):
+        # The canonical log keeps the native annotation diagnostics. The
+        # original golden record fields are reduced from the owned portions.
+        log = (directory / "serial_control_0.log").read_text()
+        log = re.sub(r"^SERIAL_OVERLAP .*\n", "", log, flags=re.M)
+        log = re.sub(r"^FAULT_GRADE .*", "FAULT_GRADE " + " ".join(record), log, flags=re.M)
+        log = re.sub(r"^STIL_TIMED_REPLAY .*", f"STIL_TIMED_REPLAY rows={table_rows} checks={record[5]} errors=0",
+                     log, flags=re.M)
+        log = re.sub(r"^ORACLE_TB_DONE .*", f"ORACLE_TB_DONE pass={record[5]}/{record[5]}", log, flags=re.M)
+        (directory / "vvp_-1_-1.log").write_text(log)
+        return record, ""
+    return None, issue or "the chunks reported no owned compares"
 
 
 def scan_load_sets_all_state(netlist_text, top, logic, native, model_texts=()):
@@ -1430,7 +1625,31 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             return report
     has_scan = bool(native.get("scan_chains"))
     mode = {"mode": "serial", "why": "the serial program grades every fault"}
-    if parallel_scan and not fresh and not golden_only:
+    preparing_parallel = parallel_scan and not fresh and not golden_only
+    serial_jobs = jobs - bool(preparing_parallel)
+    serial_ranges = []
+    if (sdf and parallel_scan and not fresh and not warm_up and serial_jobs > 1
+            and facts["preload_cycles"] and all(port["direction"] != "inout" for port in ports)):
+        try:
+            serial_ranges = _serial_control_ranges(native, parallel_scan["controls"], parallel_scan["shift_value"],
+                                                   facts["times_ps"], facts["rows"], serial_jobs)
+        except (ValueError, KeyError) as exc:
+            report["serial_control_fallback"] = str(exc)
+
+    def run_serial_control():
+        if len(serial_ranges) > 1:
+            try:
+                record, issue = _chunked_serial_control(
+                    serial_source, facts, serial_ranges, directory, flags, netlist, models, iverilog, vvp, plusargs)
+            except (OSError, ValueError) as exc:
+                record, issue = None, str(exc)
+            if record:
+                report["serial_control_chunks"] = len(serial_ranges)
+                return 0, [record]
+            report["serial_control_fallback"] = issue
+        return run((-1, -1), bench_run)
+
+    if preparing_parallel:
         parallel_run = bench_run.copy()
 
         def prepare_parallel():
@@ -1444,12 +1663,12 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if jobs > 1:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(prepare_parallel)
-                golden_exit, golden = run((-1, -1), bench_run)
+                golden_exit, golden = run_serial_control()
         else:
-            golden_exit, golden = run((-1, -1), bench_run)
+            golden_exit, golden = run_serial_control()
     else:
         del native
-        golden_exit, golden = run((-1, -1), bench_run)
+        golden_exit, golden = run_serial_control()
     log = (directory / "vvp_-1_-1.log").read_text()
     annotation_issue = ""
     if sdf:
