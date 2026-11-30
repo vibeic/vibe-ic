@@ -204,7 +204,8 @@ class GlitchShards:
 
         glitch.settle(pending, **prepared["settings"], folder=output / "decks", run=deck_run,
                       seconds=glitch.SIMULATION_SECONDS, workers=workers,
-                      prepared_views=self._views(analysed, key), collect_records=collect)
+                      prepared_views=self._views(analysed, key), collect_records=collect,
+                      batch_candidates=True)
 
 
 def main():

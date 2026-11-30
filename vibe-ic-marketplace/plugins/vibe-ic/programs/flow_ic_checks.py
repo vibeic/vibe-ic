@@ -498,7 +498,8 @@ class GlitchNoise(Step):
             def simulate(cases, **options):
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
-                    seconds=glitch.SIMULATION_SECONDS, workers=decks, **options)
+                    seconds=glitch.SIMULATION_SECONDS, workers=decks,
+                    batch_candidates=deck_cache is None, **options)
 
             if shards is None:
                 result = simulate(selected, on_settled=on_settled)

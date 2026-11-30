@@ -24,12 +24,16 @@ limit of ours.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 import gzip
 import heapq
 import itertools
 import json
 import math
+import os
 import re
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -1582,6 +1586,126 @@ def _read_wrdata(wave, width, native_count, start, end, *, rows=None):
     return rows
 
 
+_BATCH_PROBE_READY = "vibeic_candidate_probe_complete"
+_BATCH_PWL = re.compile(r"(v\w* \S+ \S+) PWL\(([^)]+)\)", re.I)
+_BATCH_ERROR = re.compile(r"^\s*(?:error|fatal)\b|\btran simulation\(s\) aborted\b", re.I | re.M)
+
+
+def _alter_pwl(probe, aligned):
+    probe_lines, aligned_lines = probe.splitlines(), aligned.splitlines()
+    if len(probe_lines) != len(aligned_lines):
+        return None
+    commands = []
+    for old, new in zip(probe_lines, aligned_lines):
+        if old == new:
+            continue
+        before, after = _BATCH_PWL.fullmatch(old), _BATCH_PWL.fullmatch(new)
+        if not before or not after or before[1] != after[1]:
+            return None
+        original, shifted = before[2].split(), after[2].split()
+        if (len(original) != len(shifted) or original[:2] != shifted[:2]
+                or original[1::2] != shifted[1::2]):
+            return None
+        commands.append(f"alter @{after[1].split()[0].lower()}[pwl] = [ {after[2]} ]")
+    return commands
+
+
+class _CandidateBatch:
+    def __init__(self, run):
+        self.run = run
+        self.process = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.finish()
+
+    def finish(self, commands=""):
+        from _watchdog import _default_kill
+
+        process = self.process
+        if process is None:
+            return None
+        self.process = None
+        try:
+            if process.poll() is None:
+                process.stdin.write("*ng_script\n" + commands)
+                process.stdin.close()
+            output = process.stdout.read()
+            self.log.write(output)
+            return subprocess.CompletedProcess(process.args, process.wait(), output, "")
+        except OSError:
+            return None
+        finally:
+            if process.poll() is None:
+                _default_kill(process, "candidate batch cleanup")
+            self.watcher.join()
+            with suppress(BrokenPipeError):
+                process.stdin.close()
+            process.stdout.close()
+            self.log.close()
+
+    def start(self, path, header, control, cwd):
+        import _progress_run
+        from _watchdog import ProgressMeter, _default_kill, host_tree_progress, supervise
+
+        script = path.with_name("probe_aligned.sp")
+        script.write_text(f"{header}\n.control\n{control}echo {_BATCH_PROBE_READY}\n"
+                          "source /dev/stdin\n.endc\n.end\n")
+        self.log = path.with_name("candidate_batch.log").open("w")
+        try:
+            process = subprocess.Popen(["stdbuf", "-oL", "-eL", "ngspice", "-b", script],
+                                       cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        except OSError:
+            self.log.close()
+            return None
+        self.process = process
+        self.header = header
+        meter = ProgressMeter(size_fn=lambda: os.fstat(self.log.fileno()).st_size,
+                              cpu_fn=lambda: host_tree_progress(process.pid))
+        looks = _progress_run.DEFAULT_STALL_LOOKS
+        poll = max(min(_progress_run._poll_interval(),
+                       (_progress_run.outer_stall_window_s() or 0) * _progress_run._INNER_SHARE / looks
+                       or _progress_run._poll_interval()),
+                   _progress_run.spawn_floor_s() * 2)
+        self.watcher = threading.Thread(target=supervise, args=(process, meter.sample, _default_kill),
+                                        kwargs={"poll_s": poll, "stall_grace_s": looks * poll,
+                                                "hard_ceiling_s": _progress_run.HARD_CEILING_S})
+        self.watcher.start()
+        lines = []
+        for line in process.stdout:
+            self.log.write(line)
+            self.log.flush()
+            if line.strip() == _BATCH_PROBE_READY:
+                output = "".join(lines)
+                if not _BATCH_ERROR.search(output):
+                    return subprocess.CompletedProcess(process.args, 0, output, "")
+                break
+            lines.append(line)
+        self.finish()
+        return None
+
+    def __call__(self, argv, cwd):
+        path = Path(argv[-1])
+        if path.name in ("probe.sp", "aligned.sp"):
+            header, _, control = path.read_text().partition("\n.control\n")
+            control, _, _ = control.partition(".endc")
+            if path.name == "probe.sp":
+                if result := self.start(path, header, control, cwd):
+                    return result
+            elif self.process is not None:
+                if edits := _alter_pwl(self.header, header):
+                    commands = "destroy $curplot\n" + "\n".join(edits) + "\n" + control
+                    result = self.finish(commands)
+                    if result and not result.returncode and not _BATCH_ERROR.search(result.stdout):
+                        return result
+        self.finish()
+        path.with_suffix(".txt").unlink(missing_ok=True)
+        return self.run(argv, cwd)
+
+
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                   slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
@@ -2778,7 +2902,8 @@ def reference_decides(case, result, base_error_v):
 
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
-           two_stage=None, on_settled=None, prepared_views=None, collect_records=None):
+           two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
+           batch_candidates=False):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2832,14 +2957,27 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 timing["ngspice"] += time.monotonic() - began
         spent = []
         if two_stage:
-            def candidate(model_path):
+            def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
-                                     folder / f"deck_{number:04d}" / "candidate", run, place, slews,
+                                     folder / f"deck_{number:04d}" / "candidate", candidate_run, place, slews,
                                      timing=timing, numerics=two_stage)
 
             candidate_models = Path(place) / "candidate_models.sp"
             if candidate_models.is_file():
-                trial = candidate(candidate_models)
+                if batch_candidates and seconds is None:
+                    with _CandidateBatch(execute) as batch:
+                        def run_batch(argv, cwd):
+                            began = time.monotonic()
+                            try:
+                                return batch(argv, cwd)
+                            finally:
+                                timing["ngspice"] += time.monotonic() - began
+
+                        trial = candidate(candidate_models, run_batch)
+                    if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
+                        trial = candidate(candidate_models)
+                else:
+                    trial = candidate(candidate_models)
                 if trial.get("error") or any(attempt["retry"] for attempt in trial.get("passes", ())):
                     trial = candidate(models_path)
             else:
