@@ -43771,11 +43771,14 @@ def _declared_timing_rows(extracted):
         for raw in context.splitlines(keepends=True):
             offsets.append(position)
             position += len(raw)
-        for header_line, raw_headers, rows in iter_pipe_table_blocks(
+        previous_table_end = 0
+        for header_line, last_line, raw_headers, rows in iter_pipe_table_blocks(
             text, exclude_container_continuations=True,
         ):
+            leadin = context[offsets[previous_table_end]:offsets[header_line - 1]]
+            previous_table_end = last_line
             if header_line in excluded_lines or not _issue3234_position_is_current(
-                context, offsets[header_line - 1],
+                leadin, len(leadin),
             ):
                 continue
             headers = [typed_cell(cell).lower() for cell in raw_headers]

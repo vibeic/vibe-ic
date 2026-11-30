@@ -549,15 +549,28 @@ def test_indented_paragraph_continuation_keeps_historical_clock_scope(tmp_path, 
     assert not l8.get("declared_clock_domains")
 
 
-def test_named_clock_table_respects_example_leadin(tmp_path):
-    l8 = _timing(tmp_path, """## Timing
+@pytest.mark.parametrize("table_gap", ["\n", "\n\n"])
+def test_named_clock_table_respects_example_leadin(tmp_path, table_gap):
+    l8 = _timing(tmp_path, f"""## Timing
 
-For example, an earlier design used the following clocks.
-
-| Domain | Frequency |
+For example, an earlier design used the following clocks.{table_gap}| Domain | Frequency |
 | --- | --- |
 | old_clk | 20 MHz |
 | sample_clk | 30 MHz |
+
+| Domain | Frequency |
+| --- | --- |
+| live_clk | 25 MHz |
+""")
+    assert [row["name"] for row in l8["declared_clock_domains"]] == ["live_clk"]
+
+
+def test_preceding_table_header_is_not_an_example_leadin(tmp_path):
+    l8 = _timing(tmp_path, """## Timing
+
+Example | Value
+--- | ---
+old | placeholder
 
 | Domain | Frequency |
 | --- | --- |
