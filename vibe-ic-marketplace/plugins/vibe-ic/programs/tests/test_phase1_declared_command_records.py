@@ -103,6 +103,7 @@ def test_request_record_supplies_no_payload_or_crc_contract(tmp_path, notes):
     "Request length must not exceed 0x01 bytes.",
     "The Request length must not exceed 0x01 bytes.",
     "Request length maximum 0x01 bytes.",
+    "Request length <= 0x01 bytes.",
 ])
 def test_declared_request_length_cannot_exceed_explicit_ceiling(tmp_path, bound):
     text = "## Command Table\n0x21 TAKE_SAMPLE\n\n"

@@ -27416,6 +27416,7 @@ def gen_l3_cmd_protocol(project: Path,
     # Chip-AGNOSTIC: pure structural gate + comparator-keyword tighten.
     addr_max: Optional[str] = None
     len_max: Optional[str] = None
+    legacy_request_limit = None
     if _v1_6_371_l3_addr_len_eligible(opcodes, l2):
         for fname, text in extracted.items():
             if addr_max and len_max:
@@ -27428,6 +27429,13 @@ def gen_l3_cmd_protocol(project: Path,
                 break
             for m in _V1_6_371_RE_LEN_MAX.finditer(text):
                 len_max = "0x" + m.group(1).upper()
+                if request_rows:
+                    line = text.count("\n", 0, m.start(1)) + 1
+                    legacy_request_limit = {
+                        "evidence": f"input/docs/{fname}:line {line}",
+                        "quote": text.split("\n")[line - 1],
+                        "maximum_rx_len": int(len_max, 16),
+                    }
                 evidence.setdefault(f"input/docs/{fname}", []).append({
                     "literal": m.group(0)[:80],
                     "label": "len_max (extracted, v1.6.371 max-token)"})
@@ -27496,6 +27504,13 @@ def gen_l3_cmd_protocol(project: Path,
                         _m = _V1_6_371_RE_LEN_MAX.search(_dtext)
                         if _m:
                             len_max = "0x" + _m.group(1).upper()
+                            if request_rows:
+                                line = _dtext.count("\n", 0, _m.start(1)) + 1
+                                legacy_request_limit = {
+                                    "evidence": f"{_rel}:line {line}",
+                                    "quote": _dtext.split("\n")[line - 1],
+                                    "maximum_rx_len": int(len_max, 16),
+                                }
                             evidence.setdefault(_rel, []).append({
                                 "literal": _m.group(0)[:80],
                                 "label": "len_max (extracted, "
@@ -27623,7 +27638,9 @@ def gen_l3_cmd_protocol(project: Path,
             new_op["len_max"] = len_max
         enriched_opcodes.append(new_op)
 
-    request_limits = _command_request_limits(extracted) if request_rows else ()
+    request_limits = _command_request_limits(extracted) if request_rows else []
+    if legacy_request_limit is not None and legacy_request_limit not in request_limits:
+        request_limits.append(legacy_request_limit)
     command_requests, command_conflicts = _merge_command_requests(
         enriched_opcodes, request_rows, request_limits,
     )
