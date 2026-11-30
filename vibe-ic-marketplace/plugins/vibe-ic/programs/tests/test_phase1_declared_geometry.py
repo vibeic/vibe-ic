@@ -474,3 +474,73 @@ def test_review_r2_setext_history_does_not_supply_memory():
             "| Buffer | Geometry |\n|---|---|\n| LIVE | 64 x 8 bits |")
     rows = producer._merge_named_memory_geometry([], {"spec.md": text})
     assert [row["name"] for row in rows] == ["LIVE"]
+
+
+@pytest.mark.parametrize(("header", "row"), [
+    ("Rail | Nominal", "*VIO* | 1.8 V"),
+    ("Rail | Nominal", "VIO | 1.8 V +/- 0.1 V"),
+    ("Item | Value (V)", "VIO | 1.8 V"),
+    ("Rail | Nominal | Voltage | Return | Ground", "VIO | 1.8 V | 01.8 V | VSSA | VSSA"),
+])
+def test_review_r3_retains_main_nominal(tmp_path, header, row):
+    separator = " | ".join("---" for _ in header.split("|"))
+    (tmp_path / "spec.md").write_text(f"## Supplies\n\n| {header} |\n| {separator} |\n| {row} |")
+    claim, = rails.derive(tmp_path, ["*.md"])["rails"]
+    assert claim["rail"] == "VIO"
+    assert claim["voltage_v"] == 1.8
+    if "Ground" in header:
+        conflict, = claim["ground_conflicts"]
+        assert conflict["competing_cells"]["return"] == [("Return", "VSSA"), ("Ground", "VSSA")]
+
+
+@pytest.mark.parametrize("heading", ["## Historical design example", "Historical design example\n-------------------------"])
+def test_review_r3_historical_absolute_supply_cannot_conflict(tmp_path, heading):
+    table = "| Rail | Nominal |\n|---|---|\n"
+    (tmp_path / "a.md").write_text("## Supplies\n\n" + table + "| VIO | VBASE - 2 V |")
+    (tmp_path / "b.md").write_text(heading + "\n\n" + table + "| VIO | 5 V |")
+    claim, = rails.derive(tmp_path, ["*.md"])["rails"]
+    assert claim["voltage_expression"] == "VBASE - 2 V"
+    assert "voltage_conflicts" not in claim
+
+
+def test_review_r3_signal_only_is_not_supply(tmp_path):
+    (tmp_path / "spec.md").write_text(
+        "## Supplies\n\n| Rail | Nominal |\n|---|---|\n"
+        "| VIO (signal only) | 1.8 V |\n| AUX | na |\n| DUMMY | na |")
+    assert not rails.derive(tmp_path, ["*.md"])["rails"]
+
+
+@pytest.mark.parametrize("single_first", [True, False])
+def test_review_r3_return_conflict_includes_single_claim(tmp_path, single_first):
+    single = "| Rail | Nominal | Return |\n|---|---|---|\n| VIO | 1.8 V | VSSA |"
+    competing = ("| Rail | Nominal | Return | Ground |\n|---|---|---|---|\n"
+                 "| VIO | 1.8 V | VSSB | VSSC |")
+    for name, table in zip(("a.md", "b.md"), (single, competing) if single_first else (competing, single)):
+        (tmp_path / name).write_text(table)
+    claim, = rails.derive(tmp_path, ["*.md"])["rails"]
+    assert claim["voltage_v"] == 1.8 and "ground_net" not in claim
+    assert {item["ground_net"] for item in claim["ground_conflicts"] if "ground_net" in item} == {"VSSA"}
+    assert {item["evidence"]["file"] for item in claim["ground_conflicts"]} == {"a.md", "b.md"}
+
+
+def test_review_r3_same_name_memory_columns_keep_both_types():
+    row, = producer._merge_named_memory_geometry([], {
+        "spec.md": "| ROM | FIFO | Geometry |\n|---|---|---|\n| BANK | BANK | 64 x 8 bits |",
+    })
+    assert row["geometry_status"] == "SOURCE_CONFLICT"
+    assert row["type"] is None and row["kind"] is None
+    assert {claim["memory_type"] for claim in row["geometry_claims"]} == {"rom", "fifo"}
+
+
+@pytest.mark.parametrize(("prose", "header", "expected_type"), [
+    ("The string `SRAM named TILE.` is printed.", "ROM", "rom"),
+    ("Use ROM named TILE or SRAM named TILE.", "ROM", "rom"),
+    ("An SRAM named TILE is required.", "RAM", "sram"),
+])
+def test_review_r3_only_explicit_incompatible_memory_types_conflict(prose, header, expected_type):
+    row, = producer._merge_named_memory_geometry([], {
+        "spec.md": f"{prose}\n\n| {header} | Geometry |\n|---|---|\n| TILE | 64 x 8 bits |",
+    })
+    assert row["geometry_status"] == "RESOLVED"
+    assert row["type"] == expected_type
+    assert (row["depth"], row["width"]) == (64, 8)

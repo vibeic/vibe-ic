@@ -53584,9 +53584,12 @@ _MEMORY_DIMENSIONS = re.compile(
     re.I)
 _MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
 _NAMED_MEMORY_PROSE = re.compile(
-    r"\b(SRAM|RAM|ROM|FIFO)\s+named\s+(?P<tick>`?)([A-Za-z][A-Za-z0-9_]*)(?P=tick)(?=$|[\s,.;:!?])",
+    r"(?:\s*(?:use|the|an?)\s+)?(?:(?:single|dual|multi)-port\s+)?"
+    r"(?P<kind>SRAM|RAM|ROM|FIFO)\s+named\s+(?P<tick>`?)(?P<name>[A-Za-z][A-Za-z0-9_]*)(?P=tick)"
+    rf"(?:\s+is\s+required|\s+has\s+{_MEMORY_DIMENSIONS.pattern})?\s*[.]?",
     re.I,
 )
+
 
 
 def _merge_named_memory_geometry(aggregated, extracted):
@@ -53607,15 +53610,16 @@ def _merge_named_memory_geometry(aggregated, extracted):
         for line, content in enumerate(iter_visible_lines(text), 1):
             if line in excluded_lines or "|" in content:
                 continue
-            for match in _NAMED_MEMORY_PROSE.finditer(content):
-                if (_v0_1_62_analog_kw_negated(content, match.start(), match.end())
-                        or not _issue3234_position_is_current(text, offsets[line - 1])):
-                    continue
-                kind, _, name = match.groups()
-                prose_claims.setdefault(name, []).append({
-                    "kind": "prose_memory_type", "memory_type": kind.casefold(),
-                    "source": fname, "line": line, "source_text": content.strip(),
-                })
+            match = _NAMED_MEMORY_PROSE.fullmatch(content.strip())
+            if (not match or re.search(r"\b(?:or|optional)\b", content, re.I)
+                    or _v0_1_62_analog_kw_negated(content, match.start(), match.end())
+                    or not _issue3234_position_is_current(text, offsets[line - 1])):
+                continue
+            kind, name = match["kind"], match["name"]
+            prose_claims.setdefault(name, []).append({
+                "kind": "prose_memory_type", "memory_type": kind.casefold(),
+                "source": fname, "line": line, "source_text": content.strip(),
+            })
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
@@ -53656,11 +53660,7 @@ def _merge_named_memory_geometry(aggregated, extracted):
                 else:
                     (depth, width), = sizes
                     claim.update(width=width, depth=depth)
-                named = set()
-                for kind, name in names:
-                    if name in named:
-                        continue
-                    named.add(name)
+                for kind, name in dict.fromkeys(names):
                     entry = declared.setdefault(name, {"name": name,
                         "kind": "ram" if kind == "sram" else kind, "type": kind,
                         "evidence_file": fname, "port_count": None, "geometry_claims": [],
@@ -53686,10 +53686,18 @@ def _merge_named_memory_geometry(aggregated, extracted):
         complete = {pair for pair in dimensions if None not in pair}
         types = {claim["memory_type"] for claim in entry["geometry_claims"]
                  if claim.get("memory_type")}
-        if len(types) > 1:
+        if types == {"ram", "sram"}:
+            types.remove("ram")
+        ambiguous_name = any("name" in claim.get("competing_cells", {})
+                             for claim in entry["geometry_claims"])
+        if len(types) == 1 and not ambiguous_name:
+            kind, = types
+            entry["kind"] = "ram" if kind == "sram" else kind
+            entry["type"] = kind
+        else:
             entry["kind"] = entry["type"] = None
-        resolved = len(types) == 1 and len(complete) == 1 and not any("competing_cells" in claim
-                                                 for claim in entry["geometry_claims"])
+        resolved = len(types) == 1 and len(complete) == 1 and not any(
+            "competing_cells" in claim for claim in entry["geometry_claims"])
         if resolved:
             width, depth = next(iter(complete))
             resolved = all((w is None or w == width) and (d is None or d == depth)

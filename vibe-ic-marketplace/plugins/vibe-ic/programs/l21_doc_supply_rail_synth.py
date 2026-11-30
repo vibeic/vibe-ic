@@ -108,7 +108,7 @@ _RAIL_COL_RE = re.compile(
 # A column that carries the level. Used to PREFER a cell when several in the row
 # state volts; a row is never rejected for lacking such a header.
 _VOLT_COL_RE = re.compile(
-    r"^\s*(?:voltage|voltages|volts?|level|levels|nominal(?:\s+voltage)?|nom\.?|value|"
+    r"^\s*(?:voltage|voltages|volts?|level|levels|nominal(?:\s+voltage)?|nom\.?|value(?:\s*\(V\))?|"
     r"v|vdd|supply\s*voltage|typ\.?|typical)\s*$", re.I)
 _RETURN_COL_RE = re.compile(r"return(?:\s+net)?|ground(?:\s+net)?", re.I)
 
@@ -129,10 +129,10 @@ _RELATIVE_VOLTAGE_TEXT = re.compile(
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 _APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately|nominally)\s+|[≈~]\s*)", re.I)
 _ABSOLUTE_LEVEL_RE = re.compile(rf"{_RAIL_OFFSET}\s*(?:mV|V)")
-_VOLTAGE_TOLERANCE_RE = re.compile(rf"\s*±\s*{_RAIL_OFFSET}\s*(?:mV|V)$")
+_VOLTAGE_TOLERANCE_RE = re.compile(rf"\s*(?:±|\+/-)\s*{_RAIL_OFFSET}\s*(?:mV|V)$")
 _RAIL_ANNOTATION_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\s+\((.+)\)")
 _NEGATED_RAIL_ANNOTATION_RE = re.compile(
-    r"\b(?:not|no|never|unused|reserved|disabled|unassigned)\b", re.I,
+    r"\b(?:not|no|never|unused|reserved|disabled|unassigned|signal\s+only)\b", re.I,
 )
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
@@ -218,10 +218,10 @@ def _absolute_level(value: str) -> Optional[Tuple[float, str]]:
 def _typed_rail_name(raw: str, *, absolute: bool) -> str:
     name = typed_cell(raw)
     if absolute and not is_identifier(name):
-        bold = re.fullmatch(r"\*\*([A-Za-z][A-Za-z0-9_]*)\*\*", raw.strip())
+        emphasis = re.fullmatch(r"(\*{1,2})([A-Za-z][A-Za-z0-9_]*)\1", raw.strip())
         annotated = _RAIL_ANNOTATION_RE.fullmatch(raw.strip())
-        if bold:
-            name = bold[1]
+        if emphasis:
+            name = emphasis[2]
         elif annotated and not _NEGATED_RAIL_ANNOTATION_RE.search(annotated[2]):
             name = annotated[1]
     return name if is_identifier(name) and name.lower() not in _NOT_A_RAIL else ""
@@ -274,7 +274,7 @@ def _tables(text: str) -> List[Dict[str, Any]]:
             rc = _split_row(lines[j])
             if not rc:
                 break
-            if not _is_separator(rc):
+            if j + 1 not in excluded_lines and not _is_separator(rc):
                 rows.append((j + 1, rc))
             j += 1
         out.append({"heading": heading, "header": header, "rows": rows,
@@ -343,33 +343,36 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
             if any((raw or len(returns) > 1) and not is_identifier(typed_cell(raw))
                    for raw in returns):
                 continue
+            claims = {role: [(header[i], raw_cells[i]) for i in indices]
+                      for role, indices in competing.items()}
             valid = [bool(level or expression) for level, expression in zip(absolute, relative)]
             if not all(valid):
-                # A malformed alias has no authority to erase a valid nominal
-                # value already read by the primary column.
-                if not (absolute[0] and competing.keys() == {"voltage"}):
+                # Preserve an independently stated primary nominal value, even
+                # when another role has competing columns.
+                if not absolute[0] or "rail" in claims:
                     continue
-            else:
-                evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
-                claims = {role: [(header[i], raw_cells[i]) for i in indices]
-                          for role, indices in competing.items()}
-                if "return" in claims:
-                    return_conflict = {"evidence": evidence, "competing_cells": {
-                        "return": claims.pop("return"),
-                    }}
-                if claims:
-                    claim = {"evidence": evidence, "competing_cells": claims}
-                    for rail in dict.fromkeys(names):
-                        row = {"rail": rail, "voltage_v": None, "voltage_literal": None,
-                               "voltage_conflicts": [claim], "evidence": evidence,
-                               "why_table": why, "heading": table["heading"]}
-                        if return_conflict:
-                            row["ground_conflicts"] = [return_conflict]
-                        elif returns and returns[0]:
-                            row["ground_net"] = typed_cell(returns[0])
-                            row["ground_evidence"] = dict(evidence)
-                        cand.append(row)
-                    continue
+                claims["voltage"] = [cell for cell, accepted in zip(claims["voltage"], valid)
+                                     if accepted]
+                if len(claims["voltage"]) == 1:
+                    claims.pop("voltage")
+            evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
+            if "return" in claims:
+                return_conflict = {"evidence": evidence, "competing_cells": {
+                    "return": claims.pop("return"),
+                }}
+            if claims:
+                claim = {"evidence": evidence, "competing_cells": claims}
+                for rail in dict.fromkeys(names):
+                    row = {"rail": rail, "voltage_v": None, "voltage_literal": None,
+                           "voltage_conflicts": [claim], "evidence": evidence,
+                           "why_table": why, "heading": table["heading"]}
+                    if return_conflict:
+                        row["ground_conflicts"] = [return_conflict]
+                    elif returns and returns[0]:
+                        row["ground_net"] = typed_cell(returns[0])
+                        row["ground_evidence"] = dict(evidence)
+                    cand.append(row)
+                continue
         name = None if typed_expression_row else _rail_name(cells[0])
         stated_return = None
         got = None
@@ -541,7 +544,13 @@ def derive(proj: Path, doc_globs: Optional[List[str]] = None
                     prior.pop("reference_net", None)
             by_name[key].setdefault("also_stated_in", []).append(f["evidence"])
             if prior.get("ground_conflicts") or f.get("ground_conflicts"):
-                prior.setdefault("ground_conflicts", []).extend(f.get("ground_conflicts", []))
+                claims = []
+                for row in (prior, f):
+                    claims.extend(row.get("ground_conflicts", []))
+                    if row.get("ground_net"):
+                        claims.append({"ground_net": row["ground_net"],
+                                       "evidence": row["ground_evidence"]})
+                prior["ground_conflicts"] = claims
                 prior.pop("ground_net", None)
                 prior.pop("ground_evidence", None)
             elif f.get("ground_net"):
