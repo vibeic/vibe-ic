@@ -1304,7 +1304,8 @@ def reg_crossing_findings(nl: Netlist,
 
 def async_input_findings(nl: Netlist, is_candidate,
                          lookup: Optional[_LookupSnapshot] = None, *, calibrate: bool = True,
-                         require_private_stage: bool = False, metadata: Optional[dict] = None) -> List[dict]:
+                         require_private_stage: bool = False, metadata: Optional[dict] = None,
+                         unclassified: Iterable[str] = ()) -> List[dict]:
     """A top-level async input port sampled without a 2-flop synchroniser.
 
     `is_candidate(name)` is the regex gate's own port-name classifier; the
@@ -1316,12 +1317,24 @@ def async_input_findings(nl: Netlist, is_candidate,
         {nl.root(f.arst) for f in nl.flops if f.arst is not None}
     findings: List[dict] = []
     for name, (direction, bits) in sorted(nl.ports.items()):
-        if direction not in ("input", "inout") or not is_candidate(name):
+        if direction not in ("input", "inout"):
+            continue
+        candidate = is_candidate(name)
+        report_unclassified = metadata is not None and name in unclassified
+        if not (candidate or report_unclassified):
             continue
         for bit in bits:
             if bit in clock_or_reset:
                 continue
-            for f, i, direct in _consumers(nl, bit, lookup):
+            captures = _consumers(nl, bit, lookup)
+            if report_unclassified and captures:
+                metadata.setdefault("sampled_unclassified", set()).add(name)
+                report_unclassified = False
+            if not candidate:
+                if not report_unclassified:
+                    break
+                continue
+            for f, i, direct in captures:
                 stages = lookup.sync_stage2_flops(f, i, lookup.domain(f)) if direct else []
                 if stages and (not require_private_stage or
                                (len(stages) == 1 and _only_feeds_d_of(nl, f.q[i], stages[0][0]))):
@@ -1621,7 +1634,8 @@ def reset_dependency_findings(
 def judge(nl: Netlist, rule: str, is_candidate=None, *,
           metadata: Optional[dict] = None, reset_roles: Optional[dict] = None,
           calibrate: bool = True, require_reset_roles: bool = True,
-          register_names: bool = True, require_private_stage: bool = False) -> List[dict]:
+          register_names: bool = True, require_private_stage: bool = False,
+          unclassified: Iterable[str] = ()) -> List[dict]:
     """Apply the selected structural rule to the native netlist."""
     lookup = _LookupSnapshot(nl)
     if rule == "reg_crossing":
@@ -1630,7 +1644,7 @@ def judge(nl: Netlist, rule: str, is_candidate=None, *,
     if rule == "async_input":
         return async_input_findings(
             nl, is_candidate or (lambda _n: False), lookup, calibrate=calibrate,
-            require_private_stage=require_private_stage, metadata=metadata)
+            require_private_stage=require_private_stage, metadata=metadata, unclassified=unclassified)
     if rule == "reset_dependency":
         return reset_dependency_findings(nl, lookup, metadata=metadata, reset_roles=reset_roles,
                                         calibrate=calibrate, require_reset_roles=require_reset_roles)
