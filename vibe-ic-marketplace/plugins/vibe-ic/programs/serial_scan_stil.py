@@ -499,12 +499,15 @@ def _write(directory, name, data):
     return output
 
 
-def export(project, directory, *, state, config, model="stuck_at", report=None, parametric=()):
-    """Write the serial STIL(s) of one fault model through the image writer and read them back."""
+def export(project, directory, *, state, config, model="stuck_at", report=None, parametric=(),
+           pattern_ids=None):
+    """Write and read back serial STIL, optionally for ordered 1-based LOC IDs."""
     from atpg_pattern_replay import Frame, _context, _two_pattern_vectors, _vectors
     from transition_fault_atpg_run import parse_cut_ports
 
     project, directory = Path(project), Path(directory)
+    if pattern_ids is not None and model != "transition":
+        raise ValueError("pattern selection requires transition LOC models")
     context = _context(project, state, config)
     level = scan_enable_level(project)
     results = []
@@ -520,6 +523,14 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         plans = [("stuck_at_serial", False), ("iddq_serial", True)]
     else:
         metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None
+        if pattern_ids is not None:
+            ids = tuple(pattern_ids)
+            models = metadata.get("models") if isinstance(metadata, dict) else None
+            if (not isinstance(models, list) or not ids
+                    or any(type(i) is not int or not 1 <= i <= len(models) for i in ids)
+                    or ids != tuple(sorted(set(ids)))):
+                raise ValueError("expected nonempty, unique LOC IDs in original order")
+            metadata = {**metadata, "models": [models[i - 1] for i in ids]}
         rows, frames, state_offset, width = _two_pattern_vectors(project, context, metadata)
         expected = expected_two_pattern(project, context, metadata)
         plans = [(model + "_serial", False)]

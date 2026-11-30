@@ -15,6 +15,36 @@ CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "s
 PAIRS = [("q0", "q0", "\\q0.d"), ("q1", "q1", "\\q1.d")]
 
 
+def test_transition_export_selects_original_loc_models_only_when_requested(tmp_path, monkeypatch):
+    import atpg_pattern_replay as replay
+
+    original = {"native_two_pattern_models": {"models": ["one", "two", "three"]}}
+    monkeypatch.setattr(replay, "_context", lambda *_: SimpleNamespace(controls=CONTROLS))
+    monkeypatch.setattr(subject, "scan_enable_level", lambda *_: 1)
+    monkeypatch.setattr(replay, "_two_pattern_vectors",
+                        lambda _, __, metadata: (metadata["models"], (), 0, 0))
+    monkeypatch.setattr(subject, "expected_two_pattern", lambda _, __, meta: meta["models"])
+    monkeypatch.setattr(subject, "build_data", lambda _, rows, *a, **kw: (
+        " ".join(rows), {"chain_patterns": 2, "cells": 2, "parametric_statements": []}))
+    monkeypatch.setattr(subject, "_write", lambda directory, name, data: data)
+
+    def measure(expected, data, *args, **kwargs):
+        assert data.split() == expected
+        assert kwargs["chain_expected"] == 4
+        return {"vectors": len(expected)}
+
+    monkeypatch.setattr(subject, "measure", measure)
+    kwargs = dict(state={}, config={}, model="transition", report=original)
+    before = subject.export(tmp_path, tmp_path, **kwargs)
+    selected = subject.export(tmp_path, tmp_path, pattern_ids=(1, 3), **kwargs)
+    assert before == subject.export(tmp_path, tmp_path, pattern_ids=None, **kwargs)
+    assert before[0][0] == "one two three" and selected[0][0] == "one three"
+    assert selected[0][1] == {"vectors": 2}
+    for invalid in ((), (3, 1), (2, 2), (4,)):
+        with pytest.raises(ValueError, match="LOC IDs"):
+            subject.export(tmp_path, tmp_path, pattern_ids=invalid, **kwargs)
+
+
 def _port(name, output=False):
     return {"name": name, "from": 0, "to": 0, "ordinal": 0, "polarity": "output" if output else "input"}
 
