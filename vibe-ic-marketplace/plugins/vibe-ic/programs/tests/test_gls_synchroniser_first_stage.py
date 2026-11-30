@@ -433,6 +433,20 @@ def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     assert row["first_stage_violations"] == 3
 
 
+@pytest.mark.parametrize("checks, applied", [(4, 1), (1, 2)], ids=["short", "inconsistent"])
+def test_incomplete_notifier_acknowledgement_keeps_finding(tmp_path, checks, applied):
+    names = ["tb.dut.first_a", "tb.dut.first_b"]
+    listing = tmp_path / "first_stages.txt"
+    transcript = (
+        f"TCHK INFO: notifier off for {checks} $setup/$hold check(s) in {applied} "
+        f"of 2 listed instance(s) from {listing}\n"
+        "Timing violation: $setup at 1 (module units), interval=0 limit=1, "
+        "cell.v:7, scope=tb.dut.first_a (notifier off)\n"
+    )
+    row = convention.observe(transcript, {"records": [{"gls_data_pin": "D"} for _ in names]}, names, listing)
+    assert transcript.count(convention.VIOLATION_PREFIX) - row.get("first_stage_violations", 0) == 1
+
+
 @pytest.mark.parametrize("port, declaration, reader", [
     ("debug", "output debug;", "buf_cell debug_buf (.I(first_q), .Z(debug));"),
     ("first_q", "output first_q;", ""),

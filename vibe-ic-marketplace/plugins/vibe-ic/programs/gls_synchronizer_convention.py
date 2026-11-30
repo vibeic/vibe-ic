@@ -627,8 +627,7 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
         row.update(applied=False, reason="the simulator does not support -tchk-notifier-off; "
                                          "every notifier stayed in force")
     elif (not info or info[4] != str(list_path)
-          or int(info[1]) == 0
-          or not 0 < int(info[2]) <= int(info[3]) == len(names)):
+          or not int(info[1]) >= int(info[2]) == int(info[3]) == len(names)):
         row.update(applied=False, reason="the simulator did not acknowledge the current first-stage list")
     else:
         checks, done, listed, _file = info.groups()
