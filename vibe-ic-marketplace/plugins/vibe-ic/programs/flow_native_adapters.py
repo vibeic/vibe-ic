@@ -446,6 +446,32 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
     return overlay
 
 
+def _opaque_pad_dead_end(netlist, instance, pad_type, classified):
+    """Prove the pad has only explicit outputs with no connections elsewhere."""
+    cell = netlist.cells.get(instance, {})
+    if cell.get("type") != pad_type:
+        return False
+    connections = cell["connections"]
+    directions = cell.get("port_directions") or {}
+    if connections.keys() != directions.keys() or set(directions.values()) != {"input", "output"}:
+        return False
+    inputs = {bit for pin, bits in connections.items() if directions[pin] == "input" for bit in bits}
+    classified_bits = {bit for name in classified if name in netlist.ports
+                       for bit in netlist.ports[name][1]}
+    if not inputs & classified_bits:
+        return False
+    outputs = [bit for pin, bits in connections.items() if directions[pin] == "output" for bit in bits]
+    output_bits = set(outputs)
+    if (not outputs or any(not bits for bits in connections.values())
+            or any(type(bit) is not int for bit in outputs)
+            or len(output_bits) != len(outputs) or output_bits & inputs):
+        return False
+    return (not any(output_bits.intersection(bits) for _, bits in netlist.ports.values())
+            and not any(output_bits.intersection(bits)
+                        for name, other in netlist.cells.items() if name != instance
+                        for bits in other["connections"].values()))
+
+
 def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
                  state, chip_l9, pad_types, chip_cells, text, *, mode=None, base_ports=None):
     import _cdc_netlist as native
@@ -486,10 +512,14 @@ def _cdc_analyze(project, directory, commands, raw, top, implemented, config,
             if registers != {(flop.name, len(flop.q)) for flop in elaborated.flops}:
                 declared["problem"] = declared["problem"] or "CDC graph normalization changed registers"
         classified_bits = {bit for name in declared["classified"] for bit in netlist.ports[name][1]}
-        opaque_bits = {bit for cell in netlist.cells.values() if cell["type"] in pad_types
-                       for bits in cell["connections"].values() for bit in bits}
-        if classified_bits & opaque_bits:
-            declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
+        for instance, pad in netlist.cells.items():
+            if (pad["type"] in pad_types
+                    and any(classified_bits.intersection(bits) for bits in pad["connections"].values())
+                    and (elaborated is None or not all(
+                        _opaque_pad_dead_end(view, instance, pad["type"], declared["classified"])
+                        for view in (netlist, elaborated)))):
+                declared["problem"] = declared["problem"] or "classified inputs reach unexpanded pad models"
+                break
     # Disclosed, not judged: data inputs (not clock/reset roots) with no class.
     roots = {netlist.root(f.clk) for f in netlist.flops} | \
         {netlist.root(f.arst) for f in netlist.flops if f.arst is not None}

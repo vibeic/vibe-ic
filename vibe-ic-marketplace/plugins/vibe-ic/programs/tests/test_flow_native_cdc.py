@@ -562,7 +562,12 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "none", "missing", "empty", "nan", "truncated", "short", "missing_top",
     "duplicate_member", "duplicate_first", "duplicate_last", "wrong_top", "foreign",
     "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
-    "short_normalized", "foreign_register", "opaque_pad", "stale_package_copy", "missing_handoff",
+    "short_normalized", "foreign_register", "opaque_pad", "opaque_pad_clock", "opaque_pad_reset",
+    "opaque_pad_unknown_direction", "opaque_pad_missing_output", "opaque_pad_inout",
+    "opaque_pad_changed_instance", "opaque_pad_raw_load", "opaque_pad_duplicate_output",
+    "opaque_pad_empty_output", "opaque_pad_nan_output", "opaque_pad_bad_connection",
+    "opaque_pad_dead_end", "opaque_pad_dead_end_synchronous", "opaque_pad_dead_end_unclassified",
+    "stale_package_copy", "missing_handoff",
     "stale_top_ports_alias", "stale_ports_alias", "stale_top_module_pins_alias",
     "short_timing_record", "empty_timing_sources", "missing_timing_class",
     "unknown_timing_class", "short_timing_source", "async_without_source",
@@ -717,9 +722,41 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     if damage == "async_without_source" and not unsafe:
         cells["capture"] = flop(3, 5)
         cells["other"] = flop(5, 4)
-    if damage == "opaque_pad":
+    if damage.startswith("opaque_pad"):
+        if unsafe:
+            native_ports["event"] = {"direction": "input", "bits": [6]}
+            active["top_ports"].append({**timing, "name": "event"})
+        cells["capture"] = flop(6 if unsafe else "0", 4)
         cells["pad"] = {"type": "opaque_pad", "connections": {"PAD": [3], "Y": [7]},
                         "port_directions": {"PAD": "input", "Y": "output"}}
+        pad = cells["pad"]
+        if damage == "opaque_pad":
+            active["top_ports"][1]["timing_class"] = "synchronous"
+            cells["other"] = flop(7, 5)
+        elif damage == "opaque_pad_clock":
+            cells["other"]["connections"]["C"] = [7]
+        elif damage == "opaque_pad_reset":
+            cells["other"]["type"] = "$_DFF_PP0_"
+            cells["other"]["connections"]["R"] = [7]
+            cells["other"]["port_directions"]["R"] = "input"
+        elif damage == "opaque_pad_unknown_direction":
+            pad["port_directions"].pop("Y")
+        elif damage == "opaque_pad_missing_output":
+            pad["connections"].pop("Y")
+            pad["port_directions"].pop("Y")
+        elif damage == "opaque_pad_inout":
+            pad["port_directions"]["PAD"] = "inout"
+        elif damage == "opaque_pad_empty_output":
+            pad["connections"]["Y"] = []
+        elif damage == "opaque_pad_bad_connection":
+            pad["connections"]["Y"] = ["x"]
+        elif damage == "opaque_pad_dead_end_synchronous":
+            active["top_ports"][1]["timing_class"] = "synchronous"
+        elif damage == "opaque_pad_dead_end_unclassified":
+            active["top_ports"][1].pop("timing_class")
+            active["top_ports"][1].pop("timing_class_sources")
+        if damage.startswith("opaque_pad_dead_end"):
+            unchanged_zero.add(damage)
 
     commands_run = []
 
@@ -727,6 +764,14 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         commands_run.append(Path(argv[-1]).name)
         raw = Path(argv[-1]).name == "elaborate.ys"
         graph_cells = dict(cells)
+        if raw and damage == "opaque_pad_changed_instance":
+            graph_cells["foreign_pad"] = graph_cells.pop("pad")
+        if raw and damage == "opaque_pad_raw_load":
+            graph_cells["other"] = flop(7, 5)
+        if raw and damage == "opaque_pad_duplicate_output":
+            graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [3], "Y": [7, 7]}}
+        if raw and damage == "opaque_pad_nan_output":
+            graph_cells["pad"] = {**cells["pad"], "connections": {"PAD": [3], "Y": [float("nan")]}}
         if not raw and damage in {"short_normalized", "foreign_register"}:
             removed = graph_cells.pop("other")
             if damage == "foreign_register":
