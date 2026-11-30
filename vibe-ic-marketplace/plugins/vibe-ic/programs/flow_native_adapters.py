@@ -448,6 +448,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
 
 def _opaque_pad_dead_end(netlist, instance, pad_type, source_pins, classified):
     """Describe an unloaded pad for comparison across the two Yosys views."""
+    from sdf_gate_sim import _net_bit
+
     cell = netlist.cells.get(instance, {})
     if cell.get("type") != pad_type:
         return None
@@ -456,6 +458,14 @@ def _opaque_pad_dead_end(netlist, instance, pad_type, source_pins, classified):
     if (connections.keys() != source_pins.keys() or connections.keys() != directions.keys()
             or set(directions.values()) != {"input", "output"}):
         return None
+    # Both graphs can omit the same lane. Bind each output to its full named
+    # net before using either graph to decide that the output has no load.
+    for pin, direction in directions.items():
+        if direction != "output":
+            continue
+        wire = _net_bit(source_pins[pin])
+        if wire is None or wire[1] is not None or netlist.named_bits.get(wire[0]) != connections[pin]:
+            return None
     inputs = {bit for pin, bits in connections.items() if directions[pin] == "input" for bit in bits}
     outputs = [bit for pin, bits in connections.items() if directions[pin] == "output" for bit in bits]
     output_bits = set(outputs)

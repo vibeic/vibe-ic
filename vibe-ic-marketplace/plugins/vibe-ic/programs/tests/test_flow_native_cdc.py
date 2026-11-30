@@ -642,6 +642,7 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "opaque_pad_changed_instance", "opaque_pad_raw_load", "opaque_pad_duplicate_output",
     "opaque_pad_empty_output", "opaque_pad_nan_output", "opaque_pad_bad_connection",
     "opaque_pad_short_raw", "opaque_pad_short_both", "opaque_pad_foreign_input",
+    "opaque_pad_missing_bus_lane", "opaque_pad_missing_named_bus_lane", "opaque_pad_dead_end_bus",
     "opaque_pad_dead_end", "opaque_pad_dead_end_synchronous", "opaque_pad_dead_end_unclassified",
     "opaque_pad_missing_citation", "opaque_pad_empty_citation", "opaque_pad_nan_citation",
     "opaque_pad_short_citation", "opaque_pad_duplicate_citation",
@@ -670,6 +671,8 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     publication = chip / L9_INTERFACE
     ports = [{"name": name, "direction": direction, "width": 1}
              for name, direction in (("clk", "input"), ("datum", "input"), ("q", "output"))]
+    if damage == "opaque_pad_missing_bus_lane":
+        ports[1]["width"] = 2
     timing = {**ports[1], "timing_class": "asynchronous",
               "timing_class_sources": [{"file": "input/interface.md", "line": 2}]}
     rows = [ports[0], timing, ports[2]]
@@ -800,7 +803,9 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     if damage == "async_without_source" and not unsafe:
         cells["capture"] = flop(3, 5)
         cells["other"] = flop(5, 4)
+    named_nets = {}
     if damage.startswith("opaque_pad"):
+        named_nets["pin"] = {"bits": [7]}
         if unsafe:
             native_ports["event"] = {"direction": "input", "bits": [6]}
             active["top_ports"].append({**timing, "name": "event"})
@@ -851,6 +856,16 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         if damage == "opaque_pad_foreign_input":
             native_ports["other_input"] = {"direction": "input", "bits": [8]}
             active["top_ports"].append({**timing, "name": "other_input"})
+        if damage in {"opaque_pad_missing_bus_lane", "opaque_pad_missing_named_bus_lane", "opaque_pad_dead_end_bus"}:
+            named_nets["pin"]["bits"] = [7, 8]
+            active["top_ports"][1]["timing_class"] = "synchronous"
+            if damage == "opaque_pad_dead_end_bus":
+                pad["connections"]["Y"] = [7, 8]
+            else:
+                cells["other"] = flop(8, 5)
+            if damage == "opaque_pad_missing_bus_lane":
+                native_ports["datum"]["bits"] = [9, 3]
+                named_nets["d"] = {"bits": [8]}
 
     commands_run = []
 
@@ -875,7 +890,7 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
             removed = graph_cells.pop("other")
             if damage == "foreign_register":
                 graph_cells["other_instance"] = removed
-        graph = {"modules": {"unit_chip": {"ports": native_ports, "cells": graph_cells, "netnames": {}}}}
+        graph = {"modules": {"unit_chip": {"ports": native_ports, "cells": graph_cells, "netnames": named_nets}}}
         (self.directory / ("graph_raw.json" if raw else "graph.json")).write_text(json.dumps(graph))
         return SimpleNamespace(returncode=0)
 
@@ -888,7 +903,13 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     pad_pins = ".PAD(datum), .Y(pin)"
     if damage in {"opaque_pad_short_raw", "opaque_pad_short_both"}:
         pad_pins += ", .Y2(pin2)"
-    routed.write_text(f"module unit_chip;\n  opaque_pad pad ({pad_pins});\nendmodule\n")
+    capture = ""
+    if damage == "opaque_pad_missing_bus_lane":
+        pad_pins = ".PAD(datum[1]), .Y({d, y})"
+        capture = "  storage other (.C(clk), .D(d), .Q(other_q));\n"
+    elif damage == "opaque_pad_missing_named_bus_lane":
+        capture = "  storage other (.C(clk), .D(pin[1]), .Q(other_q));\n"
+    routed.write_text(f"module unit_chip;\n  opaque_pad pad ({pad_pins});\n{capture}endmodule\n")
     liberty = tmp_path / "pads.lib"
     liberty.write_text("library(example) {}\n")
     result = execute(tmp_path, tmp_path / "reports", {"adapter": "implemented_cdc"},
