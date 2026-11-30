@@ -115,6 +115,7 @@ import re
 import subprocess
 import sys
 import time
+from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 from collections.abc import Sequence
@@ -476,7 +477,7 @@ def coverage_math(detected: int, redundant: int, aborted: int) -> dict:
 
 
 def build_loc_miter(top: str, prim_in, prim_out, pairs,
-                    faulty_suffix: str = "_f") -> str:
+                    faulty_suffix: str = "_f", *, targets=(), minimum_hits=1) -> str:
     """Emit the explicit LOC 2-frame unroll miter (pure — the whole point of
     the reliable-form note above). Instantiates the core three times:
       f1  (good)   : frame-1, free flop-init state on the pseudo-PI
@@ -485,10 +486,14 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
     Primary inputs are SHARED across the three (LOC holds PI constant). trig
     ORs every frame-2 pseudo-PO good-vs-faulty difference (flop D scanned out
     + primary POs both observable). Free miter inputs: primary inputs + one
-    `<base>_q` per flop (the scanned-in init state S1)."""
+    `<base>_q` per flop (the scanned-in init state S1). Multi-target queries
+    count activated and observed copies using observers bound after flatten."""
     def cid(b):  # clean signal id per flop base
         return "s" + re.sub(r'\W', '_', b)
 
+    copies = [(f"fb{i}", f"fbd{i}", f"_fb{i}") for i in range(len(targets))]
+    if not targets:
+        copies = [("fb", "fbd", "_fb")]
     L = []
     hdr = [n for n, _ in prim_in] + [cid(b) + "_q" for b, _, _ in pairs] + ["trig"]
     L.append("module miter(" + ", ".join(hdr) + ");")
@@ -498,9 +503,11 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
         L.append(f"  input {cid(b)}_q;")
     L.append("  output trig;")
     for b, _, _ in pairs:
-        L.append(f"  wire {cid(b)}_f1d, {cid(b)}_g2d, {cid(b)}_fbd;")
+        faulty = ", ".join(f"{cid(b)}_{dsuf}" for _, dsuf, _ in copies)
+        L.append(f"  wire {cid(b)}_f1d, {cid(b)}_g2d, {faulty};")
     for n, r in prim_out:
-        L.append(f"  wire {r + ' ' if r else ''}{n}_g2, {n}_fb, {n}_f1;")
+        faulty = ", ".join(n + posuf for _, _, posuf in copies)
+        L.append(f"  wire {r + ' ' if r else ''}{n}_g2, {faulty}, {n}_f1;")
 
     def instance(mod, iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -513,12 +520,22 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
 
     instance(top, "f1", lambda b: cid(b) + "_q", "f1d", "_f1")       # frame1 good
     instance(top, "g2", lambda b: cid(b) + "_f1d", "g2d", "_g2")     # frame2 good (launched)
-    instance(top + faulty_suffix, "fb", lambda b: cid(b) + "_f1d",
-             "fbd", "_fb")                                           # frame2 faulty (launched)
-
-    terms = [f"({cid(b)}_g2d ^ {cid(b)}_fbd)" for b, _, _ in pairs]
-    terms += [f"(|({n}_g2 ^ {n}_fb))" for n, _ in prim_out]
-    L.append("  assign trig = " + (" | ".join(terms) if terms else "1'b0") + ";")
+    hits = []
+    for index, (name, dsuf, posuf) in enumerate(copies):
+        instance(top + faulty_suffix, name, lambda b: cid(b) + "_f1d", dsuf, posuf)
+        terms = [f"({cid(b)}_g2d ^ {cid(b)}_{dsuf})" for b, _, _ in pairs]
+        terms += [f"(|({n}_g2 ^ {n}{posuf}))" for n, _ in prim_out]
+        difference = " | ".join(terms) if terms else "1'b0"
+        if targets:
+            # Yosys connects this observer to the named frame-1 net after flatten.
+            initial = targets[index][3]
+            L.append(f"  wire __tdf_init_{index};")
+            L.append(f"  wire __tdf_hit_{index} = (__tdf_init_{index} == {initial}) & ({difference});")
+            hits.append(f"{{{len(targets).bit_length() - 1}'b0, __tdf_hit_{index}}}")
+        else:
+            L.append(f"  assign trig = {difference};")
+    if targets:
+        L.append(f"  assign trig = ({' + '.join(hits)}) >= {len(targets).bit_length()}'d{minimum_hits};")
     L.append("endmodule")
     return "\n".join(L) + "\n"
 
@@ -988,7 +1005,7 @@ def _local_script(project: Path, text: str, pdk_dir=None, extra_mounts=None) -> 
 
 
 def _native_fault_module(project: Path, flat_rel: str, top: str,
-                         timeout: int, pdk_dir: Path | None = None) -> dict:
+                         timeout: int, pdk_dir: Path | None = None, *, scalarize=False) -> dict:
     directory = (project / flat_rel).parent / ("sites-" + uuid4().hex)
     json_path = directory / "core.json"
     script_path = directory / "core.ys"
@@ -997,7 +1014,8 @@ def _native_fault_module(project: Path, flat_rel: str, top: str,
         directory.mkdir()
         script = (f"read_verilog /work/{flat_rel}\n"
                   f"hierarchy -top {top}\n"
-                  f"write_json /work/{json_path.relative_to(project).as_posix()}\n")
+                  + ("techmap\nopt_clean\n" if scalarize else "")
+                  + f"write_json /work/{json_path.relative_to(project).as_posix()}\n")
         script_path.write_text(_local_script(project, script, pdk_dir))
     except OSError as exc:
         raise _FaultSiteError(f"Cannot prepare native fault-site inventory: {exc}") from exc
@@ -1619,11 +1637,173 @@ def _to_container_path(project: Path, p: str) -> str:
     return "/work/" + p.lstrip("./")
 
 
+def _single_target_batches(project, flat_rel, miter_rel, top, faults, inputs, model_ports,
+                           model_directory, capture_controls, sat_seconds, timeout, pdk_dir, tdf_dir):
+    from flow_native_adapters import container_cpus
+
+    workers = max(1, min(len(faults), container_cpus(thread_budget=False)))
+    ranges = [(i * len(faults) // workers, (i + 1) * len(faults) // workers)
+              for i in range(workers)]
+    scripts = ["{", "pids=''"]
+    for start, stop in ranges:
+        batch = _build_batch_script(
+            flat_rel, miter_rel, top, faults[start:stop], inputs,
+            model_directory=model_directory, show_signals=_loc_model_signals(model_ports),
+            capture_controls=capture_controls, per_fault_sat_seconds=sat_seconds,
+            first_fault=start)
+        for relative, contents in batch.selection_files.items():
+            path = project / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+        stem = f"{model_directory}/batch-{start:06d}"
+        (project / f"{stem}.ys").write_text(_local_script(project, batch.script, pdk_dir))
+        script = shlex.quote(f"/work/{stem}.ys")
+        log_path = shlex.quote(f"/work/{stem}.log")
+        scripts.extend((f"yosys {script} > {log_path} 2>&1 &", 'pids="$pids $!"'))
+    # Supervise one process group (or container) with the existing CPU and
+    # memory scope. Waiting for every PID also propagates a failed worker.
+    scripts.extend(("rc=0", 'for pid in $pids; do wait "$pid" || rc=$?; done', 'exit "$rc"', "}"))
+    print(f"[dft] Yosys transition ATPG: {len(faults)} faults in {workers} batches", flush=True)
+    started = time.monotonic()
+    real_ec, out, err = _run_in_docker(project, "\n".join(scripts), timeout=timeout, pdk_dir=pdk_dir)
+    elapsed = time.monotonic() - started
+    results, example, diagnostics = [], None, [out, err]
+    complete = True
+    with (tdf_dir / "sat_run.log").open("w") as combined_log:
+        for start, stop in ranges:
+            shard = project / model_directory / f"batch-{start:06d}.log"
+            log = shard.read_text() if shard.is_file() else ""
+            combined_log.write(log)
+            graded, pattern, finished = _read_sat_batch(log, faults[start:stop], inputs)
+            complete &= finished
+            results.extend(graded)
+            example = example or pattern
+            diagnostics.append(_fatal_tool_message(log))
+        combined_log.write(out + "\n" + err)
+    models = [{"net": n, "kind": k, "path": f"{model_directory}/{index:06d}.json"}
+              for index, (n, k, verdict) in enumerate(results) if verdict == "DET"]
+    return results, example, complete, real_ec, diagnostics, models, elapsed
+
+
+def _build_multi_target_script(flat_rel, miter_rel, top, faults, minimum_hits,
+                               model_path, show_signals, capture_controls, sat_seconds):
+    selections = {}
+    commands = [f"read_verilog /work/{flat_rel} /work/{miter_rel}", f"copy {top} {top}_f",
+                "hierarchy -top miter", "flatten"]
+    for index, (net, _, stuck, _) in enumerate(faults):
+        raw = net.removeprefix("\\")
+        site = f"fb{index}.{raw}"
+        selection = f"{model_path}.{index}.sel"
+        selections[selection] = f"miter/{site}\n"
+        commands.extend((
+            f"select -set __vibeic_tdf_site -read /work/{selection}",
+            "select -assert-count 1 @__vibeic_tdf_site",
+            "cutpoint @__vibeic_tdf_site",
+            "select -clear",
+            f"connect -set {site} {stuck} miter",
+            f"connect -set __tdf_init_{index} f1.{raw} miter",
+        ))
+    net, kind, _, _ = faults[0]
+    raw = net.removeprefix("\\")
+    show = " ".join(f"-show {name}" for name in show_signals)
+    controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
+    sat_timeout = f"-timeout {sat_seconds} " if sat_seconds else ""
+    commands.extend((
+        "setattr -set keep 1 " + " ".join(f"w:{name}" for name in show_signals),
+        "opt -fast",
+        f"log LOC query for {minimum_hits} of {len(faults)} targets",
+        f"log {_SETUP_MARKER}",
+        f"log VIBEICTDF {raw} {kind}",
+        f"sat -prove trig 0 {sat_timeout}{controls} "
+        f"{show} -dump_json /work/{model_path}",
+        f"log {_END_MARKER}",
+    ))
+    return _NativeBatch("\n".join(commands) + "\n", selections)
+
+
+def _multi_target_batches(project, flat_rel, miter_rel, top, prim_in, prim_out, pairs, faults,
+                          simulator, model_ports, model_directory, capture_controls, sat_seconds,
+                          timeout, pdk_dir, tdf_dir):
+    # Keep the owner's ordered target population. A group proof only tells us
+    # that its requested number of simultaneous hits is impossible.
+    pending = dict.fromkeys(range(len(faults)))
+    unhit = set(pending)
+    verdicts = ["UNREACHED"] * len(faults)
+    models, diagnostics = [], ["", ""]
+    example = None
+    show = _loc_model_signals(model_ports)
+    inputs = [name.lstrip("\\") for name, _ in prim_in]
+    attempt = 0
+    real_ec = 0
+    complete = True
+
+    with (tdf_dir / "sat_run.log").open("w") as combined_log:
+        while pending and complete and not real_ec:
+            batch_size = min(50, len(pending))
+            while True:
+                target_indices = list(islice(pending, batch_size))
+                targets = [faults[index] for index in target_indices]
+                attempt += 1
+                query = f"{model_directory}/query-{attempt:06d}"
+                stem = f"{model_directory}/{len(models):06d}"
+                model_path = stem + ".json"
+                if batch_size == 1:
+                    batch = _build_batch_script(
+                        flat_rel, miter_rel, top, targets, inputs, first_fault=len(models),
+                        model_directory=model_directory, show_signals=show,
+                        capture_controls=capture_controls, per_fault_sat_seconds=sat_seconds)
+                else:
+                    miter = query + ".v"
+                    (project / miter).write_text(build_loc_miter(
+                        top, prim_in, prim_out, pairs, targets=targets, minimum_hits=2))
+                    batch = _build_multi_target_script(
+                        flat_rel, miter, top, targets, 2, model_path, show, capture_controls, sat_seconds)
+                for relative, contents in batch.selection_files.items():
+                    path = project / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(contents)
+                script = query + ".ys"
+                (project / script).write_text(_local_script(project, batch.script, pdk_dir))
+                real_ec, out, err = _run_in_docker(project, "yosys " + shlex.quote("/work/" + script),
+                                                    timeout=timeout, pdk_dir=pdk_dir)
+                combined_log.write(out + "\n" + err)
+                combined_log.flush()
+                diagnostics = [out[-1000:], err, _fatal_tool_message(out)]
+                graded, pattern, complete = _read_sat_batch(out, targets[:1], inputs)
+                verdict = graded[0][2]
+                if real_ec or not complete or verdict == "TOOL_ERROR":
+                    break
+                if verdict == "DET":
+                    hits = simulator.hits(project / model_path, sorted(unhit))
+                    if len(set(hits).intersection(target_indices)) < min(batch_size, 2):
+                        raise ValueError(f"SAT query {attempt} lacks its requested simulated LOC hits")
+                    for index in hits:
+                        verdicts[index] = "DET"
+                        pending.pop(index, None)
+                        unhit.remove(index)
+                    net, kind, _, _ = faults[hits[0]]
+                    models.append({"net": net.removeprefix("\\"), "kind": kind, "path": model_path})
+                    example = example or pattern
+                    break
+                if batch_size == 1:
+                    index = target_indices[0]
+                    verdicts[index] = verdict
+                    pending.pop(index)
+                    if verdict == "RED":
+                        unhit.remove(index)
+                    break
+                batch_size //= 2
+    results = [(net.removeprefix("\\"), kind, verdict)
+               for (net, kind, _, _), verdict in zip(faults, verdicts)]
+    return results, example, complete, real_ec, diagnostics, models
+
+
 def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: LibertyInput,
                  top: str, clock: str, dff_cells: str | None,
                  floor: float | None, max_faults: int, pdk_dir: Path | None,
                  timeout: int = 1800,
                  capture_controls: dict[str, int] | None = None,
+                 *, multi_target: bool = False, target_order_seed: int | None = None,
                  ) -> tuple[int, dict]:
     """Full producer. Returns (exit_code, report_dict)."""
     dft_dir = (_pl.dft_dir(project) if _pl is not None
@@ -1809,52 +1989,36 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         faults, applied = sample_faults(all_faults, max_faults)
         base["fault_sample"] = ({"count": max_faults, "source": "--max-faults", "applied": True}
                                 if applied else {"source": "full fault list", "applied": False})
+    if target_order_seed is not None:
+        random.Random(target_order_seed).shuffle(faults)
+        base["target_order_seed"] = target_order_seed
     if sat_budget:
         base["per_fault_sat_budget"] = {"seconds": sat_budget, "source": declared["source"]}
-    from flow_native_adapters import container_cpus
-
-    workers = max(1, min(len(faults), container_cpus(thread_budget=False)))
-    ranges = [(i * len(faults) // workers, (i + 1) * len(faults) // workers)
-              for i in range(workers)]
-    scripts = ["{", "pids=''"]
-    for start, stop in ranges:
-        batch = _build_batch_script(
-            flat_rel, miter_rel, _top, faults[start:stop], prim_in_names,
-            model_directory=model_directory, show_signals=_loc_model_signals(model_ports),
-            capture_controls=capture_controls, per_fault_sat_seconds=sat_budget,
-            first_fault=start)
-        for relative, contents in batch.selection_files.items():
-            path = project / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
-        stem = f"{model_directory}/batch-{start:06d}"
-        (project / f"{stem}.ys").write_text(_local_script(project, batch.script, pdk_dir))
-        script = shlex.quote(f"/work/{stem}.ys")
-        log_path = shlex.quote(f"/work/{stem}.log")
-        scripts.extend((f"yosys {script} > {log_path} 2>&1 &", 'pids="$pids $!"'))
-    # Supervise one process group (or container) with the existing CPU and
-    # memory scope. Waiting for every PID also propagates a failed worker.
-    scripts.extend(("rc=0", 'for pid in $pids; do wait "$pid" || rc=$?; done', 'exit "$rc"', "}"))
-    print(f"[dft] Yosys transition ATPG: {len(faults)} faults in {workers} batches", flush=True)
     started = time.monotonic()
-    real_ec, out, err = _run_in_docker(project, "\n".join(scripts), timeout=timeout, pdk_dir=pdk_dir)
-    real_elapsed = time.monotonic() - started
-    results, example, diagnostics = [], None, [out, err]
-    complete = True
-    with (tdf_dir / "sat_run.log").open("w") as combined_log:
-        for start, stop in ranges:
-            shard = project / model_directory / f"batch-{start:06d}.log"
-            log = shard.read_text() if shard.is_file() else ""
-            combined_log.write(log)
-            graded, pattern, finished = _read_sat_batch(log, faults[start:stop], prim_in_names)
-            complete &= finished
-            results.extend(graded)
-            example = example or pattern
-            diagnostics.append(_fatal_tool_message(log))
-        combined_log.write(out + "\n" + err)
-    model_ports.update(_native_model_files(project, [
-        {"net": n, "kind": k, "path": f"{model_directory}/{index:06d}.json"}
-        for index, (n, k, verdict) in enumerate(results) if verdict == "DET"]))
+    if multi_target:
+        from librelane.steps import StepException
+        from tdf_logic_sim import LocFaultSimulation
+
+        base["pattern_generation"] = "multi_target_with_logic_fault_dropping"
+        try:
+            scalar_core = _native_fault_module(project, flat_rel, _top, timeout, pdk_dir,
+                                               scalarize=True)
+            simulator = LocFaultSimulation(scalar_core, model_ports, faults)
+            results, example, complete, real_ec, diagnostics, models = _multi_target_batches(
+                project, flat_rel, miter_rel, _top, prim_in, prim_out, pairs, faults,
+                simulator, model_ports, model_directory, capture_controls, sat_budget,
+                timeout, pdk_dir, tdf_dir)
+        except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
+            base.update({"verdict": "ERROR", "status": "ERROR",
+                         "reasons": [f"Multi-target LOC generation: {exc}"]})
+            return 1, base
+        real_elapsed = time.monotonic() - started
+    else:
+        results, example, complete, real_ec, diagnostics, models, real_elapsed = _single_target_batches(
+            project, flat_rel, miter_rel, _top, faults, prim_in_names, model_ports,
+            model_directory, capture_controls, sat_budget, timeout, pdk_dir, tdf_dir)
+    err = diagnostics[1]
+    model_ports.update(_native_model_files(project, models))
     base["native_two_pattern_models"] = model_ports
 
     tool_err = [(n, k) for n, k, v in results if v == "TOOL_ERROR"]
@@ -1921,7 +2085,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
             "counted as undetected)")
     base.update({
         "ge_floor": ge_floor,
-        "launch_capture_pattern_count": det,   # each detection IS a 2-pattern
+        "launch_capture_pattern_count": len(models),
         "example_two_pattern": example,
         "fault_list": [{"net": n, "kind": k, "verdict": v} for n, k, v in graded],
         "sat_log": "phase2/stage2/dft/tdf/sat_run.log",
@@ -2013,6 +2177,10 @@ def main(argv: list[str] | None = None) -> int:
                         "unioned when omitted)")
     p.add_argument("--capture-control", action="append", type=_capture_control, default=[],
                    help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
+    p.add_argument("--multi-target", action="store_true",
+                   help="Use shared LOC SAT queries and drop targets hit by each generated pattern.")
+    p.add_argument("--target-order-seed", type=int,
+                   help="Shuffle the selected target list reproducibly without changing its population.")
     coverage = p.add_mutually_exclusive_group()
     coverage.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
@@ -2105,7 +2273,9 @@ def main(argv: list[str] | None = None) -> int:
         liberty=args.liberty, top=args.top, clock=args.clock,
         dff_cells=args.dff_cells, floor=None if args.observe_only else args.floor, max_faults=args.max_faults,
         pdk_dir=pdk_dir, timeout=args.timeout,
-        capture_controls=dict(args.capture_control))
+        capture_controls=dict(args.capture_control),
+        **({"multi_target": True} if args.multi_target else {}),
+        **({"target_order_seed": args.target_order_seed} if args.target_order_seed is not None else {}))
 
     if args.json:
         json_path = Path(args.json)

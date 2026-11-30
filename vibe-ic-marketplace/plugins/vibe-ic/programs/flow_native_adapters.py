@@ -1950,7 +1950,8 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
     if tool.get("adapter") == "small_delay_atpg":
         from flow_atpg import small_delay
         return small_delay(project, work, config=config, state=state,
-                           **({"sta_screen": True} if tool.get("sta_screen") is True else {}))
+                           **({"sta_screen": True} if tool.get("sta_screen") is True else {}),
+                           **({"multi_target": True} if tool.get("multi_target") is True else {}))
     if tool.get("adapter") == "final_patterns":
         from flow_atpg import final_patterns
         return final_patterns(project, work, state=state, config=config, route=route)
