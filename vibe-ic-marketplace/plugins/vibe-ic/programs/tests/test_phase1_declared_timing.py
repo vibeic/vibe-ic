@@ -593,6 +593,11 @@ old | placeholder
      "create_clock -name sys_clk -period $p [get_ports sys_clk]\n", None, None),
     ("set p 40; set variable p; set \"$variable\" 50\n"
      "create_clock -name sys_clk -period $p [get_ports sys_clk]\n", 2, "50"),
+    ("set p 50; set ignored [incr p -10]\n"
+     "create_clock -name sys_clk -period $p [get_ports sys_clk]\n", None, None),
+    ("set p 50; create_clock -name other_clk -period 50 "
+     "[get_ports [format other_%d [incr p -10]]]\n"
+     "create_clock -name sys_clk -period $p [get_ports sys_clk]\n", None, None),
     ('create_clock -name other_clk -period 30 [get_ports {sys_clk; -name sys_clk}]\n',
      None, None),
     ('create_clock -period 30 -name {other; -name sys_clk} [get_ports sys_clk]\n',

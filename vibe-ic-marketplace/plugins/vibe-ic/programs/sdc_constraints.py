@@ -225,6 +225,12 @@ def _literal_create_clocks(text: str) -> List[Dict]:
     for offset, command in tcl_commands(script):
         words = tcl_words(command, offset)
         kind, verb, start = words[0]
+        if any(word_kind != "braced" and "[" in value
+               and _literal_clock_port(word_kind, value, variables) is None
+               for word_kind, value, _ in words[1:]):
+            # An opaque command substitution can mutate any recorded scalar.
+            variables.clear()
+            continue
         if kind == "bare" and verb == "set":
             if len(words) == 3:
                 name = _literal_clock_word(*words[1][:2], variables)
