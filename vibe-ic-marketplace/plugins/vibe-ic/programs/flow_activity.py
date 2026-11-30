@@ -17,6 +17,75 @@ import re
 import shutil
 
 
+_POWER_JSON_START = "OPENSTA_DESIGN_POWER_JSON:"
+_POWER_JSON_END = "OPENSTA_DESIGN_POWER_JSON_END:"
+_POWER_COLUMNS = ("internal", "switching", "leakage", "total")
+_POWER_GROUPS = ("Sequential", "Combinational", "Clock", "Macro", "Pad", "Total")
+
+
+def _unique_power_keys(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("Duplicate key in OpenSTA design power JSON")
+    return values
+
+
+def _workload_power(stdout, *, core_scope, corner):
+    opening = "\n" + _POWER_JSON_START + "\n"
+    closing = "\n" + _POWER_JSON_END + "\n"
+    display, marker, remainder = stdout.partition(opening)
+    payload, end, trailer = remainder.partition(closing)
+    framed = end and not {_POWER_JSON_START, _POWER_JSON_END}.intersection(trailer.splitlines())
+    if core_scope:
+        pins = re.findall(r"^[ \t]*user[ \t]+(\S+/\S+)[ \t]*$", display, re.M)
+        counts = re.findall(r"^input[ \t]+([0-9]+)[ \t]*$", display, re.M)
+        annotated = len(pins) if len(pins) == len(set(pins)) and counts == [str(len(pins))] else 0
+    else:
+        counts = re.findall(r"^Annotated ([0-9]+) pin activit(?:y|ies)\.$", display, re.M)
+        if counts == ["0"]:
+            return {}, False, []
+        try:
+            annotated = int(counts[0]) if len(counts) == 1 else 0
+        except ValueError:
+            annotated = 0
+
+    display_rows = re.findall(r"^[ \t]*Total[ \t]+([^\n]*)", display, re.M)
+    display_totals = set()
+    for row in display_rows:
+        # OpenSTA prints four distinct scientific-notation values and a share.
+        # A split or shifted column is not an independent power observation.
+        fields = row.split()
+        if (len(fields) in {4, 5} and all(re.fullmatch(r"[0-9]\.\d{9}e[+-]\d{2,3}", field)
+                                         for field in fields[:4])):
+            powers = tuple(map(float, fields[:4]))
+            if all(map(math.isfinite, powers)):
+                display_totals.add(powers)
+
+    design = None
+    if marker:
+        try:
+            design = json.loads(payload, object_pairs_hook=_unique_power_keys, parse_int=float)
+        except ValueError:
+            pass
+    complete = isinstance(design, dict) and set(design) == set(_POWER_GROUPS) and all(
+        isinstance(group, dict) and set(group) == set(_POWER_COLUMNS) and all(
+            type(value) is float and math.isfinite(value) and value >= 0
+            for value in (group.get(column) for column in _POWER_COLUMNS))
+        for group in (design.get(name) for name in _POWER_GROUPS))
+    total = tuple(design["Total"][column] for column in _POWER_COLUMNS) if complete else None
+    if total is None and len(display_totals) == 1:
+        total = next(iter(display_totals))
+
+    metrics = {"activity__annotated_pin_count": annotated} if annotated else {}
+    metrics.update({f"power__{column}__corner:{corner}": value
+                    for column, value in zip(_POWER_COLUMNS, total or ())})
+    conflicting = [{f"power__total__corner:{corner}": row[-1]}
+                   for row in sorted(display_totals) if row != total]
+    display_complete = (len(display_rows) == 1 and display_totals == {total}
+                        and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))
+    return metrics, bool(framed and complete and annotated and display_complete), conflicting
+
+
 def _paths(value, project, corner):
     if isinstance(value, dict):
         return [path for pattern, group in value.items()
@@ -247,7 +316,6 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     from flow_native_adapters import Commands, simulation_sources, testbenches
     from sdf_gate_sim import library_cell_ports, netlist_used_cells, verilog_model_closure
     import sim_activity_dump
-    from _ppa.power import parse_power_report
 
     project, directory = Path(project).resolve(), Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -564,7 +632,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                  "set native_leaf_report [open " + _word(leaf_report) + " w]",
                  "foreach inst $native_leaf_instances {puts $native_leaf_report [get_full_name $inst]}",
                  "close $native_leaf_report",
-                 *power_blocks.tcl(blocks_tsv)]
+                 *power_blocks.tcl(blocks_tsv),
+                 f'puts "{_POWER_JSON_START}"',
+                 "report_power -digits 9 -format json",
+                 f'puts "{_POWER_JSON_END}"']
         script.write_text("if {[catch {\n" + "\n".join(lines)
                           + "\n} error]} {puts stderr $error; exit 1}\n")
         completed = commands.run(["sta", "-no_init", "-exit", script])
@@ -582,16 +653,13 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             pass
         if completed.returncode or re.search(r"^Error(?:\s+\d+)?:", text, re.M):
             return result("FAIL", "Native OpenSTA activity/power command failed.", reports=reports)
-        parsed = parse_power_report(text)
-        annotated = parsed["activity"]["annotated_pin_activities"]
-        if core_scope:
-            annotated = len(re.findall(r"^\s*user\s+\S+/\S+", text, re.M))
-        total = parsed.get("total_row")
-        if not annotated or total is None:
-            return result("NOT_MEASURED", "OpenSTA left no annotated activity or power Total row.", reports=reports)
-        metrics = {"activity__annotated_pin_count": annotated,
-                   **{f"power__{category}__corner:{corner}": total[category + "_w"]
-                      for category in ("internal", "switching", "leakage", "total")}}
+        metrics, complete, conflicting = _workload_power(completed.stdout, core_scope=core_scope, corner=corner)
+        if not complete:
+            value = result("NOT_MEASURED", "OpenSTA left incomplete or conflicting workload power evidence.",
+                           metrics, reports)
+            value["native_steps"] += [{"name": "OpenSTA display Total", "ran": True,
+                                       "exit_code": 0, "metrics": item} for item in conflicting]
+            return value
         return result("PASS", f"Vector activity from {activity['tb']} at {corner}; "
                       f"VCD scope {activity['scope']}; native scope {core_scope or top}. Other mission scenarios are not measured; "
                       "final post-route power remains a separate analysis.", metrics, reports)

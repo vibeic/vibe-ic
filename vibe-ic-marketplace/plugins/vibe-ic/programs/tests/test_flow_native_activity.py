@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 import flow_activity
-from flow_engine import ToolResult, evaluate
+from flow_engine import ToolResult, evaluate, finish_step
 from programs.tests._hostpaths import require_repo
 
 
@@ -86,6 +86,169 @@ def native_tools():
         pytest.skip("Native Icarus and OpenSTA executables are required")
 
 
+@pytest.fixture
+def native_power_report():
+    def render(total):
+        groups = {group: {"internal": 0, "switching": 0, "leakage": 0, "total": 0}
+                  for group in ("Sequential", "Combinational", "Clock", "Macro", "Pad", "Total")}
+        for group in ("Combinational", "Total"):
+            groups[group].update(internal=total, total=total)
+        return (f"Annotated 1 pin activities.\n"
+                f"Total     {total:.9e}  0.000000000e+00  0.000000000e+00  {total:.9e} 100.0%\n",
+                json.dumps(groups))
+    return render
+
+
+def _design_power_output(display, payload):
+    return f"{display}OPENSTA_DESIGN_POWER_JSON:\n{payload}\nOPENSTA_DESIGN_POWER_JSON_END:\n"
+
+
+def _grade_workload(tmp_path, stdout, *, core_scope="", bound="< 5 mW"):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "L7_verification_plan.md").write_text(f"| total power(TT) | {bound} |\n")
+    metrics, complete, conflicting = flow_activity._workload_power(stdout, core_scope=core_scope, corner="nom_tt")
+    steps = [{"ran": True, "exit_code": 0, "status": "PASS"}]
+    if not complete:
+        steps.append({"ran": False, "exit_code": None, "status": "NOT_MEASURED"})
+    steps += [{"name": "OpenSTA display Total", "ran": True, "exit_code": 0, "metrics": item}
+              for item in conflicting]
+    row = {"name": "functional_activity_and_external_loads", "title": "Functional activity", "checks": []}
+    tool = {"kind": "adapter", "check_readers": ["flow_config.declared_power_checks"]}
+    result = finish_step(tmp_path, row, tool, ToolResult(ran=True, exit_code=0, metrics=metrics,
+                         native_steps=steps), {}, {}, elapsed=0)
+    failed = [item["value"] for item in result["metrics"] if item["status"] == "FAIL"]
+    return result["status"], failed[0] if failed else metrics.get("power__total__corner:nom_tt")
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "PASS"), (0.008, "FAIL")])
+def test_opensta_design_power_grades_native_json(tmp_path, native_power_report, total, status):
+    display, payload = native_power_report(total)
+    assert _grade_workload(tmp_path, _design_power_output(display, payload)) == (status, total)
+
+
+@pytest.mark.parametrize("total,status", [(0.001, "PASS"), (0.008, "FAIL")])
+def test_opensta_design_power_allows_native_output_after_json(tmp_path, native_power_report, total, status):
+    display, payload = native_power_report(total)
+    stdout = _design_power_output(display, payload) + "PORT_ACTIVITY: 5.00000e+08 0.500 user\n"
+    assert _grade_workload(tmp_path, stdout) == (status, total)
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated", "duplicate", "duplicated_frame"])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_opensta_json_frame_damage_cannot_pass_or_hide_failure(tmp_path, native_power_report, damage, total, status):
+    display, payload = native_power_report(total)
+    stdout = _design_power_output(display, payload)
+    closing = "OPENSTA_DESIGN_POWER_JSON_END:\n"
+    if damage == "missing":
+        stdout = stdout.removesuffix(closing)
+    elif damage == "truncated":
+        stdout = stdout[:-8]
+    elif damage == "duplicate":
+        stdout += closing
+    else:
+        stdout += _design_power_output("", native_power_report(0.001)[1])
+    assert _grade_workload(tmp_path, stdout) == (status, total)
+
+
+def test_opensta_explicit_zero_annotation_does_not_publish_vectorless_power(tmp_path, native_power_report):
+    display, payload = native_power_report(0.008)
+    display = display.replace("Annotated 1 pin activities.", "Annotated 0 pin activities.")
+    assert _grade_workload(tmp_path, _design_power_output(display, payload)) == ("NOT_MEASURED", None)
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "empty", "nan", "infinity", "negative", "boolean", "truncated",
+    "missing_group", "short_group", "duplicate_total_first", "duplicate_total_last",
+    "duplicate_total_field", "foreign_instance", "foreign_extra_document", "duplicate_marker",
+    "missing_activity",
+])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_opensta_incomplete_power_keeps_failure_and_cannot_pass(
+        tmp_path, native_power_report, damage, total, status):
+    display, payload = native_power_report(total)
+    marker = "OPENSTA_DESIGN_POWER_JSON:\n"
+    design = json.loads(payload)
+    if damage == "missing":
+        marker, payload = "", ""
+    elif damage == "empty":
+        payload = ""
+    elif damage == "truncated":
+        payload = payload[:-1]
+    elif damage == "missing_group":
+        del design["Pad"]
+        payload = json.dumps(design)
+    elif damage == "short_group":
+        del design["Total"]["leakage"]
+        payload = json.dumps(design)
+    elif damage in {"nan", "infinity", "negative", "boolean"}:
+        design["Total"]["total"] = {"nan": float("nan"), "infinity": float("inf"),
+                                     "negative": -1, "boolean": False}[damage]
+        payload = json.dumps(design)
+    elif damage.startswith("duplicate_total_"):
+        low = '"Total": {"internal": 0, "switching": 0, "leakage": 0, "total": 0}'
+        if damage == "duplicate_total_first":
+            payload = "{" + low + ", " + payload[1:]
+        elif damage == "duplicate_total_last":
+            payload = payload[:-1] + ", " + low + "}"
+        else:
+            payload = payload[:-2] + ', "total": 0}}'
+    elif damage == "foreign_instance":
+        payload = json.dumps([{"name": "other/pad", **design["Total"]}])
+    elif damage == "foreign_extra_document":
+        payload += "\n" + native_power_report(0.001)[1]
+    elif damage == "duplicate_marker":
+        payload += "\n" + marker + native_power_report(0.001)[1]
+    elif damage == "missing_activity":
+        display = display.split("\n", 1)[1]
+    stdout = _design_power_output(display, payload) if marker else display
+    assert _grade_workload(tmp_path, stdout) == (status, total)
+
+
+@pytest.mark.parametrize("damage", ["split_leakage", "bare_share", "duplicate_total"])
+def test_opensta_design_json_preserves_failure_with_damaged_display(tmp_path, native_power_report, damage):
+    display, payload = native_power_report(0.008)
+    if damage == "split_leakage":
+        display = display.replace("0.000000000e+00  8.", "0.0000 0000e+00  8.")
+    elif damage == "bare_share":
+        display = display.replace("0.000000000e+00  8.", "                 8.").replace("100.0%", "0")
+    else:
+        display = native_power_report(0.001)[0].split("\n", 1)[1] + display
+    assert _grade_workload(tmp_path, _design_power_output(display, payload)) == ("FAIL", 0.008)
+
+
+@pytest.mark.parametrize("display_total,json_total,bound,verdict", [
+    (0.008, 0.001, "< 5 mW", ("FAIL", 0.008)),
+    (0.001, 0.008, "< 5 mW", ("FAIL", 0.008)),
+    (0.001, 0.008, "> 5 mW", ("FAIL", 0.001)),
+    (0.001, 0.002, "< 5 mW", ("NOT_MEASURED", 0.002)),
+])
+def test_conflicting_opensta_totals_keep_each_original_bound(
+        tmp_path, native_power_report, display_total, json_total, bound, verdict):
+    display, _ = native_power_report(display_total)
+    _, payload = native_power_report(json_total)
+    assert _grade_workload(tmp_path, _design_power_output(display, payload), bound=bound) == verdict
+
+
+@pytest.mark.parametrize("report", [
+    "", "input    1\n", " user core/a\n", "input   2\n user core/a\n",
+    "input   2\n user core/a\n user core/a\n", "input   1\ninput   1\n user core/a\n",
+])
+@pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
+def test_core_annotation_damage_cannot_pass_or_hide_failure(tmp_path, native_power_report, report, total, status):
+    display, payload = native_power_report(total)
+    display = report + display.split("\n", 1)[1]
+    assert _grade_workload(tmp_path, _design_power_output(display, payload),
+                           core_scope="core") == (status, total)
+
+
+def test_core_annotation_uses_openstas_current_pin_count(tmp_path, native_power_report):
+    display, payload = native_power_report(0.001)
+    display = "Annotated 8 pin activities.\ninput   1\n user core/a\n" + display.split("\n", 1)[1]
+    assert _grade_workload(tmp_path, _design_power_output(display, payload),
+                           core_scope="core") == ("PASS", 0.001)
+
+
 @pytest.mark.parametrize("binding", [".MODE(0)", "0"])
 def test_native_activity_replays_realized_parameterized_case(activity_case, binding):
     native_tools()
@@ -151,11 +314,16 @@ def test_native_activity_parameterized_bench_keeps_local_include(activity_case):
 
 def test_native_activity_dump_and_vector_power_read_the_state_netlist(activity_case):
     native_tools()
+    project = activity_case[0]
+    report = project / "result/power.rpt"
+    report.parent.mkdir()
+    report.write_text("OPENSTA_DESIGN_POWER_JSON:\n" + json.dumps({"old_project": True}))
     result = run_case(activity_case)
     assert evaluate(ToolResult(**result), []) == "PASS", result
     assert result["metrics"]["activity__annotated_pin_count"] > 0
     assert result["metrics"]["power__total__corner:nominal"] >= 0
-    project = activity_case[0]
+    assert "old_project" not in report.read_text()
+    assert "\nOPENSTA_DESIGN_POWER_JSON:\n" in report.read_text()
     assert str(activity_case[1]["nl"]) in (project / "result/power.tcl").read_text()
     manifest = json.loads((project / "result/activity/activity.json").read_text())
     assert manifest["scope"] == "workload/dut"

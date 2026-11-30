@@ -1172,14 +1172,17 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
               or tool.get("selected_profile", "otherwise") == "otherwise"]
     workload_power = row["name"] == "functional_activity_and_external_loads"
     candidate_power = row["name"] == "candidate_power_analysis"
-    if workload_power and evaluate(native, []) != "PASS":
+    # Incomplete workload evidence can still carry a readable, over-limit native value.
+    display_metrics = [step["metrics"] for step in native.native_steps
+                       if workload_power and step.get("name") == "OpenSTA display Total"]
+    power_metrics = {**native.metrics, **display_metrics[0]} if display_metrics else native.metrics
+    power_readers = tool.get("check_readers", [])
+    if workload_power and not power_metrics and evaluate(native, []) != "PASS":
         power_readers = []
-    else:
-        power_readers = tool.get("check_readers", [])
     for reader in power_readers:
         module, function = reader.rsplit(".", 1)
-        for check in getattr(importlib.import_module(module), function)(project, config=config, metrics=native.metrics):
-            if workload_power and not any(fnmatch.fnmatchcase(key, check["metric"]) for key in native.metrics):
+        for check in getattr(importlib.import_module(module), function)(project, config=config, metrics=power_metrics):
+            if workload_power and not any(fnmatch.fnmatchcase(key, check["metric"]) for key in power_metrics):
                 continue
             if check.get("applicable") is False:
                 reader_observations.append({**check, "status": "NOT_APPLICABLE"})
@@ -1208,6 +1211,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         from flow_native_adapters import declared_electrical_checks
         checks = [*checks, *declared_electrical_checks(project)]
     observed = measure(checks, native.metrics, config, features, project)
+    # A conflicting native display value can still establish a failure of the
+    # original workload limit. Incomplete evidence cannot grant a pass.
+    for values in display_metrics:
+        observed.extend(item for item in measure(checks, values, config, features, project)
+                        if item["status"] == "FAIL")
     if candidate_power and workload_result and workload_result["status"] in {"PASS", "FAIL"}:
         workload_checks = [item for item in workload_result["metrics"]
                            if item.get("power_basis") == "workload" and item["status"] in {"PASS", "FAIL"}]
