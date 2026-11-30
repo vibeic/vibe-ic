@@ -2054,6 +2054,110 @@ def asynchronous_pins_reached(netlist_text, top, port, logic):
     return sorted(set(reached))
 
 
+def transition_fault_classes(netlist_text, top, logic, scan_chains, *, control_ports=()):
+    """Class and reason for each existing transition site, independent of polarity.
+
+    An input-pin fault follows its own branch, while an output-pin fault
+    follows the driven net. The connectivity walk stops at sequential inputs.
+    `scan_chains` are the expanded STIL chains; `control_ports` are declared
+    scan-enable, reset and other test-mode inputs from the design.
+    """
+    ports, cells, _, _, _ = _cell_graph(netlist_text, top, logic)
+    _, sites = fault_sites(netlist_text, top)
+    control_ports = tuple(control_ports)
+    scan_inputs, scan_outputs = set(), set()
+    for chain in scan_chains:
+        names = [_name(cell) for cell in chain["cells"]]
+        scan_in, scan_out = (_name(chain[key]) for key in ("scan_in", "scan_out"))
+        scan_outputs.add(scan_out)
+        for name, (incoming, _) in zip(names, scan_chain_nets(netlist_text, top, logic, scan_in, scan_out, names)):
+            cell, pins = cells[name]
+            scan_inputs.update(f"{name}.{pin}" for pin, net in pins.items()
+                               if net == incoming and pin not in logic[cell]["outputs"])
+
+    preceding, transparent = {}, {}
+    clocks, controls, data = set(), set(), set()
+
+    def edge(source, target, *, buffer=False):
+        preceding.setdefault(target, set()).add(source)
+        if buffer:
+            transparent.setdefault(source, set()).add(target)
+
+    for name, (cell, pins) in cells.items():
+        info = logic.get(cell, {})
+        outputs = info.get("outputs", ())
+        for pin, net in pins.items():
+            if not net:
+                continue
+            net = net.lstrip("\\")
+            site = f"{name}.{pin}"
+            if pin in outputs:
+                edge(site, net, buffer=True)
+                continue
+            edge(net, site, buffer=True)
+            if info.get("sequential") and _clocks_reached({name: (cell, {pin: net})}, logic, (), (net,)):
+                clocks.add(site)
+            elif pin in info.get("asynchronous_inputs", ()):
+                controls.add(site)
+            elif info.get("sequential") or not info:
+                if site not in scan_inputs:
+                    data.add(site)
+            else:
+                for out in outputs:
+                    if pins.get(out) and _reads(info, out, pin):
+                        edge(site, f"{name}.{out}",
+                             buffer=set((info.get("reads") or {}).get(out) or ()) == {pin}
+                             or info.get("buffer_outputs", {}).get(out) == pin)
+
+    _, body = top_ports(netlist_text, top)
+    for target, source in re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=\s*(\\\S+|[\w\[\]$]+)\s*;", body):
+        edge(source.lstrip("\\"), target.lstrip("\\"), buffer=True)
+    for port in ports:
+        if port["direction"] == "input":
+            continue
+        name = port["name"]
+        if port["left"] is None:
+            data.add(name)
+        else:
+            low, high = sorted((port["left"], port["right"]))
+            data.update(f"{name}[{bit}]" for bit in range(low, high + 1))
+
+    def reach(seeds, edges):
+        seen, todo = set(seeds), list(seeds)
+        while todo:
+            for node in edges.get(todo.pop(), ()):
+                if node not in seen:
+                    seen.add(node)
+                    todo.append(node)
+        return seen
+
+    clock_cone = reach(clocks, preceding)
+    async_cone = reach(controls, preceding)
+    declared_controls = reach(control_ports, transparent)
+    scan_path = reach(scan_inputs | scan_outputs, preceding)
+    functional_path = reach(data - scan_outputs, preceding)
+    declared_reasons = {
+        port: "declared control port with asynchronous loads" if
+        any(" (" not in pin for pin in asynchronous_pins_reached(netlist_text, top, port, logic))
+        else "declared scan or test control port"
+        for port in control_ports
+    }
+    classified = {}
+    for site in sites:
+        if site in clock_cone:
+            kind, reason = "clock", "reaches a sequential clock pin"
+        elif site in async_cone:
+            kind, reason = "control", "reaches an asynchronous set or reset pin"
+        elif site in declared_controls:
+            kind, reason = "control", declared_reasons.get(site, "on a declared scan or test control branch")
+        elif site in scan_path and site not in functional_path:
+            kind, reason = "scan_path", "reaches a scan input or scan-out without a functional sink"
+        else:
+            kind, reason = "data", "functional fanout" if site in functional_path else "no clock, control or scan path"
+        classified[site] = {"class": kind, "reason": reason}
+    return classified
+
+
 def structural_classes(netlist_text, top, faults, logic, chain_cells):
     """Classify faults by plain connectivity, without a solver.
 
