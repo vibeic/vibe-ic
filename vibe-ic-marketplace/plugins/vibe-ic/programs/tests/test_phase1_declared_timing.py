@@ -662,6 +662,19 @@ def test_named_clock_source_column_conflict_keeps_independent_rate(tmp_path):
         ["source", "pll"], ["clock source", "pll"]]
 
 
+@pytest.mark.parametrize("other_source", ["", "**PLL_B**"])
+@pytest.mark.parametrize("valid_first", [False, True])
+def test_named_clock_only_valid_source_columns_compete(tmp_path, other_source, valid_first):
+    sources = ("PLL_A", other_source) if valid_first else (other_source, "PLL_A")
+    doc = "| Domain | Frequency | Source | Clock source |\n|---|---|---|---|\n"
+    doc += f"| aux_clk | 12 MHz | {sources[0]} | {sources[1]} |\n"
+    clock, = _timing(tmp_path, doc)["declared_clock_domains"]
+    assert not clock.get("source_conflict")
+    assert clock["freq_mhz"] == 12
+    assert clock["source_text"] == "PLL_A"
+    assert doc.splitlines()[-1] == clock["evidence"]["matched_substring"]
+
+
 @pytest.mark.parametrize("separate_files", [False, True])
 @pytest.mark.parametrize(("second_source", "conflict"), [("PLL_B", True), ("`PLL_A`", False)])
 def test_named_clock_reconciles_source_claims(tmp_path, separate_files, second_source, conflict):

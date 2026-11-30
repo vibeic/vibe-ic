@@ -43808,6 +43808,11 @@ def _declared_timing_rows(extracted):
                        and status.lower() not in {"active", "selected", "required"}
                        for (_, raw), status in zip(columns.get("status", ()), statuses)):
                     continue
+                source_cells = columns.get("source", ())
+                if len(source_cells) > 1:
+                    source_cells = [entry for entry, value in zip(source_cells, values["source"])
+                                    if value]
+                    columns["source"] = source_cells
                 competing = {role: entries for role, entries in columns.items() if len(entries) > 1}
                 evidence = {"file": source, "line": line, "matched_substring": quote.strip()}
                 claim = {"evidence": evidence}
@@ -43823,10 +43828,8 @@ def _declared_timing_rows(extracted):
                             clock = {**claim, "name": name, "role": "clock_domain", **rate}
                             if competing:
                                 clock["source_conflict"] = True
-                            if "source" in columns and len(columns["source"]) == 1:
-                                source_text = columns["source"][0][1]
-                                if source_text:
-                                    clock["source_text"] = source_text
+                            if len(source_cells) == 1 and source_cells[0][1]:
+                                clock["source_text"] = source_cells[0][1]
                             clocks.append((clock, hz, limit))
                 elif "method" in values:
                     if any(method.lower() not in _CDC_METHODS for method in values["method"]):
