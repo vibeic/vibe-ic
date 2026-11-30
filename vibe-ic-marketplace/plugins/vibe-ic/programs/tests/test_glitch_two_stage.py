@@ -10,6 +10,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import glitch_noise as glitch
 
 
+def test_native_reuse_alters_only_stimulus_timing():
+    probe = "VS1 gate 0 PWL(0 0 6n 0 7n 1)\nVA0 pad 0 EXP(0 1 6n 1p 1 1p)"
+    aligned = "VS1 gate 0 PWL(0 0 8n 0 9n 1)\nVA0 pad 0 EXP(0 1 8n 1p 1 1p)"
+
+    assert glitch._alter_source_timing(probe, aligned) == [
+        "alter @vs1[pwl] = [ 0 0 8n 0 9n 1 ]",
+        "alter @va0[exp] = [ 0 1 8n 1p 1 1p ]",
+    ]
+    assert glitch._alter_source_timing(probe, aligned.replace("8n 1p", "8n 2p")) is None
+    assert glitch._alter_source_timing(probe, aligned.replace("VA0 pad 0", "VA0 gate 0")) is None
+
+
 def test_candidate_model_pruning_preserves_complete_selected_cards(tmp_path):
     model = tmp_path / "models_used.sp"
     parameter = b".param p=1\r\n"

@@ -1587,11 +1587,11 @@ def _read_wrdata(wave, width, native_count, start, end, *, rows=None):
 
 
 _BATCH_PROBE_READY = "vibeic_candidate_probe_complete"
-_BATCH_PWL = re.compile(r"(v\w* \S+ \S+) PWL\(([^)]+)\)", re.I)
+_BATCH_SOURCE = re.compile(r"(v\w* \S+ \S+) (PWL|EXP)\(([^)]+)\)", re.I)
 _BATCH_ERROR = re.compile(r"^\s*(?:error|fatal)\b|\btran simulation\(s\) aborted\b", re.I | re.M)
 
 
-def _alter_pwl(probe, aligned):
+def _alter_source_timing(probe, aligned):
     probe_lines, aligned_lines = probe.splitlines(), aligned.splitlines()
     if len(probe_lines) != len(aligned_lines):
         return None
@@ -1599,14 +1599,20 @@ def _alter_pwl(probe, aligned):
     for old, new in zip(probe_lines, aligned_lines):
         if old == new:
             continue
-        before, after = _BATCH_PWL.fullmatch(old), _BATCH_PWL.fullmatch(new)
-        if not before or not after or before[1] != after[1]:
+        before, after = _BATCH_SOURCE.fullmatch(old), _BATCH_SOURCE.fullmatch(new)
+        if not before or not after or before.group(1, 2) != after.group(1, 2):
             return None
-        original, shifted = before[2].split(), after[2].split()
-        if (len(original) != len(shifted) or original[:2] != shifted[:2]
-                or original[1::2] != shifted[1::2]):
+        waveform = after[2].lower()
+        original, shifted = before[3].split(), after[3].split()
+        if waveform == "exp":
+            # The ideal aggressor moves its first delay; its voltages and time constants stay fixed.
+            if (len(original) != 6 or len(shifted) != 6 or original[:2] != shifted[:2]
+                    or original[3:] != shifted[3:]):
+                return None
+        elif (len(original) != len(shifted) or original[:2] != shifted[:2]
+              or original[1::2] != shifted[1::2]):
             return None
-        commands.append(f"alter @{after[1].split()[0].lower()}[pwl] = [ {after[2]} ]")
+        commands.append(f"alter @{after[1].split()[0].lower()}[{waveform}] = [ {after[3]} ]")
     return commands
 
 
@@ -1696,7 +1702,7 @@ class _CandidateBatch:
                 if result := self.start(path, header, control, cwd):
                     return result
             elif self.process is not None:
-                if edits := _alter_pwl(self.header, header):
+                if edits := _alter_source_timing(self.header, header):
                     commands = "destroy $curplot\n" + "\n".join(edits) + "\n" + control
                     result = self.finish(commands)
                     if result and not result.returncode and not _BATCH_ERROR.search(result.stdout):
