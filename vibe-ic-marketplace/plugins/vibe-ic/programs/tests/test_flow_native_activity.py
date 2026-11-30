@@ -231,8 +231,9 @@ def test_conflicting_opensta_totals_keep_each_original_bound(
 
 
 @pytest.mark.parametrize("report", [
-    "", "input    1\n", " user core/a\n", "input   2\n user core/a\n",
-    "input   2\n user core/a\n user core/a\n", "input   1\ninput   1\n user core/a\n",
+    "", "CORE_WORKLOAD_ANNOTATIONS: \n", "CORE_WORKLOAD_ANNOTATIONS: NaN\n",
+    "CORE_WORKLOAD_ANNOTATIONS: 1.\n", "CORE_WORKLOAD_ANNOTATIONS: 1\n" * 2,
+    "input   1\n user other_instance/a\n", "input   1\n user stale_project/a\n",
 ])
 @pytest.mark.parametrize("total,status", [(0.001, "NOT_MEASURED"), (0.008, "FAIL")])
 def test_core_annotation_damage_cannot_pass_or_hide_failure(tmp_path, native_power_report, report, total, status):
@@ -242,11 +243,20 @@ def test_core_annotation_damage_cannot_pass_or_hide_failure(tmp_path, native_pow
                            core_scope="core") == (status, total)
 
 
-def test_core_annotation_uses_openstas_current_pin_count(tmp_path, native_power_report):
+@pytest.mark.parametrize("count,expected", [("0", ("NOT_MEASURED", 0.001)), ("1", ("PASS", 0.001))])
+def test_core_annotation_uses_this_invocations_native_destinations(tmp_path, native_power_report, count, expected):
     display, payload = native_power_report(0.001)
-    display = "Annotated 8 pin activities.\ninput   1\n user core/a\n" + display.split("\n", 1)[1]
+    display = (f"Annotated 8 pin activities.\nCORE_WORKLOAD_ANNOTATIONS: {count}\n"
+               "input   1\n user other_instance/a\n" + display.split("\n", 1)[1])
+    assert _grade_workload(tmp_path, _design_power_output(display, payload), core_scope="core") == expected
+
+
+def test_core_zero_count_cannot_erase_failure_with_native_user_listing(tmp_path, native_power_report):
+    display, payload = native_power_report(0.008)
+    display = ("CORE_WORKLOAD_ANNOTATIONS: 0\ninput   1\n user core/a\n"
+               + display.split("\n", 1)[1])
     assert _grade_workload(tmp_path, _design_power_output(display, payload),
-                           core_scope="core") == ("PASS", 0.001)
+                           core_scope="core") == ("FAIL", 0.008)
 
 
 @pytest.mark.parametrize("binding", [".MODE(0)", "0"])

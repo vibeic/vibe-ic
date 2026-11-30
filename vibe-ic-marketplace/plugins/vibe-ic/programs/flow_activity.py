@@ -36,18 +36,19 @@ def _workload_power(stdout, *, core_scope, corner):
     display, marker, remainder = stdout.partition(opening)
     payload, end, trailer = remainder.partition(closing)
     framed = end and not {_POWER_JSON_START, _POWER_JSON_END}.intersection(trailer.splitlines())
-    if core_scope:
-        pins = re.findall(r"^[ \t]*user[ \t]+(\S+/\S+)[ \t]*$", display, re.M)
-        counts = re.findall(r"^input[ \t]+([0-9]+)[ \t]*$", display, re.M)
-        annotated = len(pins) if len(pins) == len(set(pins)) and counts == [str(len(pins))] else 0
-    else:
-        counts = re.findall(r"^Annotated ([0-9]+) pin activit(?:y|ies)\.$", display, re.M)
-        if counts == ["0"]:
+    prefix = r"CORE_WORKLOAD_ANNOTATIONS: " if core_scope else r"Annotated "
+    suffix = "" if core_scope else r" pin activit(?:y|ies)\."
+    counts = re.findall(r"^" + prefix + r"([^\n]*)" + suffix + r"$", display, re.M)
+    if counts == ["0"]:
+        # A contradictory listing cannot qualify a pass, but its presence keeps
+        # the numeric evidence available to the original bounds.
+        origin = "user" if core_scope else "vcd"
+        if not re.search(r"^[ \t]*" + origin + r"[ \t]+\S+[^\n]*$", display, re.M):
             return {}, False, []
-        try:
-            annotated = int(counts[0]) if len(counts) == 1 else 0
-        except ValueError:
-            annotated = 0
+    try:
+        annotated = int(counts[0]) if len(counts) == 1 and re.fullmatch(r"[0-9]+", counts[0]) else 0
+    except ValueError:
+        annotated = 0
 
     display_rows = re.findall(r"^[ \t]*Total[ \t]+([^\n]*)", display, re.M)
     display_totals = set()
@@ -587,6 +588,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         if core_scope:
             lines += ["set core_scope " + _word(core_scope),
                 "set chip_nets {}",
+                "set workload_pins {}",
                 "foreach net [get_nets -hierarchical *] {dict set chip_nets [get_full_name $net] $net}",
                 "foreach name [dict keys $core_activity] {",
                 "  lassign [dict get $core_activity $name] density duty",
@@ -594,6 +596,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "    if {[dict exists $chip_nets $target]} {",
                 '      set pins [get_pins -of_objects [dict get $chip_nets $target] -filter "direction==output"]',
                 "      set_power_activity -pins $pins -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
+                "      foreach pin $pins {dict set workload_pins [get_full_name $pin] $pin}",
                 "    }",
                 "  }",
                 "}",
@@ -613,11 +616,19 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "      if {![llength [get_ports -quiet -of_objects [get_nets -quiet -of_objects $pad]]]} {continue}",
                 "      if {[lindex [get_property $pad activity] 2] eq \"clock\"} {continue}",
                 "      set_power_activity -pins $pad -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
+                "      dict set workload_pins [get_full_name $pad] $pad",
                 "      incr chip_input_pads",
                 "    }",
                 "  }",
                 "}",
-                'puts "CHIP_INPUT_PADS_FROM_VCD: $chip_input_pads"']
+                'puts "CHIP_INPUT_PADS_FROM_VCD: $chip_input_pads"',
+                # Read the activity origin from the current linked objects. The
+                # human listing can also include unrelated annotations from SDC.
+                "set workload_annotations 0",
+                "dict for {name pin} $workload_pins {",
+                '  if {[lindex [get_property $pin activity] 2] eq "user"} {incr workload_annotations}',
+                "}",
+                'puts "CORE_WORKLOAD_ANNOTATIONS: $workload_annotations"']
         else:
             lines += ["read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"])]
         instance_report = directory / "instance-power.json"
