@@ -223,8 +223,13 @@ def test_implemented_cdc_keeps_unmodeled_pad_lef_pins(tmp_path, lef_key, crossin
         assert pad["connections"][pin] == graph["ports"][port]["bits"]
 
 
-@pytest.mark.parametrize("load,expected", [("sync_data", 0), ("pad_output", None), ("datum", 1)])
-def test_native_packaged_cdc_checks_opaque_pad_fanout(tmp_path, load, expected):
+@pytest.mark.parametrize("load,timing_class,expected", [
+    ("sync_data", "asynchronous", 0),
+    ("pad_output", "synchronous", None),
+    ("pad_output", "asynchronous", 1),
+    ("datum", "asynchronous", 1),
+])
+def test_native_packaged_cdc_checks_opaque_pad_fanout(tmp_path, load, timing_class, expected):
     if not shutil.which("yosys"):
         pytest.skip("Native Yosys is required")
     from flow_chip_inputs import _publish_chip_l9
@@ -258,7 +263,7 @@ END OPAQUE_PAD
     ports = [{"name": name, "direction": "output" if name == "q" else "input", "width": 1}
              for name in ("clk", "datum", "sync_data", "q")]
     source = [{"file": "input/interface.md", "line": 2}]
-    rows = [ports[0], {**ports[1], "timing_class": "asynchronous", "timing_class_sources": source},
+    rows = [ports[0], {**ports[1], "timing_class": timing_class, "timing_class_sources": source},
             {**ports[2], "timing_class": "synchronous", "timing_class_sources": source}, ports[3]]
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
@@ -281,6 +286,15 @@ END OPAQUE_PAD
         assert cells["retained_pad"]["type"] == "OPAQUE_PAD"
     cdc = json.loads(reports["cdc.json"].read_text())
     assert cdc["crossings"]["decoded_flops"] == 1
+    violations = [finding for finding in cdc["findings"] if finding["rule"] == "ASYNC_INPUT_NO_SYNC"]
+    assert [finding["evidence"]["port"] for finding in violations] == (["datum"] if expected == 1 else [])
+    if violations:
+        assert violations[0]["evidence"]["direct"] == (load == "datum")
+    declaration_problem = cdc["async_input_synchronisers"].get("declaration_problem")
+    if load == "pad_output":
+        assert declaration_problem == "classified inputs reach unexpanded pad models"
+    else:
+        assert declaration_problem is None
     assert result["metrics"].get("new_unexplained_crossings") == expected, result
 
 
