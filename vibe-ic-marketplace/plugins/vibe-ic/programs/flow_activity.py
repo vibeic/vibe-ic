@@ -92,7 +92,7 @@ def _workload_power(stdout, *, core_scope, corner):
 
     # A repeated Total anywhere in the invocation can still establish a
     # violation. Only the single row before the JSON can qualify for PASS.
-    display_rows = list(re.finditer(r"^[ \t]*Total[ \t]+[^\n]*", stdout, re.M))
+    display_rows = list(re.finditer(r"^[ \t]*Total(?:[ \t]+[^\n]*)?$", stdout, re.M))
     headings = list(re.finditer(
         r"^Group +Internal +Switching +Leakage +Total *\n"
         r" +Power +Power +Power +Power \(Watts\) *$", display, re.M))
