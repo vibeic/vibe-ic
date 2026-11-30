@@ -72,6 +72,8 @@ def test_completed_probe_activity_replaces_only_unused_later_dumps(tmp_path, pro
     ('off_edge_finish', 'PASS', 24),
     ('truncated_trace', 'NOT_MEASURED', 24),
     ('truncated_trace_with_failure', 'FAIL', 24),
+    ('stale_trace', 'NOT_MEASURED', 24),
+    ('stale_trace_with_failure', 'FAIL', 24),
 ])
 def test_native_procedural_clock_is_measured_at_dut_port(
         tmp_path, monkeypatch, case, expected, period, dump_activity):
@@ -111,7 +113,7 @@ endmodule
     driver = f'initial begin repeat({count}) cycle; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
     if case == 'off_edge_finish':
         driver = driver.replace('$finish;', '#1; $finish;')
-    if case == 'truncated_trace_with_failure':
+    if case in {'truncated_trace_with_failure', 'stale_trace_with_failure'}:
         driver = driver.replace('pass=1/1', 'pass=0/1')
     if case.startswith('truncated_trace'):
         run = Commands.run
@@ -156,9 +158,32 @@ endmodule
                 + generator + driver + 'endmodule\n')
     bench = project / 'tb_clock.v'
     bench.write_text(original)
+    state = {'nl': str(netlist), 'sdf': {'nom_tt': str(sdf)}, 'sdc': str(sdc)}
+    config = {'DESIGN_NAME': 'unit', 'CELL_VERILOG_MODELS': [str(models)]}
+    if case.startswith('stale_trace'):
+        previous = tmp_path / 'previous'
+        previous.mkdir()
+        old_bench = previous / bench.name
+        old_bench.write_text(original.replace('pass=0/1', 'pass=1/1'))
+        old_run = gls(project, previous, {'testbenches': [str(old_bench)],
+                      'dump_activity': dump_activity}, Commands(previous), state=state, config=config)
+        old_row, = old_run['native_steps']
+        assert old_row['status'] == 'PASS'
+        stale = directory / 'corner_1/flow_clocks.vcd'
+        stale.parent.mkdir()
+        stale.write_bytes(gzip.decompress(Path(old_row['clock_observation']['trace']).read_bytes()))
+        run = Commands.run
+
+        def redirect_current_dump(commands, argv, cwd=None, **kwargs):
+            if argv[0] == 'iverilog':
+                source = Path(cwd) / 'annotated_tb.v'
+                source.write_text(source.read_text().replace(
+                    '$dumpfile("flow_clocks.vcd")', '$dumpfile("other.vcd")'))
+            return run(commands, argv, cwd=cwd, **kwargs)
+
+        monkeypatch.setattr(Commands, 'run', redirect_current_dump)
     result = gls(project, directory, {'testbenches': [str(bench)], 'dump_activity': dump_activity}, Commands(directory),
-                 state={'nl': str(netlist), 'sdf': {'nom_tt': str(sdf)}, 'sdc': str(sdc)},
-                 config={'DESIGN_NAME': 'unit', 'CELL_VERILOG_MODELS': [str(models)]})
+                 state=state, config=config)
     (tmp_path / 'native-result.json').write_text(json.dumps(result, indent=2))
     row, = result['native_steps']
     assert row['status'] == expected, row
@@ -188,6 +213,9 @@ endmodule
             assert 'observed' in observed['detail'] and 'ticks' in observed['detail'], observed
         if case.startswith('truncated_trace'):
             assert 'does not end at the simulator completion time' in observed['detail']
+        if case.startswith('stale_trace'):
+            assert 'trace' not in observed
+            assert (stale.parent / 'other.vcd').is_file()
     else:
         assert 'always #12 pulse=~pulse;' in prepared
     if case == 'shared_payload_wrong_dut':
