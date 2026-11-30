@@ -90,14 +90,17 @@ def _workload_power(stdout, *, core_scope, corner):
     except ValueError:
         annotated = 0
 
-    display_rows = re.findall(r"^[ \t]*Total[ \t]+[^\n]*", display, re.M)
+    # A repeated Total anywhere in the invocation can still establish a
+    # violation. Only the single row before the JSON can qualify for PASS.
+    display_rows = list(re.finditer(r"^[ \t]*Total[ \t]+[^\n]*", stdout, re.M))
     headings = list(re.finditer(
         r"^Group +Internal +Switching +Leakage +Total *\n"
         r" +Power +Power +Power +Power \(Watts\) *$", display, re.M))
     total_end = headings[0][0].index("\n") if len(headings) == 1 else 0
     display_totals = set()
     aligned_totals = set()
-    for row in display_rows:
+    for display_row in display_rows:
+        row = display_row[0]
         # OpenSTA prints four distinct scientific-notation values and a share.
         fields = row.split()[1:]
         if len(fields) in {4, 5} and all(re.fullmatch(_POWER_NUMBER, field) for field in fields[:4]):
@@ -139,8 +142,9 @@ def _workload_power(stdout, *, core_scope, corner):
     observed_totals = native_totals | aligned_totals | {row[-1] for row in display_totals}
     conflicting = [{total_key: value} for value in sorted(observed_totals)
                    if value != metrics.get(total_key)]
-    display_complete = (len(display_rows) == 1 and display_totals == {total}
-                        and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0]))
+    display_complete = (len(display_rows) == 1 and display_rows[0].end() <= len(display)
+                        and display_totals == {total}
+                        and re.search(r"[ \t][0-9]+\.[0-9]%[ \t]*$", display_rows[0][0]))
     return metrics, bool(framed and intact_json and complete and annotated and display_complete), conflicting
 
 

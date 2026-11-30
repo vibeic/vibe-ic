@@ -134,6 +134,22 @@ def test_opensta_design_power_allows_native_output_after_json(tmp_path, native_p
     assert _grade_workload(tmp_path, stdout) == (status, total)
 
 
+@pytest.mark.parametrize("prefix_total,suffix_total,status,expected", [
+    (0.001, 0.008, "FAIL", 0.008),
+    (0.008, 0.001, "FAIL", 0.008),
+    (0.001, 0.001, "NOT_MEASURED", 0.001),
+    (None, 0.001, "NOT_MEASURED", 0.001),
+    (None, 0.008, "FAIL", 0.008),
+])
+def test_opensta_display_total_after_json_cannot_pass_or_hide_failure(
+        tmp_path, native_power_report, prefix_total, suffix_total, status, expected):
+    display, payload = native_power_report(prefix_total or 0.001)
+    if prefix_total is None:
+        display = display.splitlines(keepends=True)[0]
+    suffix = native_power_report(suffix_total)[0].split("\n", 1)[1]
+    assert _grade_workload(tmp_path, _design_power_output(display, payload) + suffix) == (status, expected)
+
+
 @pytest.mark.parametrize("damage", [
     "missing", "truncated", "duplicate", "duplicated_frame", "truncated_duplicate", "missing_duplicate_colon",
 ])
