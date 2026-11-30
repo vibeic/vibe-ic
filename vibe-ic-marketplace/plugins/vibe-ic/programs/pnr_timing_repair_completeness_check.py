@@ -118,8 +118,9 @@ import re
 import sys
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from _tcl_syntax import tcl_commands as _tcl_commands, tcl_words as _tcl_words
 from typing import Any, Dict, List, Optional, Tuple
+
+from _tcl_syntax import tcl_commands as _tcl_commands, tcl_words as _tcl_words
 
 
 # Each requirement: (key, human_label, regex, severity)

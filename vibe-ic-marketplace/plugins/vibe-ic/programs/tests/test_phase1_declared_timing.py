@@ -636,6 +636,9 @@ def test_named_clock_combines_compatible_upper_bounds(tmp_path, rows, nominal):
     assert not clock.get("source_conflict")
     assert clock["freq_mhz"] == nominal
     assert clock["freq_high_mhz"] == 25
+    if nominal is None:
+        assert clock["frequency_text"] == "at most 25 MHz"
+        assert "at most 25 MHz" in clock["evidence"]["matched_substring"]
     assert [bound["frequency_text"] for bound in clock["frequency_limits"]] == [
         value for value in rows if value.startswith("at most")]
 

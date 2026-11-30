@@ -43930,10 +43930,12 @@ def _apply_declared_timing_rows(project, content, extracted):
                     record = next(row.copy() for row, _, limit in rows if not limit)
                 if ceilings:
                     ceiling = next(row for row, hz, limit in rows if limit and hz == min(ceilings))
-                    record.update(freq_high_mhz=ceiling["freq_high_mhz"])
                     if nominal:
-                        record.update(frequency_limit_text=ceiling["frequency_text"],
+                        record.update(freq_high_mhz=ceiling["freq_high_mhz"],
+                                      frequency_limit_text=ceiling["frequency_text"],
                                       frequency_limit_evidence=ceiling["evidence"])
+                    else:
+                        record = ceiling.copy()
                     if len(ceilings) > 1:
                         record["frequency_limits"] = [
                             {key: row[key] for key in ("frequency_text", "freq_high_mhz", "evidence")}
