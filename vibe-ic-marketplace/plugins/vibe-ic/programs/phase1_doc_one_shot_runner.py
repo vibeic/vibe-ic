@@ -125,7 +125,6 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field, asdict
-from itertools import accumulate
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 import _path_layout as _pl
@@ -26552,11 +26551,26 @@ _COMMAND_REQUEST_COLUMNS = {
     "request opcode": "opcode",
     "request length": "length",
 }
+_COMMAND_REQUEST_LENGTH = r"(?:the )?request(?: frame)? length "
+_COMMAND_REQUEST_BYTES = r"0x[0-9a-f]+|0|[1-9][0-9]*"
 _COMMAND_REQUEST_LENGTH_LIMIT = re.compile(
-    r"(?:the[ \t]+)?request(?:[ \t]+frame)?[ \t]+length[ \t]+"
-    r"(?:(?P<minimum>must[ \t]+be[ \t]+at[ \t]+least|is[ \t]+at[ \t]+least|min(?:imum)?|>=|≥)"
-    r"|(?:must[ \t]+not|cannot)[ \t]+exceed|is[ \t]+at[ \t]+most|max(?:imum)?|<=|≤)"
-    r"[ \t]+(0x[0-9a-f]+|0|[1-9][0-9]*)[ \t]+bytes?[.]?", re.I,
+    _COMMAND_REQUEST_LENGTH
+    + r"(?:(?P<minimum>(?:must be|is) at least|min(?:imum)?|>=|≥)"
+    + r"|(?:must not|cannot) exceed|(?:must be|is) at most|max(?:imum)?|<=|≤)"
+    + rf" (?P<value>{_COMMAND_REQUEST_BYTES}) bytes?[.]?", re.I,
+)
+_COMMAND_REQUEST_LENGTH_RANGE = re.compile(
+    _COMMAND_REQUEST_LENGTH
+    + rf"(?:must be|is) between ({_COMMAND_REQUEST_BYTES}) and ({_COMMAND_REQUEST_BYTES}) bytes?[.]?",
+    re.I,
+)
+_COMMAND_INACTIVE_HEADING = re.compile(
+    r"(?:reserved|prohibited|forbidden) (?:request )?(?:commands?|opcodes?)(?: (?:table|list))?"
+    r"(?:[ 	]+#+)?", re.I,
+)
+_COMMAND_INACTIVE_LEADIN = re.compile(
+    r"(?:the )?following (?:commands?|opcodes?) (?:are|is) (?:reserved|prohibited|forbidden)"
+    r"(?: and (?:must|shall) (?:never |not )[a-z ]+)?[.:]?", re.I,
 )
 _COMMAND_REQUEST_OPCODE_WIDTH = re.compile(
     r"(?:all[ \t]+)?request[ \t]+opcodes?[ \t]+(?:are|is)[ \t]+"
@@ -26566,23 +26580,28 @@ _COMMAND_NAME_PLACEHOLDERS = (None, "", "OPCODE_NAME_UNKNOWN", "TODO")
 
 
 def _command_request_rows(extracted):
-    from _phase1_table_scanner import iter_pipe_tables, iter_visible_lines, noncurrent_section_lines
+    from _phase1_table_scanner import iter_pipe_table_blocks, iter_visible_lines, noncurrent_section_lines
     from _phase1_typed_cell import typed_cell
 
     for filename, text in extracted.items():
-        excluded_lines = noncurrent_section_lines(text)
-        visible = tuple(iter_visible_lines(text, keep_headings=True))
-        context = "\n".join(visible)
-        offsets = list(accumulate((len(line) + 1 for line in visible), initial=0))
-        for raw_headers, rows in iter_pipe_tables(text):
+        excluded_lines = noncurrent_section_lines(
+            text, additional_headings=_COMMAND_INACTIVE_HEADING, exclude_container_continuations=True,
+        )
+        visible = list(iter_visible_lines(text, exclude_container_continuations=True))
+        for start, _, raw_headers, rows in iter_pipe_table_blocks(text, exclude_container_continuations=True):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             typed_headers = set(headers) - {"description", "notes"}
             if not typed_headers <= _COMMAND_REQUEST_COLUMNS.keys():
                 continue
             if {_COMMAND_REQUEST_COLUMNS[k] for k in typed_headers} != {"name", "opcode", "length"}:
                 continue
+            preceding = "\n".join(visible[:start]).rstrip()
+            leadin = re.split(r"\n[ \t]*\n", preceding)[-1]
+            if (_ISSUE3234_NONCURRENT_LEADIN.match(leadin)
+                    or _COMMAND_INACTIVE_LEADIN.fullmatch(" ".join(leadin.split()))):
+                continue
             for line, quote, cells in rows:
-                if line in excluded_lines or not _issue3234_position_is_current(context, offsets[line - 1]):
+                if line in excluded_lines:
                     continue
                 roles = {}
                 for header, raw in zip(headers, cells):
@@ -26603,44 +26622,42 @@ def _without_command_request_rows(extracted, request_rows):
 
 
 def _command_request_limits(extracted):
-    from _phase1_table_scanner import iter_visible_lines, noncurrent_section_lines
+    from _phase1_table_scanner import iter_pipe_table_blocks, iter_visible_lines, noncurrent_section_lines
 
     limits = []
     for filename, text in extracted.items():
-        excluded_lines = noncurrent_section_lines(text)
-        visible = tuple(iter_visible_lines(text, keep_headings=True))
-        context = "\n".join(visible)
-        offsets = list(accumulate((len(line) + 1 for line in visible), initial=0))
-        visible = [
-            quote if line not in excluded_lines
-            and _issue3234_position_is_current(context, offsets[line - 1]) else ""
-            for line, quote in enumerate(visible, 1)
-        ]
-        # A standalone declaration may be wrapped across a Markdown paragraph.
+        excluded_lines = noncurrent_section_lines(text, exclude_container_continuations=True)
+        visible = list(iter_visible_lines(text, exclude_container_continuations=True))
+        for start, end, _, _ in iter_pipe_table_blocks(text, exclude_container_continuations=True):
+            visible[start:end] = [""] * (end - start)
+        # Each whole top-level paragraph is either a declaration or context.
         prose = "\n".join(visible)
         line, previous = 1, 0
         for paragraph in re.finditer(r"[^\n]+(?:\n(?![ \t]*(?:\n|$))[^\n]+)*", prose):
             line += prose.count("\n", previous, paragraph.start())
             previous = paragraph.start()
-            for field, pattern in (("maximum_rx_len", _COMMAND_REQUEST_LENGTH_LIMIT),
-                                   ("opcode_width_bits", _COMMAND_REQUEST_OPCODE_WIDTH)):
-                quote = paragraph.group()
-                match = pattern.fullmatch(" ".join(part.strip() for part in quote.splitlines()))
-                candidates = [(line, quote, match)] if match else [
-                    (line + index, part, pattern.fullmatch(part.strip()))
-                    for index, part in enumerate(quote.splitlines())
-                ]
-                for source_line, source_quote, source_match in candidates:
-                    if not source_match:
-                        continue
-                    literal = source_match[source_match.lastindex]
-                    try:
-                        value = int(literal, 16 if literal.lower().startswith("0x") else 10)
-                    except ValueError:
-                        continue
-                    role = "minimum_rx_len" if source_match.groupdict().get("minimum") else field
-                    limits.append({"evidence": f"input/docs/{filename}:line {source_line}",
-                                   "quote": source_quote, role: value})
+            if line in excluded_lines:
+                continue
+            quote = paragraph.group()
+            statement = " ".join(quote.split())
+            ceiling = _COMMAND_REQUEST_LENGTH_LIMIT.fullmatch(statement)
+            bounds = _COMMAND_REQUEST_LENGTH_RANGE.fullmatch(statement)
+            width = _COMMAND_REQUEST_OPCODE_WIDTH.fullmatch(statement)
+            if ceiling:
+                role = "minimum_rx_len" if ceiling["minimum"] else "maximum_rx_len"
+                claims = {role: ceiling["value"]}
+            elif bounds:
+                claims = dict(zip(("minimum_rx_len", "maximum_rx_len"), bounds.groups()))
+            elif width:
+                claims = {"opcode_width_bits": width[1]}
+            else:
+                continue
+            try:
+                values = {role: int(value, 16 if value.lower().startswith("0x") else 10)
+                          for role, value in claims.items()}
+            except ValueError:
+                continue
+            limits.append({"evidence": f"input/docs/{filename}:line {line}", "quote": quote, **values})
     return limits
 
 
@@ -26728,6 +26745,7 @@ def gen_l3_cmd_protocol(project: Path,
     """
     ic_name = _ic_name_from_docs(extracted, project)
     request_rows = list(_command_request_rows(extracted))
+    request_limits = _command_request_limits(extracted) if request_rows else []
     if request_rows:
         # Keep opaque cells out of legacy inference without moving source lines.
         extracted = _without_command_request_rows(extracted, request_rows)
@@ -27647,7 +27665,6 @@ def gen_l3_cmd_protocol(project: Path,
             new_op["len_max"] = len_max
         enriched_opcodes.append(new_op)
 
-    request_limits = _command_request_limits(extracted) if request_rows else []
     command_requests, command_conflicts = _merge_command_requests(
         enriched_opcodes, request_rows, request_limits,
     )

@@ -37,12 +37,15 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _PIPE_OR_ESCAPE = re.compile(r"\\+|\|")
 
 
-def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
+def iter_visible_lines(
+    text: str, *, keep_headings: bool = False, exclude_container_continuations: bool = False,
+) -> Iterator[str]:
     """Yield visible top-level text, masking other blocks without shifting lines."""
     fence = ""
     fence_indent = 0
     html_end = None
     paragraph = False
+    container = False
     for line in text.splitlines():
         content = line.lstrip(" \t")
         leading = line[:len(line) - len(content)]
@@ -61,10 +64,16 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
                 fence_indent = 0
         elif indent < 4:
             item = _LIST_MARKER.match(content)
+            if exclude_container_continuations:
+                if item or content.startswith(">"):
+                    container = True
+                elif not content or _HEADING.fullmatch(content):
+                    container = False
             body = content[item.end():] if item else content
             marker = _FENCE.fullmatch(body)
             if marker and (marker[1][0] == "~" or "`" not in marker[2]):
                 fence = marker[1]
+                container = False
                 if item:
                     fence_indent = len((leading + item[0]).expandtabs(4))
             else:
@@ -77,10 +86,11 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
                                              or (not paragraph and _STANDALONE_TAG.fullmatch(content))):
                         html_end = _BLANK
                 if html_end is not None:
+                    container = False
                     if html_end.search(content):
                         html_end = None
-                elif not item and (not _OTHER_BLOCK.match(content)
-                                   or (keep_headings and _HEADING.fullmatch(content))):
+                elif not container and not item and (not _OTHER_BLOCK.match(content)
+                                                     or (keep_headings and _HEADING.fullmatch(content))):
                     paragraph = bool(content) and not _OTHER_BLOCK.match(content)
                     yield line
                     continue
@@ -88,9 +98,14 @@ def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[st
         yield ""
 
 
-def noncurrent_section_lines(text: str) -> set[int]:
-    """Return line numbers inside an example or historical heading."""
-    visible_lines = list(iter_visible_lines(text, keep_headings=True))
+def noncurrent_section_lines(
+    text: str, *, additional_headings: re.Pattern[str] | None = None,
+    exclude_container_continuations: bool = False,
+) -> set[int]:
+    """Return line numbers scoped by noncurrent headings."""
+    visible_lines = list(iter_visible_lines(
+        text, keep_headings=True, exclude_container_continuations=exclude_container_continuations,
+    ))
     table_scan_lines = [
         "" if _HEADING.fullmatch(line.lstrip(" \t")) else line
         for line in visible_lines
@@ -120,7 +135,8 @@ def noncurrent_section_lines(text: str) -> set[int]:
         if heading:
             while levels and levels[-1] >= level:
                 levels.pop()
-            if _NONCURRENT_HEADING.search(heading):
+            if (_NONCURRENT_HEADING.search(heading)
+                    or (additional_headings and additional_headings.fullmatch(heading))):
                 levels.append(level)
                 if setext:
                     excluded.update(range(number - len(paragraph), number))
@@ -158,8 +174,17 @@ def iter_pipe_tables(
     text: str,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
-    for _, _, headers, rows in _pipe_tables(list(iter_visible_lines(text))):
+    for _, _, headers, rows in iter_pipe_table_blocks(text):
         yield headers, rows
+
+
+def iter_pipe_table_blocks(
+    text: str, *, exclude_container_continuations: bool = False,
+) -> Iterator[tuple[int, int, list[str], list[tuple[int, str, list[str]]]]]:
+    """Yield table spans with zero-based, end-exclusive offsets."""
+    yield from _pipe_tables(list(iter_visible_lines(
+        text, exclude_container_continuations=exclude_container_continuations,
+    )))
 
 
 def _pipe_tables(

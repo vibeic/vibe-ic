@@ -280,3 +280,51 @@ def test_duplicate_requests_keep_other_conflicting_source_evidence(tmp_path, pro
     assert {claim["hex"] for claim in claims if "hex" in claim} == expected
     if bound:
         assert [claim["opcode_width_bits"] for claim in claims if "opcode_width_bits" in claim] == [4]
+
+
+@pytest.mark.parametrize("paragraph", [
+    "It is false that\nRequest length must not exceed 0x01 bytes.",
+    "Request length must not exceed 0x01 bytes\nonly in the obsolete mode.",
+    "> Historical example:\nRequest length must not exceed 0x01 bytes.",
+    "- Historical example:\n  Request length must not exceed 0x01 bytes.",
+])
+def test_request_bound_requires_a_current_standalone_paragraph(tmp_path, paragraph):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    text = f"## Command Table\n0x21 TAKE_SAMPLE\n\n{table}\n\n{paragraph}"
+    result = _l3(tmp_path, {"command_protocol.md": text})
+    assert not result.get("command_source_conflicts")
+    assert result["opcodes"][0]["rx_len"] == 2
+
+
+@pytest.mark.parametrize(("bound", "role", "value"), [
+    ("Request length must be at most 1 byte.", "maximum_rx_len", 1),
+    ("Request length must be between 3 and 8 bytes.", "minimum_rx_len", 3),
+    ("Request frame length must be between 0 and 1 byte.", "maximum_rx_len", 1),
+])
+def test_request_length_compares_each_explicit_bound(tmp_path, bound, role, value):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"command_protocol.md": f"{table}\n\n{bound}"})
+    request, limit = result["command_source_conflicts"]["0x21"]
+    assert request["rx_len"] == 2
+    assert limit[role] == value
+
+
+@pytest.mark.parametrize("heading", [
+    "## Prohibited Commands",
+    "## Reserved Commands",
+    "Reserved commands\n=================",
+    "## Command Table\n\nThe following commands are reserved and must never execute.",
+])
+def test_reserved_command_scope_cannot_declare_active_requests(tmp_path, heading):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"command_protocol.md": f"{heading}\n\n{table}"})
+    assert not result.get("declared_command_requests")
+    assert not result.get("command_source_conflicts")
+    assert not result["opcodes"]
+
+
+def test_setext_heading_can_resume_current_command_scope(tmp_path):
+    table = _table("Command | Request Opcode | Request Length", "TAKE_SAMPLE | 0x21 | 2")
+    result = _l3(tmp_path, {"command_protocol.md":
+        f"## Historical examples\n\nCurrent protocol\n================\n\n{table}"})
+    assert result["declared_command_requests"][0]["rx_len"] == 2
