@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 
 import pytest
 
@@ -715,3 +716,168 @@ def test_native_power_row_writes_the_per_block_table(activity_case):
     assert "POWER_BLOCKS_NOT_WRITTEN" not in (project / "result/power.rpt").read_text()
     assert sum(row["cells"] for row in table["blocks"]) == 2  # buffer0 and the unconnected spare
     assert any(str(path).endswith("power-blocks.md") for path in result["reports"])
+
+
+@pytest.mark.parametrize("damage", [
+    None, "missing-map", "empty-file", "empty-map", "truncated-map", "duplicate-key",
+    "duplicate-port", "foreign-port", "foreign-instance", "wrong-terminal",
+    "wrong-data-pin", "stale-wrapper-net", "missing-activity", "empty-activity",
+    "truncated-activity", "duplicate-activity", "nan-density", "nan-duty",
+    "infinite-density", "stale-activity", "foreign-activity", "foreign-master",
+    "xor", "wrong-enable", "inverter", "tristate", "multi-driver",
+    "cycle", "swapped-source", "buffer-chain",
+])
+def test_output_pad_transfer_requires_native_vcd_activity_and_linked_endpoints(tmp_path, damage):
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("Tcl interpreter unavailable")
+    outputs = {
+        "pad0": {"port": "y[0]", "direction": "output", "core_pin": "IN", "terminal": "PAD", "master": "gpio"},
+        "pad1": {"port": "y[1]", "direction": "output", "core_pin": "IN", "terminal": "PAD", "master": "gpio"},
+    }
+    if damage == "duplicate-port":
+        outputs["pad1"]["port"] = "y[0]"
+    elif damage == "foreign-port":
+        outputs["pad1"]["port"] = "other"
+    elif damage == "foreign-instance":
+        outputs["other_pad"] = outputs.pop("pad1")
+    elif damage == "wrong-terminal":
+        outputs["pad1"]["terminal"] = "OTHER"
+    elif damage == "wrong-data-pin":
+        outputs["pad1"]["core_pin"] = "WRONG"
+    elif damage == "wrong-enable":
+        outputs["pad1"]["core_pin"] = "OE_N"
+    elif damage == "foreign-master":
+        outputs["pad1"]["master"] = "foreign_gpio"
+    preparation = tmp_path / "preparation.json"
+    encoded = json.dumps({"pads": outputs})
+    if damage != "missing-map":
+        preparation.write_text({
+            "empty-file": "", "empty-map": '{"pads":{}}', "truncated-map": encoded[:-1],
+            "duplicate-key": encoded.replace('"pad1":', '"pad0": {}, "pad1":'),
+        }.get(damage, encoded))
+
+    second_activity = {
+        "missing-activity": "", "empty-activity": "{y[1]} {}",
+        "truncated-activity": "{y[1]} {0.5 0.1}",
+        "duplicate-activity": "{y[1]} {0.5 0.1 vcd} {y[1]} {0 0 vcd}",
+        "nan-density": "{y[1]} {NaN 0.1 vcd}", "nan-duty": "{y[1]} {0.5 NaN vcd}",
+        "infinite-density": "{y[1]} {Inf 0.1 vcd}", "stale-activity": "{y[1]} {0.5 0.1 propagated}",
+        "foreign-activity": "{x[1]} {0.5 0.1 vcd}",
+    }.get(damage, "{y[1]} {0 0 vcd}")
+    wrapper_net = "stale" if damage == "stale-wrapper-net" else "source"
+    script = tmp_path / "outputs.tcl"
+    script.write_text("\n".join([
+        "if {[catch {",
+        f"set mode {{{damage or 'direct'}}}",
+        f"set core_outputs {{{{y[0]}} {{0.5 0.1 vcd}} {second_activity}}}",
+        f"set port_nets {{y {wrapper_net}}}",
+        r"""
+proc get_nets {quiet name} {
+  if {![regexp {^source\[([01])\]$} $name -> bit]} {return {}}
+  return "source$bit"
+}
+proc get_pins {quiet option args} {
+  if {$option eq "-of_objects"} {return buffer_input}
+  if {[regexp {^pad[01]/(IN|PAD|OE_N)$} $option]} {return $option}
+  return {}
+}
+proc get_property {obj field} {
+  global mode
+  switch $field {
+    direction {return input}
+    ref_name {return gpio}
+    is_buffer {return [expr {$mode ni {"xor" "inverter"}}]}
+  }
+  error "Unexpected property $field"
+}
+proc get_full_name {object} {
+  if {[regexp {^source([01])$} $object -> bit]} {return "source\[$bit\]"}
+  if {[regexp {^package([01])$} $object -> bit]} {return "y\[$bit\]"}
+  return $object
+}
+proc pad_pin {bit pin method} {
+  global mode
+  switch $method {
+    instance {return "pad$bit"}
+    port_name {return $pin}
+    liberty_port {return pad_lib_port}
+    net {
+      if {$pin eq "PAD"} {return "package$bit"}
+      if {$bit == 0 || $mode eq "direct"} {return "source$bit"}
+      return after_buffer
+    }
+  }
+  error "Unexpected pad method $method"
+}
+foreach bit {0 1} {
+  foreach pin {IN PAD OE_N} {
+    interp alias {} "pad$bit/$pin" {} pad_pin $bit $pin
+  }
+}
+proc pad_lib_port {method} {
+  if {$method eq "function"} {return IN}
+  error "Unexpected Liberty method $method"
+}
+proc native_net {name method} {
+  if {$method eq "highest_connected_net"} {return $name}
+  if {$method eq "connected_pin_iterator"} {
+    set ::iter [list driver]
+    if {$::mode eq "multi-driver" && $name eq "after_buffer"} {lappend ::iter driver}
+    return native_iter
+  }
+  error "Unexpected net method $method"
+}
+foreach name {source0 source1 package0 package1 after_buffer} {
+  interp alias {} $name {} native_net $name
+}
+proc native_iter {method} {
+  switch $method {
+    has_next {return [llength $::iter]}
+    next {
+      set ::iter [lrange $::iter 1 end]
+      return driver
+    }
+    finish {return}
+  }
+}
+proc driver {method} {
+  switch $method {
+    is_leaf - is_driver {return 1}
+    is_top_level_port {return 0}
+    instance {return buffer}
+    liberty_port {return driver_lib_port}
+  }
+}
+proc driver_lib_port {method} {
+  return [expr {$::mode eq "tristate" ? "EN" : ""}]
+}
+proc buffer_input {method} {
+  switch $::mode {
+    cycle {return after_buffer}
+    swapped-source {return source0}
+    default {return source1}
+  }
+}
+namespace eval sta {proc time_ui_sta {value} {return $value}}
+proc set_power_activity {args} {puts $args}
+""",
+        *flow_activity._output_pad_tcl(preparation),
+        'puts "POWER_TABLE_REACHED"',
+        "} error]} {puts stderr $error; exit 1}",
+    ]))
+    result = subprocess.run([tclsh, script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    lines = result.stdout.splitlines()
+    if damage in (None, "buffer-chain"):
+        assert lines == [
+            "-pins pad0/IN -density 0.5 -duty 0.1",
+            "-pins pad1/IN -density 0.0 -duty 0",
+            "OUTPUT_PADS_FROM_VCD: 2 of 2 applied (2 proven)",
+            "POWER_TABLE_REACHED",
+        ]
+    else:
+        assert not any(line.startswith("-pins ") for line in lines)
+        assert lines[-2].startswith("OUTPUT_PADS_FROM_VCD: 0 of ")
+        assert lines[-1] == "POWER_TABLE_REACHED"

@@ -80,8 +80,145 @@ def _instance_port_nets(wrapper_text, module, instance):
                       + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
     if not found:
         return {}
-    return {port: net for port, net in re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)",
-                                                   found.group(1))}
+    connections = re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)",
+                             found.group(1))
+    port_nets = dict(connections)
+    return port_nets if len(port_nets) == len(connections) else {}
+
+
+def _output_pad_tcl(preparation):
+    def unique_keys(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("Repeated key in the prepared pad map")
+        return record
+
+    invalid_map = ['set prepared_output_pads {}', *_OUTPUT_PAD_TRANSFER.splitlines()]
+
+    try:
+        pads = json.loads(preparation.read_text(), object_pairs_hook=unique_keys)["pads"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return invalid_map
+    if not isinstance(pads, dict) or not pads:
+        return invalid_map
+
+    # Use the preparation for names and the linked design for connectivity.
+    bindings = []
+    for instance, pad in pads.items():
+        direction = pad.get("direction") if isinstance(pad, dict) else None
+        if direction not in ("input", "output", "inout"):
+            return invalid_map
+        if direction != "output":
+            continue
+        port, core, terminal, master = (pad.get(key) for key in ("port", "core_pin", "terminal", "master"))
+        if not instance or not all(isinstance(item, str) and item for item in (port, core, terminal, master)):
+            return invalid_map
+        fields = (port, instance + "/" + core, instance + "/" + terminal, master)
+        bindings.append("[list " + " ".join(map(_word, fields)) + "]")
+    return ["set prepared_output_pads [list " + " ".join(bindings) + "]", *_OUTPUT_PAD_TRANSFER.splitlines()]
+
+
+_OUTPUT_PAD_TRANSFER = r"""
+proc vibeic_output_buffer_path {net source} {
+  set seen {}
+  while {$net ne "NULL"} {
+    set net [$net highest_connected_net]
+    set name [get_full_name $net]
+    if {[dict exists $seen $name]} {return 0}
+    dict set seen $name 1
+    set drivers {}
+    set pins [$net connected_pin_iterator]
+    while {[$pins has_next]} {
+      set pin [$pins next]
+      if {([$pin is_leaf] || [$pin is_top_level_port]) && [$pin is_driver]} {lappend drivers $pin}
+    }
+    $pins finish
+    if {[llength $drivers] != 1} {return 0}
+    if {$name eq $source} {return 1}
+    set driver [lindex $drivers 0]
+    set cell [$driver instance]
+    if {[$driver is_top_level_port] || ![get_property $cell is_buffer]} {return 0}
+    set output [$driver liberty_port]
+    if {$output eq "NULL" || [$output tristate_enable] ne ""} {return 0}
+    set inputs [get_pins -quiet -of_objects $cell -filter "direction==input"]
+    if {[llength $inputs] != 1} {return 0}
+    set net [[lindex $inputs 0] net]
+  }
+  return 0
+}
+
+proc vibeic_output_pad_targets {bindings core_outputs port_nets} {
+  set output_pins {}
+  foreach binding $bindings {
+    lassign $binding name data_name terminal_name master
+    if {[dict exists $output_pins $name]} {error "Repeated output pad for $name"}
+    dict set output_pins $name [list $data_name $terminal_name $master]
+  }
+  if {[llength $core_outputs] != 2 * [dict size $core_outputs]
+      || [lsort [dict keys $core_outputs]] ne [lsort [dict keys $output_pins]]} {
+    error "Prepared output pads and native core outputs differ"
+  }
+  set targets {}
+  set sources {}
+  dict for {name activity} $core_outputs {
+    lassign $activity density duty origin
+    if {[llength $activity] != 3 || $origin ne "vcd"
+        || ![string is double -strict $density] || ![string is double -strict $duty]
+        || !($density >= 0 && $density < Inf && $duty >= 0 && $duty <= 1)} {
+      error "Missing or invalid native VCD output activity for $name"
+    }
+    if {![regexp {^([^\[]+)(.*)$} $name -> base index] || ![dict exists $port_nets $base]} {
+      error "No wrapper source for $name"
+    }
+    lassign [dict get $output_pins $name] data_name terminal_name master
+    set source_name "[dict get $port_nets $base]$index"
+    set data [get_pins -quiet $data_name]
+    set terminal [get_pins -quiet $terminal_name]
+    set source [get_nets -quiet $source_name]
+    if {[llength $data] != 1 || [llength $terminal] != 1 || [llength $source] != 1} {continue}
+    set data [lindex $data 0]
+    set terminal [lindex $terminal 0]
+    set source [lindex $source 0]
+    set package [$terminal net]
+    set lib_terminal [$terminal liberty_port]
+    if {[get_full_name $data] ne $data_name || [get_full_name $terminal] ne $terminal_name
+        || [get_full_name $source] ne $source_name || [get_property $data direction] ne "input"
+        || [get_property [$data instance] ref_name] ne $master
+        || $package eq "NULL" || [get_full_name [$package highest_connected_net]] ne $name
+        || $lib_terminal eq "NULL" || [$lib_terminal function] ne [$data port_name]} {continue}
+    set source_name [get_full_name [$source highest_connected_net]]
+    if {[dict exists $targets $data_name] || [dict exists $sources $source_name]} {
+      error "Repeated native output endpoint for $name"
+    }
+    # A timing fan-in can pass through an inverter, XOR or enable. Walk only
+    # native net aliases and single-driver, non-inverting Liberty buffers.
+    if {![vibeic_output_buffer_path [$data net] $source_name]} {continue}
+    dict set sources $source_name 1
+    dict set targets $data_name [list $data $density $duty]
+  }
+  return $targets
+}
+
+set output_count [dict size $core_outputs]
+set applied 0
+if {[catch {vibeic_output_pad_targets $prepared_output_pads $core_outputs $port_nets} targets]} {
+  puts "OUTPUT_PAD_ACTIVITY_UNCHANGED: $targets"
+  set proven 0
+} else {
+  set proven [dict size $targets]
+  # Keep the mainline activity estimate for the entire group if any output
+  # is unresolved. A partial overwrite must not silently lower its total.
+  if {$proven == $output_count} {
+    dict for {name target} $targets {
+      lassign $target pin density duty
+      set_power_activity -pins $pin -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty
+      incr applied
+    }
+  }
+}
+puts "OUTPUT_PADS_FROM_VCD: $applied of $output_count applied ($proven proven)"
+"""
+
 
 def _cocotb_activity(files, bench, top, directory, commands):
     from flow_native_adapters import cocotb_run
@@ -493,15 +630,20 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             return result("NOT_MEASURED", "The State has no unique readable SPEF for the default corner.")
         script = directory / "power.tcl"
         lines = [*("read_liberty " + _word(path) for path in libraries)]
+        pad_preparation = sizing.with_name("preparation.json")
+        output_pads = core_scope and (config.get("PAD_LIBS") or pad_preparation.is_file())
         if core_scope:
             lines += ["read_verilog " + _word(simulation_netlist[0]), "link_design " + _word(simulation_top),
                 *_read_sdc(simulation_sdc[0], core_environment),
                 "read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"]),
                 "set core_activity {}",
                 "set core_ports {}",
+                "set core_outputs {}",
                 "foreach port [get_ports *] {",
                 "  lassign [get_property $port activity] density duty origin",
-                '  if {$origin eq "vcd" && [get_property $port direction] ne "output"} {',
+                '  if {[get_property $port direction] eq "output"} {',
+                "    dict set core_outputs [get_full_name $port] [list $density $duty $origin]",
+                '  } elseif {$origin eq "vcd"} {',
                 "    dict set core_ports [get_full_name $port] [list $density $duty]",
                 "  }",
                 "}",
@@ -550,6 +692,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "  }",
                 "}",
                 'puts "CHIP_INPUT_PADS_FROM_VCD: $chip_input_pads"']
+            if output_pads:
+                lines += _output_pad_tcl(pad_preparation)
         else:
             lines += ["read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"])]
         instance_report = directory / "instance-power.json"
