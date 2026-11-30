@@ -53583,13 +53583,18 @@ _MEMORY_DIMENSIONS = re.compile(
     r"([1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*[x×]\s*([1-9][0-9]*)\s*bits?",
     re.I)
 _MEMORY_MARKERS = {"reserved", "unused", "nc", "disabled", "unassigned"}
+_NAMED_MEMORY_PROSE = re.compile(
+    r"\b(SRAM|RAM|ROM|FIFO)\s+named\s+(?P<tick>`?)([A-Za-z][A-Za-z0-9_]*)(?P=tick)(?=$|[\s,.;:!?])",
+    re.I,
+)
 
 
 def _merge_named_memory_geometry(aggregated, extracted):
-    from _phase1_table_scanner import iter_pipe_tables, noncurrent_section_lines
+    from _phase1_table_scanner import iter_pipe_tables, iter_visible_lines, noncurrent_section_lines
     from _phase1_typed_cell import is_identifier, typed_cell
 
     declared = {}
+    prose_claims = {}
     for fname, text in extracted.items():
         if not isinstance(text, str):
             continue
@@ -53599,6 +53604,18 @@ def _merge_named_memory_geometry(aggregated, extracted):
         for raw in text.splitlines(keepends=True):
             offsets.append(position)
             position += len(raw)
+        for line, content in enumerate(iter_visible_lines(text), 1):
+            if line in excluded_lines or "|" in content:
+                continue
+            for match in _NAMED_MEMORY_PROSE.finditer(content):
+                if (_v0_1_62_analog_kw_negated(content, match.start(), match.end())
+                        or not _issue3234_position_is_current(text, offsets[line - 1])):
+                    continue
+                kind, _, name = match.groups()
+                prose_claims.setdefault(name, []).append({
+                    "kind": "prose_memory_type", "memory_type": kind.casefold(),
+                    "source": fname, "line": line, "source_text": content.strip(),
+                })
         for raw_headers, rows in iter_pipe_tables(text):
             headers = [typed_cell(cell).casefold() for cell in raw_headers]
             name_cols = {"memory", "buffer", "ram", "sram", "rom", "fifo"} & set(headers)
@@ -53663,7 +53680,8 @@ def _merge_named_memory_geometry(aggregated, extracted):
             entry["port_count"] = row["port_count"]
         claims = row.get("geometry_claims") or []
         entry["geometry_claims"].extend({**claim, "source": row["evidence_file"]} for claim in claims)
-    for entry in declared.values():
+    for name, entry in declared.items():
+        entry["geometry_claims"].extend(prose_claims.get(name, []))
         dimensions = {(claim.get("width"), claim.get("depth")) for claim in entry["geometry_claims"]}
         complete = {pair for pair in dimensions if None not in pair}
         types = {claim["memory_type"] for claim in entry["geometry_claims"]

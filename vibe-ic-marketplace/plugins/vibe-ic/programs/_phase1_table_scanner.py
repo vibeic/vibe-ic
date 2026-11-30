@@ -23,6 +23,7 @@ _HTML_BLOCK_TAG = re.compile(
 _BLANK = re.compile(r"^[ \t]*$")
 _LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
 _HEADING = re.compile(r"(#{1,6})[ \t]+(.+)")
+_SETEXT_UNDERLINE = re.compile(r"(=+|-+)[ \t]*")
 _NONCURRENT_HEADING = re.compile(
     r"\b(?:examples?|options?|alternatives?|hypothetical|historical|legacy)\b", re.I,
 )
@@ -36,7 +37,7 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _PIPE_OR_ESCAPE = re.compile(r"\\+|\|")
 
 
-def _table_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
+def iter_visible_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
     """Keep original source lines and mask non-table blocks."""
     fence = ""
     fence_indent = 0
@@ -88,19 +89,31 @@ def _table_lines(text: str, *, keep_headings: bool = False) -> Iterator[str]:
 
 
 def noncurrent_section_lines(text: str) -> set[int]:
-    """Return line numbers inside an example or historical ATX section."""
+    """Return line numbers inside an example or historical heading."""
     levels = []
     excluded = set()
-    for number, line in enumerate(_table_lines(text, keep_headings=True), 1):
-        heading = _HEADING.fullmatch(line.lstrip(" \t"))
+    previous = ""
+    for number, line in enumerate(iter_visible_lines(text, keep_headings=True), 1):
+        content = line.lstrip(" \t")
+        atx = _HEADING.fullmatch(content)
+        setext = _SETEXT_UNDERLINE.fullmatch(content) if previous else None
+        heading = None
+        if atx:
+            level, heading = len(atx[1]), atx[2]
+        elif setext:
+            level, heading = 1 if content.startswith("=") else 2, previous
         if heading:
-            level = len(heading[1])
             while levels and levels[-1] >= level:
                 levels.pop()
-            if _NONCURRENT_HEADING.search(heading[2]):
+            if _NONCURRENT_HEADING.search(heading):
                 levels.append(level)
+                if setext:
+                    excluded.add(number - 1)
         if levels:
             excluded.add(number)
+        previous = (content.strip() if not (heading or "|" in content
+                    or _SETEXT_UNDERLINE.fullmatch(content)) else "")
+
     return excluded
 
 
@@ -128,7 +141,7 @@ def iter_pipe_tables(
     text: str,
 ) -> Iterator[tuple[list[str], list[tuple[int, str, list[str]]]]]:
     """Yield headers and exact-width rows as (1-based line, quote, cells)."""
-    lines = list(_table_lines(text))
+    lines = list(iter_visible_lines(text))
     index = 0
     while index + 1 < len(lines):
         headers = _pipe_cells(lines[index])

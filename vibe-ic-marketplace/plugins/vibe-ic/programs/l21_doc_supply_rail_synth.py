@@ -128,7 +128,12 @@ _RELATIVE_VOLTAGE_TEXT = re.compile(
 )
 _VOLT_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+(?:\.[0-9]+)?)\s*(mV|V)\b")
 _APPROXIMATE_VOLTAGE_PREFIX_RE = re.compile(r"^(?:(?:about|approx\.?|approximately|nominally)\s+|[≈~]\s*)", re.I)
-_VOLTAGE_TOLERANCE_RE = re.compile(r"\s*±\s*[0-9]+(?:\.[0-9]+)?\s*(?:mV|V)$")
+_ABSOLUTE_LEVEL_RE = re.compile(rf"{_RAIL_OFFSET}\s*(?:mV|V)")
+_VOLTAGE_TOLERANCE_RE = re.compile(rf"\s*±\s*{_RAIL_OFFSET}\s*(?:mV|V)$")
+_RAIL_ANNOTATION_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\s+\((.+)\)")
+_NEGATED_RAIL_ANNOTATION_RE = re.compile(
+    r"\b(?:not|no|never|unused|reserved|disabled|unassigned)\b", re.I,
+)
 
 # The leading bare identifier of a cell. `IOVDD (IO + analog input domain)` ->
 # `IOVDD`; `**VDD_CORE**` -> `VDD_CORE`.
@@ -202,6 +207,24 @@ def _volts(cell: str) -> Optional[Tuple[float, str]]:
     if not math.isfinite(v):
         return None
     return v, m.group(0).strip()
+
+
+def _absolute_level(value: str) -> Optional[Tuple[float, str]]:
+    level = _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", value, count=1)
+    level = _VOLTAGE_TOLERANCE_RE.sub("", level, count=1)
+    return _volts(level) if _ABSOLUTE_LEVEL_RE.fullmatch(level) else None
+
+
+def _typed_rail_name(raw: str, *, absolute: bool) -> str:
+    name = typed_cell(raw)
+    if absolute and not is_identifier(name):
+        bold = re.fullmatch(r"\*\*([A-Za-z][A-Za-z0-9_]*)\*\*", raw.strip())
+        annotated = _RAIL_ANNOTATION_RE.fullmatch(raw.strip())
+        if bold:
+            name = bold[1]
+        elif annotated and not _NEGATED_RAIL_ANNOTATION_RE.search(annotated[2]):
+            name = annotated[1]
+    return name if is_identifier(name) and name.lower() not in _NOT_A_RAIL else ""
 
 
 def _rail_name(cell: str) -> Optional[str]:
@@ -309,21 +332,22 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
         typed_expression_row = expression_columns and raw_cells is not None
         return_conflict = None
         if typed_expression_row and competing:
-            names = [typed_cell(raw_cells[i]) for i in expression_roles["rail"]]
-            if any(not is_identifier(name) or name.lower() in _NOT_A_RAIL for name in names):
+            voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
+            absolute = [_absolute_level(value) for value in voltages]
+            relative = [_RAIL_EXPRESSION_RE.fullmatch(value) for value in voltages]
+            names = [_typed_rail_name(raw_cells[i], absolute=not any(relative))
+                     for i in expression_roles["rail"]]
+            if not all(names):
                 continue
             returns = [raw_cells[i] for i in expression_roles["return"]]
             if any((raw or len(returns) > 1) and not is_identifier(typed_cell(raw))
                    for raw in returns):
                 continue
-            voltages = [typed_cell(raw_cells[i]) for i in expression_roles["voltage"]]
-            valid = [bool((_VOLT_RE.fullmatch(value) and _volts(value))
-                          or _RAIL_EXPRESSION_RE.fullmatch(value)) for value in voltages]
+            valid = [bool(level or expression) for level, expression in zip(absolute, relative)]
             if not all(valid):
                 # A malformed alias has no authority to erase a valid nominal
                 # value already read by the primary column.
-                if not (_VOLT_RE.fullmatch(voltages[0]) and valid[0]
-                        and not (competing.keys() - {"voltage"})):
+                if not (absolute[0] and competing.keys() == {"voltage"}):
                     continue
             else:
                 evidence = {"file": rel, "line": line_no, "matched_text": " | ".join(raw_cells)}
@@ -341,11 +365,12 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                                "why_table": why, "heading": table["heading"]}
                         if return_conflict:
                             row["ground_conflicts"] = [return_conflict]
+                        elif returns and returns[0]:
+                            row["ground_net"] = typed_cell(returns[0])
+                            row["ground_evidence"] = dict(evidence)
                         cand.append(row)
                     continue
-        name = typed_cell(raw_cells[0]) if typed_expression_row else _rail_name(cells[0])
-        if not name:
-            continue
+        name = None if typed_expression_row else _rail_name(cells[0])
         stated_return = None
         got = None
         expression = None
@@ -357,21 +382,10 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                 return_cell = raw_cells[return_col] if return_col is not None else ""
                 stated_return = typed_cell(return_cell)
                 expression = _RAIL_EXPRESSION_RE.fullmatch(bare_voltage)
-                if expression is None and not is_identifier(name):
-                    annotated = re.fullmatch(
-                        r"([A-Za-z][A-Za-z0-9_]*)\s+\(.+\)", raw_cells[0].strip())
-                    if annotated:
-                        name = annotated[1]
-                if (not is_identifier(name) or name.lower() in _NOT_A_RAIL
-                        or (return_cell and not is_identifier(stated_return))):
+                name = _typed_rail_name(raw_cells[0], absolute=expression is None)
+                if not name or (return_cell and not is_identifier(stated_return)):
                     continue
-                if expression:
-                    got = (None, expression[0])
-                else:
-                    level = _APPROXIMATE_VOLTAGE_PREFIX_RE.sub("", bare_voltage, count=1)
-                    level = _VOLTAGE_TOLERANCE_RE.sub("", level, count=1)
-                    if _VOLT_RE.fullmatch(level):
-                        got = _volts(level)
+                got = (None, expression[0]) if expression else _absolute_level(bare_voltage)
             elif not _RELATIVE_VOLTAGE_TEXT.search(voltage):
                 got = _volts(voltage)
         if got is None and vcol is None and names_rail:
@@ -382,7 +396,7 @@ def _rows_from_table(table: Dict[str, Any], rel: str,
                 if got is not None:
                     src_col = index
                     break
-        if got is None:
+        if not name or got is None:
             continue
         volts, matched = got
         row = {

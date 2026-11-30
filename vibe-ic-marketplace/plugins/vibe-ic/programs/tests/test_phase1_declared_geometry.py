@@ -432,3 +432,45 @@ def test_review_nested_historical_memory_is_excluded():
             "| LIVE | 32 x 8 bits |")
     rows = producer._merge_named_memory_geometry([], {"spec.md": text})
     assert [row["name"] for row in rows] == ["LIVE"]
+
+
+@pytest.mark.parametrize("table, expected", [
+    ("| Rail | Nominal | Voltage | Return |\n|---|---|---|---|\n"
+     "| VIO | 1.8 V | 2.5 V | VSSA |", [(None, "VSSA", True)]),
+    ("| Rail | Nominal | Voltage |\n|---|---|---|\n"
+     "| VIO | 1.8 V | 01.8 V |", [(1.8, None, False)]),
+    ("| Rail | Nominal |\n|---|---|\n| VIO | 01.8 V |\n"
+     "| C1 | na |\n| C2 | na |", []),
+    ("| Rail | Nominal |\n|---|---|\n| VIO (not a supply rail) | 1.8 V |\n"
+     "| C1 | na |\n| C2 | na |", []),
+    ("| Rail | Nominal | Voltage |\n|---|---|---|\n"
+     "| VIO | about 1.8 V | 1.8 V |", [(None, None, True)]),
+    ("| Rail | Nominal |\n|---|---|\n| **VIO** | 1.8 V |", [(1.8, None, False)]),
+], ids=["return-survives", "invalid-alias", "leading-zero", "negated-name",
+        "same-voltage-grammar", "bold-name"])
+def test_review_r2_rail_claims_are_independent(tmp_path, table, expected):
+    docs = tmp_path / "input" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "spec.md").write_text("## Supplies\n\n" + table)
+    rows = rails.derive(tmp_path)["rails"]
+    assert [(row["voltage_v"], row.get("ground_net"), bool(row.get("voltage_conflicts")))
+            for row in rows] == expected
+
+
+def test_review_r2_named_memory_prose_conflict():
+    text = ("The dual-port SRAM named TILE has 64 x 8 bits.\n\n"
+            "| ROM | Geometry |\n|---|---|\n| TILE | 64 x 8 bits |")
+    l9 = {}
+    producer._v1_6_426_emit_memories(l9, {"spec.md": text})
+    tile, = [row for row in l9["memories"] if row["name"] == "TILE"]
+    assert tile["geometry_status"] == "SOURCE_CONFLICT"
+    assert {claim["memory_type"] for claim in tile["geometry_claims"]} == {"rom", "sram"}
+
+
+def test_review_r2_setext_history_does_not_supply_memory():
+    text = ("Historical timing example\n-------------------------\n\n"
+            "| Buffer | Geometry |\n|---|---|\n| DEMO | 64 x 8 bits |\n\n"
+            "Current design\n--------------\n\n"
+            "| Buffer | Geometry |\n|---|---|\n| LIVE | 64 x 8 bits |")
+    rows = producer._merge_named_memory_geometry([], {"spec.md": text})
+    assert [row["name"] for row in rows] == ["LIVE"]
