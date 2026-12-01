@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
 import zlib
 from pathlib import Path
 
-from librelane.state import DesignFormat
+from librelane.state import DesignFormat, State
 from librelane.steps import Step, StepError, StepException
 from librelane.steps.magic import DRC as MagicDRC
 
@@ -293,10 +295,18 @@ class EsdTopology(Step):
         return {}, {"final_esd_topology_errors": count}
 
 
+SHADOW_RCX_ZERO_REPORT = "glitch_noise_shadow_rcx_zero.json"
+
+
 @Step.factory.register()
 class GlitchNoise(Step):
     id = "VibeIC.GlitchNoise"
     name = "Native static glitch noise on quiet victims"
+
+    def __init__(self, config=None, *args, **kwargs):
+        super().__init__(config, *args, **kwargs)
+        self.rcx_config = config if config is not None else self.config
+
     inputs = [DesignFormat.SPEF]
     outputs = []
 
@@ -426,7 +436,8 @@ class GlitchNoise(Step):
                          "two_stage": glitch.TWO_STAGE.get(str(self.config.get("PDK")))},
         }
 
-    def measure(self, state_in, *, shard_directory=None, complete_missing=False):
+    def measure(self, state_in, *, shard_directory=None, complete_missing=False,
+                root=None, judgement_shadow=None, cases_by_corner=None, report_name="glitch_noise.json"):
         import time
         from flow_native_adapters import Commands, container_cpus
         import glitch_deck_cache
@@ -434,7 +445,16 @@ class GlitchNoise(Step):
 
         started = time.monotonic()
         decks = container_cpus(thread_budget=False)  # one single-threaded ngspice per deck
-        root = Path(self.step_dir).resolve()
+        shadow_rcx = root is not None
+        root = Path(self.step_dir).resolve() if root is None else root
+        if judgement_shadow is None:
+            judgement_shadow = os.environ.get("VIBEIC_GLITCH_JUDGEMENT_SHADOW") == "1"
+
+        shadow_replays = {} if judgement_shadow else None
+        # Every shadow working file (replay decks, its zero-threshold State, config and SPEF, its re-run)
+        # lives in a temporary folder outside the row: no State, config or report lookup can find it.
+        # Only the diagnostic report JSON comes back into the row, under names no lookup uses.
+        shadow_scratch = Path(tempfile.mkdtemp(prefix="vibeic-glitch-shadow-")) if judgement_shadow else None
 
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
@@ -456,7 +476,7 @@ class GlitchNoise(Step):
         cells, tech, power, ground, two_stage = (settings[name] for name in (
             "cell_sources", "tech_dir", "power", "ground", "two_stage"))
         # The stock, single-container repair loop keeps its existing scoped cache.
-        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None else None
+        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None and not shadow_rcx else None
         tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
         metrics = {}
 
@@ -496,6 +516,9 @@ class GlitchNoise(Step):
 
             publish()
             def simulate(cases, **options):
+                if judgement_shadow:
+                    options.update(judgement_shadow=shadow_replays, shadow_run=deck_run,
+                                   shadow_folder=shadow_scratch / name)
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
@@ -553,6 +576,8 @@ class GlitchNoise(Step):
             rounds += 1
             report.setdefault("tier2_reopened", []).append(
                 {"nets": sorted(nets), **settle_round(f"tier2_reopen_{rounds}", reopened)})
+        if judgement_shadow:
+            report["judgement_shadow"] = {"evidence_class": "diagnostic", "corners": {}}
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
             for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
@@ -570,6 +595,20 @@ class GlitchNoise(Step):
             report["corners"][entry] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
             peak = f"glitch__peak__max_v__corner:{corner}"
             metrics[peak] = max(result["peak_max_v"], metrics.get(peak, result["peak_max_v"]))
+            if cases_by_corner is not None:
+                cases_by_corner[entry] = {(c["net"], c["state"]): c["verdict"] for c in cases if c["scope"] == "core"}
+            if judgement_shadow:
+                import glitch_judgement_shadow as shadow
+
+                diagnostics = shadow.guarded_report(cases, spef, libraries, shadow_replays)
+                if shards is not None and "alignment" in diagnostics:
+                    for case in cases:
+                        if "simulation" in case and "alignment_shadow" not in case:
+                            diagnostics["alignment"].append({
+                                "net": case["net"], "state": case["state"], "original_status": case["verdict"],
+                                "status": "NOT_MEASURED", "reason": "no shadow replay for this sharded transient",
+                            })
+                report["judgement_shadow"]["corners"][entry] = diagnostics
         corners = list(report["corners"].values())
         count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
         report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
@@ -626,9 +665,68 @@ class GlitchNoise(Step):
                             }, default=str) + "\n")
             for name, number in decided.items():
                 metrics[f"glitch__tier2__decided_by:{name}"] = number
-        (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
+        if judgement_shadow:
+            original = {entry: {(c["net"], c["state"]): c["verdict"] for c in cases if c["scope"] == "core"}
+                        for entry, cases in zip(report["corners"], (row[2] for row in analysed))}
+            try:
+                report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(
+                    state_in, shadow_scratch, original, root)
+            except Exception as exc:  # the shadow boundary: never the row's result
+                report["judgement_shadow"]["rcx_zero"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
+        (root / report_name).write_text(json.dumps(report, indent=2, default=str) + "\n")
+        if shadow_scratch is not None:
+            shutil.rmtree(shadow_scratch, ignore_errors=True)
         return {}, metrics
 
+
+    def zero_coupling_shadow(self, state, scratch, original, root):
+        """Re-use the native RCX recipe without passing shadow parasitics to other steps: the
+        extraction and re-run work in `scratch`; only the re-run's report JSON is copied to `root`."""
+        from librelane.steps.openroad import RCX
+
+        class ZeroCouplingRCX(RCX):
+            id = "VibeIC.GlitchZeroCouplingRCX"
+            name = "Extract zero-threshold SPEF for glitch shadow"
+
+            def get_script_path(self):
+                text = Path(super().get_script_path()).read_text()
+                command = "log_cmd extract_parasitics "
+                if text.count(command) != 1:
+                    raise StepException("cannot locate the native RCX extraction command")
+                script = Path(self.step_dir) / "rcx_zero.tcl"
+                script.write_text(text.replace(command, command + "-coupling_threshold 0 ", 1))
+                return str(script)
+
+        try:
+            init = State(state, overrides={DesignFormat.SPEF: {}}, metrics=state.metrics)
+            extracted = ZeroCouplingRCX(self.rcx_config, init).start(
+                toolbox=self.toolbox, step_dir=str(scratch / "rcx_zero"))
+            rerun = scratch / "rcx_zero_glitch"
+            rerun.mkdir()
+            observed = {}
+            # Its own report name: the repair loop and later steps read only glitch_noise.json.
+            self.measure(extracted, root=rerun, judgement_shadow=False, cases_by_corner=observed,
+                         report_name=SHADOW_RCX_ZERO_REPORT)
+            shutil.copyfile(rerun / SHADOW_RCX_ZERO_REPORT, root / SHADOW_RCX_ZERO_REPORT)
+            resources = {}
+            for stats in sorted((scratch / "rcx_zero").glob("*/rcx.process_stats.json")):
+                resources[stats.parent.name] = json.loads(stats.read_text())
+        except Exception as exc:
+            return {"status": "NOT_MEASURED", "reason": str(exc)}
+        changed = []
+        checked = 0
+        for corner, cases in original.items():
+            for (net, state), before in cases.items():
+                if before != "PASS":
+                    continue
+                after = observed.get(corner, {}).get((net, state), "NOT_MEASURED")
+                checked += 1
+                if after != "PASS":
+                    changed.append({"corner": corner, "net": net, "state": state, "status": after})
+        return {"conditional_pass_cases": checked, "changes": changed,
+                "status": "FAIL" if any(c["status"] == "FAIL" for c in changed) else
+                          "NOT_MEASURED" if changed or not checked else "PASS",
+                "report": str(root / SHADOW_RCX_ZERO_REPORT), "rcx_process_stats": resources}
 
 def design_margin(design_dir):
     """The design documents' stated receiver noise margin (`receiver_noise_margin_v`: a number

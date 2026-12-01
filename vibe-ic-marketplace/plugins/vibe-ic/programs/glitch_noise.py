@@ -1707,7 +1707,7 @@ class _CandidateBatch:
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None):
+                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -1716,7 +1716,9 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     (window_bound): the aligned pass is lengthened so the earliest edge stays at the
     original switching time; `shifts` from an earlier probe of the same case skip the probe.
     `numerics` {"tmax", "options"} (TWO_STAGE) runs `tran 2p <end> 0 <tmax>` with those Gear
-    options and interpolates the 50 % crossings; None is the original transient."""
+    options and interpolates the 50 % crossings; None is the original transient.
+
+    `start_delay` adds settling time before the aligned edges for an injected input pulse."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
     vdd = max(lib["voltage"] for lib in libs)
@@ -1741,7 +1743,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                        "rows": None, "columns": None, "waveform_bytes": size})
         return process
     for attempt in (("aligned",) if ideal or reuse else ("probe", "aligned")):
-        at, end = (t_switch + lead, stop + lead + late) if attempt == "aligned" else (t_switch, stop)
+        at, end = ((t_switch + lead + start_delay, stop + lead + late + start_delay)
+                   if attempt == "aligned" else (t_switch, stop))
         began = time.monotonic()
         text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                     t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
@@ -2903,7 +2906,8 @@ def reference_decides(case, result, base_error_v):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
-           batch_candidates=False):
+           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None,
+           shadow_folder=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2955,11 +2959,84 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 return execute(argv, cwd)
             finally:
                 timing["ngspice"] += time.monotonic() - began
+        deck_dir = folder / f"deck_{number:04d}"
+        place_w = deck_dir / "window"
+
+        def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None,
+                   model_path=models_path):
+            return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
+                                 directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
+                                 start_delay=start_delay, numerics=numerics)
+
+        def record_shadow(*args, **options):
+            # A shadow diagnostic never changes the row: any failure inside it is the shadow's NOT_MEASURED.
+            try:
+                shadow_diagnostics(*args, **options)
+            except Exception as exc:
+                case["alignment_shadow"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
+                judgement_shadow.pop(id(case), None)
+
+        def shadow_diagnostics(aligned, result, stepped, numerics=None, model_path=models_path,
+                               reference_levels=None):
+            import glitch_judgement_shadow as shadow
+
+            diagnostic = (Path(shadow_folder) / f"deck_{number:04d}" if shadow_folder is not None
+                          else deck_dir / "judgement_shadow")
+            replay_numbers = itertools.count()
+            execute_shadow = shadow_run or unbounded_run
+
+            def judged(directory, instrument, offsets, shifts, start_delay=0.0):
+                # The same D4 rule as the native decision: the candidate numerics decide only a clear PASS
+                # outside the guard band, the original transient decides the rest, and REF-B decides an
+                # original PASS within the original numerics' own error of the margin.
+                def stage(name, **options):
+                    return replay(directory / name, instrument(execute_shadow), offsets, shifts,
+                                  start_delay=start_delay, **options)
+                if numerics is not None:
+                    trial = stage("candidate", numerics=numerics, model_path=model_path)
+                    if candidate_decides(case, trial, two_stage):
+                        return {**trial, "shadow_numerics": "candidate"}
+                original = stage("original")
+                if two_stage and reference_decides(case, original, two_stage["base_error_v"]):
+                    return {**stage("reference", numerics={"tmax": "2p", "options": REFERENCE_OPTIONS}),
+                            "shadow_numerics": "reference"}
+                return {**original, "shadow_numerics": "original"}
+
+            # The replay line is lowered by the error of the numerics that measured the levels, where the
+            # native judgement re-decides there: the candidate guard band (candidate_decides), or on the
+            # original path base_error_v where it exceeds 1 % of the margin (reference_decides -> REF-B).
+            if numerics is not None:
+                band = lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)
+            elif two_stage:
+                band = lambda margin: (two_stage["base_error_v"]
+                                       if two_stage["base_error_v"] > 0.01 * margin else 0.0)
+            else:
+                band = None
+            case["alignment_shadow"] = shadow.alignment(
+                case, aligned, spef, slews,
+                lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", execute_shadow, period),
+                lambda offsets, shifts: judged(diagnostic / f"receiver_{next(replay_numbers)}",
+                                               lambda run: run, offsets, shifts),
+                trigger_band=band, reference_levels=reference_levels)
+            if stepped and numerics is None:
+                native_alignment = result.get("alignment") or {}
+                offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
+                case["near_step_numerics_shadow"] = shadow.near_step_numerics(
+                    case, result, stepped, near_step_error_fraction,
+                    lambda: replay(diagnostic / "ref_b", shadow.ref_b_runner(execute_shadow),
+                                   offsets, result["shifts"]))
+            if aligned.get("receiver_max_v") is not None:
+                def replay_shadow(offsets, instrument, start_delay=0.0):
+                    return judged(diagnostic / f"replay_{next(replay_numbers)}", instrument,
+                                  offsets, aligned["shifts"], start_delay=start_delay)
+
+                judgement_shadow[id(case)] = replay_shadow
+
         spent = []
         if two_stage:
             def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
-                                     folder / f"deck_{number:04d}" / "candidate", candidate_run, place, slews,
+                                     deck_dir / "candidate", candidate_run, place, slews,
                                      timing=timing, numerics=two_stage)
 
             reduced_models = Path(place) / "candidate_models.sp"
@@ -2982,32 +3059,41 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 trial = candidate(candidate_models)
             if has_reduced_models and (trial.get("error") or any(
                     attempt["retry"] for attempt in trial.get("passes", ()))):
-                trial = candidate(models_path)
+                candidate_models = models_path
+                trial = candidate(candidate_models)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_decides(case, trial, two_stage):
+                if judgement_shadow is not None:
+                    record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                folder / f"deck_{number:04d}", run, place, slews, timing=timing)
-        place_w = folder / f"deck_{number:04d}" / "window"
-        result = window_resolve(case, aligned, lambda offsets, shifts: simulate_case(
-            case, spef, libs, cells_path, models_path, power, ground, ports,
-            place_w, run, place, slews, offsets=offsets, shifts=shifts, timing=timing),
-            spef, slews, waveforms=lambda period: linear_waveforms(case, spef, place_w, run, period, timing=timing),
-            reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-            stage_seconds=timing, stepped=stepped_aggressors(case, spef, libs, ports))
+                                deck_dir, run, place, slews, timing=timing)
+        stepped = stepped_aggressors(case, spef, libs, ports)
+        result = window_resolve(case, aligned, lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing),
+                                spef, slews, waveforms=lambda period: linear_waveforms(
+                                    case, spef, place_w, run, period, timing=timing),
+                                reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                stage_seconds=timing, stepped=stepped)
         if not two_stage:
+            if judgement_shadow is not None:
+                record_shadow(aligned, result, stepped)
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
         if not reference_decides(case, result, two_stage["base_error_v"]):
+            if judgement_shadow is not None:
+                record_shadow(aligned, result, stepped)
             return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
         offsets = (result.get("alignment") or {}).get("offsets_s") if (
             result.get("alignment") or {}).get("mode") == "timing_window" else None
         reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                  folder / f"deck_{number:04d}" / "reference", run, place, slews,
+                                  deck_dir / "reference", run, place, slews,
                                   offsets=offsets, shifts=result.get("shifts"), timing=timing,
                                   numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
         passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
         decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
+        if judgement_shadow is not None:
+            # The shadow starts from the levels the native judgement decided with: REF-B's, never lower.
+            record_shadow(aligned, result, stepped, reference_levels=reference.get("receivers_level_v") or {})
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
@@ -3158,8 +3244,14 @@ def main(argv=None):
     parser.add_argument("--top")
     parser.add_argument("--pdk-margins", action="store_true",
                         help="receiver margins / holding resistance from the PDK cells (convention)")
+    parser.add_argument("--judgement-shadow", action="store_true",
+                        help="record next-baseline diagnostics without changing the verdict")
+    parser.add_argument("--shadow-near-step-base-error-fraction", type=float,
+                        help="measured BASE/REF-B maximum relative error for the input PDK")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.shadow_near_step_base_error_fraction is not None and not args.judgement_shadow:
+        parser.error("--shadow-near-step-base-error-fraction requires --judgement-shadow")
     if args.workers is None:
         from flow_native_adapters import container_cpus
         args.workers = container_cpus(thread_budget=False)
@@ -3176,12 +3268,14 @@ def main(argv=None):
                         if args.pdk_margins and args.cell_spice and args.tech_dir else None)
     spef, cases, result = analyze_corner(args.spef, libs, subprocess_runner, out, characterization, slews,
                                          pads=pads, design=design, workers=args.workers)
+    shadow_replays = {} if args.judgement_shadow else None
     pending = [(c, ("corner", spef, libs, slews)) for c in cases if c.get("reason") == "pending"]
     if pending and args.cell_spice and args.tech_dir:
         first = result
         tier2 = settle(pending, cell_sources=args.cell_spice, tech_dir=args.tech_dir, power=args.power,
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
-                       seconds=args.seconds, workers=args.workers)
+                       seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
+                       near_step_error_fraction=args.shadow_near_step_base_error_fraction)
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
@@ -3204,7 +3298,8 @@ def main(argv=None):
             break
         settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
                tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
-               run=subprocess_runner, seconds=args.seconds, workers=args.workers)
+               run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
+               near_step_error_fraction=args.shadow_near_step_base_error_fraction)
         first = result
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
@@ -3213,6 +3308,9 @@ def main(argv=None):
         result["bound_exceeded_list"] = [{**_brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}
                                          for c in cases if c.get("bound_exceeded")]
         report.update(result)
+    if args.judgement_shadow:
+        import glitch_judgement_shadow as shadow
+        report["judgement_shadow"] = shadow.guarded_report(cases, spef, libs, shadow_replays)
     report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,

@@ -164,3 +164,90 @@ def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch
 
     _, metrics = GlitchNoise.run(owner, {DesignFormat.SPEF: {corner: "design.spef"}})
     assert metrics["glitch__margin_violation__count"] == 1
+
+
+def test_shadow_on_step70_leaves_no_state_a_later_row_can_load(tmp_path, monkeypatch):
+    """With the judgement shadow on, the zero-threshold RCX State and config, its SPEF and the re-run
+    stay outside the row; the real nearest-earlier-State lookup after Step 70 loads the native State."""
+    import json
+    import os
+    import librelane.steps.openroad as openroad
+    import glitch_noise as glitch
+    from flow_ic_checks import DesignFormat, GlitchNoise, SHADOW_RCX_ZERO_REPORT
+    from flow_native_analog_die import earlier_state_path
+    from librelane.state import State
+
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    project = tmp_path / "project"
+    row = project / "steps/candidate_signal_integrity/vibeic_glitchnoise"
+    row.mkdir(parents=True)
+    native_state = row / "state_out.json"
+    native_state.write_text("{}")
+    (row / "config.json").write_text("{}")
+    os.utime(native_state, (1, 1))
+    corner = "nominal"
+    tech = tmp_path / "test_pdk" / "libs.tech" / "ngspice"
+    tech.mkdir(parents=True)
+    owner = SimpleNamespace(
+        step_dir=row, rcx_config={},
+        config={"PDK_ROOT": tmp_path, "PDK": "test_pdk", "DEFAULT_CORNER": corner,
+                "STA_CORNERS": [corner], "CELL_SPICE_MODELS": ["cells.sp"],
+                "VDD_PIN": "VDD", "GND_PIN": "VSS"},
+        toolbox=SimpleNamespace(
+            get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None),
+            filter_views=lambda *_: ["design.spef"],
+        ),
+    )
+    owner.measure = GlitchNoise.measure.__get__(owner)
+    owner.zero_coupling_shadow = GlitchNoise.zero_coupling_shadow.__get__(owner)
+
+    class ExtractedRCX:
+        def __init__(self, config, state):
+            self.state = state
+
+        def start(self, toolbox, step_dir):
+            folder = Path(step_dir)
+            (folder / "nom").mkdir(parents=True)
+            (folder / "state_out.json").write_text("{}")
+            (folder / "config.json").write_text("{}")
+            (folder / "nom" / "design.nom.spef").write_text("*SPEF")
+            (folder / "nom" / "rcx.process_stats.json").write_text(json.dumps({"peak_rss_mib": 1}))
+            return State(self.state, overrides={DesignFormat.SPEF: {"nom": str(folder / "nom/design.nom.spef")}})
+
+    def analyze(*args, **kwargs):
+        return {"nets": {}}, [{"reason": "pending", "net": "n", "state": "high", "scope": "core",
+                               "receivers": []}], {"stage_seconds": {"openroad": 0}, "linear": {"seconds": 0}}
+
+    def settle(pending, **kwargs):
+        for case, _ in pending:
+            case.update(verdict="PASS", reason="simulated")
+        return {}
+
+    def summary(cases, voltage):
+        return {"violations": 0, "judged": len(cases), "simulated": len(cases), "victims": 1,
+                "peak_max_v": 0.1, "state_changing_violations": 0, "observed": 0, "observed_by_scope": {},
+                "uncoupled": 0, "safe_by_bound": 0, "not_measured": 0}
+
+    monkeypatch.setattr(openroad, "RCX", ExtractedRCX)
+    monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": path, "cells": {}, "voltage": 1.8})
+    monkeypatch.setattr(glitch, "analyze_corner", analyze)
+    monkeypatch.setattr(glitch, "settle", settle)
+    monkeypatch.setattr(glitch, "correlate", lambda *args, **kwargs: {})
+    monkeypatch.setattr(glitch, "contradicted_nets", lambda *args: set())
+    monkeypatch.setattr(glitch, "reopen_bound_passes", lambda *args: [])
+    monkeypatch.setattr(glitch, "summary", summary)
+
+    owner.measure(State({DesignFormat.SPEF: {corner: "design.spef"}}), judgement_shadow=True)
+
+    assert earlier_state_path(project, "candidate_timing_closure") == native_state
+    report = json.loads((row / "glitch_noise.json").read_text())["judgement_shadow"]["rcx_zero"]
+    assert report["status"] == "PASS" and report["rcx_process_stats"] == {"nom": {"peak_rss_mib": 1}}
+    assert (row / SHADOW_RCX_ZERO_REPORT).is_file()
+    left = sorted(str(p.relative_to(row)) for p in row.rglob("*") if p.is_file())
+    assert left == sorted(["config.json", "glitch_noise.json", "glitch_progress.json", "state_out.json",
+                           SHADOW_RCX_ZERO_REPORT])
+    assert list((tmp_path / "tmp").glob("vibeic-glitch-shadow-*")) == []

@@ -5,18 +5,18 @@
   "populations": {
     "programs_top_level": {
       "definition": "Every *.py directly in plugins/vibe-ic/programs/ (top level, NOT recursive). Helpers (_*.py), DEPRECATED_* and *_shim.py ARE included. This is the population the shell glob `programs/*.py` expands to. NOTE: the git pathspec `programs/*.py` is NOT the same thing \u2014 git's `*` crosses `/`, so `git ls-files 'programs/*.py'` returns the RECURSIVE population instead.",
-      "count": 862,
-      "sha256_of_sorted_paths": "b3713b6abe496cef904ddff281d06f8b448f07f274ada134f4671b020d3f3ef0"
+      "count": 863,
+      "sha256_of_sorted_paths": "fdc88f5b6e623a5d4067e7a53c112a4909203c9d5fb14f8c9c2959910565b0a9"
     },
     "programs_catalogued": {
       "definition": "programs_top_level minus helpers and deprecation shims (_*.py, DEPRECATED_*, *_shim.py, and any file whose first 2000 chars contain 'DEPRECATION SHIM'). This is the population catalogued in programs/INDEX.md by tools/gen_programs_index.py.",
-      "count": 749,
-      "sha256_of_sorted_paths": "bbfe9a5b958972811b26c6a1a86eec27194ed35b7898cad664d29ca902204804"
+      "count": 750,
+      "sha256_of_sorted_paths": "b805117aa5484be49da9ef7f39e51547e4ad5b56cdcd2b931c2951dcaacb54b1"
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4253,
-      "sha256_of_sorted_paths": "9a46cf316388c7892a756c1f5d296925be6c57b42946123d01174de1023199ea"
+      "count": 4254,
+      "sha256_of_sorted_paths": "4bab51b53eeae2899eea1f7c86ce58577abb6377362f529dba1f9516802ee634"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",

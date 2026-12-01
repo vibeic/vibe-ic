@@ -852,6 +852,12 @@ def test_window_offsets_move_aggressor_edges_and_reuse_the_probe(tmp_path):
     assert [name for name, _ in decks] == ["aligned.sp"]
     assert "tran 2p 2.2e-08" in decks[0][1] and re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 6e-09 ", decks[0][1])
     assert moved["receiver_max_v"] == pytest.approx(0.3)
+    decks.clear()
+    glitch.simulate_case(case, parsed, libs, "c", "m", "VDD", "VSS", ports, tmp_path / "delayed", run,
+                         tmp_path, offsets={"aggr": -2e-9}, shifts=aligned["shifts"], start_delay=7e-9)
+    assert [name for name, _ in decks] == ["aligned.sp"]
+    assert "tran 2p 2.9e-08" in decks[0][1]
+    assert re.search(r"VS\d+ adrv0_A 0 PWL\(0 \S+ 1.3e-08 ", decks[0][1])
 
 
 def _measured_0051(step_ramp_s=None):
@@ -996,3 +1002,409 @@ def test_sharded_round_requires_each_prepared_case_once(tmp_path, monkeypatch):
     assert [case["simulation"]["error"] for case, _ in pending] == [
         "native case 0", "native case 1", "native case 2"]
     assert all(case["verdict"] == "NOT_MEASURED" for case, _ in pending)
+
+
+def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    case, (spef, libs, cells, models, power, ground, ports) = _two_stage_case(tmp_path)
+    settings = glitch.TWO_STAGE["gf180mcuD"]
+    trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}}
+    calls = []
+    candidate_models = tmp_path / "candidate_models.sp"
+    candidate_models.touch()
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        calls.append((models, kwargs["numerics"]))
+        return trial
+
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
+        assert aligned is trial
+        assert trigger_band(0.5) == max(2 * settings["candidate_error_v"], 0.005)
+        assert replay({"source": 1e-9}, aligned["shifts"])["shadow_numerics"] == "candidate"
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(glitch, "spice_views", lambda *_: (cells, models, ports))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *_: None)
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    monkeypatch.setattr(glitch, "candidate_decides", lambda *_: True)
+    monkeypatch.setattr(
+        glitch, "resolve", lambda pending, seconds, simulate, workers, **kwargs: simulate(*pending[0]),
+    )
+    monkeypatch.setattr(shadow, "alignment", alignment)
+
+    def native(*_):
+        pytest.fail("the stub replaces the native transient")
+
+    replays = {}
+    result = glitch.settle([(case, ("corner", spef, libs, None))], cell_sources=[], tech_dir=tmp_path,
+                           power=power, ground=ground, folder=tmp_path, run=native, seconds=None,
+                           workers=1, two_stage=settings, judgement_shadow=replays,
+                           prepared_views={"corner": (tmp_path, cells, models, ports)})
+    assert result["numerics"] == settings["candidate"]
+    assert result["receiver_max_v"] == trial["receiver_max_v"]
+    assert case["alignment_shadow"] == {"status": "PASS"}
+    assert id(case) in replays
+    assert calls == [(candidate_models, settings), (candidate_models, settings)]
+
+
+def test_shadow_alignment_detects_owner_two_source_counterexample():
+    import math
+    from glitch_judgement_shadow import alignment_ratios
+
+    dt, horizon = 1e-12, 20e-9
+    def response(tau, c):
+        decay = 1e-9
+        return [c * decay / (decay - tau) * (math.exp(-age / decay) - math.exp(-age / tau))
+                for i in range(23000) for age in (i * dt,)]
+
+    case = {"aggressors": [{"net": "fast", "ramp_s": 0.1e-9}, {"net": "slow", "ramp_s": 4e-9}],
+            "receivers": [{"node": "victim", "inst": "rx", "pin": "A", "margin_v": 0.230}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0}
+    curves = {"dt": dt, "h": {"fast": {"victim": response(0.1e-9, 0.2)},
+                             "slow": {"victim": response(4e-9, 0.5)}}}
+    windows = ({"fast": (5e-9, 5e-9), "slow": (5e-9, 6.110724311e-9)}, 10e-9)
+    plan = alignment_ratios(case, curves, horizon, windows)["rx/A"]
+    assert plan["aligned_linear_v"] == pytest.approx(0.2257847, abs=1e-6)
+    assert plan["worst_linear_v"] == pytest.approx(0.2335977, abs=1e-6)
+    assert plan["offsets_s"]["slow"] - plan["offsets_s"]["fast"] == pytest.approx(1.110724311e-9, abs=1e-12)
+
+
+def test_shadow_alignment_owner_counterexample_native(tmp_path):
+    import shutil
+    from subprocess import run
+
+    if not shutil.which("ngspice"):
+        pytest.skip("native ngspice is not installed")
+
+    def peak(slow_start):
+        deck = tmp_path / f"rc-{slow_start}.sp"
+        deck.write_text(
+            "* Two-aggressor alignment counterexample\n"
+            "Rhold v 0 1k\nCg v 0 0.3p\nCfast v f 0.2p\nCslow v s 0.5p\n"
+            "Vfast f 0 EXP(0 1 4.930685282n 0.1n 1 0.1n)\n"
+            f"Vslow s 0 EXP(0 1 {slow_start}n 4n 1 4n)\n"
+            ".tran 1p 20n 0 1p\n.meas tran peak MAX v(v)\n.end\n"
+        )
+        result = run(["ngspice", "-b", str(deck)], cwd=tmp_path, capture_output=True, text=True, check=True)
+        return float(re.search(r"(?m)^peak\s*=\s*([-+\deE.]+)", result.stdout)[1])
+
+    aligned, delayed = peak(2.227411278), peak(3.338135589)
+    assert aligned == pytest.approx(0.2257847, abs=1e-6)
+    assert delayed == pytest.approx(0.2335977, abs=1e-6)
+    assert aligned < 0.230 < delayed
+
+
+def test_near_step_shadow_uses_ref_b_only_inside_calibrated_error():
+    from glitch_judgement_shadow import near_step_numerics
+
+    case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 0.230},
+                          {"inst": "v", "pin": "B", "margin_v": 0.230}]}
+    baseline = {"receivers_level_v": {"u/A": 0.227, "v/B": 0.219}}
+    ref_b = lambda: {"receivers_level_v": {"u/A": 0.231, "v/B": 0.239}}
+    assert near_step_numerics(case, baseline, {"a"})["status"] == "NOT_MEASURED"
+    assert near_step_numerics(case, baseline, {"a"}, 0.01, ref_b)["status"] == "NOT_APPLICABLE"
+    assert near_step_numerics(case, baseline, {"a"}, 0.02, ref_b)["failing_receivers"] == ["u/A"]
+    assert near_step_numerics(case, baseline, {"a"}, 0.02, lambda: {})["status"] == "NOT_MEASURED"
+
+
+def test_upstream_shadow_reuses_native_pulse_on_the_same_held_pin(tmp_path):
+    from glitch_judgement_shadow import _input_pulse
+
+    deck = tmp_path / "aligned.sp"
+    deck.write_text("VS1 vdrv_A 0 1\nVS2 vdrv_B 0 1\n.control\ntran 2p 2e-8\n.endc\n")
+    run = _input_pulse("A", 8e-9, [(-1e-9, 0), (0, -0.2), (1e-9, 0)],
+                       lambda argv, cwd: Path(argv[-1]).read_text())
+    text = run(["ngspice", "-b", deck], tmp_path)
+    assert "VS1 vdrv_A 0 PWL(0 1 5e-9 1" in text
+    assert "+ 8e-09 0.8" in text
+    assert "VS2 vdrv_B 0 1" in text
+
+
+def test_upstream_shadow_keeps_signed_excursion_at_permitted_offsets(tmp_path):
+    from glitch_judgement_shadow import _receiver_pulse
+
+    deck = tmp_path / "aligned.sp"
+    wave = tmp_path / "aligned.txt"
+    deck.write_text(f"wrdata {wave} v(n_rx) vibeic_sample\n")
+    wave.write_text("0 1 0\n5.4e-9 1 1\n6e-9 1.03 2\n6.5e-9 1.10 3\n7e-9 0.96 4\n")
+    pulse = _receiver_pulse({"node": "rx"}, [deck])
+
+    assert pulse[0][0] == pytest.approx(-1.1e-9, abs=1e-15)
+    assert pulse[2] == pytest.approx((0, 0.10))
+    assert pulse[-1][1] == pytest.approx(-0.04)
+
+
+@pytest.mark.parametrize("transient_suffix", ["", " 0 8p"])
+def test_upstream_shadow_delays_local_edges_to_fit_the_complete_pulse(tmp_path, monkeypatch, transient_suffix):
+    import glitch_judgement_shadow as shadow
+
+    upstream = {"receivers": [{"inst": "u", "pin": "A"}]}
+    victim = {"receivers": [{"inst": "v", "pin": "B", "margin_v": 0.3}],
+              "simulation": {"receivers_level_v": {"v/B": 0.1}}}
+    match = {"net": "source", "state": "high", "receiver": "u/A", "pin": "A"}
+    offsets = {"late": 2e-9}
+    monkeypatch.setattr(shadow, "_receiver_offsets", lambda *_: offsets)
+    monkeypatch.setattr(shadow, "_receiver_pulse", lambda *_: [(-8e-9, 0), (0, -0.2), (14e-9, 0)])
+    deck = tmp_path / "aligned.sp"
+    deck.write_text(f"VS1 vdrv_A 0 1\ntran 2p 2e-8{transient_suffix}\n")
+
+    def replay(received_offsets, instrument, start_delay):
+        assert received_offsets == offsets
+        assert start_delay == pytest.approx(8e-9, abs=1e-15)
+        text = instrument(lambda *_: deck.read_text())(["ngspice", "-b", deck], tmp_path)
+        points = [tuple(map(float, row.split()[1:3])) for row in text.splitlines() if row.startswith("+")]
+        assert points[0] == pytest.approx((6e-9, 1), abs=1e-15)
+        assert points[1] == pytest.approx((14e-9, 0.8), abs=1e-15)
+        assert f"tran 2p 2.8e-08{transient_suffix}\n" in text
+        return {"receivers_level_v": {"v/B": 0.2}}
+
+    result = shadow._replay_upstream(
+        victim, [match], [], {("source", "high"): upstream},
+        {id(upstream): lambda *_: {"receiver_max_v": 0.2}, id(victim): replay})
+    assert result["status"] == "PASS"
+
+
+def test_upstream_shadow_keeps_pin_offsets_after_full_alignment_failed(monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    pin = {"inst": "u", "pin": "A", "node": "rx", "margin_v": 0.32}
+    case = {"receivers": [pin], "holding_basis": shadow.glitch.HOLDING_LABEL,
+            "holding_ohm": 2, "wire_ohm": 1, "aggressors": [{"ramp_s": 1e-9}]}
+    aligned = {"receiver_max_v": 0.34, "receivers_level_v": {"u/A": 0.34}}
+    offsets = {"aggressor": -2e-9}
+    monkeypatch.setattr(shadow.glitch, "_window_spans", lambda *_: (({}, 20e-9), None))
+    monkeypatch.setattr(shadow.glitch, "linear_deck", lambda *_: (None, None, 20e-9))
+    monkeypatch.setattr(shadow, "alignment_ratios", lambda *_: {"u/A": {"offsets_s": offsets}})
+
+    case["alignment_shadow"] = shadow.alignment(
+        case, aligned, {}, {}, lambda _: {}, lambda *_: pytest.fail("not an aligned PASS"))
+    assert case["alignment_shadow"]["status"] == "NOT_APPLICABLE"
+    assert case["alignment_shadow"]["receivers"] == {}
+    assert shadow._receiver_offsets(case, "u/A") == offsets
+
+
+@pytest.mark.parametrize("damage", ["missing", "damaged", "stale", "zero", "short"])
+def test_shadow_ratio_requires_a_fresh_complete_native_transient(tmp_path, monkeypatch, damage):
+    from glitch_judgement_shadow import linear_waveforms
+
+    folder = tmp_path / "linear"
+    def fake_linear(case, spef, directory, run, period):
+        deck = directory / "window_linear.sp"
+        deck.write_text(f"wrdata {directory / 'window_linear.txt'} v(rx)\n")
+        run(["ngspice", "-b", deck], directory)
+        pytest.fail("incomplete linear waveform reached the ratio calculation")
+
+    def native(argv, cwd):
+        rows = {"damaged": "0 0\n1e-12 broken\n", "short": "0 0\n1e-12 0.1\n", "zero": ""}
+        if damage in rows:
+            (cwd / "window_linear.txt").write_text(rows[damage])
+        return SimpleNamespace(returncode=0, stdout="No. of Data Rows : 3\n", stderr="")
+
+    if damage == "stale":
+        folder.mkdir()
+        (folder / "window_linear.txt").write_text("0 0\n1e-12 0.1\n2e-12 0.2\n")
+    monkeypatch.setattr(glitch, "linear_waveforms", fake_linear)
+    with pytest.raises((ValueError, FileExistsError)):
+        linear_waveforms({}, {}, folder, native, 10e-9)
+
+
+def _shadow_settle(tmp_path, monkeypatch, simulate, alignment, **settings_options):
+    import glitch_judgement_shadow as shadow
+
+    case, (spef, libs, cells, models, power, ground, ports) = _two_stage_case(tmp_path)
+    settings = glitch.TWO_STAGE["gf180mcuD"]
+    monkeypatch.setattr(glitch, "spice_views", lambda *_: (cells, models, ports))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *_: None)
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    monkeypatch.setattr(
+        glitch, "resolve", lambda pending, seconds, simulate, workers, **kwargs: simulate(*pending[0]),
+    )
+    monkeypatch.setattr(shadow, "alignment", alignment)
+
+    def native(*_):
+        pytest.fail("the stub replaces the native transient")
+
+    replays = {}
+    result = glitch.settle([(case, ("corner", spef, libs, None))], cell_sources=[], tech_dir=tmp_path,
+                           power=power, ground=ground, folder=tmp_path, run=native, seconds=None,
+                           workers=1, two_stage=settings, judgement_shadow=replays,
+                           prepared_views={"corner": (tmp_path, cells, models, ports)}, **settings_options)
+    return case, settings, models, result, replays
+
+
+def test_shadow_replay_follows_the_native_d4_stages(tmp_path, monkeypatch):
+    """A candidate replay inside the guard band goes to the original transient, and an original PASS
+    within the original numerics' error of the margin goes to REF-B, as the native decision does."""
+    trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}, "stage": "trial"}
+    calls, seen = [], {}
+    (tmp_path / "candidate_models.sp").touch()
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        numerics = kwargs["numerics"]
+        calls.append((Path(models).name, numerics))
+        if not kwargs.get("offsets"):
+            return trial
+        stage = ("original" if numerics is None else "candidate" if numerics is glitch.TWO_STAGE["gf180mcuD"]
+                 else "reference")
+        return {"receiver_max_v": 0.2, "passes": [], "receivers_level_v": {}, "stage": stage}
+
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
+        seen["result"] = replay({"source": 1e-9}, aligned["shifts"])
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(glitch, "candidate_decides", lambda case, result, two_stage: result is trial)
+    monkeypatch.setattr(glitch, "reference_decides", lambda case, result, error: result["stage"] == "original")
+    case, settings, models, result, _ = _shadow_settle(tmp_path, monkeypatch, simulate, alignment)
+    assert result["numerics"] == settings["candidate"]
+    assert seen["result"]["shadow_numerics"] == "reference"
+    assert seen["result"]["stage"] == "reference"
+    assert calls[1:] == [("candidate_models.sp", settings), (Path(models).name, None),
+                         (Path(models).name, {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS})]
+
+
+def test_shadow_replay_keeps_an_original_fail_without_ref_b(tmp_path, monkeypatch):
+    trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}}
+    calls, seen = [], {}
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        calls.append(kwargs["numerics"])
+        return trial if not kwargs.get("offsets") else {"receiver_max_v": 0.9, "passes": [], "level": "high"}
+
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
+        seen["result"] = replay({"source": 1e-9}, aligned["shifts"])
+        return {"status": "FAIL"}
+
+    monkeypatch.setattr(glitch, "candidate_decides", lambda case, result, two_stage: result is trial)
+    monkeypatch.setattr(glitch, "reference_decides", lambda *_: False)
+    _, settings, _, _, _ = _shadow_settle(tmp_path, monkeypatch, simulate, alignment)
+    assert seen["result"]["shadow_numerics"] == "original"
+    assert calls[1:] == [settings, None]
+
+
+@pytest.mark.parametrize("error", [TypeError("t"), ZeroDivisionError(), IndexError("i")])
+def test_a_shadow_error_never_changes_the_row(tmp_path, monkeypatch, error):
+    trial = {"receiver_max_v": 0.1, "passes": [], "shifts": {"source": 0.0}}
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        return trial
+
+    def alignment(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(glitch, "candidate_decides", lambda *_: True)
+    case, settings, _, result, replays = _shadow_settle(tmp_path, monkeypatch, simulate, alignment)
+    assert result["numerics"] == settings["candidate"]
+    assert result["receiver_max_v"] == trial["receiver_max_v"]
+    assert case["alignment_shadow"]["status"] == "NOT_MEASURED"
+    assert type(error).__name__ in case["alignment_shadow"]["reason"]
+    assert id(case) not in replays
+
+
+def test_a_shadow_report_error_is_the_shadows_not_measured(monkeypatch):
+    import glitch_judgement_shadow as shadow
+
+    def broken(*_):
+        raise ZeroDivisionError()
+
+    monkeypatch.setattr(shadow, "report_cases", broken)
+    report = shadow.guarded_report([], {"nets": {}}, [], {})
+    assert report["status"] == "NOT_MEASURED" and report["evidence_class"] == "diagnostic"
+
+
+def test_shadow_alignment_replays_inside_the_trigger_band():
+    import glitch_judgement_shadow as shadow
+
+    case = {"receivers": [{"inst": "rx", "pin": "A", "node": "n", "margin_v": 0.5}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0,
+            "aggressors": [{"net": "a", "ramp_s": 1e-10}]}
+    aligned = {"receiver_max_v": 0.49, "receivers_level_v": {"rx/A": 0.49}, "shifts": {}}
+    plan = {"rx/A": {"ratio": 1.0, "aligned_linear_v": 1.0, "worst_linear_v": 1.0, "offsets_s": {}, "instant_s": None}}
+    replayed = []
+
+    def replay(offsets, shifts):
+        replayed.append(offsets)
+        return {"receivers_level_v": {"rx/A": 0.495}}
+
+    import unittest.mock as mock
+    with mock.patch.object(shadow, "alignment_ratios", lambda *a, **k: plan), \
+            mock.patch.object(glitch, "_window_spans", lambda *a: (None, "no window")), \
+            mock.patch.object(glitch, "linear_deck", lambda *a: (None, None, 2e-8)), \
+            mock.patch.object(glitch, "LINEAR_ALLOWANCE", 1.0):
+        without = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay)
+        assert replayed == [] and without["receivers"]["rx/A"]["replayed"] is False
+        banded = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay,
+                                  trigger_band=lambda margin: 0.02)
+    assert replayed == [{}]
+    assert banded["receivers"]["rx/A"]["replay_line_v"] == pytest.approx(0.48)
+    assert banded["receivers"]["rx/A"]["status"] == "PASS"
+
+
+def test_original_path_shadow_uses_the_ref_b_band_and_levels(tmp_path, monkeypatch):
+    """On a case the original numerics measured and REF-B re-decided, the shadow starts from the REF-B
+    levels and lowers its replay line by base_error_v, as the native reference_decides does."""
+    aligned = {"receiver_max_v": 0.38, "passes": [], "shifts": {"source": 0.0},
+               "receivers_level_v": {"rx/A": 0.38}}
+    seen = {}
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        numerics = kwargs.get("numerics")
+        if numerics is glitch.TWO_STAGE["gf180mcuD"]:
+            return {"receiver_max_v": 0.38, "passes": []}
+        if numerics:  # REF-B
+            return {"receiver_max_v": 0.388, "passes": [], "receivers_level_v": {"rx/A": 0.388}}
+        return aligned
+
+    def alignment(case, levels, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
+        seen.update(levels=levels, band=trigger_band(0.39), reference=reference_levels)
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(glitch, "candidate_decides", lambda *_: False)
+    monkeypatch.setattr(glitch, "reference_decides", lambda *_: True)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *_: ())
+    monkeypatch.setattr(glitch, "window_resolve", lambda case, aligned, *a, **k: aligned)
+    case, settings, _, result, _ = _shadow_settle(tmp_path, monkeypatch, simulate, alignment)
+    assert result["numerics"] == "REF-B"
+    assert seen["levels"] is aligned
+    assert seen["band"] == settings["base_error_v"]
+    assert seen["reference"] == {"rx/A": 0.388}
+
+
+@pytest.mark.parametrize("ref_b, replayed, status", [(0.388, True, "FAIL"), (0.395, None, None)])
+def test_shadow_alignment_reviewer_example_sky130a(ref_b, replayed, status):
+    """sky130A, margin 390 mV, original 380 mV, R 0.99: the plan replays (REF-B 388 mV gives
+    388 x 0.99 x 1.02 = 391.8 mV >= 390 mV); a REF-B level above the margin is a FAIL by itself."""
+    import unittest.mock as mock
+    import glitch_judgement_shadow as shadow
+
+    base_error = glitch.TWO_STAGE["sky130A"]["base_error_v"]
+    case = {"receivers": [{"inst": "rx", "pin": "A", "node": "n", "margin_v": 0.39}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0,
+            "aggressors": [{"net": "a", "ramp_s": 1e-10}]}
+    aligned = {"receiver_max_v": 0.38, "receivers_level_v": {"rx/A": 0.38}, "shifts": {}}
+    plan = {"rx/A": {"ratio": 0.99, "aligned_linear_v": 1.0, "worst_linear_v": 0.99, "offsets_s": {},
+                     "instant_s": None}}
+    replays = []
+
+    def replay(offsets, shifts):
+        replays.append(offsets)
+        return {"receivers_level_v": {"rx/A": 0.3905}}
+
+    band = lambda margin: base_error if base_error > 0.01 * margin else 0.0
+    with mock.patch.object(shadow, "alignment_ratios", lambda *a, **k: plan), \
+            mock.patch.object(glitch, "_window_spans", lambda *a: (None, "no window")), \
+            mock.patch.object(glitch, "linear_deck", lambda *a: (None, None, 2e-8)):
+        # Without the band and the REF-B level (the rejected behaviour) the pin is not replayed.
+        before = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay)
+        assert before["receivers"]["rx/A"]["replayed"] is False and replays == []
+        result = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay,
+                                  trigger_band=band, reference_levels={"rx/A": ref_b})
+    rows = result["receivers"]
+    if ref_b > 0.39:
+        assert rows == {} and result["status"] == "NOT_APPLICABLE"
+        return
+    row = rows["rx/A"]
+    assert row["original_level_v"] == pytest.approx(ref_b)
+    assert row["replay_line_v"] == pytest.approx(0.39 - base_error)
+    assert row["replayed"] is replayed and replays == [{}]
+    assert row["status"] == status
