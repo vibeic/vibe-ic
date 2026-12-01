@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 747
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 747)
+- **Total programs (excluding helpers / shims):** 748
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 748)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 746 |
+| `any` | 747 |
 
 ## Alphabetical listing
 
@@ -66,6 +66,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_deck_vector_retention` | any | — | retain the vectors a deck MEASURES, and only those. |
 | `analog_declared_pvt` | any | — | Declared scalar PVT producer; callers block dependent work on non-PASS. |
 | `analog_digital_interface_check` | any | — | deterministic gate for digital-analog interface validation |
+| `analog_early_model` | any | — | Early-model correlation of the nominal analog measurements (flow109 base_A6.early_model_correlation). |
 | `analog_em_wire_currents` | any | — | Measured current in every extracted wire segment of an analog block. |
 | `analog_existing_design_validate` | any | — | Read-validate an existing analog DUT against its current typed design. |
 | `analog_gate_ties` | any | — | Antenna ties for nets that reach gates and capacitor plates but no diffusion. |
@@ -799,7 +800,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (746 programs)
+### `any` (747 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -841,6 +842,7 @@ _(no programs in this group)_
 - `analog_deck_vector_retention` — retain the vectors a deck MEASURES, and only those.
 - `analog_declared_pvt` — Declared scalar PVT producer; callers block dependent work on non-PASS.
 - `analog_digital_interface_check` — deterministic gate for digital-analog interface validation
+- `analog_early_model` — Early-model correlation of the nominal analog measurements (flow109 base_A6.early_model_correlation).
 - `analog_em_wire_currents` — Measured current in every extracted wire segment of an analog block.
 - `analog_existing_design_validate` — Read-validate an existing analog DUT against its current typed design.
 - `analog_gate_ties` — Antenna ties for nets that reach gates and capacitor plates but no diffusion.
