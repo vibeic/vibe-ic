@@ -1536,8 +1536,8 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
             library["joiner_blackbox"] = (electrical.liberty_less_blackbox(
                 unlibertied, library["verilog"], Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
                 defines=model_defines, include_dirs=model_includes) if unlibertied else None)
-        if built_record.get("ring_tracks") is not None:
-            library["ring_tracks"] = built_record["ring_tracks"]
+        # ring_tracks stays the current code's own measurement (current paths); only the
+        # plan above is taken from the build.
     elif keep_built_ring_plan:
         built_plan = f"NOT_MEASURED: {built_gap}; the pad ring was planned with the current code"
     _check_input_edge(project, chosen, library)
