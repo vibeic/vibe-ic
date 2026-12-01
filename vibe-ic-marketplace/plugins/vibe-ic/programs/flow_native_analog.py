@@ -116,6 +116,40 @@ def _previous_results(project, *, current_nominal=False):
     return previous
 
 
+def _current_extractions(project):
+    from analog_native_physical import _read as read_record
+
+    current = read_record(project / "steps/analog_parasitic_extraction/result.json")
+    reports = current.get("reports")
+    if not isinstance(reports, list):
+        return {}
+    paths = [project / report for report in reports
+             if isinstance(report, str) and Path(report).name == "analog_results.json"]
+    if len(paths) != 1:
+        return {}
+    report = paths[0].resolve()
+    if not any(report.is_relative_to(root.resolve())
+               for root in (project / "reports/native", vibeic_temp.current_run())):
+        return {}
+    blocks = read_record(report).get("blocks")
+    if not isinstance(blocks, list):
+        return {}
+    published = {project / path for path in reports if isinstance(path, str)}
+    results = {}
+    for row in blocks:
+        if not isinstance(row, dict) or row.get("step") != "A13":
+            continue
+        name = row.get("block")
+        if not isinstance(name, str):
+            continue
+        outputs = row.get("outputs")
+        selected = [str(project / path) for path in outputs
+                    if isinstance(path, str) and project / path in published] if isinstance(outputs, list) else []
+        results[name] = {} if name in results else {
+            **row, "outputs": selected, "current_report": str(report)}
+    return results
+
+
 def command_bridge(commands, project):
     def run(program, argv, *, cwd=None, outputs=None, input_text=None):
         command = ([program[1:]] if program.startswith("@") else [sys.executable, str(HERE / program)])
@@ -436,6 +470,8 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                "workers": container_cpus(thread_budget=False),
                "attempt_dir": str(directory), "active_blocks": [],
                "state": state, "native_config": config or {}, "route": route or {}}
+    if step == "A14":
+        options["current_extractions"] = _current_extractions(project)
     run = command_bridge(commands, project)
     rows, reports, metrics, native_steps = [], [], {}, []
     try:
