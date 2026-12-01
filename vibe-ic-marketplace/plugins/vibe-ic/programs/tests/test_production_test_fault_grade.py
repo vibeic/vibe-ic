@@ -1820,15 +1820,19 @@ def test_sta_screen_keeps_undetected_faults_in_full_population(tmp_path):
     assert grade["classes"]["undetected"] == ["clk stf", "gate.I str", "gate.I stf", "gate.Z str", "gate.Z stf"]
 
 
-@pytest.mark.parametrize("wrong", [None, 30])
+@pytest.mark.parametrize("wrong", [None, "last unload"])
 def test_parallel_control_only_replays_every_capture_and_refuses_a_mismatch(tmp_path, wrong):
     import shutil
     if not shutil.which("iverilog") or not shutil.which("vvp"):
         pytest.skip("Icarus is in the EDA image, not on this host")
     loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0)]
+    program = _par_long_program(loads)
+    strobes = sum(1 for cycle in program["cycles"] for pin in cycle["pins"]
+                  if pin["name"] == '"so"' and pin["wfc"] in "HL")
+    # the last unload strobe: the first cell's captured value of the last pattern
     (tmp_path / "cells.v").write_text(PAR_MODELS)
     (tmp_path / "chip.v").write_text(PAR_NETLIST)
-    (tmp_path / "program.json").write_text(json.dumps(_par_long_program(loads, wrong)))
+    (tmp_path / "program.json").write_text(json.dumps(_par_long_program(loads, strobes - 1 if wrong else None)))
     logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json", tmp_path / "w",
                           jobs=1, logic=logic, parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
