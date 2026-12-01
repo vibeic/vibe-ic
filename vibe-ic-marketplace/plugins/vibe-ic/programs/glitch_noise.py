@@ -87,15 +87,14 @@ SIMULATION_SECONDS = None
 TWO_STAGE = {
     "gf180mcuD": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
                   "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3,
-                  "evidence": ["grop-wp5-spmdft-matrix-150-059 (tuning, SPM-DFT IC)",
-                               "d4-wp5-spmdft-c1-outliers-s0/s1-059, d4-wp5-spmdft-c234-outliers-s0/s1-059 "
-                               "(40 largest |C1 - tran 2p| cases, all near-step)",
-                               "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the full "
-                               "SPM-DFT A/B d4-ab-spmdft-step70-c2-059 + 5.7526 mV)"]},
+                  "evidence": ["tuning set: 150 cases of the SPM-DFT IC (gf180mcuD)",
+                               "outlier sets: the 40 largest |C1 - tran 2p| cases of the SPM-DFT IC, all near-step",
+                               "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the "
+                               "SPM-DFT IC's full Step 70 A/B + 5.7526 mV)"]},
     "sky130A": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
                 "candidate_error_v": 1.7538e-3, "base_error_v": 22.0198e-3,
-                "evidence": ["d4-wp5-sky130-tuning-subip-059 (tuning, Subservient IP, 150 cases)",
-                             "d4-wp5-sky130-holdout-sha256-r2-059 (held-out, SHA256 IC, 150 cases, 62 near-step)"]},
+                "evidence": ["tuning set: 150 cases of the Subservient IP (sky130A)",
+                             "held-out set: 150 cases of the SHA256 IC (sky130A), 62 near-step"]},
 }
 REFERENCE_OPTIONS = "reltol=1e-5 trtol=1 chgtol=1e-17"
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
