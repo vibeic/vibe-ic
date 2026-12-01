@@ -1550,6 +1550,37 @@ def test_nominal_producer_owns_live_log_and_consumes_native_stream(project, tran
     assert len(calls) == 2
 
 
+def test_opt_in_nominal_binary_waveform_preserves_native_measurement(project, monkeypatch):
+    if not shutil.which("ngspice"):
+        pytest.skip("native ngspice required")
+    deck = project / "phase3/analog/stage/tb_stage.sp"
+    source = deck.read_text()
+    calls = []
+
+    def run(program, argv, *, cwd, outputs):
+        assert program == "@ngspice"
+        calls.append((Path(argv[1]), outputs))
+        proc = subprocess.run(["ngspice", *argv], cwd=cwd, capture_output=True, text=True)
+        return {"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+
+    block = {"name": "stage"}
+    monkeypatch.delenv("VIBEIC_KEEP_NOMINAL_RAW", raising=False)
+    baseline = sim.run_step("A07", project, block, _options(), run)
+    monkeypatch.setenv("VIBEIC_KEEP_NOMINAL_RAW", "1")
+    retained = sim.run_step("A07", project, block, _options(), run)
+    assert baseline["status"] == "PASS", baseline
+    assert retained["status"] == "PASS", Path(retained["executions"][0]["stdout_path"]).read_text()
+    assert baseline["metrics"] == retained["metrics"]
+    assert calls[0][0] == deck
+    assert len(calls[0][1]) == 1
+    assert calls[1][0] != deck
+    assert deck.read_text() == source
+    waveform = Path(calls[1][1][1])
+    assert waveform.name == "transient.raw"
+    assert b"Binary:\n" in waveform.read_bytes()
+    assert b"Plotname: Transient Analysis" in waveform.read_bytes()
+
+
 def test_real_ngspice_measurement_json_preserves_analysis_and_original_limit(project):
     if not shutil.which('ngspice'):
         pytest.skip('native ngspice required')
