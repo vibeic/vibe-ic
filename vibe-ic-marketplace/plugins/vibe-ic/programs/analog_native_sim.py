@@ -1170,9 +1170,15 @@ def _kept_waveform_identity(rawfile_sha, deck, environment):
     osdi = {}
     for match in _OSDI.finditer(texts + "\n" + loaded):
         words = shlex.split(_expand(match.group(1), environment))
-        if not words or "$" in words[0] or not Path(words[0]).is_file():
-            raise OSError(f"OSDI model named by the ngspice startup is not readable: {match.group(1).strip()}")
-        osdi[str(Path(words[0]).resolve())] = _sha256_file(words[0])
+        if not words:
+            continue
+        # A model named on a line ngspice does not execute (ngspice's own spinit
+        # lists its bundled OSDI models under `if $?osdi_enabled` after `unset
+        # osdi_enabled`) may not exist: it is recorded as absent, so that its
+        # later appearance changes the identity. One that ngspice loads must
+        # exist, or ngspice itself fails the run.
+        path = Path(words[0])
+        osdi[str(path.resolve()) if path.is_file() else words[0]] = _sha256_file(path) if path.is_file() else None
     closure = _deck_closure(deck, search=search)
     closure["testbench"] = closure.pop(str(deck))
     return {"rawfile_sha256": rawfile_sha, "closure": closure,

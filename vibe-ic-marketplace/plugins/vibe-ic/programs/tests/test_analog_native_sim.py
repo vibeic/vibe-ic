@@ -1726,9 +1726,11 @@ def test_kept_waveform_identity_covers_simulator_startup_and_osdi(tmp_path, monk
     assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != first["osdi"]
     monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-B"}')
     assert sim._kept_waveform_identity("raw", deck, environment)["simulator"] != first["simulator"]
-    (init / ".spiceinit").write_text("osdi '$MODEL_ROOT/missing.osdi'\n")
-    with pytest.raises(OSError):
-        sim._kept_waveform_identity("raw", deck, environment)
+    (init / ".spiceinit").write_text("if $?osdi_enabled\n osdi '$MODEL_ROOT/missing.osdi'\nend\n")
+    absent = sim._kept_waveform_identity("raw", deck, environment)["osdi"]
+    assert absent == {str(tmp_path / "models/missing.osdi"): None}
+    (tmp_path / "models/missing.osdi").write_bytes(b"appeared")
+    assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != absent
 
 
 def _ngspice_run(calls):
