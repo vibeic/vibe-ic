@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -1684,6 +1685,52 @@ def test_opt_in_nominal_binary_waveform_preserves_native_measurement(project, mo
     assert waveform.name == "transient.raw"
     assert b"Binary:\n" in waveform.read_bytes()
     assert b"Plotname: Transient Analysis" in waveform.read_bytes()
+
+
+def _ngspice_run(calls):
+    def run(program, argv, *, cwd, outputs):
+        assert program == "@ngspice"
+        calls.append((Path(argv[1]), outputs))
+        proc = subprocess.run(["ngspice", *argv], cwd=cwd, capture_output=True, text=True)
+        return {"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+    return run
+
+
+@pytest.mark.parametrize("damage", [None, "missing", "truncated", "stale_deck", "zero"])
+def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkeypatch, tmp_path, damage):
+    if not shutil.which("ngspice"):
+        pytest.skip("native ngspice required")
+    calls, block = [], {"name": "stage"}
+    monkeypatch.setenv("VIBEIC_KEEP_NOMINAL_RAW", "1")
+    monkeypatch.setenv("VIBEIC_NOMINAL_RAW_DIR", str(tmp_path / "kept"))
+    original = sim.run_step("A07", project, block, _options(), _ngspice_run(calls))
+    assert original["status"] == "PASS", original
+    rawfile = Path(calls[0][1][1])
+    assert rawfile.parent == tmp_path / "kept" and rawfile.is_file()
+    original_log = Path(original["executions"][0]["stdout_path"]).with_name("measures.json").read_bytes()
+    if damage == "missing":
+        rawfile.unlink()
+    elif damage == "truncated":
+        rawfile.write_bytes(rawfile.read_bytes()[:-8])
+    elif damage == "stale_deck":
+        deck = project / "phase3/analog/stage/tb_stage.sp"
+        deck.write_text(deck.read_text().replace("from=100n", "from=200n"))
+    elif damage == "zero":
+        data = rawfile.read_bytes()
+        head, _, _ = data.partition(b"Binary:\n")
+        rawfile.write_bytes(re.sub(rb"No\. Points:\s*\d+", b"No. Points: 0", head) + b"Binary:\n")
+    monkeypatch.delenv("VIBEIC_KEEP_NOMINAL_RAW")
+    monkeypatch.setenv("VIBEIC_REGRADE_NOMINAL_RAW", str(rawfile))
+    regraded = sim.run_step("A07", project, block, _options(), _ngspice_run(calls))
+    if damage:
+        assert regraded["status"] == "NOT_MEASURED", regraded
+        assert len(calls) == 1
+        return
+    assert regraded["status"] == "PASS", regraded
+    deck = calls[1][0].read_text()
+    assert "run " not in deck and "\ntran " not in deck and "load $vibeic_nominal_raw" in deck
+    assert regraded["metrics"] == original["metrics"]
+    assert Path(regraded["executions"][0]["stdout_path"]).with_name("measures.json").read_bytes() == original_log
 
 
 def test_real_ngspice_measurement_json_preserves_analysis_and_original_limit(project):

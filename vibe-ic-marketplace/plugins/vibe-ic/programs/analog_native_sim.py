@@ -1053,6 +1053,17 @@ def _measurement_bindings(netlist, spec_path, config):
 
 def _stream_nominal_transient(deck, rawfile):
     """Use ngspice's streaming run and reload to avoid cloning the plot."""
+    text = _nominal_raw_deck(deck, rawfile)
+    if text is None:
+        return None
+    replay = rawfile.with_suffix(".sp")
+    atomic_write_text(replay, text)
+    return replay
+
+
+def _nominal_raw_deck(deck, rawfile, *, regrade=False):
+    """The streaming deck's text, or with regrade the deck that only loads the
+    retained rawfile and runs the same control-mode measurements (no analysis)."""
     text = deck.read_text()
     control = re.search(r"(?im)^([ \t]*\.control[ \t]*\n)[ \t]*tran[ \t]+([^\n]+)\n", text)
     if not control:
@@ -1062,17 +1073,43 @@ def _stream_nominal_transient(deck, rawfile):
         return None
     if text[control.end():].lstrip(" \t").startswith("+"):
         return None
-    replay = rawfile.with_suffix(".sp")
     path = str(rawfile)
     # The control parser folds run arguments to lowercase before expanding
     # variables. setcs preserves the path, including the attempt's A07 directory.
     if re.fullmatch(r"[/a-zA-Z0-9_.-]+", path) is None:
         raise ValueError("ngspice rawfile path contains an unsupported character")
-    atomic_write_text(replay, text[:control.start()] + ".tran " + control[2] + "\n"
-                      + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
-                      + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
-                      + text[control.end():])
-    return replay
+    if regrade:
+        return (text[:control.start()] + control[1] + f"setcs vibeic_nominal_raw = {path}\n"
+                + "load $vibeic_nominal_raw\nunset vibeic_nominal_raw\n" + text[control.end():])
+    return (text[:control.start()] + ".tran " + control[2] + "\n"
+            + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
+            + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
+            + text[control.end():])
+
+
+def _raw_incomplete(rawfile):
+    """Why a retained ngspice binary rawfile cannot be graded, or ''."""
+    try:
+        with open(rawfile, "rb") as stream:
+            header = bytearray()
+            for line in stream:
+                if line.rstrip() == b"Binary:":
+                    break
+                header.extend(line)
+            else:
+                return "retained waveform has no binary section"
+            variables = re.search(rb"No\. Variables:\s*(\d+)", header)
+            points = re.search(rb"No\. Points:\s*(\d+)", header)
+            if not variables or not points or b"complex" in header.lower():
+                return "retained waveform header is not a real binary plot"
+            size = stream.tell() + int(points[1]) * int(variables[1]) * 8
+    except OSError as exc:
+        return f"retained waveform is unreadable: {exc}"
+    if int(points[1]) == 0:
+        return "retained waveform holds no points"
+    if Path(rawfile).stat().st_size != size:
+        return "retained waveform is truncated or extended"
+    return ""
 
 
 def _nominal(project, name, config, options, run, *, step="A07"):
@@ -1149,8 +1186,30 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     native_report = native_log.with_name("measures.json")
     execution_deck = deck
     native_outputs = [str(native_log)]
-    if step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
-        rawfile = native_log.with_name("transient.raw")
+    retained = os.environ.get("VIBEIC_REGRADE_NOMINAL_RAW") if step == "A07" else None
+    if retained:
+        # Grade-only replay: the deck's own control-mode measurements run on the
+        # retained nominal waveform; ngspice runs no analysis. Only a waveform
+        # this exact deck streamed (its retained streaming deck matches) is used.
+        rawfile = Path(retained)
+        stream_text = _nominal_raw_deck(deck, rawfile)
+        if stream_text is None:
+            return result("NOT_MEASURED", "nominal deck has no single leading control-mode transient to re-grade")
+        sibling = rawfile.with_suffix(".sp")
+        if not rawfile.is_file() or not sibling.is_file() or sibling.read_text() != stream_text:
+            return result("NOT_MEASURED", f"retained nominal waveform {rawfile} is absent or was not "
+                          "streamed by this nominal deck")
+        why = _raw_incomplete(rawfile)
+        if why:
+            return result("NOT_MEASURED", why)
+        execution_deck = native_log.with_name("regrade.sp")
+        atomic_write_text(execution_deck, _nominal_raw_deck(deck, rawfile, regrade=True))
+    elif step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
+        directory = os.environ.get("VIBEIC_NOMINAL_RAW_DIR")
+        rawfile = (Path(directory) / f"{native_log.parent.name}-{name}.raw" if directory
+                   else native_log.with_name("transient.raw"))
+        if directory:
+            rawfile.parent.mkdir(parents=True, exist_ok=True)
         replay_deck = _stream_nominal_transient(deck, rawfile)
         if replay_deck is not None:
             execution_deck = replay_deck
