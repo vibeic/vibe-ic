@@ -436,8 +436,24 @@ class GlitchNoise(Step):
                          "two_stage": glitch.TWO_STAGE.get(str(self.config.get("PDK")))},
         }
 
-    def measure(self, state_in, *, shard_directory=None, complete_missing=False,
-                root=None, judgement_shadow=None, cases_by_corner=None, report_name="glitch_noise.json"):
+    def measure(self, state_in, *, judgement_shadow=None, **options):
+        if judgement_shadow is None:
+            judgement_shadow = os.environ.get("VIBEIC_GLITCH_JUDGEMENT_SHADOW") == "1"
+        if not judgement_shadow:
+            return GlitchNoise._measure(self, state_in, judgement_shadow=False, **options)
+        # Every shadow working file (replay decks, its zero-threshold State, config and SPEF, its re-run)
+        # lives in a temporary folder outside the row: no State, config or report lookup can find it.
+        # Only the diagnostic report JSON comes back into the row, under names no lookup uses. The
+        # folder is removed however the step ends.
+        scratch = Path(tempfile.mkdtemp(prefix="vibeic-glitch-shadow-"))
+        try:
+            return GlitchNoise._measure(self, state_in, judgement_shadow=True, shadow_scratch=scratch, **options)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def _measure(self, state_in, *, shard_directory=None, complete_missing=False, root=None,
+                 judgement_shadow=False, shadow_scratch=None, cases_by_corner=None,
+                 report_name="glitch_noise.json"):
         import time
         from flow_native_adapters import Commands, container_cpus
         import glitch_deck_cache
@@ -447,14 +463,7 @@ class GlitchNoise(Step):
         decks = container_cpus(thread_budget=False)  # one single-threaded ngspice per deck
         shadow_rcx = root is not None
         root = Path(self.step_dir).resolve() if root is None else root
-        if judgement_shadow is None:
-            judgement_shadow = os.environ.get("VIBEIC_GLITCH_JUDGEMENT_SHADOW") == "1"
-
         shadow_replays = {} if judgement_shadow else None
-        # Every shadow working file (replay decks, its zero-threshold State, config and SPEF, its re-run)
-        # lives in a temporary folder outside the row: no State, config or report lookup can find it.
-        # Only the diagnostic report JSON comes back into the row, under names no lookup uses.
-        shadow_scratch = Path(tempfile.mkdtemp(prefix="vibeic-glitch-shadow-")) if judgement_shadow else None
 
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
@@ -674,8 +683,6 @@ class GlitchNoise(Step):
             except Exception as exc:  # the shadow boundary: never the row's result
                 report["judgement_shadow"]["rcx_zero"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
         (root / report_name).write_text(json.dumps(report, indent=2, default=str) + "\n")
-        if shadow_scratch is not None:
-            shutil.rmtree(shadow_scratch, ignore_errors=True)
         return {}, metrics
 
 

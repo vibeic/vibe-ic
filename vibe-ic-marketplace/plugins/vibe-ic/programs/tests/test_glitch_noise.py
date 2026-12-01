@@ -1408,3 +1408,16 @@ def test_shadow_alignment_reviewer_example_sky130a(ref_b, replayed, status):
     assert row["replay_line_v"] == pytest.approx(0.39 - base_error)
     assert row["replayed"] is replayed and replays == [{}]
     assert row["status"] == status
+
+
+@pytest.mark.parametrize("reference", [{}, {"rx/A": float("nan")}, {"other/B": 0.30}])
+def test_shadow_alignment_without_a_ref_b_reading_is_not_measured(reference):
+    import glitch_judgement_shadow as shadow
+
+    case = {"receivers": [{"inst": "rx", "pin": "A", "node": "n", "margin_v": 0.39}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0,
+            "aggressors": [{"net": "a", "ramp_s": 1e-10}]}
+    aligned = {"receiver_max_v": 0.38, "receivers_level_v": {"rx/A": 0.38}, "shifts": {}}
+    result = shadow.alignment(case, aligned, {}, None, lambda *_: pytest.fail("no waveform"),
+                              lambda *_: pytest.fail("no replay"), reference_levels=reference)
+    assert result["status"] == "NOT_MEASURED" and "REF-B did not read" in result["reason"]
