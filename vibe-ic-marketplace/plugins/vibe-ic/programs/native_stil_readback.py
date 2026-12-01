@@ -1,8 +1,32 @@
 """Compare native OpenSTIL readback with the TVInfo that Fault exported."""
 from decimal import Decimal, InvalidOperation
 import json
+from pathlib import Path
 import re
 import shutil
+
+
+def read_expanded(path, *, compact_required=False):
+    """OpenSTIL expansion in tester order, sharing repeated compact records."""
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate field in native expansion")
+        return fields
+
+    native = json.loads(Path(path).read_text(), object_pairs_hook=unique_fields)
+    if not isinstance(native, dict):
+        raise ValueError("Incomplete native expansion")
+    if "cycle_table" not in native and not compact_required:
+        return native
+    table = native.pop("cycle_table", None)
+    cycles = native.get("cycles")
+    if (not isinstance(table, list) or not table or not all(isinstance(cycle, dict) for cycle in table)
+            or not isinstance(cycles, list) or not cycles
+            or not all(type(index) is int and 0 <= index < len(table) for index in cycles)):
+        raise ValueError("Incomplete native compact cycle table or index")
+    native["cycles"] = [table[index] for index in cycles]
+    return native
 
 
 def _integer(value):

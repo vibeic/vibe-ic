@@ -411,6 +411,7 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
 def measure(expected, stil, controls, directory, *, model, form="serial_scan_protocol",
             scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=()):
     from flow_native_adapters import Commands
+    from native_stil_readback import read_expanded
 
     directory.mkdir(parents=True, exist_ok=True)
     report = {"measured": False, "model": model, "form": form, "stil": str(stil),
@@ -422,10 +423,16 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         if not reader:
             raise ValueError("Image OpenSTIL reader unavailable")
         decoded = directory / "native_stil_expanded.json"
-        process = Commands(directory).run([reader, "--expand", "--input", stil, "--output", decoded])
+        commands = Commands(directory)
+        help_result = commands.run([reader, "--help"])
+        compact = (help_result is not None and help_result.returncode == 0
+                   and "--expand-compact" in help_result.stdout.split())
+        option = "--expand-compact" if compact else "--expand"
+        decoded.unlink(missing_ok=True)
+        process = commands.run([reader, option, "--input", stil, "--output", decoded])
         if process is None or process.returncode or not decoded.is_file():
             raise ValueError("Native OpenSTIL expansion unavailable; see command log")
-        native = json.loads(decoded.read_text())
+        native = read_expanded(decoded, compact_required=compact)
         rebuilt = rebuild(native, controls, scan_enable_level)
         report.update(compare(expected, rebuilt, iddq_expected=iddq_expected, chain_expected=chain_expected))
         read = [cycle.get("text") for cycle in native["cycles"] if cycle.get("user") == "ParametricMeasure"]
@@ -433,7 +440,7 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         report["parametric_statements"] = len(read)
         report["errors"] += sum(a != b for a, b in zip(read, statements)) + abs(len(read) - len(statements))
         report["measured"] = True
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         report["reason"] = str(exc)
     path.write_text(json.dumps(report, indent=2) + "\n")
     return report
@@ -702,6 +709,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
     import sdf_gate_sim as native
     from flow_native_adapters import Commands, container_cpus
     from flow_native_verification import hierarchy_netlist, skipped_conditioned_timing_checks
+    from native_stil_readback import read_expanded
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -713,7 +721,7 @@ def timed_replay(project, directory, native_path, *, state, config, context, dum
         return commands.result(detail="STIL timed replay needs the native netlist and every corner's SDF.")
     if not shutil.which("iverilog") or not shutil.which("vvp"):
         return commands.result(detail="The native Icarus compiler or simulator is unavailable.")
-    native_cycles = json.loads(Path(native_path).read_text())
+    native_cycles = read_expanded(native_path)
     bench, facts = timed_bench(native_cycles, top, context.ports, context.chain.supplies,
                                directory / "stil_events.hex")
     (directory / "stil_bench_index.json").write_text(json.dumps(facts, indent=2) + "\n")

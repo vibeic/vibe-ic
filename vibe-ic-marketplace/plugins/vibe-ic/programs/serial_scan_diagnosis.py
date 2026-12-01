@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from native_stil_readback import _name
 from production_test_fault_grade import _reference, branch_netlist, fault_sites, liberty_logic
+from native_stil_readback import read_expanded
 from serial_scan_stil import _timeline, timed_bench
 
 
@@ -87,7 +88,7 @@ def diagnose(netlist, top, models, libraries, expanded, replay, work, *, jobs=1)
     """Return all simulated faults reproducing the complete observed log exactly."""
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=False)
-    native = json.loads(Path(expanded).read_text())
+    native = read_expanded(expanded)
     text = Path(netlist).read_text()
     ports, sites = fault_sites(text, top)
     if not sites or not libraries:
