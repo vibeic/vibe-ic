@@ -1544,6 +1544,11 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     rows, reports = [], [stub_file]
+    # Owner plan WP3: a final replay may take an identical published case (gls_case_reuse).
+    reuse_from = tool.get("reuse_cases_from") if arm.owns_timing and not compiled_simulator else None
+    if arm.owns_timing and not compiled_simulator:
+        import gls_case_reuse as case_reuse
+    published = case_reuse.published_cases(project, reuse_from) if reuse_from else None
     from concurrent.futures import ThreadPoolExecutor, Future
     from threading import Lock
 
@@ -1604,6 +1609,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         if corner in unreadable_sdfs:
             row["detail"] = f"The corner's SDF cannot be read at {mtm_spec}: {unreadable_sdfs[corner]}."
             return lambda: (row, reports, commands)
+        if reuse_from and bench.suffix == ".py":
+            row["case_reuse"] = {"from": reuse_from, "reused": False, "reason": case_reuse.COCOTB_REASON}
         clock_unmeasured = False
         clock_trace = None
         dump_activity = tool.get("dump_activity") and (not any(
@@ -2020,6 +2027,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 row["detail"] = "The testbench does not instantiate the native netlist top."
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
+            deck_text = tb_text  # the case as compiled, before the observation-only dump probe
+            taken = []
             observe_clock_trace = bool(clock_trace)
             if dump_activity or port_trace:
                 clock_trace = work / "flow_clocks.vcd"
@@ -2069,8 +2078,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                             bench_source.write_text((timescale[0] + "\n" if timescale else "")
                                                     + lowered.stdout)
                             reports.append(bench_source)
-                        built = commands.run(["iverilog", *compile_flags, "-s", module[1], "-o", binary,
-                                              bench_source, *models], cwd=work)
+                        built = commands.run(["iverilog", *compile_flags, "-M", work / "iverilog.deps",
+                                              "-s", module[1], "-o", binary, bench_source, *models], cwd=work)
                     return built, binary
                 built, binary = compile_once(
                     ("hdl", injected.read_text(), tuple(flags), tuple(models)), build_hdl)
@@ -2101,6 +2110,29 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                             first_stages["records"], module[1], instance, first_stage_list)
                         reports.append(first_stage_list)
                         invocation.append(first_stage.OPTION + str(first_stage_list))
+                if arm.owns_timing and not compiled_simulator and built is not None and not built.returncode:
+                    owner = Path(binary).parent
+                    support = owner / "bench_support.v"
+                    current, why = case_reuse.case_inputs(
+                        directory=directory, cwd=work, injected=owner / "annotated_tb.v",
+                        bench_text=native.inject_sdf_annotation(deck_text, module[1], instance, str(sdf),
+                                                                runtime=True, probe=bool(split_checks)),
+                        deps=owner / "iverilog.deps",
+                        sources=[support if support.is_file() else owner / "annotated_tb.v", *models],
+                        flags=flags, invocation=invocation, sdf=sdf,
+                        lists=[first_stage_list] if first_stage_list else [],
+                        tools=("iverilog", "vvp", *(("sv2v",) if support.is_file() else ())))
+                    row["case_inputs"] = current
+                    if why:
+                        row["case_inputs_unavailable"] = why
+                    if reuse_from:
+                        reused, why = (case_reuse.reused_case(published, corner, bench, current, step=reuse_from)
+                                       if current else (None, why))
+                        if reused is not None:
+                            reused["compile_exit_code"] = row["compile_exit_code"]
+                            taken.append(reused)
+                            return None, True, None, None, None, None
+                        row["case_reuse"] = {"from": reuse_from, "reused": False, "reason": why}
                 if clock_trace is not None:
                     # This case directory may be reused after an interrupted run.
                     clock_trace.unlink(missing_ok=True)
@@ -2143,6 +2175,11 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 return completed, unmeasured, failures, passed, total, binding
         def execute_case():
             completed, clock_unmeasured, failures, passed, total, binding = simulate()
+            if bench.suffix != ".py" and taken:
+                # Compiled here, not simulated here: the row carries the earlier step's verdict.
+                taken[0]["commands"] = [{"tool": Path(record["command"][0]).name,
+                                         "seconds": round(record["seconds"], 3)} for record in commands.records]
+                return taken[0], reports, commands
             if completed is None:
                 row["detail"] = row.get("annotation_issue") or (
                     "A native GLS compiler, SystemVerilog converter or simulator executable is unavailable.")
@@ -2260,7 +2297,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         failed = stop_on_failure and any(row["status"] == "FAIL" for row in rows)
     order = {(corner, str(bench)): index for index, (corner, _, bench) in cases}
     rows.sort(key=lambda row: order[(row["corner"], row["testbench"])])
-    incomplete = any(not row["ran"] for row in rows)
+    incomplete = any(not row["ran"] and not row.get("reused_from") for row in rows)
     summary = directory / "gls.json"
     summary.write_text(json.dumps({"runs": rows, "cell_models": closure,
         "macro_instances_simulated_from_their_own_netlist": macro_instances,
@@ -2272,7 +2309,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         indent=2) + "\n")
     metrics = {"sdf_delays_applied": sum(row.get("sdf_delays_applied", 0) for row in rows),
                "sdf_annotation_errors": sum(row.get("sdf_errors", 0) for row in rows)} if (
-                   any(row["ran"] for row in rows) and arm.owns_timing) else {}
+                   any(row["ran"] or row.get("reused_from") for row in rows) and arm.owns_timing) else {}
     if rows and (any(row["status"] == "FAIL" for row in rows)
                  or all(row["status"] == "PASS" for row in rows)):
         failures = sum((row.get("failures") or 0) + row.get("sdf_errors", 0)
@@ -2290,6 +2327,11 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         + (" Dynamic timing is NOT_MEASURED: gls_timing_checks_skipped."
            if any(row.get("reason") == "gls_timing_checks_skipped" for row in rows) else ""))
     result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
+    taken_rows = [row for row in rows if row.get("reused_from")]
+    if taken_rows:
+        result["detail"] += (f" {len(taken_rows)} case(s) not simulated here: each takes the native result of "
+                             f"{reuse_from} because every case input is identical (row field reused_from); "
+                             f"{sum(1 for row in rows if row['ran'])} case(s) simulated.")
     if not compiled_simulator:
         import gls_synchronizer_convention as first_stage
         relieved, disclosed = first_stage.row_disclosure(rows)

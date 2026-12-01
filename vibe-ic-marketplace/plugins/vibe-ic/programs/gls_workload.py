@@ -298,6 +298,11 @@ def run(project, directory, tool, commands, *, state, config):
             'corner': row.get('corner'), 'tests': row['tests'], 'passed': row.get('passed'),
             'failures': row.get('failures')} for result in measured
             for row in result.get('native_steps', []) if row['ran'] and 'tests' in row],
+        'case_reuse': {'simulated': sum(1 for row in rows if row['ran']),
+                       'reused': sum(1 for row in rows if row.get('reused_from'))},
+        'reused_population': [{'engine': row['name'], 'testbench': row.get('testbench'), 'corner': row.get('corner'),
+            'tests': row.get('tests'), 'passed': row.get('passed'), 'failures': row.get('failures'),
+            'reused_from': row['reused_from']} for row in rows if row.get('reused_from')],
         'comparison_population': {'status': 'NOT_MEASURED',
             'reason': 'Native case verdicts do not measure executed comparison population.'},
         'native_steps': rows, 'not_run_arms': not_run}, indent=2) + '\n')
@@ -335,7 +340,13 @@ def run(project, directory, tool, commands, *, state, config):
     combined['detail'] = disclosed + combined['detail']
     if any(row.get('reason') == 'gls_timing_checks_skipped' for row in rows):
         combined['detail'] += ' Dynamic timing is NOT_MEASURED: gls_timing_checks_skipped.'
-    combined.update(ran=any(row['ran'] for row in rows),
+    reused = [row for row in rows if row.get('reused_from')]
+    if reused:
+        combined['detail'] += (f' {len(reused)} SDF case(s) were not simulated here: each takes the native result '
+                               f'of {reused[0]["reused_from"]["step"]} because every case input is identical '
+                               f'(row field reused_from); {sum(1 for row in rows if row["ran"])} case(s) simulated.')
+    # A taken case ran in the step it came from (row reused_from), not here; the step has a native result.
+    combined.update(ran=any(row['ran'] or row.get('reused_from') for row in rows),
                     exit_code=next((result.get('exit_code') for result in results if result.get('exit_code')), 0),
                     native_steps=rows)
     return combined

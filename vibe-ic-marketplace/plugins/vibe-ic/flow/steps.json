@@ -5944,7 +5944,8 @@
         ],
         "corners": "all",
         "stop_on_failure": true,
-        "functional_simulator": "verilator"
+        "functional_simulator": "verilator",
+        "reuse_cases_from": "candidate_gate_level_simulation"
       },
       "checks": [
         {
