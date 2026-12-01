@@ -5,8 +5,10 @@ supply. The foundry asks for enable_h low during power-up and asserted only once
 the low-voltage controls are valid; with a supply-tied ENABLE_H that is met by
 supply order: the core supply is valid before the IO supply rises. The chip
 preparation records the requirement (`sequence`), and the SDF gate-level
-simulation replays it on the powered netlist (`gls_plan`, `bind`).
-Convention: flow/rtl_conventions.json#pad_ring_supply_tied_enable_power_up.
+simulation replays it on the powered netlist (`gls_plan`, `bind`). The bench's own
+clock and stimulus start when the supplies it drives are valid (`hold_start`).
+Conventions: flow/rtl_conventions.json#pad_ring_supply_tied_enable_power_up and
+#pad_ring_bench_starts_after_supplies_valid.
 """
 from __future__ import annotations
 
@@ -356,6 +358,178 @@ def check_sdf_netlist(simulated_text: str, sdf_netlist_text: str, model_sources:
 RISE_PLUSARG = "FLOW_IO_RISE_NS"
 
 
+#: The bench's own sequence starts once the supplies the bench drives are valid.
+START_KEY = "pad_ring_bench_starts_after_supplies_valid"
+START_CONVENTION = "flow/rtl_conventions.json#" + START_KEY
+_WORD_RE = re.compile(r"\\\S+|[A-Za-z_$][\w$]*")
+_BLOCK_END = {"begin": ("end",), "fork": ("join", "join_any", "join_none")}
+_HEADED = {"if", "for", "repeat", "while", "wait", "foreach"}
+_DECLARES = {"integer", "int", "reg", "logic", "bit", "byte", "shortint", "longint", "real", "realtime", "time",
+             "string", "automatic", "static", "var", "parameter", "localparam", "event"}
+_ASSIGNS_RE = re.compile(r"(?:\\\S+\s|[A-Za-z_][\w$.]*)\s*(?:\[[^\]]*\]\s*)*<?=(?!=)|\{[^{}]*\}\s*<?=(?!=)")
+
+
+def _space(code: str, at: int) -> int:
+    while at < len(code) and code[at].isspace():
+        at += 1
+    return at
+
+
+def _closing(code: str, at: int) -> int:
+    """Offset just past the parenthesis group that opens at `at`."""
+    if at >= len(code) or code[at] != "(":
+        raise ValueError("unread statement")
+    depth = 0
+    for index in range(at, len(code)):
+        depth += {"(": 1, ")": -1}.get(code[index], 0)
+        if not depth:
+            return index + 1
+    raise ValueError("unread statement")
+
+
+def _statement_end(code: str, at: int) -> int:
+    """Offset just past the one procedural statement that starts at `at` (comments and strings blanked)."""
+    at = _space(code, at)
+    if at >= len(code) or code[at] == "`":
+        raise ValueError("unread statement")
+    if code[at] in "#@":
+        at = _space(code, at + 1)
+        if code[at] == "(":
+            return _statement_end(code, _closing(code, at))
+        token = re.compile(r"\*|[\w$.']+").match(code, at)
+        if token is None:
+            raise ValueError("unread statement")
+        return _statement_end(code, token.end())
+    word = _WORD_RE.match(code, at)
+    name = word[0] if word else ""
+    if name in _BLOCK_END:
+        at = _space(code, word.end())
+        if code[at] == ":":
+            at = _WORD_RE.match(code, _space(code, at + 1)).end()
+        while True:
+            at = _space(code, at)
+            closing = _WORD_RE.match(code, at)
+            if closing and closing[0] in _BLOCK_END[name]:
+                at = closing.end()
+                label = _space(code, at)
+                if code[label:label + 1] == ":":
+                    at = _WORD_RE.match(code, _space(code, label + 1)).end()
+                return at
+            at = _statement_end(code, at)
+    if name in _HEADED:
+        at = _statement_end(code, _closing(code, _space(code, word.end())))
+        otherwise = _WORD_RE.match(code, _space(code, at))
+        if name == "if" and otherwise and otherwise[0] == "else":
+            at = _statement_end(code, otherwise.end())
+        return at
+    if name == "forever":
+        return _statement_end(code, word.end())
+    if name in {"case", "casex", "casez", "do", "unique", "unique0", "priority", "assert", "assume", "cover",
+                "else", "end", "join", "endcase", "endmodule", "endgenerate", "initial", "always", "final"}:
+        raise ValueError("unread statement")
+    depth = 0
+    for index in range(at, len(code)):
+        depth += {"(": 1, ")": -1}.get(code[index], 0)
+        if code[index] == ";" and not depth:
+            return index + 1
+    raise ValueError("unread statement")
+
+
+def _takes_no_time(code: str, at: int, end: int) -> bool:
+    """A declaration, a plain assignment, a system task call, or a `for` over one of them."""
+    at = _space(code, at)
+    statement = code[at:end]
+    if re.search(r"[#@]|->", statement):
+        return False
+    word = _WORD_RE.match(statement)
+    name = word[0] if word else ""
+    if name == "for":
+        return _takes_no_time(code, _closing(code, _space(code, at + word.end())), end)
+    if name in _HEADED or name in _BLOCK_END or name in {"forever", "disable", "return"}:
+        return False
+    declares = name in _DECLARES or re.match(r"[A-Za-z_][\w$]*\s+[A-Za-z_][\w$]*\s*[;=,\[]", statement)
+    return bool(name.startswith("$") or declares or _ASSIGNS_RE.match(statement))
+
+
+def hold_start(tb_text: str, instance_at: int, valid: str) -> Tuple[str, dict]:
+    """Start the bench's own sequence when `valid` rises (START_CONVENTION).
+
+    In the bench module that holds the DUT instance, every `initial` waits for
+    `valid` before its first statement that can take time, and every `always`
+    that is not started by an event waits for it on each pass. Declared initial
+    values and the assignments an `initial` makes before that statement stay at
+    time 0, so a reset the bench asserts there is held through power-up; clock
+    generators and time-driven stimulus keep their authored statements and run
+    from the supply-valid instant on. A bench whose processes cannot all be read
+    is left as authored, with the reason in the record: its start-up violations
+    then stay reported."""
+    from _hdl_code_text import strip_hdl_comments_and_strings
+
+    code = strip_hdl_comments_and_strings(tb_text)
+    headers = [match for match in re.finditer(r"(?m)^\s*module\s+[A-Za-z_][\w$]*\b[^;]*;", code)
+               if match.end() <= instance_at]
+    closing = re.compile(r"\bendmodule\b").search(code, instance_at)
+    as_authored = lambda reason: (tb_text, {"convention": START_CONVENTION, "bound": False, "reason": reason})
+    if not headers or closing is None:
+        return as_authored("the bench module of the DUT instance is not found")
+    wait, edits, counts = f"wait ({valid});", [], {"initial": 0, "always": 0}
+    try:
+        for process in re.finditer(r"(?<![\w$.`\\])(initial|always)(?![\w$])", code[:closing.start()]):
+            if process.start() < headers[-1].end():
+                continue
+            body = _space(code, process.end())
+            end = _statement_end(code, body)
+            if process[1] == "always":
+                if code[body] == "@":
+                    continue
+                edits += [(body, f"begin {wait} "), (end, " end")]
+            else:
+                word = _WORD_RE.match(code, body)
+                if word and word[0] == "begin":
+                    at = _space(code, word.end())
+                    if code[at] == ":":
+                        at = _WORD_RE.match(code, _space(code, at + 1)).end()
+                    while True:  # the statements that take no time stay at time 0
+                        at = _space(code, at)
+                        last = _WORD_RE.match(code, at)
+                        following = None if last and last[0] == "end" else _statement_end(code, at)
+                        if following is None or not _takes_no_time(code, at, following):
+                            break
+                        at = following
+                    if following is None:
+                        continue
+                    edits.append((at, wait + " "))
+                elif _takes_no_time(code, body, end):
+                    continue
+                else:
+                    edits += [(body, f"begin {wait} "), (end, " end")]
+            counts[process[1]] += 1
+    except (ValueError, IndexError, AttributeError):
+        return as_authored("a process of the bench is not read as a procedural statement")
+    if not edits:
+        return as_authored("the bench module has no process that takes time")
+    for at, inserted in sorted(edits, reverse=True):
+        tb_text = tb_text[:at] + inserted + tb_text[at:]
+    at = headers[-1].end()
+    tb_text = tb_text[:at] + f"\nreg {valid} = 1'b0;" + tb_text[at:]
+    return tb_text, {"convention": START_CONVENTION, "bound": True, "signal": valid,
+                     "initial_blocks_waiting": counts["initial"], "always_blocks_waiting": counts["always"]}
+
+
+def bench_start_detail(records: list) -> str:
+    """How many cases started their bench at the supply-valid instant, and how many ran as authored."""
+    starts = [record.get("bench_start") or {} for record in records]
+    bound = sum(1 for start in starts if start.get("bound"))
+    reasons = sorted({start.get("reason") or "the bench is not a Verilog bench" for start in starts
+                      if not start.get("bound")})
+    return (f"Bench start ({START_CONVENTION}): in {bound} of {len(starts)} case(s) the bench module's free-running "
+            "`always` and time-taking `initial` blocks, the only processes edited, wait for the IO supply rise with "
+            "their initial values, reset included, held; an `always` started by an event and other modules of the "
+            "bench file are not edited"
+            + (f"; {len(starts) - bound} case(s) run as authored from 0 ns ({'; '.join(reasons)}), so their "
+               "start-up violations stay reported" if len(starts) > bound else "") + ". ")
+
+
 def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: int
          ) -> Tuple[str, dict]:
     """Connect the chip's supply ports with the power-up phase in the bench.
@@ -382,6 +556,14 @@ def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: 
     if authored:
         raise ValueError("Cannot establish the automatic pad-ring power-up with authored supply connections: "
                          + ", ".join(authored))
+    start = None
+    if plan["io_supply_ports"]:
+        valid = "flow_supplies_valid"
+        while re.search(r"\b" + valid + r"\b", tb_text):
+            valid += "_"
+        tb_text, start = hold_start(tb_text, instance.start(), valid)
+        instance = next(match for match in _INSTANCE_STMT_RE.finditer(tb_text)
+                        if match[1] == dut_module and match[2].lstrip("\\") == dut_instance)
     declarations, driven = [], {}
     for port, level in levels.items():
         rail = "flow_supply_" + re.sub(r"\W", "_", port)
@@ -394,7 +576,8 @@ def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: 
                                 f"  if (!$value$plusargs(\"{RISE_PLUSARG}=%d\", {rail}_rise_ns))\n"
                                 f"    $fatal(1, \"{RISE_PLUSARG} is required by the pad-ring power-up phase\");\n"
                                 f"  #({rail}_rise_ns * 1ns) {rail}_drive = 1'b1;\n"
-                                f"end")
+                                + (f"  {start['signal']} = 1'b1;\n" if start and start["bound"] else "")
+                                + "end")
         else:
             declarations.append(f"wire {rail} = 1'b{level};")
         driven[port] = rail
@@ -404,6 +587,8 @@ def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: 
               "ground_ports_0_from_ns": {port: 0 for port in plan["ground_ports"] if port in driven},
               "core_supply_ports_1_from_ns": {port: 0 for port in plan["core_supply_ports"] if port in driven},
               "io_supply_ports_1_from_ns": {port: t_io_ns for port in plan["io_supply_ports"] if port in driven}}
+    if start is not None:
+        record["bench_start"] = start
     if not declarations:
         return tb_text, record
     return (tb_text[:instance.start()] + "\n" + "\n".join(declarations) + "\n"

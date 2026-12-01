@@ -2419,12 +2419,13 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
     if power_up is not None and not compiled_simulator:
         timed = [row["power_up"] for row in rows if row.get("power_up")]
-        from pad_ring_power_up import citation
+        from pad_ring_power_up import bench_start_detail, citation
         result["power_up_detail"] = (f"Power-up phase ({power_up['convention']}): powered netlist; "
             f"ground {power_up['ground_ports']} and core supply {power_up['core_supply_ports']} from 0 ns, IO supply "
             f"{power_up['io_supply_ports']} from {sorted({r['io_supply_rise_ns'] for r in timed})} ns "
             f"(model hold {power_up_hold[0]} ns at {power_up_hold[1]} plus the largest SDF delay into "
             f"{len(power_up['pads'])} pads' ENABLE_VDDIO); pads are X until the IO supply is valid. "
+            + bench_start_detail(timed)
             + (f"{sum(supply_only_left_out.values())} instances whose cell model has only supply ports "
                f"{supply_only_left_out} are not simulated. " if supply_only_left_out else "")
             + citation(power_up) + " ")
