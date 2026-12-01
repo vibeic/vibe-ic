@@ -1079,8 +1079,13 @@ def _nominal_raw_deck(deck, rawfile, *, regrade=False):
     if re.fullmatch(r"[/a-zA-Z0-9_.-]+", path) is None:
         raise ValueError("ngspice rawfile path contains an unsupported character")
     if regrade:
+        # Batch ngspice with no analysis reports "no simulations run!" and exits 1
+        # after the control block; quitting at its end keeps the run clean.
+        tail, count = re.subn(r"(?im)^([ \t]*)\.endc\b", r"\1quit 0\n\1.endc", text[control.end():], count=1)
+        if count != 1:
+            return None
         return (text[:control.start()] + control[1] + f"setcs vibeic_nominal_raw = {path}\n"
-                + "load $vibeic_nominal_raw\nunset vibeic_nominal_raw\n" + text[control.end():])
+                + "load $vibeic_nominal_raw\nunset vibeic_nominal_raw\n" + tail)
     return (text[:control.start()] + ".tran " + control[2] + "\n"
             + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
             + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
