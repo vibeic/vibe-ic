@@ -696,8 +696,8 @@
             "line": 3385
           },
           "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "early_model_correlation"
+            "kind": "declared_early_model",
+            "path": "requirements/base_A6/early_model_correlation.json"
           },
           "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
         }

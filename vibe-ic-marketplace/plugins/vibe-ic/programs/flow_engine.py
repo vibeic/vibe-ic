@@ -931,6 +931,10 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 "status": "OBSERVED", "missing_document_targets": [check["metric"]],
                 "reason": "No document acceptance bounds; native measurements are retained."})
             continue
+        if check.get("limit_from", {}).get("kind") == "declared_early_model":
+            from analog_early_model import correlation_checks
+            observed.extend({**check, **item} for item in correlation_checks(project, metrics))
+            continue
         if (check["metric"] == "analog_sensitive_route_constraints"
                 and check.get("operator") == "within_declared_bounds"):
             report = metrics.get(check["metric"])
