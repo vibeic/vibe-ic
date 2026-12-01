@@ -95,14 +95,30 @@ def fastercap_total(path, net):
     return sum(float(rows[i + 1][j]) for i in mine for j in mine) * 1e15, len(mine)
 
 
-def solver_not_converged(directory):
+def solver_not_converged(directory, *, since=None):
     """FasterCap's own non-convergence message, if any: it keeps going after
     GMRES stalls, so an exit code of 0 alone does not mean a converged solve."""
     for path in Path(directory).rglob('*FasterCap_Output.txt'):
+        if since is not None and path.stat().st_mtime < since:
+            continue
         found = re.search(r'Error: not converging[^\n]*', path.read_text(errors='replace'))
         if found:
             return re.sub(r'\s+', ' ', found[0]).strip()
     return None
+
+
+def _solver_finished(process, directory, input_mtime):
+    if process.poll() is not None:
+        return True
+    # The terminal reader already rejects any matrix from this solve.
+    if not solver_not_converged(directory, since=input_mtime):
+        return False
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+    return True
 
 
 def _inside_point(poly):
@@ -177,15 +193,18 @@ def correlate(cfg):
                    '--fastercap', '--threads', str(cfg.get('threads', 1)), '--out_dir', str(out/role)]
         record['command'] = command
         stream = (out/f'{role}.log').open('w')
+        started = time.time()
         running[role] = (subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                          cwd=out, start_new_session=True), stream, safe, time.time())
+                                          cwd=out, start_new_session=True), stream, safe, started,
+                         path.stat().st_mtime)
     deadline = time.monotonic() + budget if budget is not None else None
     ended = {}
     while len(ended) < len(running) and (deadline is None or time.monotonic() < deadline):
-        ended.update({role: time.time() for role, (process, *_) in running.items()
-                      if role not in ended and process.poll() is not None})
+        for role, (process, _, _, _, input_mtime) in running.items():
+            if role not in ended and _solver_finished(process, out / role, input_mtime):
+                ended[role] = time.time()
         time.sleep(1)
-    for role, (process, stream, safe, started) in running.items():
+    for role, (process, stream, safe, started, _) in running.items():
         record = results['observations'][role]
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
