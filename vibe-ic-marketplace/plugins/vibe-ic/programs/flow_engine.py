@@ -552,6 +552,8 @@ class NativeChain:
         self.preparation_runs: list[dict] = []
         self.preparation_accounted = 0
         self.initialization_error: Exception | None = None
+        # A run resuming after the layout exists keeps that layout's pad-ring plan.
+        self.resumes_built_layout = False
 
     def observe_preparation(self, run):
         self.preparation_runs.append(run)
@@ -571,7 +573,9 @@ class NativeChain:
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
                               **({"on_tool_run": self.observe_preparation,
-                                  "on_chip_l9": self.accept_chip_l9} if kind == "Chip" else {}))
+                                  "on_chip_l9": self.accept_chip_l9,
+                                  **({"keep_built_ring_plan": True} if self.resumes_built_layout else {})}
+                                 if kind == "Chip" else {}))
         from flow_native_adapters import container_cpus
         os.environ["_OPENLANE_MAX_CORES"] = str(min(8, container_cpus()))
         self.owner = create_native_flow(kind, config, design_dir=str(self.project),
@@ -1589,6 +1593,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     or not isinstance(producer.get("status"), str)):
                 raise ValueError(f"Cannot resume from {from_name}: {directory} has no published producer result.")
             restore_directory = directory
+            chain.resumes_built_layout = (positions[row["name"]]
+                                          >= positions.get("die_floorplan_and_macros", len(positions) + 1))
             break
     for row in table["steps"][first - 1:last]:
         if row["tool"].get("function") == "step_rtl_gen":

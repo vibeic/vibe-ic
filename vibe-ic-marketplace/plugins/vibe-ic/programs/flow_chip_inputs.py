@@ -1418,10 +1418,87 @@ def _platform_fanout_default(project: Path, core_config: dict[str, Any]):
     return native_defaults(owner.config).get("MAX_FANOUT_CONSTRAINT")
 
 
-def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None) -> dict[str, Any]:
-    """Return a native Chip config, with all generated inputs under work/flow/chip."""
+#: Port fields that define the chip interface a pad plan was made for.
+_PLAN_PORT_FIELDS = ("name", "direction", "width", "msb", "lsb")
+
+
+def _plan_ports(ports):
+    return [{key: port.get(key) for key in _PLAN_PORT_FIELDS if key in port} for port in ports]
+
+
+def _pad_identity(chosen):
+    """{instance: (master, port, supply role)}: the pad-ring plan of a layout."""
+    return {str(instance): (str(entry.get("master")), str(entry.get("port")),
+                            bool(entry.get("is_supply_pad")), bool(entry.get("supply_connections")))
+            for instance, entry in chosen.items()}
+
+
+def built_ring_plan(project: Path):
+    """`(record, None)`: the pad-ring plan recorded by the preparation that
+    built the existing layout, or `(None, reason)` when no usable record exists."""
+    path = Path(project) / "work/flow/chip/preparation.json"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None, "no chip preparation record of the built layout"
+    if not isinstance(record, dict) or not all(
+            isinstance(record.get(key), expected)
+            for key, expected in (("pads", dict), ("pad_sides", dict), ("ports", list))):
+        return None, "the chip preparation record of the built layout has no pad plan"
+    return record, None
+
+
+def keep_built_ring(record, ports, chosen, ordered, supplies, library):
+    """The pad-ring plan for a run that resumes after the layout exists.
+
+    Only the plan is taken from the build: which pad cell sits where under
+    which instance name and supply role. Everything else stays what the
+    current code derived. A current plan that equals the built one is
+    returned as is. When the current inputs no longer fit the built plan
+    (chip ports, signal pads, or an IO cell the library no longer has),
+    a ValueError names the change: the chip must be rebuilt from the
+    floorplan; a new plan is never laid over the existing layout."""
+    built_ports, current_ports = _plan_ports(record["ports"]), _plan_ports(ports)
+    if built_ports != current_ports:
+        names = lambda rows: {row.get("name"): row for row in rows}
+        before, after = names(built_ports), names(current_ports)
+        changed = sorted({*before, *after} - {name for name in before if before[name] == after.get(name)})
+        raise ValueError("The chip ports changed since the layout was built (" + ", ".join(map(str, changed))
+                         + "); rebuild the chip from the die floorplan.")
+    built, current = _pad_identity(record["pads"]), _pad_identity(chosen)
+    if built == current and record["pad_sides"] == ordered:
+        return chosen, ordered, supplies
+    signal = lambda identity: {key: value for key, value in identity.items() if not value[3]}
+    if signal(built) != signal(current):
+        changed = sorted(set(signal(built).items()) ^ set(signal(current).items()))
+        raise ValueError("The signal pads changed since the layout was built (" + "; ".join(
+            f"{instance}: {master} for {port}" for instance, (master, port, _, _) in changed)
+            + "); rebuild the chip from the die floorplan.")
+    absent = sorted({str(entry.get("master")) for entry in record["pads"].values()} - set(library["sizes"]))
+    if absent:
+        raise ValueError("The IO library no longer has the pad cell(s) of the built layout ("
+                         + ", ".join(absent) + "); rebuild the chip from the die floorplan.")
+    placed = sorted(instance for side in record["pad_sides"].values() for instance in side)
+    if placed != sorted(record["pads"]):
+        raise ValueError("The recorded pad sides do not place every recorded pad; "
+                         "rebuild the chip from the die floorplan.")
+    kept = {instance: (chosen[instance] if not built[instance][3] else
+                       {key: value for key, value in entry.items() if key != "source_lefs"})
+            for instance, entry in record["pads"].items()}
+    supplies = list(dict.fromkeys(str(entry["port"]) for entry in kept.values() if entry.get("is_supply_pad")))
+    return kept, {side: list(instances) for side, instances in record["pad_sides"].items()}, supplies
+
+
+def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None,
+            keep_built_ring_plan: bool = False) -> dict[str, Any]:
+    """Return a native Chip config, with all generated inputs under work/flow/chip.
+
+    `keep_built_ring_plan` (a run that resumes after the layout exists) keeps
+    the pad-ring plan of that layout; every file and setting is still
+    generated by the current code (`keep_built_ring`)."""
     project = Path(project).resolve()
     destination = project / "work/flow/chip"
+    built_record, built_gap = built_ring_plan(project) if keep_built_ring_plan else (None, None)
     destination.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     native, core_ports, area, runs = _native_core(project, core_config, destination, on_tool_run)
@@ -1434,6 +1511,35 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
     chosen, ordered, supplies, power, ground, placement = _ring(project, native, ports, library)
     if slot is not None:
         chosen, ordered = _slot_pads(project, chosen, ordered, slot)
+    built_plan = None
+    if built_record is not None:
+        # Compared after the operator-slot renaming: the record holds the final instance names.
+        joiners = {instance for instance, entry in chosen.items()
+                   if entry.get("derivation", {}).get("ring_track_join")}
+        planned, planned_sides = _pad_identity(chosen), ordered
+        chosen, ordered, supplies = keep_built_ring(built_record, ports, chosen, ordered, supplies, library)
+        kept_joiners = {instance for instance, entry in chosen.items()
+                        if entry.get("derivation", {}).get("ring_track_join")}
+        differs = sorted(instance for instance in set(planned) | set(_pad_identity(chosen))
+                         if planned.get(instance) != _pad_identity(chosen).get(instance))
+        moved = sorted({instance for side, instances in ordered.items() for instance in instances
+                        if instance not in planned_sides.get(side, [])})
+        built_plan = "kept: the pad-ring plan of the built layout" + (
+            "" if not differs and not moved else
+            " (the current code planned it differently: "
+            + "; ".join(([f"pads {', '.join(differs)}"] if differs else [])
+                        + ([f"sides of {', '.join(moved)}"] if moved else [])) + ")")
+        if joiners != kept_joiners:
+            # The black box follows the kept plan's joiners, made by the current code.
+            _, model_defines, model_includes = electrical.io_model_context(native)
+            unlibertied = sorted({str(chosen[i]["master"]) for i in kept_joiners} - set(library["cells"]))
+            library["joiner_blackbox"] = (electrical.liberty_less_blackbox(
+                unlibertied, library["verilog"], Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
+                defines=model_defines, include_dirs=model_includes) if unlibertied else None)
+        if built_record.get("ring_tracks") is not None:
+            library["ring_tracks"] = built_record["ring_tracks"]
+    elif keep_built_ring_plan:
+        built_plan = f"NOT_MEASURED: {built_gap}; the pad ring was planned with the current code"
     _check_input_edge(project, chosen, library)
     from flow_pdn_current import current_settings
     native.update(VDD_NETS=[power], GND_NETS=[ground])
@@ -1583,6 +1689,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               "sizing_runs": runs, "tool_seconds": tool_seconds,
               "program_seconds": time.monotonic() - started - tool_seconds,
               "ring_tracks": library.get("ring_tracks"),
+              **({"built_ring_plan": built_plan} if built_plan is not None else {}),
               "assumptions": [
                   *([f"NOT_MEASURED: {library['ring_tracks']['ring_tracks_not_measured']}"]
                     if (library.get("ring_tracks") or {}).get("status") == "NOT_MEASURED" else []),

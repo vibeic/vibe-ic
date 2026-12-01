@@ -733,14 +733,15 @@ def build_config(project: Path | str, *, route: str | None = None, pdk: str | No
 
 
 def build_native_config(project: Path | str, *, route: str | None = None, pdk: str | None = None,
-                        on_tool_run=None, on_chip_l9=None) -> dict[str, Any]:
+                        on_tool_run=None, on_chip_l9=None, keep_built_ring_plan: bool = False) -> dict[str, Any]:
     config = build_config(project, route=route, **({"pdk": pdk} if pdk else {}))
     config = _native_pdn_numbers(config)
     if route in {"ic", "DIE"}:
         from flow_chip_inputs import prepare
         config = prepare(Path(project).resolve(), config,
                          **({"on_tool_run": on_tool_run} if on_tool_run is not None else {}),
-                         **({"on_chip_l9": on_chip_l9} if on_chip_l9 is not None else {}))
+                         **({"on_chip_l9": on_chip_l9} if on_chip_l9 is not None else {}),
+                         **({"keep_built_ring_plan": True} if keep_built_ring_plan else {}))
     return _native_pdn_numbers(config)
 
 
