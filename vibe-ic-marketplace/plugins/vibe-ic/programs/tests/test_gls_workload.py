@@ -101,6 +101,65 @@ def test_the_row_names_the_declared_sdf_cases_their_source_and_the_zero_delay_on
     assert summary['zero_delay_only'] == [str(benches[1])]
 
 
+def _subset_run(tmp_path, monkeypatch, names, selection, *, failing=()):
+    import flow_engine
+    import flow_native_verification
+    import gls_workload
+
+    benches = [tmp_path / name for name in names]
+    for bench in benches:
+        bench.write_text('')
+    launched = []
+
+    def native(project, directory, tool, commands, *, state, config, first_stage_selection=None):
+        run = [Path(path).name for path in tool['testbenches']]
+        launched.append(run)
+        bad = bool(set(run) & set(failing))
+        return {'metrics': {'gls_failures': int(bad)}, 'reports': [], 'tool_seconds': 0, 'exit_code': 0,
+                'native_steps': [{'name': 'GLS', 'ran': True, 'exit_code': 0, 'testbench': name,
+                                  'status': 'FAIL' if name in failing else 'PASS'} for name in run]}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', native)
+    monkeypatch.setenv('VIBEIC_GLS_CASES', selection)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': list(map(str, benches))},
+                              Commands(tmp_path), state={'nl': 'n.v', 'sdf': {'nom': 's.sdf'}},
+                              config={'DESIGN_NAME': 'top'})
+    tool = flow_engine.ToolResult(ran=result.get('ran', False), exit_code=result.get('exit_code'),
+                                  metrics=result.get('metrics', {}), reports=[], tool_seconds=0.0,
+                                  detail=result.get('detail', ''), native_steps=result.get('native_steps', []))
+    return result, launched, flow_engine.evaluate(tool, [])
+
+
+def test_named_case_subset_runs_only_those_cases_and_leaves_the_rest_unmeasured(tmp_path, monkeypatch):
+    result, launched, verdict = _subset_run(tmp_path, monkeypatch, ['tb_long.py', 'edge.v'], 'edge.v')
+    assert launched == [['edge.v'], ['edge.v']]
+    assert verdict == 'NOT_MEASURED'
+    left = [row for row in result['native_steps'] if row['name'] == 'GLS case subset']
+    assert [(Path(row['testbench']).name, row['status'], row['ran']) for row in left] == [
+        ('tb_long.py', 'NOT_MEASURED', False)]
+    assert 'left out and NOT_MEASURED: tb_long.py.' in result['detail']
+    summary = json.loads((tmp_path / 'workload.json').read_text())
+    assert summary['named_case_subset_left_out'] == [str(tmp_path / 'tb_long.py')]
+
+
+def test_named_case_subset_keeps_a_measured_failure(tmp_path, monkeypatch):
+    _, _, verdict = _subset_run(tmp_path, monkeypatch, ['tb_long.py', 'edge.v'], 'edge.v', failing=('edge.v',))
+    assert verdict == 'FAIL'
+
+
+def test_naming_every_case_is_the_ordinary_run(tmp_path, monkeypatch):
+    result, launched, verdict = _subset_run(tmp_path, monkeypatch, ['tb_long.py', 'edge.v'], 'edge.v, tb_long.py')
+    assert launched == [['tb_long.py', 'edge.v'], ['tb_long.py', 'edge.v']]
+    assert verdict == 'PASS' and 'Named case subset' not in result['detail']
+
+
+@pytest.mark.parametrize('selection', ['', 'missing.v', 'edge.v,missing.v', ' , '])
+def test_a_named_case_subset_that_names_no_known_case_runs_nothing(tmp_path, monkeypatch, selection):
+    result, launched, verdict = _subset_run(tmp_path, monkeypatch, ['tb_long.py', 'edge.v'], selection)
+    assert launched == [] and verdict == 'NOT_MEASURED'
+    assert 'VIBEIC_GLS_CASES' in result['detail']
+
+
 @pytest.mark.parametrize('cocotb', [False, True])
 @pytest.mark.parametrize('different', [False, True])
 def test_compiled_functional_stage_keeps_native_assertions(tmp_path, cocotb, different):
