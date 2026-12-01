@@ -338,11 +338,86 @@ def test_legacy_declaration_that_agrees_with_the_flow_value_keeps_its_path(tmp_p
     assert [(row["name"], row["status"]) for row in _grade(tmp_path, _study())] == [("iq", "PASS"), ("res", "PASS")]
 
 
+NOT_NEEDED = {"required": False, "reason": "a resistor divider has no behaviour to model",
+              "decided_by": "design owner", "date": "2026-12-02"}
+
+
+def _unresolved(case):
+    """A registered block whose run record does not hold exactly one marked model value."""
+    study = _study()
+    if case == "unavailable":       # the capture could not compute it: it writes a status and no mark
+        study["unit_alpha"]["native_measurement_studies"][0]["ideal_quantization_bound"] = {
+            "status": "NOT_MEASURED", "detail": "ideal quantization bound unavailable"}
+    if case == "two_values":
+        study["unit_alpha"]["native_measurement_studies"].append(
+            {"measurements": {"res": 6.0}, "ideal_quantization_bound": {"res": 8.0, **MARK}})
+    return study
+
+
+@pytest.mark.parametrize("case", ["unavailable", "two_values"])
+@pytest.mark.parametrize("form", ["skip_the_point", "fitted_extended", "fitted_legacy", "tolerance_only"])
+def test_c1_registered_block_without_one_model_value_is_never_skipped_replaced_or_graded(tmp_path, case, form):
+    _register(tmp_path)
+    fitted = {"unit_alpha": {"res": 6.0, "iq": 3e-5}}
+    units = {"unit_alpha": {"res": "bit", "iq": "A"}}
+    extended = dict(source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02")
+    if form == "skip_the_point":
+        body = dict(extended, reference=_reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}}),
+                    limits={"unit_alpha": {"iq": {"max": 0.001}}}, units=units, not_predicted={"unit_alpha": {"res": "no"}})
+    elif form == "tolerance_only":
+        body = _tolerance()
+    else:
+        body = dict(reference=_reference(tmp_path, fitted, units),
+                    limits={"unit_alpha": {"res": {"max": 0.5}, "iq": {"max": 0.001}}}, units=units)
+        if form == "fitted_extended":
+            body.update(extended)
+    _extended(tmp_path, **body)
+    rows = _grade(tmp_path, _unresolved(case))        # without the guard: PASS on every graded point
+    assert _closed(rows) == ["NOT_MEASURED"], rows
+    assert "holds an early model for unit_alpha" in _missing(rows) and rows[0]["unresolved_blocks"] == ["unit_alpha"]
+
+
+@pytest.mark.parametrize("case", ["unavailable", "two_values"])
+def test_c1_registered_block_without_one_model_value_and_no_declaration_names_the_block(tmp_path, case):
+    _register(tmp_path)
+    rows = _grade(tmp_path, _unresolved(case))
+    assert _statuses(rows) == ["NOT_MEASURED"] and "holds an early model for unit_alpha" in _missing(rows)
+
+
+@pytest.mark.parametrize("held", ["loop_in_topology", "loop_and_stale_value", "no_loop"])
+def test_c1_a_block_that_declares_a_loop_cannot_be_exempted_or_skipped_without_its_model_value(tmp_path, held):
+    """A state made before the topology step registered sources: the loop declaration itself protects the block."""
+    directory = tmp_path / "phase3/analog/unit_alpha"
+    directory.mkdir(parents=True)
+    (directory / "topology.json").write_text(json.dumps(
+        {"block": "unit_alpha", **({} if held == "no_loop" else {"loop_declaration": {"schema": 1, "family": "CIFB"}})}))
+    study = _unresolved("unavailable")
+    _extended(tmp_path, blocks={"unit_alpha": NOT_NEEDED})
+    rows = _grade(tmp_path, study)
+    if held == "no_loop":
+        assert _closed(rows) == ["NOT_APPLICABLE"]
+        return
+    assert _closed(rows) == ["NOT_MEASURED"] and "its topology declares a loop" in _missing(rows)
+    reference = _reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}})
+    _extended(tmp_path, source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02",
+              reference=reference, limits={"unit_alpha": {"iq": {"max": 0.001}}}, units={"unit_alpha": {"iq": "A"}},
+              not_predicted={"unit_alpha": {"res": "no"}})
+    rows = _grade(tmp_path, study)
+    assert _closed(rows) == ["NOT_MEASURED"] and "holds an early model for unit_alpha" in _missing(rows)
+
+
+def test_c2_a_date_is_recorded_not_judged_against_the_host_clock(tmp_path):
+    _register(tmp_path)
+    _extended(tmp_path, **_tolerance(limit_date="2099-01-01"))
+    rows = _grade(tmp_path, _study())
+    assert [(row["status"], row["limit_date"]) for row in rows] == [("PASS", "2099-01-01")]
+    assert "today" not in Path(early.__file__).read_text()
+
+
 @pytest.mark.parametrize("change,needle", [
     ({"limit_basis": None}, "limit_basis"),
     ({"limit_basis": "  "}, "limit_basis"),
     ({"limit_date": "next week"}, "limit_date"),
-    ({"limit_date": (datetime.date.today() + datetime.timedelta(days=2)).isoformat()}, "not in the future"),
     ({"not_predicted": None}, "native points not declared: unit_alpha.iq"),
     ({"not_predicted": {"unit_alpha": {"iq": ""}}}, "malformed"),
     ({"not_predicted": {"unit_alpha": {}}}, "at least one"),
@@ -395,10 +470,6 @@ def test_open_state_bad_inputs_stay_not_measured(tmp_path, case):
     assert _statuses(rows) == ["NOT_MEASURED"] and rows[0]["missing"], rows
 
 
-NOT_NEEDED = {"required": False, "reason": "a resistor divider has no behaviour to model",
-              "decided_by": "design owner", "date": "2026-12-02"}
-
-
 def test_owner_declares_a_block_needs_no_early_model_is_not_applicable_with_the_reason(tmp_path):
     _extended(tmp_path, blocks={"blk": NOT_NEEDED})
     rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V")))
@@ -425,7 +496,6 @@ def test_not_needed_block_beside_a_block_graded_on_the_flow_value(tmp_path):
 @pytest.mark.parametrize("entry,needle", [
     ({"reason": ""}, "reason"), ({"reason": None}, "exactly"), ({"decided_by": None}, "exactly"),
     ({"date": None}, "exactly"), ({"date": "12/02"}, "date"),
-    ({"date": (datetime.date.today() + datetime.timedelta(days=2)).isoformat()}, "not in the future"),
     ({"required": True}, "exactly"), ({"required": "no"}, "exactly"),
     ({"limit_basis": "none needed"}, "keys not accepted: limit_basis"),
     ({"model_role": "predictive"}, "keys not accepted: model_role"),

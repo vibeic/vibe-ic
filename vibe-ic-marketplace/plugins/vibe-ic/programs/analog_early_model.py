@@ -43,10 +43,14 @@ flow itself computes).
   every predicted point is NOT_MEASURED and its early-model value, native value
   and their difference are reported as observed.
 - `limits` are graded only for a `predictive` model (the declarer's statement,
-  shown as declared) with `limit_basis` and a `limit_date` not in the future;
+  shown as declared) with `limit_basis` and `limit_date` (recorded, not judged);
   `not_predicted` points, each with a reason, leave the graded population.
 - `blocks.<block>.required: false` with reason, decider and date: that block reads
   NOT_APPLICABLE showing them, unless the flow holds a model for it.
+- A PROTECTED block has a registered source or declares a loop in its topology.
+  It is never exempted, and when the run record does not hold exactly one marked
+  model value for it (none computed, or two that disagree) the comparison is
+  NOT_MEASURED naming the block: nothing of it is graded, skipped or replaced.
 - The check always returns a row: a declaration that grades and predicts nothing
   is NOT_MEASURED.
 The topology step registers the source of a block whose loop it declares
@@ -160,7 +164,7 @@ def _text(value):
 
 def _date(value):
     try:
-        return _text(value) and datetime.date.fromisoformat(value.strip()) <= datetime.date.today()
+        return _text(value) and bool(datetime.date.fromisoformat(value.strip()))
     except ValueError:
         return False
 
@@ -216,8 +220,31 @@ def registered_sources(project, metrics) -> dict:
     return found
 
 
-def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict]:
-    """The run record's flow model values: ({(block, name): value}, {(block, name): unit}, {block: fields}).
+def protected_blocks(project, metrics, registered) -> dict:
+    """{block: why} for native blocks the flow holds a model for: a registered source or a declared loop."""
+    held = {block: "the topology step registered its early-model source" for block in registered}
+    for block in sorted(metrics or {}):
+        path = Path(project) / ANALOG / str(block) / "topology.json"
+        try:
+            ir = json.loads(path.read_text()) if path.is_file() else None
+        except (OSError, ValueError):
+            ir = None
+        if isinstance(ir, dict) and isinstance(ir.get("loop_declaration"), dict):
+            held.setdefault(str(block), "its topology declares a loop")
+    return held
+
+
+def unresolved_blocks(protected, flow) -> list[str]:
+    """Protected blocks for which the run record does not hold exactly one marked model value per marked point."""
+    known, _, _, seen = flow
+    return sorted(block for block in protected
+                  if not any(point[0] == block for point in known)
+                  or any(point[0] == block and point not in known for point in seen))
+
+
+def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict, set]:
+    """The run record's flow model values:
+    ({(block, name): value}, {(block, name): unit}, {block: fields}, {every point with a marked occurrence}).
 
     A study field counts only when its producer marked it MODEL_REFERENCE_ROLE.
     A point's value is used when every marked field that gives it agrees and the
@@ -243,7 +270,7 @@ def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict]:
         native_units = {_unit(unit) for _, unit in native.get(point, [])}
         if len(numbers) == 1 and len(native_units) == 1 and next(iter(native_units)):
             known[point], units[point] = next(iter(numbers)), next(iter(native_units))
-    return known, units, {block: sorted(names) for block, names in fields.items()}
+    return known, units, {block: sorted(names) for block, names in fields.items()}, set(seen)
 
 
 def _marked_field(metrics, field) -> bool:
@@ -261,9 +288,13 @@ def _nested(flat) -> dict:
     return table
 
 
-def _extended_rows(project, body, metrics, declaration, registered, flow) -> list[dict]:
+UNRESOLVED = ("the flow holds an early model for {blocks} but the run record does not hold exactly one model value "
+              "computed for it; the block is not graded, skipped or replaced")
+
+
+def _extended_rows(project, body, metrics, declaration, registered, flow, protected) -> list[dict]:
     where = f"early-model declaration {DECLARATION}"
-    flow_known, flow_units, flow_fields = flow
+    flow_known, flow_units, flow_fields, flow_seen = flow
     native = native_points(metrics)
     refused = lambda text, **fields: [_not_measured(f"{where}: {text}", **fields)]
     unknown = sorted(set(body) - ALLOWED)
@@ -283,13 +314,11 @@ def _extended_rows(project, body, metrics, declaration, registered, flow) -> lis
                            + (f"; keys not accepted: {', '.join(sorted(set(entry) - NOT_REQUIRED))}"
                               if isinstance(entry, dict) and set(entry) - NOT_REQUIRED else ""))
         if not (_text(entry["reason"]) and _text(entry["decided_by"]) and _date(entry["date"])):
-            return refused(f"blocks.{block} must state its reason, who decided it and a date (YYYY-MM-DD, not in "
-                           "the future)")
+            return refused(f"blocks.{block} must state its reason, who decided it and a date (YYYY-MM-DD)")
         if block not in (metrics or {}):
             return refused(f"blocks.{block} is not a block with native nominal measurements")
-        held = ([f"the topology step registered its early-model source ({registered[block]['version']})"]
-                if block in registered else []) + [f"the run record carries the flow's model value {name}"
-                                                    for name in flow_fields.get(block, [])]
+        held = ([protected[block]] if block in protected else []) + [
+            f"the run record carries the flow's model value {name}" for name in flow_fields.get(block, [])]
         if held:
             return refused(f"blocks.{block} is declared to need no early model, but the project holds a reference "
                            f"model for it: {'; '.join(held)}", reference_models_held=held)
@@ -305,6 +334,9 @@ def _extended_rows(project, body, metrics, declaration, registered, flow) -> lis
                                        f"{entry['reason'].strip()} (decided by {entry['decided_by'].strip()}, "
                                        f"{entry['date'].strip()}).")})
     native = {point: rows for point, rows in native.items() if point[0] not in exempt}
+    unresolved = unresolved_blocks(protected, flow)
+    if unresolved:
+        return [*exempt_rows, *refused(UNRESOLVED.format(blocks=", ".join(unresolved)), unresolved_blocks=unresolved)]
     # --- the model: declared source and/or flow model values ---
     source, role, reference = body.get("source"), body.get("model_role"), body.get("reference")
     known, known_units, reference_path = {}, {}, None
@@ -350,14 +382,14 @@ def _extended_rows(project, body, metrics, declaration, registered, flow) -> lis
                 raise ValueError("units must be declared per block")
             if not (_text(body.get("limit_basis")) and _date(body.get("limit_date"))):
                 raise ValueError("a declared tolerance must state its derivation (`limit_basis`) and `limit_date` "
-                                 "(YYYY-MM-DD, not in the future)")
+                                 "(YYYY-MM-DD)")
         else:
             graded = set()
             if "units" in body or "limit_basis" in body or "limit_date" in body:
                 raise ValueError("units, limit_basis and limit_date describe `limits`; none are declared")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return refused(f"unreadable: {exc}")
-    held = sorted(set(skipped) & set(flow_known))
+    held = sorted(set(skipped) & (set(flow_known) | flow_seen))
     if held:
         return refused("not_predicted names points whose model value the flow computes: " + _names(held)
                        + ". They are always compared.")
@@ -447,8 +479,13 @@ def _correlation_rows(project, metrics) -> list[dict]:
     declaration = project / DECLARATION
     flow = flow_model_values(metrics)
     registered = registered_sources(project, metrics)
+    protected = protected_blocks(project, metrics, registered)
+    unresolved = unresolved_blocks(protected, flow)
     if not declaration.is_file():
         if registered:
+            if unresolved:
+                return [_not_measured("early-model comparison: " + UNRESOLVED.format(blocks=", ".join(unresolved)),
+                                      unresolved_blocks=unresolved, flow_registered_sources=registered)]
             known = {point: value for point, value in flow[0].items() if point[0] in registered}
             return _open_rows(known, flow[1], native_points(metrics), {}, registered, flow[0],
                               {"flow_registered_sources": registered})
@@ -456,7 +493,7 @@ def _correlation_rows(project, metrics) -> list[dict]:
     try:
         body = json.loads(declaration.read_text())
         if isinstance(body, dict) and EXTENDED.intersection(body):
-            return _extended_rows(project, body, metrics, declaration, registered, flow)
+            return _extended_rows(project, body, metrics, declaration, registered, flow, protected)
         limits, units = body["limits"], body["units"]
         reference_path = _inside(project, body["reference"])
         reference = json.loads(reference_path.read_text())
@@ -466,6 +503,9 @@ def _correlation_rows(project, metrics) -> list[dict]:
             raise ValueError("limits must declare points per block")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return [_not_measured(f"early-model declaration {DECLARATION} is unreadable: {exc}")]
+    if unresolved:
+        return [_not_measured(f"early-model declaration {DECLARATION}: " + UNRESOLVED.format(blocks=", ".join(unresolved)),
+                              unresolved_blocks=unresolved)]
     replaced = sorted((block, name) for (block, name), value in flow[0].items()
                       if (known.get(block) if isinstance(known.get(block), dict) else {}).get(name, value) != value)
     if replaced:
