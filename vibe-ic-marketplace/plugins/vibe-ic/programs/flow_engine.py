@@ -1159,6 +1159,30 @@ def preverified_drc_disclosure(metrics, config) -> str:
             f"{suppressed_text} (foundry signoff, owner ruling 2026-11-15/16).")
 
 
+# Rows whose numbers come from the OpenRCX extraction of the routed DEF (directly or through its SDF).
+FILL_BLIND_EXTRACTION_ROWS = {"final_geometry_rc_and_pex", "final_electrical_analysis",
+                              "final_sdf_gate_level_replay", "final_test_pattern_replay"}
+
+
+def fill_extraction_disclosure(row_name, state, tool=None) -> str:
+    """The row-detail sentence saying the extraction behind this row has no dummy metal fill.
+
+    metal_density_fill writes its fill into the GDS view only; OpenRCX reads the routed DEF. The
+    sentence appears only when the State's GDS is the layout metal_density_fill wrote, i.e. when
+    fill was actually added for this profile, and not on the analog adapter, which extracts its own
+    layout. Empty otherwise."""
+    if row_name not in FILL_BLIND_EXTRACTION_ROWS or state is None or (tool or {}).get("adapter") == "analog":
+        return ""
+    try:
+        gds = state.get("gds")
+    except (AttributeError, KeyError, TypeError):
+        return ""
+    if not gds or "metal_density_fill" not in Path(str(gds)).parts:
+        return ""
+    return ("Extraction basis: the parasitics behind this row were extracted from the routed DEF, "
+            "without the dummy metal fill that metal_density_fill added to the GDS.")
+
+
 def profile_checks(row: dict, tool: dict, features: dict) -> list[dict]:
     """The row's checks for the tool profile that runs.
 
@@ -1186,7 +1210,7 @@ def profile_checks(row: dict, tool: dict, features: dict) -> list[dict]:
 
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
-                previous=None, workload_result=None, selection=None, diagnostic=False):
+                previous=None, workload_result=None, selection=None, diagnostic=False, state=None):
     finishing = time.perf_counter()
     directory = project / "steps" / row["name"]
     kind = tool["kind"]
@@ -1285,6 +1309,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     disclosure = preverified_drc_disclosure(native.metrics, config)
     if disclosure and disclosure not in native.detail:
         native.detail = (native.detail + " " + disclosure).strip()
+    fill_disclosure = fill_extraction_disclosure(row["name"], state, tool)
+    if fill_disclosure and fill_disclosure not in native.detail:
+        native.detail = (native.detail + " " + fill_disclosure).strip()
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
     own = [item for item in observed if not item["metric"].startswith("signoff_input:")]
@@ -1656,7 +1683,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         result = finish_step(project, row, tool, native, context["config"], features,
             elapsed=context["elapsed"], preparation=context["preparation"],
             previous=context.get("previous"), workload_result=workload_result,
-            diagnostic=diagnostic, selection={item["name"] for item in complete_selection})
+            diagnostic=diagnostic, selection={item["name"] for item in complete_selection},
+            state=chain.state)
         status = result["status"]
         registered_failure = False
         if diagnostic:
