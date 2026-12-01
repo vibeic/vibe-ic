@@ -493,12 +493,50 @@ def _bounds(spec_path, config, required):
             and any(k in row for k in ("min", "max"))} if isinstance(rows, list) else {}
 
 
-def _without_limit(spec_path):
-    """Source spec rows that declare no numeric min/max: their native value is reported, not graded."""
+_EMPTY_RANGE_CELLS = frozenset({"", "-", "--", "\u2013", "\u2014", "\u2212"})
+_UNREAD_RANGE = re.compile(r"(?i)(?:^|;\s*)((?:range|min|max)\b[^:;]*:[^;]*)")
+
+
+def _without_limit(spec_path, project=None, block=None):
+    """(observations, unreadable) among the source spec rows with no numeric min/max.
+
+    A row is an observation only when the document gave it no range: the
+    Phase-1 table reader recorded no range/min/max cell it could not read (the
+    spec row's l5_trace qualifier, else the L5_ADI_SPEC.json row's range_raw
+    and qualifier). A row whose range was written but not read, or whose range
+    cell cannot be traced, is unreadable: {name: what was written}."""
     spec = _read(spec_path) or {}
     rows = spec.get("specs") or spec.get("spec") or []
-    return {str(row["name"]).casefold() for row in rows if isinstance(row, dict) and row.get("name")
-            and not any(k in row for k in ("min", "max"))} if isinstance(rows, list) else set()
+    if not isinstance(rows, list):
+        return set(), {}
+    l5_rows = {}
+    if project is not None and block:
+        for entry in (_read(Path(project) / "phase1/generated_docs/L5_ADI_SPEC.json") or {}).get("analog_blocks") or []:
+            if isinstance(entry, dict) and (entry.get("name") or entry.get("block")) == block:
+                body = entry.get("spec")
+                body = body.get("specs", body) if isinstance(body, dict) else []
+                l5_rows = {str(row.get("name")): row for row in body if isinstance(row, dict)} \
+                    if isinstance(body, list) else {}
+    observations, unreadable = set(), {}
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("name") or any(k in row for k in ("min", "max")):
+            continue
+        key = str(row["name"]).casefold()
+        trace = row.get("l5_trace")
+        source = l5_rows.get(str(row.get("l5_name")))
+        if isinstance(trace, dict):
+            written = _UNREAD_RANGE.findall(str(trace.get("qualifier") or ""))
+        elif isinstance(source, dict) and not any(k in source for k in ("min", "max")):
+            written = _UNREAD_RANGE.findall(str(source.get("qualifier") or ""))
+            if str(source.get("range_raw") or "").strip() not in _EMPTY_RANGE_CELLS:
+                written = written or [f"range: {source.get('range_raw')}"]
+        else:
+            written = ["no traced range cell"]
+        if written:
+            unreadable[key] = "; ".join(written)
+        else:
+            observations.add(key)
+    return observations, unreadable
 
 
 def _source_measurement_coverage(spec_path, rows):
@@ -1132,7 +1170,8 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     limits = _bounds(spec_path, config, required)
     # A required row whose source declares no limit is an observation: a finite
     # native value measures it; it is never graded and never stands in for a limit.
-    unbounded = _without_limit(spec_path) - set(limits)
+    unbounded, unreadable = _without_limit(spec_path, project, name)
+    unbounded -= set(limits)
     observed = {}
     bindings = _measurement_bindings(netlist, spec_path, config)
     methods = _measurement_methods(_deck_text(deck))
@@ -1208,9 +1247,10 @@ def _nominal(project, name, config, options, run, *, step="A07"):
         metrics["source_measurement_coverage"] = coverage
     observed = {key: value for key, value in observed.items() if key not in measured_values
                 and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
-    missing = [key for key in required if key not in observed and (
+    unread = {key: unreadable[key] for key in required if key in unreadable and key not in limits}
+    missing = [key for key in required if key not in observed and key not in unread and (
                not isinstance(measured_values.get(key), (int, float)) or not math.isfinite(measured_values[key]))]
-    graded = [key for key in required if key not in observed]
+    graded = [key for key in required if key not in observed and key not in unread]
     malformed = []
     violated = [row["label"] for row in canonical if row["violation"]]
     for key in graded:
@@ -1243,8 +1283,15 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     if rc != 0:
         return result("FAIL", "native ngspice did not complete successfully",
                        metrics=metrics, executions=[execution])
+    if unread:
+        return result("NOT_MEASURED", "source limit was written but could not be read: "
+                      + "; ".join(f"{key} ({text})" for key, text in sorted(unread.items())),
+                       metrics=metrics, executions=[execution])
     if missing:
         return result("NOT_MEASURED", "native measurement absent or non-finite: " + ", ".join(missing),
+                       metrics=metrics, executions=[execution])
+    if not any(key in limits for key in graded):
+        return result("NOT_MEASURED", "no limit-bearing measurement was graded",
                        metrics=metrics, executions=[execution])
     if not limits or set(graded) - set(limits):
         return result("NOT_MEASURED", "native measurements obtained; required numeric spec limits are absent",

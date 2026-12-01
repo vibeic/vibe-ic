@@ -366,6 +366,7 @@ def test_a07_observation_rows_without_source_limit_are_measured_not_graded(proje
             row.pop("min", None)
             row.pop("max", None)
             row["target"] = 1
+            row["l5_trace"] = {"source_line": 1}  # traced row, range cell empty
     spec.write_text(json.dumps(rows))
     native = {"dropout": {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
               "psrr": {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}}
@@ -376,6 +377,64 @@ def test_a07_observation_rows_without_source_limit_are_measured_not_graded(proje
         assert "absent or non-finite" in result["detail"]
         assert ("psrr" in result["detail"]) is ("psrr" not in records)
         assert ("iq" in result["detail"]) is (iq == "nan")
+
+
+def _observation_case(project, trace, *, config=None, l5=None):
+    _performance_deck(project)
+    spec = _source_performance_spec(project)
+    rows = json.loads(spec.read_text())
+    for row in rows["specs"]:
+        if row["name"] in ("dropout", "iq", "psrr"):
+            row.pop("min", None)
+            row.pop("max", None)
+            row.update(target=1, l5_name=row["name"].upper())
+            if trace is not None:
+                row["l5_trace"] = trace if row["name"] == "psrr" else {"source_line": 1}
+    spec.write_text(json.dumps(rows))
+    if l5 is not None:
+        docs = project / "phase1/generated_docs"
+        docs.mkdir(parents=True)
+        (docs / "L5_ADI_SPEC.json").write_text(json.dumps({"analog_blocks": [{"name": "stage", "spec": {"specs": [
+            {"name": name.upper(), "range_raw": l5 if name == "psrr" else "\u2014", "target": 1}
+            for name in ("dropout", "iq", "psrr")]}}]}))
+    options = _options(config=config or {})
+    return sim.run_step("A07", project, {"name": "stage"}, options, _native_context_output(
+        "MEAS vout=1.2 iq=2e-5\n", [
+            {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+            {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}]))
+
+
+@pytest.mark.parametrize("trace,l5,expected", [
+    ({"source_line": 1, "qualifier": "Range: \u2265 40 (1 kHz)"}, None, "NOT_MEASURED"),   # written, not read
+    ({"source_line": 1, "qualifier": "Min (dB): 1100\u20131300 mV"}, None, "NOT_MEASURED"),
+    ({"source_line": 1, "qualifier": "at 1 kHz"}, None, "PASS"),                         # remark, no range cell
+    (None, "\u2014", "PASS"),                                                            # untraced row, L5 cell dash
+    (None, "\u2264 50 \u00b5A typ", "NOT_MEASURED"),                                       # untraced row, L5 cell written
+    (None, None, "NOT_MEASURED"),                                                         # nothing to trace
+])
+def test_a07_unread_source_range_is_never_a_silent_observation(project, trace, l5, expected):
+    result = _observation_case(project, trace, l5=l5)
+    assert result["status"] == expected, result["detail"]
+    if expected == "NOT_MEASURED":
+        assert "could not be read" in result["detail"] and "psrr" in result["detail"]
+
+
+def test_a07_pass_needs_a_graded_limit_bearing_row(project):
+    _performance_deck(project)
+    spec = _source_performance_spec(project)
+    rows = json.loads(spec.read_text())
+    for row in rows["specs"]:
+        row.pop("min", None)
+        row.pop("max", None)
+        row.update(target=1, l5_trace={"source_line": 1})
+    spec.write_text(json.dumps(rows))
+    options = _options(config={"blocks": {"stage": {"limits": {"unrelated": {"max": 1}}}}})
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _native_context_output(
+        "MEAS vout=1.2 iq=2e-5\n", [
+            {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+            {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}]))
+    assert result["status"] == "NOT_MEASURED", result["detail"]
+    assert result["detail"] == "no limit-bearing measurement was graded"
 
 
 def _retained_native_study(project, vout=1.2):
