@@ -533,7 +533,7 @@
       ]
     },
     "enable_vdda_h": "ENABLE_VDDA_H stays tied low (TIE_LO_ESD): the guide makes enable_vdda_h=0 the analog section's reset with the analog mux open (user_guide.rst:1240, :1907, :2022); nothing in it requires asserting enable_vdda_h for digital use, and the ring uses no analog function.",
-    "simulation": "The SDF gate-level simulation of such a ring runs the powered netlist (State pnl, -DUSE_POWER_PINS), whose pad and tie-cell models follow their supply pins (sky130_fd_io.v:4929-4994; sky130_fd_sc_hd conb_1 with udp_pwrgood_pp$P/$G). The bench drives the ground ports 0 and the core supply ports 1 from time 0, and the IO supply ports 0 until t_io, then 1. t_io is the model's own hold limit of the check above plus the largest SDF INTERCONNECT delay into a pad's ENABLE_VDDIO, rounded up to a whole nanosecond: the earliest IO rise the model check allows, chosen by us (no document gives a time); the guide's allowed enable_h/enable_vddio skew is 100 ns (user_guide.rst:684). The pads drive and receive X until the IO supply is valid; the bench's reset and stimulus run unchanged.",
+    "simulation": "The SDF gate-level simulation of such a ring runs the powered netlist (State pnl, -DUSE_POWER_PINS), whose pad and tie-cell models follow their supply pins (sky130_fd_io.v:4929-4994; sky130_fd_sc_hd conb_1 with udp_pwrgood_pp$P/$G). The bench drives the ground ports 0 and the core supply ports 1 from time 0, and the IO supply ports 0 until t_io, then 1. t_io is the model's own hold limit of the check above plus the largest SDF INTERCONNECT delay into a pad's ENABLE_VDDIO, rounded up to a whole nanosecond: the earliest IO rise the model check allows, chosen by us (no document gives a time); the guide's allowed enable_h/enable_vddio skew is 100 ns (user_guide.rst:684). The pads drive and receive X until the IO supply is valid; the bench's own sequence starts at t_io (pad_ring_bench_starts_after_supplies_valid).",
     "sources": [
       {
         "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
@@ -567,5 +567,35 @@
       "candidate_gate_level_simulation"
     ],
     "disclosure": "The chip preparation record carries power_up_sequence (requirement, pads, core/IO/ground supply ports, model check, sources). Each Icarus GLS run carries power_up (netlist view, ports and rise times, the model hold limit and its file:line); the row detail names the power-up phase and this convention."
+  },
+  "pad_ring_bench_starts_after_supplies_valid": {
+    "authority": "Leader ruling 2026-12-02 on the measured power-on stimulus facts of the sky130 padded-chip gate-level simulation: accepted as a general item. A disclosed convention of the generated bench; no limit, check, SDF value or authored statement is changed, and no violation is filtered or waived.",
+    "applies_to": {
+      "when": "A gate-level simulation in which the bench drives the chip's supplies with a power-up phase (pad_ring_supply_tied_enable_power_up). A run without a powered pad ring, and every IP-route run, has no such phase and its bench is generated exactly as before."
+    },
+    "requirement": "The bench holds its initial values, the asserted reset included, and starts its clock and its stimulus only once the supplies it drives are valid. The start instant is the IO supply rise t_io the power-up phase already has; no other time, margin or delay is chosen.",
+    "basis": "The chips' own documents give the power-on sequence as: power on with reset asserted, reset released later, synchronously to the clock. They give no time from supply-valid to the first clock edge or to reset release, so none is added: the bench's authored sequence (its clock edges, its count of reset cycles, its stimulus) is kept and starts at the supply-valid instant. Before that instant every input pad gives the core X whatever the bench drives, so a clock running then only makes flops sample inputs that turn from X to known under an asserted reset; those start-up samples are produced by the stimulus, not by the design.",
+    "simulation": "In the bench module that holds the DUT instance: every initial block waits for the supply-valid signal before its first statement that can take time (declarations, plain assignments, system task calls and for loops over them stay at time 0, so a reset asserted there is held from time 0); every always block that is not started by an event control waits for the signal on each pass (clock generators, time-driven stimulus). Event-started always blocks follow the held clock and inputs and are not edited. The signal is set by the block that raises the IO supply, at the same instant. If a process of the bench cannot be read as a procedural statement, or the bench module has no process that takes time (a Python bench drives its clock itself), the bench runs as authored from time 0 and the record says so: its start-up violations stay reported, so an unbound bench can only fail more.",
+    "not_covered": "Violations after the supply-valid instant are reported unchanged. In particular the pad's own OUT against HLD_H_N hold check still fires when the core output moves within the hold limit after the hold is released by the rising IO supply: that is a finding on the design's tied HLD_H_N, not on the bench.",
+    "sources": [
+      {
+        "document": "Subservient IC input/docs/L3_external_interface.md (benchmark-data), power-on sequence :56-60, reset :28",
+        "statement": "Translated from the Chinese text: \"1. power on -> i_rst = 1 (synchronous active-high reset assert) 2. the external tester / FPGA framework writes the firmware hex into the SRAM 3. i_rst = 0 -> SERV starts fetching the first instruction from RESET_PC\"; i_rst is \"synchronous to i_clk\"."
+      },
+      {
+        "document": "SHA256 IC input/docs/L3_external_interface.md (benchmark-data), power-on sequence :30-34",
+        "statement": "Translated from the Chinese text: \"1. power on -> reset_n = 0 (active-LOW assert) 2. the internal state machine enters idle 3. reset_n = 1 -> the chip can accept the first CTRL command\"; reset_n is a synchronous reset."
+      },
+      {
+        "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
+        "statement": ":427 \"Before the power-up sequence is completed, and the enable_h signal is asserted (logic 1), the data inputs and the control signals must be stable\""
+      }
+    ],
+    "label": "pad ring power-up: the bench's clock and stimulus start when its supplies are valid",
+    "consumers": [
+      "candidate_gate_level_simulation",
+      "final_sdf_gate_level_replay"
+    ],
+    "disclosure": "Each Icarus GLS run's power_up record carries bench_start (bound or not, the signal, the number of initial and always blocks that wait, or the reason the bench runs as authored); the row detail states how many cases started at the IO supply rise and how many ran as authored."
   }
 }

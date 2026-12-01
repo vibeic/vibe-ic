@@ -502,3 +502,135 @@ def test_the_simulated_powered_netlist_must_be_the_sdf_netlist(drift):
     else:
         with pytest.raises(ValueError, match="does not match the netlist its SDF"):
             power_up.check_sdf_netlist(simulated, annotated, models)
+
+
+# --- The bench's own sequence starts when the supplies it drives are valid -----------------------
+# Convention flow/rtl_conventions.json#pad_ring_bench_starts_after_supplies_valid.
+
+_CLOCKED_BENCH = ("`timescale 1ns/1ps\nmodule tb;\n  reg clk = 1'b0;\n  reg rst = 1'b1;\n  always #5 clk = ~clk;\n"
+                  "  sha256_chip dut (.clk(clk), .rst(rst));\n  initial begin\n    repeat (4) @(posedge clk);\n"
+                  "    rst = 1'b0;\n    #100 $finish;\n  end\nendmodule\n")
+# What main v1.48.91 (5ca5b226) writes as corner_1/annotated_tb.v for _CLOCKED_BENCH without a power-up phase.
+_MAIN_UNPOWERED_BENCH = (
+    "`timescale 1ns/1ps\nmodule tb;\n  initial begin : flow_sdf_annotation\n"
+    "    string flow_sdf_file, flow_sdf_mtm;\n    if (!$value$plusargs(\"FLOW_SDF=%s\", flow_sdf_file))\n"
+    "      $fatal(1, \"Native SDF file argument is absent\");\n"
+    "    if (!$value$plusargs(\"FLOW_SDF_MTM=%s\", flow_sdf_mtm)) flow_sdf_mtm=\"TYPICAL\";\n"
+    "    $sdf_annotate(flow_sdf_file, dut,,,flow_sdf_mtm);\n  end\n" + _CLOCKED_BENCH.split("module tb;\n", 1)[1])
+
+
+def test_the_bench_holds_reset_and_starts_clock_and_stimulus_at_the_io_supply_rise():
+    plan = power_up.sequence(_ring())
+    bench = ("`timescale 1ns/1ps\nmodule tb;\n  reg clk = 1'b0;\n  reg rst = 1'b1;\n  reg [7:0] d;\n  integer i;\n"
+             "  always #5 clk = ~clk;\n  always @(posedge clk) d <= d + 1;\n"
+             "  sha256_chip dut (.clk(clk), .rst(rst), .d(d));\n"
+             "  initial begin\n    d = 8'h00; // not; a statement\n    for (i = 0; i < 4; i = i + 1) mem[i] = 8'ha5;\n"
+             "    $readmemh(\"image;.hex\", mem);\n    repeat (10) @(posedge clk);\n    rst = 1'b0;\n  end\n"
+             "  initial #1000 $finish;\n  initial $display(\"start\");\n  initial begin d = 8'h01; end\n"
+             "endmodule\n")
+    text, record = power_up.bind(bench, "sha256_chip", "dut", plan, 6)
+    start = record["bench_start"]
+    assert start == {"convention": "flow/rtl_conventions.json#pad_ring_bench_starts_after_supplies_valid",
+                     "bound": True, "signal": "flow_supplies_valid",
+                     "initial_blocks_waiting": 2, "always_blocks_waiting": 1}
+    # Initial values, the asserted reset included, are held from time 0.
+    assert "module tb;\nreg flow_supplies_valid = 1'b0;\n  reg clk = 1'b0;\n  reg rst = 1'b1;\n" in text
+    # The clock generator keeps its statement and waits for the supplies on each pass.
+    assert "  always begin wait (flow_supplies_valid); #5 clk = ~clk; end\n" in text
+    # An event-started process follows the held clock and is not edited.
+    assert "  always @(posedge clk) d <= d + 1;\n" in text
+    # The statements of an initial block that take no time stay at 0; the wait is before the first that can.
+    assert ("    $readmemh(\"image;.hex\", mem);\n    wait (flow_supplies_valid); repeat (10) @(posedge clk);\n"
+            "    rst = 1'b0;\n  end\n") in text
+    assert "    d = 8'h00; // not; a statement\n    for (i = 0; i < 4; i = i + 1) mem[i] = 8'ha5;\n" in text
+    assert "  initial begin wait (flow_supplies_valid); #1000 $finish; end\n" in text
+    assert "  initial $display(\"start\");\n  initial begin d = 8'h01; end\n" in text
+    # The signal rises in the block that raises the IO supply, at that instant; no other time appears.
+    assert ("  #(flow_supply_VDDIO_PAD_rise_ns * 1ns) flow_supply_VDDIO_PAD_drive = 1'b1;\n"
+            "  flow_supplies_valid = 1'b1;\nend") in text
+    assert text.count("flow_supplies_valid = 1'b1;") == len(plan["io_supply_ports"])
+    assert power_up.bind(bench, "sha256_chip", "dut", plan, 9)[0] == text
+    # Removing the waits and the signal gives exactly the bench the power-up phase wrote before.
+    restored = text.replace("\nreg flow_supplies_valid = 1'b0;", "").replace("  flow_supplies_valid = 1'b1;\n", "")
+    restored = restored.replace("begin wait (flow_supplies_valid); #5 clk = ~clk; end", "#5 clk = ~clk;")
+    restored = restored.replace("begin wait (flow_supplies_valid); #1000 $finish; end", "#1000 $finish;")
+    restored = restored.replace("wait (flow_supplies_valid); ", "")
+    assert "flow_supplies_valid" not in restored
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(power_up, "hold_start", lambda tb_text, at, valid: (tb_text, None))
+        assert power_up.bind(bench, "sha256_chip", "dut", plan, 6)[0] == restored
+
+
+def test_the_dut_instance_is_still_the_one_instance_statement_after_the_wait_is_added():
+    from sdf_gate_sim import _INSTANCE_STMT_RE
+    plan = power_up.sequence(_ring())
+    text, _ = power_up.bind(_CLOCKED_BENCH, "sha256_chip", "dut", plan, 6)
+    assert [(m[1], m[2]) for m in _INSTANCE_STMT_RE.finditer(text) if m[1] == "sha256_chip"] == [("sha256_chip", "dut")]
+
+
+@pytest.mark.parametrize("process, reason", [
+    ("  always #`HALF clk = ~clk;\n", "not read as a procedural statement"),
+    ("  always #5 clk = ~clk;\n  initial begin\n    case (rst) 1'b1: #5 rst = 1'b0; endcase\n  end\n",
+     "not read as a procedural statement"),
+    ("  initial begin\n    #5 rst = 1'b0;\n", "not read as a procedural statement"),  # truncated block
+    ("  always @(posedge clk) rst <= 1'b0;\n", "no process that takes time"),
+    ("", "no process that takes time"),  # the wrapper of a Python bench
+])
+def test_a_bench_that_cannot_be_held_runs_as_authored_and_says_so(process, reason):
+    plan = power_up.sequence(_ring())
+    bench = ("`timescale 1ns/1ps\nmodule tb;\n  reg clk = 1'b0;\n  reg rst = 1'b1;\n"
+             "  sha256_chip dut (.clk(clk), .rst(rst));\n" + process + "endmodule\n")
+    text, record = power_up.bind(bench, "sha256_chip", "dut", plan, 6)
+    assert record["bench_start"]["bound"] is False and reason in record["bench_start"]["reason"]
+    # All or nothing: no authored process is edited and no start signal exists.
+    assert "flow_supplies_valid" not in text and "wait (" not in text
+    assert process in text and "reg rst = 1'b1;" in text
+    detail = power_up.bench_start_detail([record])
+    assert "in 0 of 1 case(s)" in detail and "1 case(s) run as authored from 0 ns" in detail
+    assert "start-up violations stay reported" in detail
+
+
+def test_the_row_detail_counts_the_cases_that_started_at_the_supply_rise():
+    plan = power_up.sequence(_ring())
+    _, held = power_up.bind(_CLOCKED_BENCH, "sha256_chip", "dut", plan, 6)
+    detail = power_up.bench_start_detail([held, held])
+    assert detail.startswith("Bench start (flow/rtl_conventions.json#pad_ring_bench_starts_after_supplies_valid): "
+                             "in 2 of 2 case(s)")
+    assert "as authored" not in detail
+
+
+def test_the_start_convention_states_its_source_and_chooses_no_time():
+    table = json.loads(power_up._TABLE.read_text())
+    entry = table[power_up.START_KEY]
+    assert "no other time, margin or delay is chosen" in entry["requirement"]
+    assert any("L3_external_interface.md" in source["document"] and "power on" in source["statement"]
+               for source in entry["sources"])
+    assert "metric_bound" not in entry  # not a limit
+    assert "OUT against HLD_H_N" in entry["not_covered"]
+    assert power_up.START_KEY in table[power_up.KEY]["simulation"]
+
+
+@pytest.mark.parametrize("route", ["chip whose pad enables are driven by a signal", "IP route (no chip record)"])
+def test_without_a_power_up_phase_the_generated_bench_is_main_byte_for_byte(tmp_path, monkeypatch, route):
+    project, run = tmp_path / "project", tmp_path / "run"
+    project.mkdir()
+    run.mkdir()
+    if route.startswith("chip"):
+        (project / "work/flow/chip").mkdir(parents=True)
+        (project / "work/flow/chip/preparation.json").write_text(json.dumps(_preparation(_ring(enable_tied=False))))
+        (project / "work/flow/chip/config.json").write_text(json.dumps({"DESIGN_NAME": "sha256_chip"}))
+    bench, netlist, sdf = project / "tb.v", project / "chip.nl.v", project / "chip.sdf"
+    bench.write_text(_CLOCKED_BENCH)
+    netlist.write_text("module sha256_chip(clk, rst);\n input clk; input rst;\nendmodule\n")
+    sdf.write_text("(DELAYFILE)\n")
+    monkeypatch.setattr(verify.shutil, "which", lambda name: "/bin/" + name)
+
+    def never(*args, **kwargs):
+        raise AssertionError("the bench start is bound without a power-up phase")
+    monkeypatch.setattr(power_up, "hold_start", never)
+    monkeypatch.setattr(power_up, "bind", never)
+    result = verify.gls(project, run, {"simulator": "icarus", "testbenches": [str(bench)]}, Commands(run),
+                        state={"nl": str(netlist), "pnl": str(netlist), "sdf": {"nom_tt": str(sdf)}},
+                        config={"DESIGN_NAME": "sha256_chip"})
+    assert (run / "corner_1/annotated_tb.v").read_text() == _MAIN_UNPOWERED_BENCH
+    assert "Bench start" not in result["detail"] and "Power-up phase" not in result["detail"]
