@@ -228,13 +228,17 @@ def test_loop_ending_on_a_cached_round_judges_again_without_the_cache(tmp_path):
     assert cache_mod.for_project(tmp_path).read
     # Round 1 reused decks and found no violation left: one more round, final, no cache.
     assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
-    final = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
-    assert final == {"victims": {"n1": 1}, "final": True}
+    fresh = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
+    assert fresh == {"victims": {"n1": 1}, "judge_fresh": True}
     assert cache_mod.for_project(tmp_path) is None
+    ledger_path = tmp_path / loop.LEDGER_DIR_REL / "ledger.json"
+    before_fresh = json.loads(ledger_path.read_text())
+    assert before_fresh["adopted"] == 0 and len(before_fresh["passes"]) == 1
+    assert "without the cache" in before_fresh["discarded"][0]["decision"]
     assert not loop.after_check(tmp_path, _result(tmp_path, [], 0), rows)  # the judgement round ends it
     assert not (tmp_path / cache_mod.CACHE_REL).exists()
-    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
-    assert "without the cache" in ledger["passes"][1]["decision"] and ledger["passes"][2]["final"]
+    ledger = json.loads(ledger_path.read_text())
+    assert ledger["adopted"] == 1 and ledger["passes"][1]["cache_hits"] == 0
 
 
 def test_a_round_whose_self_audit_differed_is_run_again_without_the_cache_before_any_decision(tmp_path):

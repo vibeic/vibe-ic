@@ -27,7 +27,7 @@ proc vic_finish {changed swapped refused} {
 }
 
 # Stronger masters of the instance's own drive family, smallest first.
-proc vic_stronger_masters {inst} {
+proc vic_drive_masters {inst {stronger 1}} {
     set old_master [$inst getMaster]
     set old_name [$old_master getName]
     set old_cells [get_lib_cells -quiet */$old_name]
@@ -47,12 +47,15 @@ proc vic_stronger_masters {inst} {
         set master [[ord::get_db] findMaster $name]
         if {$master eq "NULL" || $master eq ""} { continue }
         set area [vic_master_area $master]
-        if {$area <= $old_area} { continue }
+        if {($stronger && $area <= $old_area) || (!$stronger && $area >= $old_area)} { continue }
         if {[llength [get_lib_cells -quiet */$name]] < [llength $old_cells]} { continue }
         lappend out [list $area $name $master]
     }
     return [lsort -integer -index 0 [lsort -index 1 $out]]
 }
+
+proc vic_stronger_masters {inst} { return [vic_drive_masters $inst] }
+
 
 # The victim name comes from the glitch report, i.e. the SPEF, which escapes every
 # hierarchy character (u_core\.adapter\.bsel\[1\]); OpenDB keeps the escaped Verilog
@@ -64,6 +67,54 @@ proc vic_find_net {name} {
         if {$net ne "NULL" && $net ne ""} { return $net }
     }
     return "NULL"
+}
+
+# Native edits, applied after the accepted upsize ranks so a trial can be
+# discarded by replaying the prior request against the same original route.
+proc vic_buffer_victim {net driver attempt serial} {
+    set driver_xy [$driver getLocation]
+    set loads [list]
+    foreach it [$net getITerms] {
+        if {[[$it getMTerm] getIoType] ne "INPUT" || [[$it getInst] isDoNotTouch]} {continue}
+        set instance [$it getInst]
+        lassign [$instance getLocation] x y
+        set distance [expr {abs($x - [lindex $driver_xy 0]) + abs($y - [lindex $driver_xy 1])}]
+        lappend loads [list $distance "[$instance getName]/[[$it getMTerm] getName]" $x $y]
+    }
+    if {![llength $loads] || ![info exists ::env(SYNTH_BUFFER_CELL)]} {return 0}
+    set loads [lsort -decreasing -integer -index 0 [lsort -index 1 $loads]]
+    set take [expr {$attempt == 1 ? ([llength $loads] + 1) / 2 : 1}]
+    set group [lmap load [lrange $loads 0 [expr {$take - 1}]] {lindex $load 1}]
+    set pins [get_pins -quiet $group]
+    if {[llength $pins] != $take} {return 0}
+    set master [lindex [split $::env(SYNTH_BUFFER_CELL) /] 0]
+    set name "vic_glitch_buffer_$serial"
+    if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {return 0}
+    lassign [lindex $loads 0] distance pin sink_x sink_y
+    lassign $driver_xy driver_x driver_y
+    set location [list [ord::dbu_to_microns [expr {($sink_x + $driver_x) / 2}]] \
+                       [ord::dbu_to_microns [expr {($sink_y + $driver_y) / 2}]]]
+    insert_buffer -buffer_cell $master -net [::sta::find_net [$net getName]] \
+        -load_pins $pins -buffer_name $name -net_name "${name}_net" -location $location
+    return 1
+}
+
+proc vic_space_victim {net attempt serial} {
+    set prior [$net getNonDefaultRule]
+    if {[$net getWire] eq "NULL" ||
+        ($prior ne "NULL" && ![string match vic_glitch_spacing_* [$prior getName]])} {return 0}
+    set spacings [list]
+    foreach layer [[[ord::get_db] getTech] getLayers] {
+        if {[$layer getType] ne "ROUTING" || [$layer getPitch] <= 0} {continue}
+        # Request the smallest extra routing-track separation for each trial.
+        set spacing [expr {[$layer getSpacing] + $attempt * [$layer getPitch]}]
+        lappend spacings [$layer getName] [ord::dbu_to_microns $spacing]
+    }
+    if {![llength $spacings]} {return 0}
+    set ndr "vic_glitch_spacing_$serial"
+    create_ndr -name $ndr -width *1 -spacing $spacings
+    assign_ndr -ndr $ndr -net [$net getName]
+    return 1
 }
 
 set_dont_touch_objects
@@ -117,7 +168,52 @@ foreach {net_name rank} $::env(VIBEIC_GVR_VICTIMS) {
     vic_say "GVR_SWAP net=$net_name driver=[$inst getName] $old_name -> $name rank=$rank"
 }
 
-if {!$swapped} { vic_finish 0 0 $refused }
+set edited 0
+set edit_errors 0
+set serial 0
+foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
+    incr serial
+    set net [vic_find_net $net_name]
+    if {$net eq "NULL" || [$net isSpecial] || [$net getSigType] ne "SIGNAL" || [$net isDoNotTouch]} {
+        vic_say "GVR_REFUSED $method net=$net_name: not an editable signal"
+        continue
+    }
+    set drivers [list]
+    foreach it [$net getITerms] {
+        if {[[$it getMTerm] getIoType] eq "OUTPUT"} {lappend drivers [$it getInst]}
+    }
+    set driver [lindex $drivers 0]
+    if {[llength $drivers] != 1 || [$driver isDoNotTouch] || [[$driver getMaster] getType] ne "CORE"} {
+        vic_say "GVR_REFUSED $method net=$net_name: no editable core driver"
+        continue
+    }
+    set changed 0
+    # Like the upsize swap above, a native edit command that fails is no change for this trial;
+    # the loop never adopts a pass with an edit error and replays the adopted request instead.
+    if {[catch {
+        switch -- $method {
+            buffer { set changed [vic_buffer_victim $net $driver $attempt $serial] }
+            spacing { set changed [vic_space_victim $net $attempt $serial] }
+            weaken {
+                set weaker [vic_drive_masters $driver 0]
+                if {[llength $weaker]} {
+                    lassign [lindex $weaker end] area name master
+                    $driver swapMaster $master
+                    set changed 1
+                }
+            }
+        }
+    } err]} {
+        vic_say "GVR_REFUSED $method net=$net_name attempt=$attempt: $err"
+        incr edit_errors
+        set changed 0
+    }
+    vic_say "GVR_ECO $method net=$net_name attempt=$attempt changed=$changed"
+    incr edited $changed
+}
+utl::metric_integer vibeic__glitch_repair__fallback_edits $edited
+utl::metric_integer vibeic__glitch_repair__edit_errors $edit_errors
+if {!$swapped && !$edited} { vic_finish 0 0 $refused }
 if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
     vic_say "GVR_REFUSED: the resized drivers have no legal placement: $err"
     vic_finish 0 0 [expr {$refused + $swapped}]

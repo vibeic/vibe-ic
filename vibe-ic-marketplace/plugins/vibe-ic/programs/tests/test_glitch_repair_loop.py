@@ -102,11 +102,58 @@ def test_a_new_or_worse_victim_is_a_regression(tmp_path):
     assert request(tmp_path)["final"] is True
 
 
-def test_no_improvement_on_the_same_design_stops_without_another_pass(tmp_path):
+def test_no_improvement_on_the_same_design_tries_buffer_next(tmp_path):
+    loop.begin(tmp_path, ROWS)
+    assert (tmp_path / loop.glitch_deck_cache.CACHE_REL).is_dir()
     loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS)
-    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is False
+    assert loop.glitch_deck_cache.for_project(tmp_path).read
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is True
     assert ledger(tmp_path)["passes"][1]["decision"] == "not adopted: no victim improved"
+    trial = {"victim": "n1", "method": "buffer", "target": "n1", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+
+
+def test_rejected_batch_tries_the_stopped_victim_on_the_adopted_route(tmp_path):
+    loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50), ("n2", 1.50)]), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.46), ("n2", 1.52)],
+                                              netlist="bad"), ROWS)
     assert request(tmp_path) == {"victims": {"n1": 1}}
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.46), ("n2", 1.50), ("n9", 1.41)],
+                                              netlist="still_bad"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    trial = {"victim": "n2", "method": "buffer", "target": "n2", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+
+
+def test_a_small_improvement_stops_upsizing_and_records_two_attempts_per_method(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "_aggressors", lambda report: {"n1": ["a", "b"]})
+
+    def measurement(bump, netlist):
+        value = results(tmp_path, [("n1", bump)], netlist=netlist)
+        value[loop.CHECK]["metrics"].append({"metric": "vyges__timing__hold__ws", "status": "PASS"})
+        return value
+
+    assert loop.after_check(tmp_path, measurement(1.5, "base"), ROWS)
+    assert loop.after_check(tmp_path, measurement(1.495, "upsize"), ROWS)
+    actions = []
+    for method in ("buffer", "spacing", "weaken"):
+        for attempt in (1, 2):
+            selected = request(tmp_path)
+            assert selected["victims"] == {"n1": 1}
+            assert selected["trial"]["method"] == method and selected["trial"]["attempt"] == attempt
+            actions.append((method, selected["trial"]["target"]))
+            assert loop.after_check(tmp_path, measurement(1.496, "rejected"), ROWS)
+    assert actions[-2:] == [("weaken", "a"), ("weaken", "b")]
+    # The edits are used up: upsizing resumes one rank above the adopted rank (main's search).
+    assert request(tmp_path) == {"victims": {"n1": 2}}
+    # Past the strongest master the design equals the adopted one: not adopted, nothing left to
+    # try, and with the design unchanged no regeneration pass is run (main's case).
+    assert not loop.after_check(tmp_path, measurement(1.495, "upsize"), ROWS)
+    assert request(tmp_path) == {"victims": {"n1": 2}}
+    recorded = ledger(tmp_path)
+    assert recorded["upsizing_stopped"]["n1"]["previous_v"] == pytest.approx(0.1)
+    assert recorded["upsizing_stopped"]["n1"]["current_v"] == pytest.approx(0.095)
+    assert len(recorded["blockers"]["n1"]) == 9
 
 
 def test_a_run_that_reroutes_drops_the_request_and_one_from_the_producer_keeps_it(tmp_path):
@@ -309,10 +356,91 @@ def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
 
     row = tmp_path / "row"
     (row / "rcx_zero_glitch").mkdir(parents=True)
-    (row / "glitch_noise.json").write_text(json.dumps({"corners": {}}))
+    (row / "glitch_noise.json").write_text(json.dumps({"corners": {"c": {"violation_list": []}}}))
     (row / "rcx_zero_glitch" / SHADOW_RCX_ZERO_REPORT).write_text(json.dumps({"corners": {"c": {
         "violation_list": [{"net": "shadow_only", "simulated_v": 0.9, "margin_v": 0.5}]}}}))
     reports = [str(path) for path in row.rglob("*") if path.is_file()]
     assert reports[-1].endswith(SHADOW_RCX_ZERO_REPORT)
     measured = loop.measure(tmp_path, {loop.CHECK: {"reports": reports}}, [], {})
     assert measured["excess_v"] == {}
+
+
+def test_upsizing_resumes_after_the_edits_and_reaches_mains_repair(tmp_path):
+    """Review B1 (b1-regress-repro.py): excess by rank r0 .100, r1 .095, r2 .050, r3 none; the edits
+    do not help. Main reaches PASS at rank 3; so must the escalation, after its edit trials."""
+    table = {0: 0.100, 1: 0.095, 2: 0.05, 3: None}
+    sequence = []
+    loop.begin(tmp_path, ROWS)
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        rank, edits = (selected.get("victims") or {}).get("n1", 0), selected.get("edits") or []
+        excess = table[min(rank, 3)]
+        if edits and excess is not None:
+            excess += 0.001
+        cases = [] if excess is None else [("n1", 1.4 + excess)]
+        sequence.append((rank, [edit["method"] for edit in edits]))
+        if not loop.after_check(tmp_path, results(tmp_path, cases, netlist=f"r{rank}e{len(edits)}"), ROWS):
+            break
+    assert sequence[-2:] == [(2, []), (3, [])]
+    recorded = ledger(tmp_path)
+    assert recorded["passes"][recorded["adopted"]]["excess_v"] == {}
+    assert "blockers" not in recorded
+
+
+def test_a_pass_with_a_failed_edit_command_is_never_adopted(tmp_path):
+    """Review B2: a native edit command error is no change for that trial; even if the measurement
+    improved, the pass is rejected and the adopted request is replayed."""
+    loop.begin(tmp_path, ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.5)], netlist="base"), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.495)], netlist="upsize"), ROWS)
+    trial = request(tmp_path)
+    assert trial["trial"]["method"] == "buffer"
+    failed = results(tmp_path, [("n1", 1.45)], netlist="partial")
+    failed[loop.PRODUCER]["native_metrics"][loop.EDIT_ERRORS] = 1
+    assert loop.after_check(tmp_path, failed, ROWS)
+    recorded = ledger(tmp_path)
+    assert recorded["adopted"] == 1
+    assert "native edit command(s) failed" in recorded["passes"][-1]["decision"]
+    assert request(tmp_path)["victims"] == {"n1": 1}
+
+
+def test_a_trial_with_no_measurement_regenerates_the_adopted_design(tmp_path):
+    loop.begin(tmp_path, ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.5)], netlist="base"), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.3)], netlist="upsize"), ROWS)
+    broken = results(tmp_path, [("n1", 1.2)], netlist="broken")
+    broken[loop.CHECK]["reports"] = []
+    assert loop.after_check(tmp_path, broken, ROWS)
+    assert request(tmp_path) == {"victims": {"n1": 1}, "final": True}
+    # The regeneration itself leaves no measurement either: the loop ends.
+    assert not loop.after_check(tmp_path, broken, ROWS)
+
+
+def test_a_victim_that_only_improves_at_a_later_rank_is_still_repaired_as_main_does(tmp_path):
+    """Several victims at once (review fuzz case 37): n0 gains nothing until rank 4, while n1 and
+    n2 improve. Main's batches carry n0 along to rank 4 and end PASS; the escalation stops n0 after
+    one flat rank, so before ending FAIL it replays main's own search from the baseline."""
+    curves = {"n0": [0.12, 0.12, 0.12, 0.12, 0.0], "n1": [0.1, 0.05, 0.03, 0.0, 0.0],
+              "n2": [0.12, 0.0, 0.0, 0.0, 0.0]}
+    loop.begin(tmp_path, ROWS)
+    passes = 0
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        victims, edits = selected.get("victims") or {}, selected.get("edits") or []
+        cases = []
+        for net, curve in curves.items():
+            excess = curve[min(int(victims.get(net, 0)), 4)]
+            if excess > 0:
+                cases.append((net, 1.4 + excess + (0.001 if edits else 0.0)))
+        netlist = json.dumps([sorted(victims.items()), edits])
+        passes += 1
+        assert passes < 60
+        if not loop.after_check(tmp_path, results(tmp_path, cases, netlist=netlist), ROWS):
+            break
+    recorded = ledger(tmp_path)
+    adopted = recorded["passes"][recorded["adopted"]]
+    assert adopted["excess_v"] == {}
+    assert recorded["passes"][-1] is not None and recorded["passes"][-1]["excess_v"] == {}
+    assert any(item["main_order"] for item in recorded["passes"])
