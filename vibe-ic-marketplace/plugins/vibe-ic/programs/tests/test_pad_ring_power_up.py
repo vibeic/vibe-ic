@@ -282,6 +282,7 @@ def test_gls_without_the_powered_netlist_is_not_measured_by_name(tmp_path, monke
     (project / "work/flow/chip").mkdir(parents=True)
     run.mkdir()
     (project / "work/flow/chip/preparation.json").write_text(json.dumps(_preparation(_ring())))
+    (project / "work/flow/chip/config.json").write_text(json.dumps({"DESIGN_NAME": "sha256_chip"}))
     bench, netlist, sdf = project / "tb.v", project / "chip.nl.v", project / "chip.sdf"
     bench.write_text("module tb; endmodule\n")
     netlist.write_text("module sha256_chip(); endmodule\n")
@@ -342,6 +343,7 @@ module sky130_fd_sc_hd__diode_2 (DIODE, VPWR, VGND, VPB, VNB);
 endmodule
 module sky130_fd_sc_hd__conb_1 (HI, LO, VPWR, VGND, VPB, VNB);
   output HI; output LO; input VPWR; input VGND; input VPB; input VNB;
+  assign HI = 1'b1; assign LO = 1'b0;
 endmodule
 `else
 module sky130_fd_sc_hd__fill_1 ();
@@ -355,6 +357,7 @@ endmodule
 module sky130_fd_sc_hd__conb_1 (HI, LO);
   output HI; output LO;
   supply1 VPWR, VPB; supply0 VGND, VNB;
+  assign HI = 1'b1; assign LO = 1'b0;
 endmodule
 `endif
 """,
@@ -416,3 +419,86 @@ def test_simulation_netlist_refuses_what_it_cannot_decide(damage):
 def test_rise_time_argument_refuses_a_value_that_is_not_whole_ns(value):
     with pytest.raises(ValueError):
         power_up.plusarg(value)
+
+
+def test_a_chip_record_of_another_design_is_not_this_runs_ring(tmp_path):
+    # F1: an IP-route run of a project that still holds a chip preparation, or a
+    # record with no chip config, gets no power-up phase (main's inputs).
+    chip = tmp_path / "work/flow/chip"
+    chip.mkdir(parents=True)
+    (chip / "preparation.json").write_text(json.dumps(_preparation(_ring())))
+    assert power_up.gls_plan(tmp_path, design="sha256_chip") is None
+    (chip / "config.json").write_text(json.dumps({"DESIGN_NAME": "sha256_chip"}))
+    assert power_up.gls_plan(tmp_path, design="sha256_core") is None
+    assert power_up.gls_plan(tmp_path, design="sha256_chip") is not None
+
+
+def test_unpowered_gls_never_runs_the_pad_wiring_check(tmp_path, monkeypatch):
+    # F1: a netlist with supply-tied gpiov2 pads and no matching record is main's
+    # unpowered run, not a refusal: the wiring check only guards the power-up phase.
+    project, run = tmp_path / "project", tmp_path / "run"
+    project.mkdir()
+    run.mkdir()
+    bench, netlist, sdf = project / "tb.v", project / "chip.nl.v", project / "chip.sdf"
+    bench.write_text("module tb; endmodule\n")
+    netlist.write_text("module sha256_chip();\n sky130_ef_io__gpiov2_pad u_pad (.ENABLE_H(t), .TIE_HI_ESD(t));\nendmodule\n")
+    sdf.write_text("(DELAYFILE)\n")
+    monkeypatch.setattr(verify.shutil, "which", lambda name: "/bin/" + name)
+    called = []
+    monkeypatch.setattr(power_up, "validate_wiring", lambda *a: called.append(a))
+    result = verify.gls(project, run, {"simulator": "icarus", "testbenches": [str(bench)]}, Commands(run),
+                        state={"nl": str(netlist), "sdf": {"nom_tt": str(sdf)}},
+                        config={"DESIGN_NAME": "sha256_chip"})
+    assert called == []
+    assert "pad-ring" not in result["detail"] and "power-up" not in result["detail"], result["detail"]
+
+
+def test_a_supply_only_cell_with_behaviour_stays_simulated():
+    # F2: every port a declared supply is not enough; the model must also do nothing.
+    models = dict(_CELL_MODELS)
+    models["joiner.v"] = """
+module joiner_slice (VCCHIB, VCCD);
+  inout VCCHIB; inout VCCD;
+  assign VCCHIB = VCCD;
+endmodule
+module joiner_slice ();
+  supply1 VCCHIB; supply1 VCCD;
+endmodule
+module wrapped_fill (VPWR);
+  input VPWR;
+  joiner_slice base (.VCCHIB(VPWR), .VCCD(VPWR));
+endmodule
+module wrapped_fill ();
+  supply1 VPWR;
+endmodule
+"""
+    netlist = _POWERED.replace("endmodule", "  joiner_slice j0 (.VCCHIB(VPWR), .VCCD(VPWR));\n"
+                               "  wrapped_fill w0 (.VPWR(VPWR));\nendmodule")
+    text, dropped = power_up.simulation_netlist(netlist, models)
+    assert dropped == {"sky130_fd_sc_hd__fill_1": 2}
+    assert "joiner_slice j0" in text and "wrapped_fill w0" in text
+
+
+@pytest.mark.parametrize("drift", [None, "missing", "different cell", "extra active", "extra empty"])
+def test_the_simulated_powered_netlist_must_be_the_sdf_netlist(drift):
+    # F3: the SDF is written for the State netlist; the powered copy must hold the same active instances.
+    simulated, _ = power_up.simulation_netlist(_POWERED, _CELL_MODELS)
+    annotated = ("module chip (a);\n input a;\n"
+                 " sky130_fd_sc_hd__diode_2 ANTENNA_0 (.DIODE(a));\n sky130_fd_sc_hd__conb_1 tie_0 (.HI(t), .LO());\n"
+                 " sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um slice_0 (.VCCHIB(VPWR), .VCCD(VPWR), .VSWITCH(VPWR), .VDDIO(VPWR));\n"
+                 " odd_cell odd_0 (.VPWR(t));\nendmodule\n")
+    models = dict(_CELL_MODELS)
+    models["corner.v"] = "module corner_cell (AMUX);\n  inout AMUX;\nendmodule\n"
+    if drift == "missing":
+        annotated = annotated.replace("endmodule", " sky130_fd_sc_hd__conb_1 tie_1 (.HI(u));\nendmodule")
+    elif drift == "different cell":
+        simulated = simulated.replace("sky130_fd_sc_hd__conb_1 tie_0", "sky130_fd_sc_hd__diode_2 tie_0")
+    elif drift == "extra active":
+        simulated = simulated.replace("endmodule", "  sky130_fd_sc_hd__conb_1 tie_9 (.HI(v));\nendmodule")
+    elif drift == "extra empty":
+        simulated = simulated.replace("endmodule", "  corner_cell corner_0 (.AMUX(w));\nendmodule")
+    if drift in (None, "extra empty"):
+        power_up.check_sdf_netlist(simulated, annotated, models)
+    else:
+        with pytest.raises(ValueError, match="does not match the netlist its SDF"):
+            power_up.check_sdf_netlist(simulated, annotated, models)

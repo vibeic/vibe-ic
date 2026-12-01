@@ -81,8 +81,12 @@ def citation(record: dict) -> str:
             f"foundry: {foundry or 'no line cited'}).")
 
 
-def gls_plan(project: Path) -> Optional[dict]:
-    """The prepared ring's power-up record, or None (no native chip, no such pad)."""
+def gls_plan(project: Path, design: Optional[str] = None) -> Optional[dict]:
+    """The prepared ring's power-up record, or None (no native chip, no such pad).
+
+    With `design`, a chip preparation that does not belong to that design (no
+    work/flow/chip/config.json, or another DESIGN_NAME: e.g. an IP-route run of
+    a project that also holds a chip record) is not this run's ring: None."""
     def unique_object(pairs):
         contents = {}
         for key, value in pairs:
@@ -94,6 +98,10 @@ def gls_plan(project: Path) -> Optional[dict]:
     path = Path(project) / "work/flow/chip/preparation.json"
     if not path.is_file():
         return None
+    if design is not None:
+        chip_config = path.with_name("config.json")
+        if not chip_config.is_file() or json.loads(chip_config.read_text()).get("DESIGN_NAME") != design:
+            return None
     prepared = json.loads(path.read_text(), object_pairs_hook=unique_object)
     pads = prepared.get("pads") or {}
     record = sequence(pads)
@@ -237,36 +245,61 @@ _MODULE_BLOCK_RE = re.compile(r"\bmodule\s+(\\\S+|[A-Za-z_][\w$]*)\s*(\((.*?)\))
 _SUPPLY_DECL_RE = re.compile(r"\bsupply[01]\s+([^;]+);")
 
 
-def _model_ports(model_sources: Dict[str, str]) -> Dict[str, Tuple[set, set]]:
-    """{module: (ports over every definition, names a definition declares supply0/supply1)}.
+_DECLARATION_RE = re.compile(r"\b(?:input|output|inout|supply0|supply1|wire|tri)\b[^;=]*;")
+
+
+def _model_ports(model_sources: Dict[str, str]) -> Dict[str, dict]:
+    """{module: {"ports", "supplies", "bodies"}} over every definition of the module.
 
     The PDK models define a cell once per `ifdef USE_POWER_PINS` branch: with the
     power pins as ports, and without them as supply0/supply1 nets. Both branches
     are read as text, so a port is a supply port only when the model itself
-    declares that name a supply."""
-    modules: Dict[str, Tuple[set, set]] = {}
+    declares that name a supply. "bodies" keeps each definition's statements
+    other than port and net declarations."""
+    modules: Dict[str, dict] = {}
     for text in model_sources.values():
         for match in _MODULE_BLOCK_RE.finditer(_COMMENT_RE.sub(" ", text)):
             name, header, body = match.group(1).lstrip("\\"), match.group(3), match.group(4)
-            ports, supplies = modules.setdefault(name, (set(), set()))
+            entry = modules.setdefault(name, {"ports": set(), "supplies": set(), "bodies": []})
             for item in (header or "").split(","):
                 words = re.findall(r"\\\S+|[A-Za-z_][\w$]*", re.sub(r"\[[^\]]*\]", " ", item))
                 if words:
-                    ports.add(words[-1].lstrip("\\"))
+                    entry["ports"].add(words[-1].lstrip("\\"))
             for declared in _SUPPLY_DECL_RE.findall(body):
-                supplies.update(name.strip().lstrip("\\") for name in declared.split(",") if name.strip())
+                entry["supplies"].update(n.strip().lstrip("\\") for n in declared.split(",") if n.strip())
+            rest = re.sub(r"(?m)^\s*`.*$", " ", _DECLARATION_RE.sub(" ", body))
+            entry["bodies"].append(rest.strip())
     return modules
 
 
-def simulation_netlist(netlist_text: str, model_sources: Dict[str, str]) -> Tuple[str, Dict[str, int]]:
-    """The powered netlist for simulation, without instances whose cell model
-    has only supply ports (fill, decap, tap: nothing but the rails to connect).
+def _empty_model(name: str, models: Dict[str, dict], seen=()) -> bool:
+    """True when every definition of the cell does nothing: no assign, primitive,
+    behaviour or timing, only instances of cells that are themselves empty."""
+    from sdf_gate_sim import _INSTANCE_STMT_RE
 
-    Decided from the resolved model text: a cell stays when any of its ports is
-    not declared a supply by the model (a diode's DIODE, a tie cell's HI/LO, a
-    pad's signals, a rail-joining slice). Returns the text and the left-out
-    instance count per cell type. An empty netlist, a cell with no model or a
-    model with no port list is refused."""
+    if name not in models or name in seen:
+        return False
+    for body in models[name]["bodies"]:
+        rest = body
+        for match in _INSTANCE_STMT_RE.finditer(body):
+            if not _empty_model(match.group(1), models, (*seen, name)):
+                return False
+            rest = rest.replace(match.group(0), " ", 1)
+        if rest.strip():
+            return False
+    return True
+
+
+def simulation_netlist(netlist_text: str, model_sources: Dict[str, str]) -> Tuple[str, Dict[str, int]]:
+    """The powered netlist for simulation, without instances of cells that only
+    connect rails and do nothing (fill, decap, tap).
+
+    Decided from the resolved model text: a cell is left out only when every
+    port of every definition is declared a supply (supply0/supply1) by the model
+    AND every definition's body is empty (`_empty_model`). A diode's DIODE, a tie
+    cell's HI/LO, a pad's signals or a rail-joining slice's assign keep the cell.
+    Returns the text and the left-out instance count per cell type. An empty
+    netlist, a cell with no model or a model with no port list is refused."""
     from sdf_gate_sim import _INSTANCE_STMT_RE, _MODULE_RE, _VERILOG_NON_CELL_WORDS
 
     if not (netlist_text or "").strip() or not _MODULE_RE.search(netlist_text):
@@ -283,16 +316,38 @@ def simulation_netlist(netlist_text: str, model_sources: Dict[str, str]) -> Tupl
         if master not in supply_only:
             if master not in models:
                 raise ValueError(f"The powered netlist instantiates {master}, which no resolved cell model defines.")
-            ports, supplies = models[master]
-            if not ports:
+            if not models[master]["ports"]:
                 raise ValueError(f"The cell model of {master} has no port list.")
-            supply_only[master] = ports <= supplies
+            supply_only[master] = (models[master]["ports"] <= models[master]["supplies"]
+                                   and _empty_model(master, models))
         if supply_only[master]:
             keep_spans.append(netlist_text[cursor:match.start()])
             cursor = match.end()
             dropped[master] = dropped.get(master, 0) + 1
     keep_spans.append(netlist_text[cursor:])
     return "".join(keep_spans), dict(sorted(dropped.items()))
+
+
+def check_sdf_netlist(simulated_text: str, sdf_netlist_text: str, model_sources: Dict[str, str]) -> None:
+    """Refuse when the simulated powered netlist is not the netlist the SDF was
+    written for: every instance of the SDF's netlist must be simulated with the
+    same cell, and an instance only the powered view has must be a cell whose
+    model is empty (e.g. a corner pad), so the SDF had nothing to annotate on it."""
+    from sdf_gate_sim import _instances
+
+    simulated, annotated = _instances(simulated_text), _instances(sdf_netlist_text)
+    if not annotated:
+        raise ValueError("The netlist the SDF was written for has no instances.")
+    models = _model_ports(model_sources)
+    missing = sorted(name for name in annotated if name not in simulated)
+    changed = sorted(name for name in annotated if name in simulated and simulated[name][0] != annotated[name][0])
+    extra = sorted(name for name, (master, _) in simulated.items()
+                   if name not in annotated and not _empty_model(master, models))
+    if missing or changed or extra:
+        raise ValueError("The powered netlist does not match the netlist its SDF was written for: "
+                         f"missing {missing[:5]}{'...' if len(missing) > 5 else ''} ({len(missing)}), "
+                         f"different cell {changed[:5]} ({len(changed)}), "
+                         f"extra active {extra[:5]} ({len(extra)}).")
 
 
 #: Run-time argument that carries the IO supply rise time (whole ns) into the

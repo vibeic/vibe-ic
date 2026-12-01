@@ -1505,7 +1505,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         # supplies and their documented power-up order (pad_ring_power_up.CONVENTION).
         from pad_ring_power_up import gls_plan, validate_wiring
         try:
-            power_up = gls_plan(project)
+            power_up = gls_plan(project, design=top)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return commands.result(detail=f"The pad-ring power-up record cannot be read: {exc}")
         if power_up is not None:
@@ -1516,7 +1516,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                                        "phase needs the native powered netlist (State pnl).")
             netlist = state["pnl"]
     text = Path(netlist).read_text()
-    if arm.owns_timing:
+    if power_up is not None:
+        # Only where the power-up phase is used; every other run reads main's inputs.
         try:
             validate_wiring(power_up, text)
         except ValueError as exc:
@@ -1545,7 +1546,10 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             # Cells whose model has only supply ports (fill, decap, tap) carry no
             # signal; the simulation copy leaves them out (pad_ring_power_up).
             reduced, supply_only_left_out = simulation_netlist(text, model_sources)
-        except ValueError as exc:
+            # The SDF was written for the State netlist (nl); simulate only a powered view that matches it.
+            from pad_ring_power_up import check_sdf_netlist
+            check_sdf_netlist(reduced, Path(state["nl"]).read_text(), model_sources)
+        except (OSError, ValueError) as exc:
             return commands.result(detail=str(exc))
         if supply_only_left_out:
             simulated = directory / ("powered_simulation_" + Path(simulated).name)
