@@ -910,14 +910,14 @@ TIMED_REPLAY_OPTION = "VIBEIC_STEP98_TIMED_REPLAY"
 
 
 def _serial_timed_replay(project, directory, *, state, config):
-    """Each serial STIL at every SDF corner. Default on a full-scan design whose patterns the
-    parallel scan-load bench applies to (convention flow/rtl_conventions.json#step98_timed_replay):
-    the serial program's opening part (chain test, first load, capture and unload) replayed whole
-    with SDF, plus a parallel scan-load timed replay of every pattern's last shift edge, scan-enable
-    fall, launch and capture. `VIBEIC_STEP98_TIMED_REPLAY=whole` asks for the whole serial program;
-    it is also the fallback whenever the split does not apply or its parallel compares do not all
-    match. The zero-delay serial replay of the whole program is the fault grade's fault-free control
-    (counted by _final_patterns)."""
+    """Each serial STIL at every SDF corner. The stuck-at program is replayed whole, as before. The
+    transition (at-speed) program of a full-scan design, by default (convention
+    flow/rtl_conventions.json#step98_timed_replay): the serial program's opening part (chain test,
+    first load, capture and unload) replayed whole with SDF, plus a parallel scan-load timed replay of
+    every pattern's last shift edge, scan-enable fall, launch and capture. `VIBEIC_STEP98_TIMED_REPLAY=
+    whole` asks for the whole serial program; it is also the fallback whenever the split does not
+    apply, fails in any way, or does not give a PASS or FAIL at every corner. The zero-delay serial
+    replay of the whole program is the fault grade's fault-free control (counted by _final_patterns)."""
     import serial_scan_stil
     from atpg_pattern_replay import _context
     from librelane.steps import StepException
@@ -938,13 +938,18 @@ def _serial_timed_replay(project, directory, *, state, config):
     for model, path in expanded:
         target = path.parent.parent / ("timed_replay_" + model)
         mode, why = "whole_serial", ("asked by " + TIMED_REPLAY_OPTION + "=whole" if whole_asked
+                                     else "the stuck-at program is replayed whole" if model == "stuck_at"
                                      else "no documented scan-enable shift level" if scan is None else "")
         result = None
-        try:
-            if not whole_asked and scan is not None:
+        if not whole_asked and scan is not None and model == "transition":
+            # The split has its own guard: any failure falls back to the whole serial replay below.
+            try:
                 result, why = _split_timed_replay(project, target, path, model, scan, state=state, config=config,
                                                   context=_context(project, state, config))
-                mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+            except Exception as exc:
+                result, why = None, f"split timed replay failed ({type(exc).__name__}: {exc})"
+            mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+        try:
             if result is None:
                 result = serial_scan_stil.timed_replay(project, target, path, state=state, config=config,
                                                        context=_context(project, state, config),
@@ -986,6 +991,10 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
     total = len(program["cycles"])
     if cut >= total:
         return None, "the opening part is the whole program (one capture)"
+    seen = {_cycle_timing(cycle) for cycle in program["cycles"][:cut]}
+    unseen = next((index for index in range(cut, total) if _cycle_timing(program["cycles"][index]) not in seen), None)
+    if unseen is not None:
+        return None, f"cycle {unseen} has a period or event timing the opening part does not have"
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     opening_path = directory / "opening" / "native_stil_expanded.json"
@@ -1026,8 +1035,14 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
         return None, "parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused)
     opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
                                             config=config, context=context, dump_activity=model == "stuck_at")
-    rows = [*({**row, "name": row["name"] + " opening part"} for row in opening.get("native_steps") or []),
-            *(row for row, _ in controls)]
+    opening_rows = opening.get("native_steps") or []
+    if sorted(str(row.get("corner")) for row in opening_rows) != sorted(map(str, sdfs)):
+        return None, "the opening part was not replayed at every corner: " + str(opening.get("detail", ""))
+    rows = [*({**row, "name": row["name"] + " opening part"} for row in opening_rows), *(row for row, _ in controls)]
+    undecided = [(row["name"], row.get("corner")) for row in rows if row["status"] not in ("PASS", "FAIL")]
+    if undecided:
+        # A result that is neither PASS nor FAIL somewhere is less than the whole replay gives.
+        return None, f"no PASS or FAIL at {undecided}"
     patterns = controls[0][0].get("patterns")
     metrics = {}
     if rows and (any(row["status"] == "FAIL" for row in rows) or all(row["status"] == "PASS" for row in rows)):
@@ -1046,12 +1061,26 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
               "compared at the scan cells). Not replayed with timing: the shift cycles of every later load and unload "
               "and their scan-out strobes at the pad, scan enable rising back into shift, and the transition from the "
               "real pre-shift state into the last shift edge (the parallel load sets the scan inputs across that "
-              "edge); the whole program is replayed without delays by the fault grade's fault-free control. "
+              "edge); the whole program is replayed without delays by the fault grade's fault-free control. Every "
+              "cycle after the opening part has a period and event timing the opening part replays. Scan-mode power "
+              "and IR come from the stuck-at program's whole timed replay, not from this split. "
               + opening.get("detail", "") + " Parallel capture replay: "
               + ", ".join(f"{row['corner']} {row['status']} ({row.get('checks')} compares, "
                           f"{row.get('timing_violations', 0)} violations)" for row, _ in controls) + ".")
     return {"metrics": metrics, "native_steps": rows, "detail": detail,
             "reports": [*opening.get("reports", []), *(row.get("log") for row, _ in controls if row.get("log"))]}, ""
+
+
+def _cycle_timing(cycle):
+    """A cycle's timing, whatever its data: its period and each pin's event times by kind (drive,
+    compare, no compare). Statements without pins keep their own keys."""
+    if "pins" not in cycle:
+        return ("statement", tuple(sorted(cycle)))
+    kinds = {"D": "drive", "U": "drive", "N": "drive", "Z": "drive", "P": "drive",
+             "L": "compare", "H": "compare", "T": "compare", "X": "none"}
+    return (str(cycle.get("period")), tuple(sorted(
+        (pin["name"], kinds.get(event["event"], event["event"]), str(event["time"]))
+        for pin in cycle["pins"] for event in pin["events"])))
 
 
 def _parallel_capture_control(job):

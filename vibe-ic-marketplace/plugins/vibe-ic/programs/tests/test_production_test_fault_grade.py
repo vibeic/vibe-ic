@@ -1841,7 +1841,9 @@ def test_parallel_control_only_replays_every_capture_and_refuses_a_mismatch(tmp_
     control = report["parallel_control"]
     if wrong is None:
         assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", report
-        assert control["patterns"] == len(loads) and control["checks"] > 0
+        # per pattern: so and y strobed in the setup and capture cycles and before the next shift edge (6), and the
+        # first scan cell's captured value compared at the cell (the last cell's first unload is the window strobe)
+        assert control["patterns"] == len(loads) and control["checks"] == 7 * len(loads)
         assert control["timing_violation_lines"] == []
     else:
         # a wrong expected unload value in a later pattern: the control does not match, so the caller falls back
@@ -1873,12 +1875,26 @@ def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_aske
     monkeypatch.setattr(flow_atpg, "_split_timed_replay", split)
     monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
     metrics, steps, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
-    assert calls == [("split", "timed_replay_stuck_at"), ("split", "timed_replay_transition"),
+    # the stuck-at program stays whole; the transition program is split, here refused -> whole
+    assert calls == [("whole", "timed_replay_stuck_at"), ("split", "timed_replay_transition"),
                      ("whole", "timed_replay_transition")]
-    assert metrics["stil_timed_replay_stuck_at_mode"] == "opening_serial_plus_parallel_capture"
-    assert metrics["stil_timed_replay_transition_mode"] == "whole_serial"
-    assert metrics["stil_timed_replay_errors"] == 1 and metrics["stil_timed_replay_stuck_at_opening_cycles"] == 9
-    assert "refused" in detail
+    assert metrics["stil_timed_replay_stuck_at_mode"] == metrics["stil_timed_replay_transition_mode"] == "whole_serial"
+    assert "refused" in detail and "stuck-at program is replayed whole" in detail
+    # a split that raises anything falls back to the whole replay, never to less
+    calls.clear()
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay",
+                        lambda *a, **k: (_ for _ in ()).throw(KeyError("liberty")))
+    metrics, _, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert calls == [("whole", "timed_replay_stuck_at"), ("whole", "timed_replay_transition")]
+    assert "split timed replay failed (KeyError" in detail
+    # an accepted split
+    calls.clear()
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay", lambda project, target, path, model, scan, **kw: (
+        {"metrics": {"stil_timed_replay_errors": 1, "stil_timed_replay_opening_cycles": 9},
+         "native_steps": [{"name": "Icarus.ParallelCaptureReplay", "status": "FAIL"}], "detail": "split"}, ""))
+    metrics, _, _ = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert metrics["stil_timed_replay_transition_mode"] == "opening_serial_plus_parallel_capture"
+    assert metrics["stil_timed_replay_errors"] == 1 and metrics["stil_timed_replay_transition_opening_cycles"] == 9
     calls.clear()
     monkeypatch.setenv(flow_atpg.TIMED_REPLAY_OPTION, "whole")
     metrics, _, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
@@ -1899,3 +1915,94 @@ def test_split_replay_counts_the_whole_program_zero_delay_control(fault_free, ex
     flow_atpg._good_machine_errors(whole, {"stil_timed_replay_errors": 0, "stil_timed_replay_stuck_at_mode": "whole_serial"},
                                    [{"status": "PASS"}])
     assert whole["final_pattern_good_machine_errors"] == 0          # today's path unchanged
+
+
+def _split_project(tmp_path, monkeypatch, native, controls, opening_rows):
+    """_split_timed_replay with its native tools replaced: `controls` are the per-corner rows/reports."""
+    import concurrent.futures
+    import flow_native_verification
+    import sdf_gate_sim
+    import serial_scan_stil
+    path = tmp_path / "program.json"
+    path.write_text(json.dumps(native))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(sdf_gate_sim, "corner_mtm", lambda corner: "typ")
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(flow_atpg, "_pad_binding_project", lambda simulated, config: None)
+
+    class Inline:
+        def __init__(self, max_workers=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, jobs):
+            return [controls[job[1]] for job in jobs]
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Inline)
+    monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda *a, **k: {
+        "metrics": {"stil_timed_replay_errors": 0, "sdf_delays_applied": 5}, "native_steps": opening_rows, "detail": "o"})
+    return flow_atpg._split_timed_replay(tmp_path, tmp_path / "out", path, "transition",
+                                         {"controls": PAR_CONTROLS, "shift_value": 1},
+                                         state={"nl": str(netlist), "sdf": {"c1": "a.sdf", "c2": "b.sdf"}},
+                                         config={"DESIGN_NAME": "chip"}, context=None)
+
+
+def _control_row(corner, status="PASS", violations=0):
+    return ({"name": "Icarus.ParallelCaptureReplay", "corner": corner, "status": status, "checks": 10, "patterns": 2,
+             "timing_violations": violations, "sdf_errors": 0, "fatal": 0, "sdf_delays_applied": 3},
+            {"status": "PASS"})
+
+
+@pytest.mark.parametrize("case", ["clean", "violation", "refused corner", "opening corner missing",
+                                  "undecided corner", "late timing unseen"])
+def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
+    native = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)])
+    controls = {corner: _control_row(corner) for corner in ("c1", "c2")}
+    opening = [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in ("c1", "c2")]
+    if case == "violation":
+        controls["c2"] = _control_row("c2", "FAIL", violations=3)
+    elif case == "refused corner":
+        controls["c2"] = ({"name": "Icarus.ParallelCaptureReplay", "corner": "c2", "status": "NOT_MEASURED",
+                           "detail": "does not match every compare"}, {"status": "NOT_MEASURED"})
+    elif case == "opening corner missing":
+        opening = opening[:1]
+    elif case == "undecided corner":
+        controls["c1"] = _control_row("c1", "NOT_MEASURED")
+    elif case == "late timing unseen":
+        native["cycles"][-1]["period"] = "'20ns'"         # a faster table after the opening part
+    result, why = _split_project(tmp_path, monkeypatch, native, controls, opening)
+    if case in ("clean", "violation"):
+        assert why == "" and result["metrics"]["stil_timed_replay_errors"] == (3 if case == "violation" else 0)
+        assert [row["status"] for row in result["native_steps"]].count("FAIL") == (case == "violation")
+        assert "Not replayed with timing" in result["detail"] and "stuck-at program's whole timed replay" in result["detail"]
+    else:
+        assert result is None and why, why
+        expected = {"refused corner": "refused", "opening corner missing": "not replayed at every corner",
+                    "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part"}[case]
+        assert expected in why
+
+
+@pytest.mark.parametrize("case", ["pass", "violation", "no delays", "refused"])
+def test_parallel_capture_control_row(monkeypatch, tmp_path, case):
+    control = {"mode": "parallel_scan_load", "patterns": 2, "checks": 12, "sdf_delays_applied": 4,
+               "sdf_nonzero_delays": 0 if case == "no delays" else 4, "sdf_errors": 0, "fatal": 0,
+               "timing_violation_lines": ["Timing violation: $setup at 5 (module units), scope=tb.dut.u"] if case == "violation" else []}
+    monkeypatch.setattr(grader, "grade", lambda *a, **k: {
+        "status": "NOT_MEASURED" if case == "refused" else "PASS", "parallel_control": control,
+        "detail": "does not match every compare"})
+    row, report = flow_atpg._parallel_capture_control(
+        (0, "c1", "a.sdf", "typ", tmp_path / "chip.v", [], tmp_path / "p.json", tmp_path / "w", {}, {}, tmp_path,
+         "nl", "chip", None))
+    expected = {"pass": "PASS", "violation": "FAIL", "no delays": "NOT_MEASURED", "refused": "NOT_MEASURED"}[case]
+    assert row["status"] == expected and report["status"] == ("NOT_MEASURED" if case == "refused" else "PASS")
+    if case == "violation":
+        assert row["timing_violations"] == 1
