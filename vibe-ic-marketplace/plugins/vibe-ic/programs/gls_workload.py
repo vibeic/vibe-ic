@@ -307,7 +307,8 @@ def run(project, directory, tool, commands, *, state, config):
             'reason': 'Native case verdicts do not measure executed comparison population.'},
         'native_steps': rows, 'not_run_arms': not_run}, indent=2) + '\n')
     metrics = {key: value for key, value in timing_result['metrics'].items()
-               if key in {'sdf_delays_applied', 'sdf_annotation_errors'}}
+               if key in {'sdf_delays_applied', 'sdf_annotation_errors', 'power_up_supply_tied_enable_pads',
+                           'power_up_supply_only_instances_not_simulated'}}
     counts = [result['metrics'].get('gls_failures') for result in measured]
     if all(count is not None for count in counts) or any(count for count in counts if count is not None):
         metrics.update(dict.fromkeys({'gls_failures', 'final_gls_function_timing_errors',
@@ -337,7 +338,8 @@ def run(project, directory, tool, commands, *, state, config):
     import gls_synchronizer_convention as first_stage
     relieved, disclosed = first_stage.row_disclosure(rows)
     combined['metrics'].update(relieved)
-    combined['detail'] = disclosed + combined['detail']
+    # The timing arm's power-up phase (pad_ring_power_up) stays named in the row detail.
+    combined['detail'] = timing_result.get('power_up_detail', '') + disclosed + combined['detail']
     from sdf_gate_sim import clamped_limit_disclosure
     clamped, clamped_detail = clamped_limit_disclosure(rows)
     combined['metrics'].update(clamped)

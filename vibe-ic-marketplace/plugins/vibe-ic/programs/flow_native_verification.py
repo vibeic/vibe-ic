@@ -1499,7 +1499,29 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     absent = [name for name in executables if not shutil.which(name)]
     if absent:
         return commands.result(detail="GLS executables are unavailable: " + ", ".join(absent))
+    power_up, power_up_hold = None, None
+    if arm.owns_timing:
+        # A pad ring whose IO enables are tied to the IO supply is simulated with its
+        # supplies and their documented power-up order (pad_ring_power_up.CONVENTION).
+        from pad_ring_power_up import gls_plan, validate_wiring
+        try:
+            power_up = gls_plan(project, design=top)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return commands.result(detail=f"The pad-ring power-up record cannot be read: {exc}")
+        if power_up is not None:
+            if power_up.get("refused"):
+                return commands.result(detail=power_up["refused"])
+            if not state.get("pnl") or not Path(state["pnl"]).is_file():
+                return commands.result(detail="The pad ring ties its IO enables to the IO supply; its power-up "
+                                       "phase needs the native powered netlist (State pnl).")
+            netlist = state["pnl"]
     text = Path(netlist).read_text()
+    if power_up is not None:
+        # Only where the power-up phase is used; every other run reads main's inputs.
+        try:
+            validate_wiring(power_up, text)
+        except ValueError as exc:
+            return commands.result(detail=str(exc))
     declared = [Path(path) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
                 for path in config.get(key) or []]
     if any(not path.is_file() for path in declared):
@@ -1507,12 +1529,37 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     # The STA identity stays the parent's native netlist; simulation also
     # elaborates each macro's own final netlist below its parent instance.
     simulated, macro_instances = hierarchy_netlist(directory, netlist, text, config)
+    if power_up is not None and macro_instances:
+        return commands.result(detail="The pad-ring power-up phase runs the powered netlist; hard macros "
+                               f"{sorted(macro_instances)} have no powered view here.")
     text = simulated.read_text()
     used = native.netlist_used_cells(text)
     closure = native.verilog_model_closure(declared, used)
     signal_netlist, signal_text, physical = Path(simulated), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
+    supply_only_left_out = {}
+    if power_up is not None:
+        from pad_ring_power_up import model_hold_ns, simulation_netlist
+        try:
+            power_up_hold = model_hold_ns(model_sources)
+            # Cells whose model has only supply ports (fill, decap, tap) carry no
+            # signal; the simulation copy leaves them out (pad_ring_power_up).
+            reduced, supply_only_left_out = simulation_netlist(text, model_sources)
+            # The SDF was written for the State netlist (nl); simulate only a powered view that matches it.
+            from pad_ring_power_up import check_sdf_netlist
+            check_sdf_netlist(reduced, Path(state["nl"]).read_text(), model_sources)
+        except (OSError, ValueError) as exc:
+            return commands.result(detail=str(exc))
+        if supply_only_left_out:
+            simulated = directory / ("powered_simulation_" + Path(simulated).name)
+            simulated.write_text(reduced)
+            text = reduced
+            used = native.netlist_used_cells(text)
+            closure = native.verilog_model_closure(declared, used)
+            signal_netlist, signal_text = Path(simulated), text
+            model_sources = {path: Path(path).read_text() for path in closure["files"]}
+            model_text = "\n".join(model_sources.values())
     split_corners, unreadable_sdfs, required_timing_checks = {}, {}, {}
     if arm.owns_timing:
         bound_sdfs = {}
@@ -1594,6 +1641,18 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 raise
         return future.result()
 
+    def power_up_plusarg(row):
+        from pad_ring_power_up import plusarg
+        return plusarg(row["power_up"]["io_supply_rise_ns"])
+
+    def bind_power_up(instance, bench_text, sdf):
+        from pad_ring_power_up import bind, io_rise_ns
+        hold, where = power_up_hold
+        t_io = io_rise_ns(hold, Path(sdf).read_text(), power_up["pads"], design=top)
+        bench_text, record = bind(bench_text, top, instance, power_up, t_io)
+        record.update(model_hold_ns=hold, model_check=where, io_supply_rise_ns=t_io)
+        return bench_text, record
+
     def prepare_case(corner, sdf, bench, index):
         mtm_spec = native.corner_mtm(corner)
         split_checks = split_corners.get(corner)
@@ -1622,6 +1681,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
+        if power_up is not None:
+            flags.append("-DUSE_POWER_PINS")
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
@@ -1655,6 +1716,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             declarations = []
             from gls_workload import interface_only
             interface = compiled_simulator and interface_only(bench, {port.name for port in ports})
+            supplies = set(power_up["ground_ports"] + power_up["core_supply_ports"]
+                           + power_up["io_supply_ports"]) if power_up is not None else set()
+            ports = [port for port in ports if port.name not in supplies]
             for port in ports:
                 kind = ("reg" if port.name in driver_inputs else
                         {"input": "wire", "output": "wire", "inout": "tri"}[port.direction])
@@ -1667,6 +1731,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             try:
                 wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
                     wrapper, top, "dut", driver_inputs, signal_text)
+                if power_up is not None:
+                    wrapper, row["power_up"] = bind_power_up("dut", wrapper, sdf)
             except (OSError, ValueError, KeyError) as exc:
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)
@@ -1733,7 +1799,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 + ("" if compiled_simulator else "SIM_ARGS += -i\n")
                 + ("" if not arm.owns_timing else "COCOTB_PLUSARGS += -sdf-info "
                    + shlex.quote(f"+FLOW_SDF={sdf}").replace("$", "$$")
-                   + f" +FLOW_SDF_MTM={mtm_spec}\n")
+                   + f" +FLOW_SDF_MTM={mtm_spec}"
+                   + (" " + power_up_plusarg(row) if row.get("power_up") else "") + "\n")
                 + "SIM_BUILD = build\nCOCOTB_RESULTS_FILE = results.xml\n"
                 f"export PYTHONPATH := {str(work).replace('$', '$$')}:{str(bench.parent).replace('$', '$$')}:$(PYTHONPATH)\n"
                 "include $(shell cocotb-config --makefiles)/Makefile.sim\n"
@@ -2026,6 +2093,12 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             if not module or not instance:
                 row["detail"] = "The testbench does not instantiate the native netlist top."
                 return lambda: (row, reports, commands)
+            if power_up is not None:
+                try:
+                    tb_text, row["power_up"] = bind_power_up(instance, tb_text, sdf)
+                except (OSError, ValueError) as exc:
+                    row["detail"] = str(exc)
+                    return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
             deck_text = tb_text  # the case as compiled, before the observation-only dump probe
             taken = []
@@ -2097,6 +2170,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         return None, True, None, None, None, None
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])
+                if row.get("power_up") and not compiled_simulator:
+                    invocation.append(power_up_plusarg(row))
                 first_stages, first_stage_list = {}, None
                 if arm.owns_timing and not compiled_simulator and instance:
                     import gls_synchronizer_convention as first_stage
@@ -2342,5 +2417,19 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         result["detail"] += clamped_detail
     if compiled_simulator:
         result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
+    if power_up is not None and not compiled_simulator:
+        timed = [row["power_up"] for row in rows if row.get("power_up")]
+        from pad_ring_power_up import citation
+        result["power_up_detail"] = (f"Power-up phase ({power_up['convention']}): powered netlist; "
+            f"ground {power_up['ground_ports']} and core supply {power_up['core_supply_ports']} from 0 ns, IO supply "
+            f"{power_up['io_supply_ports']} from {sorted({r['io_supply_rise_ns'] for r in timed})} ns "
+            f"(model hold {power_up_hold[0]} ns at {power_up_hold[1]} plus the largest SDF delay into "
+            f"{len(power_up['pads'])} pads' ENABLE_VDDIO); pads are X until the IO supply is valid. "
+            + (f"{sum(supply_only_left_out.values())} instances whose cell model has only supply ports "
+               f"{supply_only_left_out} are not simulated. " if supply_only_left_out else "")
+            + citation(power_up) + " ")
+        result["detail"] = result["power_up_detail"] + result["detail"]
+        result["metrics"]["power_up_supply_tied_enable_pads"] = len(power_up["pads"])
+        result["metrics"]["power_up_supply_only_instances_not_simulated"] = sum(supply_only_left_out.values())
     result["detail"] += left_out_detail(left_out)
     return result
