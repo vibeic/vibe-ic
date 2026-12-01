@@ -2117,7 +2117,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
     mismatch of the whole tester program, so its detections are added; the fault list and its
-    denominator stay the same and no fault is counted twice.
+    denominator stay the same and no fault is counted twice. When the shift cone applies, only the
+    faults inside it are re-graded (`regraded`); one outside it can only be caught at a capture.
 
     What neither run detected and lies in the shift cone (shift_cone) has not been graded on the
     whole serial program: `not_graded_faults`, counted in `not_graded_on_serial_program`. A fault
@@ -2161,7 +2162,14 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
             except (ValueError, KeyError) as exc:
                 why = f"shift cone not traced: {exc}"
             del native
-            sub = grade(netlist, top, models, prefix, directory, fault_subset=left, **options)
+            # Outside the cone a fault can only be caught at a capture, which the parallel grade replays
+            # for every pattern: only the faults inside are re-graded on the opening part.
+            names = {fault: name for name, fault in ids.items()}
+            targets = left if cone is None or whole else [
+                fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
+            record["regraded"] = len(targets)
+            sub = (grade(netlist, top, models, prefix, directory, fault_subset=targets, **options) if targets else
+                   {"status": "PASS", "classes": {"detected": []}})
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
         record["status"] = sub.get("status")

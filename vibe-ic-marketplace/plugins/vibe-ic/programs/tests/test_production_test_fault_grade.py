@@ -1672,8 +1672,12 @@ def test_only_faults_a_shift_can_reveal_stay_not_graded(tmp_path, monkeypatch, m
     names = [f"{site} {end}" for site in sites for end in suffix]
     report = {"model": model, "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
               "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
-    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
-        "status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}})
+    subsets = []
+
+    def grade(*args, **kwargs):
+        subsets.append(kwargs["fault_subset"])
+        return {"status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}}
+    monkeypatch.setattr(grader, "grade", grade)
     out = grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "chip.json", tmp_path / "w",
                                        {"controls": PAR_CONTROLS, "shift_value": 1}, logic=CONE_LOGIC, model=model,
                                        delay_ps=delay)
@@ -1682,6 +1686,8 @@ def test_only_faults_a_shift_can_reveal_stay_not_graded(tmp_path, monkeypatch, m
         if coned else sorted(names)
     assert out["not_graded_faults"] == expected and out["not_graded_on_serial_program"] == len(expected)
     assert ("transition delay is not shorter" in out["serial_prefix_regrade"]["not_graded_why"]) is (not coned)
+    # only the faults a shift can reveal go to the serial opening part; without the cone rule, all of them
+    assert sorted(names[fault] for fault in subsets[0]) == expected and out["serial_prefix_regrade"]["regraded"] == len(expected)
     # one capture: the prefix is the whole program, nothing is left ungraded
     one = _par_program()
     one["cycles"] = one["cycles"][:7]

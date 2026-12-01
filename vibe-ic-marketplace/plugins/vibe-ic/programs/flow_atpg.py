@@ -1550,10 +1550,15 @@ def _serial_prefix_note(report, prefix, metrics):
     left = report["not_graded_on_serial_program"]
     metrics[prefix + "serial_prefix_detected"] = record["detected"]
     metrics[prefix + "not_graded_on_serial_program"] = left
+    metrics[prefix + "serial_prefix_regraded"] = record.get("regraded", record["faults"])
     part = ("the whole serial program, which has one capture" if record.get("whole_program") else
             "the opening part of the serial program (chain test, first load, capture and unload)")
-    text = (f" The {record['faults']} faults the parallel grade left without a hard detection were re-graded on "
-            f"{part}, {record.get('cycles')} cycles, each to its first hard mismatch: {record['detected']} detected "
+    regraded = record.get("regraded", record["faults"])
+    text = (f" Of the {record['faults']} faults the parallel grade left without a hard detection, {regraded}"
+            + (" (those inside the shift cone; the others can only be caught at a capture, which the parallel grade "
+               "replays for every pattern)" if regraded != record["faults"] else "")
+            + f" were re-graded on {part}, {record.get('cycles')} cycles, each to its first hard mismatch: "
+              f"{record['detected']} detected "
             "and added" + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS"
                            else "") + ".")
     if left:
