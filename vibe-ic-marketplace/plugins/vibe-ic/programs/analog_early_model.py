@@ -20,31 +20,37 @@ malformed limit, reference unit differing from the declared unit, or an absent
 or non-finite value: NOT_MEASURED. No limit is supplied here.
 
 A declaration that carries any of the fields below is an extended declaration;
-one without them takes the path above unchanged.
+one without them takes the path above (it may not contradict a model value the
+flow itself computes).
 
     {"source": {"model": "<what the model is>", "version": "<its version>", ...},
      "model_role": "predictive" | "descriptive",
      "reference": "<project-relative JSON>" | {"native_study_field": "<field>"},
      "not_predicted": {block: {name: "<why the model does not predict it>"}},
      "limits": {...}, "units": {...},
-     "limit_basis": "<derivation of the tolerance>", "limit_date": "YYYY-MM-DD"}
-  or {"required": false, "reason": "...", "decided_by": "...", "date": "YYYY-MM-DD"}
+     "limit_basis": "<derivation of the tolerance>", "limit_date": "YYYY-MM-DD",
+     "blocks": {block: {"required": false, "reason": "...", "decided_by": "...",
+                        "date": "YYYY-MM-DD"}}}
 
-- `reference: {"native_study_field": F}` takes the model value of a point from the
-  run's own native study record (the value the flow computed for the same stimulus
-  and beside the measurement), so it cannot drift from the measured condition.
-- Source declared, `limits` absent: every predicted point is NOT_MEASURED and its
-  early-model value, native value and their difference are reported as observed.
-- `limits` are graded only for a `predictive` model with `limit_basis` and
-  `limit_date`; `not_predicted` points (each with a reason) leave the graded
-  population, and a point cannot be both predicted and not predicted.
-- `required: false` with reason, decider and date: NOT_APPLICABLE showing them.
-  It is refused (NOT_MEASURED) when the project holds a reference model: a
-  registered early-model source, a model value computed by the flow, or a model
-  cited in the design documents' sources.
+- A FLOW MODEL VALUE is a value the flow computes from the declared model and the
+  stimulus without reading the simulated outputs. The producer marks such a study
+  field with `role: MODEL_REFERENCE_ROLE` where it writes it; nothing else in a run
+  record is one. `reference: {"native_study_field": F}` may name only such a field.
+- A flow model value is always the model value of its point. A declaration can add
+  the tolerance and other points; it cannot list such a point as not predicted,
+  give it another value, or declare its block needs no model.
+- Source known (declared, or registered by the topology step), `limits` absent:
+  every predicted point is NOT_MEASURED and its early-model value, native value
+  and their difference are reported as observed.
+- `limits` are graded only for a `predictive` model (the declarer's statement,
+  shown as declared) with `limit_basis` and a `limit_date` not in the future;
+  `not_predicted` points, each with a reason, leave the graded population.
+- `blocks.<block>.required: false` with reason, decider and date: that block reads
+  NOT_APPLICABLE showing them, unless the flow holds a model for it.
+- The check always returns a row: a declaration that grades and predicts nothing
+  is NOT_MEASURED.
 The topology step registers the source of a block whose loop it declares
-(`register_source`); with no declaration file that registration is the declared
-source, without a tolerance. No status is added and no limit is supplied here.
+(`register_source`). No status is added and no limit is supplied here.
 """
 from __future__ import annotations
 
@@ -58,8 +64,13 @@ DECLARATION = "requirements/base_A6/early_model_correlation.json"
 METRIC = "early_model_correlation"
 ANALOG = "phase3/analog"
 REGISTRATION = "early_model_source.json"
-EXTENDED = {"source", "model_role", "not_predicted", "limit_basis", "limit_date", "required", "reason",
+EXTENDED = {"source", "model_role", "not_predicted", "limit_basis", "limit_date", "blocks", "required", "reason",
             "decided_by", "date"}
+ALLOWED = {"source", "model_role", "reference", "not_predicted", "limits", "units", "limit_basis", "limit_date", "blocks"}
+NOT_REQUIRED = {"required", "reason", "decided_by", "date"}
+#: Written by a producer on a study field it computes from the declared model and
+#: the stimulus alone. Only a field carrying it is a model value of the run record.
+MODEL_REFERENCE_ROLE = "architecture quantization reference, not a limit"
 ROLES = ("predictive", "descriptive")
 
 
@@ -149,7 +160,7 @@ def _text(value):
 
 def _date(value):
     try:
-        return _text(value) and bool(datetime.date.fromisoformat(value.strip()))
+        return _text(value) and datetime.date.fromisoformat(value.strip()) <= datetime.date.today()
     except ValueError:
         return False
 
@@ -157,19 +168,23 @@ def _date(value):
 def _points(table, leaf) -> dict:
     """{(block, name): value} of a {block: {name: value}} table whose every value satisfies `leaf`."""
     if not isinstance(table, dict) or not all(isinstance(points, dict) and points for points in table.values()):
-        raise ValueError("points must be declared per block")
+        raise ValueError("points must be declared per block, at least one per named block")
     flat = {(str(block), str(name)): value for block, points in table.items() for name, value in points.items()}
     if not all(leaf(value) for value in flat.values()):
         raise ValueError("a declared point is malformed")
     return flat
 
 
+def _names(keys) -> str:
+    return ", ".join(f"{block}.{name}" for block, name in sorted(keys))
+
+
 def register_source(block_directory, ir) -> Path | None:
     """Written by the step that declares a block's loop: the early-model source of that block.
 
     The model is the declared loop itself (its ideal difference equations), fixed
-    before any transistor-level result exists, so its role is predictive. The file
-    is removed when the block declares no loop.
+    before any transistor-level result exists. The file is removed when the block
+    declares no loop.
     """
     path = Path(block_directory) / REGISTRATION
     loop = ir.get("loop_declaration") if isinstance(ir, dict) else None
@@ -181,15 +196,13 @@ def register_source(block_directory, ir) -> Path | None:
                                 "no device, no noise, no simulator)",
                        "version": f"loop_declaration schema {loop.get('schema')}, {loop.get('family')} "
                                   f"order {loop.get('order')}",
-                       "registered_by": "topology step, with the loop declaration"},
-            "model_role": "predictive",
-            "reference": {"native_study_field": "ideal_quantization_bound"}}
+                       "registered_by": "topology step, with the loop declaration"}}
     path.write_text(json.dumps(body, indent=2) + "\n")
     return path
 
 
-def registered_sources(project, metrics) -> dict | None:
-    """The early-model declaration formed by the native blocks' registered sources, or None."""
+def registered_sources(project, metrics) -> dict:
+    """{block: source} the topology step registered for the native blocks."""
     found = {}
     for block in sorted(metrics or {}):
         path = Path(project) / ANALOG / str(block) / REGISTRATION
@@ -197,174 +210,253 @@ def registered_sources(project, metrics) -> dict | None:
             body = json.loads(path.read_text()) if path.is_file() else None
         except (OSError, ValueError):
             body = None
-        if isinstance(body, dict) and isinstance(body.get("source"), dict):
-            found[str(block)] = body
-    if not found:
-        return None
-    bodies = list(found.values())
-    first = {key: bodies[0].get(key) for key in ("source", "model_role", "reference")}
-    if any({key: body.get(key) for key in first} != first for body in bodies):
-        same = lambda key: all(body.get(key) == first[key] for body in bodies)
-        first = {"source": {"model": "; ".join(dict.fromkeys(str(body["source"].get("model")) for body in bodies)),
-                            "version": "; ".join(f"{block}: {body['source'].get('version')}"
-                                                 for block, body in found.items())},
-                 "model_role": first["model_role"] if same("model_role") else None,
-                 "reference": first["reference"] if same("reference") else None}
-    return {**first, "registered_blocks": sorted(found)}
+        source = body.get("source") if isinstance(body, dict) else None
+        if isinstance(source, dict) and _text(source.get("model")) and _text(source.get("version")):
+            found[str(block)] = {"model": source["model"], "version": source["version"]}
+    return found
 
 
-def _study_values(metrics, field) -> tuple[dict, dict]:
-    """Model values the flow computed beside its own measurements: ({block: {name: value}}, units)."""
+def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict]:
+    """The run record's flow model values: ({(block, name): value}, {(block, name): unit}, {block: fields}).
+
+    A study field counts only when its producer marked it MODEL_REFERENCE_ROLE.
+    A point's value is used when every marked field that gives it agrees and the
+    native point has one unit (the model value is in the unit of the measurement
+    it stands beside). `field` restricts the reading to one field name.
+    """
     native = native_points(metrics)
+    seen, fields = {}, {}
+    for block, values in (metrics or {}).items():
+        studies = values.get("native_measurement_studies") if isinstance(values, dict) else None
+        for study in studies if isinstance(studies, list) else []:
+            measured = study.get("measurements") if isinstance(study, dict) else None
+            for key, model in (study.items() if isinstance(measured, dict) else ()):
+                if (not isinstance(model, dict) or model.get("role") != MODEL_REFERENCE_ROLE
+                        or field not in (None, key)):
+                    continue
+                for name in measured:
+                    if _number(model.get(name)):
+                        seen.setdefault((str(block), str(name)), set()).add(model[name])
+                        fields.setdefault(str(block), set()).add(key)
     known, units = {}, {}
-    for block, values in (metrics or {}).items():
-        studies = values.get("native_measurement_studies") if isinstance(values, dict) else None
-        seen = {}
-        for study in studies if isinstance(studies, list) else []:
-            model, measured = (study.get(field), study.get("measurements")) if isinstance(study, dict) else (None, None)
-            if not isinstance(model, dict) or not isinstance(measured, dict):
-                continue
-            for name in measured:
-                if _number(model.get(name)):
-                    seen.setdefault(str(name), set()).add(model[name])
-        for name, numbers in seen.items():
-            native_units = {_unit(unit) for _, unit in native.get((str(block), name), [])}
-            if len(numbers) == 1 and len(native_units) == 1:
-                known.setdefault(str(block), {})[name] = next(iter(numbers))
-                units.setdefault(str(block), {})[name] = next(iter(native_units))
-    return known, units
+    for point, numbers in seen.items():
+        native_units = {_unit(unit) for _, unit in native.get(point, [])}
+        if len(numbers) == 1 and len(native_units) == 1 and next(iter(native_units)):
+            known[point], units[point] = next(iter(numbers)), next(iter(native_units))
+    return known, units, {block: sorted(names) for block, names in fields.items()}
 
 
-def reference_models_held(project, metrics) -> list[str]:
-    """Reference models the project itself holds; an owner cannot declare such a block needs none."""
-    project = Path(project)
-    held = [f"registered early-model source of {block}"
-            for block in (registered_sources(project, metrics) or {}).get("registered_blocks", [])]
-    for block, values in (metrics or {}).items():
-        studies = values.get("native_measurement_studies") if isinstance(values, dict) else None
-        for study in studies if isinstance(studies, list) else []:
-            for key, value in (study.items() if isinstance(study, dict) else ()):
-                if (key.startswith("ideal_") and isinstance(value, dict)
-                        and any(_number(number) for number in value.values())):
-                    held.append(f"{block}: the flow computes {key}")
-    for path in sorted([*project.glob("input/docs/*.md"), *project.glob("phase1/input_doc/*.txt")]):
-        try:
-            text = path.read_text(errors="replace")
-        except OSError:
-            continue
-        front = re.match(r"\s*---\n(.*?)\n---\s*\n", text, re.S)
-        block = re.search(r"(?m)^sources:\s*\n((?:[ \t]+.*\n?)+)", front.group(1)) if front else None
-        for line in block.group(1).splitlines() if block else []:
-            if re.search(r"(?i)\bmodels?\b", line):
-                held.append(f"{path.name} cites a model in its sources: {line.strip().lstrip('- ').strip()}")
-    return list(dict.fromkeys(held))
+def _marked_field(metrics, field) -> bool:
+    """`field` occurs in the run record and every occurrence carries the producer's model-reference mark."""
+    marks = [isinstance(study[field], dict) and study[field].get("role") == MODEL_REFERENCE_ROLE
+             for values in (metrics or {}).values() if isinstance(values, dict)
+             for study in (values.get("native_measurement_studies") or []) if isinstance(study, dict) and field in study]
+    return bool(marks) and all(marks)
 
 
-def _extended_rows(project, body, metrics, declaration, registered=False) -> list[dict]:
-    where = ("the registered early-model source" if registered else f"early-model declaration {DECLARATION}")
-    if "required" in body:
-        if body["required"] is not False or {"source", "reference", "limits", "not_predicted"}.intersection(body):
-            return [_not_measured(f"{where}: `required` must be false and stand without a source, reference, "
-                                  "limits or not_predicted points")]
-        if not (_text(body.get("reason")) and _text(body.get("decided_by")) and _date(body.get("date"))):
-            return [_not_measured(f"{where}: a declaration that no early model is needed must state its "
-                                  "reason, who decided it and the date (YYYY-MM-DD)")]
-        held = reference_models_held(project, metrics)
+def _nested(flat) -> dict:
+    table = {}
+    for (block, name), value in flat.items():
+        table.setdefault(block, {})[name] = value
+    return table
+
+
+def _extended_rows(project, body, metrics, declaration, registered, flow) -> list[dict]:
+    where = f"early-model declaration {DECLARATION}"
+    flow_known, flow_units, flow_fields = flow
+    native = native_points(metrics)
+    refused = lambda text, **fields: [_not_measured(f"{where}: {text}", **fields)]
+    unknown = sorted(set(body) - ALLOWED)
+    if unknown:
+        return refused("keys not accepted: " + ", ".join(unknown) + (
+            " (a block that needs no early model is declared per block under `blocks`)"
+            if NOT_REQUIRED.intersection(unknown) else ""))
+    # --- blocks the design owner declares need no early model ---
+    exempt, exempt_rows = set(), []
+    blocks = body.get("blocks", {})
+    if not isinstance(blocks, dict) or ("blocks" in body and not blocks):
+        return refused("`blocks` must name each block that needs no early model")
+    for block, entry in sorted(blocks.items()):
+        block = str(block)
+        if not isinstance(entry, dict) or set(entry) != NOT_REQUIRED or entry["required"] is not False:
+            return refused(f"blocks.{block} must be exactly required: false, reason, decided_by and date"
+                           + (f"; keys not accepted: {', '.join(sorted(set(entry) - NOT_REQUIRED))}"
+                              if isinstance(entry, dict) and set(entry) - NOT_REQUIRED else ""))
+        if not (_text(entry["reason"]) and _text(entry["decided_by"]) and _date(entry["date"])):
+            return refused(f"blocks.{block} must state its reason, who decided it and a date (YYYY-MM-DD, not in "
+                           "the future)")
+        if block not in (metrics or {}):
+            return refused(f"blocks.{block} is not a block with native nominal measurements")
+        held = ([f"the topology step registered its early-model source ({registered[block]['version']})"]
+                if block in registered else []) + [f"the run record carries the flow's model value {name}"
+                                                    for name in flow_fields.get(block, [])]
         if held:
-            return [_not_measured(f"{where} says no early model is needed, but the project holds a reference "
-                                  "model: " + "; ".join(held) + ". Declare it as the source instead.",
-                                  reference_models_held=held)]
-        return [{"metric": METRIC, "value": None, "limit": None, "status": "NOT_APPLICABLE",
-                 "reason": (f"The design owner declares this block needs no early model: {body['reason'].strip()} "
-                            f"(decided by {body['decided_by'].strip()}, {body['date'].strip()})."),
-                 "declaration": str(declaration)}]
+            return refused(f"blocks.{block} is declared to need no early model, but the project holds a reference "
+                           f"model for it: {'; '.join(held)}", reference_models_held=held)
+        named = [key for key in ("limits", "units", "not_predicted")
+                 if isinstance(body.get(key), dict) and block in body[key]]
+        if named:
+            return refused(f"blocks.{block} is declared to need no early model and is also named under "
+                           + ", ".join(named))
+        exempt.add(block)
+        exempt_rows.append({"metric": f"{METRIC}.{block}", "block": block, "value": None, "limit": None,
+                            "status": "NOT_APPLICABLE", "declaration": str(declaration),
+                            "reason": (f"The design owner declares {block} needs no early model: "
+                                       f"{entry['reason'].strip()} (decided by {entry['decided_by'].strip()}, "
+                                       f"{entry['date'].strip()}).")})
+    native = {point: rows for point, rows in native.items() if point[0] not in exempt}
+    # --- the model: declared source and/or flow model values ---
     source, role, reference = body.get("source"), body.get("model_role"), body.get("reference")
+    known, known_units, reference_path = {}, {}, None
     try:
-        if not (isinstance(source, dict) and _text(source.get("model")) and _text(source.get("version"))):
-            raise ValueError("`source` must name the model and its version")
-        if role not in ROLES:
-            raise ValueError("`model_role` must be predictive or descriptive")
-        skipped = _points(body["not_predicted"], _text) if "not_predicted" in body else {}
-        if isinstance(reference, dict):
-            if set(reference) != {"native_study_field"} or not _text(reference["native_study_field"]):
-                raise ValueError("`reference` must be a project file or {\"native_study_field\": name}")
-            known, known_units = _study_values(metrics, reference["native_study_field"])
-            reference_path = f"native study field {reference['native_study_field']}"
+        if source is None:
+            if "model_role" in body or "reference" in body:
+                raise ValueError("`model_role` and `reference` describe a declared `source`; none is declared")
         else:
-            reference_path = _inside(Path(project), reference)
-            table = json.loads(reference_path.read_text())
-            known, known_units = table["measurements"], table["units"]
-            if not isinstance(known, dict) or not isinstance(known_units, dict):
-                raise ValueError("reference must hold measurements and units per block")
+            if not (isinstance(source, dict) and _text(source.get("model")) and _text(source.get("version"))):
+                raise ValueError("`source` must name the model and its version")
+            if role not in ROLES:
+                raise ValueError("`model_role` must be predictive or descriptive")
+            if isinstance(reference, dict):
+                field = reference.get("native_study_field")
+                if set(reference) != {"native_study_field"} or not _text(field):
+                    raise ValueError("`reference` must be a project file or {\"native_study_field\": name}")
+                if not _marked_field(metrics, field):
+                    raise ValueError(f"reference field {field!r} is not a model value the flow computes without "
+                                     "reading the simulated outputs (no study record marks it as one)")
+                reference_path = f"native study field {field}"
+            else:
+                reference_path = _inside(Path(project), reference)
+                table = json.loads(reference_path.read_text())
+                values, value_units = table["measurements"], table["units"]
+                if not isinstance(values, dict) or not isinstance(value_units, dict):
+                    raise ValueError("reference must hold measurements and units per block")
+                for block, points in values.items():
+                    for name, value in (points.items() if isinstance(points, dict) else ()):
+                        unit = value_units.get(block, {}).get(name) if isinstance(value_units.get(block), dict) else None
+                        known[(str(block), str(name))], known_units[(str(block), str(name))] = value, unit
+                replaced = sorted(point for point in known if point in flow_known and known[point] != flow_known[point])
+                if replaced:
+                    raise ValueError("the reference gives another value for points whose model value the flow "
+                                     "computes: " + _names(replaced))
+        known.update(flow_known)
+        known_units.update(flow_units)
+        known = {point: value for point, value in known.items() if point[0] not in exempt}
+        skipped = _points(body["not_predicted"], _text) if "not_predicted" in body else {}
         limits, units = body.get("limits"), body.get("units")
         if limits is not None:
-            if (not isinstance(limits, dict) or not limits or not isinstance(units, dict)
-                    or not all(isinstance(points, dict) for points in limits.values())):
-                raise ValueError("limits must declare points per block")
+            graded = set(_points(limits, lambda edges: True))
+            if not isinstance(units, dict):
+                raise ValueError("units must be declared per block")
             if not (_text(body.get("limit_basis")) and _date(body.get("limit_date"))):
-                raise ValueError("a declared tolerance must state its derivation (`limit_basis`) and "
-                                 "`limit_date` (YYYY-MM-DD)")
+                raise ValueError("a declared tolerance must state its derivation (`limit_basis`) and `limit_date` "
+                                 "(YYYY-MM-DD, not in the future)")
+        else:
+            graded = set()
+            if "units" in body or "limit_basis" in body or "limit_date" in body:
+                raise ValueError("units, limit_basis and limit_date describe `limits`; none are declared")
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        return [_not_measured(f"{where} is unreadable: {exc}")]
-    predicted = {(str(block), str(name)) for block, points in known.items() if isinstance(points, dict)
-                 for name in points}
-    graded = {(str(block), str(name)) for block, points in (limits or {}).items() for name in points}
-    both = sorted(set(skipped) & (predicted | graded))
+        return refused(f"unreadable: {exc}")
+    held = sorted(set(skipped) & set(flow_known))
+    if held:
+        return refused("not_predicted names points whose model value the flow computes: " + _names(held)
+                       + ". They are always compared.")
+    both = sorted(set(skipped) & (set(known) | graded))
     if both:
-        return [_not_measured(f"{where} lists points as not predicted that the model predicts or the limits "
-                              "grade: " + ", ".join(f"{block}.{name}" for block, name in both))]
-    native = native_points(metrics)
-    described = {"model_source": source, "model_role": role, "declaration": str(declaration),
-                 "reference_source": str(reference_path),
-                 "not_predicted": {f"{block}.{name}": reason for (block, name), reason in sorted(skipped.items())}}
-    if limits is not None and role == "predictive":
-        rows = _graded_rows(limits, units, known, known_units,
-                            {key: value for key, value in native.items() if key not in skipped},
-                            declaration, reference_path)
-        return [{**described, "limit_basis": body["limit_basis"], "limit_date": body["limit_date"], **row}
-                for row in rows]
-    why = ("a descriptive model (fitted to transistor-level results) is not graded" if limits is not None
+        return refused("not_predicted names points the model predicts or the limits grade: " + _names(both))
+    flow_blocks = sorted({block for block, _ in flow_known} | set(registered))
+    described = {"declaration": str(declaration),
+                 "not_predicted": {f"{block}.{name}": reason for (block, name), reason in sorted(skipped.items())},
+                 **({"model_source": source, "model_role": role, "model_role_basis": "as declared",
+                     "reference_source": str(reference_path)} if source is not None else {}),
+                 **({"flow_registered_sources": {block: registered[block] for block in flow_blocks
+                                                 if block in registered}} if flow_blocks else {})}
+    if not known and not graded:
+        blocks_left = sorted({block for block, _ in native})
+        if not blocks_left and exempt_rows:
+            return exempt_rows
+        return [*exempt_rows, _not_measured(
+            f"{where} predicts no point and grades none"
+            + (f"; no early-model source is declared for: {', '.join(blocks_left)}" if source is None else ""),
+            **described)]
+    if limits is not None and (source is None or role == "predictive"):
+        population = {point: rows for point, rows in native.items() if point not in skipped}
+        rows = _graded_rows(limits, units, _nested(known), _nested(known_units), population, declaration,
+                            reference_path or "flow model values of the run record")
+        return [*exempt_rows, *({**described, "limit_basis": body["limit_basis"],
+                                 "limit_date": body["limit_date"], **row} for row in rows)]
+    return [*exempt_rows, *_open_rows(known, known_units, native, skipped, registered, flow_known, described,
+                                      source, role, graded)]
+
+
+def _open_rows(known, known_units, native, skipped, registered, flow_known, described, source=None, role=None,
+               graded=()) -> list[dict]:
+    """Source known, nothing graded: each predicted point NOT_MEASURED with its observed difference."""
+    why = ("a descriptive model (fitted to transistor-level results) is not graded" if graded
            else "correlation tolerance not declared")
-    label = f"early-model source declared ({source['model'].strip()}; {source['version'].strip()}), {why}"
     rows, without = [], []
-    for block, name in sorted(predicted):
-        expected = known[block][name]
+    for block, name in sorted(known):
+        if (block, name) in flow_known:
+            origin = (f"early-model source registered by the topology step ({registered[block]['model'].strip()}; "
+                      f"{registered[block]['version'].strip()})" if block in registered
+                      else "early-model value computed by the flow (run record)")
+        else:
+            origin = (f"early-model source declared ({source['model'].strip()}; {source['version'].strip()}; "
+                      f"role {role} as declared)")
+        expected = known[(block, name)]
         observed = set(native.get((block, name), []))
         value, native_unit = next(iter(observed)) if len(observed) == 1 else (None, None)
-        unit = (known_units.get(block) or {}).get(name) if isinstance(known_units.get(block), dict) else None
-        if not (_number(value) and _number(expected) and _unit(native_unit) and _unit(native_unit) == _unit(unit)):
-            without.append(f"{block}.{name}")
+        if not (_number(value) and _number(expected) and _unit(native_unit)
+                and _unit(native_unit) == _unit(known_units.get((block, name)))):
+            without.append((block, name))
             continue
         point = {**described, "block": block, "name": name, "native_value": value, "native_unit": native_unit,
                  "reference_value": expected, "unit": native_unit, "limit": None}
         delta = abs(value - expected)
         rows.append({**point, "metric": f"{METRIC}.{block}.{name}", "value": None, "status": "NOT_MEASURED",
                      "observed_difference": delta,
-                     "missing": (f"{label}: {block}.{name} early model {expected:.6g} {native_unit}, native "
+                     "missing": (f"{origin}, {why}: {block}.{name} early model {expected:.6g} {native_unit}, native "
                                  f"{value:.6g} {native_unit}, |native - early model| {delta:.6g} {native_unit} "
                                  "(observed, not graded)")})
         rows.append({**point, "metric": f"{METRIC}.{block}.{name}.observed_difference", "value": delta,
                      "status": "OBSERVED",
                      "reason": f"|native - early model|; {why}, so the difference is an observation"})
-    if without or not rows:
+    uncovered = sorted(set(native) - set(known) - set(skipped))
+    if without or uncovered or not rows:
         rows.insert(0, _not_measured(
-            f"{label}; no early-model value and single finite native value in one unit for: "
-            + (", ".join(without) or "any native point"), **described))
+            f"early-model comparison, {why}"
+            + (f"; no early-model value and single finite native value in one unit for: {_names(without)}"
+               if without else "")
+            + (f"; native points with no early-model value and no stated reason: {_names(uncovered)}"
+               if uncovered else "")
+            + ("" if without or uncovered else "; no point is predicted"),
+            uncovered=[f"{b}.{n}" for b, n in uncovered], **described))
     return rows
 
 
 def correlation_checks(project, metrics) -> list[dict]:
+    rows = _correlation_rows(project, metrics)
+    if not any(row.get("status") != "OBSERVED" for row in rows):
+        # The check always answers: a declaration that grades and predicts nothing does not close it.
+        return [_not_measured(f"early-model declaration {DECLARATION} grades no point and predicts none"), *rows]
+    return rows
+
+
+def _correlation_rows(project, metrics) -> list[dict]:
     project = Path(project)
     declaration = project / DECLARATION
+    flow = flow_model_values(metrics)
+    registered = registered_sources(project, metrics)
     if not declaration.is_file():
-        registered = registered_sources(project, metrics)
         if registered:
-            return _extended_rows(project, registered, metrics, declaration, registered=True)
+            known = {point: value for point, value in flow[0].items() if point[0] in registered}
+            return _open_rows(known, flow[1], native_points(metrics), {}, registered, flow[0],
+                              {"flow_registered_sources": registered})
         return [_not_measured(f"METRIC_AUTHORITY_ABSENT: {DECLARATION}")]
     try:
         body = json.loads(declaration.read_text())
         if isinstance(body, dict) and EXTENDED.intersection(body):
-            return _extended_rows(project, body, metrics, declaration)
+            return _extended_rows(project, body, metrics, declaration, registered, flow)
         limits, units = body["limits"], body["units"]
         reference_path = _inside(project, body["reference"])
         reference = json.loads(reference_path.read_text())
@@ -374,4 +466,9 @@ def correlation_checks(project, metrics) -> list[dict]:
             raise ValueError("limits must declare points per block")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return [_not_measured(f"early-model declaration {DECLARATION} is unreadable: {exc}")]
+    replaced = sorted((block, name) for (block, name), value in flow[0].items()
+                      if (known.get(block) if isinstance(known.get(block), dict) else {}).get(name, value) != value)
+    if replaced:
+        return [_not_measured(f"early-model declaration {DECLARATION}: the reference gives another value for points "
+                              f"whose model value the flow computes: {_names(replaced)}")]
     return _graded_rows(limits, units, known, known_units, native_points(metrics), declaration, reference_path)
