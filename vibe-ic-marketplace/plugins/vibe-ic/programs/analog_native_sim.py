@@ -772,6 +772,7 @@ def _bound_studies(project, name, config, options, run, step):
     values, units, studies, outputs, executions = {}, {}, [], [], []
     attributed, methods, analyses, native_inputs = [], [], set(), {}
     calibrations = []
+    op_values = {}
     if completed is not None:
         studies.append({key: completed[key] for key in ("status", "scope", "reused", "measurements")})
         outputs += completed["outputs"]
@@ -782,6 +783,12 @@ def _bound_studies(project, name, config, options, run, step):
                     for row in graded for binding in [completed["bindings"]["measurements"][row["label"]]]
                     if isinstance(row["value"], (int, float)) and math.isfinite(row["value"])]
         analyses.update(completed["analyses"])
+        if step == "A07":
+            # The reused A05 operating point is a native measurement of this block:
+            # publish its measured values where the row grader reads block values,
+            # as an explicit study's are (an explicit study's value stays first).
+            op_values = {key: value for key, value in completed["measurements"].items()
+                         if any(row["label"] == key and row["status"] in MEASURED_STATES for row in graded)}
         if step == "A06" and _validate_deck(netlist, _deck, config)[0] == "PASS":
             methods += _measurement_methods(_deck_text(_deck))
             analyses.update("." + kind.lower() for kind in _ANALYSIS.findall(_deck_text(_deck)))
@@ -947,6 +954,8 @@ def _bound_studies(project, name, config, options, run, step):
             executions.append(execution)
             calibrations.append(calibration)
             outputs.append(calibration["report"])
+    for key, value in op_values.items():
+        values.setdefault(key, value)
     violations = [row["label"] for row in attributed if row["violation"]]
     context, _ = _context_coverage(spec, methods, attributed, analyses)
     coverage = context["source_measurement_coverage"]

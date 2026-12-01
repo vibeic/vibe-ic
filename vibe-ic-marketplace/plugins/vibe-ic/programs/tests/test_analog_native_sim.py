@@ -597,6 +597,42 @@ def test_partial_completed_op_keeps_missing_analyses_and_original_violation(proj
     assert result["metrics"]["measured_spec_violations"] == ([] if iq < 50e-6 else ["iq"])
 
 
+@pytest.mark.parametrize("iq,expected", [(30e-6, {"Vref": "PASS", "Iq": "PASS"}),
+                                         (60e-6, {"Vref": "PASS", "Iq": "FAIL"})])
+def test_a07_completed_op_values_reach_the_row_grader(project, iq, expected):
+    # ADC IC Step 15: the delta_sigma Vref read by the reused A05 operating point
+    # was attributed PASS yet graded "native SPICE number is missing", because the
+    # block published it only under op_measurements.
+    from flow_native_analog import declared_spec_checks
+    options, _ = _completed_a05(project, iq=iq, extra_specs=[{"name": "enob", "target": 14, "unit": "bit"}])
+    block = project / "phase3/analog/stage"
+    source = json.loads((block / "spec.json").read_text())
+    source["specs"][0]["name"] = "vref"
+    (block / "spec.json").write_text(json.dumps(source))
+    deck = project / "reports/native/scratch/native-op.sp"
+    deck.write_text(deck.read_text().replace("vout", "vref"))
+    log = project / "reports/native/scratch/ngspice.log"
+    log.write_text(log.read_text().replace("vout", "vref"))
+    row = options["previous_results"]["A05"]["stage"]["metrics"]
+    row["op_measurements"] = {"vref": 1.2, "iq": iq}
+    row["op_units"] = {"vref": "V", "iq": "A"}
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L5_ADI_SPEC.json").write_text(json.dumps({"analog_blocks": [{"name": "stage", "type": "delta_sigma",
+        "spec": {"specs": [{"name": "Vref", "min": 0.8, "max": 1.3, "unit": "V"},
+                           {"name": "Iq", "max": 50, "unit": "µA"}]}}]}))
+    a06 = sim.run_step("A06", project, {"name": "stage"}, options, _calibration_only)
+    assert "vref" not in a06["metrics"]
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _calibration_only)
+    assert result["status"] == ("NOT_MEASURED" if iq < 50e-6 else "FAIL"), result["detail"]
+    assert result["metrics"]["vref"] == 1.2
+    assert result["metrics"]["iq"] == iq
+    graded = {row["name"]: row for row in declared_spec_checks(
+        project, metrics={"stage": {**result["metrics"], "native_executed": True}})}
+    assert {name: graded[name]["status"] for name in expected} == expected
+    assert graded["Vref"]["value"] == 1.2
+
+
 @pytest.mark.parametrize("defect", ["missing_log", "missing_deck", "missing_unit", "mismatch", "nonfinite"])
 def test_completed_op_requires_native_values_methods_and_units(project, defect):
     options, row = _completed_a05(project)
