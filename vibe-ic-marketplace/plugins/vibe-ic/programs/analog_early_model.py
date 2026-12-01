@@ -236,15 +236,14 @@ def protected_blocks(project, metrics, registered) -> dict:
 
 def unresolved_blocks(protected, flow) -> list[str]:
     """Protected blocks for which the run record does not hold exactly one marked model value per marked point."""
-    known, _, _, seen = flow
+    known, _, _, _, disagree = flow
     return sorted(block for block in protected
-                  if not any(point[0] == block for point in known)
-                  or any(point[0] == block and point not in known for point in seen))
+                  if not any(point[0] == block for point in known) or any(point[0] == block for point in disagree))
 
 
-def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict, set]:
-    """The run record's flow model values:
-    ({(block, name): value}, {(block, name): unit}, {block: fields}, {every point with a marked occurrence}).
+def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict, set, set]:
+    """The run record's flow model values: ({(block, name): value}, {(block, name): unit}, {block: fields},
+    {every point with a marked occurrence}, {points whose marked occurrences disagree}).
 
     A study field counts only when its producer marked it MODEL_REFERENCE_ROLE.
     A point's value is used when every marked field that gives it agrees and the
@@ -270,7 +269,8 @@ def flow_model_values(metrics, field=None) -> tuple[dict, dict, dict, set]:
         native_units = {_unit(unit) for _, unit in native.get(point, [])}
         if len(numbers) == 1 and len(native_units) == 1 and next(iter(native_units)):
             known[point], units[point] = next(iter(numbers)), next(iter(native_units))
-    return known, units, {block: sorted(names) for block, names in fields.items()}, set(seen)
+    return (known, units, {block: sorted(names) for block, names in fields.items()}, set(seen),
+            {point for point, numbers in seen.items() if len(numbers) > 1})
 
 
 def _marked_field(metrics, field) -> bool:
@@ -294,7 +294,7 @@ UNRESOLVED = ("the flow holds an early model for {blocks} but the run record doe
 
 def _extended_rows(project, body, metrics, declaration, registered, flow, protected) -> list[dict]:
     where = f"early-model declaration {DECLARATION}"
-    flow_known, flow_units, flow_fields, flow_seen = flow
+    flow_known, flow_units, flow_fields, flow_seen, _ = flow
     native = native_points(metrics)
     refused = lambda text, **fields: [_not_measured(f"{where}: {text}", **fields)]
     unknown = sorted(set(body) - ALLOWED)

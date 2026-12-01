@@ -113,11 +113,12 @@ MARK = {"role": early.MODEL_REFERENCE_ROLE}
 
 def _study(model=9.0, measured=6.0, field="ideal_quantization_bound", marked=True):
     """A native block whose study record carries the flow model value beside the measurement."""
+    # like the converter's record, the study also carries a value (`ratio`) that is not a native attributed point
     return {"unit_alpha": {
         "attributed_measurements": [{"name": "res", "native_value": measured, "native_unit": "bit"},
                                     {"name": "iq", "native_value": 3e-5, "native_unit": "A"}],
-        "native_measurement_studies": [{"measurements": {"res": measured},
-                                        field: {"res": model, **(MARK if marked else {})}}]}}
+        "native_measurement_studies": [{"measurements": {"res": measured, "ratio": 40.0},
+                                        field: {"res": model, "ratio": 60.0, **(MARK if marked else {})}}]}}
 
 
 def _plain(**points):
