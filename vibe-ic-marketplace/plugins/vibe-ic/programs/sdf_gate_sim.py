@@ -2763,7 +2763,9 @@ def classify_sdf_errors(transcript: str, *, compile_log: str, sdf_text: str,
         if mp:
             cell = next((c for start, c in reversed(cells) if start <= lineno), None)
             dropped = explainer.ifnone_paths(cell or "").get((mp.group(2), mp.group(3)), [])
-            if any(site in sorry for site in dropped):
+            # Icarus names the ports but not the edge of an unmatched path, so
+            # one `sorry` cannot account for another edge path on the same ports.
+            if dropped and all(site in sorry for site in dropped):
                 cls = "IFNONE_EDGE_PATH_DROPPED"
         elif msg.startswith("Could not find intermodpath") and 0 < lineno <= len(lines):
             ic = _SDF_INTERCONNECT_RECORD_RE.fullmatch(lines[lineno - 1])
