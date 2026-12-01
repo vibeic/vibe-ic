@@ -126,7 +126,8 @@ def _measurement_requirements(spec_path):
                 for row in mapping}
     explicit, conflicts = {}, set()
     for row in source.get("specs") or []:
-        if not isinstance(row, dict) or "measurement" not in row:
+        if (not isinstance(row, dict) or "measurement" not in row
+                or ams_analysis_select.declared_applied_condition(row)):
             continue
         key, binding = _measurement_key(row.get("name", "")), row["measurement"]
         if key in explicit and explicit[key] != binding:

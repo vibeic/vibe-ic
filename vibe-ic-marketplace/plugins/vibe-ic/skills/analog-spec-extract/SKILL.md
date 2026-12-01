@@ -173,3 +173,14 @@ The IC expert records a chip's source-backed pin values in its Phase 1 result;
 quoted prose does not authorize a program to infer electrical attributes.
 Keep unresolved pin questions open and native noise/supply measurements separate
 from interface documentation completeness.
+
+## Captured rule — Applied-condition rows are reported, not graded
+
+A row of the analog spec table whose own Note cell starts with "Applied
+condition" (any case, colon optional) is an applied/operating condition: where
+the circuit is exercised, not a measured result. Its range is the range the
+condition may take, not an acceptance limit. Carry it into `spec.json` with
+`role: "applied_condition"` and the note; it is never required or graded as a
+measurement (reported OBSERVED). Only the row's own note declares it; prose
+elsewhere does not. Convention table: `flow/rtl_conventions.json`
+`analog_spec_row_applied_condition`.

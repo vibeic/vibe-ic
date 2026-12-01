@@ -306,10 +306,15 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             # AND that carries a numeric bound is graded; any other row (an
             # operating condition, an architecture fact, a description, a
             # best-effort report) is observed with its native number, if any.
-            from ams_analysis_select import _classify as _measured_class, _data_converter
-            required_analysis = _measured_class(key, converter=_data_converter({"block_type": kind}))
+            from ams_analysis_select import (_classify as _measured_class, _data_converter,
+                                             declared_applied_condition)
+            condition = declared_applied_condition(spec)
+            required_analysis = None if condition else _measured_class(
+                key, converter=_data_converter({"block_type": kind}))
             measured_quantity = required_analysis is not None
-            ungraded = ("" if measured_quantity and any(_number(spec.get(edge)) for edge in ("min", "max", "target"))
+            ungraded = ("document row declares an applied condition; it is reported, not graded as a measurement"
+                        if condition else
+                        "" if measured_quantity and any(_number(spec.get(edge)) for edge in ("min", "max", "target"))
                         else "document row declares no numeric bound for its measured quantity" if measured_quantity
                         else "document row is an operating condition, architecture fact, description "
                              "or best-effort report, not a measured performance quantity")

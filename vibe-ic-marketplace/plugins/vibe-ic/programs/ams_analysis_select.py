@@ -120,6 +120,23 @@ _MC_TOKENS = ("mismatch", "sigma", "yield", "monte", "3sigma", "6sigma",
 _ORDER = (".op", ".dc", ".ac", ".tran", ".noise", ".pss", ".mc")
 
 
+#: A document row whose own note starts with "Applied condition" (any case, colon
+#: optional) declares an applied/operating condition: where the circuit is
+#: exercised, not a measured result (convention table:
+#: flow/rtl_conventions.json analog_spec_row_applied_condition).
+APPLIED_CONDITION_ROLE = "applied_condition"
+_APPLIED_CONDITION_NOTE = re.compile(r"^\s*applied condition(?:\s*:|\s|$)", re.I)
+
+
+def declared_applied_condition(row) -> bool:
+    """True when a spec row declares itself an applied condition (role or note)."""
+    if not isinstance(row, dict):
+        return False
+    note = row.get("note")
+    return (row.get("role") == APPLIED_CONDITION_ROLE
+            or isinstance(note, str) and bool(_APPLIED_CONDITION_NOTE.match(note)))
+
+
 def _data_converter(spec: dict) -> bool:
     """Recognize declared converter classes, never a benchmark name."""
     for field in ("block_type", "converter_type"):
@@ -173,7 +190,7 @@ def _flatten_spec(spec: dict) -> Dict[str, object]:
                 out[k] = v
         elif isinstance(container, list):
             for entry in container:
-                if isinstance(entry, dict):
+                if isinstance(entry, dict) and not declared_applied_condition(entry):
                     name = entry.get("name")
                     if isinstance(name, str) and name:
                         out[name] = entry
