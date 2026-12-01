@@ -350,6 +350,8 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
                   DesignFormat.GDS: NativePath(str(filled_gds))}, metrics={"no_fill_only": 1})
     kept.validate()
     chain.state = kept
+    # What NativeChain.execute does when the extraction row starts in this chain (execute is faked below).
+    chain.fill_arm_spefs, chain.fill_arm_extracted_here = None, True
     fill_def = tmp_path / "grounded_fill.def"
     fill_def.write_text("x")
     summary = {"rectangles": 7, "boxes": {"met1": 7}, "odd_by_odd_covered": 0, "unmapped_added": {}, "removed": 0}
