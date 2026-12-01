@@ -150,7 +150,7 @@ def test_final_physical_verification_keeps_all_six_checks_on_the_analog_profile(
     row = _table()["steps"][89 - 1]
     features = _features(**ANALOG_CHIP)
     tool = engine.choose_tool(row["tool"], features)
-    assert tool["selected_profile"] == "analog_physical and not digital_physical"
+    assert tool["selected_profile"] == "analog_physical and not digital_physical and ic"
     metrics = {check["metric"] for check in row["checks"]
                if check.get("when") != "otherwise" or tool.get("selected_profile", "otherwise") == "otherwise"}
     assert metrics == {"magic__drc_error__count", "klayout__drc_error__count", "magic__illegal_overlap__count",
@@ -158,8 +158,41 @@ def test_final_physical_verification_keeps_all_six_checks_on_the_analog_profile(
                        "klayout__extraction_error__count"}
 
 
-def test_analog_hard_macro_candidate_reliability_keeps_mains_profile():
-    row = _table()["steps"][81 - 1]
+@pytest.mark.parametrize("position,name", sorted(ROWS.items()))
+def test_analog_profile_clean_metrics_pass_every_row_check_at_finish_step(tmp_path, position, name):
+    row = _table()["steps"][position - 1]
+    features = _features(**ANALOG_CHIP)
+    checks = _applicable(row, features)
+    metrics = {check["metric"].replace("*", "magic"): check["limit"] for check in checks}
+    _, result = _finish(tmp_path, row, metrics, features)
+    graded = {item["metric"]: item["status"] for item in result["metrics"]
+              if any(item["metric"] == check["metric"].replace("*", "magic") or item["metric"] == check["metric"]
+                     for check in checks)}
+    assert graded and set(graded.values()) == {"PASS"}, (name, result["metrics"])
+    assert result["status"] != "FAIL"
+
+
+MAIN_TOOLS = {81: "otherwise", 86: "otherwise", 87: "analog_physical and not digital_physical",
+              89: "otherwise", 90: "otherwise"}
+
+
+@pytest.mark.parametrize("position,name", sorted(ROWS.items()))
+def test_analog_hard_macro_keeps_mains_tool_on_every_touched_row(position, name):
+    """The ruling covers the analog-only chip die; an analog hard macro runs main's tool."""
+    import json
+    import subprocess
+
+    row = _table()["steps"][position - 1]
     hard_macro = {**ANALOG_CHIP, "ic": False, "hard_ip": True}
     tool = engine.choose_tool(row["tool"], _features(**hard_macro))
-    assert tool.get("adapter") != "analog" and tool["selected_profile"] == "otherwise"
+    assert tool.get("adapter") != "analog"
+    assert tool.get("selected_profile", "otherwise") == MAIN_TOOLS[position]
+    root = Path(engine.TABLE).parents[3]
+    main_table = json.loads(subprocess.run(
+        ["git", "-C", str(root), "show", "origin/main:" + str(Path(engine.TABLE).relative_to(root))],
+        capture_output=True, text=True).stdout or "null") if (root / ".git").exists() else None
+    if main_table:
+        main_row = next(item for item in main_table["steps"] if item["name"] == name)
+        main_tool = engine.choose_tool(main_row["tool"], _features(**hard_macro))
+        strip = lambda item: {key: value for key, value in item.items() if key != "selected_profile"}
+        assert strip(tool) == strip(main_tool)

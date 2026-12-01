@@ -4866,7 +4866,7 @@
         "kind": "profiles",
         "profiles": [
           {
-            "when": "analog_physical and not digital_physical",
+            "when": "analog_physical and not digital_physical and ic",
             "tool": {
               "kind": "adapter",
               "adapter": "analog",
@@ -4971,11 +4971,24 @@
         "kind": "profiles",
         "profiles": [
           {
-            "when": "analog_physical and not digital_physical",
+            "when": "analog_physical and not digital_physical and ic",
             "tool": {
               "kind": "adapter",
               "adapter": "analog",
               "step": "metal_density_fill"
+            }
+          },
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "librelane",
+              "steps": [
+                "KLayout.Filler",
+                "VibeIC.FillGuidelines"
+              ],
+              "imports": [
+                "flow_manual_guidelines"
+              ]
             }
           },
           {
@@ -5107,7 +5120,7 @@
         "kind": "profiles",
         "profiles": [
           {
-            "when": "analog_physical and not digital_physical",
+            "when": "analog_physical and not digital_physical and ic",
             "tool": {
               "kind": "adapter",
               "adapter": "analog",
@@ -5294,7 +5307,7 @@
         "kind": "profiles",
         "profiles": [
           {
-            "when": "analog_physical and not digital_physical",
+            "when": "analog_physical and not digital_physical and ic",
             "tool": {
               "kind": "adapter",
               "adapter": "analog",
