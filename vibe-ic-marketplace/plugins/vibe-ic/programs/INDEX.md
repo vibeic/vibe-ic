@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 753
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 753)
+- **Total programs (excluding helpers / shims):** 755
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 755)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 752 |
+| `any` | 754 |
 
 ## Alphabetical listing
 
@@ -287,6 +287,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_engine_frontend` | any | — | flow_engine_frontend |
 | `flow_engine_timing` | any | — | Plain totals of the recorded row durations. |
 | `flow_explore` | any | — | Compare public native runs on copies; adopt the best passing native override. |
+| `flow_fill_bound` | any | — | Two-sided fill bound for the final extraction and timing rows (leader ruling 2026-12-02). |
 | `flow_ic_checks` | any | — | flow_ic_checks |
 | `flow_ir_corners` | any | — | flow_ir_corners |
 | `flow_macro_views` | any | — | Produce declared child macros through the public IP entry, then use native views. |
@@ -398,6 +399,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `isa_suite_producer` | any | — | run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion. |
 | `jesd204_protocol_synth` | any | v0.1.91 | JESD204B / JESD204C converter-to-logic serial-interface protocol synth. |
 | `jtag_protocol_synth` | any | — | IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth. |
+| `klayout_fill_shapes` | any | — | The routing-layer shapes metal_density_fill added: (layout after fill) minus (layout before fill). |
 | `klayout_fill_trim` | any | — | Take fill back out of the density windows that fill pushed over the maximum. |
 | `klayout_metal_topup` | any | — | Add rule-legal metal fill inside the density windows a native check failed. |
 | `klayout_pdk_lvs` | any | — | net-correct KLayout transistor-level layout extraction for LVS. |
@@ -805,7 +807,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (752 programs)
+### `any` (754 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1068,6 +1070,7 @@ _(no programs in this group)_
 - `flow_engine_frontend` — flow_engine_frontend
 - `flow_engine_timing` — Plain totals of the recorded row durations.
 - `flow_explore` — Compare public native runs on copies; adopt the best passing native override.
+- `flow_fill_bound` — Two-sided fill bound for the final extraction and timing rows (leader ruling 2026-12-02).
 - `flow_ic_checks` — flow_ic_checks
 - `flow_ir_corners` — flow_ir_corners
 - `flow_macro_views` — Produce declared child macros through the public IP entry, then use native views.
@@ -1179,6 +1182,7 @@ _(no programs in this group)_
 - `isa_suite_producer` — run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion.
 - `jesd204_protocol_synth` — JESD204B / JESD204C converter-to-logic serial-interface protocol synth.  _[v0.1.91]_
 - `jtag_protocol_synth` — IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth.
+- `klayout_fill_shapes` — The routing-layer shapes metal_density_fill added: (layout after fill) minus (layout before fill).
 - `klayout_fill_trim` — Take fill back out of the density windows that fill pushed over the maximum.
 - `klayout_metal_topup` — Add rule-legal metal fill inside the density windows a native check failed.
 - `klayout_pdk_lvs` — net-correct KLayout transistor-level layout extraction for LVS.
