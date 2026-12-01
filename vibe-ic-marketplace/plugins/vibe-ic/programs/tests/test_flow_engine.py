@@ -727,6 +727,7 @@ def test_from_does_not_restore_an_invalidated_later_state(tmp_path, monkeypatch)
     monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
     monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: restored.append(path.name))
     rows = [command_row(name) for name in ("first", "middle", "last")]
+    rows[0] = command_row("first", value=1)
     rows[0]["tool"]["command"][2] = (
         "import pathlib,sys; pathlib.Path(sys.argv[1]).with_name('state_out.json').write_text('{}'); "
         + rows[0]["tool"]["command"][2])
@@ -736,6 +737,27 @@ def test_from_does_not_restore_an_invalidated_later_state(tmp_path, monkeypatch)
     assert not (tmp_path / "steps/middle/state_out.json").exists()
     execute(tmp_path, rows, from_name="last")
     assert restored == ["first"]
+    assert engine.read_json(tmp_path / "steps/first/result.json")["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("publication", [None, "", "{", "NaN", '{"name":"foreign"}', '{"name":"middle"}'])
+def test_from_refuses_unpublished_state_before_running_consumer(tmp_path, monkeypatch, publication):
+    restored = []
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: restored.append(path.name))
+    rows = [command_row(name) for name in ("first", "middle", "last")]
+    execute(tmp_path, rows)
+    steps = tmp_path / "steps"
+    for name in ("first", "middle"):
+        (steps / name / "state_out.json").write_text("{}")
+    result = steps / "middle/result.json"
+    if publication is None:
+        result.unlink()
+    else:
+        result.write_text(publication)
+    with pytest.raises(ValueError, match="middle.*has no published producer result"):
+        execute(tmp_path, rows, from_name="last")
+    assert restored == []
 
 
 def test_resume_accounts_preparation_before_a_non_native_interval(tmp_path, monkeypatch):
@@ -1290,7 +1312,7 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     if case == "symlink_aba":
         state_netlist = tmp_path / "alias.v"
         state_netlist.symlink_to(current.name)
-    producer_result = {"tool_ran": True, "status": "PASS", "tool_exit_code": 0,
+    producer_result = {"name": producer["name"], "tool_ran": True, "status": "PASS", "tool_exit_code": 0,
                        "native_steps": [{"name": name, "ran": True, "status": "PASS", "exit_code": 0}
                                         for name in producer["tool"]["steps"]],
                        "native_metrics": vector_metrics}
