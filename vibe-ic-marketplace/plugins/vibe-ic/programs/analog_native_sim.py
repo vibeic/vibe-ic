@@ -493,6 +493,14 @@ def _bounds(spec_path, config, required):
             and any(k in row for k in ("min", "max"))} if isinstance(rows, list) else {}
 
 
+def _without_limit(spec_path):
+    """Source spec rows that declare no numeric min/max: their native value is reported, not graded."""
+    spec = _read(spec_path) or {}
+    rows = spec.get("specs") or spec.get("spec") or []
+    return {str(row["name"]).casefold() for row in rows if isinstance(row, dict) and row.get("name")
+            and not any(k in row for k in ("min", "max"))} if isinstance(rows, list) else set()
+
+
 def _source_measurement_coverage(spec_path, rows):
     """Compare graded PVT metrics with the existing source-analysis mapping.
 
@@ -1122,6 +1130,10 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     source_required = _source_measurement_coverage(spec_path, [])["required"]
     required = sorted(set(required) | set(source_required))
     limits = _bounds(spec_path, config, required)
+    # A required row whose source declares no limit is an observation: a finite
+    # native value measures it; it is never graded and never stands in for a limit.
+    unbounded = _without_limit(spec_path) - set(limits)
+    observed = {}
     bindings = _measurement_bindings(netlist, spec_path, config)
     methods = _measurement_methods(_deck_text(deck))
     selected = {row["label"] for row in methods if row["label"] in source_required}
@@ -1167,11 +1179,15 @@ def _nominal(project, name, config, options, run, *, step="A07"):
             outcomes.extend(rows)
         if outcomes and all(row["status"] == "PASS" for row in outcomes):
             measured_values[key] = outcomes[-1]["value"]
+        elif key in unbounded and outcomes and all(row["status"] in MEASURED_STATES for row in outcomes):
+            observed[key] = outcomes[-1]["value"]
     retained = [row for row in (studies["metrics"]["attributed_measurements"] if studies is not None else [])
                 if row["name"] not in selected]
     for row in retained:
         if row["status"] == "PASS":
             measured_values[row["name"]] = row["value"]
+        elif row["name"] in unbounded and row["status"] in MEASURED_STATES:
+            observed[row["name"]] = row["value"]
     if studies is not None:
         metrics = {**studies["metrics"], **readiness, **metrics}
     if canonical or retained:
@@ -1190,11 +1206,14 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     if coverage["required"]:
         required = sorted(set(required) | set(coverage["required"]))
         metrics["source_measurement_coverage"] = coverage
-    missing = [key for key in required if not isinstance(measured_values.get(key), (int, float))
-               or not math.isfinite(measured_values[key])]
+    observed = {key: value for key, value in observed.items() if key not in measured_values
+                and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
+    missing = [key for key in required if key not in observed and (
+               not isinstance(measured_values.get(key), (int, float)) or not math.isfinite(measured_values[key]))]
+    graded = [key for key in required if key not in observed]
     malformed = []
     violated = [row["label"] for row in canonical if row["violation"]]
-    for key in required:
+    for key in graded:
         bound = limits.get(key)
         if not isinstance(bound, dict) or not any(k in bound for k in ("min", "max")):
             malformed.append(key)
@@ -1227,7 +1246,7 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     if missing:
         return result("NOT_MEASURED", "native measurement absent or non-finite: " + ", ".join(missing),
                        metrics=metrics, executions=[execution])
-    if not limits or set(required) - set(limits):
+    if not limits or set(graded) - set(limits):
         return result("NOT_MEASURED", "native measurements obtained; required numeric spec limits are absent",
                        metrics=metrics, executions=[execution])
     if malformed:

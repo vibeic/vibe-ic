@@ -348,6 +348,34 @@ def test_a07_declared_applied_condition_row_is_not_a_required_measurement(projec
             {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}]))
     assert result["status"] == expected, result["detail"]
     assert ("vref" in result["detail"]) is (role is None)
+@pytest.mark.parametrize("vout,iq,records,expected", [
+    (1.2, "2e-5", ("dropout", "psrr"), "PASS"),
+    (1.5, "2e-5", ("dropout", "psrr"), "FAIL"),
+    (1.2, "2e-5", ("dropout",), "NOT_MEASURED"),
+    (1.2, "nan", ("dropout", "psrr"), "NOT_MEASURED"),
+])
+def test_a07_observation_rows_without_source_limit_are_measured_not_graded(project, vout, iq, records, expected):
+    # A source row with no min/max (here: dropout, iq, psrr) is an observation. A finite native
+    # value measures it; the verdict comes from the limited rows; an absent or non-finite
+    # observation still leaves the block NOT_MEASURED.
+    _performance_deck(project)
+    spec = _source_performance_spec(project)
+    rows = json.loads(spec.read_text())
+    for row in rows["specs"]:
+        if row["name"] in ("dropout", "iq", "psrr"):
+            row.pop("min", None)
+            row.pop("max", None)
+            row["target"] = 1
+    spec.write_text(json.dumps(rows))
+    native = {"dropout": {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+              "psrr": {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}}
+    result = sim.run_step("A07", project, {"name": "stage"}, _options(), _native_context_output(
+        f"MEAS vout={vout} iq={iq}\n", [native[name] for name in records]))
+    assert result["status"] == expected, result["detail"]
+    if expected == "NOT_MEASURED":
+        assert "absent or non-finite" in result["detail"]
+        assert ("psrr" in result["detail"]) is ("psrr" not in records)
+        assert ("iq" in result["detail"]) is (iq == "nan")
 
 
 def _retained_native_study(project, vout=1.2):
