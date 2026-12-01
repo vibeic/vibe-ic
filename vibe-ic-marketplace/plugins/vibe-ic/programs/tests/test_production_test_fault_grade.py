@@ -1459,6 +1459,69 @@ def test_serial_control_merge_checks_second_warmup_and_following_unload():
     assert record is None and reason == "owned serial row ranges are not contiguous"
 
 
+def _par_long_program(loads, wrong_strobe=None):
+    """A serial program of PAR_NETLIST with one load/capture round per (s1, s0, a) in `loads`; every
+    strobe expects what the design does (so = y = s1 before the clock edge)."""
+    def cycle(se, si, a, pulse, so):
+        pins = [_pin("se", se, ("U" if se == "1" else "D", "'0ns'")), _pin("si", si, ("U" if si == "1" else "D", "'0ns'")),
+                _pin("a", a, ("U" if a == "1" else "D", "'0ns'"))]
+        pins.append(_pin("clk", "P", ("U", "'5ns'"), ("D", "'8ns'")) if pulse else _pin("clk", "0"))
+        level = "X" if so is None else "HL"[not so]
+        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" else _pin(name, "X") for name in ("so", "y")]
+        return {"period": "'10ns'", "pins": pins}
+    q0 = q1 = None
+    cycles, strobes = [], 0
+
+    def step(se, si, a, pulse):
+        nonlocal q0, q1, strobes
+        expect = q1
+        if expect is not None:
+            if strobes == wrong_strobe:
+                expect = not expect
+            strobes += 1
+        cycles.append(cycle(str(se), str(si), str(a), pulse, expect))
+        if pulse:
+            q0, q1 = (si, q0) if se else (a, None if q0 is None else q0 & a)
+    for s1, s0, a in loads:
+        step(1, s1, 0, True)                  # unload the previous capture while loading
+        step(1, s0, 0, True)
+        step(0, 0, a, False)
+        step(0, 0, a, True)                   # capture
+    step(1, 0, 0, True)
+    step(1, 0, 0, True)
+    signals = [{"name": f'"{n}"', "role": "In"} for n in ("clk", "se", "si", "a")]
+    signals += [{"name": f'"{n}"', "role": "Out"} for n in ("so", "y")]
+    return {"signals": signals, "cycles": cycles,
+            "scan_chains": [{"name": '"c0"', "scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'],
+                             "length": 2, "cells": ['"s0"', '"s1"']}]}
+
+
+@pytest.mark.parametrize("wrong", [None, 30])
+def test_zero_delay_serial_control_runs_in_checked_chunks(tmp_path, wrong):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
+    (tmp_path / "cells.v").write_text(PAR_MODELS)
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    reports = {}
+    for name, parallel, jobs in (("whole", None, 1), ("chunked", {"controls": PAR_CONTROLS, "shift_value": 1}, 4)):
+        (tmp_path / f"{name}.json").write_text(json.dumps(_par_long_program(loads, wrong)))
+        reports[name] = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / f"{name}.json",
+                                     tmp_path / name, jobs=jobs, logic=logic, parallel_scan=parallel, golden_only=True)
+    whole, chunked = reports["whole"], reports["chunked"]
+    if wrong is None:
+        assert whole["status"] == chunked["status"] == "PASS", (whole, chunked)
+        assert chunked.get("serial_control_chunks", 0) > 1, chunked
+        assert chunked["fault_free"] == whole["fault_free"] and whole["fault_free"]["checks"] > 30
+    else:
+        # A wrong expectation inside a later chunk: no chunked record; the whole program decides FAIL.
+        assert whole["status"] == chunked["status"] == "FAIL", (whole, chunked)
+        assert "serial_control_chunks" not in chunked and chunked["serial_control_fallback"]
+        assert chunked["fault_free"] == whole["fault_free"] and chunked["fault_free"]["mismatches"] > 0
+
+
 def _grade_par(tmp_path, name, netlist, parallel, **options):
     import shutil
     if not shutil.which("iverilog") or not shutil.which("vvp"):
