@@ -83,6 +83,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from analog_deck_vector_retention import vds_probe_groups
 import _analog_producer_common as _pc
 from _atomic_artefact import write_json, write_text
 import _watchdog as wd
@@ -548,6 +549,7 @@ def dut_instances(tb_text: str, block: str) -> List[str]:
 
 
 _PROBE_RE = re.compile(r"\bv\(\s*([A-Za-z_][\w]*)\.([^\s,()]+)\s*\)", re.I)
+_VDS_PROBE_RE = re.compile(r'\bv\(\s*(?P<quote>"?)([A-Za-z_][\w]*)\.([^"\s,()]+)(?P=quote)\s*\)', re.I)
 _MEAS_NAME_RE = re.compile(r"^\s*\.?meas(?:ure)?\s+\w+\s+(\w+)", re.I)
 _LET_RE = re.compile(r"^\s*let\s+(\w+)\s*=(.*)$", re.I)
 _ECHO_VAR_RE = re.compile(r"\$&(\w+)")
@@ -563,24 +565,31 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
     absent: set = set()
 
     def sub(m: "re.Match") -> str:
-        inst, node = m.group(1), m.group(2)
+        inst, node = m.groups()[-2:]
+        quote = m.groupdict().get("quote", "")
         if inst.lower() not in duts:
             return m.group(0)
         n = node.lower()
         if n in low_map and n in ports:
-            return f"v({inst}.{low_map[n]})"
+            return f"v({quote}{inst}.{low_map[n]}{quote})"
         if n in internal:
-            return f"v({inst}.xrcx.{node})"
+            return f"v({quote}{inst}.xrcx.{node}{quote})"
         absent.add(f"{inst.lower()}.{n}")
         return m.group(0)
 
     dropped: Dict[str, str] = {}
     out: List[str] = []
-    for line in tb_text.splitlines():
-        new = _PROBE_RE.sub(sub, line)
-        gone = [f"{mm.group(1).lower()}.{mm.group(2).lower()}"
-                for mm in _PROBE_RE.finditer(line)
-                if f"{mm.group(1).lower()}.{mm.group(2).lower()}" in absent]
+    lines = tb_text.splitlines()
+    groups = vds_probe_groups(lines)
+    suppressed = set()
+    for index, line in enumerate(lines):
+        if index in suppressed:
+            out.append("* A7: depends on an absent net: " + line)
+            continue
+        probes = _VDS_PROBE_RE if index in groups else _PROBE_RE
+        new = probes.sub(sub, line)
+        nodes = [".".join(match.groups()[-2:]).lower() for match in probes.finditer(line)]
+        gone = [node for node in nodes if node in absent]
         low = line.strip().lower()
         if gone and low.startswith(".save"):
             keep = [t for t in new.split()[1:]
@@ -589,7 +598,9 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
         elif gone:
             mm = _MEAS_NAME_RE.match(line)
             lm = _LET_RE.match(line)
-            name = (mm.group(1) if mm else lm.group(1) if lm else None)
+            name = groups.get(index) or (mm.group(1) if mm else lm.group(1) if lm else None)
+            if index in groups:
+                suppressed.update((index + 1, index + 2))
             if name:
                 dropped[name.lower()] = (
                     f"probes {', '.join(sorted(set(gone)))}: the net is absent "
@@ -747,6 +758,8 @@ def measurement_span(tb_text: str) -> dict:
     `wrdata`/`print` dump whatever span the run has; A7 compares none of them,
     so they follow the span and are listed as doing so. Cards inside an
     `.include`d file are not seen: the A3 testbench writes its cards inline."""
+    raw_lines = (tb_text or "").splitlines()
+    pointwise = {raw_lines[index] for index in vds_probe_groups(raw_lines)}
     lines = _joined_lines(tb_text or "")
     trans = [line for line in lines if _TRAN_CARD_RE.match(line)]
     declared = (_seconds(_TRAN_CARD_RE.match(trans[0]).group(4))
@@ -797,7 +810,7 @@ def measurement_span(tb_text: str) -> dict:
                 f"whole transient record")})
             continue
         lm = _VECTOR_LET_RE.match(line)
-        if lm:
+        if lm and line not in pointwise:
             holds.append({"card": lm.group(1).lower(), "reason": (
                 "a `let` that reduces a simulated vector over the whole "
                 "record")})

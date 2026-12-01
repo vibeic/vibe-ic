@@ -1030,7 +1030,12 @@ def graded_deck(deck_text: str) -> Tuple[Optional[str], Dict[str, Any]]:
     kept = re.findall(r"[vi]\([^)]*\)", w.group(1))
     if not kept:
         return None, {"reason": SPLIT_NO_WRDATA}
-    out = _RAILS_MEAS_RE.sub("", deck_text or "")
+    from analog_deck_vector_retention import vds_probe_groups
+
+    lines = deck_text.splitlines()
+    removed = {member for start in vds_probe_groups(lines) for member in (start, start + 2)}
+    out = _RAILS_MEAS_RE.sub("", "\n".join(
+        line for index, line in enumerate(lines) if index not in removed))
     out = "\n".join(ln for ln in out.splitlines() if ln.strip())
     dropped = len(re.findall(r"[vi]\([^)]*\)", _SAVE_RE.search(out).group(0))
                   ) if _SAVE_RE.search(out) else 0
