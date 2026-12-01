@@ -1092,13 +1092,22 @@ def _nominal_raw_deck(deck, rawfile, *, regrade=False):
             + text[control.end():])
 
 
-_LIB_FILE = re.compile(r"(?im)^[ \t]*\.lib[ \t]+(\S+)[ \t]+\S+")
+_LIB_FILE = re.compile(r"(?im)^[ \t]*\.lib[ \t]+([^\n]+)")
+_CONTROL_SOURCE = re.compile(r"(?im)^[ \t]*source[ \t]+([^\n]+)")
+_SOURCEPATH = re.compile(r"(?im)^[ \t]*set(?:cs)?[ \t]+sourcepath[ \t]*=[ \t]*\(([^)]*)\)")
+_OSDI = re.compile(r"(?im)^[ \t]*(?:pre_)?(?:osdi|codemodel)[ \t]+([^\n]+)")
 
 
-def _deck_closure(deck, seen=None):
+def _expand(text, environment):
+    return re.sub(r"\$(\w+)|\$\{(\w+)\}", lambda m: environment.get(m.group(1) or m.group(2), m.group(0)), text)
+
+
+def _deck_closure(deck, seen=None, *, search=()):
     """Every file ngspice reads for `deck`: the deck and, recursively, each
-    `.include` / `.lib <file> <section>` it names (missing files included, so
-    that their later appearance changes the closure)."""
+    `.include`, `.lib <file> <section>` and control `source` it names. A relative
+    name is looked up beside the file that names it, then in each `search`
+    folder (ngspice's working folder and sourcepath); one found nowhere is
+    recorded as missing (None), so that its later appearance changes the closure."""
     seen = {} if seen is None else seen
     deck = Path(deck).resolve()
     if str(deck) in seen:
@@ -1108,14 +1117,20 @@ def _deck_closure(deck, seen=None):
         return seen
     seen[str(deck)] = _sha256_file(deck)
     text = _deck_text(deck)
-    for match in [*_INCLUDE.finditer(text), *_LIB_FILE.finditer(text)]:
-        try:
-            parts = shlex.split(match.group(1))
-        except ValueError:
-            continue
-        if parts:
+    for pattern, minimum in ((_INCLUDE, 1), (_LIB_FILE, 2), (_CONTROL_SOURCE, 1)):
+        for match in pattern.finditer(text):
+            try:
+                parts = shlex.split(match.group(1))
+            except ValueError:
+                continue
+            if len(parts) < minimum:
+                continue
             candidate = Path(parts[0])
-            _deck_closure(candidate if candidate.is_absolute() else deck.parent / candidate, seen)
+            if not candidate.is_absolute():
+                folders = [deck.parent, *search]
+                candidate = next((Path(folder) / candidate for folder in folders
+                                  if (Path(folder) / candidate).is_file()), deck.parent / candidate)
+            _deck_closure(candidate, seen, search=search)
     return seen
 
 
@@ -1128,12 +1143,47 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
-def _testbench_closure(deck):
-    """The deck closure keyed so that the testbench itself is 'testbench' (its
-    directory is ngspice's working directory for the relative includes)."""
-    closure = _deck_closure(deck)
-    closure["testbench"] = closure.pop(str(Path(deck).resolve()))
-    return closure
+def _kept_waveform_identity(rawfile_sha, deck, environment):
+    """The reuse key of a kept nominal waveform: its bytes, every file ngspice
+    reads for the testbench, and the simulator that produced it (the same
+    simulator and startup components glitch_deck_cache.deck_key keys on, the
+    startup ngspice was pointed at with SPICE_USERINIT_DIR, and every compiled
+    model binary - OSDI or XSPICE code model - that the startups, ngspice's
+    spinit or the testbench load). Raises OSError/ValueError when a component
+    cannot be read; the caller then keeps no identity / refuses the re-grade."""
+    import glitch_deck_cache as cache
+    deck = Path(deck).resolve()
+    environment = {**os.environ, **{key: str(value) for key, value in (environment or {}).items()}}
+    startups = {"cwd+home": cache._startup(deck.parent)}
+    user = environment.get("SPICE_USERINIT_DIR")
+    if user:
+        path = Path(user) / ".spiceinit"
+        startups["SPICE_USERINIT_DIR"] = path.read_text() if path.is_file() else "absent"
+    # ngspice's own spinit (hashed by simulator_id) loads the XSPICE code models;
+    # the testbench itself may load models too: their binaries are keyed below.
+    exe = shutil.which("ngspice")
+    spinit = Path(exe).resolve().parent.parent / "share/ngspice/scripts/spinit" if exe else None
+    loaded = (spinit.read_text(errors="replace") if spinit and spinit.is_file() else "") + "\n" + _deck_text(deck)
+    texts = "\n".join(startups.values())
+    search = [deck.parent] + [Path(_expand(word, environment)) for match in _SOURCEPATH.finditer(texts)
+                              for word in shlex.split(match.group(1)) if not word.startswith("$sourcepath")]
+    osdi = {}
+    for match in _OSDI.finditer(texts + "\n" + loaded):
+        words = shlex.split(_expand(match.group(1), environment))
+        if not words or "$" in words[0] or not Path(words[0]).is_file():
+            raise OSError(f"OSDI model named by the ngspice startup is not readable: {match.group(1).strip()}")
+        osdi[str(Path(words[0]).resolve())] = _sha256_file(words[0])
+    closure = _deck_closure(deck, search=search)
+    closure["testbench"] = closure.pop(str(deck))
+    return {"rawfile_sha256": rawfile_sha, "closure": closure,
+            "simulator": json.loads(cache.simulator_id()),
+            "startup": {name: hashlib_sha(text) for name, text in startups.items()},
+            "osdi": osdi}
+
+
+def hashlib_sha(text):
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _kept_identity(rawfile):
@@ -1263,12 +1313,14 @@ def _nominal(project, name, config, options, run, *, step="A07"):
             return result("NOT_MEASURED", why)
         # The kept waveform is bound to everything ngspice read when it was
         # simulated (deck closure) and to its own bytes; any change refuses.
+        # The kept waveform is bound to its bytes, everything ngspice read for the
+        # deck and the simulator that produced it (_kept_waveform_identity). The
+        # bytes are checked here; the rest after the load-only run, against the
+        # environment that run actually used.
         identity = _read(_kept_identity(rawfile))
         raw_sha = _sha256_file(rawfile)
-        if (not isinstance(identity, dict) or identity.get("rawfile_sha256") != raw_sha
-                or identity.get("closure") != _testbench_closure(deck)):
-            return result("NOT_MEASURED", f"kept waveform {rawfile} does not match the current deck closure "
-                          "(testbench, included circuit and model files) or its recorded bytes")
+        if not isinstance(identity, dict) or identity.get("rawfile_sha256") != raw_sha:
+            return result("NOT_MEASURED", f"kept waveform {rawfile} has no recorded identity or its bytes changed")
         execution_deck = native_log.with_name("regrade.sp")
         atomic_write_text(execution_deck, _nominal_raw_deck(deck, rawfile, regrade=True))
         regraded = {"path": str(rawfile.resolve()), "sha256": raw_sha}
@@ -1287,8 +1339,23 @@ def _nominal(project, name, config, options, run, *, step="A07"):
                                   "--json-measure=" + str(native_report)],
                     cwd=deck.parent, outputs=native_outputs)
     if kept and execution.get("returncode") == 0 and kept[0].is_file():
-        atomic_write_text(_kept_identity(kept[0]), json.dumps({
-            "rawfile_sha256": _sha256_file(kept[0]), "closure": _testbench_closure(kept[1])}, indent=1) + "\n")
+        try:
+            atomic_write_text(_kept_identity(kept[0]), json.dumps(_kept_waveform_identity(
+                _sha256_file(kept[0]), kept[1], execution.get("native_environment")), indent=1) + "\n")
+        except (OSError, ValueError):
+            pass  # no identity: this waveform can never be re-graded
+    if regraded is not None:
+        try:
+            used = _kept_waveform_identity(regraded["sha256"], deck, execution.get("native_environment"))
+        except (OSError, ValueError) as exc:
+            used = {"error": str(exc)}
+        recorded = _read(_kept_identity(Path(regraded["path"])))
+        if used != recorded:
+            changed = sorted(key for key in ("rawfile_sha256", "closure", "simulator", "startup", "osdi", "error")
+                             if not isinstance(recorded, dict) or used.get(key) != recorded.get(key))
+            regraded = None
+            return result("NOT_MEASURED", f"kept waveform {rawfile} does not match its recorded identity "
+                          f"(differs: {', '.join(changed)}); the re-grade is discarded", executions=[execution])
     execution = {**execution, "stdout_path": str(native_log)}
     transcript = _log_text(execution)
     metrics = {key.casefold(): value for key, value in sweep.native_meas_rows(transcript).items()}

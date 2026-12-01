@@ -1687,18 +1687,48 @@ def test_opt_in_nominal_binary_waveform_preserves_native_measurement(project, mo
     assert b"Plotname: Transient Analysis" in waveform.read_bytes()
 
 
-def test_kept_waveform_closure_covers_nested_include_and_lib_files(tmp_path):
+def test_kept_waveform_closure_covers_nested_include_lib_source_and_sourcepath(tmp_path):
     (tmp_path / "m").mkdir()
     (tmp_path / "m/models.lib").write_text(".lib tt\n.include sub.inc\n.endl\n")
     (tmp_path / "m/sub.inc").write_text("* device\n")
+    (tmp_path / "with space").mkdir()
+    (tmp_path / "with space/x.lib").write_text("* spaced\n")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/found_on_sourcepath.inc").write_text("* sourcepath\n")
     (tmp_path / "c.sp").write_text(".subckt c a b\n.ends\n")
+    (tmp_path / "ctl.sp").write_text("* control source\n")
     deck = tmp_path / "tb.sp"
-    deck.write_text('.include "c.sp"\n.lib m/models.lib tt\n.control\ntran 1n 1u\n.endc\n.end\n')
-    before = sim._testbench_closure(deck)
-    assert set(before) == {"testbench", str((tmp_path / "c.sp").resolve()),
-                           str((tmp_path / "m/models.lib").resolve()), str((tmp_path / "m/sub.inc").resolve())}
-    (tmp_path / "m/sub.inc").write_text("* device edited\n")
-    assert sim._testbench_closure(deck) != before
+    deck.write_text('.include "c.sp"\n.lib m/models.lib tt\n.lib "with space/x.lib" tt\n'
+                    '.include found_on_sourcepath.inc\n.control\nsource ctl.sp\ntran 1n 1u\n.endc\n.end\n')
+    before = sim._deck_closure(deck, search=[tmp_path / "lib"])
+    expected = {deck, tmp_path / "c.sp", tmp_path / "m/models.lib", tmp_path / "m/sub.inc",
+                tmp_path / "with space/x.lib", tmp_path / "lib/found_on_sourcepath.inc", tmp_path / "ctl.sp"}
+    assert set(before) == {str(path.resolve()) for path in expected}
+    assert all(before.values())
+    (tmp_path / "lib/found_on_sourcepath.inc").write_text("* sourcepath edited\n")
+    assert sim._deck_closure(deck, search=[tmp_path / "lib"]) != before
+
+
+def test_kept_waveform_identity_covers_simulator_startup_and_osdi(tmp_path, monkeypatch):
+    import glitch_deck_cache as cache
+    monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-A"}')
+    deck = tmp_path / "tb.sp"
+    deck.write_text("v1 a 0 1\n.control\ntran 1n 1u\n.endc\n.end\n")
+    init = tmp_path / "init"
+    init.mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/m.osdi").write_bytes(b"osdi-1")
+    (init / ".spiceinit").write_text("osdi '$MODEL_ROOT/m.osdi'\n")
+    environment = {"SPICE_USERINIT_DIR": str(init), "MODEL_ROOT": str(tmp_path / "models")}
+    first = sim._kept_waveform_identity("raw", deck, environment)
+    assert first["osdi"] == {str((tmp_path / "models/m.osdi").resolve()): hashlib.sha256(b"osdi-1").hexdigest()}
+    (tmp_path / "models/m.osdi").write_bytes(b"osdi-2")
+    assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != first["osdi"]
+    monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-B"}')
+    assert sim._kept_waveform_identity("raw", deck, environment)["simulator"] != first["simulator"]
+    (init / ".spiceinit").write_text("osdi '$MODEL_ROOT/missing.osdi'\n")
+    with pytest.raises(OSError):
+        sim._kept_waveform_identity("raw", deck, environment)
 
 
 def _ngspice_run(calls):
@@ -1711,7 +1741,8 @@ def _ngspice_run(calls):
 
 
 @pytest.mark.parametrize("damage", [None, "missing", "truncated", "stale_deck", "zero", "included_circuit_edited",
-                                    "raw_bytes_changed", "identity_missing"])
+                                    "raw_bytes_changed", "identity_missing", "simulator_changed",
+                                    "startup_changed"])
 def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkeypatch, tmp_path, damage):
     if not shutil.which("ngspice"):
         pytest.skip("native ngspice required")
@@ -1739,6 +1770,13 @@ def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkey
         rawfile.write_bytes(bytes(data))
     elif damage == "identity_missing":
         Path(str(rawfile) + ".identity.json").unlink()
+    elif damage == "simulator_changed":
+        import glitch_deck_cache as cache
+        real = cache.simulator_id()
+        monkeypatch.setattr(cache, "simulator_id",
+                            lambda executable=None: json.dumps({**json.loads(real), "version": "other ngspice"}))
+    elif damage == "startup_changed":
+        (project / "phase3/analog/stage/.spiceinit").write_text("* startup edited after the waveform was kept\n")
     elif damage == "zero":
         data = rawfile.read_bytes()
         head, _, _ = data.partition(b"Binary:\n")
@@ -1748,7 +1786,11 @@ def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkey
     regraded = sim.run_step("A07", project, block, _options(), _ngspice_run(calls))
     if damage:
         assert regraded["status"] == "NOT_MEASURED", regraded
-        assert len(calls) == 1
+        assert not regraded["detail"].startswith("re-graded")
+        # bytes and presence are refused before ngspice; deck, simulator and
+        # startup after the load-only run, whose result is then discarded
+        assert len(calls) == (2 if damage in ("included_circuit_edited", "simulator_changed",
+                                              "startup_changed") else 1)
         return
     assert regraded["status"] == "PASS", regraded
     assert regraded["detail"].startswith("re-graded from kept waveform, no simulation (" + str(rawfile.resolve()))
