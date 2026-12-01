@@ -2967,17 +2967,46 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                  directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
                                  start_delay=start_delay, numerics=numerics)
 
-        def record_shadow(aligned, result, stepped, numerics=None, model_path=models_path):
+        def record_shadow(*args, **options):
+            # A shadow diagnostic never changes the row: any failure inside it is the shadow's NOT_MEASURED.
+            try:
+                shadow_diagnostics(*args, **options)
+            except Exception as exc:
+                case["alignment_shadow"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
+                judgement_shadow.pop(id(case), None)
+
+        def shadow_diagnostics(aligned, result, stepped, numerics=None, model_path=models_path):
             import glitch_judgement_shadow as shadow
 
             diagnostic = deck_dir / "judgement_shadow"
             replay_numbers = itertools.count()
             execute_shadow = shadow_run or unbounded_run
+
+            def judged(directory, instrument, offsets, shifts, start_delay=0.0):
+                # The same D4 rule as the native decision: the candidate numerics decide only a clear PASS
+                # outside the guard band, the original transient decides the rest, and REF-B decides an
+                # original PASS within the original numerics' own error of the margin.
+                def stage(name, **options):
+                    return replay(directory / name, instrument(execute_shadow), offsets, shifts,
+                                  start_delay=start_delay, **options)
+                if numerics is not None:
+                    trial = stage("candidate", numerics=numerics, model_path=model_path)
+                    if candidate_decides(case, trial, two_stage):
+                        return {**trial, "shadow_numerics": "candidate"}
+                original = stage("original")
+                if two_stage and reference_decides(case, original, two_stage["base_error_v"]):
+                    return {**stage("reference", numerics={"tmax": "2p", "options": REFERENCE_OPTIONS}),
+                            "shadow_numerics": "reference"}
+                return {**original, "shadow_numerics": "original"}
+
+            band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin))
+                    if numerics is not None else None)
             case["alignment_shadow"] = shadow.alignment(
                 case, aligned, spef, slews,
                 lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", execute_shadow, period),
-                lambda offsets, shifts: replay(diagnostic / f"receiver_{next(replay_numbers)}",
-                                               execute_shadow, offsets, shifts, numerics=numerics, model_path=model_path))
+                lambda offsets, shifts: judged(diagnostic / f"receiver_{next(replay_numbers)}",
+                                               lambda run: run, offsets, shifts),
+                trigger_band=band)
             if stepped and numerics is None:
                 native_alignment = result.get("alignment") or {}
                 offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
@@ -2987,9 +3016,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                    offsets, result["shifts"]))
             if aligned.get("receiver_max_v") is not None:
                 def replay_shadow(offsets, instrument, start_delay=0.0):
-                    return replay(diagnostic / f"replay_{next(replay_numbers)}", instrument(execute_shadow),
-                                  offsets, aligned["shifts"], start_delay=start_delay, numerics=numerics,
-                                  model_path=model_path)
+                    return judged(diagnostic / f"replay_{next(replay_numbers)}", instrument,
+                                  offsets, aligned["shifts"], start_delay=start_delay)
 
                 judgement_shadow[id(case)] = replay_shadow
 
@@ -3266,7 +3294,7 @@ def main(argv=None):
         report.update(result)
     if args.judgement_shadow:
         import glitch_judgement_shadow as shadow
-        report["judgement_shadow"] = shadow.report_cases(cases, spef, libs, shadow_replays)
+        report["judgement_shadow"] = shadow.guarded_report(cases, spef, libs, shadow_replays)
     report["reopened_bound_passes"] = sum(bool(c.get("reopened_bound_pass")) for c in cases)
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,

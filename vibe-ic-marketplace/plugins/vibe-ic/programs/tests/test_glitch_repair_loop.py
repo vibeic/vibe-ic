@@ -301,3 +301,18 @@ def test_repair_finds_an_escaped_victim_by_its_opendb_name(tmp_path):
         '{ puts [vic_find_net $n] }\n')
     out = subprocess.run([tclsh, str(script)], capture_output=True, text=True, check=True).stdout.split()
     assert out == ["NET:u_core.memory_adapter.bsel\\[1\\]", "NET:plain_net", "NET:bus\\[3\\]", "NET:flat[2]", "NULL"]
+
+
+def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
+    pytest.importorskip("librelane")
+    from flow_ic_checks import SHADOW_RCX_ZERO_REPORT
+
+    row = tmp_path / "row"
+    (row / "rcx_zero_glitch").mkdir(parents=True)
+    (row / "glitch_noise.json").write_text(json.dumps({"corners": {}}))
+    (row / "rcx_zero_glitch" / SHADOW_RCX_ZERO_REPORT).write_text(json.dumps({"corners": {"c": {
+        "violation_list": [{"net": "shadow_only", "simulated_v": 0.9, "margin_v": 0.5}]}}}))
+    reports = [str(path) for path in row.rglob("*") if path.is_file()]
+    assert reports[-1].endswith(SHADOW_RCX_ZERO_REPORT)
+    measured = loop.measure(tmp_path, {loop.CHECK: {"reports": reports}}, [], {})
+    assert measured["excess_v"] == {}

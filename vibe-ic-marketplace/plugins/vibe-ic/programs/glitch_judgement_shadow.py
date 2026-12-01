@@ -155,8 +155,11 @@ def linear_waveforms(case, spef, folder, run, period):
 
     return glitch.linear_waveforms(case, spef, folder, read_native, period)
 
-def alignment(case, aligned, spef, slews, waveforms, replay):
-    """Record all aligned-PASS pins; re-simulate only pins whose estimate reaches margin."""
+def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None):
+    """Record all aligned-PASS pins; re-simulate only pins whose estimate reaches margin.
+
+    `trigger_band(margin)` lowers the replay line by the error of the numerics that measured the
+    aligned levels (the candidate guard band), so an uncertain level is replayed, never skipped."""
     if not case["receivers"] or aligned.get("receiver_max_v") is None:
         return {"status": "NOT_MEASURED", "reason": "no aligned receiver transient"}
     levels = aligned.get("receivers_level_v") or {}
@@ -174,15 +177,16 @@ def alignment(case, aligned, spef, slews, waveforms, replay):
         horizon = max(stop, windows[1] if windows else 0)
         lag = max(math.log(2) * max(a["ramp_s"], 1e-13) for a in case["aggressors"])
         plans = alignment_ratios(case, waveforms(horizon + lag), horizon, windows)
-    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
-        return {"status": "NOT_MEASURED", "reason": str(exc)}
+    except Exception as exc:
+        return {"status": "NOT_MEASURED", "reason": repr(exc)}
     rows = {}
     for receiver, margin in passing.items():
         plan = plans[receiver]
         level = levels[receiver]
         estimate = level * plan["ratio"] * glitch.LINEAR_ALLOWANCE
+        line = margin - (trigger_band(margin) if trigger_band else 0.0)
         row = {**plan, "original_level_v": level, "margin_v": margin, "estimate_v": estimate,
-               "replayed": estimate >= margin}
+               "replay_line_v": line, "replayed": estimate >= line}
         if row["replayed"]:
             try:
                 result = replay(plan["offsets_s"], aligned["shifts"])
@@ -191,8 +195,9 @@ def alignment(case, aligned, spef, slews, waveforms, replay):
                     raise ValueError(result.get("error", "missing replay receiver"))
                 level = max(level, measured)
                 row["replayed_level_v"] = measured
-            except (KeyError, OSError, RuntimeError, ValueError) as exc:
-                rows[receiver] = {**row, "status": "NOT_MEASURED", "reason": str(exc)}
+                row["replay_numerics"] = result.get("shadow_numerics")
+            except Exception as exc:
+                rows[receiver] = {**row, "status": "NOT_MEASURED", "reason": repr(exc)}
                 continue
         rows[receiver] = {**row, "worst_level_v": level, "status": "FAIL" if level > margin else "PASS"}
     statuses = {row["status"] for row in rows.values()}
@@ -233,8 +238,8 @@ def near_step_numerics(case, settled, stepped, base_error_fraction=None, ref_b=N
     try:
         native = ref_b()
         reference = native.get("receivers_level_v") or {}
-    except (KeyError, OSError, RuntimeError, ValueError) as exc:
-        return {"status": "NOT_MEASURED", "reason": str(exc), "receivers": list(needed)}
+    except Exception as exc:
+        return {"status": "NOT_MEASURED", "reason": repr(exc), "receivers": list(needed)}
     failures = [key for key, margin in needed.items() if reference.get(key, -math.inf) > margin]
     missing = [key for key in needed if not math.isfinite(reference.get(key, math.nan))]
     return {"status": "FAIL" if failures else "NOT_MEASURED" if missing else "PASS",
@@ -336,8 +341,10 @@ def _input_pulse(pin, switch, pulse, run):
         text = deck.read_text()
         source = re.compile(rf"(?m)^(VS[0-9]+ vdrv_{re.escape(pin)} 0) ([-+.0-9eE]+)$")
         matches = list(source.finditer(text))
-        if len(matches) != 1 or switch + pulse[0][0] <= 0:
-            raise ValueError("cannot inject the upstream waveform on the victim driver input")
+        if len(matches) != 1:
+            raise ValueError(f"cannot inject the upstream waveform: {len(matches)} DC sources drive input {pin}")
+        if switch + pulse[0][0] <= 0:
+            raise ValueError("cannot inject the upstream waveform: the pulse would start before t=0")
         match = matches[0]
         rail = float(match[2])
         points = "".join(f"\n+ {switch + t:.16g} {rail + delta:.16g}" for t, delta in pulse)
@@ -398,9 +405,10 @@ def _replay_upstream(case, matches, missing, by_net, replays):
                 worst = max(levels[target], level)
                 results.append({"upstream_receiver": pin, "receiver": target, "injected_level_v": level,
                                 "worst_level_v": worst, "margin_v": r["margin_v"],
+                                "replay_numerics": result.get("shadow_numerics"),
                                 "status": "FAIL" if worst > r["margin_v"] else "PASS"})
-        except (KeyError, OSError, RuntimeError, StopIteration, ValueError) as exc:
-            errors.append({"receiver": pin, "reason": str(exc)})
+        except Exception as exc:
+            errors.append({"receiver": pin, "reason": repr(exc)})
     status = ("FAIL" if any(r["status"] == "FAIL" for r in results) else
               "NOT_MEASURED" if missing or errors else "PASS" if results else "MONITOR")
     return {"replays": results, "replay_errors": errors, "status": status}
@@ -419,3 +427,11 @@ def report_cases(cases, spef, libs, replays):
     return {"evidence_class": "diagnostic", "alignment": alignment_rows, "near_step_numerics": numerics,
             "upstream_margin": {"cases": len(upstream), "qualifying_cases": sum(bool(r["exceeding_inputs"])
                                                                               for r in upstream), "rows": upstream}}
+
+
+def guarded_report(cases, spef, libs, replays):
+    """The shadow boundary for the report: a failure is the shadow's NOT_MEASURED, never the row's."""
+    try:
+        return report_cases(cases, spef, libs, replays)
+    except Exception as exc:
+        return {"evidence_class": "diagnostic", "status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}

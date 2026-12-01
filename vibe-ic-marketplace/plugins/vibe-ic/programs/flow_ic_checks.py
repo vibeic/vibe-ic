@@ -293,6 +293,9 @@ class EsdTopology(Step):
         return {}, {"final_esd_topology_errors": count}
 
 
+SHADOW_RCX_ZERO_REPORT = "glitch_noise_shadow_rcx_zero.json"
+
+
 @Step.factory.register()
 class GlitchNoise(Step):
     id = "VibeIC.GlitchNoise"
@@ -432,7 +435,7 @@ class GlitchNoise(Step):
         }
 
     def measure(self, state_in, *, shard_directory=None, complete_missing=False,
-                root=None, judgement_shadow=None, cases_by_corner=None):
+                root=None, judgement_shadow=None, cases_by_corner=None, report_name="glitch_noise.json"):
         import time
         from flow_native_adapters import Commands, container_cpus
         import glitch_deck_cache
@@ -590,8 +593,8 @@ class GlitchNoise(Step):
             if judgement_shadow:
                 import glitch_judgement_shadow as shadow
 
-                diagnostics = shadow.report_cases(cases, spef, libraries, shadow_replays)
-                if shards is not None:
+                diagnostics = shadow.guarded_report(cases, spef, libraries, shadow_replays)
+                if shards is not None and "alignment" in diagnostics:
                     for case in cases:
                         if "simulation" in case and "alignment_shadow" not in case:
                             diagnostics["alignment"].append({
@@ -658,8 +661,11 @@ class GlitchNoise(Step):
         if judgement_shadow:
             original = {entry: {(c["net"], c["state"]): c["verdict"] for c in cases if c["scope"] == "core"}
                         for entry, cases in zip(report["corners"], (row[2] for row in analysed))}
-            report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(state_in, root, original)
-        (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
+            try:
+                report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(state_in, root, original)
+            except Exception as exc:  # the shadow boundary: never the row's result
+                report["judgement_shadow"]["rcx_zero"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
+        (root / report_name).write_text(json.dumps(report, indent=2, default=str) + "\n")
         return {}, metrics
 
 
@@ -687,7 +693,9 @@ class GlitchNoise(Step):
             rerun = root / "rcx_zero_glitch"
             rerun.mkdir()
             observed = {}
-            self.measure(extracted, root=rerun, judgement_shadow=False, cases_by_corner=observed)
+            # Its own report name: the repair loop and later steps read only glitch_noise.json.
+            self.measure(extracted, root=rerun, judgement_shadow=False, cases_by_corner=observed,
+                         report_name=SHADOW_RCX_ZERO_REPORT)
         except Exception as exc:
             return {"status": "NOT_MEASURED", "reason": str(exc)}
         changed = []
@@ -703,7 +711,7 @@ class GlitchNoise(Step):
         return {"conditional_pass_cases": checked, "changes": changed,
                 "status": "FAIL" if any(c["status"] == "FAIL" for c in changed) else
                           "NOT_MEASURED" if changed or not checked else "PASS",
-                "report": str(rerun / "glitch_noise.json")}
+                "report": str(rerun / SHADOW_RCX_ZERO_REPORT)}
 
 def design_margin(design_dir):
     """The design documents' stated receiver noise margin (`receiver_noise_margin_v`: a number
