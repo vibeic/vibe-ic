@@ -305,7 +305,20 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        reports=result.get("reports", []), ran=result.get("ran", False),
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
-    return _native(project, directory, NATIVE[name], route, state, config)
+    tool = NATIVE[name]
+    if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
+        if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
+            tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
+            # The runset's own marker count must reconcile with its report; a
+            # deck that emits none cannot show that no marker was lost.
+            config = {**config, "KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED": True}
+        # A missing pad build or an unset runset emits no KLayout count.
+        # Grade the counts emitted by this attempt, not the incoming State.
+        counts = {"antenna__violating__nets", "antenna__violating__pins", "klayout__antenna_error__count"}
+        if counts.intersection(state.metrics):
+            state = type(state)(state, metrics={key: value for key, value in state.metrics.items()
+                                               if key not in counts})
+    return _native(project, directory, tool, route, state, config)
 
 
 def this_run_implementation(project, consumer="analog_top_interconnect_pads_and_power"):

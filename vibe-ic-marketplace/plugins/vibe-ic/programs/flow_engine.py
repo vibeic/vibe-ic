@@ -1002,10 +1002,24 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                         status = "PASS" if lower_ok and upper_ok else "FAIL"
             if (compare and isinstance(value, (int, float, Decimal))
                     and isinstance(limit, (int, float, Decimal)) and math.isfinite(value) and math.isfinite(limit)):
-                status = "PASS" if compare(decimal_number(value), decimal_number(limit)) else "FAIL"
+                number = decimal_number(value)
+                if check.get("unit") != "count" or (
+                        not isinstance(value, bool) and number >= 0 and number == number.to_integral_value()):
+                    status = "PASS" if compare(number, decimal_number(limit)) else "FAIL"
             unavailable = value in check.get("unavailable_values", [])
             if unavailable:
                 status = "NOT_MEASURED"
+            # A zero is a result only when the same native run says it checked
+            # something; a violation the tool did report stays a FAIL.
+            population = check.get("population_metric")
+            if population and status == "PASS":
+                checked = metrics.get(population)
+                if not (isinstance(checked, (int, float, Decimal)) and not isinstance(checked, bool)
+                        and math.isfinite(checked) and checked > 0
+                        and decimal_number(checked) == decimal_number(checked).to_integral_value()):
+                    status, unavailable = "NOT_MEASURED", True
+                    check = {**check, "unavailable_reason": check.get("population_reason")
+                             or f"The native run reported no checked population ({population})."}
             observed.append({**check, "metric": name, "value": value,
                              "limit": limit, "status": status,
                              **({"missing": check["unavailable_reason"] if unavailable else

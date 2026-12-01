@@ -29,7 +29,7 @@ def test_missing_products_need_no_hand_authored_step_input(tmp_path, monkeypatch
 @pytest.mark.parametrize('name', sorted(die.NATIVE))
 @pytest.mark.parametrize('status', ['PASS', 'FAIL', 'NOT_MEASURED'])
 def test_each_native_connection_uses_captured_state_and_preserves_result(tmp_path, monkeypatch, name, status):
-    state, config = object(), {'PDK': 'native-process'}
+    state, config = SimpleNamespace(metrics={}), {'PDK': 'native-process'}
     calls = []
     def native(project, directory, tool, route, captured, settings):
         calls.append((tool, captured, settings))
@@ -108,6 +108,97 @@ def test_die_physical_counts_are_judged_by_librelanes_own_checker(producer, chec
     assert stock.index(producer) < stock.index(checker)
     steps = die.NATIVE['routed_candidate_physical_checks']['steps']
     assert steps.index(checker) == steps.index(producer) + 1
+
+
+def test_antenna_count_is_judged_by_librelanes_own_checker(tmp_path, monkeypatch):
+    from librelane.flows import Flow
+
+    producer, checker = 'KLayout.Antenna', 'Checker.KLayoutAntenna'
+    stock = [step.id for step in Flow.factory.get('Chip').Steps]
+    assert stock.index(producer) < stock.index(checker)
+    monkeypatch.setattr(die, "_earlier_state", lambda *args: (None, {}))
+    monkeypatch.setattr(die, "_native", lambda project, directory, tool, route, state, config: tool)
+    from librelane.state import State
+    state = State()
+    steps = die.execute("antenna_checks", tmp_path, tmp_path, None, state=state,
+                        config={"PAD_PLACE_IO_TERMINALS": ["pad/signal"]},
+                        route={"delivery_target": "gds"})["steps"]
+    assert steps.index(checker) == steps.index(producer) + 1
+
+
+class AntennaState(dict):
+    def __init__(self, views, *, metrics):
+        super().__init__(views)
+        self.metrics = metrics
+
+
+@pytest.mark.parametrize("prior,current,openroad,expected", [
+    (0, {}, 0, "NOT_MEASURED"),
+    (4, {}, 0, "NOT_MEASURED"),
+    (0, {}, 2, "FAIL"),
+    (4, {"klayout__antenna_error__count": 0}, 0, "PASS"),
+    (0, {"klayout__antenna_error__count": 3}, 0, "FAIL"),
+])
+def test_antenna_only_grades_counts_emitted_for_this_layout(
+        tmp_path, monkeypatch, prior, current, openroad, expected):
+    import flow_engine as engine
+
+    def native(project, directory, tool, route, state, config):
+        assert not state.metrics.keys() & {"antenna__violating__nets", "antenna__violating__pins"}
+        assert state["gds"] == "current.gds"
+        assert state.metrics["unrelated"] == 11
+        # A native KLayout no-op emits no metrics. Its MetricChecker reads
+        # the State, which normally also contains metrics from earlier rows.
+        counts = {**state.metrics, **current}
+        return die._result("native tools", ran=True, status="PASS", metrics={
+            **counts, "antenna__violating__nets": openroad, "antenna__violating__pins": openroad,
+            "antenna__ratio__compared__count": 13,
+        })
+
+    monkeypatch.setattr(die, "_native", native)
+    stale = AntennaState({"gds": "current.gds"}, metrics={
+        "klayout__antenna_error__count": prior, "unrelated": 11,
+        "antenna__violating__nets": 99, "antenna__violating__pins": 99,
+    })
+    result = die.execute("antenna_checks", tmp_path, tmp_path / "work", None,
+                         state=stale, config={"PDK": "native-process", "PAD_PLACE_IO_TERMINALS": ["pad/signal"]},
+                         route={"delivery_target": "gds"})
+    checks = next(row["checks"] for row in engine.read_json(engine.TABLE)["steps"]
+                  if row["name"] == "antenna_checks")
+    features = {"physical": True, "analog_physical": True, "digital_physical": False}
+    measured = engine.measure(checks, result["metrics"], {}, features)
+    assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), measured) == expected
+    assert stale.metrics["klayout__antenna_error__count"] == prior
+
+
+@pytest.mark.parametrize("target,producer_pads,expected_extra", [
+    ("gds", ["pad/signal"], True),
+    ("gds", [], False),
+    ("ip_hardmacro", ["pad/signal"], False),
+])
+def test_only_a_pad_die_state_uses_klayout_antenna(
+        tmp_path, monkeypatch, target, producer_pads, expected_extra):
+    metrics = {"klayout__antenna_error__count": 7}
+    state = AntennaState({}, metrics=metrics)
+
+    def earlier(*args):
+        return state, {"PAD_PLACE_IO_TERMINALS": producer_pads}
+
+    def native(project, directory, tool, route, selected_state, config):
+        assert tool["steps"] == (
+            ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]
+            if expected_extra else ["OpenROAD.CheckAntennas"]
+        )
+        assert selected_state.metrics == (metrics if target == "ip_hardmacro" else {})
+        assert config.get("KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", False) is expected_extra
+        return {}
+
+    monkeypatch.setattr(die, "_earlier_state", earlier)
+    monkeypatch.setattr(die, "_native", native)
+    die.execute("antenna_checks", tmp_path, tmp_path, None,
+                config={"PAD_PLACE_IO_TERMINALS": ["fallback/signal"]},
+                route={"delivery_target": target})
+    assert state.metrics == metrics
 
 
 A18 = "analog_top_interconnect_pads_and_power"
