@@ -78,6 +78,31 @@ def test_native_chip_pdn_connects_both_supplies_from_pad_access_layers(
         assert state.metrics[f"design__power_grid_violation__count__net:{net}"] == 0
 
 
+def test_native_chip_places_the_inferred_ring_joiner_bond(tmp_path, native_inputs, monkeypatch):
+    from flow_config import _chip_pdn
+    from librelane.flows import Flow
+    from librelane.state import DesignFormat
+
+    monkeypatch.chdir(tmp_path)
+    Path(native_inputs["VERILOG_FILES"][0]).write_text(
+        "module unit(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n")
+    config = {**native_inputs, **_chip_pdn(tmp_path, native_inputs["PDK"])}
+    prepared = chip.prepare(tmp_path, config)
+    report = json.loads((tmp_path / "work/flow/chip/preparation.json").read_text())
+    joiner, = [entry for entry in report["pads"].values()
+               if entry.get("derivation", {}).get("ring_track_join")]
+    bond = f"{joiner['master']}/{joiner['terminal']}"
+    assert prepared["PAD_PLACE_IO_TERMINALS"].count(bond) == 1
+    owner = Flow.factory.get("Chip")(prepared, design_dir=str(tmp_path),
+                                     pdk_root=os.environ["PDK_ROOT"])
+    state = owner.start(frm="Yosys.JsonHeader", to="OpenROAD.PadRing",
+                        _force_run_dir=str(tmp_path / "native"))
+    with chip.pads.def_block(None, odb_path=state[DesignFormat.ODB]) as block:
+        bterm = block.findBTerm(joiner["port"])
+        assert bterm is not None
+        assert bterm.getFirstPinPlacementStatus() in {"PLACED", "FIRM", "FIXED", "LOCKED"}
+
+
 def test_core_sizing_uses_configured_or_native_default_strategy_once(tmp_path, native_inputs):
     Path(native_inputs["VERILOG_FILES"][0]).write_text(
         "module unit(input clk, reset_n, output reg [15:0] q);\n"

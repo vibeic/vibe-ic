@@ -1117,6 +1117,23 @@ def core_rail_voltage(library, power_net: str
     return None, f"the Liberty maps no voltage for {power_net} and states no nom_voltage"
 
 
+def netlist_bond_terminals(subckts, master: str,
+                           roles: Dict[str, Tuple[str, str]],
+                           ring_rails) -> Dict[str, str]:
+    """`{port: fed ring rail}` for each POWER/GROUND port of `master` that is
+    not itself a ring rail and that the PDK netlist joins, through one series
+    resistor, to exactly one ring rail of the same LEF use."""
+    proofs: Dict[str, str] = {}
+    for port, (_d, use) in sorted(roles.items()):
+        if port in ring_rails or use not in ("POWER", "GROUND"):
+            continue
+        fed, _how = PR.bond_fed_rails(subckts, master, port)
+        fed = [f for f in fed if f in ring_rails and roles.get(f, (None, None))[1] == use]
+        if len(fed) == 1:
+            proofs[port] = fed[0]
+    return proofs
+
+
 def _derive_multi_rail_supply_pair(
         classes: Dict[str, str],
         sizes: Dict[str, Tuple[float, float]],
@@ -1128,6 +1145,8 @@ def _derive_multi_rail_supply_pair(
         subckts: Dict[str, Tuple[List[str], List[List[str]]]],
         core_voltage: Optional[float],
         extra_supply_masters: Sequence[str] = (),
+        library_cells: Optional[Dict[str, object]] = None,
+        ring_fillers: Sequence[str] = (),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object]]:
     """The supply pair for an IO library whose supply cells carry SEVERAL
     ring rails, so no pin is "the one non-core terminal".
@@ -1145,7 +1164,17 @@ def _derive_multi_rail_supply_pair(
     Candidates are the PDK-declared supply masters when the PDK declares any,
     else every PAD POWER master of the selected library. Zero or several
     bridges for a polarity REFUSE with the candidates named: nothing is picked
-    by order. Ring rails other than the core pair stay ring rails."""
+    by order. Ring rails other than the core pair stay ring rails.
+
+    `library_cells`, when given, receives the same bond/fed-rail proof for
+    every PAD POWER master of the selected library (`cells`) and the primary
+    pool (`primary`), for the ring-track step (`_join_ring_tracks`).
+
+    A supply cell with neither a declared terminal nor a Liberty view (no
+    `is_pad`) gets its bond from the PDK netlist alone: the single cell port
+    that is not a ring rail (not a pin of the `ring_fillers`) and that one
+    series resistor joins to exactly one same-use ring rail, which is the fed
+    rail. Zero or several such ports leave the cell unproved."""
     why: List[str] = []
     pool = sorted(m for m, cls in classes.items()
                   if cls.upper() == "PAD POWER"
@@ -1177,8 +1206,14 @@ def _derive_multi_rail_supply_pair(
                        and (value := _number_literal(node.args[1])) is not None)
         return sorted(out)
 
-    cells: Dict[str, Dict[str, object]] = {}
-    for m in pool:
+    library_pool = sorted(m for m, cls in classes.items()
+                          if cls.upper() == "PAD POWER"
+                          and (not prefix or m.startswith(prefix)))
+    ring_rails = {pin for filler in ring_fillers
+                  for pin, (_d, use) in pin_roles.get(filler, {}).items()
+                  if use in ("POWER", "GROUND")}
+
+    def prove(m: str, why: List[str]) -> Optional[Dict[str, object]]:
         roles = pin_roles.get(m, {})
         uses = {pin: u for pin, (_d, u) in roles.items()
                 if u in ("POWER", "GROUND")}
@@ -1189,15 +1224,26 @@ def _derive_multi_rail_supply_pair(
                            for name in pin.args
                            if any(attribute.id == "is_pad" and attribute.value.strip('"').lower() == "true"
                                   for attribute in pin.children)})
+            if not pads and not views_of(m) and ring_rails:
+                proofs = netlist_bond_terminals(subckts, m, roles, ring_rails)
+                if len(proofs) == 1:
+                    (bond, rail), = proofs.items()
+                    return {"bond": bond, "use": uses[bond], "fed": rail,
+                            "how": "netlist series resistor; no Liberty view",
+                            "uses": uses}
+                why.append(f"{m}: no Liberty view; {len(proofs)} non-ring port(s) "
+                           f"reach the same ring rail through a series resistor "
+                           f"in the PDK netlist: {proofs}")
+                return None
             if len(pads) != 1:
                 why.append(f"{m}: bond terminal not determined (is_pad on "
                            f"{pads or 'no pin'})")
-                continue
+                return None
             bond = pads[0]
         use = uses.get(bond)
         if use is None:
             why.append(f"{m}: bond {bond} is not a POWER/GROUND pin in the LEF")
-            continue
+            return None
         is_pg = any(bond in [name.strip('"') for name in pin.args]
                     for _, cell in views_of(m) for pin in cell.children if pin.id == "pg_pin")
         if is_pg:
@@ -1208,9 +1254,27 @@ def _derive_multi_rail_supply_pair(
         if len(fed) != 1:
             why.append(f"{m}: bond {bond} feeds {fed or 'no'} {use} rail "
                        f"({how})")
-            continue
-        cells[m] = {"bond": bond, "use": use, "fed": fed[0], "how": how,
-                    "uses": uses}
+            return None
+        return {"bond": bond, "use": use, "fed": fed[0], "how": how,
+                "uses": uses}
+
+    cells: Dict[str, Dict[str, object]] = {}
+    for m in pool:
+        proved = prove(m, why)
+        if proved is not None:
+            cells[m] = proved
+    if library_cells is not None:
+        library_cells["primary"] = list(primary_pool)
+        library_cells["pool"] = list(library_pool)
+        library_cells["cells"] = {}
+        library_cells["declines"] = {}
+        for m in library_pool:
+            reasons: List[str] = []
+            proved = cells.get(m) or prove(m, reasons)
+            if proved is not None:
+                library_cells["cells"][m] = proved
+            else:
+                library_cells["declines"][m] = "; ".join(reasons) or "bond/fed rail not proved"
 
     def refuse(kind: str, detail: str) -> Refusal:
         return Refusal(
@@ -1447,6 +1511,337 @@ def _complete_ring_supply_paths(pair, plan, classes, pin_roles, prefix,
     plan["ring_rails_without_bond"] = sorted(needed - set(paths))
 
 
+def _track_components(count: int, groups) -> List[List[int]]:
+    """Connected components of ring tracks `0..count-1` under the joins `groups`."""
+    parent = list(range(count))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for group in groups:
+        members = [i for i in group if 0 <= i < count]
+        for i in members[1:]:
+            parent[find(i)] = find(members[0])
+    out: Dict[int, List[int]] = {}
+    for i in range(count):
+        out.setdefault(find(i), []).append(i)
+    return sorted(out.values())
+
+
+def measure_ring_track_joins(gds_paths: Sequence[Path], layer_map_text: str,
+                             tech_lef_text: str, filler: str,
+                             filler_ports: Dict[str, List[Tuple[str, Tuple[float, float, float, float]]]],
+                             sizes: Dict[str, Tuple[float, float]],
+                             masters: Sequence[str]) -> Dict[str, object]:
+    """Which ring tracks of each supply rail one PDK IO master joins in metal.
+
+    A ring rail may be drawn as several parallel TRACKS that are one LEF pin
+    (several PORTs) and one model pin, yet separate metal in the abutting ring
+    cells. Tracks are the groups of the ring filler's LEF ports of a rail that
+    its own GDS connects. A master joins tracks when probes at the filler
+    port positions, at both abutment edges of the master, land on one metal
+    net. Connectivity is the PDK's routing stack (tech LEF ROUTING/CUT order)
+    on the GDS numbers of the PDK's KLayout LEF/DEF layer map; no device
+    layers, so only metal joins count. KLayout is imported here, not at module
+    import, so the planner stays importable without it."""
+    from analog_native_route import layer_numbers, lef_stack  # noqa: PLC0415
+    routing, cuts, _pitch = lef_stack(tech_lef_text)
+    stack = (*routing, *cuts)
+    if len(cuts) != len(routing) - 1 or len(set(stack)) != len(stack):
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"the technology LEF does not interleave its {len(routing)} routing "
+                      f"and {len(cuts)} cut layers, so no metal stack can be built")
+    numbers = layer_numbers(layer_map_text)
+    port_layers = {layer for ports in filler_ports.values() for layer, _ in ports}
+    unmapped = sorted(port_layers - (set(routing) & numbers.keys()))
+    if not port_layers or unmapped:
+        raise Refusal("RING_TRACKS_UNMEASURED",
+                      f"{filler} has no supply port stack or unmapped supply layers: {unmapped}")
+    for rail, ports in filler_ports.items():
+        if not ports or any(not all(math.isfinite(value) for value in rect) for _, rect in ports):
+            raise Refusal("RING_TRACKS_UNMEASURED", f"{filler}.{rail} has empty or non-finite LEF geometry")
+    if filler not in sizes or not math.isfinite(sizes[filler][0]) or sizes[filler][0] <= 0:
+        raise Refusal("RING_TRACKS_UNMEASURED", f"{filler} has no valid LEF width")
+    if not gds_paths:
+        raise Refusal("RING_TRACKS_UNMEASURED", "no IO GDS input")
+    try:
+        import klayout.db as kdb                        # noqa: PLC0415
+    except ImportError:                                 # pragma: no cover - image dependent
+        import pya as kdb                               # noqa: PLC0415
+    layout = kdb.Layout()
+    for path in gds_paths:
+        try:
+            layout.read(str(path))
+        except RuntimeError as exc:
+            raise Refusal("RING_TRACKS_UNMEASURED", f"cannot read IO GDS {path}: {exc}") from exc
+
+    def extractor(name: str):
+        if not layout.has_cell(name):
+            return None
+        l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, layout.cell(name), []))
+        regions = {}
+        for layer in (*routing, *cuts):
+            if layer in numbers:
+                regions[layer] = l2n.make_layer(layout.layer(*numbers[layer]), layer)
+                l2n.connect(regions[layer])
+        if not any(not regions[layer].is_empty() for layer in routing if layer in regions):
+            return None
+        for lower, cut, upper in zip(routing, cuts, routing[1:]):
+            if lower in regions and cut in regions and upper in regions:
+                l2n.connect(regions[lower], regions[cut])
+                l2n.connect(regions[cut], regions[upper])
+        l2n.extract_netlist()
+
+        def probe(layer: str, x: float, y: float):
+            if layer not in regions:
+                return None
+            net = l2n.probe_net(regions[layer], kdb.DPoint(x, y))
+            return None if net is None else (net.circuit().name, net.expanded_name())
+        return probe
+
+    probe = extractor(filler)
+    if probe is None:
+        raise Refusal("RING_TRACKS_UNMEASURED", f"ring filler {filler} has no GDS view in {list(map(str, gds_paths))}")
+    tracks: Dict[str, List[List[Tuple[str, Tuple[float, float, float, float]]]]] = {}
+    for rail, ports in sorted(filler_ports.items()):
+        groups: Dict[object, list] = {}
+        for layer, rect in ports:
+            key = probe(layer, (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+            if key is None:
+                raise Refusal("RING_TRACKS_UNMEASURED",
+                              f"{filler}.{rail} LEF port {rect} has no GDS metal on {layer}")
+            groups.setdefault(key, []).append((layer, rect))
+        tracks[rail] = sorted((sorted(g, key=lambda p: (min(p[1][1], p[1][3]), p[0])) for g in groups.values()),
+                              key=lambda g: (min(g[0][1][1], g[0][1][3]), g[0][0]))
+    filler_width = sizes[filler][0]
+    joins: Dict[str, Dict[str, List[List[int]]]] = {}
+    missing: List[str] = []
+    for master in masters:
+        probe = extractor(master)
+        if (probe is None or master not in sizes or not math.isfinite(sizes[master][0])
+                or sizes[master][0] <= 0):
+            missing.append(master)
+            continue
+        width = sizes[master][0]
+        joins[master] = {}
+        for rail, rail_tracks in tracks.items():
+            nets: Dict[object, List[int]] = {}
+            touched = set()
+            for index, track in enumerate(rail_tracks):
+                left_nets, right_nets = set(), set()
+                for layer, rect in track:
+                    x, y = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+                    left_nets.add(probe(layer, x, y))
+                    right_nets.add(probe(layer, width - filler_width + x, y))
+                left_nets.discard(None)
+                right_nets.discard(None)
+                if left_nets or right_nets:
+                    touched.add(index)
+                # Count one-sided metal as present, but only a conductor that
+                # reaches both abutments can prove this master joins tracks.
+                for key in left_nets & right_nets:
+                    nets.setdefault(key, []).append(index)
+            joins[master][rail] = [group for group in _track_components(len(rail_tracks), nets.values())
+                                   if group[0] in touched]
+    return {"filler": filler,
+            "tracks": {rail: [[[layer, round(min(r[1], r[3]), 4), round(max(r[1], r[3]), 4)]
+                               for layer, r in track] for track in rail_tracks]
+                       for rail, rail_tracks in tracks.items()},
+            "joins": joins, "masters_without_gds": missing,
+            "layer_stack": [*routing], "method": (
+                "KLayout LayoutToNetlist over the PDK routing/cut stack; filler LEF "
+                "port centres define tracks; each master is probed at those "
+                "positions at both abutment edges")}
+
+
+def ring_track_measurer(*, gds_paths: Sequence[Path], layer_map: Optional[Path],
+                        tech_lefs: Sequence[Path], fillers: Sequence[str],
+                        sizes: Dict[str, Tuple[float, float]],
+                        pin_ports: Dict[str, Dict[str, list]],
+                        pin_roles: Dict[str, Dict[str, Tuple[str, str]]]):
+    """`(measure, None)` for `resolve_supply_pad_pair(ring_track_joins=...)`,
+    or `(None, reason)` when an input the measurement needs is absent.
+
+    The ring filler is the narrowest PAD_FILLERS master with LEF supply ports:
+    every ring slice abuts the same tracks, and the narrowest one puts the
+    abutment-edge probes closest to the edge where the ring metal joins."""
+    usable = [f for f in fillers if f in sizes and pin_ports.get(f)]
+    missing = [name for name, ok in (("IO GDS", bool(gds_paths)),
+                                     ("KLayout LEF/DEF layer map", bool(layer_map) and Path(str(layer_map)).is_file()),
+                                     ("technology LEF", bool(tech_lefs)),
+                                     ("PAD_FILLERS master with LEF ports", bool(usable))) if not ok]
+    if missing:
+        return None, "ring tracks not measured: no " + ", ".join(missing)
+    filler = min(usable, key=lambda f: (sizes[f][0], fillers.index(f)))
+    ports = {pin: shapes for pin, shapes in pin_ports[filler].items()
+             if pin_roles.get(filler, {}).get(pin, (None, None))[1] in ("POWER", "GROUND")}
+
+    def measure(masters: Sequence[str]) -> Dict[str, object]:
+        result = measure_ring_track_joins(
+            list(gds_paths), Path(str(layer_map)).read_text(errors="replace"),
+            Path(str(tech_lefs[0])).read_text(errors="replace"),
+            filler, ports, sizes, masters)
+        result["sources"] = {"gds": [str(p) for p in gds_paths], "layer_map": str(layer_map),
+                             "tech_lef": str(tech_lefs[0])}
+        return result
+    return measure, None
+
+
+def klayout_layer_map(native: Optional[Dict[str, object]], pdk_root: Optional[str],
+                      pdk: Optional[str]) -> Optional[Path]:
+    """The run's KLAYOUT_DEF_LAYER_MAP, else the PDK's one KLayout `*.map`."""
+    declared = (native or {}).get("KLAYOUT_DEF_LAYER_MAP")
+    if declared:
+        return Path(str(declared))
+    if not pdk_root or not pdk:
+        return None
+    maps = sorted((Path(pdk_root) / pdk / "libs.tech/klayout/tech").glob("*.map"))
+    return maps[0] if len(maps) == 1 else None
+
+
+def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measure,
+                      ring_members: Sequence[str] = ()):
+    """A ring rail is bonded only when every one of its ring tracks is joined
+    to the bond.
+
+    Tracks a scheduled supply pad or connector already joins (in its GDS
+    metal) need nothing. Otherwise the PDK supply cell that feeds that rail
+    from its own bond, carries no supply pin the plan does not already bind,
+    and whose GDS joins every remaining track is scheduled as a supplemental
+    supply pad. A rail no such cell joins stays in `ring_rails_split` and
+    the plan is otherwise main's: the chip is still written and the native
+    LVS/extraction checks judge it. Only tracks a scheduled member carries count: a filler port
+    every scheduled cell cuts is not a ring track. `ring_members` are the
+    other masters placed on the ring (signal pads): their metal joins tracks
+    too, so it counts for `have`, but they are never bonds. A cell that
+    joins every track by its own metal is preferred over one that needs the
+    ring members' help. Then, among several, the PDK-declared pool (PAD_PLACE_IO_TERMINALS,
+    the same preference the core pair uses) wins; still several, or none,
+    leaves the rail in `ring_rails_split` -- nothing is picked by order."""
+    core = plan["core_rails_on_ring"]
+    rails = sorted({str(core["power"]), str(core["ground"])}
+                   | {r for rs in plan["ring_rails_unbound"].values() for r in rs})
+    cells = library_cells.get("cells") or {}
+    primary = set(library_cells.get("primary") or [])
+    scheduled = list(dict.fromkeys(
+        str(e["master"]) for e in (list(pair) + list(plan["supplemental_supply_pads"])
+                                   + list(plan.get("ring_connectors") or []))))
+    allowed = {pin for e in pair for pin, (_d, use) in pin_roles[str(e["master"])].items()
+               if use in ("POWER", "GROUND")}
+    members = list(dict.fromkeys([*scheduled, *map(str, ring_members)]))
+    declines = library_cells.get("declines") or {}
+    pool = [m for m in (library_cells.get("pool") or sorted(cells)) if m not in scheduled]
+    candidates = sorted(m for m, c in cells.items() if c["fed"] in rails and m not in scheduled)
+    # Measurement is advisory: when it cannot run, the plan stays as it was
+    # and the ring tracks are recorded NOT_MEASURED; LVS/extraction judge.
+    try:
+        measured = measure(sorted(set(members) | set(pool) | set(candidates)))
+    except (Refusal, RuntimeError, OSError, ValueError, KeyError) as exc:
+        plan["ring_tracks_not_measured"] = f"ring tracks not measured: {exc}"
+        return
+    joins = measured["joins"]
+    missing_members = sorted(set(members) - joins.keys())
+    if missing_members:
+        plan["ring_tracks_not_measured"] = (
+            f"ring tracks not measured: no physical view of scheduled ring masters {missing_members}")
+        return
+    records: Dict[str, Dict[str, object]] = {}
+    for rail in rails:
+        tracks = measured["tracks"].get(rail) or []
+        if len(tracks) < 2:
+            continue
+        have = [g for m in members for g in joins.get(m, {}).get(rail, [])]
+        # A track no scheduled ring member carries at its abutment edges is
+        # cut at every such cell: it is filler metal, not a ring track.
+        carried = {i for g in have for i in g}
+
+        def split(groups):
+            return [c for c in _track_components(len(tracks), groups) if carried & set(c)]
+        if len(carried) < 2:
+            continue
+        record = {"filler": measured["filler"], "tracks": tracks,
+                  "carried_tracks": sorted(carried),
+                  "member_joins": {m: joins[m].get(rail, []) for m in members if m in joins}}
+        records[rail] = record
+        if len(split(have)) == 1:
+            record.update(joined=True, basis="the scheduled ring members join every track")
+            continue
+        use = next((pin_roles[str(e["master"])][rail][1] for e in pair
+                    if rail in pin_roles[str(e["master"])]), None)
+        considered, qualified = {}, []
+        for m in sorted(set(pool) | set(candidates)):
+            if rail not in pin_roles.get(m, {}):
+                continue
+            groups = joins.get(m, {}).get(rail, [])
+            left = split(have + groups)
+            c = cells.get(m)
+            if c is None:
+                considered[m] = (f"bond/fed rail not proved ({declines.get(m, 'no proof')}); "
+                                 f"GDS joins {groups}" if m in joins else
+                                 f"bond/fed rail not proved ({declines.get(m, 'no proof')}); no GDS cell")
+                continue
+            if c["fed"] != rail or c["use"] != use:
+                considered[m] = f"feeds {c['fed']} ({c['use']}), not {rail} ({use})"
+                continue
+            extra = sorted(set(c["uses"]) - allowed - {c["bond"]})
+            if m not in joins:
+                considered[m] = "no GDS cell to measure"
+            elif extra:
+                considered[m] = f"adds supply pin(s) the plan does not bind: {extra}"
+            elif len(left) != 1:
+                considered[m] = f"joins {groups}; tracks stay split as {left}"
+            else:
+                alone = len(split(groups)) == 1
+                considered[m] = (f"joins {groups}; every track joined"
+                                 + (" by this cell alone" if alone else " with the ring members"))
+                qualified.append((not alone, m))
+        # A cell whose own metal ties every track at its bond does not depend
+        # on how many signal pads the ring happens to carry; prefer it, then
+        # the PDK-declared pool.
+        qualified = [m for rank, m in sorted(qualified) if rank == min(r for r, _ in qualified)]
+        preferred = [m for m in qualified if m in primary] or qualified
+        record["candidates"] = considered
+        if len(preferred) != 1:
+            record.update(joined=False, reason=(
+                f"{len(preferred)} PDK supply cell(s) feed {rail} and join all "
+                f"{len(carried)} carried ring tracks: {preferred}; candidates: "
+                + "; ".join(f"{m}: {why}" for m, why in considered.items()
+                            if not why.startswith("feeds "))))
+            continue
+        master = preferred[0]
+        c = cells[master]
+        record.update(joined=True, added=master, basis=(
+            "the only PDK supply cell feeding this rail from its bond whose GDS "
+            "joins every ring track" + (" (PDK-declared pool)" if master in primary else "")))
+        plan["supplemental_supply_pads"].append({
+            "kind": f"ring_{len(plan['supplemental_supply_pads'])}", "port": rail,
+            "master": master, "terminal": c["bond"],
+            "supply_connections": {str(c["bond"]): rail, rail: rail},
+            "chosen_for_class": "PAD POWER", "direction": "inout",
+            "class_fallback": False, "selection_declines": [],
+            "source_lefs": [{"path": str(src), "sha256": _sha256(src)}
+                            for src in sorted(set(macro_sources.get(master, [])))],
+            "is_supply_pad": True,
+            "derivation": {"bond": c["bond"], "fed_rail": rail,
+                           "fed_rail_basis": c["how"],
+                           "candidates_from": "every PAD POWER master of the selected library",
+                           "ring_track_join": {"rail": rail, "tracks": tracks,
+                                               "joins": joins[master].get(rail, []),
+                                               "filler": measured["filler"]}},
+        })
+        scheduled.append(master)
+        paths = plan["ring_rail_bond_paths"]
+        if rail not in paths:
+            paths[rail] = {"master": master, "bond": str(c["bond"]), "basis": str(c["how"])}
+            plan["ring_rails_without_bond"] = sorted(set(plan["ring_rails_without_bond"]) - {rail})
+    plan["ring_track_joins"] = records
+    plan["ring_track_measurement"] = {k: measured[k] for k in ("filler", "method", "masters_without_gds", "sources")
+                                      if k in measured}
+    plan["ring_rails_split"] = sorted(r for r, rec in records.items() if not rec["joined"])
+
+
 def resolve_supply_pad_pair(
         classes: Dict[str, str],
         sizes: Dict[str, Tuple[float, float]],
@@ -1460,6 +1855,8 @@ def resolve_supply_pad_pair(
         core_liberty: str = "",
         ring_implementation: Optional[Dict[str, object]] = None,
         verilog_models=(), verilog_defines=(), verilog_include_dirs=(),
+        ring_track_joins=None, ring_members: Sequence[str] = (),
+        ring_fillers: Sequence[str] = (),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object],
                    Optional[Dict[str, object]]]:
     """`(pair, plan, core_voltage_record)` for the chip's supply pads.
@@ -1470,7 +1867,9 @@ def resolve_supply_pad_pair(
     (`_derive_multi_rail_supply_pair`). When neither rule proves a pair the
     refusal carries both rules' reasons. The three PDK inputs may be given
     as values or as zero-argument loaders; loaders run only when the
-    same-domain rule cannot decide."""
+    same-domain rule cannot decide. `ring_track_joins`, when given, is the
+    GDS measurement (`ring_track_measurer`) that `_join_ring_tracks` uses to
+    add a PDK supply cell that joins a multi-rail ring's separate tracks."""
     def _value(x):
         return x() if callable(x) else x
 
@@ -1502,16 +1901,23 @@ def resolve_supply_pad_pair(
                 subckts.setdefault(k, v)
         record = {"volts": core_v, "basis": core_v_basis,
                   "liberty": core_liberty}
+        library_cells: Dict[str, object] = {}
         try:
             pair, plan = _derive_multi_rail_supply_pair(
                 classes, sizes, pin_roles, prefix, power_net, ground_net,
                 macro_sources, terminals, views, subckts, core_v,
-                extra_supply_masters=choices.get("supply_masters", []))
+                extra_supply_masters=choices.get("supply_masters", []),
+                library_cells=library_cells,
+                ring_fillers=ring_fillers if ring_track_joins is not None else ())
             _complete_ring_supply_paths(
                 pair, plan, classes, pin_roles, prefix, macro_sources, views,
                 subckts, choices.get("connector_masters", []),
                 _value(verilog_models) if choices.get("connector_masters") else (),
                 verilog_defines, verilog_include_dirs)
+            if ring_track_joins is not None:
+                _join_ring_tracks(pair, plan, pin_roles, library_cells,
+                                  macro_sources, ring_track_joins,
+                                  ring_members=ring_members)
         except Refusal as multi_rail:
             raise Refusal(
                 "SUPPLY_PAD_PAIR_UNRESOLVED",
@@ -1782,6 +2188,51 @@ for index, source in enumerate(json.loads(sources)):
                             f"as both [{have[0]}:{have[1]}] and [{rng[0]}:{rng[1]}]")
                     merged[name][port] = rng
     return merged
+
+
+def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path], destination: Path,
+                           *, defines=(), include_dirs=()) -> Optional[Path]:
+    """Port-only Verilog of the ring masters that no pad Liberty carries.
+
+    Synthesis knows a pad master only from its Liberty (LibreLane reads PAD_LIBS as
+    black boxes); a master proved from the PDK netlist alone (a supply pad with no
+    Liberty view) is otherwise "not part of the design". The ports come from the
+    PDK's own Verilog model, nothing is invented. A master the model does not
+    declare either is left to synthesis, which names it itself. Keep the
+    model like a pad Liberty cell so it survives netlist resynthesis after
+    the original instance attributes have been stripped.
+    """
+    import subprocess
+    import sys
+
+    masters = sorted(set(masters))
+    if not masters or not verilog_models:
+        return None
+    code = """import json, sys
+from pyosys import libyosys as ys
+from librelane.scripts.pyosys import ys_common
+sources, includes, defines, names, out = sys.argv[1:]
+design = ys.Design()
+design.add_blackbox_models(json.loads(sources), includes=json.loads(includes), defines=json.loads(defines))
+names = json.loads(names)
+names = [name for name in names if design.module("\\\\" + name) is not None]
+if not names:
+    sys.exit(3)
+ys.Pass.call(design, ["select", *("=" + name for name in names)])
+ys.Pass.call(design, ["setattr", "-mod", "-set", "keep", "1"])
+ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", out])
+"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    run = subprocess.run([sys.executable, "-c", code,
+                          json.dumps([str(p) for p in verilog_models]),
+                          json.dumps([str(p) for p in include_dirs]),
+                          json.dumps(list(defines)), json.dumps(masters), str(destination)],
+                         capture_output=True, text=True)
+    if run.returncode == 3:
+        return None
+    if run.returncode:
+        raise RuntimeError(f"pad black-box extraction failed: {run.stderr[-2000:]}")
+    return destination
 
 
 def _emit_verilog(top: str, core: str,
@@ -2740,6 +3191,13 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                     return LibertyParser(stream).ast
             return None
 
+        track_measure, track_gap = ring_track_measurer(
+            gds_paths=[Path(str(p)) for p in ((native_config or {}).get("PAD_GDS") or [])],
+            layer_map=klayout_layer_map(native_config, pdk_root, pdk),
+            tech_lefs=list(tech_lefs), fillers=list(decls.values.get("PAD_FILLERS") or []),
+            sizes=sizes, pin_ports=pin_ports, pin_roles=pin_roles)
+        if track_gap:
+            rec["ring_tracks_not_measured"] = track_gap
         pair, plan, _core_v = resolve_supply_pad_pair(
             classes, sizes, pin_roles, prefix, power_net, ground_net,
             macro_sources, terminals,
@@ -2751,9 +3209,14 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             ring_implementation=ring_implementation,
             verilog_models=model_context[0],
             verilog_defines=model_context[1],
-            verilog_include_dirs=model_context[2])
+            verilog_include_dirs=model_context[2],
+            ring_track_joins=track_measure,
+            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}),
+            ring_fillers=list(decls.values.get("PAD_FILLERS") or []))
         if _core_v is not None:
             rec["supply_core_voltage"] = _core_v
+        if track_gap and "core_rails_on_ring" in plan and "ring_track_joins" not in plan:
+            plan["ring_tracks_not_measured"] = track_gap
         require_bonded_ring_rails(plan)
         supply_group = (pair + list(plan.get("supplemental_supply_pads") or [])
                        + list(plan.get("ring_connectors") or []))
