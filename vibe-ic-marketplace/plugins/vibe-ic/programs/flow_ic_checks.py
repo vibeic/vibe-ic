@@ -442,7 +442,13 @@ class GlitchNoise(Step):
         shards = None
         if shard_directory is not None:
             from glitch_shards import GlitchShards
-            shards = GlitchShards(shard_directory)
+            # Results of an earlier round's ranges are reused only in an intermediate repair round
+            # (the deck cache's own gate, step-70 plan D3); every other pass simulates every case.
+            source = os.environ.get("VIBEIC_GLITCH_REUSE_FROM")
+            cache = glitch_deck_cache.for_project(
+                (getattr(self, "config", None) or {}).get("DESIGN_DIR")) if source else None
+            shards = GlitchShards(shard_directory, reuse_from=source if cache and cache.read else None,
+                                  cache=cache)
         if shards is not None and (complete_missing or shards.prepared.is_file()):
             prepared = shards.load()
         else:
@@ -606,6 +612,8 @@ class GlitchNoise(Step):
                 metrics["glitch__spice__min_bound_over_simulated"] = correlation["min_ratio"]
         if deck_cache:
             report["deck_cache"] = deck_cache.summary(root)
+        elif shards is not None and shards.reuse_summary:
+            report["deck_cache"] = shards.reuse_summary
         if two_stage:
             # Every simulated case names the numerics that decided it (candidate, original or REF-B).
             report["two_stage"] = {**two_stage, "reference_options": glitch.REFERENCE_OPTIONS,

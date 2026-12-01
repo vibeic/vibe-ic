@@ -1451,8 +1451,17 @@ def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
     attempts = defaultdict(int)
     decided_by = defaultdict(int)
     retries = 0
+    reused = 0
     for index, result, spent, waiting in records:
         case, _ = pending[index]
+        if "reused_from" in result:  # an earlier round's result (glitch_shards reuse): no run time here
+            reused += 1
+            if "numerics" in result:
+                decided_by[result["numerics"]] += 1
+            _decide(case, result)
+            if on_settled is not None:
+                on_settled(case, result)
+            continue
         timings.append(spent)
         stage_times["pool_wait"].append(waiting)
         for name, value in result.pop("stage_seconds", {}).items():
@@ -1478,6 +1487,7 @@ def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
                 "total": sum(values), "max": values[-1], "samples": count}
 
     return {"pending": len(pending), "simulated_decks": len(timings), "not_reached": 0,
+            **({"reused_results": reused} if reused else {}),
             **({"decided_by_numerics": dict(sorted(decided_by.items()))} if decided_by else {}),
             "workers": max(1, workers), "victim_budget_s": seconds,
             "deck_seconds_mean": sum(timings) / len(timings) if timings else None,
