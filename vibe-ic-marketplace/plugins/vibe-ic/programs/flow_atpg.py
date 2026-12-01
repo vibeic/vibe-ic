@@ -1382,6 +1382,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for fault, verdict in classes.items() if verdict is None and fault not in covered)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
+    if "not_graded_faults" in report:
+        upper = _shift_upper(report, classes, covered, design, not_proven)
     report["structural_classes"] = classes
     report["pad_parametric"] = {"covered": covered, "ignored_already_detected_by_scan": ignored}
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
@@ -1495,6 +1497,8 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
     design = sum(1 for value in left.values() if value)
     not_proven = sum(1 for value in left.values() if value is None)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"], design, not_proven)
+    if "not_graded_faults" in report:
+        upper = _shift_upper(report, left, (), design, not_proven)
     report["structural_classes"] = left
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     step.update(ran=True, exit_code=0, status="PASS")
@@ -1521,8 +1525,11 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
         metrics["production_test_transition_fault_simulation"] = simulation.get("mode")
         detail += (" Faults graded with the scan state set directly, pattern by pattern, launch/capture at the "
                    f"serial program's own capture cycles ({simulation.get('launch_capture_ps')} ps); the serial "
-                   "program's fault-free replay proves the tester file. Detections the serial program makes only "
-                   "while shifting are not credited: the coverage is a lower bound of the serial program's."
+                   "program's fault-free replay proves the tester file. "
+                   + ("It does not see detections the serial program makes only while shifting."
+                      if "serial_prefix_regrade" in report else
+                      "Detections the serial program makes only while shifting are not credited: the coverage is a "
+                      "lower bound of the serial program's.")
                    if simulation.get("mode") == "parallel_scan_load"
                    else f" Faults graded on the serial program ({simulation.get('why')}).")
         detail += _serial_prefix_note(report, "production_test_transition_", metrics)
@@ -1537,13 +1544,33 @@ def _serial_prefix_note(report, prefix, metrics):
     left = report["not_graded_on_serial_program"]
     metrics[prefix + "serial_prefix_detected"] = record["detected"]
     metrics[prefix + "not_graded_on_serial_program"] = left
-    text = (f" The {record['faults']} faults the parallel grade left without a hard detection were re-graded on the "
-            f"opening part of the serial program ({record.get('cycles')} cycles: chain test, first load, capture and "
-            f"unload), each to its first hard mismatch: {record['detected']} detected and added"
-            + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS" else "")
-            + f". {left} faults were not graded on the whole serial program; the coverage counts them undetected, "
-              "so it is a lower bound, and a target it does not reach is not measured.")
+    part = ("the whole serial program, which has one capture" if record.get("whole_program") else
+            "the opening part of the serial program (chain test, first load, capture and unload)")
+    text = (f" The {record['faults']} faults the parallel grade left without a hard detection were re-graded on "
+            f"{part}, {record.get('cycles')} cycles, each to its first hard mismatch: {record['detected']} detected "
+            "and added" + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS"
+                           else "") + ".")
+    if left:
+        text += (f" {left} undetected faults can change what the program loads or observes while shifting "
+                 f"({record.get('not_graded_why')}) and were not graded on the whole serial program: the lower bound "
+                 "counts them undetected, the upper bound detected.")
+    elif record["faults"]:
+        text += f" Every fault left is graded on the whole serial program: {record.get('not_graded_why')}."
     return text
+
+
+def _shift_upper(report, verdicts, covered, design, not_proven):
+    """Upper coverage bound when faults were not graded on the whole serial program: each counts
+    as detected unless the netlist rule already makes it undetectable in the design."""
+    import production_test_fault_grade as grader
+
+    covered = set(covered)
+    open_faults = [fault for fault in report["not_graded_faults"]
+                   if verdicts.get(fault) not in ("tied", "unobservable", "sequentially_untestable")
+                   and fault not in covered]
+    unclassified = sum(1 for fault in open_faults if verdicts.get(fault) is None)
+    return grader.coverage_bounds(report["faults"], report["detected"] + len(covered) + len(open_faults),
+                                  design, not_proven - unclassified)[1]
 
 
 def _ungraded_reason(metrics, project=None):
@@ -1591,14 +1618,14 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
                               f"Icarus.ProductionTestFaultGrade ({model}) step." if metrics.get(prefix + "grading_failed")
                               or metrics.get(prefix + "contradictions")
                          else f"Production {model} pattern fault grading is missing.")
-        elif metrics.get(prefix + "not_graded_on_serial_program") and lower < target:
-            # Both grades only under-count: a reached target is a PASS, anything else is not measured.
-            check.update(limit=None, missing=(
-                f"{metrics[prefix + 'not_graded_on_serial_program']} {model} faults left undetected by the parallel "
-                "scan-load grade and the serial-program prefix were not graded on the whole serial tester program; "
-                "the measured coverage is a lower bound below the declared target."))
         elif upper < target:
+            # The upper bound counts every fault not graded on the whole serial program as detected.
             check["metric"] = high_key
+        elif metrics.get(prefix + "not_graded_on_serial_program") and lower < target:
+            check.update(limit=None, missing=(
+                f"{metrics[prefix + 'not_graded_on_serial_program']} {model} faults that can change what the serial "
+                "tester program loads or observes while shifting were not graded on the whole serial tester program; "
+                "the coverage bounds straddle the declared target."))
         elif lower < target:
             check.update(limit=None, missing="Test coverage bounds straddle the declared target; the unclassified faults decide it.")
         checks.append(check)

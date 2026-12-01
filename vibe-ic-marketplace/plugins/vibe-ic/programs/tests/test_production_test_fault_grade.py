@@ -99,20 +99,23 @@ def test_declared_target_is_judged_on_the_bounds(tmp_path, monkeypatch, lower, u
     assert ("missing" in checks[0]) == (expected_limit is None)
 
 
-@pytest.mark.parametrize("lower,upper,passes", [(98.5, 99.0, True), (94.0, 94.9, False), (97.0, 99.0, False)])
-def test_an_under_counted_coverage_passes_a_reached_target_and_never_fails_one(tmp_path, monkeypatch, lower, upper,
-                                                                                passes):
+@pytest.mark.parametrize("lower,upper,verdict", [(98.5, 99.0, "PASS"), (94.0, 94.9, "FAIL"), (97.0, 99.0, "NOT_MEASURED")])
+def test_faults_not_graded_on_the_serial_program_count_undetected_low_and_detected_high(tmp_path, monkeypatch, lower,
+                                                                                        upper, verdict):
     _production_target(tmp_path, 98.0)
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
     checks = flow_atpg.declared_production_test_checks(tmp_path, metrics={
         "production_test_coverage_lower": lower, "production_test_coverage_upper": upper,
         "production_test_not_graded_on_serial_program": 7})
-    assert len(checks) == 1 and checks[0]["metric"] == "production_test_coverage_lower"
-    if passes:
-        assert checks[0]["limit"] == {"min": 98.0} and "missing" not in checks[0]
-    else:   # NOT_MEASURED with the true reason, never FAIL on the under-counted upper bound
+    assert len(checks) == 1
+    if verdict == "PASS":        # the lower bound counts them undetected and still reaches the target
+        assert checks[0]["metric"] == "production_test_coverage_lower" and checks[0]["limit"] == {"min": 98.0}
+    elif verdict == "FAIL":      # the upper bound counts them detected and still misses it
+        assert checks[0]["metric"] == "production_test_coverage_upper" and checks[0]["limit"] == {"min": 98.0}
+    else:
         assert checks[0]["limit"] is None
         assert "7 stuck_at faults" in checks[0]["missing"] and "whole serial tester program" in checks[0]["missing"]
+    assert ("missing" in checks[0]) == (verdict == "NOT_MEASURED")
 
 
 def test_no_declared_target_makes_no_check(tmp_path, monkeypatch):
@@ -1630,8 +1633,72 @@ def test_parallel_grade_plus_serial_prefix_detects_what_the_serial_program_detec
     assert combined["detected"] == serial["detected"] and combined["faults"] == serial["faults"]
     graded = [fault for name in ("detected", "possibly_detected", "undetected") for fault in combined["classes"][name]]
     assert len(graded) == len(set(graded)) == serial["faults"]          # same population, nothing twice
-    assert combined["not_graded_on_serial_program"] == len(combined["classes"]["undetected"]) + len(
-        combined["classes"]["possibly_detected"])
+    left = set(combined["classes"]["undetected"]) | set(combined["classes"]["possibly_detected"])
+    assert set(combined["not_graded_faults"]) <= left
+    assert combined["not_graded_on_serial_program"] == len(combined["not_graded_faults"])
+
+
+CONE_LOGIC = {"SDFF": {"outputs": {"Q"}, "sequential": True, "clock_inputs": {"CLK"}, "asynchronous_inputs": set(),
+                       "reads": {"Q": {"D", "SI", "SE", "CLK"}}, "inouts": set()},
+              "AND2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set(), "constant_outputs": {},
+                       "buffer_outputs": {}},
+              "BUF": {"outputs": {"Z"}, "reads": {"Z": {"I"}}, "inouts": set(), "constant_outputs": {},
+                      "buffer_outputs": {"Z": "I"}}}
+
+
+def test_shift_cone_holds_the_scan_path_controls_and_shift_strobes_only():
+    inside = grader.shift_cone(PAR_NETLIST, "chip", CONE_LOGIC, _par_program(), PAR_CONTROLS, 1)
+    cone = {"si", "se", "clk", "so", "s0.SI", "s0.SE", "s0.CLK", "s0.Q", "s1.SI", "s1.SE", "s1.CLK", "s1.Q"}
+    outside = {"a", "y", "s0.D", "s1.D", "g0.A1", "g0.A2", "g0.Z", "b0.I", "b0.Z"}
+    assert {site for site in cone | outside if inside(site)} == cone
+    # an output strobed while shifting brings its cone in
+    native = _par_program()
+    for cycle in native["cycles"]:
+        if cycle["pins"][0]["wfc"] == "1":            # scan enable at its shift level
+            cycle["pins"][-1] = _pin("y", "L", ("L", "'2ns'"))
+    inside = grader.shift_cone(PAR_NETLIST, "chip", CONE_LOGIC, native, PAR_CONTROLS, 1)
+    assert inside("y") and inside("b0.I") and inside("b0.Z") and not inside("g0.Z")
+    strobed, gap = grader._shift_timing(_par_program(), PAR_CONTROLS, 1)
+    assert strobed == {"so"} and gap == 20      # last shift edge 15 ns, capture edge 35 ns
+
+
+@pytest.mark.parametrize("model,delay,coned", [("stuck_at", None, True), ("transition", 15000, True),
+                                               ("transition", 20000, False)])
+def test_only_faults_a_shift_can_reveal_stay_not_graded(tmp_path, monkeypatch, model, delay, coned):
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    suffix = ("str", "stf") if model == "transition" else ("sa0", "sa1")
+    _, sites = grader.fault_sites(PAR_NETLIST, "chip")
+    names = [f"{site} {end}" for site in sites for end in suffix]
+    report = {"model": model, "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
+              "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}})
+    out = grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "chip.json", tmp_path / "w",
+                                       {"controls": PAR_CONTROLS, "shift_value": 1}, logic=CONE_LOGIC, model=model,
+                                       delay_ps=delay)
+    expected = sorted(name for name in names if name.rsplit(" ", 1)[0] in
+                      {"si", "se", "clk", "so", "s0.SI", "s0.SE", "s0.CLK", "s0.Q", "s1.SI", "s1.SE", "s1.CLK", "s1.Q"}) \
+        if coned else sorted(names)
+    assert out["not_graded_faults"] == expected and out["not_graded_on_serial_program"] == len(expected)
+    assert ("transition delay is not shorter" in out["serial_prefix_regrade"]["not_graded_why"]) is (not coned)
+    # one capture: the prefix is the whole program, nothing is left ungraded
+    one = _par_program()
+    one["cycles"] = one["cycles"][:7]
+    (tmp_path / "one.json").write_text(json.dumps(one))
+    report["classes"] = {"detected": [], "possibly_detected": [], "undetected": list(names)}
+    out = grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "one.json", tmp_path / "w1",
+                                       {"controls": PAR_CONTROLS, "shift_value": 1}, logic=CONE_LOGIC, model=model,
+                                       delay_ps=delay)
+    assert out["serial_prefix_regrade"]["whole_program"] and out["not_graded_on_serial_program"] == 0
+
+
+def test_shift_upper_counts_open_not_graded_faults_detected():
+    report = {"faults": 10, "detected": 5, "not_graded_faults": ["a sa0", "b sa0", "c sa0"]}
+    verdicts = {"a sa0": None, "b sa0": "tied", "c sa0": None, "d sa0": None, "e sa0": None}
+    # design 1 (b), not proven 4 (a, c, d, e): a and c count detected and leave the unclassified group
+    assert flow_atpg._shift_upper(report, verdicts, (), 1, 4) == pytest.approx(100 * 7 / (10 - 1 - 2))
+    assert flow_atpg._shift_upper(report, verdicts, ("c sa0",), 1, 3) == pytest.approx(100 * 7 / (10 - 1 - 2))
 
 
 def _grade_par(tmp_path, name, netlist, parallel, **options):
