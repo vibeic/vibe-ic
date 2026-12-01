@@ -63,25 +63,56 @@ def declared_blocks(project):
     return _block_declaration(project)[1]
 
 
-def _previous_results(project):
+def _result_list(path, key):
+    try:
+        document = _read(path, {})
+    except (OSError, ValueError):
+        return []
+    items = document.get(key) if isinstance(document, dict) else None
+    return items if isinstance(items, list) else []
+
+
+def _previous_results(project, *, current_nominal=False):
     previous = {}
-    paths = [path for parent in (project / "steps", project / "reports/native", vibeic_temp.current_run())
+    runtime = vibeic_temp.current_run()
+    producers = {"A05": "analog_netlist_and_sizing"}
+    if current_nominal:
+        producers["A07"] = "analog_pre_layout_nominal_performance"
+    paths = [path for parent in (project / "steps", project / "reports/native", runtime)
              for path in sorted(parent.glob("**/analog_results.json"), key=lambda item: item.stat().st_mtime_ns)]
     for path in paths:
-        for row in (_read(path, {}) or {}).get("blocks", []):
+        for row in _result_list(path, "blocks"):
+            if not isinstance(row, dict):
+                continue
             step, name = row.get("step"), row.get("block")
-            if step in ANALOG_STEPS and step != "A05" and name:
+            if step in ANALOG_STEPS and step not in producers and name:
                 previous.setdefault(step, {})[name] = row
-    current = _read(project / "steps/analog_netlist_and_sizing/result.json", {}) or {}
-    for report in current.get("reports") or []:
-        path = Path(report)
-        if not path.is_absolute():
-            path = project / path
-        if path.name != "analog_results.json":
-            continue
-        for row in (_read(path, {}) or {}).get("blocks", []):
-            if row.get("step") == "A05" and row.get("block"):
-                previous.setdefault("A05", {})[row["block"]] = row
+    for step, producer in producers.items():
+        # A retained or in-flight report is reusable only if the public
+        # producer's current result published it.
+        result_path = project / "steps" / producer / "result.json"
+        seen, ambiguous = set(), set()
+        for report in _result_list(result_path, "reports"):
+            if not isinstance(report, str):
+                continue
+            path = (project / report).resolve()
+            if path.name != "analog_results.json":
+                continue
+            if step == "A07" and not (path.is_relative_to(project)
+                                     or path.is_relative_to(runtime.resolve())):
+                continue
+            for row in _result_list(path, "blocks"):
+                if not isinstance(row, dict):
+                    continue
+                name = row.get("block")
+                if row.get("step") == step and name:
+                    if name in seen:
+                        ambiguous.add(name)
+                    seen.add(name)
+                    previous.setdefault(step, {})[name] = row
+        if step == "A07":
+            for name in ambiguous:
+                previous[step].pop(name)
     return previous
 
 
@@ -394,8 +425,10 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     if name not in NATIVE_STEPS and name not in BRANCHES:
         return commands.result(detail="unsupported native analog step: " + name)
     features = {**_features(project), **tool.get("features", {})}
+    current_nominal = step == "A14"
     options = {"container": "", "image": "", "transport": "HOST", "config": {},
-               "features": features, "previous_results": _previous_results(project),
+               "features": features, "current_nominal": current_nominal,
+               "previous_results": _previous_results(project, current_nominal=current_nominal),
                "pdk": str((config or {}).get("PDK") or _effective_analog_pdk(SimpleNamespace(pdk=""), project)),
                # Independent native points run side by side on the job's whole CPU grant;
                # the CPU budget never drops below the former fixed 8 a method's threads may need.

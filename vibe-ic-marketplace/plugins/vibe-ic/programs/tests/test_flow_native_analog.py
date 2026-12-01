@@ -225,6 +225,34 @@ def test_previous_op_follows_current_public_step_report_not_newer_history(tmp_pa
     assert "A05" not in analog._previous_results(project)
 
 
+@pytest.mark.parametrize("bad", ["missing", "truncated", "empty", "short", "duplicate", "foreign"])
+def test_post_layout_uses_only_the_current_nominal_producer(tmp_path, bad):
+    project = project_at(tmp_path)
+    row = {"step": "A07", "block": "unit", "status": "PASS"}
+    historical = project / "reports/native/old/analog_results.json"
+    historical.parent.mkdir(parents=True)
+    historical.write_text(json.dumps({"blocks": [row]}))
+    report = (tmp_path / "other-project" if bad == "foreign" else project / "reports/native/new") / "analog_results.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"blocks": [row]}))
+    step = project / "steps/analog_pre_layout_nominal_performance/result.json"
+    step.parent.mkdir(parents=True)
+    step.write_text(json.dumps({"reports": [str(report)]}))
+    if bad != "foreign":
+        assert analog._previous_results(project, current_nominal=True)["A07"]["unit"] == row
+    if bad == "missing":
+        step.write_text('{"reports":[]}')
+    elif bad == "truncated":
+        report.write_text("{")
+    elif bad == "empty":
+        report.write_text("")
+    elif bad == "short":
+        report.write_text('{"blocks":[{"step":"A07","block":"other"}]}')
+    elif bad == "duplicate":
+        report.write_text(json.dumps({"blocks": [row, row]}))
+    assert "unit" not in analog._previous_results(project, current_nominal=True).get("A07", {})
+
+
 @pytest.mark.parametrize("value,expected", [(14.01, "PASS"), (13.99, "FAIL"), (None, "NOT_MEASURED")])
 def test_a19_preserves_original_resolution_limit(tmp_path, value, expected):
     project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])

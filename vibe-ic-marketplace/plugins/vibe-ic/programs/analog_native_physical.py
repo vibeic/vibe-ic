@@ -188,6 +188,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
     if step_id == "A14":
         from analog_native_sim import _config
         cfg["_pre_testbench_config"] = _config(options, block, "A07")
+        cfg["_current_pre_only"] = options.get("current_nominal", False)
         current = ((options.get("previous_results") or {}).get("A07") or {}).get(name)
         if isinstance(current, dict):
             # Transfer only the already-produced input state and transcript
@@ -626,12 +627,14 @@ def _pre_layout_measurements(project: Path, name: str, cfg: dict) -> tuple[dict,
         return {key: float(value) for key, value in values.items()
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
 
+    current_only = cfg.get("_current_pre_only") is True
     candidates = []
     if isinstance(cfg.get("_pre_result"), dict):
         candidates.append(cfg["_pre_result"])
-    state = _read(project / "reports" / "analog_native" / "status.json")
-    candidates += [row for row in state.get("steps", []) if isinstance(row, dict)
-                   and row.get("step") == "A07" and row.get("block") == name]
+    if not current_only:
+        state = _read(project / "reports" / "analog_native" / "status.json")
+        candidates += [row for row in state.get("steps", []) if isinstance(row, dict)
+                       and row.get("step") == "A07" and row.get("block") == name]
     study = _pre_measurement_study(project, net, candidates, measured_log) if declaration is None else None
     if study is not None:
         return study
@@ -691,9 +694,20 @@ def _pre_layout_measurements(project: Path, name: str, cfg: dict) -> tuple[dict,
                 # A07 records ngspice's -o stream as an existing output.
                 # NativeCommands.log captures a different stdout/stderr stream.
                 path = Path(execution["stdout_path"])
+                if str(path) not in (execution.get("outputs") or []):
+                    refusal_reasons.append("nominal ngspice log was not published by the recorded execution")
+                    continue
+                if current_only and not path.resolve().is_relative_to(project.resolve()):
+                    from vibeic_temp import current_run
+                    if not path.resolve().is_relative_to(current_run().resolve()):
+                        refusal_reasons.append("nominal ngspice log is outside the project and current run")
+                        continue
                 if not path.is_file():
                     continue
             else:
+                if current_only:
+                    refusal_reasons.append("nominal execution did not publish its ngspice output")
+                    continue
                 path = Path(execution.get("log") or execution.get("log_path") or "")
                 if not path.is_file():
                     continue
@@ -708,7 +722,7 @@ def _pre_layout_measurements(project: Path, name: str, cfg: dict) -> tuple[dict,
     # Compare the unmodified nominal run separately from sizing variants.
     retained_path = bdir / "corner_results.json"
     retained = _read(retained_path)
-    if declaration is None:
+    if declaration is None and not current_only:
         for row in retained.get("all_runs", []):
             if not isinstance(row, dict) or not row.get("ok") or row.get("partial_measurement"):
                 continue
