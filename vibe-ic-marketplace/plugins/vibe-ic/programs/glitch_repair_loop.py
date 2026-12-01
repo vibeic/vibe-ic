@@ -29,15 +29,26 @@ implementation and checks again; so does the flow:
    (deck text, every included model file, the simulator) is byte-identical to
    one an earlier round of this run simulated are served from the deck cache
    (glitch_deck_cache, self-audited); every deck that changed is simulated.
-   The row's verdict never comes from such a round: when the loop would end,
-   the adopted design is checked once more with every deck simulated, and if
-   that fresh check differs, the loop goes on from it.
+   The row's verdict never comes from such a round: when the loop would end
+   with a round or an adopted measurement that used a cached deck, the adopted
+   design is checked once more with every deck simulated. If that fresh check
+   differs, it is judged against the design the adopted one replaced by the
+   adoption rule: still an improvement, it becomes the adopted measurement and
+   the loop goes on (unless a failing victim is one the repair does not chase:
+   then the loop ends on that fresh row, as the first round does); otherwise
+   the loop goes back to the replaced design, re-measures it fresh and goes on
+   from there.
+   The fresh check is compared with exact equality. Measured on a repair
+   window of a sky130 chip: trial rounds (one ngspice per deck, partly cached)
+   and fresh rounds (candidate decks batched in one ngspice) printed
+   bit-identical levels in 530 and 597 cases.
 
 The loop ends: a request is never measured twice; a rank past the strongest
 master gives the adopted design again (no improvement, not adopted); each
-victim has at most six edit trials; and each adopted design gets at most one
-fresh check (a fresh check that differs becomes the adopted measurement,
-which has no cached deck, so it needs no further check).
+victim has at most six edit trials; and every fresh check either ends the
+loop, becomes the adopted measurement (no cached deck, so it needs no further
+check), or goes back one adopted design (each roll-back removes one entry of
+the adoption history).
 No acceptance limit changes. Each pass is recorded in
 ``reports/glitch_repair/ledger.json`` with its native report beside it.
 """
@@ -388,6 +399,13 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
             now["aggressors"] = _aggressors(native_report)
             now["decision"] = "fresh check of the adopted design differs from its earlier measurement; continue from it"
             rewind = True
+            if now["unrepairable"]:
+                # As on the baseline branch: a failing victim judged against a margin judge() does not decide
+                # on is not chased; the loop ends on this fresh row.
+                now["decision"] += (f"; not repaired: failing victims judged against a margin that is not one "
+                                    f"judge() decides on {now['unrepairable']}")
+                _explain(project, results, now["decision"])
+                rewind = False
         else:
             history.pop()
             ledger["adopted"] = history[-1]

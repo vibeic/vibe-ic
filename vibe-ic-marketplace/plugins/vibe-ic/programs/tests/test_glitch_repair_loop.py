@@ -326,7 +326,7 @@ def test_engine_repairs_remeasures_and_adopts_only_what_got_no_worse(tmp_path, m
 
 def test_repair_finds_an_escaped_victim_by_its_opendb_name(tmp_path):
     """The report gives the SPEF name (u_core\\.memory_adapter\\.bsel\\[1\\]); OpenDB stores the escaped
-    Verilog name with only its brackets escaped (probe gspeed-gvrname-cla on Subservient IC)."""
+    Verilog name with only its brackets escaped (as probed on a sky130 chip)."""
     import shutil
     import subprocess
     tclsh = shutil.which("tclsh") or shutil.which("tclsh8.6")

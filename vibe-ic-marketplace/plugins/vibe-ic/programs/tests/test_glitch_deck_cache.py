@@ -406,3 +406,17 @@ def test_simulate_case_parses_a_hit_exactly_as_a_fresh_run(tmp_path):
             assert (tmp_path / "r1" / name).read_bytes() == (tmp_path / "r0" / name).read_bytes()
     # A short (incomplete) stored waveform would still be refused by simulate_case's own checks:
     # the cache never holds one (test_failed_incomplete_retried_or_other_decks_are_not_stored).
+
+
+def test_a_differing_fresh_check_with_an_unrepairable_victim_ends_the_loop(tmp_path, monkeypatch):
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
+    real = loop.unrepairable
+    monkeypatch.setattr(loop, "unrepairable", lambda report: {"n1": "pad"} if report["corners"]["c"]["violation_list"] else real(report))
+    assert not loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.5)], 0), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["adopted"] == 2 and "not repaired" in ledger["passes"][2]["decision"]
+    # It ends earlier, on its fresh result: the published (last) round is the fresh one, no cached deck.
+    assert ledger["passes"][-1]["final"] and ledger["passes"][-1]["cache_hits"] == 0
