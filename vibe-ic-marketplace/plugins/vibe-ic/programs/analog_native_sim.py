@@ -12,6 +12,10 @@ block, ordered ports, optional rails/constants/knobs, and testbench. It is
 rendered with analog_a3_netlist_emit.render_testbench against spec.json and
 the delivered netlist's PDK provenance. It never rewrites the DUT or canonical
 testbench. Without a declaration, existing deck/study behavior is unchanged.
+
+Set VIBEIC_KEEP_NOMINAL_RAW=1 to retain a leading control-mode transient
+as a native binary waveform in the run's reports. This is supported for
+a single analysis with control-mode measurements.
 """
 from __future__ import annotations
 
@@ -1000,6 +1004,30 @@ def _measurement_bindings(netlist, spec_path, config):
     return methods
 
 
+def _stream_nominal_transient(deck, rawfile):
+    """Use ngspice's streaming run and reload to avoid cloning the plot."""
+    text = deck.read_text()
+    control = re.search(r"(?im)^([ \t]*\.control[ \t]*\n)[ \t]*tran[ \t]+([^\n]+)\n", text)
+    if not control:
+        return None
+    top = _top_text(deck)
+    if len(_ANALYSIS.findall(top)) != 1 or re.search(r"(?im)^[ \t]*\.meas(?:ure)?\b", top):
+        return None
+    if text[control.end():].lstrip(" \t").startswith("+"):
+        return None
+    replay = rawfile.with_suffix(".sp")
+    path = str(rawfile)
+    # The control parser folds run arguments to lowercase before expanding
+    # variables. setcs preserves the path, including the attempt's A07 directory.
+    if re.fullmatch(r"[/a-zA-Z0-9_.-]+", path) is None:
+        raise ValueError("ngspice rawfile path contains an unsupported character")
+    atomic_write_text(replay, text[:control.start()] + ".tran " + control[2] + "\n"
+                      + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
+                      + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
+                      + text[control.end():])
+    return replay
+
+
 def _nominal(project, name, config, options, run, *, step="A07"):
     netlist, deck, spec_path = _inputs(project, name, config)
     declared_inputs = {}
@@ -1072,9 +1100,17 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     # stdout log is written only after exit and cannot identify running work.
     native_log = _attempt(project, step, name) / "ngspice.log"
     native_report = native_log.with_name("measures.json")
-    execution = run("@ngspice", ["-b", str(deck), "-o", str(native_log),
+    execution_deck = deck
+    native_outputs = [str(native_log)]
+    if step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
+        rawfile = native_log.with_name("transient.raw")
+        replay_deck = _stream_nominal_transient(deck, rawfile)
+        if replay_deck is not None:
+            execution_deck = replay_deck
+            native_outputs.append(str(rawfile))
+    execution = run("@ngspice", ["-b", str(execution_deck), "-o", str(native_log),
                                   "--json-measure=" + str(native_report)],
-                    cwd=deck.parent, outputs=[str(native_log)])
+                    cwd=deck.parent, outputs=native_outputs)
     execution = {**execution, "stdout_path": str(native_log)}
     transcript = _log_text(execution)
     metrics = {key.casefold(): value for key, value in sweep.native_meas_rows(transcript).items()}
