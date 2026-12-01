@@ -125,6 +125,22 @@ def test_boxes_the_database_dropped_make_the_arm_not_measured(tmp_path):
     assert "50 fill boxes written, 47 held" in problem and "3 ignored (ODB-0465)" in problem
 
 
+RECTS = [("met1", 1, 1, 2, 2), ("met1", 3, 3, 4, 4), ("met2", 1, 1, 2, 2)]
+
+
+def test_fill_position_is_measured_against_routed_metal_in_the_def():
+    good = {"rects_per_layer": {"met1": 2, "met2": 1}, "def_overlap": {"met1": 0, "met2": 0}, "def_shapes_read": 10}
+    bound.position_problem(RECTS, good)
+    with pytest.raises(ValueError, match="overlapping routed metal"):
+        bound.position_problem(RECTS, {**good, "def_overlap": {"met1": 3, "met2": 0}})
+    with pytest.raises(ValueError, match="differ from those KLayout wrote"):
+        bound.position_problem(RECTS, {**good, "rects_per_layer": {"met1": 2, "met2": 2}})
+    with pytest.raises(ValueError, match="not measured"):
+        bound.position_problem(RECTS, {key: value for key, value in good.items() if key != "def_overlap"})
+    with pytest.raises(ValueError, match="no routed shape"):
+        bound.position_problem(RECTS, {**good, "def_shapes_read": 0})
+
+
 def test_layout_before_fill_is_the_seal_ring_rows_layout(tmp_path):
     gds = tmp_path / "sealed.gds"
     gds.write_text("x")
@@ -324,10 +340,18 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
     pytest.importorskip("librelane", reason="NativeChain State overrides need LibreLane")
     from librelane.state import DesignFormat, State
     chain = engine.NativeChain(tmp_path, {"delivery_target": "gds"})
-    kept = State({DesignFormat.DEF: str(tmp_path / "routed.def"), DesignFormat.GDS: FILLED["gds"]},
-                 metrics={"no_fill_only": 1})
+    from librelane.common import Path as NativePath
+    for name in ("routed.def", "chip.gds", "arm.spef"):
+        (tmp_path / name).write_text("x")
+    filled_gds = tmp_path / "steps/metal_density_fill/klayout_filler/chip.gds"
+    filled_gds.parent.mkdir(parents=True)
+    filled_gds.write_text("x")
+    kept = State({DesignFormat.DEF: NativePath(str(tmp_path / "routed.def")),
+                  DesignFormat.GDS: NativePath(str(filled_gds))}, metrics={"no_fill_only": 1})
+    kept.validate()
     chain.state = kept
     fill_def = tmp_path / "grounded_fill.def"
+    fill_def.write_text("x")
     summary = {"rectangles": 7, "boxes": {"met1": 7}, "odd_by_odd_covered": 0, "unmapped_added": {}, "removed": 0}
     monkeypatch.setattr(bound, "grounded_fill_def",
                         lambda project, state, config, directory: (directory.mkdir(parents=True, exist_ok=True)
@@ -339,7 +363,7 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
         chain.state.validate()  # the State the arm's native steps receive must be a valid LibreLane State
         seen["def"], seen["metrics"] = chain.state[DesignFormat.DEF], dict(chain.state.metrics)
         seen["tool"], seen["directory"] = tool, directory
-        chain.state = State(chain.state, overrides={DesignFormat.SPEF: {"nom_*": str(tmp_path / "arm.spef")}})
+        chain.state = State(chain.state, overrides={DesignFormat.SPEF: {"nom_*": NativePath(str(tmp_path / "arm.spef"))}})
         return engine.ToolResult(ran=True, exit_code=0, metrics={"m": 1}, reports=[], detail="",
                                  native_steps=[{"name": "OpenROAD.RCX", "ran": True, "exit_code": 0, "status": "PASS"}])
 
@@ -347,7 +371,6 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
     result = engine.ToolResult(ran=True, exit_code=0, metrics={}, reports=[], detail="", native_steps=[])
     directory = tmp_path / "steps/final_geometry_rc_and_pex"
     chain.measure_fill_arm(directory, RCX, result, {})
-    from librelane.common import Path as NativePath
     assert seen["def"] == str(fill_def) and isinstance(seen["def"], NativePath)
     assert seen["tool"]["fill_arm"] is True and seen["metrics"] == {}
     assert seen["directory"] == directory / "grounded_fill"

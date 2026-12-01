@@ -1301,18 +1301,24 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             native.exit_code = preparation.exit_code
     reader_observations = []
     import flow_fill_bound
+
+    def run_report_readers(folder, readers):
+        """Each report reader of the row on one native folder (the row's own, or its fill arm's)."""
+        for reader in readers:
+            module, function = reader["reader"].rsplit(".", 1)
+            source = folder / reader["native_step"].lower().replace(".", "_")
+            try:
+                report = getattr(importlib.import_module(module), function)(
+                    source, read_json(source / "config.json") or config, project=project)
+            except Stalled as exc:
+                stalled = stalled_result(exc)
+                report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
+            yield reader["reader"], report
+
     independent_reader_metrics = set()
-    for reader in tool.get("report_readers", []):
-        module, function = reader["reader"].rsplit(".", 1)
-        source = directory / reader["native_step"].lower().replace(".", "_")
-        try:
-            report = getattr(importlib.import_module(module), function)(
-                source, read_json(source / "config.json") or config, project=project)
-        except Stalled as exc:
-            stalled = stalled_result(exc)
-            report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
+    for name, report in run_report_readers(directory, tool.get("report_readers", [])):
         native.metrics.update(report.get("metrics", {}))
-        if reader["reader"] in flow_fill_bound.PARASITIC_INDEPENDENT_READERS:
+        if name in flow_fill_bound.PARASITIC_INDEPENDENT_READERS:
             independent_reader_metrics.update(report.get("metrics", {}))
         native.reports.extend(report.get("reports", []))
         native.detail += " " + report.get("detail", "")
@@ -1321,19 +1327,12 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         native.native_steps.extend(report.get("native_steps", []))
     if row["name"] == flow_fill_bound.TIMING_ROW and flow_fill_bound.arm_ran(native.native_steps):
         # The fill arm runs the timing row's readers too (every test-mode scene, every corner) from its own
-        # native folder; readers whose numbers do not depend on parasitics are judged once. (The extraction
-        # row's field-solver correlation is an observation of the extractor, not of this layout's timing.)
-        for reader in tool.get("report_readers", []):
-            source = directory / flow_fill_bound.ARM_DIRECTORY / reader["native_step"].lower().replace(".", "_")
-            if reader["reader"] in flow_fill_bound.PARASITIC_INDEPENDENT_READERS:
-                continue
-            module, function = reader["reader"].rsplit(".", 1)
-            try:
-                report = getattr(importlib.import_module(module), function)(
-                    source, read_json(source / "config.json") or config, project=project)
-            except Stalled as exc:
-                stalled = stalled_result(exc)
-                report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
+        # native folder, through the same reader calls; readers whose numbers do not depend on parasitics
+        # are judged once. (The extraction row's field-solver correlation observes the extractor, not this
+        # layout's timing.)
+        arm_readers = [reader for reader in tool.get("report_readers", [])
+                       if reader["reader"] not in flow_fill_bound.PARASITIC_INDEPENDENT_READERS]
+        for _, report in run_report_readers(directory / flow_fill_bound.ARM_DIRECTORY, arm_readers):
             flow_fill_bound.merge_report(native, report, reader_observations)
     checks = profile_checks(row, tool, features)
     workload_power = row["name"] == "functional_activity_and_external_loads"

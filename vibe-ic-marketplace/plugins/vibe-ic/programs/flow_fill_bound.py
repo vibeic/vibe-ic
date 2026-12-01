@@ -170,7 +170,8 @@ def grounded_fill_def(project: Path, state, config: dict, directory: Path) -> tu
     script = Path(__file__).resolve().parent / "klayout_fill_shapes.py"
     command = ["klayout", "-b", "-r", str(script), "-rd", f"pre={before}", "-rd", f"post={state['gds']}",
                "-rd", f"cell={config.get('DESIGN_NAME', '')}", "-rd", f"routing={directory / 'routing_layers.json'}",
-               "-rd", f"out={directory}"]
+               "-rd", f"out={directory}", "-rd", f"routed_def={state['def']}", "-rd", f"techlef={lefs[0]}",
+               "-rd", f"defmap={layer_map}"]
     with open(directory / "klayout_fill_shapes.log", "w") as log:
         code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
     table = directory / "fill_rects.tsv"
@@ -182,13 +183,15 @@ def grounded_fill_def(project: Path, state, config: dict, directory: Path) -> tu
         rects.append((layer, *map(float, numbers_um)))
     if not rects:
         raise ValueError("metal_density_fill added no shape on a routing layer")
+    stats = json.loads((directory / "fill_stats.json").read_text())
+    position_problem(rects, stats)
     text, summary = def_with_ground_fill(Path(str(state["def"])).read_text(), rects)
     if summary["unstorable"]:
         raise ValueError(f"{summary['unstorable']} fill rectangles are one database unit square and cannot be stored")
     if summary["outside_die"]:
         raise ValueError(f"{summary['outside_die']} fill rectangles lie outside the DEF die area "
                          "(GDS and DEF origins disagree)")
-    stats = json.loads((directory / "fill_stats.json").read_text())
+    summary["fill_on_routed_metal"] = stats.get("def_overlap", {})
     summary["unmapped_added"] = {key: value["added"] for key, value in stats.get("layers", {}).items()
                                  if value.get("def_layer") is None and value.get("added")}
     summary["removed"] = sum(value.get("removed", 0) for value in stats.get("layers", {}).values())
@@ -197,12 +200,34 @@ def grounded_fill_def(project: Path, state, config: dict, directory: Path) -> tu
     return target, {"before_gds": before, "after_gds": str(state["gds"]), **summary}
 
 
+def position_problem(rects, stats: dict) -> None:
+    """Raise ValueError unless the fill read from the GDS is complete per layer and lies off the routed metal.
+
+    Measured, not assumed: every rectangle KLayout wrote per DEF layer was read back, and no fill shape
+    overlaps routed metal of its own layer in the routed DEF's coordinates (real fill keeps its spacing
+    to routing; an overlap means the GDS and DEF positions or layers disagree)."""
+    read: dict[str, int] = {}
+    for rect in rects:
+        read[rect[0]] = read.get(rect[0], 0) + 1
+    written = stats.get("rects_per_layer", {})
+    if read != written:
+        raise ValueError(f"fill rectangles per layer read back {read} differ from those KLayout wrote {written}")
+    overlap = stats.get("def_overlap")
+    if overlap is None:
+        raise ValueError("the routed DEF was not read, so the fill position against routing is not measured")
+    if not stats.get("def_shapes_read"):
+        raise ValueError("the routed DEF gave no routed shape on the layers the layer map names")
+    if any(overlap.values()):
+        raise ValueError(f"fill shapes overlapping routed metal of the same layer in the DEF: {overlap}")
+
+
 def describe(summary: dict) -> str:
     unmapped = summary.get("unmapped_added") or {}
     return (f"{summary['rectangles']} fill rectangles on routing layers written as {sum(summary['boxes'].values())} "
             f"boxes ({summary['odd_by_odd_covered']} odd-by-odd rectangles stored as an exact overlapping cover); "
             f"not modelled: {sum(unmapped.values())} added shapes on layers the DEF layer map does not name "
-            f"({', '.join(sorted(unmapped)) or 'none'}); {summary.get('removed', 0)} shapes removed by the fill step")
+            f"({', '.join(sorted(unmapped)) or 'none'}); {summary.get('removed', 0)} shapes removed by the fill step; "
+            f"fill shapes on routed metal of their layer in the DEF: {sum((summary.get('fill_on_routed_metal') or {}).values())}")
 
 
 _WIRES = re.compile(r"RCX-0442\]\s+\d+% of (\d+) wires extracted")
