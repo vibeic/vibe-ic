@@ -168,6 +168,61 @@ def test_preparation_requires_routed_state_and_valid_original_mtm(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("damage", ["missing", "empty", "NaN", "truncated", "duplicate",
+                                    "stale", "foreign", "wrong netlist", "refused producer"])
+def test_powered_pad_gls_requires_a_complete_current_sdf(tmp_path, damage):
+    import json
+    from time import ctime
+    import sdf_gate_sim as native
+
+    corner = "nom_tt"
+    owner = tmp_path / "steps" / "sta"
+    owner.mkdir(parents=True)
+    sdf = owner / f"chip__{corner}.sdf"
+    log = owner / "sta.log"
+    log.write_text("OpenSTA 3.2.0")
+    time = log.stat().st_mtime
+    header = f'(DELAYFILE (DESIGN "chip")\n (DATE "{ctime(time)}") (TIMESCALE 1ns)'
+    source = header + "\n (CELL (CELLTYPE \"chip\") (INSTANCE)))\n"
+    sdf.write_text(source)
+    netlist = tmp_path / "chip.nl.v"
+    state = {"nl": str(netlist), "sdf": {corner: str(sdf)}}
+    result = {"name": "sta", "tool_ran": True, "tool_exit_code": 0, "reports": [str(sdf), str(log)]}
+    state_file = owner / "state_out.json"
+    result_file = owner / "result.json"
+    state_file.write_text(json.dumps(state))
+    result_file.write_text(json.dumps(result))
+    output = tmp_path / "run" / sdf.name
+    kwargs = dict(top="chip", cells={"sky130_fd_sc_hd__dfxtp_1"}, corner=corner,
+                  project=tmp_path, netlist=netlist, require_current=True)
+    prepared, _ = native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
+    assert prepared.read_text() == source
+
+    if damage == "missing":
+        sdf.unlink()
+    elif damage == "empty":
+        sdf.write_text("")
+    elif damage == "NaN":
+        sdf.write_text(source.replace(ctime(time), "NaN"))
+    elif damage == "truncated":
+        sdf.write_text(source.rstrip()[:-1])
+    elif damage == "duplicate":
+        result["reports"].append(str(sdf))
+    elif damage == "stale":
+        sdf.write_text(source.replace(ctime(time), ctime(time - 60)))
+    elif damage == "foreign":
+        state["sdf"][corner] = str(tmp_path / "foreign" / sdf.name)
+    elif damage == "wrong netlist":
+        state["nl"] = str(tmp_path / "foreign" / netlist.name)
+    else:
+        result["tool_ran"] = False
+    state_file.write_text(json.dumps(state))
+    result_file.write_text(json.dumps(result))
+    with pytest.raises((OSError, ValueError)):
+        native.prepare_sdf_annotation(sdf, output, {}, **kwargs)
+    assert not output.exists()
+
+
 def test_prepared_deck_requires_actual_bindings_and_object_population(tmp_path):
     from types import SimpleNamespace
     import sdf_gate_sim as native

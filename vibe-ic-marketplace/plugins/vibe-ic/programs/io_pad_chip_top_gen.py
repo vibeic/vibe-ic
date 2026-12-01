@@ -3507,6 +3507,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         for inst, pins in sorted(aux_signals.items())
         for pin, net in sorted(pins.items())
     ]
+    from pad_ring_power_up import sequence as power_up_sequence
+    rec["power_up_sequence"] = power_up_sequence(chosen)
     rec["aux_tie_cells"] = [
         dict(tie) for _endpoint, tie in sorted(used_ties.items())
         if tie.get("source") != "pad"]

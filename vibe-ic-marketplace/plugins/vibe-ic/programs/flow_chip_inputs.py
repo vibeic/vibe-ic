@@ -16,6 +16,7 @@ from typing import Any
 import _l_doc_pad_placement as placement_docs
 import _pad_ring as pads
 import io_pad_chip_top_gen as electrical
+import pad_ring_power_up as power_up
 
 
 SIDES = {"N": "NORTH", "E": "EAST", "S": "SOUTH", "W": "WEST"}
@@ -1683,6 +1684,8 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               # stimulus by them (the same computation, not a second reading).
               "input_delay_basis": core_input_delays_ns(project, sdc_config, ports),
               "pads": chosen, "pad_sides": ordered,
+              # Supply order a supply-tied pad enable relies on (pad_ring_power_up.CONVENTION).
+              "power_up_sequence": power_up.sequence(chosen),
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,
               "seal_footprint": seal_footprint,

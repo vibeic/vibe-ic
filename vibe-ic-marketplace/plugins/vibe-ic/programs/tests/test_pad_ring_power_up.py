@@ -1,0 +1,296 @@
+"""A pad ring whose IO enables are tied to the IO supply records, and simulates,
+the supply order the foundry relies on (core supply before IO supply)."""
+import json
+import re
+
+import pytest
+
+import flow_native_verification as verify
+import pad_ring_power_up as power_up
+from flow_native_adapters import Commands
+
+_RAILS = {"VCCD": "VPWR", "VCCHIB": "VPWR", "VDDA": "VDDIO", "VDDIO": "VDDIO", "VDDIO_Q": "VDDIO_Q",
+          "VSSA": "VSSIO", "VSSD": "VGND", "VSSIO": "VSSIO", "VSSIO_Q": "VSSIO_Q", "VSWITCH": "VDDIO"}
+
+
+def _supply(port, fed, master):
+    return {"port": port, "master": master, "is_supply_pad": True, "terminal": port,
+            "supply_connections": {**_RAILS, port: port}, "derivation": {"bond": port, "fed_rail": fed}}
+
+
+def _ring(enable_tied=True):
+    """The shape of the SHA256 IC preparation record (77 gpiov2 pads, one supply quad)."""
+    ties = {"ENABLE_H": 1, "HLD_H_N": 1, "ENABLE_VDDIO": 1, "ENABLE_INP_H": 0, "ENABLE_VDDA_H": 0}
+    local = {"ENABLE_H": "TIE_HI_ESD", "HLD_H_N": "TIE_HI_ESD", "ENABLE_INP_H": "TIE_LO_ESD",
+             "ENABLE_VDDA_H": "TIE_LO_ESD"}
+    if not enable_tied:
+        ties.pop("ENABLE_H")
+        local.pop("ENABLE_H")
+    return {"u_pad_signal_5": {"port": "address[2]", "master": "sky130_ef_io__gpiov2_pad",
+                               "power_connections": dict(_RAILS), "ties": ties, "local_tie_sources": local},
+            "u_pad_supply_0": _supply("VCCD_PAD", "VCCD", "sky130_ef_io__vccd_lvc_clamped_pad"),
+            "u_pad_supply_1": _supply("VSSD_PAD", "VSSD", "sky130_ef_io__vssd_lvc_clamped_pad"),
+            "u_pad_supply_2": _supply("VDDIO_PAD", "VDDIO", "sky130_ef_io__vddio_hvc_clamped_pad"),
+            "u_pad_supply_3": _supply("VSSIO_PAD", "VSSIO", "sky130_ef_io__vssio_hvc_clamped_pad"),
+            "u_pad_supply_4": {"port": "connector", "is_ring_connector": True, "is_supply_pad": False,
+                               "supply_connections": {"VCCD": "VPWR"}}}
+
+
+def _preparation(pads):
+    return {"pads": pads, "pad_sides": {"N": list(pads), "S": [], "E": [], "W": []}}
+
+
+def test_supply_tied_enable_records_core_before_io_with_its_ports():
+    record = power_up.sequence(_ring())
+    assert record["pads"] == ["u_pad_signal_5"]
+    assert record["core_supply_ports"] == ["VCCD_PAD"]
+    assert record["io_supply_ports"] == ["VDDIO_PAD"]
+    assert record["ground_ports"] == ["VSSD_PAD", "VSSIO_PAD"]
+    assert record["unclassified_supply_ports"] == []
+    assert record["requirement"].startswith("The core supply")
+    assert record["convention"] == "flow/rtl_conventions.json#pad_ring_supply_tied_enable_power_up"
+    assert any(":423" in source["statement"] for source in record["sources"])
+    assert "sky130_fd_io.v:4876" in " ".join(record["model_check"]["locations"])
+
+
+def test_an_enable_driven_by_a_signal_needs_no_supply_order():
+    assert power_up.sequence(_ring(enable_tied=False)) is None
+
+
+def test_the_convention_keeps_enable_vdda_h_low_and_changes_no_limit():
+    entry = power_up.convention()
+    assert "ENABLE_VDDA_H stays tied low" in entry["enable_vdda_h"]
+    assert "metric_bound" not in entry
+
+
+def test_gls_plan_refuses_a_supply_port_it_cannot_class(tmp_path):
+    pads = _ring()
+    pads["u_pad_supply_5"] = _supply("VDDA_PAD", "VDDA_OTHER", "some_pad")
+    chip = tmp_path / "work/flow/chip"
+    chip.mkdir(parents=True)
+    (chip / "preparation.json").write_text(json.dumps(_preparation(pads)))
+    plan = power_up.gls_plan(tmp_path)
+    assert plan["unclassified_supply_ports"] == ["VDDA_PAD"] and "VDDA_PAD" in plan["refused"]
+
+
+def _prepared_and_powered_ring(tmp_path):
+    pads = _ring()
+    chip = tmp_path / "work/flow/chip"
+    chip.mkdir(parents=True)
+    path = chip / "preparation.json"
+    path.write_text(json.dumps(_preparation(pads)))
+    instances = []
+    for name, pad in pads.items():
+        if "master" not in pad:
+            continue
+        pins = dict(pad.get("power_connections") or pad["supply_connections"])
+        if "ties" in pad:
+            pins.update(ENABLE_H="tie", TIE_HI_ESD="tie")
+        wiring = ", ".join(f".{pin}({net})" for pin, net in pins.items())
+        instances.append(f"{pad['master']} {name} ({wiring});")
+    return path, "module chip();\n" + "\n".join(instances) + "\nendmodule\n"
+
+
+def test_missing_or_stale_preparation_cannot_drop_the_native_supply_ties(tmp_path):
+    _, native = _prepared_and_powered_ring(tmp_path)
+    plan = power_up.gls_plan(tmp_path)
+    power_up.validate_wiring(plan, native)
+    with pytest.raises(ValueError, match="missing"):
+        power_up.validate_wiring(None, native)
+    with pytest.raises(ValueError, match="extra"):
+        power_up.validate_wiring(plan, native.replace("u_pad_signal_5", "another_pad"))
+    with pytest.raises(ValueError, match="extra"):
+        power_up.validate_wiring(plan, native.replace(".ENABLE_H(tie)", ".ENABLE_H(reset)"))
+
+
+@pytest.mark.parametrize("damage", ["foreign rail", "missing pin", "foreign bond", "NaN rail"])
+def test_same_pad_names_cannot_reuse_foreign_supply_wiring(tmp_path, damage):
+    path, native = _prepared_and_powered_ring(tmp_path)
+    preparation = json.loads(path.read_text())
+    pads = preparation["pads"]
+    if damage == "foreign rail":
+        pads["u_pad_supply_0"]["supply_connections"]["VDDIO_Q"] = "stale_vddio_q"
+    elif damage == "missing pin":
+        del pads["u_pad_signal_5"]["power_connections"]["VCCHIB"]
+    elif damage == "foreign bond":
+        pads["u_pad_supply_0"]["supply_connections"]["VCCD_PAD"] = "foreign_port"
+    else:
+        pads["u_pad_signal_5"]["power_connections"]["VCCHIB"] = float("nan")
+    path.write_text(json.dumps(preparation))
+    plan = power_up.gls_plan(tmp_path)
+    if damage == "foreign bond":
+        assert "cannot class" in plan["refused"]
+        return
+    with pytest.raises(ValueError, match="supply wiring"):
+        power_up.validate_wiring(plan, native)
+
+
+def test_duplicate_preparation_field_cannot_replace_the_current_pad_map(tmp_path):
+    path, _ = _prepared_and_powered_ring(tmp_path)
+    path.write_text(path.read_text()[:-1] + ', "pads": {}}')
+    with pytest.raises(ValueError, match="repeats field pads"):
+        power_up.gls_plan(tmp_path)
+
+
+@pytest.mark.parametrize("port", [None, "", float("nan"), "foreign_port", "VCCD_PAD"])
+def test_bonded_supply_cannot_drive_a_port_other_than_its_native_bond(tmp_path, port):
+    path, native = _prepared_and_powered_ring(tmp_path)
+    power_up.validate_wiring(power_up.gls_plan(tmp_path), native)
+    preparation = json.loads(path.read_text())
+    supply_pad = preparation["pads"]["u_pad_supply_3"]
+    if port is None:
+        del supply_pad["port"]
+    else:
+        supply_pad["port"] = port
+    path.write_text(json.dumps(preparation))
+    assert "cannot class" in power_up.gls_plan(tmp_path)["refused"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "NaN", "duplicate", "foreign", "missing bond"])
+def test_power_up_needs_all_placed_pad_records(tmp_path, damage):
+    path, _ = _prepared_and_powered_ring(tmp_path)
+    preparation = json.loads(path.read_text())
+    side = preparation["pad_sides"]["N"]
+    if damage == "missing":
+        del preparation["pad_sides"]
+    elif damage == "empty":
+        side.clear()
+    elif damage == "NaN":
+        side[0] = float("nan")
+    elif damage == "duplicate":
+        side[0] = side[1]
+    elif damage == "foreign":
+        side[0] = "other_pad"
+    else:
+        del preparation["pads"]["u_pad_supply_3"]
+    path.write_text(json.dumps(preparation))
+    with pytest.raises(ValueError, match="placement list"):
+        power_up.gls_plan(tmp_path)
+
+
+_CHECKS = """specify
+    specparam tsetup1 = 0;
+    specparam thold = 5;
+    $setuphold (posedge ENABLE_VDDIO, posedge ENABLE_H,     tsetup1, thold,  notifier_enable_h);
+endspecify
+"""
+
+
+def test_hold_limit_is_the_models_own_specparam_with_its_location():
+    hold, where = power_up.model_hold_ns({"fd_io.v": "module a;\n" + _CHECKS, "other.v": "module b;\n" + _CHECKS})
+    assert hold == 5.0 and where == "fd_io.v:5, other.v:5"
+    with pytest.raises(ValueError):
+        power_up.model_hold_ns({"fd_io.v": _CHECKS, "b.v": _CHECKS.replace("thold = 5", "thold = 7")})
+    with pytest.raises(ValueError):
+        power_up.model_hold_ns({"cells.v": "module c; endmodule\n"})
+
+
+@pytest.mark.parametrize("specparam", ["", "specparam thold = ;", "specparam thold = NaN;",
+                                       "specparam thold = 5; specparam thold = 0;",
+                                       "specparam thold = 0; specparam thold = 5;"])
+def test_hold_limit_refuses_a_missing_or_damaged_specparam(specparam):
+    damaged = _CHECKS.replace("specparam thold = 5;", specparam)
+    with pytest.raises(ValueError, match="one numeric specparam"):
+        power_up.model_hold_ns({"valid.v": _CHECKS, "damaged.v": damaged})
+
+
+def test_hold_limit_ignores_comments_and_refuses_a_commented_out_check():
+    with_comment = _CHECKS.replace("specparam thold = 5;",
+                                   "specparam thold = 5; // specparam thold = 0;")
+    assert power_up.model_hold_ns({"pad.v": with_comment}) == (5.0, "pad.v:4")
+    with pytest.raises(ValueError, match="no single"):
+        power_up.model_hold_ns({"pad.v": _CHECKS.replace("$setuphold", "// $setuphold")})
+
+
+def test_hold_limit_refuses_a_prior_modules_specparam_and_a_truncated_block():
+    previous = "module prior; specify specparam thold = 5; endspecify endmodule\n"
+    missing = _CHECKS.replace("specparam thold = 5;", "")
+    with pytest.raises(ValueError, match="one numeric specparam"):
+        power_up.model_hold_ns({"pad.v": previous + "module current;\n" + missing + "endmodule\n"})
+    truncated = _CHECKS.replace("endspecify", "")
+    with pytest.raises(ValueError, match="outside a complete specify block"):
+        power_up.model_hold_ns({"valid.v": _CHECKS, "truncated.v": truncated})
+
+
+def test_io_supply_rises_after_the_hold_limit_and_the_reference_delay():
+    sdf = ("(TIMESCALE 1ns)\n"
+           "(INTERCONNECT u_pad_signal_5_3578.HI u_pad_signal_5.ENABLE_VDDIO (0.001:0.001:0.001) (0.002:0.002:0.002))\n"
+           "(INTERCONNECT u_x.HI u_other.ENABLE_VDDIO (3.0:3.0:3.0) (3.0:3.0:3.0))\n"
+           "(INTERCONNECT u_pad_signal_5.TIE_HI_ESD u_pad_signal_5.ENABLE_H (0.001:0.001:0.001))\n")
+    assert power_up.io_rise_ns(5.0, sdf, ["u_pad_signal_5"]) == 6
+    assert power_up.io_rise_ns(5.0, sdf.replace("1ns", "1ps"), ["u_pad_signal_5"]) == 6
+    assert power_up.io_rise_ns(5.0, sdf.replace("0.002", "2000").replace("1ns", "1ps"),
+                               ["u_pad_signal_5"]) == 7
+    with pytest.raises(ValueError, match="lacks reference delays"):
+        power_up.io_rise_ns(5.0, sdf, ["u_pad_signal_5", "u_pad_signal_6"])
+
+
+@pytest.mark.parametrize("payload", ["", "(0.1", "()", "(NaN)", "(1e999)", "(0.1:0.2)", "(0.1:garbage:0.2)"])
+def test_incomplete_or_invalid_reference_delay_cannot_supply_a_rise_time(payload):
+    sdf = f"(TIMESCALE 1ns)\n(INTERCONNECT driver.HI pad.ENABLE_VDDIO {payload})"
+    with pytest.raises(ValueError):
+        power_up.io_rise_ns(5.0, sdf, ["pad"])
+
+
+def test_stale_or_duplicate_reference_delay_cannot_supply_a_rise_time():
+    edge = "(INTERCONNECT driver.HI pad.ENABLE_VDDIO (0.0:0.0:0.0))"
+    with pytest.raises(ValueError, match="lacks reference delays"):
+        power_up.io_rise_ns(5.0, "(TIMESCALE 1ns)\n" + edge, ["another_pad"])
+    with pytest.raises(ValueError, match="ambiguous"):
+        power_up.io_rise_ns(5.0, f"(TIMESCALE 1ns)\n{edge}\n{edge}", ["pad"])
+    with pytest.raises(ValueError, match="TIMESCALE"):
+        power_up.io_rise_ns(5.0, edge, ["pad"])
+    sdf = '(TIMESCALE 1ns)\n(DESIGN "chip")\n' + edge
+    with pytest.raises(ValueError, match="native top design"):
+        power_up.io_rise_ns(5.0, sdf, ["pad"], design="other_chip")
+    assert power_up.io_rise_ns(5.0, sdf, ["pad"], design="chip") == 5
+
+
+def test_bench_drives_ground_and_core_from_zero_and_io_after_the_rise():
+    plan = power_up.sequence(_ring())
+    bench = ("`timescale 1ns/1ps\nmodule tb;\n reg clk = 0;\n"
+             " sha256_chip dut (.clk(clk));\nendmodule\n")
+    text, record = power_up.bind(bench, "sha256_chip", "dut", plan, 6)
+    assert "wire flow_supply_VCCD_PAD = 1'b1;" in text
+    assert "wire flow_supply_VSSIO_PAD = 1'b0;" in text
+    assert ("reg flow_supply_VDDIO_PAD_drive = 1'b0;\nwire flow_supply_VDDIO_PAD = flow_supply_VDDIO_PAD_drive;\n"
+            "initial #6ns flow_supply_VDDIO_PAD_drive = 1'b1;") in text
+    instance = re.search(r"sha256_chip dut \((.*?)\);", text, re.S)[1]
+    assert ".VSSD_PAD(flow_supply_VSSD_PAD)" in instance and ".VDDIO_PAD(flow_supply_VDDIO_PAD)" in instance
+    assert text.index("wire flow_supply_VCCD_PAD") < text.index("sha256_chip dut")
+    assert record["io_supply_ports_1_from_ns"] == {"VDDIO_PAD": 6}
+    with pytest.raises(ValueError):
+        power_up.bind(bench, "sha256_chip", "other", plan, 6)
+
+
+@pytest.mark.parametrize("port, value", [("VSSD_PAD", "1'b1"), ("VCCD_PAD", "1'b0"), ("VDDIO_PAD", "1'b1")])
+def test_authored_conflicting_rails_cannot_claim_automatic_power_up(port, value):
+    plan = power_up.sequence(_ring())
+    bench = f"module tb;\n sha256_chip dut (.clk(clk), .{port}({value}));\nendmodule\n"
+    with pytest.raises(ValueError, match="authored supply connections: " + port):
+        power_up.bind(bench, "sha256_chip", "dut", plan, 6)
+
+
+def test_gls_without_the_powered_netlist_is_not_measured_by_name(tmp_path, monkeypatch):
+    project, run = tmp_path / "project", tmp_path / "run"
+    (project / "work/flow/chip").mkdir(parents=True)
+    run.mkdir()
+    (project / "work/flow/chip/preparation.json").write_text(json.dumps(_preparation(_ring())))
+    bench, netlist, sdf = project / "tb.v", project / "chip.nl.v", project / "chip.sdf"
+    bench.write_text("module tb; endmodule\n")
+    netlist.write_text("module sha256_chip(); endmodule\n")
+    sdf.write_text("(DELAYFILE)\n")
+    monkeypatch.setattr(verify.shutil, "which", lambda name: "/bin/" + name)
+    result = verify.gls(project, run, {"simulator": "icarus", "testbenches": [str(bench)]}, Commands(run),
+                        state={"nl": str(netlist), "sdf": {"nom_tt": str(sdf)}},
+                        config={"DESIGN_NAME": "sha256_chip"})
+    assert not result["ran"] and "powered netlist (State pnl)" in result["detail"], result
+
+
+def test_citation_names_the_requirement_the_record_and_the_foundry_lines():
+    from pad_ring_power_up import citation, convention
+    entry = convention()
+    text = citation({"requirement": entry["requirement"], "sources": entry["sources"],
+                     "record": "work/flow/chip/preparation.json#power_up_sequence"})
+    assert entry["requirement"] in text and "preparation.json#power_up_sequence" in text
+    assert "user_guide.rst" in text and ":423-424" in text
