@@ -1752,15 +1752,17 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         return None, True, None, None, None, None
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
-                # The same first-stage list as the directed benches, on the cocotb shim's DUT scope.
+                # On a chip whose CDC row adopted a functional (scan) mode, the same first-stage list as
+                # the directed benches, on the cocotb shim's DUT scope. Other chips keep main's cocotb route.
                 first_stages, first_stage_list = {}, None
                 if arm.owns_timing and not compiled_simulator:
                     import gls_synchronizer_convention as first_stage
-                    first_stages = (first_stage_selection if first_stage_selection is not None
-                                    else first_stage.qualified_first_stages(project))
-                    if first_stages["records"]:
+                    selection = (first_stage_selection if first_stage_selection is not None
+                                 else first_stage.qualified_first_stages(project))
+                    first_stages = selection if selection.get("cdc_functional_mode") else {}
+                    if first_stages and first_stages["records"]:
                         first_stages = first_stage.bind(first_stages, signal_text, Path(signal_netlist), tuple(models))
-                    if first_stages["records"]:
+                    if first_stages and first_stages["records"]:
                         first_stage_list = work / "synchroniser_first_stages.txt"
                         first_stages["names"] = first_stage.write_list(
                             first_stages["records"], "flow_sdf_tb", "dut", first_stage_list)

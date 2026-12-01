@@ -13,12 +13,18 @@ RECORD = {"port": "a", "port_bit_index": 0, "to_domain": "clk", "stage1_cell": "
           "declaration_sources": [{"file": "input/docs/requirements.md", "line": 1}]}
 
 
-@pytest.mark.parametrize("bound, acknowledgement", [
-    (False, "current"), (True, "current"), (True, "foreign"), (True, "duplicate"),
-    (True, "zero"), (True, "wrong_count"), (True, "missing"), (True, "truncated"),
-    (True, "nan"), (True, "duplicate_truncated"), (True, "duplicate_nan"),
+# A CDC row that adopted a functional (scan) mode; without it the cocotb route is main's (no list, main's default row field).
+SCAN_MODE = {"cdc_functional_mode": {"pin": "scan_enable", "value": 0, "graphs": ["untied.json", "tied.json"]}}
+
+
+@pytest.mark.parametrize("bound, acknowledgement, mode", [
+    (False, "current", SCAN_MODE), (True, "current", SCAN_MODE), (True, "foreign", SCAN_MODE),
+    (True, "duplicate", SCAN_MODE), (True, "zero", SCAN_MODE), (True, "wrong_count", SCAN_MODE),
+    (True, "missing", SCAN_MODE), (True, "truncated", SCAN_MODE), (True, "nan", SCAN_MODE),
+    (True, "duplicate_truncated", SCAN_MODE), (True, "duplicate_nan", SCAN_MODE),
+    (True, "current", {}), (False, "current", {}),
 ])
-def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound, acknowledgement):
+def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound, acknowledgement, mode):
     from flow_native_verification import gls
 
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -74,8 +80,12 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
     result = gls(project, directory, {"testbenches": [str(bench)]}, Commands(directory),
                  state={"nl": str(netlist), "sdf": {"nom": str(sdf)}},
                  config={"DESIGN_NAME": "unit", "CELL_VERILOG_MODELS": [str(model)]},
-                 first_stage_selection={"records": [dict(RECORD)], "reason": None})
+                 first_stage_selection={"records": [dict(RECORD)], "reason": None, **mode})
     row = result["native_steps"][0]
+    if not mode:  # no adopted functional mode: exactly main's cocotb route
+        assert row["unexcused_timing_violations"] == 1 and row["synchroniser_first_stage"] == {"applied": False}
+        assert not [line for line in makefiles[-1].splitlines() if "-tchk-notifier-off=" in line]
+        return
     acknowledged = bound and acknowledgement == "current"
     assert row["unexcused_timing_violations"] == (0 if acknowledged else 1)
     assert makefiles, result
