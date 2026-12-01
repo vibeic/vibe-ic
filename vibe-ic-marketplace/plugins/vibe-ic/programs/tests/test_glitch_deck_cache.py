@@ -221,24 +221,113 @@ def _result(project, cases, hits, netlist="a", cache=None):
                          "reports": [str(folder / "glitch_noise.json")]}}
 
 
-def test_loop_ending_on_a_cached_round_judges_again_without_the_cache(tmp_path):
+def test_a_cached_round_is_judged_and_the_loop_ends_only_on_a_fresh_check(tmp_path):
+    """Incremental trial: a round whose unchanged decks came from the cache is judged (every changed
+    deck was simulated); the row's verdict comes only from one fresh check of the adopted design."""
     rows = [loop.PRODUCER, loop.CHECK]
     loop.begin(tmp_path, rows)
     assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)  # round 0: repair
     assert cache_mod.for_project(tmp_path).read
-    # Round 1 reused decks and found no violation left: one more round, final, no cache.
+    # Round 1 reused decks and found no violation left: adopted on that evidence ...
     assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
-    fresh = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
-    assert fresh == {"victims": {"n1": 1}, "judge_fresh": True}
-    assert cache_mod.for_project(tmp_path) is None
     ledger_path = tmp_path / loop.LEDGER_DIR_REL / "ledger.json"
-    before_fresh = json.loads(ledger_path.read_text())
-    assert before_fresh["adopted"] == 0 and len(before_fresh["passes"]) == 1
-    assert "without the cache" in before_fresh["discarded"][0]["decision"]
-    assert not loop.after_check(tmp_path, _result(tmp_path, [], 0), rows)  # the judgement round ends it
+    trial = json.loads(ledger_path.read_text())
+    assert trial["adopted"] == 1 and trial["passes"][1]["cache_hits"] == 120
+    # ... and since the loop would end there, one more round, final, with every deck simulated.
+    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) == {"victims": {"n1": 1}, "final": True}
+    assert cache_mod.for_project(tmp_path) is None
+    assert not loop.after_check(tmp_path, _result(tmp_path, [], 0), rows)  # the fresh check agrees: it ends
     assert not (tmp_path / cache_mod.CACHE_REL).exists()
     ledger = json.loads(ledger_path.read_text())
-    assert ledger["adopted"] == 1 and ledger["passes"][1]["cache_hits"] == 0
+    assert len(ledger["passes"]) == 3 and ledger["passes"][2]["final"] and ledger["passes"][2]["cache_hits"] == 0
+
+
+def test_a_fresh_check_that_is_still_an_improvement_continues_from_the_fresh_result(tmp_path):
+    """The cached trial looked clean; the fresh check of that design shows n1 still failing, but less
+    than the design it replaced: it is adopted on the fresh measurement and the loop repairs on."""
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
+    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())["final"]
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.5)], 0), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["adopted"] == 2 and "continue from it" in ledger["passes"][2]["decision"]
+    following = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
+    assert following["victims"] == {"n1": 2} and not following.get("final")
+
+
+def test_a_fresh_check_worse_than_the_replaced_design_goes_back_to_it(tmp_path):
+    """Planted (review S3): the cached trial looked clean, the fresh check of that design is worse than
+    the baseline it replaced (n1 higher, new victim n2). The loop goes back to the baseline, re-measures
+    it fresh and goes on from it; it never ends worse than main's loop would."""
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.45)], 0, netlist="base"), rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 100, netlist="up1"), rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.7), ("n2", 1.6)], 0, netlist="up1"), rows)
+    back = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
+    assert back == {"victims": {}, "final": True}
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["adopted"] == 0 and "back to pass 0" in ledger["passes"][2]["decision"]
+    again = loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.45)], 0, netlist="base"), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["passes"][ledger["adopted"]]["excess_v"] == {"n1": pytest.approx(0.05)}
+    assert ledger["passes"][ledger["adopted"]]["cache_hits"] == 0
+    if again:  # whatever the search tries next starts from the baseline design, never the regressed one
+        assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()).get("victims") != {"n1": 1}
+
+
+def test_a_last_round_with_cached_decks_is_never_the_published_one(tmp_path):
+    """Review B1 a: n1's driver is already the strongest master. A buffer improves it and is adopted
+    (no cached deck); the other edits do not help; the last round re-upsizes on the adopted buffer, a
+    no-op served entirely from the cache and not adopted. The loop still ends on a fresh round."""
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    path = tmp_path / cache_mod.REQUEST_REL
+    for _ in range(40):
+        request = json.loads(path.read_text()) if path.is_file() else {}
+        edits = request.get("edits") or []
+        reads = bool(cache_mod.for_project(tmp_path) and cache_mod.for_project(tmp_path).read)
+        if not edits:
+            cases, netlist = [("n1", 1.6)], "base"
+        elif [(e["method"], e["attempt"]) for e in edits] == [("buffer", 1)]:
+            cases, netlist = [("n1", 1.5)], "buf1"
+        else:
+            cases, netlist = [("n1", 1.55)], "other%d" % len(edits)
+        hits = 100 if reads and netlist in ("base", "buf1") else 0
+        if not loop.after_check(tmp_path, _result(tmp_path, cases, hits, netlist=netlist), rows):
+            break
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert any(item["cache_hits"] and not item["final"] for item in ledger["passes"])
+    assert ledger["passes"][-1]["final"] and ledger["passes"][-1]["cache_hits"] == 0
+
+
+def test_a_first_round_with_cached_decks_is_checked_fresh(tmp_path):
+    """Review B1 b: a run resumed with a saved request reads the cache in its first round; a clean first
+    round with hits is not published: one fresh round decides."""
+    rows = [loop.PRODUCER, loop.CHECK]
+    (tmp_path / cache_mod.REQUEST_REL).parent.mkdir(parents=True)
+    (tmp_path / cache_mod.REQUEST_REL).write_text(json.dumps({"victims": {"n1": 2}}))
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 7), rows)
+    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) == {"victims": {"n1": 2}, "final": True}
+    assert not loop.after_check(tmp_path, _result(tmp_path, [], 0), rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["passes"][-1]["final"] and ledger["passes"][-1]["cache_hits"] == 0
+
+
+def test_a_regeneration_with_an_edit_error_is_never_adopted(tmp_path):
+    rows = [loop.PRODUCER, loop.CHECK]
+    loop.begin(tmp_path, rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)
+    assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
+    failed = _result(tmp_path, [("n1", 1.7)], 0)
+    failed[loop.PRODUCER]["native_metrics"][loop.EDIT_ERRORS] = 1
+    assert not loop.after_check(tmp_path, failed, rows)
+    ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
+    assert ledger["adopted"] == 1 and ledger["passes"][-1]["edit_errors"] == 1
+    assert ledger["passes"][-1]["decision"] == "regenerated the adopted design; the loop ends"
 
 
 def test_a_round_whose_self_audit_differed_is_run_again_without_the_cache_before_any_decision(tmp_path):

@@ -25,11 +25,19 @@ implementation and checks again; so does the flow:
    A pass whose native edit command failed is never adopted.
 4. A rejected trial is discarded by replaying only the accepted edits. The
    ledger retains every measurement and the remaining blockers.
+5. A trial is judged on every case and corner. Transistor decks whose content
+   (deck text, every included model file, the simulator) is byte-identical to
+   one an earlier round of this run simulated are served from the deck cache
+   (glitch_deck_cache, self-audited); every deck that changed is simulated.
+   The row's verdict never comes from such a round: when the loop would end,
+   the adopted design is checked once more with every deck simulated, and if
+   that fresh check differs, the loop goes on from it.
 
 The loop ends: a request is never measured twice; a rank past the strongest
 master gives the adopted design again (no improvement, not adopted); each
-victim has at most six edit trials; a pass served by the deck cache is judged
-once more without it; and the adopted design is regenerated at most once.
+victim has at most six edit trials; and each adopted design gets at most one
+fresh check (a fresh check that differs becomes the adopted measurement,
+which has no cached deck, so it needs no further check).
 No acceptance limit changes. Each pass is recorded in
 ``reports/glitch_repair/ledger.json`` with its native report beside it.
 """
@@ -246,6 +254,13 @@ def _main_order(ledger):
     return None
 
 
+def _differs(adopted: dict, fresh: dict) -> bool:
+    """Whether a fresh measurement of the adopted design disagrees with the one it was adopted on."""
+    return (fresh["excess_v"] != adopted["excess_v"] or fresh["unresolved"] != adopted["unresolved"]
+            or bool(regressions({**adopted, "edit_errors": 0}, {**fresh, "edit_errors": 0}))
+            or fresh["status"] != adopted["status"])
+
+
 def _request_key(victims, edits) -> str:
     return json.dumps({"victims": {net: int(rank) for net, rank in (victims or {}).items() if int(rank) > 0},
                        "edits": list(edits or [])}, sort_keys=True)
@@ -349,12 +364,6 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         _write(project / REQUEST_REL, request or {})
         _write(folder / "ledger.json", ledger)
         return True
-    if now["cache_hits"]:
-        ledger.setdefault("discarded", []).append({
-            **now, "decision": "not judged: repeat the same ECO without the cache"})
-        _write(project / REQUEST_REL, {**request, "judge_fresh": True})
-        _write(folder / "ledger.json", ledger)
-        return True
     number = len(ledger["passes"])
     native_report = Path(now["report"])
     copy = folder / f"pass_{number}_glitch_noise.json"
@@ -363,7 +372,42 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     now["report"] = str(copy.relative_to(project))
     ledger["passes"].append(now)
     rewind = False
-    if now["final"]:
+    history = ledger.setdefault("adopted_history", [] if ledger["adopted"] is None else [ledger["adopted"]])
+    # Rule 3: a pass whose native edit command failed is never adopted, a regeneration included; such a
+    # final round ends the loop as main's does (its edit_errors stay in the ledger).
+    if now["final"] and not now["edit_errors"] and _differs(ledger["passes"][ledger["adopted"]], now):
+        # The fresh check of the adopted design (every deck simulated, no cache) disagrees with the
+        # measurement the loop adopted it on. Judged by the adoption rule against the design it
+        # replaced: still an improvement, it is adopted on this fresh measurement and the loop goes on;
+        # otherwise the loop goes back to the replaced design, re-measured fresh, and goes on from there.
+        ledger.pop("continue_after_fresh", None)
+        replaced = ledger["passes"][history[-2]] if len(history) > 1 else None
+        if replaced is None or (_improved(replaced, now) and not regressions(replaced, now)):
+            ledger["adopted"] = number
+            history[-1] = number
+            now["aggressors"] = _aggressors(native_report)
+            now["decision"] = "fresh check of the adopted design differs from its earlier measurement; continue from it"
+            rewind = True
+        else:
+            history.pop()
+            ledger["adopted"] = history[-1]
+            back = ledger["passes"][history[-1]]
+            ledger["continue_after_fresh"] = True
+            now["decision"] = (f"fresh check of the adopted design is worse than pass {history[-1]} it replaced: "
+                               f"{'; '.join(regressions(replaced, now)) or 'no victim improved'}; back to pass "
+                               f"{history[-1]}, re-measured fresh")
+            _write(project / REQUEST_REL, {"victims": back["victims_requested"], "final": True,
+                                           **({"edits": back["edits"]} if back["edits"] else {})})
+            _write(folder / "ledger.json", ledger)
+            return True
+    elif now["final"] and not now["edit_errors"] and ledger.pop("continue_after_fresh", False):
+        # The design gone back to, re-measured fresh and unchanged: the search goes on from it.
+        ledger["adopted"] = number
+        history[-1] = number
+        now["aggressors"] = _aggressors(native_report)
+        now["decision"] = "fresh re-measure of the design gone back to agrees; continue from it"
+        rewind = True
+    elif now["final"]:
         now["decision"] = "regenerated the adopted design; the loop ends"
         if now["excess_v"]:
             for net in now["excess_v"]:
@@ -372,6 +416,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
             _explain(project, results, f"residual blockers {sorted(now['excess_v'])}; see the per-pass ledger")
     elif ledger["adopted"] is None:
         ledger["adopted"] = number
+        history.append(number)
         now["aggressors"] = _aggressors(native_report)
         if now["unrepairable"]:
             now["decision"] = ("baseline; not repaired: failing victims judged against a margin that "
@@ -398,6 +443,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
                         "pass": number, "previous_v": previous, "current_v": current})
         if improved and not worse:
             ledger["adopted"] = number
+            history.append(number)
             now["aggressors"] = _aggressors(native_report)
             now["decision"] = f"adopted: improved {improved}"
         else:
@@ -428,6 +474,17 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
                 {"pass": i, "excess_v": item["excess_v"].get(net), "trial": item["trial"]}
                 for i, item in enumerate(ledger["passes"])] for net in blockers}
             _explain(project, results, f"residual blockers {blockers}; see the per-pass ledger")
+    if not rewind and not now["final"] and (now["cache_hits"]
+                                            or ledger["passes"][ledger["adopted"]]["cache_hits"]):
+        # The round about to stay published, or the adopted design's measurement, used cached decks:
+        # the loop ends only on one fresh check of the adopted design (every deck simulated).
+        adopted = ledger["passes"][ledger["adopted"]]
+        _write(project / REQUEST_REL, {
+            "victims": adopted["victims_requested"], "final": True,
+            **({"edits": adopted["edits"]} if adopted["edits"] else {}),
+        })
+        now["decision"] += "; judge the adopted design once more with every deck simulated"
+        rewind = True
     if not rewind:
         shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
     _write(folder / "ledger.json", ledger)

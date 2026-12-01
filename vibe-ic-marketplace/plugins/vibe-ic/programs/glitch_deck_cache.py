@@ -15,10 +15,12 @@ the same run already simulated. This module is a runner wrapper around ngspice f
 * A hit returns the stored ngspice output and the byte-identical waveform at the path the deck
   names; ``simulate_case`` then parses, validates and judges it under the current gate exactly as a
   fresh run. No verdict is stored. A missing or altered entry (size, sha256, key, format) is a miss.
-* Reading happens ONLY in an intermediate repair round (a repair request with victims and not
-  ``final``). The first round and the official path only write; the final round neither reads nor
-  writes; a loop that would end on a round that reused decks judges the adopted design once more
-  without the cache (``glitch_repair_loop.after_check``). Signoff waveforms therefore always come
+* Reading happens ONLY in a repair round whose request names victims and is not ``final`` (this
+  includes the first round of a run resumed with a saved request). The official path (no loop) has
+  no cache; the ``final`` round neither reads nor writes. A round with hits is judged by the repair
+  loop like any other, but the loop never ends on one: whenever the round about to be published, or
+  the adopted design's measurement, used a cached deck, it checks the adopted design once more with
+  every deck simulated (``glitch_repair_loop.after_check``). Signoff waveforms therefore always come
   from that round's own ngspice (plan F13).
 * Self-audit (WP4.2): the first hit of every round and a seeded 2 % of the rest re-run ngspice and
   compare bytes; any difference disables the cache for the rest of the run (``DISABLED.json``).
@@ -349,7 +351,7 @@ def for_project(design_dir):
         request = json.loads((project / REQUEST_REL).read_text())
     except (OSError, ValueError):
         request = {}
-    if request.get("final") or request.get("judge_fresh"):
+    if request.get("final"):
         return None
     try:
         number = len(json.loads((project / LEDGER_REL).read_text()).get("passes") or [])
