@@ -1947,6 +1947,90 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     return report
 
 
+def serial_prefix_cycles(native, controls, shift_value):
+    """How many cycles the opening part of a serial scan program has: from time zero through
+    its chain test, the first pattern's load and capture, and the shifts that unload that capture,
+    ending before the second capture (a capture starts at the first capture-level clock edge after
+    a shift edge). The whole program when it has one capture. ValueError when the program does not
+    open with a load before its first capture."""
+    from native_stil_readback import _name, _time
+
+    clock, enable = controls["clock"], controls["scan_enable"]
+    level, previous, captures, loaded = None, None, 0, False
+    for index, cycle in enumerate(native["cycles"]):
+        events = sorted((_time(event["time"]), _name(pin["name"]), event["event"])
+                        for pin in cycle.get("pins", ()) for event in pin["events"])
+        for _time_s, name, event in events:
+            if name == enable and event in ("U", "D"):
+                level = int(event == "U")
+            elif name == clock and event == "U":
+                if level is None:
+                    raise ValueError("the clock rises before the scan enable is driven")
+                if level == shift_value:
+                    loaded = loaded or not captures
+                    previous = "shift"
+                    continue
+                if previous != "capture":
+                    if not loaded:
+                        raise ValueError("the program has no load before a capture")
+                    captures += 1
+                    if captures == 2:
+                        return index
+                previous = "capture"
+    if not captures:
+        raise ValueError("the program has no load before a capture")
+    return len(native["cycles"])
+
+
+def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, **options):
+    """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
+    part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
+    mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
+    mismatch of the whole tester program, so its detections are added; the fault list and its
+    denominator stay the same and no fault is counted twice. What neither run detected has not
+    been graded on the whole serial program: `not_graded_on_serial_program` counts it."""
+    from native_stil_readback import read_expanded
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    _, sites = fault_sites(Path(netlist).read_text(), top)
+    suffix = ("str", "stf") if report["model"] == "transition" else ("sa0", "sa1")
+    ids = {f"{sites[fault // 2]} {suffix[fault % 2]}": fault for fault in range(2 * len(sites))}
+    classes = report["classes"]
+    remaining = set(classes["undetected"] + classes["possibly_detected"])
+    left = sorted(ids[name] for name in remaining)
+    record = {"faults": len(left), "detected": 0}
+    gained = set()
+    if left:
+        try:
+            native = read_expanded(expanded)
+            cut = serial_prefix_cycles(native, parallel_scan["controls"], parallel_scan["shift_value"])
+            prefix = directory / "serial_prefix_expanded.json"
+            prefix.write_text(json.dumps({**native, "cycles": native["cycles"][:cut]}, separators=(",", ":")) + "\n")
+            del native
+            record["cycles"] = cut
+            sub = grade(netlist, top, models, prefix, directory, fault_subset=left, **options)
+        except (OSError, ValueError, KeyError) as exc:
+            sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+        record["status"] = sub.get("status")
+        if sub.get("status") == "PASS":
+            gained = set(sub["classes"]["detected"]) & remaining
+            record.update(detected=len(gained), fault_free=sub.get("fault_free"))
+            report.setdefault("first_detection_time_ps", {}).update(
+                {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in gained})
+        else:
+            record["detail"] = sub.get("detail") or "no reason recorded"
+    for name in ("undetected", "possibly_detected"):
+        classes[name] = [fault for fault in classes[name] if fault not in gained]
+    classes["detected"] = classes["detected"] + sorted(gained)
+    report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
+                  undetected=len(classes["undetected"]), serial_prefix_regrade=record,
+                  not_graded_on_serial_program=len(left) - len(gained))
+    if report.get("fault_coverage_pct") is not None:
+        report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
+    return report
+
+
 def _unscreened_spans(first, last, skipped):
     for fault in range(first, last + 1):
         if fault in skipped:

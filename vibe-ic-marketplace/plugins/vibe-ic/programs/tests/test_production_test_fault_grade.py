@@ -99,6 +99,22 @@ def test_declared_target_is_judged_on_the_bounds(tmp_path, monkeypatch, lower, u
     assert ("missing" in checks[0]) == (expected_limit is None)
 
 
+@pytest.mark.parametrize("lower,upper,passes", [(98.5, 99.0, True), (94.0, 94.9, False), (97.0, 99.0, False)])
+def test_an_under_counted_coverage_passes_a_reached_target_and_never_fails_one(tmp_path, monkeypatch, lower, upper,
+                                                                                passes):
+    _production_target(tmp_path, 98.0)
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
+    checks = flow_atpg.declared_production_test_checks(tmp_path, metrics={
+        "production_test_coverage_lower": lower, "production_test_coverage_upper": upper,
+        "production_test_not_graded_on_serial_program": 7})
+    assert len(checks) == 1 and checks[0]["metric"] == "production_test_coverage_lower"
+    if passes:
+        assert checks[0]["limit"] == {"min": 98.0} and "missing" not in checks[0]
+    else:   # NOT_MEASURED with the true reason, never FAIL on the under-counted upper bound
+        assert checks[0]["limit"] is None
+        assert "7 stuck_at faults" in checks[0]["missing"] and "whole serial tester program" in checks[0]["missing"]
+
+
 def test_no_declared_target_makes_no_check(tmp_path, monkeypatch):
     _production_target(tmp_path, "none_stated")
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
@@ -257,7 +273,70 @@ def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured
     assert report["contradictions"] == [named]
 
 
-COMPILE_MODELS = """`timescale 1ns/1ps
+@pytest.mark.parametrize("controls", ["documented", "undeclared"])
+def test_final_replay_grading_takes_the_parallel_scan_load_where_known(tmp_path, monkeypatch, controls):
+    import flow_native_verification
+    import sdf_gate_sim
+    for model in ("stuck_at", "transition"):
+        serial = tmp_path / f"replay/run/{model}/serial/native_readback"
+        serial.mkdir(parents=True)
+        (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+        (serial / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    scan = {"controls": {"scan_in": "si"}, "shift_value": 1}
+
+    def controls_for(project, state, config):
+        if controls == "undeclared":
+            raise flow_atpg._CaptureLevelUndeclared("NOT_MEASURED: no capture level")
+        return scan
+    seen = []
+
+    def grade(*args, **kwargs):
+        seen.append((kwargs["model"], kwargs.get("parallel_scan")))
+        mode = ({"mode": "parallel_scan_load", "why": "applies"} if kwargs.get("parallel_scan")
+                else {"mode": "serial", "why": "the serial program grades every fault"})
+        return {"status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+                "gross_delay_ps": 36000, "not_modeled_sites": [], "fault_simulation": mode,
+                "classes": {"detected": ["g.Z sa1" if kwargs["model"] == "stuck_at" else "g.Z str"],
+                            "possibly_detected": [], "undetected": ["g.Z sa0" if kwargs["model"] == "stuck_at"
+                                                                    else "g.Z stf"], "not_modeled": []}}
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", controls_for)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", grade)
+    regraded = []
+
+    def regrade(report, netlist, top, models, expanded, directory, scan, **options):
+        regraded.append((report["classes"]["detected"][0][-3:], scan, options["model"]))
+        report["classes"]["detected"].append(report["classes"]["undetected"].pop())
+        report.update(detected=2, undetected=0, not_graded_on_serial_program=0,
+                      serial_prefix_regrade={"faults": 1, "detected": 1, "cycles": 9, "status": "PASS"})
+        return report
+    monkeypatch.setattr(grader, "serial_prefix_regrade", regrade)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        fault: None for fault in faults})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    expected = scan if controls == "documented" else None
+    assert seen == [("stuck_at", expected), ("transition", expected)]
+    mode = "parallel_scan_load" if controls == "documented" else "serial"
+    assert metrics["production_test_fault_simulation"] == mode
+    assert metrics["production_test_transition_fault_simulation"] == mode
+    assert [step["status"] for step in steps] == ["PASS", "PASS"]
+    # only a parallel grade is re-graded on the serial prefix, for both models
+    assert regraded == ([("sa1", scan, "stuck_at"), ("str", scan, "transition")] if controls == "documented" else [])
+    assert ("re-graded on the opening part of the serial program" in detail) is (controls == "documented")
+    if controls == "documented":
+        assert metrics["production_test_serial_prefix_detected"] == 1
+        assert metrics["production_test_not_graded_on_serial_program"] == 0
+        assert metrics["production_test_transition_not_graded_on_serial_program"] == 0
+
+
+COMPILE_MODELS ="""`timescale 1ns/1ps
 module BUF(input I, output Z); assign Z = I; endmodule
 module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
 module BIDI(input A, input OE, inout PAD); assign PAD = OE ? A : 1'bz; endmodule
@@ -1520,6 +1599,39 @@ def test_zero_delay_serial_control_runs_in_checked_chunks(tmp_path, wrong):
         assert whole["status"] == chunked["status"] == "FAIL", (whole, chunked)
         assert "serial_control_chunks" not in chunked and chunked["serial_control_fallback"]
         assert chunked["fault_free"] == whole["fault_free"] and chunked["fault_free"]["mismatches"] > 0
+
+
+def test_serial_prefix_ends_before_the_second_capture():
+    native = _par_program()
+    # load (0, 1), capture (3), unload and next load (4, 5); the second capture is cycle 7
+    assert grader.serial_prefix_cycles(native, PAR_CONTROLS, 1) == 7
+    one = {**native, "cycles": native["cycles"][:7]}
+    assert grader.serial_prefix_cycles(one, PAR_CONTROLS, 1) == 7       # one capture: the whole program
+    # launch and capture pulses with no shift between them are one capture (a launch-off-capture pair)
+    pair = {**native, "cycles": native["cycles"][:4] + native["cycles"][6:]}
+    assert grader.serial_prefix_cycles(pair, PAR_CONTROLS, 1) == len(pair["cycles"])
+    for opening in (native["cycles"][2:], native["cycles"][2:3]):
+        with pytest.raises(ValueError, match="no load before a capture"):
+            grader.serial_prefix_cycles({**native, "cycles": opening}, PAR_CONTROLS, 1)
+
+
+def test_parallel_grade_plus_serial_prefix_detects_what_the_serial_program_detects(tmp_path):
+    serial = _grade_par(tmp_path, "serial", PAR_NETLIST, False)
+    parallel = _grade_par(tmp_path, "parallel", PAR_NETLIST, True)
+    assert parallel["fault_simulation"]["mode"] == "parallel_scan_load"
+    missed = set(serial["classes"]["detected"]) - set(parallel["classes"]["detected"])
+    assert missed                                    # the shift path the parallel bench does not see
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    combined = grader.serial_prefix_regrade(
+        parallel, tmp_path / "parallel.v", "chip", [tmp_path / "cells.v"], tmp_path / "parallel.json",
+        tmp_path / "prefix", {"controls": PAR_CONTROLS, "shift_value": 1}, jobs=4, logic=logic, model="stuck_at")
+    assert combined["serial_prefix_regrade"]["status"] == "PASS", combined["serial_prefix_regrade"]
+    assert set(combined["classes"]["detected"]) == set(serial["classes"]["detected"])
+    assert combined["detected"] == serial["detected"] and combined["faults"] == serial["faults"]
+    graded = [fault for name in ("detected", "possibly_detected", "undetected") for fault in combined["classes"][name]]
+    assert len(graded) == len(set(graded)) == serial["faults"]          # same population, nothing twice
+    assert combined["not_graded_on_serial_program"] == len(combined["classes"]["undetected"]) + len(
+        combined["classes"]["possibly_detected"])
 
 
 def _grade_par(tmp_path, name, netlist, parallel, **options):

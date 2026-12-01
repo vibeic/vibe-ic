@@ -1223,15 +1223,24 @@ def _production_test_grading(project, directory, *, state, config):
     metrics, steps, detail = {}, [], ""
     if not Path(str(state.get("nl") or "")).is_file():
         return metrics, steps, detail
-    for model in ("stuck_at", "transition"):
-        expanded = serial(model)
+    sets = {model: serial(model) for model in ("stuck_at", "transition")}
+    parallel_scan = None
+    if any(len(expanded) == 1 for expanded in sets.values()):
+        # As Step 73: faults are graded with the scan state set directly where the grader finds
+        # that applies (it checks the design and the parallel fault-free run); otherwise, and when
+        # the scan-enable shift level is not known, on the serial program as before.
+        try:
+            parallel_scan = _parallel_scan_controls(project, state, config)
+        except _CaptureLevelUndeclared:
+            pass
+    for model, expanded in sets.items():
         if len(expanded) != 1:
             continue
         chain = [cell for item in read_expanded(expanded[0]).get("scan_chains", [])
                  for cell in item.get("cells", [])]
         graded = _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
-                                       config=config, chain=chain, model=model,
-                                       parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
+                                       config=config, chain=chain, model=model, parallel_scan=parallel_scan,
+                                       serial_prefix=True, parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
         metrics.update(graded[0])
         steps += graded[1]
         detail = (detail + " " + graded[2]).strip()
@@ -1240,9 +1249,12 @@ def _production_test_grading(project, directory, *, state, config):
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
                           model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None,
-                          shard_spans=None, fault_shards=None, sta_screen=False):
+                          shard_spans=None, fault_shards=None, sta_screen=False, serial_prefix=False):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
-    the final netlist, then classify what it leaves undetected by the netlist rule."""
+    the final netlist, then classify what it leaves undetected by the netlist rule.
+
+    `serial_prefix`: when the grader took the parallel scan load, re-grade what it left without a
+    hard detection on the opening part of the serial program (grader.serial_prefix_regrade)."""
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     from flow_native_adapters import container_cpus
@@ -1280,6 +1292,13 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                               jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
                               project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan,
                               **({"prepare_shards": shard_spans} if shard_spans is not None else {}), **screen)
+        if (serial_prefix and report.get("status") == "PASS"
+                and (report.get("fault_simulation") or {}).get("mode") == "parallel_scan_load"):
+            report = grader.serial_prefix_regrade(
+                report, simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
+                work / "serial_prefix", parallel_scan, jobs=jobs, logic=logic, model=model,
+                delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
+                project=_pad_binding_project(simulated, config))
     else:
         report = grader.merge_fault_shards(work, fault_shards)
     if report.get("status") != "PASS":
@@ -1428,6 +1447,15 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
                  + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
                              for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
+    simulation = report.get("fault_simulation") or {}
+    if simulation:
+        metrics["production_test_fault_simulation"] = simulation.get("mode")
+        detail += (" Faults graded with the scan state set directly, pattern by pattern, at the serial program's "
+                   "own capture cycles; the serial program's fault-free replay proves the tester file. It does not "
+                   "see detections the serial program makes only while shifting."
+                   if simulation.get("mode") == "parallel_scan_load"
+                   else f" Faults graded on the serial program ({simulation.get('why')}).")
+        detail += _serial_prefix_note(report, "production_test_", metrics)
     second = report["second_simulator"]
     detail += f" Second simulator comparison: {second['status']}. {second['detail']}"
     if "runtime_seconds" in report:
@@ -1497,7 +1525,25 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
                    "while shifting are not credited: the coverage is a lower bound of the serial program's."
                    if simulation.get("mode") == "parallel_scan_load"
                    else f" Faults graded on the serial program ({simulation.get('why')}).")
+        detail += _serial_prefix_note(report, "production_test_transition_", metrics)
     return metrics, [step], detail
+
+
+def _serial_prefix_note(report, prefix, metrics):
+    """The serial-prefix re-grade of a parallel scan-load grade: its metrics and row text."""
+    record = report.get("serial_prefix_regrade")
+    if record is None:
+        return ""
+    left = report["not_graded_on_serial_program"]
+    metrics[prefix + "serial_prefix_detected"] = record["detected"]
+    metrics[prefix + "not_graded_on_serial_program"] = left
+    text = (f" The {record['faults']} faults the parallel grade left without a hard detection were re-graded on the "
+            f"opening part of the serial program ({record.get('cycles')} cycles: chain test, first load, capture and "
+            f"unload), each to its first hard mismatch: {record['detected']} detected and added"
+            + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS" else "")
+            + f". {left} faults were not graded on the whole serial program; the coverage counts them undetected, "
+              "so it is a lower bound, and a target it does not reach is not measured.")
+    return text
 
 
 def _ungraded_reason(metrics, project=None):
@@ -1545,6 +1591,12 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
                               f"Icarus.ProductionTestFaultGrade ({model}) step." if metrics.get(prefix + "grading_failed")
                               or metrics.get(prefix + "contradictions")
                          else f"Production {model} pattern fault grading is missing.")
+        elif metrics.get(prefix + "not_graded_on_serial_program") and lower < target:
+            # Both grades only under-count: a reached target is a PASS, anything else is not measured.
+            check.update(limit=None, missing=(
+                f"{metrics[prefix + 'not_graded_on_serial_program']} {model} faults left undetected by the parallel "
+                "scan-load grade and the serial-program prefix were not graded on the whole serial tester program; "
+                "the measured coverage is a lower bound below the declared target."))
         elif upper < target:
             check["metric"] = high_key
         elif lower < target:
