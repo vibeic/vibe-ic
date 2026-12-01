@@ -995,10 +995,13 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
     unseen = next((index for index in range(cut, total) if _cycle_timing(program["cycles"][index]) not in seen), None)
     if unseen is not None:
         return None, f"cycle {unseen} has a period or event timing the opening part does not have"
-    orphans = _compares_outside_capture_windows(program, scan, cut)
+    try:
+        orphans = _compares_outside_capture_windows(program, scan, cut)
+    except (ValueError, KeyError) as exc:
+        return None, f"no parallel scan-load plan: {exc}"
     if orphans:
-        return None, (f"{orphans} compares after the opening part lie outside every pattern's capture window "
-                      "(no capture between their shift edges), which the parallel replay does not make")
+        return None, (f"{orphans} compares after the opening part are neither in a pattern's timed capture window "
+                      "nor an unload strobe compared at the scan cells, so the parallel replay would not check them")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     # Not named native_stil_expanded.json: Step 98's own discovery (timed replay, fault grade) must
@@ -1064,12 +1067,17 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
     detail = (f"Timed with SDF at {len(sdfs)} corners: the opening part of the serial program ({cut} of {total} cycles: "
               "chain test, first load, capture and unload, scan-out at the pad), and every pattern's last shift edge, "
               f"scan-enable fall, launch and capture ({patterns} patterns, parallel scan load, captured values "
-              "compared at the scan cells). Not replayed with timing: the shift cycles of every later load and unload "
-              "and their scan-out strobes at the pad, scan enable rising back into shift, and the transition from the "
-              "real pre-shift state into the last shift edge (the parallel load sets the scan inputs across that "
-              "edge); the whole program is replayed without delays by the fault grade's fault-free control. Every "
-              "cycle after the opening part has a period and event timing the opening part replays. Scan-mode power "
-              "and IR come from the stuck-at program's whole timed replay, not from this split. "
+              "compared at the scan cells). Not replayed with timing: the shift cycles of every later load and unload, "
+              "every output strobe in them (the unload's scan-out strobes are compared as values at the scan cells; "
+              "any other compare outside a capture window refuses the split), scan enable rising back into shift, "
+              "and the transition from the real pre-shift state into the last shift edge (the parallel load sets the "
+              "scan inputs across that edge); the whole program is replayed without delays by the fault grade's "
+              "fault-free control. Every cycle after the opening part has a period and event timing the opening "
+              "part replays; other events after it outside the windows are matched by that timing only. A parallel "
+              "FAIL is not re-checked by a whole replay (the stricter side: the bench can fail where the whole "
+              "replay passes, never the reverse). SDF delays applied counts the opening part plus every corner's "
+              "parallel bench, not comparable with a whole replay's count. Scan-mode power and IR come from the "
+              "stuck-at program's whole timed replay, not from this split. "
               + opening.get("detail", "") + " Parallel capture replay: "
               + ", ".join(f"{row['corner']} {row['status']} ({row.get('checks')} compares, "
                           f"{row.get('timing_violations', 0)} violations)" for row, _ in controls) + ".")
@@ -1078,34 +1086,14 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
 
 
 def _compares_outside_capture_windows(program, scan, start):
-    """Output compares at the capture level from cycle `start` on that no parallel capture window holds:
-    the parallel replay compares, per pattern, what lies between a load's last shift edge and the next
-    shift edge, so a compare in a stretch between two shift edges (or after the last one) with no capture
-    edge in it is made by the serial program only."""
-    from native_stil_readback import _name, _time
+    """How many output compares from cycle `start` on the parallel capture replay makes no check of,
+    counted from the rows its bench actually runs (parallel_scan_plan): a compare counts unless it lies
+    in a pattern's timed window (from the clock fall after the load's last shift edge up to the next
+    shift edge) or is an unload strobe whose cell value the bench compares at the scan cell. ValueError
+    when the plan does not apply."""
+    import production_test_fault_grade as grader
 
-    roles = {_name(signal["name"]): signal["role"] for signal in program["signals"]}
-    clock, enable = scan["controls"]["clock"], scan["controls"]["scan_enable"]
-    shift = "U" if scan["shift_value"] else "D"
-    level, pending, captured, orphans = None, 0, False, 0
-    timings = {}
-    for index, cycle in enumerate(program["cycles"]):
-        key = id(cycle)
-        if key not in timings:
-            timings[key] = sorted((_time(event["time"]), _name(pin["name"]), event["event"])
-                                  for pin in cycle.get("pins", ()) for event in pin["events"])
-        for _when, name, event in timings[key]:
-            if name == enable and event in ("U", "D"):
-                level = event
-            elif name == clock and event == "U":
-                if level == shift:
-                    orphans += 0 if captured else pending
-                    pending, captured = 0, False
-                else:
-                    captured = True
-            elif index >= start and level != shift and roles.get(name) == "Out" and event in ("L", "H"):
-                pending += 1
-    return orphans + (0 if captured else pending)
+    return len(grader.parallel_plan_unchecked_compares(program, scan["controls"], scan["shift_value"], start))
 
 
 def _cycle_timing(cycle):

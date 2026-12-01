@@ -1541,15 +1541,17 @@ def test_serial_control_merge_checks_second_warmup_and_following_unload():
     assert record is None and reason == "owned serial row ranges are not contiguous"
 
 
-def _par_long_program(loads, wrong_strobe=None):
+def _par_long_program(loads, wrong_strobe=None, shift_outputs=True):
     """A serial program of PAR_NETLIST with one load/capture round per (s1, s0, a) in `loads`; every
-    strobe expects what the design does (so = y = s1 before the clock edge)."""
+    strobe expects what the design does (so = y = s1 before the clock edge). `shift_outputs=False`:
+    no compare on y in shift cycles (scan-out only, as a scan tester program has)."""
     def cycle(se, si, a, pulse, so):
         pins = [_pin("se", se, ("U" if se == "1" else "D", "'0ns'")), _pin("si", si, ("U" if si == "1" else "D", "'0ns'")),
                 _pin("a", a, ("U" if a == "1" else "D", "'0ns'"))]
         pins.append(_pin("clk", "P", ("U", "'5ns'"), ("D", "'8ns'")) if pulse else _pin("clk", "0"))
         level = "X" if so is None else "HL"[not so]
-        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" else _pin(name, "X") for name in ("so", "y")]
+        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" and (shift_outputs or name == "so" or se == "0")
+                 else _pin(name, "X") for name in ("so", "y")]
         return {"period": "'10ns'", "pins": pins}
     q0 = q1 = None
     cycles, strobes = [], 0
@@ -1971,7 +1973,7 @@ def _control_row(corner, status="PASS", violations=0):
 @pytest.mark.parametrize("case", ["clean", "violation", "refused corner", "opening corner missing",
                                   "undecided corner", "late timing unseen", "compare outside windows"])
 def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
-    native = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)])
+    native = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)
     controls = {corner: _control_row(corner) for corner in ("c1", "c2")}
     opening = [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in ("c1", "c2")]
     if case == "violation":
@@ -1998,8 +2000,38 @@ def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
         assert result is None and why, why
         expected = {"refused corner": "refused", "opening corner missing": "not replayed at every corner",
                     "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part",
-                    "compare outside windows": "outside every pattern's capture window"}[case]
+                    "compare outside windows": "neither in a pattern's timed capture window"}[case]
         assert expected in why
+
+
+@pytest.mark.parametrize("edit", [None, 8, 6])
+def test_split_guard_counts_every_compare_the_parallel_bench_does_not_check(tmp_path, edit):
+    """The split's guard is computed from the rows the parallel bench runs: a compare in the row after a
+    load's last shift edge (scan enable falling and an output strobed there, inside the quiet walk) is
+    checked by the whole timed replay only, so the guard must count it and the split refuse."""
+    from bisect import bisect_left
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1)]
+    program = _par_long_program(loads, shift_outputs=False)
+    if edit is not None:
+        for k in range(len(loads)):
+            pins = {pin["name"].strip('"'): pin for pin in program["cycles"][4 * k + 1]["pins"]}
+            pins["se"]["events"] = [{"event": "U", "time": "'0ns'"}, {"event": "D", "time": f"'{edit}ns'"}]
+            pins["y"]["events"] = [{"event": "H", "time": f"'{edit}ns'"}]
+    scan = {"controls": PAR_CONTROLS, "shift_value": 1}
+    cut = grader.serial_prefix_cycles(program, PAR_CONTROLS, 1)
+    orphans = flow_atpg._compares_outside_capture_windows(program, scan, cut)
+    ports, _ = grader.top_ports(PAR_NETLIST, "chip")
+    _, facts = grader.bench(program, "chip", ports, ["a"], tmp_path / "events.hex")
+    nets = grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"])
+    plan = grader.parallel_scan_plan(program, PAR_CONTROLS, 1, nets, facts["times_ps"], facts["rows"])
+    quiet = [(rd, rf) for rd, rf, _ in (pattern["rows"] for pattern in plan["patterns"])]
+    if edit is None:
+        assert orphans == 0
+    else:
+        # the y compares after the opening part (cycles 9 and 13) fall in the bench's quiet walks
+        moved = [90000 + 1000 * edit, 130000 + 1000 * edit]
+        assert [ps for ps in moved if any(rd <= bisect_left(facts["times_ps"], ps) < rf for rd, rf in quiet)] == moved
+        assert orphans == 2
 
 
 @pytest.mark.parametrize("case", ["pass", "violation", "no delays", "refused"])
@@ -2028,7 +2060,7 @@ def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
     corners = ("c1", "c2")
     netlist = _mock_split_tools(tmp_path, monkeypatch, {corner: _control_row(corner) for corner in corners},
                                 [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in corners])
-    program = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)])
+    program = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)
     readbacks = {}
 
     def manifest(project, directory, *, state, config):

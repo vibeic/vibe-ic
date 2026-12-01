@@ -864,7 +864,8 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
     scan state its load leaves, the replay rows of its last two shift cycles (rd..rf, the load
     edge and the clock fall after it), of its launch/capture window (rf..re, up to the next
     shift edge) and the cell values its unload compares (all but the cell next to scan-out,
-    whose first unload strobe lies in the window). ValueError when a pattern does not fit.
+    whose first unload strobe lies in the window), with those unload strobes' times
+    (`observed_ps`). ValueError when a pattern does not fit.
     The window starts after the clock has returned to rest, so setting the tester inputs there
     makes no clock edge."""
     from bisect import bisect_left, bisect_right
@@ -914,19 +915,58 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
         re_ = bisect_left(times_ps, next_shift) if next_shift is not None else rows
         if not rd <= last < rf <= bisect_left(times_ps, launch) < re_ <= rows:
             raise ValueError("a load or launch/capture window does not fit the replay rows")
-        expect = {}
+        expect, observed = {}, []
         for cell, events in pattern["unload"].items():
             if len(events) != 1:
                 raise ValueError(f"unload of {cell} has conflicting strobes")
             if cell != cells[-1]:
                 expect[cell] = next(iter(events)) == "H"
+                observed += pattern["unload_ps"][cell]
         patterns.append({"rows": (rd, rf, re_), "load": [pattern["load"][cell] == "1" for cell in cells],
-                         "expect": [expect.get(cell) for cell in cells],
+                         "expect": [expect.get(cell) for cell in cells], "observed_ps": observed,
                          "captures": captures[capture_start:capture_end]})
     if not patterns:
         raise ValueError("the program has no capture pattern")
     spans = {b - a for pattern in patterns for a, b in zip(pattern["captures"], pattern["captures"][1:])}
     return {"cells": cells, "patterns": patterns, "launch_capture_ps": sorted(spans)}
+
+
+def parallel_plan_unchecked_compares(native, controls, shift_value, start_cycle):
+    """The output compares from cycle `start_cycle` on that the parallel scan-load bench of
+    parallel_scan_plan makes no check of, as (time in ps, pin): every compare that is neither in a
+    pattern's timed window (replay rows rf..re) nor an unload strobe whose cell value the plan
+    compares at the scan cell. The rows are the serial replay's (one per distinct event time).
+    ValueError when the plan does not apply."""
+    from array import array
+    from bisect import bisect_right
+    import serial_scan_stil
+    from native_stil_readback import _name
+
+    roles = {_name(item["name"]): item["role"] for item in native["signals"]}
+    times, compares = array("q"), []
+    for _, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for time, name, event, index in events:
+            ps = int(time * 1000)
+            if not times or times[-1] != ps:
+                times.append(ps)
+            if index >= start_cycle and roles[name] == "Out" and event in ("L", "H"):
+                compares.append((ps, name))
+    cells = [_name(cell) for chain in native.get("scan_chains") or [] for cell in chain.get("cells", [])]
+    plan = parallel_scan_plan(native, controls, shift_value, cells, times, len(times))
+    windows = sorted((times[rf], times[re_] if re_ < len(times) else 1 << 62)
+                     for _, rf, re_ in (pattern["rows"] for pattern in plan["patterns"]))
+    starts = [start for start, _ in windows]
+    observed = {ps for pattern in plan["patterns"] for ps in pattern["observed_ps"]}
+    scan_out = controls["scan_out"]
+    unchecked = []
+    for ps, name in compares:
+        at = bisect_right(starts, ps) - 1
+        if at >= 0 and ps < windows[at][1]:
+            continue
+        if name == scan_out and ps in observed:
+            continue
+        unchecked.append((ps, name))
+    return unchecked
 
 
 def parallel_bench(serial_source, plan, chain_nets, table_path):
