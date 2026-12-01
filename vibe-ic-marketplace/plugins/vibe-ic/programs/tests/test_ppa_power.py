@@ -70,6 +70,44 @@ def test_the_split_is_read_per_group_and_for_the_total():
     assert t["total_raw"] == "1.65e-03"
 
 
+@pytest.mark.parametrize("replacement", [
+    "",
+    "Total",
+    "Total 1.56e-03 8.63e-05 NaN 1.65e-03 100.0%",
+    "Total 1.56e-03 8.63e-05 5.17e-08 1.65e-",
+    "Total 1.56e-03 8.63e-05 5.17e-08 1.65e-03 100.",
+    "Total 1.56e-03 8.63e-05 5.17e-08 1.65e-03",
+    "Total 1.56e-03 8.63e-05 5.17 e-08 1.65e-03 100.0%",
+    "Total 1.56e-03 8.63e-05 5.17 3626e-07 1.65e-03 100.0%",
+    "Total 1.56e-03 8.63e-05 100.0%",
+    "Total 1e999 8.63e-05 5.17e-08 1.65e-03 100.0%",
+])
+def test_incomplete_or_malformed_total_is_unmeasured(replacement):
+    table, _ = _TABLE.rstrip().rsplit("\n", 1)
+    assert pw.parse_power_report(table + "\n" + replacement)["total_row"] is None
+
+
+def test_total_outside_the_power_table_is_unmeasured():
+    prefix, total = _TABLE.rstrip().rsplit("\n", 1)
+    assert pw.parse_power_report(total)["total_row"] is None
+    assert pw.parse_power_report(prefix + "\nunrelated output\n" + total)["total_row"] is None
+
+
+@pytest.mark.parametrize("other", ["Total", "total 0 0 0 0 100.0%"])
+@pytest.mark.parametrize("foreign_first", [True, False])
+def test_duplicate_total_is_unmeasured(other, foreign_first):
+    if foreign_first:
+        text = other + "\n" + _TABLE
+    else:
+        text = _TABLE + other + "\n"
+    assert pw.parse_power_report(text)["total_row"] is None
+
+
+def test_foreign_table_does_not_replace_missing_total():
+    incomplete, _ = _TABLE.rstrip().rsplit("\n", 1)
+    assert pw.parse_power_report(incomplete + "\n" + _TABLE)["total_row"] is None
+
+
 def test_a_declared_vectorless_report_is_vectorless_and_measured():
     r = pw.parse_power_report(_rpt("vectorless_sdc"))
     assert r["activity"]["basis"] == pw.BASIS_VECTORLESS

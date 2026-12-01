@@ -594,6 +594,14 @@ _ROW_RE = re.compile(
     r"(?P<leakage>" + _NUM + r")[ \t]+"
     r"(?P<total>" + _NUM + r")\b", re.M)
 
+_TABLE_HEADER_RE = re.compile(
+    r"^[ \t]*Group[ \t]+Internal[ \t]+Switching[ \t]+Leakage[ \t]+Total[ \t]*$", re.M)
+_TOTAL_LINE_RE = re.compile(r"^[ \t]*Total\b(?![ \t]+Power\b)[^\n]*",
+                            re.M | re.IGNORECASE)
+_POWER_UNITS_RE = re.compile(r"[ \t]*Power[ \t]+Power[ \t]+Power[ \t]+Power[ \t]+\(Watts\)[ \t]*")
+_POWER_DIVIDER_RE = re.compile(r"[ \t]*-{2,}[ \t]*")
+_TOTAL_SHARE_RE = re.compile(r"[ \t]+" + _NUM + r"%[ \t]*")
+
 _MODE_RE = re.compile(r"^POWER_ANALYSIS_MODE:[ \t]*(?P<mode>\S+)", re.M)
 #: OpenSTA's own count of what the activity read actually annotated. This is
 #: the ONLY positive evidence in the artefact that a vector basis is real.
@@ -906,8 +914,33 @@ def parse_power_report(text: str, *, path: Optional[str] = None,
         if ok:
             rows.append(row)
 
+    # A row-prefix match can mistake part of a broken number for the Total.
+    # Include malformed duplicates when deciding whether the table is unique.
+    total_lines = list(_TOTAL_LINE_RE.finditer(text))
     total_rows = [r for r in rows if r["group"].lower() == TOTAL_GROUP.lower()]
     group_rows = [r for r in rows if r["group"].lower() != TOTAL_GROUP.lower()]
+    total_row = None
+    if len(total_lines) == len(total_rows) == 1:
+        line = total_lines[0]
+        headers = list(_TABLE_HEADER_RE.finditer(text))
+        if len(headers) == 1 and headers[0].end() < line.start():
+            body = text[headers[0].end() + 1:line.start()].splitlines()
+            native_units = bool(body and _POWER_UNITS_RE.fullmatch(body[0]))
+            aligned = body[1:] if native_units else body
+            if native_units:
+                framed = (len(aligned) >= 2 and all(part.strip() for part in aligned)
+                          and _POWER_DIVIDER_RE.fullmatch(aligned[0])
+                          and _POWER_DIVIDER_RE.fullmatch(aligned[-1]))
+            else:
+                framed = all(_POWER_DIVIDER_RE.fullmatch(part) or _ROW_RE.match(part)
+                             for part in aligned)
+            matched = _ROW_RE.match(line[0])
+            tail = line[0][matched.end():] if matched else line[0]
+            complete = (_TOTAL_SHARE_RE.fullmatch(tail)
+                        or (not native_units and not tail.strip()))
+            if framed and complete and all(math.isfinite(total_rows[0][f"{c}_w"])
+                                           for c in CATEGORIES):
+                total_row = total_rows[0]
 
     tool, tool_version = _tool_of(text)
     out: Dict[str, Any] = {
@@ -923,8 +956,8 @@ def parse_power_report(text: str, *, path: Optional[str] = None,
                         if _POWER_BASIS_RE.search(text) else None),
         "activity": activity_provenance(text),
         "rows": group_rows,
-        "total_row": total_rows[0] if total_rows else None,
-        "total_rows_seen": len(total_rows),
+        "total_row": total_row,
+        "total_rows_seen": len(total_lines),
     }
     out["split_consistency"] = _split_consistency(out)
     out["group_sum_consistency"] = _group_sum_consistency(out)
