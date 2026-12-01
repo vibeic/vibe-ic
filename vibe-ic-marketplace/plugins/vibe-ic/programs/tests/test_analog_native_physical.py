@@ -764,6 +764,43 @@ def test_a14_consumes_extracted_deck_and_native_measurements(project, monkeypatc
     assert "unit__rcx" in (work / "unit_post_ngspice.sp").read_text()
 
 
+@pytest.mark.parametrize("conflict,post,expected", [
+    (False, 1.2, "NOT_MEASURED"),
+    (False, 1.5, "FAIL"),
+    (True, 1.2, "NOT_MEASURED"),
+    (True, 1.5, "FAIL"),
+])
+def test_a14_duplicate_extraction_corners_do_not_earn_coverage(
+        project, monkeypatch, conflict, post, expected):
+    import analog_real_corner_sweep as ars
+
+    raw = ".subckt unit a b vss\nR1 a b 1k\nC1 b vss 1p\n.ends unit\n"
+    _resim_extraction(project, "unit", raw)
+    _, work = physical._paths(project, "unit")
+    report = work / "A13.json"
+    extraction = json.loads(report.read_text())
+    corners = extraction["metrics"]["corners"]
+    repeated = corners[0].copy()
+    if conflict:
+        repeated["style"] = "ngspice[]"
+        repeated["extracted_netlist"] = str(put(work / "conflicting.spice", raw))
+        corners.append(dict(corners[0], style="other"))
+    corners.append(repeated)
+    put(report, extraction)
+
+    calls = []
+
+    def resim(container, deck, **kwargs):
+        calls.append(Path(deck).name)
+        return True, {"vout": post}, "", {}
+    monkeypatch.setattr(ars, "_run_ngspice", resim)
+    result = physical._resim(project, "unit", "", "", "", {"_pre_result": _pre_state(project)})
+
+    assert result["status"] == expected
+    assert result["metrics"]["duplicate_extraction_corners"] == ["ngspice"]
+    assert calls == ["tb_unit_post_other.sp" if conflict else "tb_unit_post_ngspice.sp"]
+
+
 @pytest.mark.parametrize("post,expected,missing", [
     ({"vout": 1.2}, "NOT_MEASURED", ["dropout", "iq", "psrr"]),
     ({"vout": 1.5}, "FAIL", ["dropout", "iq", "psrr"]),
