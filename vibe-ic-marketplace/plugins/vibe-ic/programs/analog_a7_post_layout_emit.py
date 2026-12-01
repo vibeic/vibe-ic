@@ -83,6 +83,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from analog_deck_vector_retention import VDS_PROBE_LET
 import _analog_producer_common as _pc
 from _atomic_artefact import write_json, write_text
 import _watchdog as wd
@@ -547,7 +548,9 @@ def dut_instances(tb_text: str, block: str) -> List[str]:
     return out
 
 
-_PROBE_RE = re.compile(r"\bv\(\s*([A-Za-z_][\w]*)\.([^\s,()]+)\s*\)", re.I)
+_PROBE_RE = re.compile(r'\bv\(\s*("?)([A-Za-z_][\w]*)\.([^"\s,()]+)\1\s*\)', re.I)
+_MEAS_VECTOR_RE = re.compile(r"^\s*\.?meas(?:ure)?\s+tran\s+(\w+)\s+(?:max|min)\s+(\w+)(?:\s|$)", re.I)
+_UNLET_RE = re.compile(r"^\s*unlet\s+(\w+)\s*$", re.I)
 _MEAS_NAME_RE = re.compile(r"^\s*\.?meas(?:ure)?\s+\w+\s+(\w+)", re.I)
 _LET_RE = re.compile(r"^\s*let\s+(\w+)\s*=(.*)$", re.I)
 _ECHO_VAR_RE = re.compile(r"\$&(\w+)")
@@ -563,24 +566,27 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
     absent: set = set()
 
     def sub(m: "re.Match") -> str:
-        inst, node = m.group(1), m.group(2)
+        quote, inst, node = m.groups()
         if inst.lower() not in duts:
             return m.group(0)
         n = node.lower()
         if n in low_map and n in ports:
-            return f"v({inst}.{low_map[n]})"
+            return f"v({quote}{inst}.{low_map[n]}{quote})"
         if n in internal:
-            return f"v({inst}.xrcx.{node})"
+            return f"v({quote}{inst}.xrcx.{node}{quote})"
         absent.add(f"{inst.lower()}.{n}")
         return m.group(0)
 
     dropped: Dict[str, str] = {}
+    dropped_vds_probes: set[str] = set()
     out: List[str] = []
     for line in tb_text.splitlines():
+        if line.lstrip().startswith("*"):
+            out.append(line)
+            continue
         new = _PROBE_RE.sub(sub, line)
-        gone = [f"{mm.group(1).lower()}.{mm.group(2).lower()}"
-                for mm in _PROBE_RE.finditer(line)
-                if f"{mm.group(1).lower()}.{mm.group(2).lower()}" in absent]
+        probes = [f"{mm.group(2).lower()}.{mm.group(3).lower()}" for mm in _PROBE_RE.finditer(line)]
+        gone = [probe for probe in probes if probe in absent]
         low = line.strip().lower()
         if gone and low.startswith(".save"):
             keep = [t for t in new.split()[1:]
@@ -594,10 +600,21 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
                 dropped[name.lower()] = (
                     f"probes {', '.join(sorted(set(gone)))}: the net is absent "
                     f"from the extracted netlist")
+            probe = VDS_PROBE_LET.match(line)
+            if probe:
+                dropped_vds_probes.add(probe.group(1).lower())
             new = "* A7: net absent after extraction: " + line
         else:
             lm = _LET_RE.match(line)
-            if lm and any(re.search(rf"\b{re.escape(d)}\b", lm.group(2), re.I)
+            mv = _MEAS_VECTOR_RE.match(line)
+            release = _UNLET_RE.match(line)
+            if (mv and mv.group(1).lower().startswith("railx_max_vds_")
+                    and mv.group(2).lower() in dropped_vds_probes):
+                dropped[mv.group(1).lower()] = dropped[mv.group(2).lower()]
+                new = "* A7: depends on an absent net: " + line
+            elif release and release.group(1).lower() in dropped_vds_probes:
+                new = "* A7: depends on an absent net: " + line
+            elif lm and any(re.search(rf"\b{re.escape(d)}\b", lm.group(2), re.I)
                           for d in dropped):
                 dropped[lm.group(1).lower()] = "depends on a measurement " \
                     "whose net is absent after extraction"
@@ -797,7 +814,7 @@ def measurement_span(tb_text: str) -> dict:
                 f"whole transient record")})
             continue
         lm = _VECTOR_LET_RE.match(line)
-        if lm:
+        if lm and not VDS_PROBE_LET.match(line):
             holds.append({"card": lm.group(1).lower(), "reason": (
                 "a `let` that reduces a simulated vector over the whole "
                 "record")})

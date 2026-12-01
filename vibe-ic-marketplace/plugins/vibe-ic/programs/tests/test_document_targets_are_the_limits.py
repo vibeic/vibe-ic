@@ -174,8 +174,10 @@ def test_pdk_breakdown_minimum_is_diagnostic_and_never_an_upper_limit():
     assert producer.dc_op_rail_excursions('', 1.2,
         values={'high': 3.0, 'low': .5}, device_limits=limit) == []
     deck = producer.pdk_rail_measurements(netlist, tb)
-    assert 'max v(high,low)' in deck
-    assert deck.index('max v(high,low)') < deck.index('quit')
+    assert 'let railx_vds_probe_1 = v(high)-v(low)' in deck
+    assert 'meas tran railx_max_vds_xm1 max railx_vds_probe_1' in deck
+    assert 'v(high,low)' not in deck
+    assert deck.index('max railx_vds_probe_1') < deck.index('quit')
     result = producer.tran_rail_report('railx_max_vds_xm1 = 2.1', 1.2,
         ['vds_xm1'], device_limits=limit)
     assert result['excursions'] == []

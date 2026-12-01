@@ -78,10 +78,44 @@ def measured_vectors(deck_text: str) -> List[str]:
     body = "\n".join(ln for ln in deck_text.splitlines()
                      if not _SAVE.match(ln) and not ln.lstrip().startswith("*"))
     for kind, name in _VECTOR.findall(body):
-        tok = f"{kind.lower()}({name})"
-        if tok not in seen:
-            seen.append(tok)
+        # `v(a,b)` reads two node vectors; ngspice has no vector named "a,b",
+        # so each node is retained on its own (ground is not a vector).
+        names = [n.strip() for n in name.split(",")] if kind.lower() == "v" else [name]
+        for one in names:
+            tok = f"{kind.lower()}({one})"
+            if one and one != "0" and tok not in seen:
+                seen.append(tok)
     return seen
+
+
+def retain_also(deck_text: str, added_lines: List[str]) -> Tuple[str, List[str]]:
+    """Extend the deck's top-level `.save` with every vector `added_lines` read.
+
+    For cards written AFTER the retention was derived (the device-VDS rail
+    cards): a deck with a `.save` keeps only what it names, so a card whose
+    vector it does not name answers `no such vector`. A deck with no `.save`
+    already keeps everything and is returned unchanged. Returns the deck and
+    the vectors added."""
+    m = re.search(r"(?im)^[ \t]*\.save\b[^\n]*$", deck_text)
+    if m is None:
+        return deck_text, []
+    card = re.split(r"[ \t]+(?:\$|;|//)", m.group(0), maxsplit=1)[0]
+    have = {token.lower() for token in card.split()[1:]}
+    added = []
+    for vector in measured_vectors("\n".join(added_lines)):
+        if vector.lower() not in have:
+            added.append(vector)
+            have.add(vector.lower())
+    if not added:
+        return deck_text, []
+    end = m.start() + len(card.rstrip())
+    return deck_text[:end] + " " + " ".join(added) + deck_text[end:], added
+
+
+#: The emitter uses these aliases for pointwise VDS differences only.
+VDS_PROBE_LET = re.compile(
+    r'^\s*let\s+(railx_vds_probe_\d+)\s*=\s*'
+    r'-?v\((?:"[^"]+"|[^(),]+)\)(?:-v\((?:"[^"]+"|[^(),]+)\))?\s*$', re.I)
 
 
 def plan(deck_text: str) -> Dict[str, Any]:

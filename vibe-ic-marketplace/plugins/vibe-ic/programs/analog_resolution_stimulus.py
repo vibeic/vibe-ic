@@ -965,6 +965,11 @@ def apply(deck_text: str, spec: Any, topology: Any, dump_ref: str
 # A corner is PASS only when both decks PASS; a missing deck is NOT_MEASURED by
 # name, never a default.
 _RAILS_MEAS_RE = re.compile(r"(?im)^\s*meas\s+tran\s+railx_\S+.*$")
+_VDS_MEAS_RE = re.compile(
+    r"(?im)^[\t ]*meas[ 	]+tran[ 	]+railx_max_vds_\w+[ 	]+max[ 	]+"
+    r"(railx_vds_probe_\d+)[ 	]*$"
+)
+_VDS_RELEASE_RE = re.compile(r"^[ 	]*unlet[ 	]+(railx_vds_probe_\d+)[ 	]*$", re.I)
 _SAVE_RE = re.compile(r"(?im)^\s*\.save\b.*$")
 _WRDATA_CARD_RE = re.compile(r"(?im)^\s*wrdata\s+\S+\s+(.*)$")
 _TRAN_RE = re.compile(r"(?im)^\s*tran\s+(\S+)\s+(\S+)\s*$")
@@ -1030,8 +1035,17 @@ def graded_deck(deck_text: str) -> Tuple[Optional[str], Dict[str, Any]]:
     kept = re.findall(r"[vi]\([^)]*\)", w.group(1))
     if not kept:
         return None, {"reason": SPLIT_NO_WRDATA}
-    out = _RAILS_MEAS_RE.sub("", deck_text or "")
-    out = "\n".join(ln for ln in out.splitlines() if ln.strip())
+    from analog_deck_vector_retention import VDS_PROBE_LET
+
+    removed_probes = {name.lower() for name in _VDS_MEAS_RE.findall(deck_text)}
+    out = _RAILS_MEAS_RE.sub("", deck_text)
+    out = "\n".join(
+        line for line in out.splitlines()
+        if line.strip() and (
+            (probe := VDS_PROBE_LET.match(line) or _VDS_RELEASE_RE.match(line)) is None
+            or probe.group(1).lower() not in removed_probes
+        )
+    )
     dropped = len(re.findall(r"[vi]\([^)]*\)", _SAVE_RE.search(out).group(0))
                   ) if _SAVE_RE.search(out) else 0
     out = _SAVE_RE.sub(".save " + " ".join(kept), out, count=1)
