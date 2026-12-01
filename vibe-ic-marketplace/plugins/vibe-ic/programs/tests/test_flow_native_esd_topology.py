@@ -118,7 +118,10 @@ def test_step90_requires_native_esd_without_claiming_stress_or_current_capacity(
     root = Path(checks.__file__).parents[1]
     row = next(row for row in json.loads((root / "flow/steps.json").read_text())["steps"]
                if row["name"] == "final_perc_esd_and_latch_up")
-    assert "VibeIC.EsdTopology" in row["tool"]["steps"]
+    from flow_engine import choose_tool
+    # The chip (digital or mixed die) profile; an analog-only die runs the same steps via the analog adapter.
+    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True})
+    assert "VibeIC.EsdTopology" in tool["steps"]
     check = next(c for c in row["checks"] if c["metric"] == "final_esd_topology_errors")
     assert (check["operator"], check["limit"]) == ("==", 0)
     assert "current capacity" in row["applicability_reason"]

@@ -312,6 +312,9 @@ def test_aggregate_preserves_native_pass_and_revalidates_cached_waivers(tmp_path
             if row['name'] in {'final_physical_verification', 'signoff_aggregation', 'compliance_and_final_adoption'}]
     for row in rows:
         row['when'] = 'always'
+        if row['tool'].get('kind') == 'profiles':
+            # This synthetic table has no die predicates: take the chip (digital die) profile.
+            row['tool'] = next(p['tool'] for p in row['tool']['profiles'] if p['when'] == 'otherwise')
     native = engine.ToolResult(True, 1,
         {'klayout__drc_error__count': 1, 'magic__drc_error__count': 0,
          'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0,

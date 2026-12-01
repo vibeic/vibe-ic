@@ -55,7 +55,7 @@ def test_native_perc_reads_supplied_lefs_and_keeps_geometry_verdicts(tmp_path, c
                                    'FP_TAPCELL_DIST': 30}, step_dir=tmp_path)
     row = next(row for row in engine.read_json(engine.TABLE)['steps']
                if row['name'] == 'final_perc_esd_and_latch_up')
-    tool = engine.choose_tool(row['tool'], {'ic': True})
+    tool = engine.choose_tool(row['tool'], {'ic': True, 'analog_physical': False, 'digital_physical': True})
     assert 'VibeIC.ElectricalRules' in tool['steps']
     assert 'VibeIC.PercGeometry' in tool['steps']
     if change == 'no_taps':

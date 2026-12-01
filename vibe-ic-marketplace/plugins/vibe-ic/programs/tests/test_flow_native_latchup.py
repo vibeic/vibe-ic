@@ -140,8 +140,11 @@ def test_step90_keeps_zero_limit_and_requires_native_latchup_producer():
     from flow_engine import TABLE, read_json
     row = next(row for row in read_json(TABLE)["steps"]
                if row["name"] == "final_perc_esd_and_latch_up")
-    assert "VibeIC.LatchupRules" in row["tool"]["steps"]
-    assert "VibeIC.ElectricalRules" in row["tool"]["steps"]
+    from flow_engine import choose_tool
+    # The chip (digital or mixed die) profile; an analog-only die runs the same steps via the analog adapter.
+    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True})
+    assert "VibeIC.LatchupRules" in tool["steps"]
+    assert "VibeIC.ElectricalRules" in tool["steps"]
     check = next(check for check in row["checks"] if check["metric"] == "final_perc_latchup_errors")
     assert (check["operator"], check["limit"]) == ("==", 0)
     assert "tool_gap" not in row and "tool_gap" not in check

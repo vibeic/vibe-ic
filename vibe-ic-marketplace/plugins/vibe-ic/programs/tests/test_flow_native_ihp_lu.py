@@ -106,9 +106,11 @@ def test_ihp_missing_installed_deck_is_controlled(tmp_path, monkeypatch):
 
 
 def test_ihp_declared_scope_is_six_lu_rules_and_excludes_io_guidance():
-    from flow_engine import TABLE, read_json
+    from flow_engine import TABLE, choose_tool, read_json
     row = next(r for r in read_json(TABLE)["steps"] if r["name"] == "final_perc_esd_and_latch_up")
-    assert "VibeIC.ElectricalRules" in row["tool"]["steps"]
+    # The chip (digital or mixed die) profile; an analog-only die runs the same steps via the analog adapter.
+    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True})
+    assert "VibeIC.ElectricalRules" in tool["steps"]
     for rule in RULES:
         assert rule in row["applicability_reason"]
     assert "7.2.1" in row["applicability_reason"]
