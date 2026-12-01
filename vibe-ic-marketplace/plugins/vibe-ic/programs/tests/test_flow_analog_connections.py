@@ -13,7 +13,8 @@ ANALOG = [8, 9, 11, 12, 13, 14, 15, 28, 29, 30, 43, 44, 45, 46, 47, 48, 49, 62, 
 MIXED = [10, 27, 50, 53, 82, 83, 85, 97, 101]
 BRANCHES = {51: 'D31', 52: 'D32', 64: 'D42', 65: 'D43', 69: 'D47',
             70: 'D48', 76: 'D54', 78: 'D56', 79: 'D57', 80: 'D58',
-            84: 'D60', 93: 'D69', 94: 'D70'}
+            81: 'D59', 84: 'D60', 86: 'D61', 87: 'D62', 89: 'D65', 90: 'D66',
+            93: 'D69', 94: 'D70'}
 CONNECTIONS = [(position, 'analog', f'A{index:02d}')
                for index, position in enumerate(ANALOG, 1)] + [
     (position, 'mixed', f'M{index:02d}') for index, position in enumerate(MIXED, 1)

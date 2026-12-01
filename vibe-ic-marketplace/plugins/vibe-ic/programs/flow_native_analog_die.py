@@ -19,6 +19,23 @@ NATIVE = {
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
     "stream_out": {"steps": ["Magic.StreamOut", "KLayout.StreamOut", "KLayout.XOR", "Checker.XOR"]},
     "final_geometry_rc_and_pex": {"steps": ["Magic.RCX"]},
+    # The final physical rows run the same native steps as the chip's own
+    # profile, on the analog State instead of a State built from digital RTL.
+    "candidate_reliability_and_esd": {"steps": ["Magic.StreamOut", "Magic.SpiceExtraction",
+                                                "Checker.IllegalOverlap", "VibeIC.ElectricalRules"],
+                                      "imports": ["flow_ic_checks"]},
+    "seal_ring_and_die_identification": {"steps": ["KLayout.SealRing", "VibeIC.DieCornerGuidelines"],
+                                         "imports": ["flow_manual_guidelines"]},
+    "metal_density_fill": {"steps": ["KLayout.Filler", "VibeIC.FillGuidelines"],
+                           "imports": ["flow_manual_guidelines"]},
+    "final_physical_verification": {"steps": ["Magic.DRC", "KLayout.DRC", "Checker.MagicDRC", "Checker.KLayoutDRC",
+                                              "VibeIC.WellSoftConnections", "Magic.SpiceExtraction",
+                                              "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS",
+                                              "VibeIC.BondPadGuidelines"],
+                                    "imports": ["flow_manual_guidelines", "flow_ic_checks"]},
+    "final_perc_esd_and_latch_up": {"steps": ["VibeIC.ElectricalRules", "VibeIC.PercGeometry",
+                                              "VibeIC.LatchupRules", "VibeIC.EsdTopology"],
+                                    "imports": ["flow_ic_checks"]},
 }
 
 

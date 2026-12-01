@@ -4569,6 +4569,14 @@
         "kind": "profiles",
         "profiles": [
           {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "candidate_reliability_and_esd"
+            }
+          },
+          {
             "when": "ic",
             "tool": {
               "kind": "librelane",
@@ -4855,13 +4863,29 @@
       "title": "Seal ring and die identification",
       "when": "ic and owner_die",
       "tool": {
-        "kind": "librelane",
-        "steps": [
-          "KLayout.SealRing",
-          "VibeIC.DieCornerGuidelines"
-        ],
-        "imports": [
-          "flow_manual_guidelines"
+        "kind": "profiles",
+        "profiles": [
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "seal_ring_and_die_identification"
+            }
+          },
+          {
+            "when": "otherwise",
+            "tool": {
+              "kind": "librelane",
+              "steps": [
+                "KLayout.SealRing",
+                "VibeIC.DieCornerGuidelines"
+              ],
+              "imports": [
+                "flow_manual_guidelines"
+              ]
+            }
+          }
         ]
       },
       "checks": [
@@ -4949,14 +4973,9 @@
           {
             "when": "analog_physical and not digital_physical",
             "tool": {
-              "kind": "librelane",
-              "steps": [
-                "KLayout.Filler",
-                "VibeIC.FillGuidelines"
-              ],
-              "imports": [
-                "flow_manual_guidelines"
-              ]
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "metal_density_fill"
             }
           },
           {
@@ -5085,22 +5104,38 @@
       "title": "Final physical verification",
       "when": "physical",
       "tool": {
-        "kind": "librelane",
-        "steps": [
-          "Magic.DRC",
-          "KLayout.DRC",
-          "Checker.MagicDRC",
-          "Checker.KLayoutDRC",
-          "VibeIC.WellSoftConnections",
-          "Magic.SpiceExtraction",
-          "Checker.IllegalOverlap",
-          "Netgen.LVS",
-          "Checker.LVS",
-          "VibeIC.BondPadGuidelines"
-        ],
-        "imports": [
-          "flow_manual_guidelines",
-          "flow_ic_checks"
+        "kind": "profiles",
+        "profiles": [
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "final_physical_verification"
+            }
+          },
+          {
+            "when": "otherwise",
+            "tool": {
+              "kind": "librelane",
+              "steps": [
+                "Magic.DRC",
+                "KLayout.DRC",
+                "Checker.MagicDRC",
+                "Checker.KLayoutDRC",
+                "VibeIC.WellSoftConnections",
+                "Magic.SpiceExtraction",
+                "Checker.IllegalOverlap",
+                "Netgen.LVS",
+                "Checker.LVS",
+                "VibeIC.BondPadGuidelines"
+              ],
+              "imports": [
+                "flow_manual_guidelines",
+                "flow_ic_checks"
+              ]
+            }
+          }
         ]
       },
       "checks": [
@@ -5262,15 +5297,31 @@
       "when": "physical and requires_perc",
       "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. SKY130A measures native Magic LU.2, LU.2.1 and LU.3 plus native KLayout chipint.1 and chipint.2 using the public PDK rules. IHP SG13G2 measures only the six existing native LU.a, LU.b, LU.c, LU.c1, LU.d and LU.d1 rules; section 7.2.1 IO text guidance is outside this declared scope. Unspecified public guidance and private foundry rules are outside this declared scope. This layout-rule scope does not claim dynamic HBM/CDM stress qualification. Native KLayout ESD topology uses the selected IO-library transistor netlist and documented pad/supply roles to check primary protection, pad-to-supply discharge paths, rail clamps, supply-domain paths and directly connected HBM-only pads. Supply-domain connectivity and clamp topology are measured; physical supply-pad presence/count, bondability, pad current capacity, path resistance/current density and dynamic HBM/CDM stress are unmeasured.",
       "tool": {
-        "kind": "librelane",
-        "imports": [
-          "flow_ic_checks"
-        ],
-        "steps": [
-          "VibeIC.ElectricalRules",
-          "VibeIC.PercGeometry",
-          "VibeIC.LatchupRules",
-          "VibeIC.EsdTopology"
+        "kind": "profiles",
+        "profiles": [
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "final_perc_esd_and_latch_up"
+            }
+          },
+          {
+            "when": "otherwise",
+            "tool": {
+              "kind": "librelane",
+              "imports": [
+                "flow_ic_checks"
+              ],
+              "steps": [
+                "VibeIC.ElectricalRules",
+                "VibeIC.PercGeometry",
+                "VibeIC.LatchupRules",
+                "VibeIC.EsdTopology"
+              ]
+            }
+          }
         ]
       },
       "checks": [

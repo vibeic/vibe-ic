@@ -28,6 +28,8 @@ BRANCHES = {
     "antenna_checks", "candidate_parasitic_extraction", "candidate_signal_integrity",
     "post_layout_spice_correlation", "candidate_power_analysis", "candidate_ir_drop",
     "candidate_electromigration", "stream_out", "final_geometry_rc_and_pex", "final_electrical_analysis",
+    "candidate_reliability_and_esd", "seal_ring_and_die_identification", "metal_density_fill",
+    "final_physical_verification", "final_perc_esd_and_latch_up",
 }
 
 
