@@ -786,9 +786,52 @@ class NativeChain:
                 and not (call.get("native_config_disabled") or call.get("native_no_change"))
                 for call in result.native_steps):
             self.state = state_in
+        import flow_fill_bound
+        if not tool.get("fill_arm") and flow_fill_bound.applies(directory.name, tool, self.state):
+            self.measure_fill_arm(directory, tool, result)
         result.reports = [str(path) for path in directory.rglob("*") if path.is_file()]
         (directory / "state_out.json").write_text(self.state.dumps())
         return result
+
+    def measure_fill_arm(self, directory: Path, tool: dict, result: ToolResult) -> None:
+        """Run the row's native steps again on the grounded-fill parasitics (flow_fill_bound).
+
+        The chain keeps the no-fill State afterwards; the arm's calls and metrics are folded into
+        ``result`` under their arm name."""
+        import flow_fill_bound as bound
+        from librelane.state import DesignFormat
+        kept = self.state
+        arm_directory = directory / bound.ARM_DIRECTORY
+        started = time.perf_counter()
+        try:
+            if directory.name == bound.EXTRACTION_ROW:
+                fill_def, summary = bound.grounded_fill_def(self.project, kept, self.config, arm_directory / "fill")
+                (arm_directory / "fill" / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+                result.native_steps.append({"name": f"KLayout fill-shape difference{bound.STEP_SUFFIX}",
+                                            "ran": True, "exit_code": 0, "status": "PASS", "arm": bound.ARM,
+                                            "tool_seconds": time.perf_counter() - started,
+                                            "detail": f"{summary['rectangles']} fill rectangles on routing layers",
+                                            "reports": str(arm_directory / "fill")})
+                result.tool_seconds += time.perf_counter() - started
+                overrides = {DesignFormat.DEF: str(fill_def)}
+            else:
+                spefs = bound.bound_spefs(self.project)
+                if not spefs:
+                    raise FileNotFoundError("final_geometry_rc_and_pex left no grounded-fill parasitics")
+                overrides = {DesignFormat.SPEF: spefs}
+        except (OSError, ValueError, KeyError) as exc:
+            result.native_steps.append({"name": f"Grounded-fill parasitics{bound.STEP_SUFFIX}", "ran": False,
+                                        "exit_code": None, "status": "NOT_MEASURED", "arm": bound.ARM,
+                                        "tool_seconds": time.perf_counter() - started,
+                                        "detail": f"NOT_MEASURED: {exc}"})
+            result.detail = (result.detail + f" Grounded-fill arm NOT_MEASURED: {exc}").strip()
+            return
+        self.state = type(kept)(kept, overrides=overrides, metrics=kept.metrics)
+        try:
+            arm = self.execute(arm_directory, {**tool, "fill_arm": True})
+        finally:
+            self.state = kept
+        bound.merge_arm(result, arm)
 
     def snapshot(self, directory: Path, tool: dict) -> ToolResult:
         if self.state is None:
@@ -1277,7 +1320,14 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     if "Checker.SetupViolations" in tool.get("steps", []):
         from flow_native_adapters import declared_electrical_checks
         checks = [*checks, *declared_electrical_checks(project)]
-    observed = measure(checks, native.metrics, config, features, project)
+    import flow_fill_bound
+    if flow_fill_bound.arm_ran(native.native_steps):
+        plain = {key: value for key, value in native.metrics.items()
+                 if not key.startswith(flow_fill_bound.METRIC_PREFIX)}
+        observed = [*measure(checks, plain, config, features, project),
+                    *measure(flow_fill_bound.arm_checks(checks, plain), native.metrics, config, features, project)]
+    else:
+        observed = measure(checks, native.metrics, config, features, project)
     if candidate_power and workload_result and workload_result["status"] in {"PASS", "FAIL"}:
         workload_checks = [item for item in workload_result["metrics"]
                            if item.get("power_basis") == "workload" and item["status"] in {"PASS", "FAIL"}]
@@ -1309,7 +1359,8 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     disclosure = preverified_drc_disclosure(native.metrics, config)
     if disclosure and disclosure not in native.detail:
         native.detail = (native.detail + " " + disclosure).strip()
-    fill_disclosure = fill_extraction_disclosure(row["name"], state, tool)
+    fill_disclosure = (flow_fill_bound.SENTENCE if flow_fill_bound.arm_ran(native.native_steps)
+                       else fill_extraction_disclosure(row["name"], state, tool))
     if fill_disclosure and fill_disclosure not in native.detail:
         native.detail = (native.detail + " " + fill_disclosure).strip()
     elapsed += time.perf_counter() - finishing
