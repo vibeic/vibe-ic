@@ -1213,7 +1213,7 @@ def _derive_multi_rail_supply_pair(
                   for pin, (_d, use) in pin_roles.get(filler, {}).items()
                   if use in ("POWER", "GROUND")}
 
-    def prove(m: str, why: List[str]) -> Optional[Dict[str, object]]:
+    def prove(m: str, why: List[str], *, netlist_only: bool = False) -> Optional[Dict[str, object]]:
         roles = pin_roles.get(m, {})
         uses = {pin: u for pin, (_d, u) in roles.items()
                 if u in ("POWER", "GROUND")}
@@ -1224,7 +1224,7 @@ def _derive_multi_rail_supply_pair(
                            for name in pin.args
                            if any(attribute.id == "is_pad" and attribute.value.strip('"').lower() == "true"
                                   for attribute in pin.children)})
-            if not pads and not views_of(m) and ring_rails:
+            if netlist_only and not pads and not views_of(m) and ring_rails:
                 proofs = netlist_bond_terminals(subckts, m, roles, ring_rails)
                 if len(proofs) == 1:
                     (bond, rail), = proofs.items()
@@ -1270,7 +1270,9 @@ def _derive_multi_rail_supply_pair(
         library_cells["declines"] = {}
         for m in library_pool:
             reasons: List[str] = []
-            proved = cells.get(m) or prove(m, reasons)
+            # Only joiner candidates may be proved from the PDK netlist alone;
+            # the core pair above keeps main's Liberty-based proof.
+            proved = cells.get(m) or prove(m, reasons, netlist_only=True)
             if proved is not None:
                 library_cells["cells"][m] = proved
             else:
@@ -1738,8 +1740,8 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
     # and the ring tracks are recorded NOT_MEASURED; LVS/extraction judge.
     try:
         measured = measure(sorted(set(members) | set(pool) | set(candidates)))
-    except (Refusal, RuntimeError, OSError, ValueError, KeyError) as exc:
-        plan["ring_tracks_not_measured"] = f"ring tracks not measured: {exc}"
+    except Exception as exc:  # noqa: BLE001 - any measurement failure keeps main's plan
+        plan["ring_tracks_not_measured"] = f"ring tracks not measured: {type(exc).__name__}: {exc}"
         return
     joins = measured["joins"]
     missing_members = sorted(set(members) - joins.keys())

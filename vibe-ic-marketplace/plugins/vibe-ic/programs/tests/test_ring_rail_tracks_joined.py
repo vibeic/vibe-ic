@@ -543,3 +543,70 @@ def test_liberty_less_pad_survives_resynthesis_without_instance_attributes(tmp_p
     modules = json.loads(out.read_text())["modules"]
     assert modules["chip"]["cells"]["u_pad"]["type"] == JOINER
     assert modules[JOINER]["ports"].keys() == {"PAD", "VDDA"}
+
+
+def _liberty_node(node_id, args=(), value=None, children=()):
+    from types import SimpleNamespace
+    return SimpleNamespace(id=node_id, args=list(args), value=value, children=list(children))
+
+
+def _core_pair_inputs():
+    """Reviewer counterexample: a multi-rail IO library without
+    PAD_PLACE_IO_TERMINALS whose ground pool holds a Liberty ground pad and a
+    second ground cell that only the PDK netlist describes."""
+    import _pad_ring as PR
+
+    attr = lambda key, value: _liberty_node(key, value=value)
+
+    def pg(name, voltage, kind):
+        return _liberty_node("pg_pin", [name], children=[attr("voltage_name", voltage), attr("pg_type", kind)])
+
+    def cell(name, pad, extra=()):
+        return _liberty_node("cell", [name], children=[
+            pg("VCCD", "VCCD", "primary_power"), pg("VSSD", "VSSD", "primary_ground"),
+            pg("VSSA", "VSSD", "primary_ground"),
+            _liberty_node("pin", [pad], children=[attr("direction", "inout"), attr("is_pad", "true"), *extra])])
+
+    library = _liberty_node("library", ["io"], children=[
+        _liberty_node("voltage_map", ["VCCD", "1.8"]), _liberty_node("voltage_map", ["VSSD", "0.0"]),
+        cell("lib__pwr", "VCCD_PAD"), cell("lib__gnd", "VSSD_PAD"),
+        cell("lib__sig", "PAD", [attr("related_power_pin", "VCCD"), attr("related_ground_pin", "VSSD")])])
+    subckts = PR.parse_spice_subckts(
+        ".subckt lib__pwr VCCD_PAD VCCD VSSD VSSA\nR1 VCCD_PAD VCCD 0.1\n.ends\n"
+        ".subckt lib__gnd VSSD_PAD VCCD VSSD VSSA\nR1 VSSD_PAD VSSD 0.1\n.ends\n"
+        ".subckt lib__gnd2 VSSD_PAD2 VCCD VSSD VSSA\nR1 VSSD_PAD2 VSSD 0.1\n.ends\n")
+    roles = lambda *pins: {p: ("INOUT", "GROUND" if p.startswith("VSS") else "POWER") for p in pins}
+    pin_roles = {"lib__pwr": roles("VCCD_PAD", "VCCD", "VSSD", "VSSA"),
+                 "lib__gnd": roles("VSSD_PAD", "VCCD", "VSSD", "VSSA"),
+                 "lib__gnd2": roles("VSSD_PAD2", "VCCD", "VSSD", "VSSA"),
+                 "lib__fill": roles("VCCD", "VSSD", "VSSA")}
+    classes = dict.fromkeys(("lib__pwr", "lib__gnd", "lib__gnd2"), "PAD POWER")
+    return classes, pin_roles, library, subckts
+
+
+def test_netlist_only_proof_never_widens_mains_core_pair():
+    classes, pin_roles, library, subckts = _core_pair_inputs()
+
+    def derive(**kw):
+        pair, _plan = G._derive_multi_rail_supply_pair(
+            classes, {}, pin_roles, None, "VPWR", "VGND", {}, {}, [library], subckts, 1.8, **kw)
+        return [(entry["kind"], entry["master"]) for entry in pair]
+
+    main_pair = derive()
+    assert main_pair == [("power", "lib__pwr"), ("ground", "lib__gnd")]
+    library_cells = {}
+    assert derive(library_cells=library_cells, ring_fillers=["lib__fill"]) == main_pair
+    # The netlist-only cell is still offered as a joiner candidate.
+    assert library_cells["cells"]["lib__gnd2"]["bond"] == "VSSD_PAD2"
+    assert library_cells["cells"]["lib__gnd2"]["how"] == "netlist series resistor; no Liberty view"
+
+
+@pytest.mark.parametrize("error", [ImportError("No module named 'pya'"), MemoryError("bad_alloc"),
+                                   AttributeError("probe")])
+def test_any_measurement_failure_keeps_mains_plan(error):
+    def measure(_masters):
+        raise error
+    before = _plan()
+    plan = _run(copy.deepcopy(before), _library(JOINER), measure)
+    assert type(error).__name__ in plan["ring_tracks_not_measured"]
+    assert {k: plan[k] for k in before} == before and "ring_track_joins" not in plan

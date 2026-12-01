@@ -103,6 +103,23 @@ def test_native_chip_places_the_inferred_ring_joiner_bond(tmp_path, native_input
         assert bterm.getFirstPinPlacementStatus() in {"PLACED", "FIRM", "FIXED", "LOCKED"}
 
 
+def test_a_joiner_black_box_failure_falls_back_to_mains_ring(tmp_path, native_inputs, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("pad black-box extraction failed: test double")
+
+    monkeypatch.setattr(chip.electrical, "liberty_less_blackbox", fail)
+    monkeypatch.chdir(tmp_path)
+    Path(native_inputs["VERILOG_FILES"][0]).write_text(
+        "module unit(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n")
+    prepared = chip.prepare(tmp_path, dict(native_inputs))
+    report = json.loads((tmp_path / "work/flow/chip/preparation.json").read_text())
+    assert not [entry for entry in report["pads"].values()
+                if entry.get("derivation", {}).get("ring_track_join")]
+    assert report["ring_tracks"]["status"] == "NOT_MEASURED"
+    assert "joiner black box failed" in report["ring_tracks"]["ring_tracks_not_measured"]
+    assert not any(str(path).endswith("pad-blackbox.v") for path in prepared.get("EXTRA_VERILOG_MODELS") or [])
+
+
 def test_core_sizing_uses_configured_or_native_default_strategy_once(tmp_path, native_inputs):
     Path(native_inputs["VERILOG_FILES"][0]).write_text(
         "module unit(input clk, reset_n, output reg [15:0] q);\n"

@@ -678,6 +678,26 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
+    # A joiner without Liberty reaches synthesis only as its PDK Verilog black
+    # box. When that box cannot be made, the joiner is dropped: main's plan
+    # stands and the ring tracks are recorded NOT_MEASURED.
+    library["joiner_blackbox"] = None
+    unlibertied = sorted({str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
+                          if entry.get("derivation", {}).get("ring_track_join")} - set(library["cells"]))
+    if unlibertied:
+        try:
+            library["joiner_blackbox"] = electrical.liberty_less_blackbox(
+                unlibertied, library["verilog"],
+                Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
+                defines=defines, include_dirs=include_dirs)
+        except Exception as exc:  # noqa: BLE001 - the joiner is optional; main's plan is the fallback
+            reason = f"ring tracks not measured: joiner black box failed: {type(exc).__name__}: {exc}"
+
+            def unmeasured(_masters):
+                raise RuntimeError(reason)
+            track_measure = unmeasured
+            pair, plan, _ = resolve(sorted(connectors))
+            plan["ring_tracks_not_measured"] = reason
     library["ring_tracks"] = ring_track_status(plan, track_gap)
     supplemental = list(plan.get("supplemental_supply_pads") or [])
     connectors = list(plan.get("ring_connectors") or [])
@@ -1474,13 +1494,12 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
     # A ring master no pad Liberty carries (a supply pad proved from the PDK
     # netlist) reaches synthesis as a port-only model from the PDK Verilog
     # (a master no model declares is left to synthesis to name).
-    _, defines, include_dirs = electrical.io_model_context(native)
-    # Only a track joiner this plan added can be a ring master without Liberty.
-    unlibertied = {str(entry["master"]) for entry in chosen.values()
-                   if entry.get("derivation", {}).get("ring_track_join")} - set(library["cells"])
-    blackbox = electrical.liberty_less_blackbox(
-        sorted(unlibertied), library["verilog"], destination / "pad-blackbox.v",
-        defines=defines, include_dirs=include_dirs)
+    # Only a track joiner this plan added can be a ring master without Liberty;
+    # its black box was made with the plan (`_ring`).
+    blackbox = None
+    if library.get("joiner_blackbox") is not None:
+        blackbox = destination / "pad-blackbox.v"
+        blackbox.write_text(Path(library["joiner_blackbox"]).read_text())
     if blackbox is not None:
         result["EXTRA_VERILOG_MODELS"] = [*(result.get("EXTRA_VERILOG_MODELS") or []), str(blackbox)]
     # LibreLane places a chip BTerm only for a listed master/pin. A supplemental
