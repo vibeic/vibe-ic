@@ -146,7 +146,7 @@ def _reference(root, values, units, name="input/early.json"):
 def _tolerance(**changes):
     """The tolerance for the flow's model value, with the point the loop does not predict."""
     body = {"limits": {"unit_alpha": {"res": {"max": 3.5}}}, "units": {"unit_alpha": {"res": "bit"}},
-            "limit_basis": "error budget EB-1", "limit_date": "2026-12-02",
+            "limit_basis": "error budget EB-1", "limit_decided_by": "design owner", "limit_date": "2026-12-02",
             "not_predicted": {"unit_alpha": {"iq": "the loop equations carry no supply current"}}}
     body.update(changes)
     return {key: value for key, value in body.items() if value is not None}
@@ -237,9 +237,10 @@ def test_declared_source_shows_its_role_as_declared_and_grades_its_own_points(tm
 
 def test_declared_source_without_tolerance_is_open(tmp_path):
     reference = _reference(tmp_path, {"blk": {"vout": 0.6}}, {"blk": {"vout": "V"}})
-    _extended(tmp_path, source=SOURCE, model_role="predictive", reference=reference)
+    _extended(tmp_path, source=SOURCE, model_role="predictive", reference=reference, blocks={"blk": HAS_MODEL})
     rows = _grade(tmp_path, _plain(blk__vout=(0.65, "V")))
     assert _statuses(rows) == ["NOT_MEASURED", "OBSERVED"]
+    assert rows[0]["block_answers"] == {"blk": HAS_MODEL}
     assert "role predictive as declared" in rows[0]["missing"] and rows[0]["observed_difference"] == pytest.approx(0.05)
 
 
@@ -250,7 +251,7 @@ def test_b1_the_measurement_cannot_be_named_as_the_model_value(tmp_path, registe
         _register(tmp_path)
     _extended(tmp_path, source=SOURCE, model_role="predictive", reference={"native_study_field": "measurements"},
               limits={"unit_alpha": {"res": {"max": 0.001}, "iq": {"max": 0.001}}},
-              units={"unit_alpha": {"res": "bit", "iq": "A"}}, limit_basis="error budget", limit_date="2026-12-02")
+              units={"unit_alpha": {"res": "bit", "iq": "A"}}, limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02")
     rows = _grade(tmp_path, _study(marked=registered))
     assert _closed(rows) == ["NOT_MEASURED"] and "'measurements' is not a model value" in _missing(rows)
 
@@ -271,7 +272,7 @@ def test_b2_a_declaration_that_grades_nothing_does_not_close_the_check(tmp_path,
     if registered:
         _register(tmp_path, "blk")
     everything = {"blk": {"vout": "n/a", "iq": "n/a"}}
-    _extended(tmp_path, source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02",
+    _extended(tmp_path, source=SOURCE, model_role="predictive", limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02",
               reference=(_reference(tmp_path, {}, {}) if reference == "file" else {"native_study_field": "nonexistent"}),
               limits={"blk": {}}, units={}, not_predicted=everything)
     rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V"), blk__iq=(3e-5, "A")))
@@ -300,21 +301,23 @@ def test_b3_not_predicted_cannot_drop_a_point_the_flow_computes(tmp_path, regist
     reference = _reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}})
     _extended(tmp_path, source=SOURCE, model_role="predictive", reference=reference,
               limits={"unit_alpha": {"iq": {"max": 0.001}}}, units={"unit_alpha": {"iq": "A"}},
-              limit_basis="error budget", limit_date="2026-12-02",
+              limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02",
               not_predicted={"unit_alpha": {"res": "model does not predict it"}})
     rows = _grade(tmp_path, _study())
     assert _closed(rows) == ["NOT_MEASURED"]
     assert "whose model value the flow computes: unit_alpha.res" in _missing(rows)
 
 
-def test_b3_a_flow_computed_point_left_out_of_the_limits_is_not_covered(tmp_path):
+def test_b3_a_flow_computed_point_left_out_of_the_limits_is_not_compared_and_keeps_the_check_open(tmp_path):
     _register(tmp_path)
     reference = _reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}})
     _extended(tmp_path, source=SOURCE, model_role="predictive", reference=reference,
               limits={"unit_alpha": {"iq": {"max": 0.001}}}, units={"unit_alpha": {"iq": "A"}},
-              limit_basis="error budget", limit_date="2026-12-02")
+              limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02")
     rows = _grade(tmp_path, _study())
-    assert _closed(rows) == ["NOT_MEASURED"] and "native points not declared: unit_alpha.res" in _missing(rows)
+    assert _closed(rows) == ["NOT_MEASURED", "PASS"]        # the declared point is graded; the step cannot pass
+    assert "no declared tolerance and no stated reason are not compared: unit_alpha.res" in _missing(rows)
+    assert [row["name"] for row in rows if row["status"] == "PASS"] == ["iq"]
 
 
 @pytest.mark.parametrize("form", ["extended", "legacy"])
@@ -324,7 +327,7 @@ def test_b3_a_reference_file_cannot_replace_the_flow_model_value(tmp_path, form)
     body = {"reference": reference, "limits": {"unit_alpha": {"res": {"max": 0.5}, "iq": {"max": 0.001}}},
             "units": {"unit_alpha": {"res": "bit", "iq": "A"}}}
     if form == "extended":
-        body.update(source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02")
+        body.update(source=SOURCE, model_role="predictive", limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02")
     _extended(tmp_path, **body)
     rows = _grade(tmp_path, _study())            # 6 bit against the file's own 6 bit would PASS
     assert _closed(rows) == ["NOT_MEASURED"]
@@ -341,6 +344,8 @@ def test_legacy_declaration_that_agrees_with_the_flow_value_keeps_its_path(tmp_p
 
 NOT_NEEDED = {"required": False, "reason": "a resistor divider has no behaviour to model",
               "decided_by": "design owner", "date": "2026-12-02"}
+HAS_MODEL = {"required": True, "reason": "the system model predicts its output level",
+             "decided_by": "design owner", "date": "2026-12-02"}
 
 
 def _unresolved(case):
@@ -361,7 +366,7 @@ def test_c1_registered_block_without_one_model_value_is_never_skipped_replaced_o
     _register(tmp_path)
     fitted = {"unit_alpha": {"res": 6.0, "iq": 3e-5}}
     units = {"unit_alpha": {"res": "bit", "iq": "A"}}
-    extended = dict(source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02")
+    extended = dict(source=SOURCE, model_role="predictive", limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02")
     if form == "skip_the_point":
         body = dict(extended, reference=_reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}}),
                     limits={"unit_alpha": {"iq": {"max": 0.001}}}, units=units, not_predicted={"unit_alpha": {"res": "no"}})
@@ -400,7 +405,7 @@ def test_c1_a_block_that_declares_a_loop_cannot_be_exempted_or_skipped_without_i
         return
     assert _closed(rows) == ["NOT_MEASURED"] and "its topology declares a loop" in _missing(rows)
     reference = _reference(tmp_path, {"unit_alpha": {"iq": 3e-5}}, {"unit_alpha": {"iq": "A"}})
-    _extended(tmp_path, source=SOURCE, model_role="predictive", limit_basis="error budget", limit_date="2026-12-02",
+    _extended(tmp_path, source=SOURCE, model_role="predictive", limit_basis="error budget", limit_decided_by="design owner", limit_date="2026-12-02",
               reference=reference, limits={"unit_alpha": {"iq": {"max": 0.001}}}, units={"unit_alpha": {"iq": "A"}},
               not_predicted={"unit_alpha": {"res": "no"}})
     rows = _grade(tmp_path, study)
@@ -418,8 +423,10 @@ def test_c2_a_date_is_recorded_not_judged_against_the_host_clock(tmp_path):
 @pytest.mark.parametrize("change,needle", [
     ({"limit_basis": None}, "limit_basis"),
     ({"limit_basis": "  "}, "limit_basis"),
+    ({"limit_decided_by": None}, "limit_decided_by"),
+    ({"limit_decided_by": " "}, "limit_decided_by"),
+    ({"limits": None, "units": None, "limit_basis": None, "limit_date": None}, "none are declared"),
     ({"limit_date": "next week"}, "limit_date"),
-    ({"not_predicted": None}, "native points not declared: unit_alpha.iq"),
     ({"not_predicted": {"unit_alpha": {"iq": ""}}}, "malformed"),
     ({"not_predicted": {"unit_alpha": {}}}, "at least one"),
     ({"limits": {"unit_alpha": {}}}, "at least one"),
@@ -482,8 +489,9 @@ def test_owner_declares_a_block_needs_no_early_model_is_not_applicable_with_the_
 def test_not_needed_is_per_block_and_leaves_the_other_blocks_open(tmp_path):
     _extended(tmp_path, blocks={"blk": NOT_NEEDED})
     rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V"), other__gain=(2.0, "1")))
-    assert _statuses(rows) == ["NOT_APPLICABLE", "NOT_MEASURED"]
+    assert _statuses(rows) == ["NOT_APPLICABLE", "NOT_MEASURED", "NOT_MEASURED"]
     assert "no early-model source is declared for: other" in _missing(rows)
+    assert "no answer whether other has an early model" in _missing(rows)
 
 
 def test_not_needed_block_beside_a_block_graded_on_the_flow_value(tmp_path):
@@ -497,7 +505,7 @@ def test_not_needed_block_beside_a_block_graded_on_the_flow_value(tmp_path):
 @pytest.mark.parametrize("entry,needle", [
     ({"reason": ""}, "reason"), ({"reason": None}, "exactly"), ({"decided_by": None}, "exactly"),
     ({"date": None}, "exactly"), ({"date": "12/02"}, "date"),
-    ({"required": True}, "exactly"), ({"required": "no"}, "exactly"),
+    ({"required": "no"}, "exactly"), ({"required": 0}, "exactly"), ({"required": None}, "exactly"),
     ({"limit_basis": "none needed"}, "keys not accepted: limit_basis"),
     ({"model_role": "predictive"}, "keys not accepted: model_role"),
 ])
@@ -510,7 +518,7 @@ def test_incomplete_or_contradictory_not_needed_entry_is_refused_by_name(tmp_pat
 
 @pytest.mark.parametrize("extra,needle", [
     ({"limits": {"blk": {"vout": {"max": 1}}}, "units": {"blk": {"vout": "V"}}, "limit_basis": "b",
-      "limit_date": "2026-12-02"}, "also named under limits"),
+      "limit_decided_by": "owner", "limit_date": "2026-12-02"}, "also named under limits"),
     ({"not_predicted": {"blk": {"vout": "n/a"}}}, "also named under not_predicted"),
     ({"limit_basis": "none"}, "none are declared"),
     ({"reason": "simple", "decided_by": "owner", "date": "2026-12-02", "required": False}, "per block"),
@@ -545,3 +553,95 @@ def test_topology_step_registers_the_source_of_a_block_whose_loop_it_declares(tm
     assert run_prog(A2, plain).returncode == 0
     assert (bdir(plain, "blk_alpha") / "topology.json").is_file()
     assert not (bdir(plain, "blk_alpha") / early.REGISTRATION).exists()
+
+
+# Action 6, second half: every native block answers "is there an early model, and if not why".
+
+def test_a_block_that_says_nothing_is_not_measured_by_name_and_never_not_applicable(tmp_path):
+    _register(tmp_path)
+    _extended(tmp_path, **_tolerance())
+    rows = _grade(tmp_path, {**_study(measured=5.0), **_plain(ldo__vout=(1.2, "V"))})
+    assert "NOT_APPLICABLE" not in _statuses(rows)
+    unanswered = [row for row in rows if row.get("unanswered_blocks")]
+    assert [row["unanswered_blocks"] for row in unanswered] == [["ldo"]]
+    assert "no answer whether ldo has an early model" in unanswered[0]["missing"]
+    assert _closed(rows) == ["FAIL", "NOT_MEASURED"]                # the graded point still fails by name
+    assert [row["metric"] for row in rows if row["status"] == "FAIL"] == ["early_model_correlation.unit_alpha.res"]
+
+
+def test_a_block_that_says_nothing_without_a_tolerance_is_not_measured(tmp_path):
+    _extended(tmp_path, source=SOURCE, model_role="predictive",
+              reference=_reference(tmp_path, {"blk": {"vout": 0.6}}, {"blk": {"vout": "V"}}))
+    rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V")))
+    assert _closed(rows) == ["NOT_MEASURED"] and "no answer whether blk has an early model" in _missing(rows)
+
+
+def test_a_block_answering_yes_is_graded_on_its_declared_model(tmp_path):
+    reference = _reference(tmp_path, {"blk": {"vout": 0.6}}, {"blk": {"vout": "V"}})
+    _extended(tmp_path, source=SOURCE, model_role="predictive", reference=reference, blocks={"blk": HAS_MODEL},
+              limits={"blk": {"vout": {"max": 0.1}}}, units={"blk": {"vout": "V"}}, limit_basis="error budget",
+              limit_decided_by="design owner", limit_date="2026-12-02")
+    rows = _grade(tmp_path, _plain(blk__vout=(0.65, "V")))
+    assert [(row["metric"], row["status"]) for row in rows] == [("early_model_correlation.blk.vout", "PASS")]
+    assert rows[0]["block_answers"] == {"blk": HAS_MODEL} and rows[0]["limit_decided_by"] == "design owner"
+
+
+def test_a_block_answering_yes_without_a_model_value_is_not_measured_not_exempt(tmp_path):
+    _extended(tmp_path, blocks={"blk": HAS_MODEL})
+    rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V")))
+    assert _closed(rows) == ["NOT_MEASURED"] and "NOT_APPLICABLE" not in _statuses(rows)
+    assert "no early-model source is declared for: blk" in _missing(rows)
+
+
+@pytest.mark.parametrize("entry,needle", [
+    ({"reason": ""}, "reason"), ({"reason": None}, "exactly"), ({"decided_by": " "}, "decided"),
+    ({"decided_by": None}, "exactly"), ({"date": "soon"}, "date"), ({"required": "yes"}, "exactly"),
+    ({"required": 1}, "exactly"), ({"limits": {}}, "keys not accepted: limits"),
+])
+def test_incomplete_yes_answer_is_refused_by_name(tmp_path, entry, needle):
+    _extended(tmp_path, blocks={"blk": {key: value for key, value in {**HAS_MODEL, **entry}.items()
+                                         if value is not None}})
+    rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V")))
+    assert _closed(rows) == ["NOT_MEASURED"] and needle in _missing(rows), rows
+
+
+def test_a_yes_answer_for_a_block_the_flow_holds_a_model_for_agrees_and_is_graded(tmp_path):
+    _register(tmp_path)
+    _extended(tmp_path, blocks={"unit_alpha": HAS_MODEL}, **_tolerance())
+    rows = _grade(tmp_path, _study())
+    assert [(row["metric"], row["status"]) for row in rows] == [("early_model_correlation.unit_alpha.res", "PASS")]
+
+
+def test_a_block_the_flow_holds_a_model_for_needs_no_entry(tmp_path):
+    _register(tmp_path)
+    _extended(tmp_path, **_tolerance())
+    assert not any(row.get("unanswered_blocks") for row in _grade(tmp_path, _study()))
+
+
+def test_no_declaration_never_reads_not_applicable(tmp_path):
+    rows = _grade(tmp_path, _plain(blk__vout=(0.6, "V")))
+    assert _statuses(rows) == ["NOT_MEASURED"] and "METRIC_AUTHORITY_ABSENT" in rows[0]["missing"]
+
+
+# Owner-declared tolerance (12-02): each declared point is graded; undeclared points keep the check open.
+
+@pytest.mark.parametrize("measured,closed", [(6.0, ["NOT_MEASURED", "PASS"]), (5.0, ["FAIL", "NOT_MEASURED"])])
+def test_a_point_without_tolerance_or_reason_is_one_row_beside_the_graded_point(tmp_path, measured, closed):
+    import flow_engine
+    _register(tmp_path)
+    _extended(tmp_path, **_tolerance(not_predicted=None))
+    rows = _grade(tmp_path, _study(measured=measured))
+    assert _closed(rows) == closed
+    gap = [row for row in rows if row.get("uncovered")]
+    assert [row["uncovered"] for row in gap] == [["unit_alpha.iq"]] and gap[0]["status"] == "NOT_MEASURED"
+    tool = flow_engine.ToolResult(ran=True, exit_code=0, native_steps=[{"ran": True, "status": "PASS", "exit_code": 0}])
+    assert flow_engine.evaluate(tool, rows) == ("FAIL" if measured == 5.0 else "NOT_MEASURED")
+
+
+def test_a_declared_point_without_native_value_is_named_beside_the_graded_point(tmp_path):
+    _register(tmp_path)
+    _extended(tmp_path, **_tolerance(limits={"unit_alpha": {"res": {"max": 3.5}, "ghost": {"max": 1}}},
+                                     units={"unit_alpha": {"res": "bit", "ghost": "V"}}))
+    rows = _grade(tmp_path, _study())
+    assert _closed(rows) == ["NOT_MEASURED", "PASS"]
+    assert "declared points with no native value: unit_alpha.ghost" in _missing(rows)
