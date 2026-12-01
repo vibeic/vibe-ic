@@ -329,6 +329,14 @@ def test_an_ifnone_record_without_the_compilers_sorry_is_not_explained():
     assert got['by_class'] == {'INOUT_PORT_INTERCONNECT': 1} and got['unexplained'] == 2
 
 
+def test_a_short_compile_log_cannot_explain_both_edge_paths_of_one_arc():
+    """Both S->Z records of the mux2 owe their own model line's `sorry`."""
+    bundle = _cal('negative')
+    short = bundle['compile_log'].splitlines(keepends=True)[0]
+    got = _classify(bundle, compile_log=short)
+    assert got['by_class'] == {'INOUT_PORT_INTERCONNECT': 1} and got['unexplained'] == 2
+
+
 def test_an_interconnect_record_on_a_non_inout_endpoint_is_not_explained():
     # FX_SPM_GATES_2: the record here is `(INTERCONNECT u_pad.PAD p
     # (0.000:0.000:0.000))` -- zero delay to the top port `p`, which the
