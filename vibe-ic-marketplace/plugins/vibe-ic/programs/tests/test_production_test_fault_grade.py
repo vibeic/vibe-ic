@@ -1969,7 +1969,7 @@ def _control_row(corner, status="PASS", violations=0):
 
 
 @pytest.mark.parametrize("case", ["clean", "violation", "refused corner", "opening corner missing",
-                                  "undecided corner", "late timing unseen"])
+                                  "undecided corner", "late timing unseen", "compare outside windows"])
 def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
     native = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)])
     controls = {corner: _control_row(corner) for corner in ("c1", "c2")}
@@ -1985,6 +1985,10 @@ def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
         controls["c1"] = _control_row("c1", "NOT_MEASURED")
     elif case == "late timing unseen":
         native["cycles"][-1]["period"] = "'20ns'"         # a faster table after the opening part
+    elif case == "compare outside windows":
+        # a capture-level cycle with strobes after the last unload and no capture: the serial program
+        # compares it, no parallel capture window holds it (its timing is one the opening part has)
+        native["cycles"].append(json.loads(json.dumps(native["cycles"][2])))
     result, why = _split_project(tmp_path, monkeypatch, native, controls, opening)
     if case in ("clean", "violation"):
         assert why == "" and result["metrics"]["stil_timed_replay_errors"] == (3 if case == "violation" else 0)
@@ -1993,7 +1997,8 @@ def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
     else:
         assert result is None and why, why
         expected = {"refused corner": "refused", "opening corner missing": "not replayed at every corner",
-                    "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part"}[case]
+                    "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part",
+                    "compare outside windows": "outside every pattern's capture window"}[case]
         assert expected in why
 
 

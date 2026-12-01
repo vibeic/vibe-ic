@@ -995,6 +995,10 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
     unseen = next((index for index in range(cut, total) if _cycle_timing(program["cycles"][index]) not in seen), None)
     if unseen is not None:
         return None, f"cycle {unseen} has a period or event timing the opening part does not have"
+    orphans = _compares_outside_capture_windows(program, scan, cut)
+    if orphans:
+        return None, (f"{orphans} compares after the opening part lie outside every pattern's capture window "
+                      "(no capture between their shift edges), which the parallel replay does not make")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     # Not named native_stil_expanded.json: Step 98's own discovery (timed replay, fault grade) must
@@ -1071,6 +1075,37 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
                           f"{row.get('timing_violations', 0)} violations)" for row, _ in controls) + ".")
     return {"metrics": metrics, "native_steps": rows, "detail": detail,
             "reports": [*opening.get("reports", []), *(row.get("log") for row, _ in controls if row.get("log"))]}, ""
+
+
+def _compares_outside_capture_windows(program, scan, start):
+    """Output compares at the capture level from cycle `start` on that no parallel capture window holds:
+    the parallel replay compares, per pattern, what lies between a load's last shift edge and the next
+    shift edge, so a compare in a stretch between two shift edges (or after the last one) with no capture
+    edge in it is made by the serial program only."""
+    from native_stil_readback import _name, _time
+
+    roles = {_name(signal["name"]): signal["role"] for signal in program["signals"]}
+    clock, enable = scan["controls"]["clock"], scan["controls"]["scan_enable"]
+    shift = "U" if scan["shift_value"] else "D"
+    level, pending, captured, orphans = None, 0, False, 0
+    timings = {}
+    for index, cycle in enumerate(program["cycles"]):
+        key = id(cycle)
+        if key not in timings:
+            timings[key] = sorted((_time(event["time"]), _name(pin["name"]), event["event"])
+                                  for pin in cycle.get("pins", ()) for event in pin["events"])
+        for _when, name, event in timings[key]:
+            if name == enable and event in ("U", "D"):
+                level = event
+            elif name == clock and event == "U":
+                if level == shift:
+                    orphans += 0 if captured else pending
+                    pending, captured = 0, False
+                else:
+                    captured = True
+            elif index >= start and level != shift and roles.get(name) == "Out" and event in ("L", "H"):
+                pending += 1
+    return orphans + (0 if captured else pending)
 
 
 def _cycle_timing(cycle):
