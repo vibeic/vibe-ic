@@ -1541,15 +1541,17 @@ def test_serial_control_merge_checks_second_warmup_and_following_unload():
     assert record is None and reason == "owned serial row ranges are not contiguous"
 
 
-def _par_long_program(loads, wrong_strobe=None):
+def _par_long_program(loads, wrong_strobe=None, shift_outputs=True):
     """A serial program of PAR_NETLIST with one load/capture round per (s1, s0, a) in `loads`; every
-    strobe expects what the design does (so = y = s1 before the clock edge)."""
+    strobe expects what the design does (so = y = s1 before the clock edge). `shift_outputs=False`:
+    no compare on y in shift cycles (scan-out only, as a scan tester program has)."""
     def cycle(se, si, a, pulse, so):
         pins = [_pin("se", se, ("U" if se == "1" else "D", "'0ns'")), _pin("si", si, ("U" if si == "1" else "D", "'0ns'")),
                 _pin("a", a, ("U" if a == "1" else "D", "'0ns'"))]
         pins.append(_pin("clk", "P", ("U", "'5ns'"), ("D", "'8ns'")) if pulse else _pin("clk", "0"))
         level = "X" if so is None else "HL"[not so]
-        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" else _pin(name, "X") for name in ("so", "y")]
+        pins += [_pin(name, level, (level, "'2ns'")) if level in "HL" and (shift_outputs or name == "so" or se == "0")
+                 else _pin(name, "X") for name in ("so", "y")]
         return {"period": "'10ns'", "pins": pins}
     q0 = q1 = None
     cycles, strobes = [], 0
@@ -1818,3 +1820,290 @@ def test_sta_screen_keeps_undetected_faults_in_full_population(tmp_path):
     assert grade["fault_coverage_pct"] == 100 / 6
     assert grade["classes"]["detected"] == ["clk str"]
     assert grade["classes"]["undetected"] == ["clk stf", "gate.I str", "gate.I stf", "gate.Z str", "gate.Z stf"]
+
+
+@pytest.mark.parametrize("wrong", [None, "last unload"])
+def test_parallel_control_only_replays_every_capture_and_refuses_a_mismatch(tmp_path, wrong):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0)]
+    program = _par_long_program(loads)
+    strobes = sum(1 for cycle in program["cycles"] for pin in cycle["pins"]
+                  if pin["name"] == '"so"' and pin["wfc"] in "HL")
+    # the last unload strobe: the first cell's captured value of the last pattern
+    (tmp_path / "cells.v").write_text(PAR_MODELS)
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "program.json").write_text(json.dumps(_par_long_program(loads, strobes - 1 if wrong else None)))
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json", tmp_path / "w",
+                          jobs=1, logic=logic, parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                          parallel_control_only=True)
+    assert not list((tmp_path / "w").glob("vvp_*.log"))          # the serial program did not run
+    control = report["parallel_control"]
+    if wrong is None:
+        assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", report
+        # per pattern: so and y strobed in the setup and capture cycles and before the next shift edge (6), and the
+        # first scan cell's captured value compared at the cell (the last cell's first unload is the window strobe)
+        assert control["patterns"] == len(loads) and control["checks"] == 7 * len(loads)
+        assert control["timing_violation_lines"] == []
+    else:
+        # a wrong expected unload value in a later pattern: the control does not match, so the caller falls back
+        assert report["status"] == "NOT_MEASURED" and control["mode"] == "serial", report
+        assert "does not match every compare" in report["detail"]
+
+
+def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_asked_or_refused(tmp_path, monkeypatch):
+    import serial_scan_stil
+    import atpg_pattern_replay
+    for model in ("stuck_at", "transition"):
+        serial = tmp_path / f"replay/run/{model}/serial/native_readback"
+        serial.mkdir(parents=True)
+        (serial / "native_stil_expanded.json").write_text("{}")
+        (serial / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+    calls = []
+    monkeypatch.setattr(atpg_pattern_replay, "_context", lambda project, state, config: None)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda project, state, config: {"controls": {}})
+    monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda project, target, path, **kw: calls.append(
+        ("whole", target.name)) or {"metrics": {"stil_timed_replay_errors": 0}, "native_steps": [
+            {"name": "Icarus.STILReplay", "status": "PASS"}], "detail": "whole"})
+
+    def split(project, target, path, model, scan, **kw):
+        calls.append(("split", target.name))
+        if model == "transition":
+            return None, "parallel capture replay refused at tt: compares do not match"
+        return {"metrics": {"stil_timed_replay_errors": 1, "stil_timed_replay_opening_cycles": 9},
+                "native_steps": [{"name": "Icarus.ParallelCaptureReplay", "status": "FAIL"}], "detail": "split"}, ""
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay", split)
+    monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
+    metrics, steps, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    # the stuck-at program stays whole; the transition program is split, here refused -> whole
+    assert calls == [("whole", "timed_replay_stuck_at"), ("split", "timed_replay_transition"),
+                     ("whole", "timed_replay_transition")]
+    assert metrics["stil_timed_replay_stuck_at_mode"] == metrics["stil_timed_replay_transition_mode"] == "whole_serial"
+    assert "refused" in detail and "stuck-at program is replayed whole" in detail
+    # a split that raises anything falls back to the whole replay, never to less
+    calls.clear()
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay",
+                        lambda *a, **k: (_ for _ in ()).throw(KeyError("liberty")))
+    metrics, _, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert calls == [("whole", "timed_replay_stuck_at"), ("whole", "timed_replay_transition")]
+    assert "split timed replay failed (KeyError" in detail
+    # an accepted split
+    calls.clear()
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay", lambda project, target, path, model, scan, **kw: (
+        {"metrics": {"stil_timed_replay_errors": 1, "stil_timed_replay_opening_cycles": 9},
+         "native_steps": [{"name": "Icarus.ParallelCaptureReplay", "status": "FAIL"}], "detail": "split"}, ""))
+    metrics, _, _ = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert metrics["stil_timed_replay_transition_mode"] == "opening_serial_plus_parallel_capture"
+    assert metrics["stil_timed_replay_errors"] == 1 and metrics["stil_timed_replay_transition_opening_cycles"] == 9
+    calls.clear()
+    monkeypatch.setenv(flow_atpg.TIMED_REPLAY_OPTION, "whole")
+    metrics, _, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert [kind for kind, _ in calls] == ["whole", "whole"] and "asked by" in detail
+
+
+@pytest.mark.parametrize("fault_free,expected", [(0, 0), (2, 2), (None, "absent")])
+def test_split_replay_counts_the_whole_program_zero_delay_control(fault_free, expected):
+    metrics = {"final_pattern_good_machine_errors": 0,
+               **({"production_test_fault_free_mismatches": fault_free} if fault_free is not None else {})}
+    timed = {"stil_timed_replay_errors": 0, "stil_timed_replay_stuck_at_mode": "opening_serial_plus_parallel_capture"}
+    flow_atpg._good_machine_errors(metrics, timed, [{"status": "PASS"}])
+    if expected == "absent":     # no zero-delay replay of the whole program: no clean zero
+        assert "final_pattern_good_machine_errors" not in metrics
+    else:
+        assert metrics["final_pattern_good_machine_errors"] == expected
+    whole = {"final_pattern_good_machine_errors": 0}
+    flow_atpg._good_machine_errors(whole, {"stil_timed_replay_errors": 0, "stil_timed_replay_stuck_at_mode": "whole_serial"},
+                                   [{"status": "PASS"}])
+    assert whole["final_pattern_good_machine_errors"] == 0          # today's path unchanged
+
+
+def _split_project(tmp_path, monkeypatch, native, controls, opening_rows):
+    """_split_timed_replay with its native tools replaced: `controls` are the per-corner rows/reports."""
+    path = tmp_path / "program.json"
+    path.write_text(json.dumps(native))
+    netlist = _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows)
+    return flow_atpg._split_timed_replay(tmp_path, tmp_path / "out", path, "transition",
+                                         {"controls": PAR_CONTROLS, "shift_value": 1},
+                                         state={"nl": str(netlist), "sdf": {"c1": "a.sdf", "c2": "b.sdf"}},
+                                         config={"DESIGN_NAME": "chip"}, context=None)
+
+
+def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
+    """Replace the split's native tools (the parallel corners, the opening replay); the netlist path."""
+    import concurrent.futures
+    import flow_native_verification
+    import sdf_gate_sim
+    import serial_scan_stil
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(sdf_gate_sim, "corner_mtm", lambda corner: "typ")
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(flow_atpg, "_pad_binding_project", lambda simulated, config: None)
+
+    class Inline:
+        def __init__(self, max_workers=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, jobs):
+            return [controls[job[1]] for job in jobs]
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Inline)
+    monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda *a, **k: {
+        "metrics": {"stil_timed_replay_errors": 0, "sdf_delays_applied": 5}, "native_steps": opening_rows, "detail": "o"})
+    return netlist
+
+
+def _control_row(corner, status="PASS", violations=0):
+    return ({"name": "Icarus.ParallelCaptureReplay", "corner": corner, "status": status, "checks": 10, "patterns": 2,
+             "timing_violations": violations, "sdf_errors": 0, "fatal": 0, "sdf_delays_applied": 3},
+            {"status": "PASS"})
+
+
+@pytest.mark.parametrize("case", ["clean", "violation", "refused corner", "opening corner missing",
+                                  "undecided corner", "late timing unseen", "compare outside windows"])
+def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
+    native = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)
+    controls = {corner: _control_row(corner) for corner in ("c1", "c2")}
+    opening = [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in ("c1", "c2")]
+    if case == "violation":
+        controls["c2"] = _control_row("c2", "FAIL", violations=3)
+    elif case == "refused corner":
+        controls["c2"] = ({"name": "Icarus.ParallelCaptureReplay", "corner": "c2", "status": "NOT_MEASURED",
+                           "detail": "does not match every compare"}, {"status": "NOT_MEASURED"})
+    elif case == "opening corner missing":
+        opening = opening[:1]
+    elif case == "undecided corner":
+        controls["c1"] = _control_row("c1", "NOT_MEASURED")
+    elif case == "late timing unseen":
+        native["cycles"][-1]["period"] = "'20ns'"         # a faster table after the opening part
+    elif case == "compare outside windows":
+        # a capture-level cycle with strobes after the last unload and no capture: the serial program
+        # compares it, no parallel capture window holds it (its timing is one the opening part has)
+        native["cycles"].append(json.loads(json.dumps(native["cycles"][2])))
+    result, why = _split_project(tmp_path, monkeypatch, native, controls, opening)
+    if case in ("clean", "violation"):
+        assert why == "" and result["metrics"]["stil_timed_replay_errors"] == (3 if case == "violation" else 0)
+        assert [row["status"] for row in result["native_steps"]].count("FAIL") == (case == "violation")
+        assert "Not replayed with timing" in result["detail"] and "stuck-at program's whole timed replay" in result["detail"]
+    else:
+        assert result is None and why, why
+        expected = {"refused corner": "refused", "opening corner missing": "not replayed at every corner",
+                    "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part",
+                    "compare outside windows": "neither in a pattern's timed capture window"}[case]
+        assert expected in why
+
+
+@pytest.mark.parametrize("edit", [None, 8, 6])
+def test_split_guard_counts_every_compare_the_parallel_bench_does_not_check(tmp_path, edit):
+    """The split's guard is computed from the rows the parallel bench runs: a compare in the row after a
+    load's last shift edge (scan enable falling and an output strobed there, inside the quiet walk) is
+    checked by the whole timed replay only, so the guard must count it and the split refuse."""
+    from bisect import bisect_left
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1)]
+    program = _par_long_program(loads, shift_outputs=False)
+    if edit is not None:
+        for k in range(len(loads)):
+            pins = {pin["name"].strip('"'): pin for pin in program["cycles"][4 * k + 1]["pins"]}
+            pins["se"]["events"] = [{"event": "U", "time": "'0ns'"}, {"event": "D", "time": f"'{edit}ns'"}]
+            pins["y"]["events"] = [{"event": "H", "time": f"'{edit}ns'"}]
+    scan = {"controls": PAR_CONTROLS, "shift_value": 1}
+    cut = grader.serial_prefix_cycles(program, PAR_CONTROLS, 1)
+    orphans = flow_atpg._compares_outside_capture_windows(program, scan, cut)
+    ports, _ = grader.top_ports(PAR_NETLIST, "chip")
+    _, facts = grader.bench(program, "chip", ports, ["a"], tmp_path / "events.hex")
+    nets = grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"])
+    plan = grader.parallel_scan_plan(program, PAR_CONTROLS, 1, nets, facts["times_ps"], facts["rows"])
+    quiet = [(rd, rf) for rd, rf, _ in (pattern["rows"] for pattern in plan["patterns"])]
+    if edit is None:
+        assert orphans == 0
+    else:
+        # the y compares after the opening part (cycles 9 and 13) fall in the bench's quiet walks
+        moved = [90000 + 1000 * edit, 130000 + 1000 * edit]
+        assert [ps for ps in moved if any(rd <= bisect_left(facts["times_ps"], ps) < rf for rd, rf in quiet)] == moved
+        assert orphans == 2
+
+
+@pytest.mark.parametrize("case", ["pass", "violation", "no delays", "refused"])
+def test_parallel_capture_control_row(monkeypatch, tmp_path, case):
+    control = {"mode": "parallel_scan_load", "patterns": 2, "checks": 12, "sdf_delays_applied": 4,
+               "sdf_nonzero_delays": 0 if case == "no delays" else 4, "sdf_errors": 0, "fatal": 0,
+               "timing_violation_lines": ["Timing violation: $setup at 5 (module units), scope=tb.dut.u"] if case == "violation" else []}
+    monkeypatch.setattr(grader, "grade", lambda *a, **k: {
+        "status": "NOT_MEASURED" if case == "refused" else "PASS", "parallel_control": control,
+        "detail": "does not match every compare"})
+    row, report = flow_atpg._parallel_capture_control(
+        (0, "c1", "a.sdf", "typ", tmp_path / "chip.v", [], tmp_path / "p.json", tmp_path / "w", {}, {}, tmp_path,
+         "nl", "chip", None))
+    expected = {"pass": "PASS", "violation": "FAIL", "no delays": "NOT_MEASURED", "refused": "NOT_MEASURED"}[case]
+    assert row["status"] == expected and report["status"] == ("NOT_MEASURED" if case == "refused" else "PASS")
+    if case == "violation":
+        assert row["timing_violations"] == 1
+
+
+def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
+    """Step 98's own sequence after the split, in the same run folder: the real split, then the real
+    scan-mode power reader, the real fault grade's file search and grading, the good-machine count
+    and the export scan (native simulators replaced)."""
+    import atpg_pattern_replay
+    from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+    corners = ("c1", "c2")
+    netlist = _mock_split_tools(tmp_path, monkeypatch, {corner: _control_row(corner) for corner in corners},
+                                [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in corners])
+    program = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)
+    readbacks = {}
+
+    def manifest(project, directory, *, state, config):
+        for model in ("stuck_at", "transition"):
+            folder = directory / model / "serial" / f"native_{model}_serial_readback"
+            folder.mkdir(parents=True)
+            (folder / "native_stil_expanded.json").write_text(json.dumps(program))
+            (folder / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+            readbacks[model] = folder / "native_stil_expanded.json"
+        (directory / "pattern_replay.json").write_text("{}")
+        return directory / "pattern_replay.json", [], ""
+
+    def replay(step, views):
+        (Path(step.step_dir) / "pattern_replay_results.json").write_text(json.dumps({"good_machine_errors": 0}))
+        return None, {}
+    graded = []
+
+    def grade(netlist_path, top, models, expanded, work, **kwargs):
+        graded.append((kwargs["model"], Path(expanded)))
+        return {"status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+                "gross_delay_ps": 36000, "not_modeled_sites": [], "fault_free": {"exit": 0, "checks": 40, "mismatches": 0},
+                "fault_simulation": {"mode": "serial", "why": "test"},
+                "classes": {"detected": ["g.Z sa1" if kwargs["model"] == "stuck_at" else "g.Z str"], "possibly_detected": [],
+                            "undetected": ["g.Z sa0" if kwargs["model"] == "stuck_at" else "g.Z stf"], "not_modeled": []}}
+    monkeypatch.setattr(flow_atpg, "_functional_production", lambda project: False)
+    monkeypatch.setattr(flow_atpg, "_native_pattern_manifest", manifest)
+    monkeypatch.setattr(TestPatternReplay, "run", replay)
+    monkeypatch.setattr(atpg_pattern_replay, "_context", lambda project, state, config: None)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls",
+                        lambda project, state, config: {"controls": PAR_CONTROLS, "shift_value": 1})
+    monkeypatch.setattr(grader, "grade", grade)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
+    monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
+    result = flow_atpg._final_patterns(tmp_path, tmp_path / "step", state={"nl": str(netlist), "sdf": {
+        corner: f"{corner}.sdf" for corner in corners}}, config={"DESIGN_NAME": "chip"})
+    metrics = result["metrics"]
+    assert metrics["stil_timed_replay_transition_mode"] == "opening_serial_plus_parallel_capture", result["detail"]
+    assert metrics["stil_timed_replay_stuck_at_mode"] == "whole_serial"
+    # the fault grade found exactly the readback program of each model, not the split's opening part
+    assert graded == [("stuck_at", readbacks["stuck_at"]), ("transition", readbacks["transition"])]
+    split_files = list((readbacks["transition"].parent.parent / "timed_replay_transition").rglob("*"))
+    assert split_files and not [f for f in split_files if f.name in ("native_stil_expanded.json", "stil_roundtrip.json")
+                                or f.suffix == ".stil"]
+    assert metrics["production_test_transition_fault_free_mismatches"] == 0
+    assert metrics["final_pattern_good_machine_errors"] == 0
+    assert "Not replayed with timing" in result["detail"]

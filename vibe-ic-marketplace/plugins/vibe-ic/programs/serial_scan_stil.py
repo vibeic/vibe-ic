@@ -261,7 +261,7 @@ def rebuild(native, controls, scan_enable_level=1):
     scan enable inactive is a capture frame: its inputs are the pin levels at
     the edge and its outputs the strobes since the previous edge. Scan-out
     strobes after the last capture are that pattern's unload, the first one
-    observing the cell next to scan-out.
+    observing the cell next to scan-out; `unload_ps` holds each unload strobe's time per cell.
     """
     from native_stil_readback import _name
 
@@ -307,9 +307,11 @@ def rebuild(native, controls, scan_enable_level=1):
         nonlocal window
         if kind == "capture":
             return window
-        for name, event in window:
+        for name, event, time in window:
             if name == scan_out and origin[-1] == "capture" and since is not None and since < len(cells):
-                patterns[-1]["unload"].setdefault(cells[len(cells) - 1 - since], set()).add(event)
+                cell = cells[len(cells) - 1 - since]
+                patterns[-1]["unload"].setdefault(cell, set()).add(event)
+                patterns[-1]["unload_ps"].setdefault(cell, []).append(int(time * 1000))
             elif name == scan_out and origin[-1] == "si":
                 # Chain (flush) test: no capture since the load; scan-out shows what was shifted in.
                 chain["checks"] += 1
@@ -336,7 +338,7 @@ def rebuild(native, controls, scan_enable_level=1):
                         last = "shift"
                     else:
                         outputs = {}
-                        for pin, value in settle("capture"):
+                        for pin, value, _ in settle("capture"):
                             outputs.setdefault(pin, set()).add(value)
                         frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
                                             if pin != clock and roles[pin] == "In"}, "outputs": outputs}
@@ -344,7 +346,7 @@ def rebuild(native, controls, scan_enable_level=1):
                             patterns[-1]["frames"].append(frame)
                         else:
                             patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
-                                             "unload": {}, "edge": time})
+                                             "unload": {}, "unload_ps": {}, "edge": time})
                         window, since, last = [], 0, "capture"
                         origin.clear()
                         origin.extend(["capture"] * len(cells))
@@ -354,7 +356,7 @@ def rebuild(native, controls, scan_enable_level=1):
                     continue
                 if edge:
                     raise ValueError("An output strobe coincides with a clock edge")
-                window.append((name, event))
+                window.append((name, event, time))
             else:
                 raise ValueError("Unsupported native event " + str(event) + " on " + name)
     settle("end")
