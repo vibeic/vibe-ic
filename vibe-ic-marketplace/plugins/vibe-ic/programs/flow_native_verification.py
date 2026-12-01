@@ -840,7 +840,35 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         # EQY's sat strategy (formalff -clk2ff) also rejects one clock used on
         # both edges and asks for clk2fflogic instead.
         source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
-    script.write_text(source)
+    # The first EQY run tries ABC's complete latch-pair induction (pdr -E: base
+    # plus CEC-proved step, never a bounded check) before the stock strategies.
+    # It only proves or stays undecided; EQY then continues the stock chain, so
+    # a disproof or an all-UNKNOWN partition is reported exactly as before.
+    # Refinement reruns keep the stock deck: a refined partition can absorb a
+    # derived clock that SBY's single-clock preparation rejects.
+    initial_source = source
+    if abc := shutil.which(os.environ.get("ABC", "yosys-abc")):
+        try:
+            help_result = subprocess.run([abc, "-s", "-c", "pdr -h"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         text=True, errors="replace")
+        except OSError:
+            pass
+        else:
+            if "only try one-step latch-pair induction with CEC" in help_result.stdout:
+                # Let native EQY use its own partition attributes when supported.
+                skip_xbits = ""
+                try:
+                    eqy_help = subprocess.run(["eqy", "--help"], stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT, text=True, errors="replace")
+                except OSError:
+                    pass
+                else:
+                    if eqy_help.returncode == 0 and "'skip_xbits on'" in eqy_help.stdout:
+                        skip_xbits = "skip_xbits on\n"
+                initial_source = source.replace("[strategy sat]", "[strategy cec_induction]\n"
+                                                f"use sby\nengine abc pdr -E\n{skip_xbits}\n[strategy sat]", 1)
+    script.write_text(initial_source)
     jobs = min(container_cpus(), max(1, int(os.environ.get("VIBEIC_EDA_THREADS", "8"))))
     completed = commands.run(["eqy", "-j", str(jobs), "-f", "-d", directory / "scratch", script])
     if completed is None:
