@@ -131,9 +131,20 @@ def _native_call(operation: str, step: str, project: Path, name: str,
     argv = [operation, str(project), "--block", name, "--json", str(report),
             "--container", str(options.get("container") or ""),
             "--pdk", str(options.get("pdk") or ""),
-            "--image", str(options.get("image") or ""),
-            "--settings", json.dumps(settings)]
-    execution = run("analog_native_physical.py", argv, outputs=[str(report)])
+            "--image", str(options.get("image") or "")]
+    if operation == "resim":
+        # The retained PRE record includes native metrics and executions and can
+        # exceed the operating system's limit for a single command argument.
+        settings_path = report.with_suffix(".settings.json")
+        _write(settings_path, settings)
+        try:
+            execution = run("analog_native_physical.py", [*argv, "--settings-file", str(settings_path)],
+                            outputs=[str(report)])
+        finally:
+            settings_path.unlink(missing_ok=True)
+    else:
+        execution = run("analog_native_physical.py", [*argv, "--settings", json.dumps(settings)],
+                        outputs=[str(report)])
     doc = _read(report)
     if doc.get("status") not in ("PASS", "FAIL", "NOT_MEASURED", "NOT_APPLICABLE"):
         rc = execution.get("returncode")
@@ -1188,13 +1199,16 @@ def main(argv=None) -> int:
     parser.add_argument("--container", default="")
     parser.add_argument("--image", default="")
     parser.add_argument("--pdk", default="")
-    parser.add_argument("--settings", default="{}")
+    settings = parser.add_mutually_exclusive_group()
+    settings.add_argument("--settings", default="{}")
+    settings.add_argument("--settings-file", type=Path)
     parser.add_argument("--json", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", args.block):
             raise ValueError("block is not a safe declared name")
-        cfg = json.loads(args.settings)
+        encoded = args.settings_file.read_text(encoding="utf-8") if args.settings_file else args.settings
+        cfg = json.loads(encoded)
         if not isinstance(cfg, dict):
             raise ValueError("step settings must be an object")
         function = {"pv": _pv, "extract": _extract, "resim": _resim,
