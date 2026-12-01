@@ -1982,13 +1982,151 @@ def serial_prefix_cycles(native, controls, shift_value):
     return len(native["cycles"])
 
 
+def _shift_timing(native, controls, shift_value):
+    """(outputs the program strobes while the scan enable is at its shift level, the shortest time
+    in ns from a load's last shift edge to the next capture edge)."""
+    import serial_scan_stil
+    from native_stil_readback import _name
+
+    roles = {_name(item["name"]): item["role"] for item in native["signals"]}
+    clock, enable = controls["clock"], controls["scan_enable"]
+    active = "U" if shift_value else "D"
+    level, strobed, last_shift, previous, gaps = None, set(), None, None, []
+    for _, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for time, name, event, _ in events:
+            if name == enable and event in ("U", "D"):
+                level = event
+            elif name == clock and event == "U":
+                shifting = level == active
+                if shifting:
+                    last_shift = time
+                elif previous == "shift" and last_shift is not None:
+                    gaps.append(time - last_shift)
+                previous = "shift" if shifting else "capture"
+            elif roles.get(name) == "Out" and event in ("L", "H") and level == active:
+                strobed.add(name)
+    return strobed, (min(gaps) if gaps else None)
+
+
+def shift_cone(netlist_text, top, logic, native, controls, shift_value):
+    """The fault sites that can change a value the serial program loads or observes while shifting.
+
+    During a shift a mux-D scan cell takes scan-in, so only these reach a shift: the fan-in, through
+    the cells' Liberty reads, of every chain cell's scan-in pin (back to the previous cell's output
+    or the scan-in pad), of the scan-out port and of every output strobed while shifting (both up to
+    the cells' outputs), and of every chain cell's clock, asynchronous, scan-enable and any data pin
+    that cannot be told from D (through flip-flops too). A fault outside it leaves every load and
+    unload of the program fault-free. Returns a predicate on a fault site; ValueError when the
+    netlist or the chain cannot be traced (the caller then treats every fault as inside)."""
+    ports, cells, drivers, assigned, _tied = _cell_graph(netlist_text, top, logic)
+    _, body = top_ports(netlist_text, top)
+    norm = lambda net: net.lstrip("\\").strip()
+    assigns = {norm(left): norm(right) for left, right in
+               re.findall(r"assign\s+(\\\S+|[\w\[\]$.]+)\s*=\s*(\\\S+|[\w\[\]$.]+)\s*;", body)}
+    if {norm(net) for net in assigned} - assigns.keys():
+        raise ValueError("an assign the cone cannot follow")
+    readers = {}
+    for name, (cell, pins) in cells.items():
+        for pin, net in pins.items():
+            if pin not in logic.get(cell, {}).get("outputs", ()):
+                readers.setdefault(norm(net), []).append((name, pin))
+    by_net = {}
+    for net, found in drivers.items():
+        by_net.setdefault(norm(net), []).extend(found)
+
+    chain = [_name(cell) for item in native.get("scan_chains") or [] for cell in item.get("cells", [])]
+    if not chain:
+        raise ValueError("no scan chain cells")
+    nets = scan_chain_nets(netlist_text, top, logic, controls["scan_in"], controls["scan_out"], chain)
+    enable_nets, todo = set(), [controls["scan_enable"]]
+    while todo:          # the scan-enable net and what buffers it, as scan_chain_nets follows a chain
+        net = norm(todo.pop())
+        if net in enable_nets:
+            continue
+        enable_nets.add(net)
+        for name, pin in readers.get(net, ()):
+            cell, pins = cells[name]
+            info = logic.get(cell, {})
+            todo += [pins[out] for out in info.get("outputs", ()) if out in pins and not info.get("sequential")
+                     and (info.get("buffer_outputs", {}).get(out) == pin or set((info.get("reads") or {}).get(out) or ()) == {pin})]
+    cone_pins, seeds = set(), []
+    for name, (si_net, _q) in zip(chain, nets):
+        cell, pins = cells[name]
+        info = logic.get(cell)
+        if not info or not info.get("sequential"):
+            raise ValueError(f"chain cell {name} is not a Liberty flip-flop")
+        inputs = [pin for pin in pins if pin not in info.get("outputs", ())]
+        scan_in = [pin for pin in inputs if norm(pins[pin]) == norm(si_net)]
+        control = [pin for pin in inputs if pin in info.get("clock_inputs", set()) | info.get("asynchronous_inputs", set())
+                   or norm(pins[pin]) in enable_nets]
+        data = [pin for pin in inputs if pin not in scan_in and pin not in control]
+        if not scan_in:
+            raise ValueError(f"chain cell {name} has no scan-in pin on the traced chain")
+        seeds += [(name, pin, False) for pin in scan_in]
+        seeds += [(name, pin, True) for pin in control + (data if len(data) != 1 else [])]
+    strobed, _gap = _shift_timing(native, controls, shift_value)
+    work = [(name, pin, through) for name, pin, through in seeds]
+    port_nets = [(controls["scan_out"], False)] + [(port, False) for port in strobed]
+    cone_nets, best = set(), {}
+    stack = []
+    for name, pin, through in work:
+        cone_pins.add((name, pin))
+        stack.append((norm(cells[name][1][pin]), through))
+    stack += [(norm(net), through) for net, through in port_nets]
+    while stack:
+        net, through = stack.pop()
+        if best.get(net, -1) >= through:
+            continue
+        best[net] = through
+        cone_nets.add(net)
+        if net in assigns:
+            stack.append((assigns[net], through))
+        for name, out in by_net.get(net, ()):
+            cell, pins = cells[name]
+            info = logic.get(cell, {})
+            if info.get("sequential") and not through:
+                continue
+            read = _sources(logic, cell, pins, out)
+            read = [pin for pin in pins if pin not in info.get("outputs", ())] if read is None else read
+            for pin in read:
+                if pin in pins:
+                    cone_pins.add((name, pin))
+                    stack.append((norm(pins[pin]), through))
+
+    port_bits = set()
+    for port in ports:
+        port_bits |= ({port["name"]} if port["left"] is None else
+                      {f"{port['name']}[{bit}]" for bit in range(min(port["left"], port["right"]),
+                                                                  max(port["left"], port["right"]) + 1)})
+
+    def inside(site):
+        instance, _, pin = site.rpartition(".")
+        if instance in cells and pin in cells[instance][1]:
+            cell, pins = cells[instance]
+            if pin in logic.get(cell, {}).get("outputs", ()):
+                return norm(pins[pin]) in cone_nets
+            return (instance, pin) in cone_pins
+        if norm(site) in port_bits:
+            return norm(site) in cone_nets
+        return True          # a site this trace does not know stays inside
+    return inside
+
+
 def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, **options):
     """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
     mismatch of the whole tester program, so its detections are added; the fault list and its
-    denominator stay the same and no fault is counted twice. What neither run detected has not
-    been graded on the whole serial program: `not_graded_on_serial_program` counts it."""
+    denominator stay the same and no fault is counted twice.
+
+    What neither run detected and lies in the shift cone (shift_cone) has not been graded on the
+    whole serial program: `not_graded_faults`, counted in `not_graded_on_serial_program`. A fault
+    outside the cone meets every load and unload fault-free, so the whole program sees it only in
+    the capture windows the parallel grade replays and in the opening rows the prefix replays: it
+    is graded. That needs the prefix re-grade to have run, and for a transition fault a delay
+    shorter than every load's last shift edge to its capture (else a late shift transition could
+    still be seen at the capture); otherwise every fault left counts. When the prefix is the whole
+    program, everything is graded."""
     from native_stil_readback import read_expanded
 
     directory = Path(directory)
@@ -2000,15 +2138,29 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     remaining = set(classes["undetected"] + classes["possibly_detected"])
     left = sorted(ids[name] for name in remaining)
     record = {"faults": len(left), "detected": 0}
-    gained = set()
+    gained, whole, cone, why = set(), False, None, "nothing left"
     if left:
         try:
             native = read_expanded(expanded)
             cut = serial_prefix_cycles(native, parallel_scan["controls"], parallel_scan["shift_value"])
             prefix = directory / "serial_prefix_expanded.json"
             prefix.write_text(json.dumps({**native, "cycles": native["cycles"][:cut]}, separators=(",", ":")) + "\n")
-            del native
             record["cycles"] = cut
+            whole = cut == len(native["cycles"])
+            try:
+                strobed, gap = _shift_timing(native, parallel_scan["controls"], parallel_scan["shift_value"])
+                delay = options.get("delay_ps") if report["model"] == "transition" else None
+                if delay is not None and (gap is None or gap * 1000 <= delay):
+                    why = (f"a {delay} ps transition delay is not shorter than the {gap} ns from a load's last shift "
+                           "edge to its capture")
+                else:
+                    cone = shift_cone(Path(netlist).read_text(), top, options.get("logic") or {}, native,
+                                      parallel_scan["controls"], parallel_scan["shift_value"])
+                    why = ("outside the shift cone a fault meets every load and unload fault-free; outputs strobed "
+                           f"while shifting: {sorted(strobed)}")
+            except (ValueError, KeyError) as exc:
+                why = f"shift cone not traced: {exc}"
+            del native
             sub = grade(netlist, top, models, prefix, directory, fault_subset=left, **options)
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
@@ -2023,9 +2175,19 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     for name in ("undetected", "possibly_detected"):
         classes[name] = [fault for fault in classes[name] if fault not in gained]
     classes["detected"] = classes["detected"] + sorted(gained)
+    rest = sorted(remaining - gained)
+    if not rest:
+        not_graded = []
+    elif record.get("status") != "PASS":
+        not_graded, why = rest, "the prefix re-grade did not complete"
+    elif whole:
+        not_graded, why = [], "the prefix is the whole serial program (one capture)"
+    else:
+        not_graded = [fault for fault in rest if cone is None or cone(fault.rsplit(" ", 1)[0])]
+    record.update(whole_program=whole, not_graded_why=why)
     report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
                   undetected=len(classes["undetected"]), serial_prefix_regrade=record,
-                  not_graded_on_serial_program=len(left) - len(gained))
+                  not_graded_on_serial_program=len(not_graded), not_graded_faults=not_graded)
     if report.get("fault_coverage_pct") is not None:
         report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     return report
