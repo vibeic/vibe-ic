@@ -1720,17 +1720,19 @@ def test_kept_waveform_identity_covers_simulator_startup_and_osdi(tmp_path, monk
     (tmp_path / "models/m.osdi").write_bytes(b"osdi-1")
     (init / ".spiceinit").write_text("osdi '$MODEL_ROOT/m.osdi'\n")
     environment = {"SPICE_USERINIT_DIR": str(init), "MODEL_ROOT": str(tmp_path / "models")}
+    # (ngspice's own spinit, when ngspice is installed, adds its bundled models too)
+    mine = lambda identity: {key: value for key, value in identity["osdi"].items() if key.startswith(str(tmp_path))}
     first = sim._kept_waveform_identity("raw", deck, environment)
-    assert first["osdi"] == {str((tmp_path / "models/m.osdi").resolve()): hashlib.sha256(b"osdi-1").hexdigest()}
+    assert mine(first) == {str((tmp_path / "models/m.osdi").resolve()): hashlib.sha256(b"osdi-1").hexdigest()}
     (tmp_path / "models/m.osdi").write_bytes(b"osdi-2")
     assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != first["osdi"]
     monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-B"}')
     assert sim._kept_waveform_identity("raw", deck, environment)["simulator"] != first["simulator"]
     (init / ".spiceinit").write_text("if $?osdi_enabled\n osdi '$MODEL_ROOT/missing.osdi'\nend\n")
-    absent = sim._kept_waveform_identity("raw", deck, environment)["osdi"]
+    absent = mine(sim._kept_waveform_identity("raw", deck, environment))
     assert absent == {str(tmp_path / "models/missing.osdi"): None}
     (tmp_path / "models/missing.osdi").write_bytes(b"appeared")
-    assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != absent
+    assert mine(sim._kept_waveform_identity("raw", deck, environment)) != absent
 
 
 def _ngspice_run(calls):
