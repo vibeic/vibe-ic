@@ -1671,9 +1671,12 @@ def _single_target_batches(project, flat_rel, miter_rel, top, faults, inputs, mo
 def _fault_dropping_batches(project, flat_rel, miter_rel, top, faults, inputs, simulator, model_ports,
                             model_directory, capture_controls, sat_seconds, timeout, pdk_dir, tdf_dir):
     """Target the first fault not yet detected with the same single-target LOC query,
-    then logic-simulate its two-pattern model and drop every pending fault it detects."""
+    then logic-simulate its two-pattern model and drop every pending fault it detects.
+    `evidence` names, per detected fault, the pattern that detects it and whether that is
+    the SAT proof of its own query or the logic simulation of another fault's pattern."""
     pending = dict.fromkeys(range(len(faults)))
     verdicts = ["UNREACHED"] * len(faults)
+    evidence = []
     models, example, real_ec, complete = [], None, 0, True
     diagnostics = ["", "", ""]
     show = _loc_model_signals(model_ports)
@@ -1710,12 +1713,14 @@ def _fault_dropping_batches(project, flat_rel, miter_rel, top, faults, inputs, s
             for hit in hits:
                 pending.pop(hit, None)
                 verdicts[hit] = "DET"
+                evidence.append({"net": faults[hit][0].removeprefix("\\"), "kind": faults[hit][1],
+                                 "pattern": len(models), "by": "sat" if hit == index else "simulation"})
             net, kind, _, _ = faults[index]
             models.append({"net": net.removeprefix("\\"), "kind": kind, "path": path})
             example = example or pattern
     results = [(net.removeprefix("\\"), kind, verdict)
                for (net, kind, _, _), verdict in zip(faults, verdicts)]
-    return results, example, complete, real_ec, diagnostics, models
+    return results, example, complete, real_ec, diagnostics, models, evidence
 
 
 def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: LibertyInput,
@@ -1919,12 +1924,16 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         from librelane.steps import StepException
         from tdf_logic_sim import LocFaultSimulation
 
+        # Confined to pattern generation (Step 73 passes it to this call only). A fault dropped
+        # here is detected by a plugin logic simulation, not by its own SAT proof, so this
+        # report's logic coverage must never be the verdict of a row; Step 73 judges the
+        # exported patterns with its own timed grade over the netlist's fault universe.
         base["pattern_generation"] = "single_target_with_logic_fault_dropping"
         try:
             simulator = LocFaultSimulation(
                 _native_fault_module(project, flat_rel, _top, timeout, pdk_dir, scalarize=True),
                 model_ports, faults)
-            results, example, complete, real_ec, diagnostics, models = _fault_dropping_batches(
+            results, example, complete, real_ec, diagnostics, models, evidence = _fault_dropping_batches(
                 project, flat_rel, miter_rel, _top, faults, prim_in_names, simulator, model_ports,
                 model_directory, capture_controls, sat_budget, timeout, pdk_dir, tdf_dir)
         except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
@@ -1932,6 +1941,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                          "reasons": [f"Fault-dropping LOC generation: {exc}"]})
             return 1, base
         real_elapsed = time.monotonic() - started
+        base["fault_detection_evidence"] = evidence
     else:
         results, example, complete, real_ec, diagnostics, models, real_elapsed = _single_target_batches(
             project, flat_rel, miter_rel, _top, faults, prim_in_names, model_ports,

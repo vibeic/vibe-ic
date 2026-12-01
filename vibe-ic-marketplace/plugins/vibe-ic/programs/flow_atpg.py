@@ -446,6 +446,8 @@ def transition(project, directory, *, state, config, canonical_report=True, faul
         "--cut-netlist", relative(directory / "cut_netlist.v"),
         "--max-faults", "0", "--observe-only", "--json", report]
     if fault_dropping:
+        # Only Step 73's pattern generation passes this (_native_small_delay, metrics discarded);
+        # rows judged on this logic coverage (Step 40) never do: dropped faults are simulated, not proven.
         argv.append("--fault-dropping")
     for library in libraries:
         argv += ["--liberty", library]
