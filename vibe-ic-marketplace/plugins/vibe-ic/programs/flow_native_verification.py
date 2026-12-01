@@ -1752,11 +1752,33 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         return None, True, None, None, None, None
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
+                # On a chip whose CDC row adopted a functional (scan) mode, the same first-stage list as
+                # the directed benches, on the cocotb shim's DUT scope. Other chips keep main's cocotb route.
+                first_stages, first_stage_list = {}, None
+                if arm.owns_timing and not compiled_simulator:
+                    import gls_synchronizer_convention as first_stage
+                    selection = (first_stage_selection if first_stage_selection is not None
+                                 else first_stage.qualified_first_stages(project))
+                    first_stages = selection if selection.get("cdc_functional_mode") else {}
+                    if first_stages and first_stages["records"]:
+                        first_stages = first_stage.bind(first_stages, signal_text, Path(signal_netlist), tuple(models))
+                    if first_stages and first_stages["records"]:
+                        first_stage_list = work / "synchroniser_first_stages.txt"
+                        first_stages["names"] = first_stage.write_list(
+                            first_stages["records"], "flow_sdf_tb", "dut", first_stage_list)
+                        reports.append(first_stage_list)
+                        include = "include $(shell cocotb-config --makefiles)/Makefile.sim\n"
+                        makefile.write_text(makefile.read_text().replace(include, "COCOTB_PLUSARGS += " + shlex.quote(
+                            first_stage.OPTION + str(first_stage_list)).replace("$", "$$") + "\n" + include, 1))
                 results_xml = work / "results.xml"
                 # This invocation must produce the report that decides the case.
                 results_xml.unlink(missing_ok=True)
                 completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
                              if built is not None and not built.returncode else built)
+                if first_stages:
+                    row["synchroniser_first_stage"] = first_stage.observe(
+                        (completed.stdout + completed.stderr) if completed is not None else "",
+                        first_stages, first_stages.get("names", []), first_stage_list)
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
                                     completed.stdout + completed.stderr)
                 if clock_unmeasured:

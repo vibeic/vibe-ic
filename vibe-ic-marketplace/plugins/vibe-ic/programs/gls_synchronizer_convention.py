@@ -21,7 +21,12 @@ simulated netlist structurally. On the chip route the CDC row records the
 pins it found through the elaborated pad and the D-pin setup/hold groups must
 reference only the capture clock in shipped Liberty. For other records the
 binder derives the data pin through single-input cells. In either case the
-first-stage output must feed only the recorded second stage. Bus ports do not
+first-stage output must feed only the recorded second stage. On a full-scan
+chip whose CDC row adopted its functional-mode overlay, an instance pin is set
+aside before that check only when the row's two listed Yosys graphs show it
+reads its net with the mode pin untied and not with the pin at its documented
+value (a scan-in pin); the simulated readers must equal the untied graph's, and
+anything else leaves main's result. Bus ports do not
 bind. Without that
 evidence nothing is exempted. A simulator without the option prints no
 acknowledgement; the run is then exactly the unexempted run and is reported so.
@@ -31,14 +36,16 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 CONVENTION = "flow/rtl_conventions.json#gls_synchroniser_first_stage"
 CDC_ROW = "implemented_netlist_cdc_and_rdc"
 OPTION = "-tchk-notifier-off="
-_INFO_RE = re.compile(r"^TCHK INFO: notifier off for (\d+) \$setup/\$hold check\(s\) in (\d+) of (\d+) "
-                      r"listed instance\(s\) from (.+)$", re.M)
+_INFO_PREFIX = "TCHK INFO: notifier off"
+_INFO_RE = re.compile(re.escape(_INFO_PREFIX) + r" for (\d+) \$setup/\$hold check\(s\) in (\d+) of (\d+) "
+                      r"listed instance\(s\) from (.+)")
 _ERROR_RE = re.compile(r"^TCHK ERROR: (.+)$", re.M)
 VIOLATION_PREFIX = "Timing violation:"
 _VIOLATION_RE = re.compile(r"^\s*\$(setup|hold)\s+at\s+[^,]+,\s+"
@@ -130,7 +137,23 @@ def qualified_first_stages(project: Path) -> Dict[str, object]:
             "the CDC row qualified no synchroniser on a declared asynchronous input",
             "cdc_result": str(result_path), "cdc_report": str(report),
             "cdc_netlist": section.get("netlist"),
-            "declaration": section.get("declaration"), "cdc_rejected": section.get("rejected", [])}
+            "declaration": section.get("declaration"), "cdc_rejected": section.get("rejected", []),
+            **_functional_mode(result, paths, report)}
+
+
+_MODE_RE = re.compile(r"Functional-mode analysis used with ([A-Za-z_][A-Za-z0-9_$]*) = ([01])\.")
+
+
+def _functional_mode(result, paths, report) -> dict:
+    """The adopted Step 67 functional-mode overlay: its mode and listed graphs."""
+    detail = result.get("detail")
+    if not isinstance(detail, str):
+        return {}
+    modes = _MODE_RE.findall(detail)
+    graphs = [p for p in paths if isinstance(p, str) and p.endswith(".json") and Path(p) != report]
+    if len(modes) != 1 or len(graphs) < 2:
+        return {}
+    return {"cdc_functional_mode": {"pin": modes[0][0], "value": int(modes[0][1]), "graphs": graphs}}
 
 
 def _instances(netlist_text: str) -> Dict[str, Dict[str, str]]:
@@ -331,6 +354,212 @@ def instance_path(tb_module: str, dut_instance: str, cell: str) -> str:
 
 def bind(selection: Dict[str, object], netlist_text: str, netlist_path: Optional[Path],
          models=()) -> Dict[str, object]:
+    """Main's binding, then the functional-mode overlay for records it left unbound."""
+    base = _bind_base(selection, netlist_text, netlist_path, models)
+    mode = selection.get("cdc_functional_mode")
+    if not mode or not base["unbound"]:
+        return base
+    try:
+        graphs = [_graph(path) for path in mode["graphs"]]
+        rows, changed = [], False
+        for record in selection["records"]:
+            one = _bind_base({"records": [record]}, netlist_text, netlist_path, models)
+            row = (one["records"] or one["unbound"])[0]
+            if not row["gls_data_pin"]:
+                found = _overlay_bind(row, mode, graphs, netlist_text, netlist_path, models)
+                if found is not None:
+                    row, changed = found, True
+            rows.append(row)
+    except Exception:
+        return base
+    if not changed:
+        return base
+    return {**base, "records": [r for r in rows if r["gls_data_pin"]],
+            "unbound": [r for r in rows if not r["gls_data_pin"]], "reason": selection.get("reason")}
+
+
+def _strict_json(text: str):
+    def refuse(value):
+        raise ValueError(f"non-finite JSON number {value}")
+    return json.loads(text, object_pairs_hook=_unique_members, parse_constant=refuse)
+
+
+@lru_cache(maxsize=4)
+def _graph_at(path: str, stamp: Tuple[int, int]) -> Dict[str, object]:
+    from _cdc_netlist import netlist_instance
+
+    tops = [(name, module) for name, module in _strict_json(Path(path).read_text())["modules"].items()
+            if str(module.get("attributes", {}).get("top", "0")).strip("0")]
+    if len(tops) != 1:
+        raise ValueError(f"{path}: not exactly one top module")
+    top, module = tops[0]
+    pins: Dict[Tuple[str, str], list] = {}
+    for net in module["netnames"].values():
+        parts = str(net.get("attributes", {}).get("hdlname", "")).split(" ")
+        if len(parts) == 2 and all(parts):
+            if tuple(parts) in pins:
+                raise ValueError(f"{path}: repeated instance pin {parts}")
+            pins[tuple(parts)] = list(net["bits"])
+    readers, drivers, read_arcs = defaultdict(set), defaultdict(set), defaultdict(set)
+    for name, cell in module["cells"].items():
+        owner = netlist_instance(name)
+        owner = owner if owner != name else None
+        for port, bits in cell["connections"].items():
+            direction = cell["port_directions"][port]
+            for bit in bits:
+                if type(bit) is int:
+                    (readers if direction == "input" else drivers)[bit].add(owner)
+                    if direction == "input":
+                        select = tuple(cell["connections"].get("S", ())) if cell["type"] == "$_MUX_" else ()
+                        read_arcs[owner, bit].add((port, select))
+    masters = {name: cell["attributes"]["module"] for name, cell in module["cells"].items()
+               if cell["type"] == "$scopeinfo" and cell.get("attributes", {}).get("module")}
+    return {"path": path, "top": top, "ports": module["ports"], "pins": pins, "masters": masters,
+            "nets": {name: net["bits"] for name, net in module["netnames"].items()},
+            "readers": dict(readers), "drivers": dict(drivers), "read_arcs": dict(read_arcs),
+            "port_bits": {bit for port in module["ports"].values() for bit in port["bits"]}}
+
+
+def _graph(path: str) -> Dict[str, object]:
+    stat = Path(path).stat()
+    return _graph_at(str(path), (stat.st_mtime_ns, stat.st_size))
+
+
+def _pin_bit(graph, instance: str, pin: str):
+    bits = graph["pins"].get((instance, pin))
+    return bits[0] if bits and len(bits) == 1 and type(bits[0]) is int else None
+
+
+def _graph_readers(graph, bit: int, first: str) -> Optional[set]:
+    """Instance pins of other cells on `bit`, or None when a reader is unexplained."""
+    found = {key for key, bits in graph["pins"].items() if bits == [bit] and key[0] != first}
+    owners = graph["readers"].get(bit, set()) - {first}
+    if bit in graph["port_bits"] or any(o is None or all(i != o for i, _ in found) for o in owners):
+        return None
+    return found
+
+
+def _without(text: str, connections: set) -> str:
+    """The netlist with the given (instance, pin) connections left open."""
+    def instance(m):
+        drop = {pin for name, pin in connections if name == _plain(m[2])}
+        if not drop:
+            return m[0]
+        body = _CONN_RE.sub(lambda c: f".{c[1]} ()" if _plain(c[1]) in drop else c[0], m[3])
+        return m[0][:m.start(3) - m.start(0)] + body + m[0][m.end(3) - m.start(0):]
+    return _INSTANCE_RE.sub(instance, text)
+
+
+def _overlay_bind(record, mode, graphs, netlist_text, netlist_path, models) -> Optional[dict]:
+    """Bind one record BASE left unbound, setting aside the instance pins that
+    Step 67's two Yosys graphs show read a net only with the mode pin untied."""
+    from _specrtl_common import _PORT_DECL
+    from sdf_gate_sim import strip_comments
+
+    chip = "stage1_data_pin" in record
+    source = strip_comments(netlist_text) if chip else netlist_text
+    cells = _instances(source)
+    first, port = record["gls_instance"], record["port"]
+    second = (record.get("stage2_instances") or record["stage2_cells"])[0]
+    pins = cells.get(first)
+    if not pins or second not in cells:
+        return None
+    # The data pin BASE would bind on the simulated netlist as it is.
+    if chip:
+        declarations = list(_PORT_DECL.finditer(source))
+        ports = {name.strip() for declaration in declarations for name in declaration[3].split(",")}
+        data = record["stage1_data_pin"]
+        if data != data_pin(source, first, port, tied=_tie_off_nets(source, ports, models)):
+            return None
+    else:
+        data = data_pin(netlist_text, first, port)
+        if not data:
+            return None
+    # The two graphs: the untied one and the one with the mode pin at its documented value.
+    held = [g for g in graphs if all((first, pin) in g["pins"] for pin in pins if pins[pin] not in _SUPPLIES)]
+    untied = [g for g in held if g["ports"].get(mode["pin"], {}).get("direction") == "input"
+              and len(g["ports"][mode["pin"]]["bits"]) == 1 and type(g["ports"][mode["pin"]]["bits"][0]) is int]
+    tied = [g for g in held if g["ports"].get(mode["pin"], {}).get("bits") == [str(mode["value"])]]
+    if (len(untied) != 1 or len(tied) != 1 or untied[0]["top"] != tied[0]["top"]
+            or not re.search(rf"\bmodule\s+{re.escape(untied[0]['top'])}\b", source)):
+        return None
+    untied, tied = untied[0], tied[0]
+    outputs = {g["path"]: [pin for pin in pins if pin != data and pins[pin] not in _SUPPLIES
+                           and (bit := _pin_bit(g, first, pin)) is not None and first in g["drivers"].get(bit, ())]
+               for g in (untied, tied)}
+    if len(outputs[untied["path"]]) != 1 or outputs[untied["path"]] != outputs[tied["path"]]:
+        return None
+    output = outputs[untied["path"]][0]
+    net, bit, functional_bit = pins[output], _pin_bit(untied, first, output), _pin_bit(tied, first, output)
+    untied_readers, tied_readers = _graph_readers(untied, bit, first), _graph_readers(tied, functional_bit, first)
+    simulated = {(name, pin) for name, conns in cells.items() if name != first
+                 for pin, value in conns.items() if value == net}
+    if untied_readers is None or untied_readers != tied_readers or simulated != untied_readers:
+        return None
+    set_aside = {(name, pin) for name, pin in untied_readers
+                 if name in untied["readers"].get(bit, ()) and name not in tied["readers"].get(functional_bit, ())}
+    # The first stage's own inputs that only the untied graph reads (its scan-in).
+    for pin in pins:
+        if pin in (data, output) or pins[pin] in _SUPPLIES:
+            continue
+        bits = untied["pins"][(first, pin)], tied["pins"][(first, pin)]
+        if any(len(b) != 1 for b in bits):
+            return None
+        if (type(bits[0][0]) is int and first in untied["readers"].get(bits[0][0], ())
+                and first not in tied["readers"].get(bits[1][0], ())):
+            set_aside.add((first, pin))
+    if not set_aside:
+        return None
+    # The cut must describe the simulated cells, not a same-named scan
+    # successor with different semantics or a pair with a different clock.
+    masters = {_plain(m[2]): m[1] for m in _INSTANCE_RE.finditer(source)}
+    affected = {first, second} | {name for name, _ in set_aside}
+    if any(g["masters"].get(name) != masters[name] for g in (untied, tied) for name in affected):
+        return None
+    for name in (first, second):
+        if any(untied["nets"].get(non_supply_net) != untied["pins"].get((name, pin), ())
+               for pin, non_supply_net in cells[name].items() if non_supply_net not in _SUPPLIES):
+            return None
+    # A missing functional reader alone does not prove that its input was
+    # disabled by the scan mode. Confirm how the original graph reads it.
+    select = tuple(untied["ports"][mode["pin"]]["bits"])
+    inactive_input = "B" if mode["value"] == 0 else "A"
+    # Check the select connection for each affected mux against the netlist
+    # being simulated. A stale graph can have the same Q-reader roster.
+    for name in {name for name, _ in set_aside}:
+        # A missing reader does not prove that its scan mux was folded if
+        # the functional graph also lost that instance's output driver.
+        driven_pins = {
+            pin for pin in cells[name]
+            if name in untied["drivers"].get(_pin_bit(untied, name, pin), ())
+        }
+        if not driven_pins or any(
+            name not in tied["drivers"].get(_pin_bit(tied, name, pin), ())
+            for pin in driven_pins
+        ):
+            return None
+        select_pins = [pin for pin in cells[name] if (_pin_bit(untied, name, pin),) == select]
+        if not select_pins or any(
+            untied["nets"].get(cells[name][pin]) != list(select) for pin in select_pins
+        ):
+            return None
+    for name, pin in set_aside:
+        raw_bit = _pin_bit(untied, name, pin)
+        expected_port = "S" if (raw_bit,) == select else inactive_input
+        if untied["read_arcs"].get((name, raw_bit)) != {(expected_port, select)}:
+            return None
+    original = {k: v for k, v in record.items() if k not in ("gls_instance", "gls_data_pin")}
+    trial = _bind_base({"records": [original]}, _without(source, set_aside), netlist_path, models)
+    if [r["gls_data_pin"] for r in trial["records"]] != [data]:
+        return None
+    return {**trial["records"][0],
+            "gls_functional_mode": {"pin": mode["pin"], "value": mode["value"],
+                                    "untied_graph": untied["path"], "functional_graph": tied["path"],
+                                    "set_aside": [f"{name}.{pin}" for name, pin in sorted(set_aside)]}}
+
+
+def _bind_base(selection: Dict[str, object], netlist_text: str, netlist_path: Optional[Path],
+               models=()) -> Dict[str, object]:
     """Bind each record to the simulated netlist; unbound records are not exempted."""
     from _specrtl_common import _PORT_DECL
     from sdf_gate_sim import strip_comments
@@ -384,7 +613,8 @@ def write_list(records: List[dict], tb_module: str, dut_instance: str, path: Pat
 def observe(transcript: str, selection: Dict[str, object], names: List[str],
             list_path: Optional[Path]) -> Dict[str, object]:
     """What the simulator applied and what the relieved first stages saw."""
-    info = _INFO_RE.findall(transcript)
+    acknowledgements = re.findall(rf"^{re.escape(_INFO_PREFIX)}[^\n]*", transcript, re.M)
+    info = _INFO_RE.fullmatch(acknowledgements[0]) if len(acknowledgements) == 1 else None
     row = {"convention": CONVENTION, "label": label(),
            "cdc_result": selection.get("cdc_result"), "cdc_report": selection.get("cdc_report"),
            "cdc_netlist": selection.get("cdc_netlist"), "gls_netlist": selection.get("gls_netlist"),
@@ -393,11 +623,14 @@ def observe(transcript: str, selection: Dict[str, object], names: List[str],
            "unbound": selection.get("unbound", []), "list": str(list_path) if list_path else None}
     if not names:
         row.update(applied=False, reason=selection.get("reason"))
-    elif not info:
+    elif not acknowledgements:
         row.update(applied=False, reason="the simulator does not support -tchk-notifier-off; "
                                          "every notifier stayed in force")
+    elif (not info or info[4] != str(list_path)
+          or not int(info[1]) >= int(info[2]) == int(info[3]) == len(names)):
+        row.update(applied=False, reason="the simulator did not acknowledge the current first-stage list")
     else:
-        checks, done, listed, _file = info[-1]
+        checks, done, listed, _file = info.groups()
         # The native marker is emitted only after vvp binds the list's data pin
         # to a standalone setup/hold check. Match the same bound scope here.
         bound = {name.strip(): record["gls_data_pin"]
@@ -420,11 +653,26 @@ def row_disclosure(native_steps: List[dict]) -> Tuple[Dict[str, int], str]:
     flops = sorted({f"{i['cdc_record']['gls_instance']} {i['data_pin']}" for row in applied for i in row["instances"]})
     count = sum(row["first_stage_violations"] for row in applied)
     kinds = sorted({k for row in applied for k in row["first_stage_violation_kinds"]})
+    # Set-aside pins of two kinds: the first stage's own scan inputs, and scan inputs of other
+    # cells that read its output. A pin can be both (one stage's own SI reading another's Q).
+    own, readers = set(), set()
+    for row in applied:
+        for i in row["instances"]:
+            for pin in (i["cdc_record"].get("gls_functional_mode") or {}).get("set_aside", []):
+                (own if pin.rsplit(".", 1)[0] == i["cdc_record"]["gls_instance"] else readers).add(pin)
+    own, readers = sorted(own), sorted(readers)
     metrics = {"synchroniser_first_stage_relieved_flops": len(flops),
                "synchroniser_first_stage_violations": count}
+    if own:
+        metrics["synchroniser_first_stage_own_scan_pins_set_aside"] = len(own)
+    if readers:
+        metrics["synchroniser_first_stage_scan_readers_set_aside"] = len(readers)
     detail = (f"Convention {applied[0]['label']} ({CONVENTION}) applied in {len(applied)} run(s): D-pin "
               f"$setup/$hold notifiers off on {len(flops)} CDC-qualified first-stage flop(s) "
               f"[{'; '.join(flops)}] from {applied[0]['cdc_report']}; {count} timing-check violation(s) "
-              f"observed on them ({', '.join(kinds) or 'none'}). Their recovery/removal/width/period checks "
-              "and all other flops keep their notifiers. ")
+              f"observed on them ({', '.join(kinds) or 'none'}). "
+              + (f"Set aside for binding in the adopted functional mode: {len(own)} own scan-only input pin(s) of "
+                 f"the first stages [{'; '.join(own)}] and {len(readers)} scan-only reader pin(s) of their outputs "
+                 f"[{'; '.join(readers)}]. " if own or readers else "")
+              + "Their recovery/removal/width/period checks and all other flops keep their notifiers. ")
     return metrics, detail

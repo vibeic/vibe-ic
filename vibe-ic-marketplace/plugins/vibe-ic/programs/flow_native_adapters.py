@@ -441,7 +441,9 @@ def cdc(project, directory, tool, commands, *, state=None, config=None, chip_l9=
 
     port, level, _ = mode
     overlay["detail"] += f" Functional-mode analysis used with {port} = {level}."
-    overlay["reports"][:0] = [record["log"] for record in commands.records]
+    # Both analyses' pin-level graphs (untied, tied) are evidence for the GLS binder.
+    overlay["reports"][:0] = [*(record["log"] for record in commands.records),
+                              str(raw), str(overlay_directory / "graph_functional_pins.json")]
     overlay["tool_seconds"] += base["tool_seconds"]
     return overlay
 

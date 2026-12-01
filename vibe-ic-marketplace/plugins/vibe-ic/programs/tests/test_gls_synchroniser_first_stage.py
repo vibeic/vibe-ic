@@ -394,7 +394,7 @@ def test_observation_and_row_disclosure(tmp_path):
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
     names = ["tb.dut._2138_"]
     transcript = (
-        "TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from l.txt\n"
+        f"TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from {tmp_path / 'l.txt'}\n"
         "Timing violation: $setup at 301.5 (module units), interval=0.236 limit=0.291, m.v:9712, "
         "scope=tb.dut._2138_ (notifier off)\n"
         "Timing violation: $recovery at 340.7 (module units), interval=0.05 limit=0.2, m.v:9716, scope=tb.dut._2138_\n")
@@ -412,13 +412,23 @@ def test_observation_and_row_disclosure(tmp_path):
                              "scope=tb.dut._2138_\n", selection, names, tmp_path / "l.txt")
     assert old["applied"] is False and "does not support" in old["reason"]
     assert convention.row_disclosure([{"synchroniser_first_stage": old}]) == ({}, "")
+    assert "set aside" not in detail
+    scan_row = {**row, "instances": [{**row["instances"][0], "cdc_record": {
+        **row["instances"][0]["cdc_record"],
+        "gls_functional_mode": {"pin": "scan_enable", "value": 0, "set_aside": ["_2138_.SE", "_2139_.SI"]}}}]}
+    scan_metrics, scan_detail = convention.row_disclosure([{"synchroniser_first_stage": scan_row},
+                                                           {"synchroniser_first_stage": scan_row}])
+    assert scan_metrics["synchroniser_first_stage_own_scan_pins_set_aside"] == 1
+    assert scan_metrics["synchroniser_first_stage_scan_readers_set_aside"] == 1
+    assert "1 own scan-only input pin(s) of the first stages [_2138_.SE]" in scan_detail
+    assert "1 scan-only reader pin(s) of their outputs [_2139_.SI]" in scan_detail
 
 
 def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     _cdc_row(tmp_path, "PASS", {"traversal_complete": True, "synchronisers": [RECORD]})
     selection = convention.bind(convention.qualified_first_stages(tmp_path), GATES, None)
     scope = "tb.dut._2138_"
-    info = "TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from l.txt\n"
+    info = f"TCHK INFO: notifier off for 4 $setup/$hold check(s) in 1 of 1 listed instance(s) from {tmp_path / 'l.txt'}\n"
     prefix = "Timing violation: $hold at 1 (module units), interval=0.1 limit=0.2, cell.v:7, "
     accepted = prefix + f"scope={scope} (notifier off)\n"
     transcript = (
@@ -431,6 +441,20 @@ def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):
     row = convention.observe(transcript, selection, [scope], tmp_path / "l.txt")
     assert transcript.count(convention.VIOLATION_PREFIX) == 6
     assert row["first_stage_violations"] == 3
+
+
+@pytest.mark.parametrize("checks, applied", [(4, 1), (1, 2)], ids=["short", "inconsistent"])
+def test_incomplete_notifier_acknowledgement_keeps_finding(tmp_path, checks, applied):
+    names = ["tb.dut.first_a", "tb.dut.first_b"]
+    listing = tmp_path / "first_stages.txt"
+    transcript = (
+        f"TCHK INFO: notifier off for {checks} $setup/$hold check(s) in {applied} "
+        f"of 2 listed instance(s) from {listing}\n"
+        "Timing violation: $setup at 1 (module units), interval=0 limit=1, "
+        "cell.v:7, scope=tb.dut.first_a (notifier off)\n"
+    )
+    row = convention.observe(transcript, {"records": [{"gls_data_pin": "D"} for _ in names]}, names, listing)
+    assert transcript.count(convention.VIOLATION_PREFIX) - row.get("first_stage_violations", 0) == 1
 
 
 @pytest.mark.parametrize("port, declaration, reader", [
