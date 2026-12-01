@@ -187,13 +187,40 @@ def test_shipped_replay_preserves_native_timing_violation(tmp_path, monkeypatch,
     assert _final(monkeypatch, out, errors=None)["metrics"]["final_pattern_good_machine_errors"] == 1
 
 
+@pytest.mark.parametrize("model_name", ["cells.v", "cell:rev.v"])
+@pytest.mark.parametrize("compile_stdout", ["", "compiler note", "compiler progress\r"])
+@pytest.mark.parametrize("timing_violation", [False, True])
+def test_shipped_replay_retains_compiler_skips_without_split_checks(
+    tmp_path, monkeypatch, model_name, compile_stdout, timing_violation,
+):
+    warning = (f"{tmp_path / model_name}:5: warning: $setuphold timestamp/timecheck conditions "
+               "are not currently supported; skipping this timing check.\n")
+    transcript = "REPLAY_RESULT checks=2 mismatches=0\n"
+    if timing_violation:
+        transcript += "Timing violation: bench.dut.u $setup at 1000\n"
+    rows, out = _run_shipped_replay(
+        tmp_path, monkeypatch, ["1", "0"], transcript,
+        compile_stdout=compile_stdout, compile_stderr=warning,
+    )
+    assert [row["status"] for row in rows] == ["FAIL" if timing_violation else "NOT_MEASURED"]
+    assert rows[0]["skipped_conditioned_timing_checks"] == {
+        "warnings": 1, "declarations": [f"{tmp_path / model_name}:5 $setuphold"],
+    }
+    final = _final(monkeypatch, out, errors=0)
+    if timing_violation:
+        assert final["metrics"]["final_pattern_good_machine_errors"] == 1
+    else:
+        assert "final_pattern_good_machine_errors" not in final["metrics"]
+
+
 def test_shipped_replay_reports_missing_corner_under_the_pattern_name(tmp_path, monkeypatch):
     rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"], "", damaged="missing-sdf")
     assert [(row["case"], row["status"]) for row in rows] == [("t", "NOT_MEASURED")]
     assert out["status"] == "NOT_MEASURED"
 
 
-def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None):
+def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None,
+                        compile_stdout="", compile_stderr=""):
     import json as _json
     import types
     import flow_native_adapters
@@ -203,6 +230,8 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
             pass
 
         def run(self, cmd, cwd=None):
+            if cmd[0] == "iverilog":
+                return types.SimpleNamespace(returncode=0, stdout=compile_stdout, stderr=compile_stderr)
             out = f"SDF INFO: x.sdf:1: Putting delay: 1.000000 for index 0\n{transcript}\n"
             return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
 

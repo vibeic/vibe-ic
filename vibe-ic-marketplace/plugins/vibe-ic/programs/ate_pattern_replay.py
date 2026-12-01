@@ -180,7 +180,9 @@ def run(project, directory, *, state, config, route=None) -> dict:
     SDF delay, no result line) or compared no output bit there."""
     import sdf_gate_sim as native
     from flow_native_adapters import Commands, container_cpus
-    from flow_native_verification import hierarchy_netlist, skipped_conditioned_timing_checks
+    from flow_native_verification import (
+        _skipped_timing_check_note, hierarchy_netlist, skipped_conditioned_timing_checks,
+    )
     from concurrent.futures import ThreadPoolExecutor
 
     project, directory = Path(project), Path(directory) / "shipped_patterns"
@@ -292,7 +294,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
                          "log": str(work / "command_1.log")})
             continue
         expect_width = sum(column["width"] for column in header["columns"].get("expect") or [])
-        skipped = skipped_conditioned_timing_checks(built.stdout + built.stderr)
+        skipped = skipped_conditioned_timing_checks(f"{built.stdout}\n{built.stderr}")
         prepared.append((case, pattern, work, expected_checks, expect_width, skipped))
 
     def simulate(item):
@@ -336,11 +338,13 @@ def run(project, directory, *, state, config, route=None) -> dict:
         violations = sum(line.startswith("Timing violation:") for line in lines)
         native.record_split_timing_violations(row, transcript, mtm, split_checks)
         annotation_issue = ""
+        if skipped:
+            row["skipped_conditioned_timing_checks"] = skipped
         if split_checks:
-            if skipped:
-                row["skipped_conditioned_timing_checks"] = skipped
             annotation_issue = native.sdf_split_annotation_issue(
                 sdf, mtm, transcript, split_checks, binding, skipped=skipped["warnings"] if skipped else 0, row=row)
+        elif skipped:
+            annotation_issue = _skipped_timing_check_note([row]).strip()
         observed = max(mismatches if valid_count else 0, int(bool(first_mismatches)))
         if violations or (applied and not errors and expected_checks and observed):
             row.update(status="FAIL", checks=max(checks if valid_count else 0, observed),
