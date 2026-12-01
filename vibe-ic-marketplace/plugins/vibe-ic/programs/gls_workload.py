@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
 
@@ -213,9 +214,25 @@ def run(project, directory, tool, commands, *, state, config):
             timing = [*benches, *produced]
         if chip:
             timing = list(dict.fromkeys([*benches, *timing]))
-        replayed = list(timing)
     except (OSError, ValueError, KeyError) as exc:
         return commands.result(reports=reports, detail=str(exc))
+    # A bounded run of named cases (VIBEIC_GLS_CASES, bench file names): the
+    # same formal path on fewer cases. Every case left out is NOT_MEASURED.
+    named = os.environ.get('VIBEIC_GLS_CASES')
+    subset_left_out = []
+    if named is not None:
+        names = {name.strip() for name in named.split(',') if name.strip()}
+        suite = list(dict.fromkeys([*benches, *timing]))
+        unknown = sorted(names - {bench.name for bench in suite})
+        timing = [bench for bench in timing if bench.name in names]
+        if unknown or not timing:
+            return commands.result(reports=reports, detail=(
+                f'VIBEIC_GLS_CASES={named!r} must name SDF-replayed cases of this suite'
+                + (f'; unknown: {", ".join(unknown)}' if unknown else '') + '. Suite: '
+                + ', '.join(bench.name for bench in suite) + '.'))
+        benches = [bench for bench in benches if bench.name in names]
+        subset_left_out = [bench for bench in suite if bench.name not in names]
+    replayed = list(timing)
     base = {key: value for key, value in tool.items() if key != 'functional_simulator'}
     timing_dir = directory / 'timing'
     timing_dir.mkdir(exist_ok=True)
@@ -232,7 +249,7 @@ def run(project, directory, tool, commands, *, state, config):
                 'ran': False, 'exit_code': None, 'status': 'NOT_MEASURED',
                 'detail': 'Not launched after the native timing arm failed; full functional coverage is unmeasured.'}
                 for bench in benches]})
-    else:
+    elif benches:
         functional_dir = directory / 'functional'
         functional_dir.mkdir(exist_ok=True)
         functional = gls(project, functional_dir,
@@ -259,9 +276,14 @@ def run(project, directory, tool, commands, *, state, config):
                                                    'status': 'NOT_MEASURED', 'detail': result.get('detail', '')}])
         reports.extend(result['reports'])
         commands.seconds += result['tool_seconds']
+    rows.extend({'name': 'GLS case subset', 'testbench': str(bench), 'ran': False, 'exit_code': None,
+                 'status': 'NOT_MEASURED',
+                 'detail': 'Left out by the named case subset VIBEIC_GLS_CASES; not simulated.'}
+                for bench in subset_left_out)
     summary = directory / 'workload.json'
     summary.write_text(json.dumps({'functional_testbenches': list(map(str, benches)),
         'discovery_left_out': list(map(str, left_out)),
+        'named_case_subset_left_out': list(map(str, subset_left_out)),
         'timing_testbenches': list(map(str, timing)),
         'timing_suite': ('whole routed chip suite' if chip else 'document-declared cases' if declared else
                          'whole suite' + (f' and {len(produced)} produced directed case(s)' if produced else '')),
@@ -304,7 +326,9 @@ def run(project, directory, tool, commands, *, state, config):
            if results[-1].get('pad_models_unsupported') else
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
-        + ' Failure counts cover completed runs only.' + left_out_detail(left_out))
+        + ' Failure counts cover completed runs only.' + left_out_detail(left_out)
+        + (f' Named case subset (VIBEIC_GLS_CASES): {len(subset_left_out)} case(s) left out and NOT_MEASURED: '
+           + ', '.join(bench.name for bench in subset_left_out) + '.' if subset_left_out else ''))
     import gls_synchronizer_convention as first_stage
     relieved, disclosed = first_stage.row_disclosure(rows)
     combined['metrics'].update(relieved)
