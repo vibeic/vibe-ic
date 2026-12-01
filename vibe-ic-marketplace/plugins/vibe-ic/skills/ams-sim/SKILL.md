@@ -248,15 +248,20 @@ separately; a missing answer is reported as missing, never filled in.
 - **Tolerance.** With a source and no tolerance the row stays NOT_MEASURED and
   shows the early-model value, the native value and their difference as
   observed. The tolerance is declared by the design owner with its derivation
-  (an error budget or a downstream requirement) and its date. Never derive it
-  from the measured value, and never borrow a percentage from another check.
+  (an error budget or a downstream requirement), who declared it
+  (`limit_decided_by`) and its date. Never derive it from the measured value, and
+  never borrow a percentage from another check. Each declared point is graded on
+  its own; points with neither a tolerance nor a reason stay one NOT_MEASURED row
+  beside it, so a FAIL shows and a PASS cannot close the check while any remain.
 - **Points the model does not predict** (supply current for a loop model) are
   listed with a reason; do not invent a model value for them. A declaration that
   ends up grading nothing leaves the check NOT_MEASURED.
-A block that truly needs no early model carries an explicit owner declaration
-for that block with reason, decider and date and reads NOT_APPLICABLE; an
-undeclared block is NOT_MEASURED, not exempt, and the exemption is refused when
-the flow holds a model for the block. When the difference is large, split it
+Every native block answers "is there an early model, and if not why". The flow
+answers for a block it holds a model for; every other block answers in its entry
+`blocks.<block>` with `required` true (it has one; its points are then compared)
+or false (it needs none), plus reason, decider and date. Only `required: false`
+reads NOT_APPLICABLE; a block without an answer is NOT_MEASURED by name, never
+exempt, and the exemption is refused when the flow holds a model for the block. When the difference is large, split it
 term by term (quantization, sampled noise, settling and gain, reference, clock)
 and say which terms the run can and cannot show: a noise-free transient shows no
 sampled noise, and a fit that removes gain and offset does not see a linear

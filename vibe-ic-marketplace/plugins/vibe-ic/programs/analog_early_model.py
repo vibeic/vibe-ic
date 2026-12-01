@@ -28,8 +28,9 @@ flow itself computes).
      "reference": "<project-relative JSON>" | {"native_study_field": "<field>"},
      "not_predicted": {block: {name: "<why the model does not predict it>"}},
      "limits": {...}, "units": {...},
-     "limit_basis": "<derivation of the tolerance>", "limit_date": "YYYY-MM-DD",
-     "blocks": {block: {"required": false, "reason": "...", "decided_by": "...",
+     "limit_basis": "<derivation of the tolerance>", "limit_decided_by": "<who declared it>",
+     "limit_date": "YYYY-MM-DD",
+     "blocks": {block: {"required": true | false, "reason": "...", "decided_by": "...",
                         "date": "YYYY-MM-DD"}}}
 
 - A FLOW MODEL VALUE is a value the flow computes from the declared model and the
@@ -43,10 +44,19 @@ flow itself computes).
   every predicted point is NOT_MEASURED and its early-model value, native value
   and their difference are reported as observed.
 - `limits` are graded only for a `predictive` model (the declarer's statement,
-  shown as declared) with `limit_basis` and `limit_date` (recorded, not judged);
-  `not_predicted` points, each with a reason, leave the graded population.
-- `blocks.<block>.required: false` with reason, decider and date: that block reads
-  NOT_APPLICABLE showing them, unless the flow holds a model for it.
+  shown as declared) with `limit_basis`, `limit_decided_by` and `limit_date`
+  (recorded, not judged); `not_predicted` points, each with a reason, leave the
+  graded population. Each declared point is graded on its own; native points with
+  neither a tolerance nor a stated reason are one NOT_MEASURED row beside them
+  (they are never graded, and the check cannot pass while they remain).
+- Every native block answers "is there an early model, and if not why": the flow
+  answers for a block it holds a model for (registered source, declared loop or a
+  marked model value in the run record); every other block answers in its entry
+  `blocks.<block>` = required true (it has one) or false (it needs none), with
+  reason, decider and date. A block without an answer is one NOT_MEASURED row
+  naming it. `required: false` is the only way to NOT_APPLICABLE: that block reads
+  NOT_APPLICABLE showing the reason, decider and date, unless the flow holds a
+  model for it.
 - A PROTECTED block has a registered source or declares a loop in its topology.
   It is never exempted, and when the run record does not hold exactly one marked
   model value for it (none computed, or two that disagree) the comparison is
@@ -68,9 +78,11 @@ DECLARATION = "requirements/base_A6/early_model_correlation.json"
 METRIC = "early_model_correlation"
 ANALOG = "phase3/analog"
 REGISTRATION = "early_model_source.json"
-EXTENDED = {"source", "model_role", "not_predicted", "limit_basis", "limit_date", "blocks", "required", "reason",
-            "decided_by", "date"}
-ALLOWED = {"source", "model_role", "reference", "not_predicted", "limits", "units", "limit_basis", "limit_date", "blocks"}
+EXTENDED = {"source", "model_role", "not_predicted", "limit_basis", "limit_decided_by", "limit_date", "blocks",
+            "required", "reason", "decided_by", "date"}
+ALLOWED = {"source", "model_role", "reference", "not_predicted", "limits", "units", "limit_basis", "limit_decided_by",
+           "limit_date", "blocks"}
+TOLERANCE = ("limit_basis", "limit_decided_by", "limit_date")
 NOT_REQUIRED = {"required", "reason", "decided_by", "date"}
 #: Written by a producer on a study field it computes from the declared model and
 #: the stimulus alone. Only a field carrying it is a model value of the run record.
@@ -111,12 +123,25 @@ def native_points(metrics) -> dict:
     return points
 
 
-def _graded_rows(limits, units, known, known_units, native, declaration, reference_path) -> list[dict]:
-    """Full population, native unit and |native - early model| against the declared limit."""
+def _graded_rows(limits, units, known, known_units, native, declaration, reference_path, per_point=False) -> list[dict]:
+    """Native unit and |native - early model| against the declared limit.
+
+    Legacy form: the declared points must be the full native population, else one
+    NOT_MEASURED row. `per_point` (extended form): each declared point is graded and
+    the points left out are one NOT_MEASURED row beside the graded ones.
+    """
     declared = {(block, name) for block, points in limits.items() for name in points}
     uncovered = sorted(set(native) - declared)
     absent = sorted(declared - set(native))
-    if uncovered or absent:
+    gap = []
+    if (uncovered or absent) and per_point:
+        names = lambda keys: ", ".join(f"{block}.{name}" for block, name in keys)
+        gap = [_not_measured("native points with no declared tolerance and no stated reason are not compared"
+                             + (f": {names(uncovered)}" if uncovered else "")
+                             + (f"; declared points with no native value: {names(absent)}" if absent else ""),
+                             uncovered=[f"{b}.{n}" for b, n in uncovered], absent=[f"{b}.{n}" for b, n in absent])]
+        declared -= set(absent)
+    elif uncovered or absent:
         names = lambda keys: ", ".join(f"{block}.{name}" for block, name in keys)
         return [_not_measured("early-model declaration does not cover the native nominal population"
                               + (f"; native points not declared: {names(uncovered)}" if uncovered else "")
@@ -155,7 +180,7 @@ def _graded_rows(limits, units, known, known_units, native, declaration, referen
             rows.append({**row, "value": delta, "native_value": value, "native_unit": native_unit,
                          "reference_value": expected, "unit": unit, "status": "FAIL" if failed else "PASS",
                          "reason": "|native - early model| compared with the declared correlation limit"})
-    return rows
+    return [*gap, *rows]
 
 
 def _text(value):
@@ -303,20 +328,25 @@ def _extended_rows(project, body, metrics, declaration, registered, flow, protec
             " (a block that needs no early model is declared per block under `blocks`)"
             if NOT_REQUIRED.intersection(unknown) else ""))
     # --- blocks the design owner declares need no early model ---
-    exempt, exempt_rows = set(), []
+    exempt, exempt_rows, answers = set(), [], {}
     blocks = body.get("blocks", {})
     if not isinstance(blocks, dict) or ("blocks" in body and not blocks):
-        return refused("`blocks` must name each block that needs no early model")
+        return refused("`blocks` must name each block that answers whether it has an early model")
     for block, entry in sorted(blocks.items()):
         block = str(block)
-        if not isinstance(entry, dict) or set(entry) != NOT_REQUIRED or entry["required"] is not False:
-            return refused(f"blocks.{block} must be exactly required: false, reason, decided_by and date"
+        if (not isinstance(entry, dict) or set(entry) != NOT_REQUIRED
+                or (entry["required"] is not False and entry["required"] is not True)):
+            return refused(f"blocks.{block} must be exactly required (true or false), reason, decided_by and date"
                            + (f"; keys not accepted: {', '.join(sorted(set(entry) - NOT_REQUIRED))}"
                               if isinstance(entry, dict) and set(entry) - NOT_REQUIRED else ""))
         if not (_text(entry["reason"]) and _text(entry["decided_by"]) and _date(entry["date"])):
             return refused(f"blocks.{block} must state its reason, who decided it and a date (YYYY-MM-DD)")
         if block not in (metrics or {}):
             return refused(f"blocks.{block} is not a block with native nominal measurements")
+        answers[block] = {key: entry[key].strip() if isinstance(entry[key], str) else entry[key]
+                          for key in ("required", "reason", "decided_by", "date")}
+        if entry["required"] is True:
+            continue
         held = ([protected[block]] if block in protected else []) + [
             f"the run record carries the flow's model value {name}" for name in flow_fields.get(block, [])]
         if held:
@@ -334,6 +364,13 @@ def _extended_rows(project, body, metrics, declaration, registered, flow, protec
                                        f"{entry['reason'].strip()} (decided by {entry['decided_by'].strip()}, "
                                        f"{entry['date'].strip()}).")})
     native = {point: rows for point, rows in native.items() if point[0] not in exempt}
+    unanswered = sorted({block for block, _ in native} - set(answers) - set(protected) - set(flow_fields))
+    if unanswered:
+        # A block is never exempted, nor counted as having a model, by saying nothing.
+        exempt_rows.append(_not_measured(
+            f"{where}: no answer whether {', '.join(unanswered)} has an early model; each such block answers in "
+            "blocks.<block> with required (true or false), reason, decided_by and date",
+            unanswered_blocks=unanswered))
     unresolved = unresolved_blocks(protected, flow)
     if unresolved:
         return [*exempt_rows, *refused(UNRESOLVED.format(blocks=", ".join(unresolved)), unresolved_blocks=unresolved)]
@@ -380,13 +417,15 @@ def _extended_rows(project, body, metrics, declaration, registered, flow, protec
             graded = set(_points(limits, lambda edges: True))
             if not isinstance(units, dict):
                 raise ValueError("units must be declared per block")
-            if not (_text(body.get("limit_basis")) and _date(body.get("limit_date"))):
-                raise ValueError("a declared tolerance must state its derivation (`limit_basis`) and `limit_date` "
-                                 "(YYYY-MM-DD)")
+            if not (_text(body.get("limit_basis")) and _text(body.get("limit_decided_by"))
+                    and _date(body.get("limit_date"))):
+                raise ValueError("a declared tolerance must state its derivation (`limit_basis`), who declared it "
+                                 "(`limit_decided_by`) and `limit_date` (YYYY-MM-DD)")
         else:
             graded = set()
-            if "units" in body or "limit_basis" in body or "limit_date" in body:
-                raise ValueError("units, limit_basis and limit_date describe `limits`; none are declared")
+            if "units" in body or any(key in body for key in TOLERANCE):
+                raise ValueError("units, limit_basis, limit_decided_by and limit_date describe `limits`; "
+                                 "none are declared")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return refused(f"unreadable: {exc}")
     held = sorted(set(skipped) & (set(flow_known) | flow_seen))
@@ -398,6 +437,7 @@ def _extended_rows(project, body, metrics, declaration, registered, flow, protec
         return refused("not_predicted names points the model predicts or the limits grade: " + _names(both))
     flow_blocks = sorted({block for block, _ in flow_known} | set(registered))
     described = {"declaration": str(declaration),
+                 **({"block_answers": answers} if answers else {}),
                  "not_predicted": {f"{block}.{name}": reason for (block, name), reason in sorted(skipped.items())},
                  **({"model_source": source, "model_role": role, "model_role_basis": "as declared",
                      "reference_source": str(reference_path)} if source is not None else {}),
@@ -414,9 +454,8 @@ def _extended_rows(project, body, metrics, declaration, registered, flow, protec
     if limits is not None and (source is None or role == "predictive"):
         population = {point: rows for point, rows in native.items() if point not in skipped}
         rows = _graded_rows(limits, units, _nested(known), _nested(known_units), population, declaration,
-                            reference_path or "flow model values of the run record")
-        return [*exempt_rows, *({**described, "limit_basis": body["limit_basis"],
-                                 "limit_date": body["limit_date"], **row} for row in rows)]
+                            reference_path or "flow model values of the run record", per_point=True)
+        return [*exempt_rows, *({**described, **{key: body[key] for key in TOLERANCE}, **row} for row in rows)]
     return [*exempt_rows, *_open_rows(known, known_units, native, skipped, registered, flow_known, described,
                                       source, role, graded)]
 
