@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 751
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 751)
+- **Total programs (excluding helpers / shims):** 752
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 752)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 750 |
+| `any` | 751 |
 
 ## Alphabetical listing
 
@@ -734,6 +734,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tb_toplevel_alias` | any | — | expose an input-declared module name through an alias. |
 | `tb_vcs_only_construct_detect` | any | — | identify simulator feature gaps. |
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
+| `tdf_logic_sim` | any | — | Zero-delay LOC stem fault simulation on a scalarized Yosys cut core. |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
 | `thermal_elmer` | any | — | Native Elmer steady-state heat solve for an explicitly declared die/package boundary. |
 | `thermal_original_limits` | any | — | Read quantity-specific thermal bounds from L-docs and the selected PDK. |
@@ -803,7 +804,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (750 programs)
+### `any` (751 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1513,6 +1514,7 @@ _(no programs in this group)_
 - `tb_toplevel_alias` — expose an input-declared module name through an alias.
 - `tb_vcs_only_construct_detect` — identify simulator feature gaps.
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
+- `tdf_logic_sim` — Zero-delay LOC stem fault simulation on a scalarized Yosys cut core.
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
 - `thermal_elmer` — Native Elmer steady-state heat solve for an explicitly declared die/package boundary.
 - `thermal_original_limits` — Read quantity-specific thermal bounds from L-docs and the selected PDK.

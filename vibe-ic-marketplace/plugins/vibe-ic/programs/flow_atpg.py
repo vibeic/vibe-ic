@@ -424,7 +424,7 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     return selected
 
 
-def transition(project, directory, *, state, config, canonical_report=True):
+def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
@@ -445,6 +445,10 @@ def transition(project, directory, *, state, config, canonical_report=True):
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
         "--cut-netlist", relative(directory / "cut_netlist.v"),
         "--max-faults", "0", "--observe-only", "--json", report]
+    if fault_dropping:
+        # Only Step 73's pattern generation passes this (_native_small_delay, metrics discarded);
+        # rows judged on this logic coverage (Step 40) never do: dropped faults are simulated, not proven.
+        argv.append("--fault-dropping")
     for library in libraries:
         argv += ["--liberty", library]
     try:
@@ -661,7 +665,7 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config, state=None, sta_screen=False):
+def small_delay(project, directory, *, config, state=None, sta_screen=False, fault_dropping=False):
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
@@ -700,7 +704,8 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False):
               f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
                                                               margin_ns=float(data.get("margin_ns") or 0),
-                                                              **({"sta_screen": True} if sta_screen else {}))
+                                                              **({"sta_screen": True} if sta_screen else {}),
+                                                              **({"fault_dropping": True} if fault_dropping else {}))
     native["sdd_native_small_delay_source"] = origin
     native_detail = f"Small-delay size {data.get('margin_ns')} ns from the {origin}. " + native_detail
     metrics.update(native)
@@ -718,7 +723,7 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False):
             "detail": native_detail + " " + estimate}
 
 
-def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False):
+def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False, fault_dropping=False):
     """Native SDD fault coverage: transition patterns generated on this implementation, written as
     the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
     delay of the disclosed margin at every transition fault site of the chip pins."""
@@ -736,7 +741,8 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     folder = Path(directory) / "transition"
     try:
         (folder / "atpg").mkdir(parents=True)
-        generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False)
+        generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
+                                **({"fault_dropping": True} if fault_dropping else {}))
         failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
         report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
         if failed or report.get("verdict") != "PASS":
