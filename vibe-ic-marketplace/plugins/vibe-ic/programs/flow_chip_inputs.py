@@ -585,6 +585,20 @@ def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
         ordered[side] = merged
 
 
+def ring_track_status(plan: dict, gap: str | None) -> dict:
+    """The ring-track fact the chip preparation persists for one supply plan."""
+    if "ring_track_joins" in plan:
+        return {"status": "MEASURED", "joins": plan["ring_track_joins"],
+                "split": plan.get("ring_rails_split", []),
+                "measurement": plan.get("ring_track_measurement", {})}
+    if "core_rails_on_ring" not in plan:
+        return {"status": "NOT_APPLICABLE",
+                "reason": "same-domain IO library: no multi-rail ring tracks to join"}
+    return {"status": "NOT_MEASURED",
+            "ring_tracks_not_measured": plan.get("ring_tracks_not_measured") or gap
+            or "ring tracks not measured"}
+
+
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -610,6 +624,16 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     power = str((native.get("VDD_NETS") or [_required(native, "VDD_PIN")])[0])
     ground = str((native.get("GND_NETS") or [_required(native, "GND_PIN")])[0])
     core_libs = _paths(_required(native, "LIB"))
+    # Ring tracks of a multi-rail ring are measured in PDK GDS metal so a PDK
+    # supply cell can join a separate track to the bond. Without the IO GDS,
+    # layer map or tech LEF nothing is measured: recorded NOT_MEASURED
+    # (`ring_tracks`), and main's plan stands.
+    track_measure, track_gap = electrical.ring_track_measurer(
+        gds_paths=_paths(native.get("PAD_GDS")),
+        layer_map=electrical.klayout_layer_map(native, library["root"], library["pdk"]),
+        tech_lefs=library.get("tech_lefs") or [], fillers=list(native.get("PAD_FILLERS") or []),
+        sizes=library["sizes"], pin_ports=library.get("pin_ports") or {}, pin_roles=library["roles"])
+
     def resolve(connectors=()):
         def io_libraries():
             from libparse import LibertyParser
@@ -633,7 +657,10 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             core_library=core_library,
             ring_implementation={"connector_masters": list(connectors)},
             verilog_models=library["verilog"], verilog_defines=defines,
-            verilog_include_dirs=include_dirs)
+            verilog_include_dirs=include_dirs,
+            ring_track_joins=track_measure,
+            ring_members=sorted({str(entry["master"]) for entry in chosen.values()}),
+            ring_fillers=list(native.get("PAD_FILLERS") or []))
 
     _, defines, include_dirs = electrical.io_model_context(native)
     pair, plan, _ = resolve()
@@ -651,6 +678,27 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
+    # A joiner without Liberty reaches synthesis only as its PDK Verilog black
+    # box. When that box cannot be made, the joiner is dropped: main's plan
+    # stands and the ring tracks are recorded NOT_MEASURED.
+    library["joiner_blackbox"] = None
+    unlibertied = sorted({str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
+                          if entry.get("derivation", {}).get("ring_track_join")} - set(library["cells"]))
+    if unlibertied:
+        try:
+            library["joiner_blackbox"] = electrical.liberty_less_blackbox(
+                unlibertied, library["verilog"],
+                Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
+                defines=defines, include_dirs=include_dirs)
+        except Exception as exc:  # noqa: BLE001 - the joiner is optional; main's plan is the fallback
+            reason = f"ring tracks not measured: joiner black box failed: {type(exc).__name__}: {exc}"
+
+            def unmeasured(_masters):
+                raise RuntimeError(reason)
+            track_measure = unmeasured
+            pair, plan, _ = resolve(sorted(connectors))
+            plan["ring_tracks_not_measured"] = reason
+    library["ring_tracks"] = ring_track_status(plan, track_gap)
     supplemental = list(plan.get("supplemental_supply_pads") or [])
     connectors = list(plan.get("ring_connectors") or [])
     supply = pair + supplemental + connectors
@@ -1083,6 +1131,12 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
             pg = library["pg_pins"].get(entry["master"], set())
+            if (not pg and entry["master"] not in library.get("cells", {})
+                    and entry.get("derivation", {}).get("ring_track_join")):
+                # No Liberty pg_pin: the LEF's USE POWER/GROUND names the supply
+                # pins; the bond terminal (a chip supply port) stays a regular pin.
+                pg = {pin for pin, (_, use) in library.get("roles", {}).get(entry["master"], {}).items()
+                      if str(use).upper() in {"POWER", "GROUND"} and pairs.get(pin) not in supplies}
             regular = electrical._named_connections(instance, entry["master"],
                 [(pin, net) for pin, net in pairs.items() if pin not in pg], buses)
             power = [f".{pin}({_identifier(net)})" for pin, net in pairs.items() if pin in pg]
@@ -1437,6 +1491,24 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
         key = f"PDN_CORE_{axis}_LAYER"
         if result.get(key) == native.get(f"PDN_{axis}_LAYER"):
             result.pop(key, None)
+    # A ring master no pad Liberty carries (a supply pad proved from the PDK
+    # netlist) reaches synthesis as a port-only model from the PDK Verilog
+    # (a master no model declares is left to synthesis to name).
+    # Only a track joiner this plan added can be a ring master without Liberty;
+    # its black box was made with the plan (`_ring`).
+    blackbox = None
+    if library.get("joiner_blackbox") is not None:
+        blackbox = destination / "pad-blackbox.v"
+        blackbox.write_text(Path(library["joiner_blackbox"]).read_text())
+    if blackbox is not None:
+        result["EXTRA_VERILOG_MODELS"] = [*(result.get("EXTRA_VERILOG_MODELS") or []), str(blackbox)]
+    # LibreLane places a chip BTerm only for a listed master/pin. A supplemental
+    # track joiner may have a proved bond even when the PDK list omits its master.
+    joiner_terminals = [f"{entry['master']}/{entry['terminal']}" for entry in chosen.values()
+                        if entry.get("derivation", {}).get("ring_track_join")]
+    if joiner_terminals:
+        result["PAD_PLACE_IO_TERMINALS"] = list(dict.fromkeys(
+            [*(native.get("PAD_PLACE_IO_TERMINALS") or []), *joiner_terminals]))
     result.update(DESIGN_NAME=top, VERILOG_FILES=[*core_config["VERILOG_FILES"], str(wrapper)],
                   FP_SIZING="absolute", DIE_AREA=die, CORE_AREA=core,
                   PAD_EDGE_SPACING=native["PAD_EDGE_SPACING"],
@@ -1510,7 +1582,10 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               "seal_footprint": seal_footprint,
               "sizing_runs": runs, "tool_seconds": tool_seconds,
               "program_seconds": time.monotonic() - started - tool_seconds,
+              "ring_tracks": library.get("ring_tracks"),
               "assumptions": [
+                  *([f"NOT_MEASURED: {library['ring_tracks']['ring_tracks_not_measured']}"]
+                    if (library.get("ring_tracks") or {}).get("status") == "NOT_MEASURED" else []),
                   "The explicit IC route delivers a bare die when no package is declared.",
                   "The pad wrapper preserves the elaborated core functional interface.",
                   "Unassigned signal bits use the least populated edge; documented sides take precedence.",
