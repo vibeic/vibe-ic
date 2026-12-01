@@ -333,6 +333,10 @@ def run(project, directory, tool, commands, *, state, config):
     relieved, disclosed = first_stage.row_disclosure(rows)
     combined['metrics'].update(relieved)
     combined['detail'] = disclosed + combined['detail']
+    from sdf_gate_sim import clamped_limit_disclosure
+    clamped, clamped_detail = clamped_limit_disclosure(rows)
+    combined['metrics'].update(clamped)
+    combined['detail'] += clamped_detail
     if any(row.get('reason') == 'gls_timing_checks_skipped' for row in rows):
         combined['detail'] += ' Dynamic timing is NOT_MEASURED: gls_timing_checks_skipped.'
     combined.update(ran=any(row['ran'] for row in rows),
