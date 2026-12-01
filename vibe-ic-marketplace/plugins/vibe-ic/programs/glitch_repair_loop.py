@@ -12,13 +12,20 @@ implementation and checks again; so does the flow:
    re-extracts before STA. Routing DRC, antenna, adopted-netlist equivalence, extraction and the
    check row (setup/hold and glitch) all measure the repaired design.
 3. The loop adopts an improvement only while every previous passing check
-   and every other victim remains at least as good. An upsize that reduces
-   the remaining excess by less than 10% ends upsizing for that victim.
-   Native buffer, spacing, then slower-aggressor trials follow, up to two
-   per method. Every trial runs the original checks on newly extracted RC.
+   and every other victim remains at least as good. Each still-failing victim
+   goes one rank further, as before. When an upsize reduced a victim's excess
+   by less than 10 %, that victim first gets native buffer, spacing, then
+   slower-aggressor trials (up to two per method); when those are used up it
+   is upsized again, so every state the upsize-only search reaches stays
+   reachable. Every trial runs the original checks on newly extracted RC.
+   A pass whose native edit command failed is never adopted.
 4. A rejected trial is discarded by replaying only the accepted edits. The
    ledger retains every measurement and the remaining blockers.
 
+The loop ends: a request is never measured twice; a rank past the strongest
+master gives the adopted design again (no improvement, not adopted); each
+victim has at most six edit trials; a pass served by the deck cache is judged
+once more without it; and the adopted design is regenerated at most once.
 No acceptance limit changes. Each pass is recorded in
 ``reports/glitch_repair/ledger.json`` with its native report beside it.
 """
@@ -40,6 +47,7 @@ CHANGED = "vibeic__glitch_repair__changed"
 GLITCH_METRIC = "glitch__margin_violation__count"
 PASSING = {"PASS", "PASS_WITH_WAIVERS"}
 FALLBACKS = ("buffer", "spacing", "weaken")
+EDIT_ERRORS = "vibeic__glitch_repair__edit_errors"
 
 
 def _read(path: Path) -> dict:
@@ -137,6 +145,7 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "trial": request.get("trial"),
             "final": bool(request.get("final")),
             "changed": (producer.get("native_metrics") or {}).get(CHANGED),
+            "edit_errors": (producer.get("native_metrics") or {}).get(EDIT_ERRORS) or 0,
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
             "excess_v": excess(report),
@@ -157,6 +166,8 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
 def regressions(base: dict, now: dict) -> list[str]:
     """What got worse from the adopted pass to this one, by the flow's own verdicts."""
     found = []
+    if now.get("edit_errors"):
+        found.append(f"{now['edit_errors']} native edit command(s) failed")
     if now["corners"] != base["corners"]:
         found.append("noise corner coverage changed")
     for name, status in base["status"].items():
@@ -185,7 +196,7 @@ def _aggressors(report):
         if path not in parsed:
             try:
                 parsed[path] = glitch.read_spef(path)["nets"]
-            except (OSError, ValueError):
+            except Exception:  # weaken then has no aggressor to try; the loop itself goes on
                 parsed[path] = {}
         nets = parsed[path]
         for net in failing:
@@ -196,43 +207,60 @@ def _aggressors(report):
     return {net: sorted(order, key=lambda other: (-order[other], other)) for net, order in coupling.items()}
 
 
-def _next_request(ledger, now):
-    adopted = ledger["passes"][ledger["adopted"]]
-    victims = dict(adopted["victims_requested"])
-    edits = list(adopted["edits"])
-    stopped = ledger.setdefault("upsizing_stopped", {})
-    attempts = ledger.setdefault("fallback_attempts", {})
-    for net in sorted(adopted["excess_v"]):
-        if net not in stopped and not now["trial"]:
-            victims[net] = int(victims.get(net, 0)) + 1
-    if victims != adopted["victims_requested"]:
-        if victims != now["victims_requested"]:
-            return {"victims": victims, **({"edits": edits} if edits else {})}
-        # This batch was rejected. Try a stopped victim on the adopted route
-        # without the rejected ranks.
-        victims = dict(adopted["victims_requested"])
+def _request_key(victims, edits) -> str:
+    return json.dumps({"victims": {net: int(rank) for net, rank in (victims or {}).items() if int(rank) > 0},
+                       "edits": list(edits or [])}, sort_keys=True)
 
+
+def _fallback(ledger, adopted, net, record):
+    """The next native edit for a victim whose upsizing stalled, or None when its methods are used up."""
+    attempts = ledger.setdefault("fallback_attempts", {}).setdefault(net, [])
     timing_passes = all(adopted["checks"].get(CHECK, {}).get(metric) == "PASS" for metric in (
         "vyges__timing__setup__ws", "vyges__timing__hold__ws"))
-    for net in sorted(adopted["excess_v"]):
+    for method in FALLBACKS:
+        matching = [trial for trial in attempts if trial["method"] == method]
+        if len(matching) == 2:
+            continue
+        target = net
+        if method == "weaken":
+            if not timing_passes:
+                continue
+            used = {trial["target"] for trial in matching}
+            target = next((other for other in adopted.get("aggressors", {}).get(net, []) if other not in used), None)
+            if target is None:
+                continue
+        trial = {"victim": net, "method": method, "target": target, "attempt": len(matching) + 1}
+        if record:
+            attempts.append(trial)
+        return trial
+    return None
+
+
+def _next_request(ledger, now):
+    """The next request from the adopted pass, never one already measured.
+
+    Upsizing is main's search: every failing victim one rank above its adopted rank. A victim
+    whose last upsize gained under 10 % is first given its native edits (buffer, spacing, weaken,
+    at most two each); once those are used up it is upsized again, so every state main's loop
+    reaches stays reachable."""
+    adopted = ledger["passes"][ledger["adopted"]]
+    tried = {_request_key(item["victims_requested"], item["edits"]) for item in ledger["passes"]}
+    victims = dict(adopted["victims_requested"])
+    edits = list(adopted["edits"])
+    stopped = ledger.get("upsizing_stopped", {})
+    failing = sorted(adopted["excess_v"])
+    upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
+              if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}
+    if upsize:
+        request = {**victims, **upsize}
+        if _request_key(request, edits) not in tried:
+            return {"victims": request, **({"edits": edits} if edits else {})}
+    for net in failing:
         if net not in stopped:
             continue
-        tried = attempts.setdefault(net, [])
-        for method in FALLBACKS:
-            matching = [trial for trial in tried if trial["method"] == method]
-            if len(matching) == 2:
-                continue
-            target = net
-            if method == "weaken":
-                if not timing_passes:
-                    break
-                used = {trial["target"] for trial in matching}
-                target = next((other for other in adopted.get("aggressors", {}).get(net, []) if other not in used), None)
-                if target is None:
-                    break
-            trial = {"victim": net, "method": method, "target": target, "attempt": len(matching) + 1}
-            tried.append(trial)
-            return {"victims": victims, "edits": [*edits, trial], "trial": trial}
+        while (trial := _fallback(ledger, adopted, net, record=True)) is not None:
+            if _request_key(victims, [*edits, trial]) not in tried:
+                return {"victims": victims, "edits": [*edits, trial], "trial": trial}
     return None
 
 
@@ -259,6 +287,16 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     request = _read(project / REQUEST_REL)
     now = measure(project, results, rows, request)
     if now is None:
+        if ledger["adopted"] is not None and not request.get("final"):
+            # The trial left no measurement (a row failed): regenerate the adopted design.
+            adopted = ledger["passes"][ledger["adopted"]]
+            ledger.setdefault("discarded", []).append({
+                "victims_requested": dict(request.get("victims") or {}), "edits": list(request.get("edits") or []),
+                "trial": request.get("trial"), "decision": "no measurement: regenerate the adopted design"})
+            _write(project / REQUEST_REL, {"victims": adopted["victims_requested"], "final": True,
+                                           **({"edits": adopted["edits"]} if adopted["edits"] else {})})
+            _write(folder / "ledger.json", ledger)
+            return True
         shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
         return False
     if now["cache_hits"] and now["cache_disabled"]:
@@ -319,8 +357,8 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
                     continue
                 current = now["excess_v"].get(net)
                 if current is not None and math.isfinite(previous) and current > 0.9 * previous:
-                    ledger.setdefault("upsizing_stopped", {})[net] = {
-                        "pass": number, "previous_v": previous, "current_v": current}
+                    ledger.setdefault("upsizing_stopped", {}).setdefault(net, {
+                        "pass": number, "previous_v": previous, "current_v": current})
         if improved and not worse:
             ledger["adopted"] = number
             now["aggressors"] = _aggressors(native_report)

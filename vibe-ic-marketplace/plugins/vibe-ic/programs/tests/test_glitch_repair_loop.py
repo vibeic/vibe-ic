@@ -144,8 +144,12 @@ def test_a_small_improvement_stops_upsizing_and_records_two_attempts_per_method(
             actions.append((method, selected["trial"]["target"]))
             assert loop.after_check(tmp_path, measurement(1.496, "rejected"), ROWS)
     assert actions[-2:] == [("weaken", "a"), ("weaken", "b")]
-    assert request(tmp_path) == {"victims": {"n1": 1}, "final": True}
+    # The edits are used up: upsizing resumes one rank above the adopted rank (main's search).
+    assert request(tmp_path) == {"victims": {"n1": 2}}
+    # Past the strongest master the design equals the adopted one: not adopted, nothing left to
+    # try, and with the design unchanged no regeneration pass is run (main's case).
     assert not loop.after_check(tmp_path, measurement(1.495, "upsize"), ROWS)
+    assert request(tmp_path) == {"victims": {"n1": 2}}
     recorded = ledger(tmp_path)
     assert recorded["upsizing_stopped"]["n1"]["previous_v"] == pytest.approx(0.1)
     assert recorded["upsizing_stopped"]["n1"]["current_v"] == pytest.approx(0.095)
@@ -359,3 +363,55 @@ def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
     assert reports[-1].endswith(SHADOW_RCX_ZERO_REPORT)
     measured = loop.measure(tmp_path, {loop.CHECK: {"reports": reports}}, [], {})
     assert measured["excess_v"] == {}
+
+
+def test_upsizing_resumes_after_the_edits_and_reaches_mains_repair(tmp_path):
+    """Review B1 (b1-regress-repro.py): excess by rank r0 .100, r1 .095, r2 .050, r3 none; the edits
+    do not help. Main reaches PASS at rank 3; so must the escalation, after its edit trials."""
+    table = {0: 0.100, 1: 0.095, 2: 0.05, 3: None}
+    sequence = []
+    loop.begin(tmp_path, ROWS)
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        rank, edits = (selected.get("victims") or {}).get("n1", 0), selected.get("edits") or []
+        excess = table[min(rank, 3)]
+        if edits and excess is not None:
+            excess += 0.001
+        cases = [] if excess is None else [("n1", 1.4 + excess)]
+        sequence.append((rank, [edit["method"] for edit in edits]))
+        if not loop.after_check(tmp_path, results(tmp_path, cases, netlist=f"r{rank}e{len(edits)}"), ROWS):
+            break
+    assert sequence[-2:] == [(2, []), (3, [])]
+    recorded = ledger(tmp_path)
+    assert recorded["passes"][recorded["adopted"]]["excess_v"] == {}
+    assert "blockers" not in recorded
+
+
+def test_a_pass_with_a_failed_edit_command_is_never_adopted(tmp_path):
+    """Review B2: a native edit command error is no change for that trial; even if the measurement
+    improved, the pass is rejected and the adopted request is replayed."""
+    loop.begin(tmp_path, ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.5)], netlist="base"), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.495)], netlist="upsize"), ROWS)
+    trial = request(tmp_path)
+    assert trial["trial"]["method"] == "buffer"
+    failed = results(tmp_path, [("n1", 1.45)], netlist="partial")
+    failed[loop.PRODUCER]["native_metrics"][loop.EDIT_ERRORS] = 1
+    assert loop.after_check(tmp_path, failed, ROWS)
+    recorded = ledger(tmp_path)
+    assert recorded["adopted"] == 1
+    assert "native edit command(s) failed" in recorded["passes"][-1]["decision"]
+    assert request(tmp_path)["victims"] == {"n1": 1}
+
+
+def test_a_trial_with_no_measurement_regenerates_the_adopted_design(tmp_path):
+    loop.begin(tmp_path, ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.5)], netlist="base"), ROWS)
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.3)], netlist="upsize"), ROWS)
+    broken = results(tmp_path, [("n1", 1.2)], netlist="broken")
+    broken[loop.CHECK]["reports"] = []
+    assert loop.after_check(tmp_path, broken, ROWS)
+    assert request(tmp_path) == {"victims": {"n1": 1}, "final": True}
+    # The regeneration itself leaves no measurement either: the loop ends.
+    assert not loop.after_check(tmp_path, broken, ROWS)

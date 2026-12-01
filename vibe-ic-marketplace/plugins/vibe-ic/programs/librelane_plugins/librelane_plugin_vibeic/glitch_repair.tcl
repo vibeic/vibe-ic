@@ -169,6 +169,7 @@ foreach {net_name rank} $::env(VIBEIC_GVR_VICTIMS) {
 }
 
 set edited 0
+set edit_errors 0
 set serial 0
 foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
     incr serial
@@ -187,22 +188,31 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
         continue
     }
     set changed 0
-    switch -- $method {
-        buffer { set changed [vic_buffer_victim $net $driver $attempt $serial] }
-        spacing { set changed [vic_space_victim $net $attempt $serial] }
-        weaken {
-            set weaker [vic_drive_masters $driver 0]
-            if {[llength $weaker]} {
-                lassign [lindex $weaker end] area name master
-                $driver swapMaster $master
-                set changed 1
+    # Like the upsize swap above, a native edit command that fails is no change for this trial;
+    # the loop never adopts a pass with an edit error and replays the adopted request instead.
+    if {[catch {
+        switch -- $method {
+            buffer { set changed [vic_buffer_victim $net $driver $attempt $serial] }
+            spacing { set changed [vic_space_victim $net $attempt $serial] }
+            weaken {
+                set weaker [vic_drive_masters $driver 0]
+                if {[llength $weaker]} {
+                    lassign [lindex $weaker end] area name master
+                    $driver swapMaster $master
+                    set changed 1
+                }
             }
         }
+    } err]} {
+        vic_say "GVR_REFUSED $method net=$net_name attempt=$attempt: $err"
+        incr edit_errors
+        set changed 0
     }
     vic_say "GVR_ECO $method net=$net_name attempt=$attempt changed=$changed"
     incr edited $changed
 }
 utl::metric_integer vibeic__glitch_repair__fallback_edits $edited
+utl::metric_integer vibeic__glitch_repair__edit_errors $edit_errors
 if {!$swapped && !$edited} { vic_finish 0 0 $refused }
 if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
     vic_say "GVR_REFUSED: the resized drivers have no legal placement: $err"
