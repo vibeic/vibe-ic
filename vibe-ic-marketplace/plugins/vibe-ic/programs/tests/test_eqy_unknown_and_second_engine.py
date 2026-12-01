@@ -38,6 +38,25 @@ def test_unknown_counts_as_unproved_only_when_every_strategy_completed(tmp_path,
     assert eqy_partitions(scratch(tmp_path, chains))[:2] == expected
 
 
+@pytest.mark.parametrize("chains, expected", [
+    ({"p": [("cec_induction", "PASS"), ("sat", "PASS (cached)"), ("pdr", "PASS (cached)"),
+            ("bitwuzla", "PASS (cached)")]}, ("PASS", 0)),
+    ({"p": [("cec_induction", "UNKNOWN"), ("sat", "FAIL"), ("pdr", "FAIL (cached)"),
+            ("bitwuzla", "FAIL (cached)")]}, ("FAIL", 1)),
+    ({"p": [("cec_induction", "UNKNOWN"), ("sat", "UNKNOWN"), ("pdr", "UNKNOWN"),
+            ("bitwuzla", "UNKNOWN")]}, ("FAIL", 1)),
+    ({"p": [("cec_induction", "UNKNOWN"), ("sat", "UNKNOWN"), ("pdr", None), ("bitwuzla", None)]},
+     ("NOT_MEASURED", None)),
+    ({"x": [("sat", "UNKNOWN"), ("pdr", "UNKNOWN"), ("bitwuzla", "UNKNOWN")],
+      "p": [("cec_induction", "PASS"), ("sat", "PASS (cached)"), ("pdr", "PASS (cached)"),
+            ("bitwuzla", "PASS (cached)")]}, ("FAIL", 1)),
+], ids=["induction-proves", "induction-undecided-sat-disproves", "every-strategy-unknown",
+        "unfinished-after-induction", "skipped-induction-all-unknown"])
+def test_latch_induction_strategy_keeps_native_disproof_and_unproved_count(tmp_path, chains, expected):
+    # EQY makes no folder for a strategy it skips (skip_xbits), so the chain is what ran.
+    assert eqy_partitions(scratch(tmp_path, chains))[:2] == expected
+
+
 def test_sat_solver_timeout_is_not_a_completed_unknown(tmp_path):
     root = scratch(tmp_path, {"p": [("sat", "UNKNOWN")]},
                    {("p", "sat"): "Interrupted SAT solver: TIMEOUT!\n"})
