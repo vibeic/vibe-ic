@@ -1816,7 +1816,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     preparing_parallel = parallel_scan and not fresh and not golden_only
     serial_jobs = jobs - bool(preparing_parallel)
     serial_ranges = []
-    if (sdf and parallel_scan and not fresh and not warm_up and serial_jobs > 1
+    if (parallel_scan and not fresh and not warm_up and serial_jobs > 1
             and facts["preload_cycles"] and all(port["direction"] != "inout" for port in ports)):
         try:
             serial_ranges = _serial_control_ranges(native, parallel_scan["controls"], parallel_scan["shift_value"],
