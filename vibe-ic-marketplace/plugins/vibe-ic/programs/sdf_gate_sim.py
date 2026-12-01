@@ -782,6 +782,8 @@ def build_reused_results_log(meta: Dict[str, object], sim_stdout: str) -> str:
 _L10_FAIL_RE = re.compile(r"(?m)^\s*\[TB\s+(\S+)\]\s+FAIL\b")
 _L10_PASS_RE = re.compile(r"(?m)^\s*\[TB\s+(\S+)\]\s+PASS\b")
 _L10_ORACLE_LINE_RE = re.compile(r"(?m)^[ \t]*ORACLE_TB_DONE\b[^\r\n]*")
+# The oracle benches' own failure line (full_stack_functional_tb reads it the same way).
+_L10_MISMATCH_RE = re.compile(r"(?m)^\s*ORACLE_MISMATCH\b")
 
 
 def parse_l10_case_stdout(text: str, *, case_id: str | None = None) -> Dict[str, object]:
@@ -806,6 +808,9 @@ def parse_l10_case_stdout(text: str, *, case_id: str | None = None) -> Dict[str,
     if _L10_FAIL_RE.search(text or ""):
         return {"verdict": "FAIL", "passed": 0, "total": 1,
                 "marker": "L10_TB_FAIL"}
+    if _L10_MISMATCH_RE.search(text or ""):
+        return {"verdict": "FAIL", "passed": 0, "total": 1,
+                "marker": "ORACLE_MISMATCH"}
     if len(counts) == 1 and summary is not None:
         return summary
     if counts:
