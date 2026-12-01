@@ -2397,13 +2397,13 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     if power_up is not None and not compiled_simulator:
         timed = [row["power_up"] for row in rows if row.get("power_up")]
         from pad_ring_power_up import citation
-        result["detail"] = (f"Power-up phase ({power_up['convention']}): powered netlist; "
+        result["power_up_detail"] = (f"Power-up phase ({power_up['convention']}): powered netlist; "
             f"ground {power_up['ground_ports']} and core supply {power_up['core_supply_ports']} from 0 ns, IO supply "
             f"{power_up['io_supply_ports']} from {sorted({r['io_supply_rise_ns'] for r in timed})} ns "
             f"(model hold {power_up_hold[0]} ns at {power_up_hold[1]} plus the largest SDF delay into "
             f"{len(power_up['pads'])} pads' ENABLE_VDDIO); pads are X until the IO supply is valid. "
-            + citation(power_up) + " "
-            + result["detail"])
+            + citation(power_up) + " ")
+        result["detail"] = result["power_up_detail"] + result["detail"]
         result["metrics"]["power_up_supply_tied_enable_pads"] = len(power_up["pads"])
     result["detail"] += left_out_detail(left_out)
     return result

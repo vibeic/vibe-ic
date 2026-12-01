@@ -294,3 +294,32 @@ def test_citation_names_the_requirement_the_record_and_the_foundry_lines():
                      "record": "work/flow/chip/preparation.json#power_up_sequence"})
     assert entry["requirement"] in text and "preparation.json#power_up_sequence" in text
     assert "user_guide.rst" in text and ":423-424" in text
+
+
+def test_the_row_detail_keeps_the_power_up_phase_of_the_timing_arm(tmp_path, monkeypatch):
+    # The workload combiner writes its own row detail; the timing arm's power-up
+    # phase (and its pad count) must still be named in the row, failing or not.
+    import flow_native_verification
+    import gls_workload
+    from flow_native_adapters import Commands
+
+    bench = tmp_path / 'tb_all.py'
+    bench.write_text('')
+    phase = 'Power-up phase (flow/rtl_conventions.json#pad_ring_supply_tied_enable_power_up): powered netlist; '
+
+    def native(project, directory, tool, commands, *, state, config, first_stage_selection=None):
+        timed = tool.get('simulator') != 'verilator'
+        out = {'metrics': {'gls_failures': 3, 'power_up_supply_tied_enable_pads': 41} if timed else {'gls_failures': 0},
+               'reports': [], 'tool_seconds': 0, 'exit_code': 1 if timed else 0,
+               'native_steps': [{'name': 'GLS', 'ran': True, 'exit_code': 1 if timed else 0,
+                                 'status': 'FAIL' if timed else 'PASS', 'corner': 'nom' if timed else None}]}
+        if timed:
+            out['power_up_detail'] = phase
+        return out
+
+    monkeypatch.setattr(flow_native_verification, 'gls', native)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': [str(bench)]}, Commands(tmp_path),
+                              state={'nl': 'n.v', 'sdf': {'nom': 's.sdf'}}, config={'DESIGN_NAME': 'top'})
+    assert result['detail'].startswith(phase)
+    assert result['metrics']['power_up_supply_tied_enable_pads'] == 41
+    assert result['metrics']['gls_failures'] == 3
