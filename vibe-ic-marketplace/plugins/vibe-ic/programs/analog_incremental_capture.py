@@ -31,6 +31,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _atomic_artefact import write_json
+from analog_early_model import MODEL_REFERENCE_ROLE
 import analog_bound_measurements as bound
 import analog_incremental_decimator as decimator
 import analog_incremental_resolution as resolution
@@ -1300,7 +1301,7 @@ def ideal_quantization_bound(points: list, conversions: dict, length: int, tone_
                 "active_updates": window, "order": order,
                 "textbook_ceiling_bits": math.log2(math.comb(window, order)),
                 "method": "declared_loop_held_input_recurrence_matched_decode_coherent_fit",
-                "role": "architecture quantization reference, not a limit"}
+                "role": MODEL_REFERENCE_ROLE}
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return {"status": "NOT_MEASURED", "detail": "ideal quantization bound unavailable: " + str(exc)}
 

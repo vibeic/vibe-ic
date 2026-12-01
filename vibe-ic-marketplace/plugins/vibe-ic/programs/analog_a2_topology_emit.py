@@ -150,6 +150,7 @@ import analog_ota1_options as _ota1  # noqa: E402
 import analog_ota_bias as _ota_bias  # noqa: E402
 import analog_gate_ties as _ties  # noqa: E402
 import analog_resistor_segments as _segments  # noqa: E402
+import analog_early_model as _early_model  # noqa: E402
 
 PRODUCER = "analog_a2_topology_emit"
 
@@ -8038,6 +8039,7 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
             if stale.is_file() and PRODUCER in stale.read_text(
                     encoding="utf-8", errors="replace"):
                 stale.unlink()
+        _early_model.register_source(bdir, None)
         rec.update(action="gap", emitted=False, status=status,
                    admission_refusals=list(refusals or []),
                    derived_informational=list(informational or []),
@@ -8161,6 +8163,10 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
     md_path.write_text(md, encoding="utf-8")
     ir_path.write_text(json.dumps(ir, indent=2, ensure_ascii=False) + "\n",
                        encoding="utf-8")
+    # The block's loop is declared here, so its early-model source is too:
+    # the nominal-performance step compares against it and does not meet an
+    # undeclared model.
+    _early_model.register_source(bdir, ir)
     gap = bdir / "topology_gap.json"
     if gap.is_file():
         gap.unlink()

@@ -227,3 +227,37 @@ from this plugin tree: a bound the design documents declare
 disclosed convention (zero mismatches, the exactness criterion) applies and the
 row's `limit_source` names it. Report it as a Vibe-IC convention, never as a
 design limit.
+
+## Captured rule — An early-model comparison needs a source, a method and a tolerance, each declared
+
+The nominal-performance step compares each transistor-level value with what an
+early model predicted (`early_model_correlation`,
+`requirements/base_A6/early_model_correlation.json`, read by
+`programs/analog_early_model.py`). Review the row by asking the three questions
+separately; a missing answer is reported as missing, never filled in.
+- **Source.** Which model, which version? The topology step registers the source
+  of a block whose loop it declares, so a converter is never "without a model":
+  its declared loop's ideal equations are the model, and the value is computed in
+  the same run from the declared model and the stimulus, without reading the
+  simulated outputs (the producer marks that value; nothing else in a run record
+  may stand as a model value, least of all the measurement). A declaration can
+  add a tolerance or other points to that; it cannot replace the value, call the
+  point "not predicted" or exempt the block. A declared source states whether it
+  is predictive or descriptive; that is the declarer's statement and the row shows
+  it as declared. A descriptive model is not graded.
+- **Tolerance.** With a source and no tolerance the row stays NOT_MEASURED and
+  shows the early-model value, the native value and their difference as
+  observed. The tolerance is declared by the design owner with its derivation
+  (an error budget or a downstream requirement) and its date. Never derive it
+  from the measured value, and never borrow a percentage from another check.
+- **Points the model does not predict** (supply current for a loop model) are
+  listed with a reason; do not invent a model value for them. A declaration that
+  ends up grading nothing leaves the check NOT_MEASURED.
+A block that truly needs no early model carries an explicit owner declaration
+for that block with reason, decider and date and reads NOT_APPLICABLE; an
+undeclared block is NOT_MEASURED, not exempt, and the exemption is refused when
+the flow holds a model for the block. When the difference is large, split it
+term by term (quantization, sampled noise, settling and gain, reference, clock)
+and say which terms the run can and cannot show: a noise-free transient shows no
+sampled noise, and a fit that removes gain and offset does not see a linear
+gain error.
