@@ -1550,17 +1550,27 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     restore_directory = None
     first = positions[from_name] if from_name else 1
     last = positions[to_name] if from_name and to_name else len(table["steps"])
+    if from_name:
+        for row in reversed(table["steps"][:first - 1]):
+            directory = step_root / row["name"]
+            if not (directory / "state_out.json").is_file():
+                continue
+            # A native step writes State before the engine publishes its result.
+            # Resuming from an interrupted producer would consume an unadopted State.
+            try:
+                producer = read_json(directory / "result.json")
+            except (OSError, ValueError):
+                producer = None
+            if (not isinstance(producer, dict) or producer.get("name") != row["name"]
+                    or not isinstance(producer.get("status"), str)):
+                raise ValueError(f"Cannot resume from {from_name}: {directory} has no published producer result.")
+            restore_directory = directory
+            break
     for row in table["steps"][first - 1:last]:
         if row["tool"].get("function") == "step_rtl_gen":
             keep_author_failure(step_root / row["name"])
         for name in ("result.json", "state_out.json"):
             (step_root / row["name"] / name).unlink(missing_ok=True)
-    if from_name:
-        for row in reversed(table["steps"][:first - 1]):
-            directory = step_root / row["name"]
-            if (directory / "state_out.json").is_file():
-                restore_directory = directory
-                break
     tools = {row["name"]: choose_tool(row["tool"], features) for row in selected}
     for name, tool in tools.items():
         if ((route.get("input_contract") == "original" or route["delivery_target"] == "rtl")
