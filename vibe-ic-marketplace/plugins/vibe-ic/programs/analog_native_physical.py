@@ -24,6 +24,7 @@ import math
 import re
 import sys
 import uuid
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Callable
 
@@ -616,16 +617,32 @@ def _pre_layout_measurements(project: Path, name: str, cfg: dict) -> tuple[dict,
     except ValueError as exc:
         return {}, {"detail": "no completed source-bound A07: " + str(exc)}
 
-    def measured_log(text: str) -> dict:
+    def measured_log(text: str, duplicates: dict | None = None) -> dict:
         if any(ars._scan_analysis_failures(text)) or re.search(
                 r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", text):
             return {}
-        values = ars.native_meas_rows(text)
+        text = ars._FORK_JSON_NOTICE_RE.sub("", text.replace("\r", "\n"))
+        native_counts = Counter(key.lower() for key in re.findall(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=", text))
+        counts = native_counts.copy()
+        readings = defaultdict(list)
+        for key, value in ars._NATIVE_MEAS_RE.findall(text):
+            readings[key.lower()].append(float(value))
         for line in ars._MEAS_LINE_RE.finditer(text):
-            for key, value in ars._KV_RE.findall(line[1]):
-                values.setdefault(key, float(value))
-        return {key: float(value) for key, value in values.items()
-                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
+            # MEAS is a fallback summary. An echo of a native row is not a
+            # second measurement and cannot repair a damaged native row.
+            counts.update(key.lower() for key in re.findall(r"\b([A-Za-z_]\w*)[ \t]*=", line[1])
+                          if key.lower() not in native_counts)
+            for key, value in re.findall(ars._KV_RE.pattern + r"(?=\s|$)", line[1]):
+                if key.lower() not in native_counts:
+                    readings[key.lower()].append(float(value))
+        values = {}
+        for key, candidates in readings.items():
+            finite = [value for value in candidates if math.isfinite(value)]
+            if counts[key] > 1 and duplicates is not None:
+                duplicates[key] = finite
+            elif counts[key] == 1 and finite:
+                values[key] = finite[0]
+        return values
 
     current_only = cfg.get("_current_pre_only") is True
     candidates = []
@@ -711,13 +728,17 @@ def _pre_layout_measurements(project: Path, name: str, cfg: dict) -> tuple[dict,
                 path = Path(execution.get("log") or execution.get("log_path") or "")
                 if not path.is_file():
                     continue
-            values = measured_log(path.read_text(errors="replace"))
+            duplicates = {}
+            values = measured_log(path.read_text(errors="replace"), duplicates)
             # Read the actual native transcript, even when nominal acceptance
             # was NOT_MEASURED because other required metrics were absent.
-            if values:
+            if values or duplicates:
+                state = {'log': str(path), 'reused': True}
+                if duplicates:
+                    state['duplicate_measurements'] = duplicates
                 if declaration is not None:
-                    return values, {'source': 'A07 declared testbench', 'log': str(path), 'reused': True, 'native_inputs': consumed}
-                return values, {'source': 'A07', 'log': str(path), 'reused': True}
+                    return values, {**state, 'source': 'A07 declared testbench', 'native_inputs': consumed}
+                return values, {**state, 'source': 'A07'}
 
     # Compare the unmodified nominal run separately from sizing variants.
     retained_path = bdir / "corner_results.json"
@@ -778,7 +799,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         return _result("NOT_MEASURED", "A13 extraction corners conflict",
                        metrics={"duplicate_extraction_corners": sorted(duplicate_corners)})
     pre, pre_state = _pre_layout_measurements(project, name, cfg)
-    if not pre:
+    if not pre and not pre_state.get("duplicate_measurements"):
         return _result(pre_state.get("status", "NOT_MEASURED"), pre_state["detail"], metrics={"pre": pre_state})
     study_pre = pre_state.get("source") == "A07 native measurement study"
     declared_pre = pre_state.get("source") == "A07 declared testbench"
@@ -806,6 +827,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             return _result("NOT_MEASURED", "post-layout study requires a mapped internal DUT probe",
                            metrics={"pre": study})
     rows, records, outputs = [], [], []
+    duplicate_drift_rows = []
     attributed_by_style = {}
     methods_by_style = {}
     analyses_by_style = {}
@@ -851,6 +873,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         post_tb = destination / f"tb_{name}_post_{slug}.sp"
         atomic_write_text(post_tb, post_text)
         study_meta = None
+        duplicate_post = {}
         if study_pre:
             import analog_bound_measurements as measurements
             from analog_native_flow import NativeCommands
@@ -884,6 +907,28 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             logpath = post_tb.with_suffix(".ngspice.log")
             atomic_write_text(logpath, log or "")
             outputs += [post_tb, logpath]
+            # The scalar parser keeps the last occurrence of a native row.
+            # A repeated answer cannot satisfy coverage or erase a violation.
+            text = ars._FORK_JSON_NOTICE_RE.sub("", (log or "").replace("\r", "\n"))
+            counts = Counter(key.casefold() for key in
+                             re.findall(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=", text))
+            duplicate_post = {
+                key: [] for key, count in counts.items()
+                if count > 1 and (key in limits or key in pre)
+            }
+            nulled = {key.casefold() for key in state.get("nulled_metrics", ())}
+            for label, answer in ars._NATIVE_MEAS_RE.findall(text):
+                key = label.casefold()
+                if key in duplicate_post and key not in nulled and math.isfinite(value := float(answer)):
+                    duplicate_post[key].append(value)
+            if duplicate_post:
+                post = post.copy()
+                for label in list(post):
+                    key = label.casefold()
+                    if key in duplicate_post:
+                        value = post.pop(label)
+                        if value is not None and value not in duplicate_post[key]:
+                            duplicate_post[key].append(value)
             if declared_pre:
                 consumed_inputs.update({"post:" + slug + ":startup:" + str(i):
                     {'path': path}
@@ -915,6 +960,18 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         supply, margin = a7._declared_rail_reference(source_tb.read_text())
         compared = a7.compare(pre, post, corner["style"],
                               dropped, lost, supply, margin)
+        for key, values in duplicate_post.items():
+            if pre.get(key) is not None and key not in dropped:
+                for value in values:
+                    duplicate_drift_rows.extend(a7.compare({key: pre[key]}, {key: value},
+                                                           corner["style"], rail_supply_v=supply,
+                                                           rail_margin_fraction=margin))
+        for key, values in pre_state.get("duplicate_measurements", {}).items():
+            # Ambiguous PRE rows earn no coverage. A later answer cannot erase
+            # an already observed violation under the original drift bound.
+            for value in values:
+                duplicate_drift_rows.extend(a7.compare(
+                    {key: value}, post, corner["style"], dropped, [], supply, margin))
         if multiple_studies:
             for row in compared:
                 row["study"] = _portable_path(project, pre_state["result"])
@@ -940,9 +997,15 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             missing = [key for key in limits if post.get(key) is None]
             violated = [key for key, lim in limits.items() if post.get(key) is not None and
                         (not math.isfinite(post[key]) or _violates(post[key], lim["min"], lim["max"]))]
+            violated.extend(key for key, values in duplicate_post.items() if key in limits and
+                            any(not math.isfinite(value) or
+                                _violates(value, limits[key]["min"], limits[key]["max"])
+                                for value in values))
         records.append({'style': corner['style'], 'post_testbench': _portable_path(project, str(post_tb)), 'post_netlist': _portable_path(project, str(post_net)), 'measurements': post, 'missing': missing, 'violations': violated, 'not_comparable': dropped, 'missing_pre': absent_pre, 'lost_post': lost})
         if contextual_studies:
             records[-1]["attributed_measurements"] = attributed
+        if duplicate_post:
+            records[-1]["duplicate_measurements"] = duplicate_post
         if study_meta:
             records[-1]["native_measurement_study"] = study_meta
         elif state.get("native_execution"):
@@ -965,15 +1028,17 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
                     record["missing"] = missing
 
     deltas, _ = _check_specs(rows)
+    duplicate_deltas, _ = _check_specs(duplicate_drift_rows)
     from flow_engine import document_value
     drift_target = cfg.get("max_delta_pct")
     if drift_target is None:
         drift_target = document_value(project, {"metric": "pre_post_max_delta_pct"})
     measured_failure = any(c["violations"] for c in records) or (drift_target is not None and any(
-        d > drift_target for d in deltas))
+        d > drift_target for d in (*deltas, *duplicate_deltas)))
     incomplete = (bool(duplicate_corners) or incomplete_context or bool(primary_state.get("incomplete_studies"))
+                  or bool(primary_state.get("duplicate_measurements"))
                   or not rows or any(c["missing"] or c["missing_pre"] or c["not_comparable"] or c["lost_post"]
-                                     for c in records))
+                                     or c.get("duplicate_measurements") for c in records))
     status = "FAIL" if measured_failure else "NOT_MEASURED" if incomplete else "PASS"
     return _result(status, "post-layout native performance and pre/post comparison",
                    outputs, metrics={"pre": {**primary_state, "measurements": primary_pre},
@@ -981,6 +1046,8 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
                                      "max_delta_pct": max(deltas) if deltas else None,
                                      **({"duplicate_extraction_corners": sorted(duplicate_corners)}
                                         if duplicate_corners else {}),
+                                     **({"duplicate_comparisons": duplicate_drift_rows}
+                                        if duplicate_drift_rows else {}),
                                      "missing_document_targets": ["pre_post_delta_pct"] if drift_target is None else []},
                    **({"native_inputs": _portable_native_views(project, consumed_inputs)}
                       if study_pre or declared_pre else {}))
