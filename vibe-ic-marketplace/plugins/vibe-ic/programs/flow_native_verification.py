@@ -1552,8 +1552,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 bound, split_inventory = native.prepare_sdf_annotation(
                     path, directory / "sdf" / corner / Path(path).name, model_sources,
                     top=top, cells=used, corner=corner, mtm=native.corner_mtm(corner),
-                    project=project, netlist=state["nl"] if power_up is not None else netlist,
-                    require_current=power_up is not None)
+                    project=project, netlist=netlist)
                 bound_sdfs[corner] = str(bound)
                 required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(bound.read_text()))
                 if split_inventory:

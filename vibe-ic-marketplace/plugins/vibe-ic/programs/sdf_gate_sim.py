@@ -3052,21 +3052,16 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
 
 
 def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None,
-                           source=None, fill_first=False, project=None, netlist=None,
-                           require_current=False):
+                           source=None, fill_first=False, project=None, netlist=None):
     """Return the annotation deck and any GF180 timing checks to reconcile."""
     from hashlib import sha256
-    from sdf_timing_limits import _kind, _parse, check_sdf_operating_point, normalize_gf180_sdf, split_binding_probe
+    from sdf_timing_limits import check_sdf_operating_point, normalize_gf180_sdf, split_binding_probe
 
     path, output = Path(path), Path(output)
     raw = path.read_bytes().decode()
     prepared = raw if source is None else source
     families = gf180_timing_families(cells)
     ledger = annotation = None
-    if require_current:
-        _check_sdf_state_owner(project, path, netlist, corner, raw)
-        if not families and _kind(raw, _parse(raw)) != "DELAYFILE":
-            raise ValueError("Missing SDF DELAYFILE")
     if families:
         if len(families) != 1 or not prepared:
             raise ValueError("GF180 SDF requires a concrete standard-cell family and deck")
@@ -3075,7 +3070,7 @@ def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None
         # annotation. Normalize the original too so folding cannot hide bad input.
         if corner != "default" and path.name != f"{top}__{corner}.sdf":
             raise ValueError(f"GF180 SDF does not name the State corner {corner!r}: {path}")
-        if project is not None and not require_current:
+        if project is not None:
             _check_sdf_state_owner(project, path, netlist, corner, raw)
         check_sdf_operating_point(raw, corner, path.with_name("sta.log"))
         # Main refuses an ambiguous omitted selected value. Check the input before
