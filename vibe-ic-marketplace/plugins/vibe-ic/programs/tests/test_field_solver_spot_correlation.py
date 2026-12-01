@@ -1,4 +1,7 @@
 from pathlib import Path
+import os
+import signal
+import subprocess
 import sys
 
 import pytest
@@ -54,6 +57,26 @@ def test_stalled_gmres_is_not_a_measurement(tmp_path):
     assert correlation.solver_not_converged(tmp_path).startswith('Error: not converging after 1000')
     (tmp_path / 'net__TOP' / 'TOP_FasterCap_Output.txt').write_text('Total time: 1s\n')
     assert correlation.solver_not_converged(tmp_path) is None
+
+
+def test_live_gmres_failure_stops_only_the_failed_solver(tmp_path):
+    log = tmp_path / 'TOP_FasterCap_Output.txt'
+    failure = 'Error: not converging after 1000 iterations\n'
+    log.write_text(failure)
+    stamp = tmp_path / 'clock.gds'
+    stamp.touch()
+    input_mtime = stamp.stat().st_mtime
+    os.utime(log, (input_mtime - 10, input_mtime - 10))
+    with subprocess.Popen(['sleep', '60'], start_new_session=True) as solver:
+        try:
+            assert not correlation._solver_finished(solver, tmp_path, input_mtime)
+            log.write_text(failure)
+            assert correlation._solver_finished(solver, tmp_path, input_mtime)
+            assert solver.returncode == -signal.SIGKILL
+            assert correlation.solver_not_converged(tmp_path) == failure.strip()
+        finally:
+            if solver.poll() is None:
+                solver.kill()
 
 
 def _rcx_step(tmp_path):
