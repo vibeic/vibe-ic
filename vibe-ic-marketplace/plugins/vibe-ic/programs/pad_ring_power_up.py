@@ -522,8 +522,10 @@ def bench_start_detail(records: list) -> str:
     bound = sum(1 for start in starts if start.get("bound"))
     reasons = sorted({start.get("reason") or "the bench is not a Verilog bench" for start in starts
                       if not start.get("bound")})
-    return (f"Bench start ({START_CONVENTION}): in {bound} of {len(starts)} case(s) the bench holds its initial "
-            "values, reset included, and starts its clock and stimulus when the IO supply rises"
+    return (f"Bench start ({START_CONVENTION}): in {bound} of {len(starts)} case(s) the bench module's free-running "
+            "`always` and time-taking `initial` blocks, the only processes edited, wait for the IO supply rise with "
+            "their initial values, reset included, held; an `always` started by an event and other modules of the "
+            "bench file are not edited"
             + (f"; {len(starts) - bound} case(s) run as authored from 0 ns ({'; '.join(reasons)}), so their "
                "start-up violations stay reported" if len(starts) > bound else "") + ". ")
 
