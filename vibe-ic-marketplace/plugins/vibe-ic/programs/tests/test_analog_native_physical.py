@@ -495,6 +495,17 @@ def test_a14_reuses_explicit_actual_canonical_inputs_without_legacy_argv(project
     assert record["source"] == "A07"
 
 
+@pytest.mark.parametrize("foreign", [False, True])
+def test_a14_does_not_follow_a_substituted_ngspice_log(project, foreign):
+    state = _pre_state(project)
+    current_log = state["executions"][0]["log"]
+    replacement = project.parent / "other-project" if foreign else project / "reports/old"
+    other_log = put(replacement / "ngspice.log", "vout = 1.2\n")
+    state["executions"][0].update(stdout_path=str(other_log), outputs=[current_log])
+    values, _ = physical._pre_layout_measurements(project, "unit", {"_pre_result": state})
+    assert values == {}
+
+
 def _declared_pre_state(project, source="sidecar"):
     import analog_native_sim as sim
     bdir, _ = physical._paths(project, "unit")
