@@ -1223,14 +1223,23 @@ def _production_test_grading(project, directory, *, state, config):
     metrics, steps, detail = {}, [], ""
     if not Path(str(state.get("nl") or "")).is_file():
         return metrics, steps, detail
-    for model in ("stuck_at", "transition"):
-        expanded = serial(model)
+    sets = {model: serial(model) for model in ("stuck_at", "transition")}
+    parallel_scan = None
+    if any(len(expanded) == 1 for expanded in sets.values()):
+        # As Step 73: faults are graded with the scan state set directly where the grader finds
+        # that applies (it checks the design and the parallel fault-free run); otherwise, and when
+        # the scan-enable shift level is not known, on the serial program as before.
+        try:
+            parallel_scan = _parallel_scan_controls(project, state, config)
+        except _CaptureLevelUndeclared:
+            pass
+    for model, expanded in sets.items():
         if len(expanded) != 1:
             continue
         chain = [cell for item in read_expanded(expanded[0]).get("scan_chains", [])
                  for cell in item.get("cells", [])]
         graded = _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
-                                       config=config, chain=chain, model=model,
+                                       config=config, chain=chain, model=model, parallel_scan=parallel_scan,
                                        parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
         metrics.update(graded[0])
         steps += graded[1]
@@ -1428,6 +1437,15 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
                  + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
                              for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
+    simulation = report.get("fault_simulation") or {}
+    if simulation:
+        metrics["production_test_fault_simulation"] = simulation.get("mode")
+        detail += (" Faults graded with the scan state set directly, pattern by pattern, at the serial program's "
+                   "own capture cycles; the serial program's fault-free replay proves the tester file. Detections "
+                   "the serial program makes only while shifting are not credited: the coverage is a lower bound "
+                   "of the serial program's."
+                   if simulation.get("mode") == "parallel_scan_load"
+                   else f" Faults graded on the serial program ({simulation.get('why')}).")
     second = report["second_simulator"]
     detail += f" Second simulator comparison: {second['status']}. {second['detail']}"
     if "runtime_seconds" in report:

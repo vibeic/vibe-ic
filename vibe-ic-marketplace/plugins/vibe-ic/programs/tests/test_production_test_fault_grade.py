@@ -257,7 +257,55 @@ def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured
     assert report["contradictions"] == [named]
 
 
-COMPILE_MODELS = """`timescale 1ns/1ps
+@pytest.mark.parametrize("controls", ["documented", "undeclared"])
+def test_final_replay_grading_takes_the_parallel_scan_load_where_known(tmp_path, monkeypatch, controls):
+    import flow_native_verification
+    import sdf_gate_sim
+    for model in ("stuck_at", "transition"):
+        serial = tmp_path / f"replay/run/{model}/serial/native_readback"
+        serial.mkdir(parents=True)
+        (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+        (serial / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    scan = {"controls": {"scan_in": "si"}, "shift_value": 1}
+
+    def controls_for(project, state, config):
+        if controls == "undeclared":
+            raise flow_atpg._CaptureLevelUndeclared("NOT_MEASURED: no capture level")
+        return scan
+    seen = []
+
+    def grade(*args, **kwargs):
+        seen.append((kwargs["model"], kwargs.get("parallel_scan")))
+        mode = ({"mode": "parallel_scan_load", "why": "applies"} if kwargs.get("parallel_scan")
+                else {"mode": "serial", "why": "the serial program grades every fault"})
+        return {"status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+                "gross_delay_ps": 36000, "not_modeled_sites": [], "fault_simulation": mode,
+                "classes": {"detected": ["g.Z sa1" if kwargs["model"] == "stuck_at" else "g.Z str"],
+                            "possibly_detected": [], "undetected": ["g.Z sa0" if kwargs["model"] == "stuck_at"
+                                                                    else "g.Z stf"], "not_modeled": []}}
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", controls_for)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", grade)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        fault: None for fault in faults})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    expected = scan if controls == "documented" else None
+    assert seen == [("stuck_at", expected), ("transition", expected)]
+    mode = "parallel_scan_load" if controls == "documented" else "serial"
+    assert metrics["production_test_fault_simulation"] == mode
+    assert metrics["production_test_transition_fault_simulation"] == mode
+    assert [step["status"] for step in steps] == ["PASS", "PASS"]
+    assert ("coverage is a lower bound of the serial program's" in detail) is (controls == "documented")
+
+
+COMPILE_MODELS ="""`timescale 1ns/1ps
 module BUF(input I, output Z); assign Z = I; endmodule
 module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
 module BIDI(input A, input OE, inout PAD); assign PAD = OE ? A : 1'bz; endmodule
