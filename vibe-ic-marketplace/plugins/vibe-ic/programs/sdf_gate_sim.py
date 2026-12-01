@@ -1903,6 +1903,14 @@ def netlist_used_cells(text: str) -> set:
 
 def _netlist_top(text: str) -> Optional[Tuple[str, List[str]]]:
     """(module, ports) of the module no other module instantiates."""
+    if not isinstance(text, str):
+        return _netlist_top_of(text)
+    from _specrtl_common import text_fact
+    found = text_fact("netlist_top", text, (), lambda: _netlist_top_of(text))
+    return (found[0], list(found[1])) if found is not None else None
+
+
+def _netlist_top_of(text: str) -> Optional[Tuple[str, List[str]]]:
     modules = {m.group(1): [p.strip() for p in m.group(2).split(",") if p.strip()]
                for m in _MODULE_PORTS_RE.finditer(text or "")}
     used = set(_ESCAPED_INST_RE.findall(text or ""))

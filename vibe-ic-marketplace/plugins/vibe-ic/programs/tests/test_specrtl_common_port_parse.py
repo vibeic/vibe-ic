@@ -89,3 +89,53 @@ class TestParamWidth:
             '{"ports":[{"name":"a","dir":"input","width":"WB_AW"}]}',
             is_json=True, confirm=False)
         assert c.ports[0].width == C.WIDTH_UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+# Netlist facts asked once per gate-level case are computed once per content:
+# the cache returns exactly the uncached answer, never lets a caller's change
+# reach the next caller, and never answers for other content.
+# ---------------------------------------------------------------------------
+native = importlib.import_module("sdf_gate_sim")
+common = C
+
+NETLIST = """module chip (clk, d, q);
+  input clk;
+  input [3:0] d;
+  output q;
+  core u_core (.clk(clk), .d(d), .q(q));
+endmodule
+module core (clk, d, q);
+  input clk;
+  input [3:0] d;
+  output q;
+endmodule
+"""
+
+
+def test_cached_answers_equal_the_uncached_ones():
+    for top in ("chip", "core", None, "absent"):
+        expected = common._parse_rtl_ports(NETLIST, top)
+        assert common.parse_rtl_ports(NETLIST, top) == expected
+        assert common.parse_rtl_ports(NETLIST, top) == expected
+    assert native._netlist_top(NETLIST) == native._netlist_top_of(NETLIST)
+    assert native._netlist_top(NETLIST) == ("chip", ["clk", "d", "q"])
+    assert native._netlist_top("") is None and native._netlist_top(None) is None
+
+
+def test_a_caller_change_does_not_reach_the_next_caller():
+    _, ports = common.parse_rtl_ports(NETLIST, "chip")
+    ports[1].width = 99
+    ports.clear()
+    assert common.parse_rtl_ports(NETLIST, "chip") == common._parse_rtl_ports(NETLIST, "chip")
+    native._netlist_top(NETLIST)[1].append("extra")
+    assert native._netlist_top(NETLIST) == ("chip", ["clk", "d", "q"])
+
+
+def test_other_content_gets_its_own_answer():
+    common.parse_rtl_ports(NETLIST, "chip")
+    native._netlist_top(NETLIST)
+    wider = NETLIST.replace("input [3:0] d;", "input [7:0] d;", 1)
+    assert [p.width for p in common.parse_rtl_ports(wider, "chip")[1]] == [1, 8, 1]
+    renamed = NETLIST.replace("module chip", "module chip2", 1)
+    assert native._netlist_top(renamed)[0] == "chip2"
