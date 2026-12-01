@@ -1155,6 +1155,31 @@ def preverified_drc_disclosure(metrics, config) -> str:
             f"{suppressed_text} (foundry signoff, owner ruling 2026-11-15/16).")
 
 
+def profile_checks(row: dict, tool: dict, features: dict) -> list[dict]:
+    """The row's checks for the tool profile that runs.
+
+    A check marked ``"when": "otherwise"`` belongs to the row's ``otherwise``
+    profile. When another profile runs and none of the row's remaining checks
+    applies to this design, the profile would be judged on its native exit
+    codes alone; it keeps the row's ``otherwise`` checks instead, so a metric
+    it does not produce leaves the row NOT_MEASURED rather than PASS. A row
+    whose checks the table gates off for this design (their own ``when``)
+    still has none."""
+    selected = tool.get("selected_profile", "otherwise")
+    checks = [check for check in row["checks"] if check.get("when") != "otherwise" or selected == "otherwise"]
+    if selected == "otherwise" or len(checks) == len(row["checks"]):
+        return checks
+
+    def applies(check):
+        try:
+            return predicate(check.get("when", "always"), features)
+        except KeyError:
+            return True
+    if any(applies(check) for check in checks):
+        return checks
+    return list(row["checks"])
+
+
 def finish_step(project, row, tool, native, config, features, *, elapsed,
                 preparation=None,
                 previous=None, workload_result=None, selection=None, diagnostic=False):
@@ -1186,8 +1211,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         reader_observations.extend(report.get("observations", []))
         native.tool_seconds += report.get("tool_seconds", 0)
         native.native_steps.extend(report.get("native_steps", []))
-    checks = [check for check in row["checks"] if check.get("when") != "otherwise"
-              or tool.get("selected_profile", "otherwise") == "otherwise"]
+    checks = profile_checks(row, tool, features)
     workload_power = row["name"] == "functional_activity_and_external_loads"
     candidate_power = row["name"] == "candidate_power_analysis"
     if workload_power and evaluate(native, []) != "PASS":
