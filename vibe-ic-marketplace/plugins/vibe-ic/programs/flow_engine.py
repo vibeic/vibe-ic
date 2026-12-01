@@ -845,7 +845,11 @@ class NativeChain:
         except (OSError, ValueError, KeyError) as exc:
             not_measured(exc)
             return
+        from librelane.common import Path as NativePath
         from librelane.state import DesignFormat
+        # State views hold LibreLane paths; a plain string fails the State validation after the step.
+        value = ({corner: NativePath(str(path)) for corner, path in value.items()} if isinstance(value, dict)
+                 else NativePath(str(value)))
         self.state = type(kept)(kept, overrides={getattr(DesignFormat, view): value}, metrics=metrics_in)
         try:
             arm = self.execute(arm_directory, {**tool, "fill_arm": True})

@@ -336,6 +336,7 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
     seen = {}
 
     def fake_execute(directory, tool):
+        chain.state.validate()  # the State the arm's native steps receive must be a valid LibreLane State
         seen["def"], seen["metrics"] = chain.state[DesignFormat.DEF], dict(chain.state.metrics)
         seen["tool"], seen["directory"] = tool, directory
         chain.state = State(chain.state, overrides={DesignFormat.SPEF: {"nom_*": str(tmp_path / "arm.spef")}})
@@ -346,8 +347,23 @@ def test_native_chain_runs_the_arm_on_grounded_fill_and_keeps_the_no_fill_state(
     result = engine.ToolResult(ran=True, exit_code=0, metrics={}, reports=[], detail="", native_steps=[])
     directory = tmp_path / "steps/final_geometry_rc_and_pex"
     chain.measure_fill_arm(directory, RCX, result, {})
-    assert seen["def"] == str(fill_def) and seen["tool"]["fill_arm"] is True and seen["metrics"] == {}
+    from librelane.common import Path as NativePath
+    assert seen["def"] == str(fill_def) and isinstance(seen["def"], NativePath)
+    assert seen["tool"]["fill_arm"] is True and seen["metrics"] == {}
     assert seen["directory"] == directory / "grounded_fill"
     assert chain.state is kept
     assert result.metrics == {"fill_bound:m": 1}
     assert chain.fill_arm_spefs == {"nom_*": str(tmp_path / "arm.spef")}
+
+    # Row 94 of the same chain times exactly that arm, with a valid State.
+    timing_seen = {}
+
+    def timing_execute(directory, tool):
+        chain.state.validate()
+        timing_seen["spef"] = dict(chain.state[DesignFormat.SPEF])
+        return engine.ToolResult(ran=True, exit_code=0, metrics={}, reports=[], detail="", native_steps=[])
+
+    monkeypatch.setattr(chain, "execute", timing_execute)
+    timing = engine.ToolResult(ran=True, exit_code=0, metrics={}, reports=[], detail="", native_steps=[])
+    chain.measure_fill_arm(tmp_path / "steps/final_electrical_analysis", STA, timing, {})
+    assert timing_seen["spef"] == {"nom_*": str(tmp_path / "arm.spef")}
