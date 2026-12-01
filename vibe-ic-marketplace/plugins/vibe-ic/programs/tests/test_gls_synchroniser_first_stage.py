@@ -418,8 +418,10 @@ def test_observation_and_row_disclosure(tmp_path):
         "gls_functional_mode": {"pin": "scan_enable", "value": 0, "set_aside": ["_2138_.SE", "_2139_.SI"]}}}]}
     scan_metrics, scan_detail = convention.row_disclosure([{"synchroniser_first_stage": scan_row},
                                                            {"synchroniser_first_stage": scan_row}])
-    assert scan_metrics["synchroniser_first_stage_scan_readers_set_aside"] == 2
-    assert "2 scan-only reader pin(s) set aside" in scan_detail and "_2138_.SE; _2139_.SI" in scan_detail
+    assert scan_metrics["synchroniser_first_stage_own_scan_pins_set_aside"] == 1
+    assert scan_metrics["synchroniser_first_stage_scan_readers_set_aside"] == 1
+    assert "1 own scan-only input pin(s) of the first stages [_2138_.SE]" in scan_detail
+    assert "1 scan-only reader pin(s) of their outputs [_2139_.SI]" in scan_detail
 
 
 def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):

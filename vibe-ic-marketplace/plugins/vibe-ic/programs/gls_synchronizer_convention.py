@@ -653,17 +653,26 @@ def row_disclosure(native_steps: List[dict]) -> Tuple[Dict[str, int], str]:
     flops = sorted({f"{i['cdc_record']['gls_instance']} {i['data_pin']}" for row in applied for i in row["instances"]})
     count = sum(row["first_stage_violations"] for row in applied)
     kinds = sorted({k for row in applied for k in row["first_stage_violation_kinds"]})
-    set_aside = sorted({pin for row in applied for i in row["instances"]
-                        for pin in (i["cdc_record"].get("gls_functional_mode") or {}).get("set_aside", [])})
+    # Set-aside pins of two kinds: the first stage's own scan inputs, and scan inputs of other
+    # cells that read its output. A pin can be both (one stage's own SI reading another's Q).
+    own, readers = set(), set()
+    for row in applied:
+        for i in row["instances"]:
+            for pin in (i["cdc_record"].get("gls_functional_mode") or {}).get("set_aside", []):
+                (own if pin.rsplit(".", 1)[0] == i["cdc_record"]["gls_instance"] else readers).add(pin)
+    own, readers = sorted(own), sorted(readers)
     metrics = {"synchroniser_first_stage_relieved_flops": len(flops),
                "synchroniser_first_stage_violations": count}
-    if set_aside:
-        metrics["synchroniser_first_stage_scan_readers_set_aside"] = len(set_aside)
+    if own:
+        metrics["synchroniser_first_stage_own_scan_pins_set_aside"] = len(own)
+    if readers:
+        metrics["synchroniser_first_stage_scan_readers_set_aside"] = len(readers)
     detail = (f"Convention {applied[0]['label']} ({CONVENTION}) applied in {len(applied)} run(s): D-pin "
               f"$setup/$hold notifiers off on {len(flops)} CDC-qualified first-stage flop(s) "
               f"[{'; '.join(flops)}] from {applied[0]['cdc_report']}; {count} timing-check violation(s) "
               f"observed on them ({', '.join(kinds) or 'none'}). "
-              + (f"{len(set_aside)} scan-only reader pin(s) set aside for binding in the adopted functional "
-                 f"mode [{'; '.join(set_aside)}]. " if set_aside else "")
+              + (f"Set aside for binding in the adopted functional mode: {len(own)} own scan-only input pin(s) of "
+                 f"the first stages [{'; '.join(own)}] and {len(readers)} scan-only reader pin(s) of their outputs "
+                 f"[{'; '.join(readers)}]. " if own or readers else "")
               + "Their recovery/removal/width/period checks and all other flops keep their notifiers. ")
     return metrics, detail
