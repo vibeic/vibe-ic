@@ -87,23 +87,31 @@ def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
     (94.0, 94.9, "production_test_coverage_upper", {"min": 98.0}),   # FAIL: even the upper bound is below
     (97.0, 99.0, "production_test_coverage_lower", None),           # straddles: NOT_MEASURED
 ])
-@pytest.mark.parametrize("not_graded", [0, 7])
-def test_declared_target_is_judged_on_the_bounds(tmp_path, monkeypatch, lower, upper, expected_metric, expected_limit,
-                                                 not_graded):
-    if not_graded and expected_metric.endswith("upper"):
-        # faults never graded on the whole serial program: an under-count never gives FAIL
-        expected_metric, expected_limit = "production_test_coverage_lower", None
+def test_declared_target_is_judged_on_the_bounds(tmp_path, monkeypatch, lower, upper, expected_metric, expected_limit):
     _production_target(tmp_path, 98.0)
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
                         lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
                                           "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
     checks = flow_atpg.declared_production_test_checks(
-        tmp_path, metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper,
-                           **({"production_test_not_graded_on_serial_program": not_graded} if not_graded else {})})
+        tmp_path, metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper})
     assert len(checks) == 1
     assert checks[0]["metric"] == expected_metric and checks[0]["limit"] == expected_limit
     assert ("missing" in checks[0]) == (expected_limit is None)
-    if not_graded and expected_limit is None:
+
+
+@pytest.mark.parametrize("lower,upper,passes", [(98.5, 99.0, True), (94.0, 94.9, False), (97.0, 99.0, False)])
+def test_an_under_counted_coverage_passes_a_reached_target_and_never_fails_one(tmp_path, monkeypatch, lower, upper,
+                                                                                passes):
+    _production_target(tmp_path, 98.0)
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
+    checks = flow_atpg.declared_production_test_checks(tmp_path, metrics={
+        "production_test_coverage_lower": lower, "production_test_coverage_upper": upper,
+        "production_test_not_graded_on_serial_program": 7})
+    assert len(checks) == 1 and checks[0]["metric"] == "production_test_coverage_lower"
+    if passes:
+        assert checks[0]["limit"] == {"min": 98.0} and "missing" not in checks[0]
+    else:   # NOT_MEASURED with the true reason, never FAIL on the under-counted upper bound
+        assert checks[0]["limit"] is None
         assert "7 stuck_at faults" in checks[0]["missing"] and "whole serial tester program" in checks[0]["missing"]
 
 
