@@ -541,11 +541,29 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
             initial = targets[index][3]
             L.append(f"  wire __tdf_init_{index};")
             L.append(f"  wire __tdf_hit_{index} = (__tdf_init_{index} == {initial}) & ({difference});")
-            hits.append(f"{{{len(targets).bit_length() - 1}'b0, __tdf_hit_{index}}}")
+            hits.append(f"__tdf_hit_{index}")
         else:
             L.append(f"  assign trig = {difference};")
     if targets:
-        L.append(f"  assign trig = ({' + '.join(hits)}) >= {len(targets).bit_length()}'d{minimum_hits};")
+        if minimum_hits == 2:
+            # Saturate each subtree at two rather than building a full popcount.
+            def count_two(first, end):
+                if end - first == 1:
+                    return hits[first], "1'b0"
+                middle = (first + end) // 2
+                left, left_pair = count_two(first, middle)
+                right, right_pair = count_two(middle, end)
+                any_hit, pair = f"__tdf_any_{first}_{end}", f"__tdf_pair_{first}_{end}"
+                L.append(f"  wire {any_hit} = {left} | {right};")
+                L.append(f"  wire {pair} = {left_pair} | {right_pair} | ({left} & {right});")
+                return any_hit, pair
+
+            _, pair = count_two(0, len(hits))
+            L.append(f"  assign trig = {pair};")
+        else:
+            width = len(hits).bit_length()
+            terms = [f"{{{width - 1}'b0, {hit}}}" if width > 1 else hit for hit in hits]
+            L.append(f"  assign trig = ({' + '.join(terms)}) >= {width}'d{minimum_hits};")
     L.append("endmodule")
     return "\n".join(L) + "\n"
 
@@ -1746,6 +1764,7 @@ def _multi_target_batches(project, flat_rel, miter_rel, top, prim_in, prim_out, 
     show = _loc_model_signals(model_ports)
     inputs = [name.lstrip("\\") for name, _ in prim_in]
     attempt = 0
+    unsat_prefix_end = -1
     real_ec = 0
     complete = True
 
@@ -1754,6 +1773,11 @@ def _multi_target_batches(project, flat_rel, miter_rel, top, prim_in, prim_out, 
             batch_size = min(50, len(pending))
             while True:
                 target_indices = list(islice(pending, batch_size))
+                # Pending targets only disappear. A completed UNSAT prefix proof
+                # also rules out every remaining subset of that prefix.
+                if batch_size > 1 and target_indices[-1] <= unsat_prefix_end:
+                    batch_size //= 2
+                    continue
                 targets = [faults[index] for index in target_indices]
                 attempt += 1
                 query = f"{model_directory}/query-{attempt:06d}"
@@ -1807,6 +1831,8 @@ def _multi_target_batches(project, flat_rel, miter_rel, top, prim_in, prim_out, 
                     if verdict == "RED":
                         unhit.remove(index)
                     break
+                if verdict == "RED":
+                    unsat_prefix_end = max(unsat_prefix_end, target_indices[-1])
                 batch_size //= 2
     results = [(net.removeprefix("\\"), kind, verdict)
                for (net, kind, _, _), verdict in zip(faults, verdicts)]
