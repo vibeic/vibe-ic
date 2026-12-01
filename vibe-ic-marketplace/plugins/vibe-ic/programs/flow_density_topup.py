@@ -332,6 +332,68 @@ def metal_topup_layers(findings, layer_map_text, techlef_text, fill_types):
     return layers
 
 
+def _magic_density_values(text, pdk, *, source=None):
+    """The native density each window and the whole chip measured, per section.
+
+    Keys are (section, tile) with tile None for the whole chip. The report is
+    first validated exactly as for its findings; an incomplete one raises."""
+    _magic_density_findings(text, pdk, source=source)
+    lines = text.splitlines()
+    if pdk == "sky130A":
+        lines, _ = _sky130_density_section(lines)
+    values, section, whole = {}, None, False
+    for line in lines:
+        if line.startswith("Whole-chip (global) density results:"):
+            whole, section = True, None
+            continue
+        header = re.fullmatch(r"(\S.*?) Density:\s*", line)
+        if header and not whole:
+            section = header[1]
+            continue
+        record = re.fullmatch(rf"Tile \((\d+), (\d+)\): +({_MAGIC_DENSITY_NUMBER})", line)
+        if record and section and not whole:
+            values[(section, (int(record[1]), int(record[2])))] = float(record[3])
+            continue
+        record = re.fullmatch(rf"(\S.*?) Density: ({_MAGIC_DENSITY_NUMBER})", line)
+        if record and whole:
+            values[(record[1], None)] = float(record[2])
+    return values
+
+
+def metal_trim_layers(findings, values, layer_map_text, techlef_text, fill_types):
+    """Windows where the native helper reports a metal above its maximum.
+
+    Section MET<n> is routing layer <stem><n> of the technology LEF; the fill
+    there is the datatype the PDK fill generator used on that layer number.
+    Each window carries the density the helper measured and the maximum it
+    printed, so the trim can give back only the fill above that maximum. A
+    layer without a drawn mapping, a single fill datatype, a density window
+    or a measured value is not trimmed."""
+    stem = derive_metal_prefix(techlef_text)
+    rules = techlef_fill_rules(techlef_text)
+    drawn = drawn_layers(layer_map_text)
+    wanted = {}
+    for section, comparison, percent, tile in findings:
+        match = re.fullmatch(r"MET(\d+)", section)
+        if comparison != ">" or not match or not stem or (section, tile) not in values:
+            continue
+        wanted.setdefault(f"{stem}{match[1]}".lower(), []).append(
+            {"tile": None if tile is None else list(tile), "density": values[(section, tile)],
+             "max_pct": percent})
+    layers = []
+    for name, windows in sorted(wanted.items()):
+        if name not in rules or name not in drawn:
+            continue
+        number, datatype = drawn[name]
+        fill = {kind for layer, kind in fill_types if layer == number and kind != datatype}
+        if len(fill) != 1:
+            continue
+        layers.append({"name": name, "layer": [number, datatype], "fill_datatype": fill.pop(),
+                       "window_um": rules[name]["window_um"], "step_um": rules[name]["step_um"],
+                       "windows": sorted(windows, key=lambda item: (item["tile"] is None, item["tile"] or []))})
+    return layers
+
+
 def protected_placements(config, block):
     pad_masters = set()
     for path in config.get("PAD_LEFS") or []:
@@ -515,6 +577,7 @@ class DensityTopUp(Density):
             raise StepException("NOT_MEASURED: native fill merge left no combined GDS")
         report = work / "density.log"
         metrics = check_magic_density(self, output, report, environment, **kwargs)
+        result = {DesignFormat.GDS: NativePath(str(output))}, metrics
         if metrics[MAGIC_METRIC]:
             try:
                 topped = self.top_up_metals(state_in, output, pattern, report, environment, **kwargs)
@@ -522,8 +585,24 @@ class DensityTopUp(Density):
                 self.warn(f"Metal top-up could not be measured; keeping the original density findings: {exc}")
             else:
                 if topped is not None:
-                    return topped
-        return {DesignFormat.GDS: NativePath(str(output))}, metrics
+                    result = topped
+                    report = Path(self.step_dir) / "topup" / "density.log"
+        # Fill this step added must not leave a window above the PDK maximum.
+        round_number = 0
+        while result[1][MAGIC_METRIC]:
+            round_number += 1
+            try:
+                trimmed = self.trim_overfull(Path(str(result[0][DesignFormat.GDS])), pattern, report,
+                                             environment, round_number, **kwargs)
+            except (OSError, ValueError, StepError, StepException, subprocess.CalledProcessError) as exc:
+                self.warn(f"Fill above the density maximum could not be trimmed and measured; "
+                          f"keeping the measured density findings: {exc}")
+                break
+            if trimmed is None or trimmed[1][MAGIC_METRIC] >= result[1][MAGIC_METRIC]:
+                break
+            result = trimmed
+            report = Path(self.step_dir) / f"trim{round_number}" / "density.log"
+        return result
 
     def top_up_metals(self, state_in, filled, pattern, report, environment, **kwargs):
         """Fill the metal windows the PDK generator left below the native floor.
@@ -566,6 +645,47 @@ class DensityTopUp(Density):
         script = Path(__file__).resolve().parent / "klayout_metal_topup.py"
         self.run_pya_script(["python3", str(script)], log_to=work / "topup.log", env=environment, **kwargs)
         if not output.is_file() or not output.stat().st_size or not fill_report.is_file():
+            return None
+        metrics = check_magic_density(self, output, work / "density.log", environment, **kwargs)
+        return {DesignFormat.GDS: NativePath(str(output))}, metrics
+
+    def trim_overfull(self, filled, pattern, report, environment, round_number, **kwargs):
+        """Give back fill in the metal windows the native check found above its maximum.
+
+        Only the fill cells this step placed are trimmed, never circuit metal.
+        Returns None when no window above a metal maximum can be traced to
+        fill on a mapped layer, so the measured result stands as it is."""
+        pdk = self.config.get("PDK")
+        text = report.read_text()
+        findings = _magic_density_findings(text, pdk, source=filled)
+        if not any(comparison == ">" for _, comparison, _, _ in findings):
+            return None
+        layer_map, tech = self.config.get("KLAYOUT_DEF_LAYER_MAP"), self.config.get("TECH_LEFS") or {}
+        if not layer_map or not tech:
+            return None
+        techlef = "\n".join(Path(str(path)).read_text() for path in tech.values())
+        layers = metal_trim_layers(findings, _magic_density_values(text, pdk, source=filled),
+                                   Path(str(layer_map)).read_text(), techlef, gds_layer_datatypes(pattern))
+        if not layers:
+            return None
+        work = Path(self.step_dir) / f"trim{round_number}"
+        work.mkdir(exist_ok=True)
+        name = self.config["DESIGN_NAME"]
+        config_path, output, trim_report = work / "config.json", work / f"{name}.gds", work / "trim_report.json"
+        config_path.write_text(json.dumps({"layers": layers}, indent=2) + "\n")
+        output.unlink(missing_ok=True)
+        trim_report.unlink(missing_ok=True)
+        environment = {**environment, "TRIM_GDS": str(filled), "TRIM_CONFIG": str(config_path),
+                       "TRIM_OUT": str(output), "TRIM_REPORT": str(trim_report), "TRIM_CELL": name}
+        script = Path(__file__).resolve().parent / "klayout_fill_trim.py"
+        self.run_pya_script(["python3", str(script)], log_to=work / "trim.log", env=environment, **kwargs)
+        if not trim_report.is_file():
+            return None
+        measured = json.loads(trim_report.read_text())
+        if measured.get("refused"):
+            self.warn(f"Fill above the density maximum was not trimmed: {measured['refused']}")
+            return None
+        if not output.is_file() or not output.stat().st_size:
             return None
         metrics = check_magic_density(self, output, work / "density.log", environment, **kwargs)
         return {DesignFormat.GDS: NativePath(str(output))}, metrics
