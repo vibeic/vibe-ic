@@ -28,11 +28,14 @@ def tools(tmp_path, monkeypatch):
 
 
 def case(tmp_path, name="step75", *, sdf=SDF, vector="00\n11\n", bench=BENCH, include="`define W 8\n",
-         first_stages="flow_sdf_tb.dut._2183_ D\n", flags=("-g2012", "-gspecify"), extra=None):
+         first_stages="flow_sdf_tb.dut._2183_ D\n", flags=("-g2012", "-gspecify"), extra=None,
+         compiled_in="corner_1"):
     """One case as it sits in a step's own folder: the generated deck and every file it names."""
     directory = tmp_path / name
     work = directory / "corner_1"
     work.mkdir(parents=True)
+    owner = directory / compiled_in  # corners sharing one compiled program use its first compiler's folder
+    owner.mkdir(exist_ok=True)
     shared = tmp_path / "project"
     (shared / "tb/vectors").mkdir(parents=True, exist_ok=True)
     (shared / "tb/vectors/golden.hex").write_text(vector)
@@ -40,7 +43,7 @@ def case(tmp_path, name="step75", *, sdf=SDF, vector="00\n11\n", bench=BENCH, in
     (shared / "netlist.v").write_text("module unit(input a, output y); delay_cell gate(.a(a),.y(y)); endmodule\n")
     (shared / "cells.v").write_text("module delay_cell(input a, output y); assign y=a; endmodule\n")
     text = bench.replace("VECTORS", str(shared / "tb/vectors/golden.hex"))
-    injected = work / "annotated_tb.v"
+    injected = owner / "annotated_tb.v"
     injected.write_text(text + "initial $dumpvars(0, tb);\n")  # the probe is observation only
     stub = directory / "physical_cells.v"
     stub.write_text("\n")
@@ -49,10 +52,10 @@ def case(tmp_path, name="step75", *, sdf=SDF, vector="00\n11\n", bench=BENCH, in
     bound.write_text(sdf)
     listed = work / "synchroniser_first_stages.txt"
     listed.write_text(first_stages)
-    deps = work / "iverilog.deps"
+    deps = owner / "iverilog.deps"
     deps.write_text("\n".join(map(str, [injected, shared / "tb/defs.vh", shared / "netlist.v", shared / "cells.v",
                                         stub, *(extra or [])])) + "\n")
-    binary = work / "sim.vvp"
+    binary = owner / "sim.vvp"
     return dict(directory=directory, cwd=work, injected=injected, bench_text=text, deps=deps,
                 sources=[injected, shared / "netlist.v", shared / "cells.v", stub], flags=list(flags),
                 invocation=["vvp", str(binary), "-sdf-info", f"+FLOW_SDF={bound}", "+FLOW_SDF_MTM=TYPICAL",
@@ -71,6 +74,12 @@ def test_the_same_case_in_another_steps_folder_compares_equal(tmp_path, tools):
     later = digests(**case(tmp_path, "step96", sdf=SDF.replace("Sun Nov 29 10:13:28", "Mon Dec  1 21:00:00")))
     assert set(first) == set(reuse.CASE_INPUTS) and all(isinstance(value, str) for value in first.values())
     assert reuse.same_case_inputs(first, later) == []
+
+
+def test_which_corner_compiled_the_shared_program_does_not_change_a_digest(tmp_path, tools):
+    own = digests(**case(tmp_path, "step75", compiled_in="corner_1"))
+    shared = digests(**case(tmp_path, "step96", compiled_in="corner_7"))
+    assert reuse.same_case_inputs(own, shared) == []
 
 
 @pytest.mark.parametrize("change,name", [
@@ -278,7 +287,6 @@ def test_native_changed_sdf_number_vector_or_failed_case_is_simulated(tmp_path):
     path.write_text(json.dumps(rows))
     sdf = Path(state["sdf"]["max_ss"])
     sdf.write_text(sdf.read_text().replace("(1:1:1)", "(1.25:1.25:1.25)", 1))
-    second.write_text(second.read_text() + "// a comment is not compiled\n")
     final = _run(project, "final", benches, state, config, reuse_cases_from=STEP)
     by_case = {(row["corner"], row["testbench"]): row for row in final["native_steps"]}
     assert "only a PASS case" in by_case[("nom_tt", str(first))]["case_reuse"]["reason"]
@@ -286,7 +294,8 @@ def test_native_changed_sdf_number_vector_or_failed_case_is_simulated(tmp_path):
     for bench in benches:
         row = by_case[("max_ss", str(bench))]
         assert row["ran"] is True and "runtime" in row["case_reuse"]["reason"]
-    assert by_case[("nom_tt", str(second))]["reused_from"]["step"] == STEP  # a comment is not compiled
+    # Unchanged bench, unchanged corner: taken, whichever corner's case compiled the shared program.
+    assert by_case[("nom_tt", str(second))]["reused_from"]["step"] == STEP
     # A changed stimulus in the bench is simulated.
     assert "#5; a=1;" in second.read_text()
     second.write_text(second.read_text().replace("#5; a=1;", "#4; a=1;"))

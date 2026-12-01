@@ -93,11 +93,16 @@ def case_inputs(*, directory, cwd, bench_text, injected, deps, sources, flags, i
     only). ``deps`` is the compiler's -M list; ``injected`` is the bench file in it.
     ``sdf`` and ``lists`` are files named on the run-time command line.
     """
-    names = sorted({str(Path(directory)), str(Path(directory).resolve())}, key=len, reverse=True)
+    # Corners that share one compiled program share the folder of whichever case compiled it
+    # first; that folder (and this case's own) is a token, so the race never changes a digest.
+    folders = sorted({(str(path), token) for folder, token in ((Path(injected).parent, "<case-work>"),
+                                                               (Path(cwd), "<case-work>"),
+                                                               (Path(directory), "<step-folder>"))
+                      for path in (folder, folder.resolve())}, key=lambda item: -len(item[0]))
 
     def local(text):
-        for name in names:
-            text = text.replace(name, "<case-directory>")
+        for name, token in folders:
+            text = text.replace(name, token)
         return text
 
     try:
@@ -127,7 +132,7 @@ def case_inputs(*, directory, cwd, bench_text, injected, deps, sources, flags, i
                                   else _read(path)[0]]
         files = {str(Path(sdf)): sdf_digest(sdf), **{str(Path(path)): _read(path)[0] for path in lists}}
         runtime = [next((digest for name, digest in files.items() if name in str(argument)), local(str(argument)))
-                   for argument in invocation[1:]]
+                   for argument in invocation[2:]]  # [0] simulator, [1] the compiled program
         return {"bench": _digest([local(bench_text)]),
                 "compiled_files": _digest(compiled),
                 "compile_flags": _digest([local(str(flag)) for flag in flags]),
