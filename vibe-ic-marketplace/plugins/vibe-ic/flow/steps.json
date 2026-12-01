@@ -3987,6 +3987,7 @@
       "tool": {
         "kind": "adapter",
         "adapter": "small_delay_atpg",
+        "fault_dropping": true,
         "check_readers": [
           "flow_atpg.declared_small_delay_checks"
         ]

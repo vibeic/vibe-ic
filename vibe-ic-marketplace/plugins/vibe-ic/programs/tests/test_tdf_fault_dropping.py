@@ -437,3 +437,26 @@ def test_logic_simulator_matches_an_independent_reference_on_random_circuits(tmp
         assert got == expected
         detections += len(expected)
     assert detections > 100  # the sample exercises real detections, not only empty sets
+
+
+# ---- Switch-on: Step 73's generation drops faults; no other row carries the flag. ----
+
+def _tools_with_the_flag(node, path=""):
+    if isinstance(node, dict):
+        found = [(path, node)] if "fault_dropping" in node else []
+        return found + [hit for key, value in node.items() for hit in _tools_with_the_flag(value, f"{path}/{key}")]
+    if isinstance(node, list):
+        return [hit for index, value in enumerate(node) for hit in _tools_with_the_flag(value, f"{path}[{index}]")]
+    return []
+
+
+def test_only_step73_generation_switches_fault_dropping_on():
+    flow = Path(tdf.__file__).resolve().parent.parent / "flow"
+    steps = json.loads((flow / "steps.json").read_text())
+    limits = json.loads((flow / "native_limits.json").read_text())
+    row = next(step for step in steps["steps"] if step["name"] == "small_delay_defect_atpg")
+    assert row["tool"]["adapter"] == "small_delay_atpg" and row["tool"]["fault_dropping"] is True
+    assert limits["tool_overrides"]["small_delay_defect_atpg"]["fault_dropping"] is True
+    # The logic-coverage row (transition ATPG) keeps every DET on its own SAT proof.
+    hits = _tools_with_the_flag(steps) + _tools_with_the_flag(limits)
+    assert [tool.get("adapter") for _, tool in hits] == ["small_delay_atpg", "small_delay_atpg"]
