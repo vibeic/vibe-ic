@@ -412,6 +412,14 @@ def test_observation_and_row_disclosure(tmp_path):
                              "scope=tb.dut._2138_\n", selection, names, tmp_path / "l.txt")
     assert old["applied"] is False and "does not support" in old["reason"]
     assert convention.row_disclosure([{"synchroniser_first_stage": old}]) == ({}, "")
+    assert "set aside" not in detail
+    scan_row = {**row, "instances": [{**row["instances"][0], "cdc_record": {
+        **row["instances"][0]["cdc_record"],
+        "gls_functional_mode": {"pin": "scan_enable", "value": 0, "set_aside": ["_2138_.SE", "_2139_.SI"]}}}]}
+    scan_metrics, scan_detail = convention.row_disclosure([{"synchroniser_first_stage": scan_row},
+                                                           {"synchroniser_first_stage": scan_row}])
+    assert scan_metrics["synchroniser_first_stage_scan_readers_set_aside"] == 2
+    assert "2 scan-only reader pin(s) set aside" in scan_detail and "_2138_.SE; _2139_.SI" in scan_detail
 
 
 def test_only_complete_marked_setup_hold_at_bound_scope_are_excused(tmp_path):

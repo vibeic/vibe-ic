@@ -399,7 +399,7 @@
       "candidate_gate_level_simulation",
       "final_sdf_gate_level_replay"
     ],
-    "disclosure": "Each Icarus GLS run carries synchroniser_first_stage (instances, data pins, CDC records, the CDC and simulated netlist paths, list file, whether applied, checks affected, violations observed on the relieved pins, unbound records). The row detail names the convention, the relieved flops and the cdc.json, and native_metrics carry synchroniser_first_stage_relieved_flops and synchroniser_first_stage_violations."
+    "disclosure": "Each Icarus GLS run carries synchroniser_first_stage (instances, data pins, CDC records, the CDC and simulated netlist paths, list file, whether applied, checks affected, violations observed on the relieved pins, unbound records). The row detail names the convention, the relieved flops and the cdc.json, and native_metrics carry synchroniser_first_stage_relieved_flops and synchroniser_first_stage_violations; when scan-only reader pins were set aside to bind a first stage in the adopted functional mode, the detail lists them and synchroniser_first_stage_scan_readers_set_aside counts them."
   },
   "electromigration_temperature_derating": {
     "authority": "Leader ruling 2026-11-21 (Subservient row candidate_electromigration): an IC-expert convention, disclosed; not a threshold change and not foundry data.",
