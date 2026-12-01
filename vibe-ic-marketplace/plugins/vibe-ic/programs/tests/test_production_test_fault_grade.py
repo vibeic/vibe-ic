@@ -1919,12 +1919,21 @@ def test_split_replay_counts_the_whole_program_zero_delay_control(fault_free, ex
 
 def _split_project(tmp_path, monkeypatch, native, controls, opening_rows):
     """_split_timed_replay with its native tools replaced: `controls` are the per-corner rows/reports."""
+    path = tmp_path / "program.json"
+    path.write_text(json.dumps(native))
+    netlist = _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows)
+    return flow_atpg._split_timed_replay(tmp_path, tmp_path / "out", path, "transition",
+                                         {"controls": PAR_CONTROLS, "shift_value": 1},
+                                         state={"nl": str(netlist), "sdf": {"c1": "a.sdf", "c2": "b.sdf"}},
+                                         config={"DESIGN_NAME": "chip"}, context=None)
+
+
+def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
+    """Replace the split's native tools (the parallel corners, the opening replay); the netlist path."""
     import concurrent.futures
     import flow_native_verification
     import sdf_gate_sim
     import serial_scan_stil
-    path = tmp_path / "program.json"
-    path.write_text(json.dumps(native))
     netlist = tmp_path / "chip.v"
     netlist.write_text("module chip(); endmodule\n")
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: ("lib",))
@@ -1950,10 +1959,7 @@ def _split_project(tmp_path, monkeypatch, native, controls, opening_rows):
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Inline)
     monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda *a, **k: {
         "metrics": {"stil_timed_replay_errors": 0, "sdf_delays_applied": 5}, "native_steps": opening_rows, "detail": "o"})
-    return flow_atpg._split_timed_replay(tmp_path, tmp_path / "out", path, "transition",
-                                         {"controls": PAR_CONTROLS, "shift_value": 1},
-                                         state={"nl": str(netlist), "sdf": {"c1": "a.sdf", "c2": "b.sdf"}},
-                                         config={"DESIGN_NAME": "chip"}, context=None)
+    return netlist
 
 
 def _control_row(corner, status="PASS", violations=0):
@@ -2006,3 +2012,61 @@ def test_parallel_capture_control_row(monkeypatch, tmp_path, case):
     assert row["status"] == expected and report["status"] == ("NOT_MEASURED" if case == "refused" else "PASS")
     if case == "violation":
         assert row["timing_violations"] == 1
+
+
+def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
+    """Step 98's own sequence after the split, in the same run folder: the real split, then the real
+    scan-mode power reader, the real fault grade's file search and grading, the good-machine count
+    and the export scan (native simulators replaced)."""
+    import atpg_pattern_replay
+    from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+    corners = ("c1", "c2")
+    netlist = _mock_split_tools(tmp_path, monkeypatch, {corner: _control_row(corner) for corner in corners},
+                                [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in corners])
+    program = _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)])
+    readbacks = {}
+
+    def manifest(project, directory, *, state, config):
+        for model in ("stuck_at", "transition"):
+            folder = directory / model / "serial" / f"native_{model}_serial_readback"
+            folder.mkdir(parents=True)
+            (folder / "native_stil_expanded.json").write_text(json.dumps(program))
+            (folder / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+            readbacks[model] = folder / "native_stil_expanded.json"
+        (directory / "pattern_replay.json").write_text("{}")
+        return directory / "pattern_replay.json", [], ""
+
+    def replay(step, views):
+        (Path(step.step_dir) / "pattern_replay_results.json").write_text(json.dumps({"good_machine_errors": 0}))
+        return None, {}
+    graded = []
+
+    def grade(netlist_path, top, models, expanded, work, **kwargs):
+        graded.append((kwargs["model"], Path(expanded)))
+        return {"status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+                "gross_delay_ps": 36000, "not_modeled_sites": [], "fault_free": {"exit": 0, "checks": 40, "mismatches": 0},
+                "fault_simulation": {"mode": "serial", "why": "test"},
+                "classes": {"detected": ["g.Z sa1" if kwargs["model"] == "stuck_at" else "g.Z str"], "possibly_detected": [],
+                            "undetected": ["g.Z sa0" if kwargs["model"] == "stuck_at" else "g.Z stf"], "not_modeled": []}}
+    monkeypatch.setattr(flow_atpg, "_functional_production", lambda project: False)
+    monkeypatch.setattr(flow_atpg, "_native_pattern_manifest", manifest)
+    monkeypatch.setattr(TestPatternReplay, "run", replay)
+    monkeypatch.setattr(atpg_pattern_replay, "_context", lambda project, state, config: None)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls",
+                        lambda project, state, config: {"controls": PAR_CONTROLS, "shift_value": 1})
+    monkeypatch.setattr(grader, "grade", grade)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
+    monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
+    result = flow_atpg._final_patterns(tmp_path, tmp_path / "step", state={"nl": str(netlist), "sdf": {
+        corner: f"{corner}.sdf" for corner in corners}}, config={"DESIGN_NAME": "chip"})
+    metrics = result["metrics"]
+    assert metrics["stil_timed_replay_transition_mode"] == "opening_serial_plus_parallel_capture", result["detail"]
+    assert metrics["stil_timed_replay_stuck_at_mode"] == "whole_serial"
+    # the fault grade found exactly the readback program of each model, not the split's opening part
+    assert graded == [("stuck_at", readbacks["stuck_at"]), ("transition", readbacks["transition"])]
+    split_files = list((readbacks["transition"].parent.parent / "timed_replay_transition").rglob("*"))
+    assert split_files and not [f for f in split_files if f.name in ("native_stil_expanded.json", "stil_roundtrip.json")
+                                or f.suffix == ".stil"]
+    assert metrics["production_test_transition_fault_free_mismatches"] == 0
+    assert metrics["final_pattern_good_machine_errors"] == 0
+    assert "Not replayed with timing" in result["detail"]

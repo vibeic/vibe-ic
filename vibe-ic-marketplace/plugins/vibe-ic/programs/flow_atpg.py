@@ -933,7 +933,7 @@ def _serial_timed_replay(project, directory, *, state, config):
     if expanded and not whole_asked:
         try:
             scan = _parallel_scan_controls(project, state, config)
-        except _CaptureLevelUndeclared:
+        except Exception:
             scan = None
     for model, path in expanded:
         target = path.parent.parent / ("timed_replay_" + model)
@@ -997,7 +997,9 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
         return None, f"cycle {unseen} has a period or event timing the opening part does not have"
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    opening_path = directory / "opening" / "native_stil_expanded.json"
+    # Not named native_stil_expanded.json: Step 98's own discovery (timed replay, fault grade) must
+    # keep finding exactly one serial program per model in this run folder.
+    opening_path = directory / "opening" / "opening_program.json"
     opening_path.parent.mkdir(parents=True, exist_ok=True)
     opening_path.write_text(json.dumps({**program, "cycles": program["cycles"][:cut]}, separators=(",", ":")) + "\n")
     del program
