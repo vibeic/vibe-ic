@@ -1637,6 +1637,10 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 raise
         return future.result()
 
+    def power_up_plusarg(row):
+        from pad_ring_power_up import plusarg
+        return plusarg(row["power_up"]["io_supply_rise_ns"])
+
     def bind_power_up(instance, bench_text, sdf):
         from pad_ring_power_up import bind, io_rise_ns
         hold, where = power_up_hold
@@ -1791,7 +1795,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 + ("" if compiled_simulator else "SIM_ARGS += -i\n")
                 + ("" if not arm.owns_timing else "COCOTB_PLUSARGS += -sdf-info "
                    + shlex.quote(f"+FLOW_SDF={sdf}").replace("$", "$$")
-                   + f" +FLOW_SDF_MTM={mtm_spec}\n")
+                   + f" +FLOW_SDF_MTM={mtm_spec}"
+                   + (" " + power_up_plusarg(row) if row.get("power_up") else "") + "\n")
                 + "SIM_BUILD = build\nCOCOTB_RESULTS_FILE = results.xml\n"
                 f"export PYTHONPATH := {str(work).replace('$', '$$')}:{str(bench.parent).replace('$', '$$')}:$(PYTHONPATH)\n"
                 "include $(shell cocotb-config --makefiles)/Makefile.sim\n"
@@ -2161,6 +2166,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         return None, True, None, None, None, None
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])
+                if row.get("power_up") and not compiled_simulator:
+                    invocation.append(power_up_plusarg(row))
                 first_stages, first_stage_list = {}, None
                 if arm.owns_timing and not compiled_simulator and instance:
                     import gls_synchronizer_convention as first_stage

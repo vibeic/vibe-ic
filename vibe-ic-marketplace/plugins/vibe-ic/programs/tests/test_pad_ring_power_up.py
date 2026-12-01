@@ -254,7 +254,13 @@ def test_bench_drives_ground_and_core_from_zero_and_io_after_the_rise():
     assert "wire flow_supply_VCCD_PAD = 1'b1;" in text
     assert "wire flow_supply_VSSIO_PAD = 1'b0;" in text
     assert ("reg flow_supply_VDDIO_PAD_drive = 1'b0;\nwire flow_supply_VDDIO_PAD = flow_supply_VDDIO_PAD_drive;\n"
-            "initial #6ns flow_supply_VDDIO_PAD_drive = 1'b1;") in text
+            "integer flow_supply_VDDIO_PAD_rise_ns;\n") in text
+    assert '$value$plusargs("FLOW_IO_RISE_NS=%d", flow_supply_VDDIO_PAD_rise_ns)' in text
+    assert "#(flow_supply_VDDIO_PAD_rise_ns * 1ns) flow_supply_VDDIO_PAD_drive = 1'b1;" in text
+    assert "$fatal" in text  # a missing rise time stops the run
+    # The bench text does not depend on the rise time: one compile serves every corner.
+    assert power_up.bind(bench, "sha256_chip", "dut", plan, 9)[0] == text
+    assert power_up.plusarg(6) == "+FLOW_IO_RISE_NS=6"
     instance = re.search(r"sha256_chip dut \((.*?)\);", text, re.S)[1]
     assert ".VSSD_PAD(flow_supply_VSSD_PAD)" in instance and ".VDDIO_PAD(flow_supply_VDDIO_PAD)" in instance
     assert text.index("wire flow_supply_VCCD_PAD") < text.index("sha256_chip dut")
@@ -404,3 +410,9 @@ def test_simulation_netlist_refuses_what_it_cannot_decide(damage):
         netlist = ""
     with pytest.raises(ValueError):
         power_up.simulation_netlist(netlist, models)
+
+
+@pytest.mark.parametrize("value", [-1, 6.5, None, True, "6"])
+def test_rise_time_argument_refuses_a_value_that_is_not_whole_ns(value):
+    with pytest.raises(ValueError):
+        power_up.plusarg(value)

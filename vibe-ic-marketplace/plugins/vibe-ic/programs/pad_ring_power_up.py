@@ -295,13 +295,21 @@ def simulation_netlist(netlist_text: str, model_sources: Dict[str, str]) -> Tupl
     return "".join(keep_spans), dict(sorted(dropped.items()))
 
 
+#: Run-time argument that carries the IO supply rise time (whole ns) into the
+#: bench, so one compile of a bench serves every corner.
+RISE_PLUSARG = "FLOW_IO_RISE_NS"
+
+
 def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: int
          ) -> Tuple[str, dict]:
     """Connect the chip's supply ports with the power-up phase in the bench.
 
     Ground and core supply ports are driven 0 and 1 from time 0; IO supply ports
-    are 0 until `t_io_ns`, then 1. An authored supply can only be credited
-    after its own sequence is measured."""
+    are 0 until the rise time, then 1. The rise time is read at run time from
+    +FLOW_IO_RISE_NS=<ns> (`plusarg(t_io_ns)`), which the caller passes to the
+    simulator; the bench text does not depend on it, and a missing value stops
+    the simulation. An authored supply can only be credited after its own
+    sequence is measured."""
     from sdf_gate_sim import _INSTANCE_STMT_RE
 
     instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
@@ -321,11 +329,16 @@ def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: 
     declarations, driven = [], {}
     for port, level in levels.items():
         rail = "flow_supply_" + re.sub(r"\W", "_", port)
-        while re.search(r"\b" + rail + r"(?:_drive)?\b", tb_text):
+        while re.search(r"\b" + rail + r"(?:_drive|_rise_ns)?\b", tb_text):
             rail += "_"
         if level == "io":
             declarations.append(f"reg {rail}_drive = 1'b0;\nwire {rail} = {rail}_drive;\n"
-                                f"initial #{int(t_io_ns)}ns {rail}_drive = 1'b1;")
+                                f"integer {rail}_rise_ns;\n"
+                                f"initial begin\n"
+                                f"  if (!$value$plusargs(\"{RISE_PLUSARG}=%d\", {rail}_rise_ns))\n"
+                                f"    $fatal(1, \"{RISE_PLUSARG} is required by the pad-ring power-up phase\");\n"
+                                f"  #({rail}_rise_ns * 1ns) {rail}_drive = 1'b1;\n"
+                                f"end")
         else:
             declarations.append(f"wire {rail} = 1'b{level};")
         driven[port] = rail
@@ -339,3 +352,10 @@ def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: 
         return tb_text, record
     return (tb_text[:instance.start()] + "\n" + "\n".join(declarations) + "\n"
             + tb_text[instance.start():instance.start(3)] + connections + tb_text[instance.end(3):]), record
+
+
+def plusarg(t_io_ns: int) -> str:
+    """The simulator argument that sets the bound bench's IO supply rise time."""
+    if isinstance(t_io_ns, bool) or not isinstance(t_io_ns, int) or t_io_ns < 0:
+        raise ValueError(f"Invalid IO supply rise time {t_io_ns!r} ns.")
+    return f"+{RISE_PLUSARG}={t_io_ns}"
