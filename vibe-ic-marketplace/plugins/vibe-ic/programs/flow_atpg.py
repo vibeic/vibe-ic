@@ -906,7 +906,18 @@ def _grade_pad_faults(directory, pads, expanded, *, state, config, untested=None
             f"{len(content['undetected'])} undetected."), None
 
 
+TIMED_REPLAY_OPTION = "VIBEIC_STEP98_TIMED_REPLAY"
+
+
 def _serial_timed_replay(project, directory, *, state, config):
+    """Each serial STIL at every SDF corner. Default on a full-scan design whose patterns the
+    parallel scan-load bench applies to (convention flow/rtl_conventions.json#step98_timed_replay):
+    the serial program's opening part (chain test, first load, capture and unload) replayed whole
+    with SDF, plus a parallel scan-load timed replay of every pattern's last shift edge, scan-enable
+    fall, launch and capture. `VIBEIC_STEP98_TIMED_REPLAY=whole` asks for the whole serial program;
+    it is also the fallback whenever the split does not apply or its parallel compares do not all
+    match. The zero-delay serial replay of the whole program is the fault grade's fault-free control
+    (counted by _final_patterns)."""
     import serial_scan_stil
     from atpg_pattern_replay import _context
     from librelane.steps import StepException
@@ -917,13 +928,28 @@ def _serial_timed_replay(project, directory, *, state, config):
         if model in ("stuck_at", "transition"):
             expanded.append((model, path))
     metrics, steps, details = {}, [], []
-    for model, path in expanded:
+    whole_asked = os.environ.get(TIMED_REPLAY_OPTION) == "whole"
+    scan = None
+    if expanded and not whole_asked:
         try:
-            result = serial_scan_stil.timed_replay(project, path.parent.parent / ("timed_replay_" + model), path,
-                                                   state=state, config=config,
-                                                   context=_context(project, state, config),
-                                                   # The stuck-at set is the one every die gets.
-                                                   dump_activity=model == "stuck_at")
+            scan = _parallel_scan_controls(project, state, config)
+        except _CaptureLevelUndeclared:
+            scan = None
+    for model, path in expanded:
+        target = path.parent.parent / ("timed_replay_" + model)
+        mode, why = "whole_serial", ("asked by " + TIMED_REPLAY_OPTION + "=whole" if whole_asked
+                                     else "no documented scan-enable shift level" if scan is None else "")
+        result = None
+        try:
+            if not whole_asked and scan is not None:
+                result, why = _split_timed_replay(project, target, path, model, scan, state=state, config=config,
+                                                  context=_context(project, state, config))
+                mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+            if result is None:
+                result = serial_scan_stil.timed_replay(project, target, path, state=state, config=config,
+                                                       context=_context(project, state, config),
+                                                       # The stuck-at set is the one every die gets.
+                                                       dump_activity=model == "stuck_at")
         except (StepException, OSError, ValueError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
@@ -931,10 +957,131 @@ def _serial_timed_replay(project, directory, *, state, config):
         steps.extend({**row, "name": f"{row['name']} ({model})"} for row in rows)
         for key, value in result.get("metrics", {}).items():
             short = key.replace("stil_timed_replay_", "")
-            metrics["stil_timed_replay_" + short] = metrics.get("stil_timed_replay_" + short, 0) + value
+            if short in ("errors", "sdf_delays_applied", "sdf_annotation_errors"):
+                metrics["stil_timed_replay_" + short] = metrics.get("stil_timed_replay_" + short, 0) + value
             metrics[f"stil_timed_replay_{model}_{short}"] = value
-        details.append(f"{model}: " + result.get("detail", ""))
+        metrics[f"stil_timed_replay_{model}_mode"] = mode
+        details.append(f"{model} ({mode.replace('_', ' ')}" + (f"; {why}" if why else "") + "): "
+                       + result.get("detail", ""))
     return metrics, steps, " ".join(details)
+
+
+def _split_timed_replay(project, directory, native_path, model, scan, *, state, config, context):
+    """(result, why): the opening part replayed whole with SDF plus every pattern's capture window by
+    the parallel scan-load bench with SDF at every corner; (None, why) when it does not apply (the
+    caller then replays the whole serial program)."""
+    from concurrent.futures import ProcessPoolExecutor
+    import production_test_fault_grade as grader
+    import sdf_gate_sim as native
+    import serial_scan_stil
+    from flow_native_adapters import container_cpus
+    from flow_native_verification import hierarchy_netlist
+    from native_stil_readback import read_expanded
+
+    program = read_expanded(native_path)
+    try:
+        cut = grader.serial_prefix_cycles(program, scan["controls"], scan["shift_value"])
+    except (ValueError, KeyError) as exc:
+        return None, f"no opening part: {exc}"
+    total = len(program["cycles"])
+    if cut >= total:
+        return None, "the opening part is the whole program (one capture)"
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    opening_path = directory / "opening" / "native_stil_expanded.json"
+    opening_path.parent.mkdir(parents=True, exist_ok=True)
+    opening_path.write_text(json.dumps({**program, "cycles": program["cycles"][:cut]}, separators=(",", ":")) + "\n")
+    del program
+    sdfs = state.get("sdf") or {}
+    sdfs = sdfs if isinstance(sdfs, dict) else {"default": sdfs}
+    netlist = Path(str(state.get("nl") or ""))
+    try:
+        libraries = _atpg_libraries(config, str(netlist))
+    except _LibrarySelectionError as exc:
+        return None, str(exc)
+    work = directory / "parallel"
+    work.mkdir(parents=True, exist_ok=True)
+    simulated, _ = hierarchy_netlist(work, netlist, netlist.read_text(), config)
+    declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS") for path in config.get(key) or []]
+    used = native.netlist_used_cells(simulated.read_text())
+    closure = native.verilog_model_closure(declared, used)
+    stubs = native.missing_empty_cell_stubs(simulated.read_text(), used,
+                                            "\n".join(Path(path).read_text() for path in closure["files"]))
+    stub_file = work / "physical_cells.v"
+    stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    logic = grader.liberty_logic(libraries)
+
+    if not sdfs:
+        return None, "no SDF corner"
+    jobs = [(index, corner, sdf_path, native.corner_mtm(corner), simulated, [*closure["files"], stub_file], native_path,
+             work / f"corner_{index + 1}", logic, scan, project, state["nl"], config["DESIGN_NAME"],
+             _pad_binding_project(simulated, config)) for index, (corner, sdf_path) in enumerate(sdfs.items())]
+    # Each corner builds its own bench in its own process (the bench preparation is Python-bound).
+    with ProcessPoolExecutor(max_workers=max(1, min(container_cpus(thread_budget=False), len(sdfs)))) as pool:
+        controls = list(pool.map(_parallel_capture_control, jobs))
+    refused = [(row["corner"], row.get("detail")) for row, report in controls
+               if report is None or report.get("status") != "PASS"]
+    if refused:
+        # Never a weaker replay: the whole serial program decides.
+        return None, "parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused)
+    opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
+                                            config=config, context=context, dump_activity=model == "stuck_at")
+    rows = [*({**row, "name": row["name"] + " opening part"} for row in opening.get("native_steps") or []),
+            *(row for row, _ in controls)]
+    patterns = controls[0][0].get("patterns")
+    metrics = {}
+    if rows and (any(row["status"] == "FAIL" for row in rows) or all(row["status"] == "PASS" for row in rows)):
+        metrics["stil_timed_replay_errors"] = (opening.get("metrics", {}).get("stil_timed_replay_errors", 0)
+                                               + sum(row.get("timing_violations", 0) + row.get("sdf_errors", 0)
+                                                     + row.get("fatal", 0) for row, _ in controls))
+        metrics["sdf_delays_applied"] = (opening.get("metrics", {}).get("sdf_delays_applied", 0)
+                                         + sum(row.get("sdf_delays_applied") or 0 for row, _ in controls))
+        metrics["sdf_annotation_errors"] = (opening.get("metrics", {}).get("sdf_annotation_errors", 0)
+                                            + sum(row.get("sdf_errors", 0) for row, _ in controls))
+    metrics.update(stil_timed_replay_opening_cycles=cut, stil_timed_replay_program_cycles=total,
+                   stil_timed_replay_parallel_patterns=patterns)
+    detail = (f"Timed with SDF at {len(sdfs)} corners: the opening part of the serial program ({cut} of {total} cycles: "
+              "chain test, first load, capture and unload, scan-out at the pad), and every pattern's last shift edge, "
+              f"scan-enable fall, launch and capture ({patterns} patterns, parallel scan load, captured values "
+              "compared at the scan cells). Not replayed with timing: the shift cycles of every later load and unload "
+              "and their scan-out strobes at the pad, scan enable rising back into shift, and the transition from the "
+              "real pre-shift state into the last shift edge (the parallel load sets the scan inputs across that "
+              "edge); the whole program is replayed without delays by the fault grade's fault-free control. "
+              + opening.get("detail", "") + " Parallel capture replay: "
+              + ", ".join(f"{row['corner']} {row['status']} ({row.get('checks')} compares, "
+                          f"{row.get('timing_violations', 0)} violations)" for row, _ in controls) + ".")
+    return {"metrics": metrics, "native_steps": rows, "detail": detail,
+            "reports": [*opening.get("reports", []), *(row.get("log") for row, _ in controls if row.get("log"))]}, ""
+
+
+def _parallel_capture_control(job):
+    """One corner of the parallel scan-load timed capture replay: (row, grader report or None)."""
+    import production_test_fault_grade as grader
+
+    (index, corner, sdf_path, mtm, simulated, models, native_path, work, logic, scan, project, nl, top, pads) = job
+    row = {"name": "Icarus.ParallelCaptureReplay", "corner": corner, "ran": False, "exit_code": None,
+           "status": "NOT_MEASURED"}
+    if mtm is None:
+        return {**row, "detail": f"Native SDF delay selection is unknown for corner {corner!r}."}, None
+    report = grader.grade(simulated, top, models, native_path, work, jobs=1, logic=logic, model="stuck_at",
+                          sdf={"path": sdf_path, "mtm": mtm, "corner": corner, "project": project, "netlist": nl},
+                          project=pads, parallel_scan=scan, parallel_control_only=True)
+    control = report.get("parallel_control") or {}
+    if report.get("status") != "PASS":
+        return {**row, "ran": bool(control), "detail": report.get("detail")}, {"status": report.get("status")}
+    violations = len(control.get("timing_violation_lines") or ())
+    errors = control.get("sdf_errors", 0) + control.get("fatal", 0)
+    status = ("FAIL" if violations or errors else
+              "PASS" if control.get("checks") and control.get("sdf_nonzero_delays") else "NOT_MEASURED")
+    return {**row, "ran": True, "exit_code": 0, "status": status, "mtm": mtm, "patterns": control.get("patterns"),
+            "checks": control.get("checks"), "mismatches": 0, "timing_violations": violations,
+            "timing_violation_lines": (control.get("timing_violation_lines") or [])[:200],
+            "sdf_delays_applied": control.get("sdf_delays_applied"), "sdf_errors": control.get("sdf_errors", 0),
+            "fatal": control.get("fatal", 0), "log": control.get("log"),
+            "skipped_conditioned_timing_checks": control.get("skipped_conditioned_timing_checks"),
+            "detail": f"{control.get('patterns')} patterns, {control.get('checks')} compares at the scan cells, "
+                      f"{violations} timing violation(s), {control.get('sdf_errors', 0)} SDF error(s)."}, \
+        {"status": "PASS"}
 
 
 def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics):
@@ -1248,6 +1395,12 @@ def _production_test_grading(project, directory, *, state, config):
                                        config=config, chain=chain, model=model, parallel_scan=parallel_scan,
                                        serial_prefix=True, parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
         metrics.update(graded[0])
+        # The grade's fault-free control is the zero-delay serial replay of the whole program at the pins.
+        record = expanded[0].parent.parent / "production_test_grade" / "production_test_grade.json"
+        fault_free = (json.loads(record.read_text()).get("fault_free") or {}) if record.is_file() else {}
+        if type(fault_free.get("mismatches")) is int and fault_free.get("checks"):
+            metrics[f"production_test_{'' if model == 'stuck_at' else model + '_'}fault_free_mismatches"] = \
+                fault_free["mismatches"]
         steps += graded[1]
         detail = (detail + " " + graded[2]).strip()
     return metrics, steps, detail
@@ -1675,6 +1828,26 @@ def final_patterns(project, directory, *, state, config, route=None):
     return result
 
 
+def _good_machine_errors(metrics, timed, timed_steps):
+    """Add the timed replay's errors to final_pattern_good_machine_errors. With the split timed
+    replay, the zero-delay serial replay of each whole program (the grade's fault-free control) is
+    part of the good-machine replay: its mismatches count, and without it no clean zero is reported."""
+    split = [model for model in ("stuck_at", "transition")
+             if timed.get(f"stil_timed_replay_{model}_mode") == "opening_serial_plus_parallel_capture"]
+    whole_program = [metrics.get(f"production_test_{'' if model == 'stuck_at' else model + '_'}fault_free_mismatches")
+                     for model in split]
+    whole_errors = sum(count for count in whole_program if type(count) is int)
+    if timed.get("stil_timed_replay_errors") or whole_errors:
+        # An observed STIL failure stands when another good-machine replay is incomplete.
+        metrics["final_pattern_good_machine_errors"] = (
+            (metrics.get("final_pattern_good_machine_errors") or 0) + (timed.get("stil_timed_replay_errors") or 0)
+            + whole_errors)
+    elif ((timed_steps and any(item["status"] == "NOT_MEASURED" for item in timed_steps))
+          or any(type(count) is not int for count in whole_program)):
+        if metrics.get("final_pattern_good_machine_errors") == 0:
+            metrics.pop("final_pattern_good_machine_errors")
+
+
 def _final_patterns(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from librelane.state import DesignFormat
@@ -1719,13 +1892,7 @@ def _final_patterns(project, directory, *, state, config):
     scan_detail = _scan_mode_power(project, directory, timed_steps, state=state, config=config, metrics=metrics)
     graded, graded_steps, graded_detail = _production_test_grading(project, directory, state=state, config=config)
     metrics.update(graded)
-    if timed.get("stil_timed_replay_errors"):
-        # An observed STIL failure stands when another good-machine replay is incomplete.
-        metrics["final_pattern_good_machine_errors"] = (
-            (metrics.get("final_pattern_good_machine_errors") or 0) + timed["stil_timed_replay_errors"])
-    elif timed_steps and any(item["status"] == "NOT_MEASURED" for item in timed_steps):
-        if metrics.get("final_pattern_good_machine_errors") == 0:
-            metrics.pop("final_pattern_good_machine_errors")
+    _good_machine_errors(metrics, timed, timed_steps)
     exports = {str(path) for path in directory.rglob("*.stil")}
     readbacks = [json.loads(path.read_text()) for path in directory.rglob("stil_roundtrip.json")]
     measured = {item["stil"]: item for item in readbacks if item.get("measured") is True}

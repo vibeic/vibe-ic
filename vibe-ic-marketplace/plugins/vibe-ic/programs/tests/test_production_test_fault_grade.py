@@ -1818,3 +1818,80 @@ def test_sta_screen_keeps_undetected_faults_in_full_population(tmp_path):
     assert grade["fault_coverage_pct"] == 100 / 6
     assert grade["classes"]["detected"] == ["clk str"]
     assert grade["classes"]["undetected"] == ["clk stf", "gate.I str", "gate.I stf", "gate.Z str", "gate.Z stf"]
+
+
+@pytest.mark.parametrize("wrong", [None, 30])
+def test_parallel_control_only_replays_every_capture_and_refuses_a_mismatch(tmp_path, wrong):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0)]
+    (tmp_path / "cells.v").write_text(PAR_MODELS)
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "program.json").write_text(json.dumps(_par_long_program(loads, wrong)))
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json", tmp_path / "w",
+                          jobs=1, logic=logic, parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                          parallel_control_only=True)
+    assert not list((tmp_path / "w").glob("vvp_*.log"))          # the serial program did not run
+    control = report["parallel_control"]
+    if wrong is None:
+        assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", report
+        assert control["patterns"] == len(loads) and control["checks"] > 0
+        assert control["timing_violation_lines"] == []
+    else:
+        # a wrong expected unload value in a later pattern: the control does not match, so the caller falls back
+        assert report["status"] == "NOT_MEASURED" and control["mode"] == "serial", report
+        assert "does not match every compare" in report["detail"]
+
+
+def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_asked_or_refused(tmp_path, monkeypatch):
+    import serial_scan_stil
+    import atpg_pattern_replay
+    for model in ("stuck_at", "transition"):
+        serial = tmp_path / f"replay/run/{model}/serial/native_readback"
+        serial.mkdir(parents=True)
+        (serial / "native_stil_expanded.json").write_text("{}")
+        (serial / "stil_roundtrip.json").write_text(json.dumps({"model": model, "form": "serial_scan_protocol"}))
+    calls = []
+    monkeypatch.setattr(atpg_pattern_replay, "_context", lambda project, state, config: None)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda project, state, config: {"controls": {}})
+    monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda project, target, path, **kw: calls.append(
+        ("whole", target.name)) or {"metrics": {"stil_timed_replay_errors": 0}, "native_steps": [
+            {"name": "Icarus.STILReplay", "status": "PASS"}], "detail": "whole"})
+
+    def split(project, target, path, model, scan, **kw):
+        calls.append(("split", target.name))
+        if model == "transition":
+            return None, "parallel capture replay refused at tt: compares do not match"
+        return {"metrics": {"stil_timed_replay_errors": 1, "stil_timed_replay_opening_cycles": 9},
+                "native_steps": [{"name": "Icarus.ParallelCaptureReplay", "status": "FAIL"}], "detail": "split"}, ""
+    monkeypatch.setattr(flow_atpg, "_split_timed_replay", split)
+    monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
+    metrics, steps, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert calls == [("split", "timed_replay_stuck_at"), ("split", "timed_replay_transition"),
+                     ("whole", "timed_replay_transition")]
+    assert metrics["stil_timed_replay_stuck_at_mode"] == "opening_serial_plus_parallel_capture"
+    assert metrics["stil_timed_replay_transition_mode"] == "whole_serial"
+    assert metrics["stil_timed_replay_errors"] == 1 and metrics["stil_timed_replay_stuck_at_opening_cycles"] == 9
+    assert "refused" in detail
+    calls.clear()
+    monkeypatch.setenv(flow_atpg.TIMED_REPLAY_OPTION, "whole")
+    metrics, _, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    assert [kind for kind, _ in calls] == ["whole", "whole"] and "asked by" in detail
+
+
+@pytest.mark.parametrize("fault_free,expected", [(0, 0), (2, 2), (None, "absent")])
+def test_split_replay_counts_the_whole_program_zero_delay_control(fault_free, expected):
+    metrics = {"final_pattern_good_machine_errors": 0,
+               **({"production_test_fault_free_mismatches": fault_free} if fault_free is not None else {})}
+    timed = {"stil_timed_replay_errors": 0, "stil_timed_replay_stuck_at_mode": "opening_serial_plus_parallel_capture"}
+    flow_atpg._good_machine_errors(metrics, timed, [{"status": "PASS"}])
+    if expected == "absent":     # no zero-delay replay of the whole program: no clean zero
+        assert "final_pattern_good_machine_errors" not in metrics
+    else:
+        assert metrics["final_pattern_good_machine_errors"] == expected
+    whole = {"final_pattern_good_machine_errors": 0}
+    flow_atpg._good_machine_errors(whole, {"stil_timed_replay_errors": 0, "stil_timed_replay_stuck_at_mode": "whole_serial"},
+                                   [{"status": "PASS"}])
+    assert whole["final_pattern_good_machine_errors"] == 0          # today's path unchanged

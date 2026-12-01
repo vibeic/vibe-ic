@@ -743,9 +743,12 @@ def _behaviourless_modules(model_texts):
 
 
 def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source, facts, directory, flags,
-                         netlist, iverilog, run, bench_run, *, timed=False, range_header=False, all_hits=False):
+                         netlist, iverilog, run, bench_run, *, timed=False, range_header=False, all_hits=False,
+                         keep_timing=False):
     """Switch `bench_run` to the parallel scan-load bench when it applies and its fault-free run
-    matches every compare it makes; the fault_simulation record either way."""
+    matches every compare it makes; the fault_simulation record either way. `keep_timing`: a
+    native timing violation or SDF error in the timed control is reported by the caller instead
+    of refusing the bench."""
     controls, shift_value = parallel_scan["controls"], parallel_scan["shift_value"]
     try:
         if not logic:
@@ -787,7 +790,7 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         if bench_run["skipped"]:
             record["skipped_conditioned_timing_checks"] = bench_run["skipped"]
     code, golden = run((-1, -1))
-    if timed and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
+    if timed and not keep_timing and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
                                  (directory / "parallel_-1_-1.log").read_text().splitlines()):
         bench_run.update(previous)
         return {**record, "why": "the parallel control had a native SDF error or timing violation"}
@@ -1591,7 +1594,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
           fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
-          fault_subset=None, all_hits=False, sta_screen=None):
+          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1621,6 +1624,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     `all_hits` replays past hard mismatches and records each hard compare row.
     `sta_screen` provides the corner's Liberty paths and reset port for opt-in
     data-site screening. Skipped faults stay in the population as undetected.
+
+    `parallel_control_only`: no fault is graded and the serial program is not run; only the
+    parallel scan-load bench's fault-free control runs (with `sdf`, a timed replay of every
+    pattern's last shift edge, launch and capture at the program's timing, on the unbranched
+    netlist). The report's `parallel_control` carries its compares, mismatches, SDF census and
+    timing-violation lines; `fault_simulation` says why when the parallel bench does not apply or
+    its compares do not all match.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -1675,7 +1685,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             folded = len(consumed)
         netlist = directory / "transition_netlist.v"
         netlist.write_text(delayed)
-    elif logic:
+    elif logic and not parallel_control_only:
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
@@ -1811,6 +1821,32 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if issue:
             report.update(status="NOT_MEASURED", detail=issue)
             return report
+    if parallel_control_only:
+        if not parallel_scan:
+            report.update(status="NOT_MEASURED", detail="No documented scan controls for the parallel scan-load bench.")
+            return report
+        parallel_run = bench_run.copy()
+        mode = _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source, facts, directory, flags,
+                                    netlist, iverilog, lambda span: run(span, parallel_run), parallel_run,
+                                    timed=bool(sdf), keep_timing=True)
+        report["fault_simulation"] = mode
+        log_path = directory / "parallel_-1_-1.log"
+        log = log_path.read_text() if log_path.is_file() else ""
+        control = {"mode": mode.get("mode"), "patterns": mode.get("patterns"), "checks": mode.get("fault_free_checks"),
+                   "timing_violation_lines": [line for line in log.splitlines() if line.startswith("Timing violation:")],
+                   "skipped_conditioned_timing_checks": parallel_run.get("skipped"), "log": str(log_path)}
+        if sdf:
+            import sdf_gate_sim as native_sdf
+            control.update(sdf_delays_applied=len(native_sdf._SDF_APPLIED_RE.findall(log)),
+                           sdf_nonzero_delays=native_sdf.sdf_nonzero_delays(log),
+                           sdf_errors=len(native_sdf._SDF_ERROR_RE.findall(log)),
+                           fatal=len(native_sdf._FATAL_LINE_RE.findall(log)))
+        report["parallel_control"] = control
+        if mode.get("mode") != "parallel_scan_load":
+            report.update(status="NOT_MEASURED", detail="Parallel scan-load control not applied: " + str(mode.get("why")))
+        else:
+            report.update(status="PASS", detail="Parallel scan-load fault-free control only.")
+        return report
     native_for_matrix = native if all_hits else None
     has_scan = bool(native.get("scan_chains"))
     mode = {"mode": "serial", "why": "the serial program grades every fault"}
