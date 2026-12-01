@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -1684,6 +1685,126 @@ def test_opt_in_nominal_binary_waveform_preserves_native_measurement(project, mo
     assert waveform.name == "transient.raw"
     assert b"Binary:\n" in waveform.read_bytes()
     assert b"Plotname: Transient Analysis" in waveform.read_bytes()
+
+
+def test_kept_waveform_closure_covers_nested_include_lib_source_and_sourcepath(tmp_path):
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m/models.lib").write_text(".lib tt\n.include sub.inc\n.endl\n")
+    (tmp_path / "m/sub.inc").write_text("* device\n")
+    (tmp_path / "with space").mkdir()
+    (tmp_path / "with space/x.lib").write_text("* spaced\n")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/found_on_sourcepath.inc").write_text("* sourcepath\n")
+    (tmp_path / "c.sp").write_text(".subckt c a b\n.ends\n")
+    (tmp_path / "ctl.sp").write_text("* control source\n")
+    deck = tmp_path / "tb.sp"
+    deck.write_text('.include "c.sp"\n.lib m/models.lib tt\n.lib "with space/x.lib" tt\n'
+                    '.include found_on_sourcepath.inc\n.control\nsource ctl.sp\ntran 1n 1u\n.endc\n.end\n')
+    before = sim._deck_closure(deck, search=[tmp_path / "lib"])
+    expected = {deck, tmp_path / "c.sp", tmp_path / "m/models.lib", tmp_path / "m/sub.inc",
+                tmp_path / "with space/x.lib", tmp_path / "lib/found_on_sourcepath.inc", tmp_path / "ctl.sp"}
+    assert set(before) == {str(path.resolve()) for path in expected}
+    assert all(before.values())
+    (tmp_path / "lib/found_on_sourcepath.inc").write_text("* sourcepath edited\n")
+    assert sim._deck_closure(deck, search=[tmp_path / "lib"]) != before
+
+
+def test_kept_waveform_identity_covers_simulator_startup_and_osdi(tmp_path, monkeypatch):
+    import glitch_deck_cache as cache
+    monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-A"}')
+    deck = tmp_path / "tb.sp"
+    deck.write_text("v1 a 0 1\n.control\ntran 1n 1u\n.endc\n.end\n")
+    init = tmp_path / "init"
+    init.mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/m.osdi").write_bytes(b"osdi-1")
+    (init / ".spiceinit").write_text("osdi '$MODEL_ROOT/m.osdi'\n")
+    environment = {"SPICE_USERINIT_DIR": str(init), "MODEL_ROOT": str(tmp_path / "models")}
+    # (ngspice's own spinit, when ngspice is installed, adds its bundled models too)
+    mine = lambda identity: {key: value for key, value in identity["osdi"].items() if key.startswith(str(tmp_path))}
+    first = sim._kept_waveform_identity("raw", deck, environment)
+    assert mine(first) == {str((tmp_path / "models/m.osdi").resolve()): hashlib.sha256(b"osdi-1").hexdigest()}
+    (tmp_path / "models/m.osdi").write_bytes(b"osdi-2")
+    assert sim._kept_waveform_identity("raw", deck, environment)["osdi"] != first["osdi"]
+    monkeypatch.setattr(cache, "simulator_id", lambda executable=None: '{"version": "ngspice-B"}')
+    assert sim._kept_waveform_identity("raw", deck, environment)["simulator"] != first["simulator"]
+    (init / ".spiceinit").write_text("if $?osdi_enabled\n osdi '$MODEL_ROOT/missing.osdi'\nend\n")
+    absent = mine(sim._kept_waveform_identity("raw", deck, environment))
+    assert absent == {str(tmp_path / "models/missing.osdi"): None}
+    (tmp_path / "models/missing.osdi").write_bytes(b"appeared")
+    assert mine(sim._kept_waveform_identity("raw", deck, environment)) != absent
+
+
+def _ngspice_run(calls):
+    def run(program, argv, *, cwd, outputs):
+        assert program == "@ngspice"
+        calls.append((Path(argv[1]), outputs))
+        proc = subprocess.run(["ngspice", *argv], cwd=cwd, capture_output=True, text=True)
+        return {"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+    return run
+
+
+@pytest.mark.parametrize("damage", [None, "missing", "truncated", "stale_deck", "zero", "included_circuit_edited",
+                                    "raw_bytes_changed", "identity_missing", "simulator_changed",
+                                    "startup_changed"])
+def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkeypatch, tmp_path, damage):
+    if not shutil.which("ngspice"):
+        pytest.skip("native ngspice required")
+    calls, block = [], {"name": "stage"}
+    monkeypatch.setenv("VIBEIC_KEEP_NOMINAL_RAW", "1")
+    monkeypatch.setenv("VIBEIC_NOMINAL_RAW_DIR", str(tmp_path / "kept"))
+    original = sim.run_step("A07", project, block, _options(), _ngspice_run(calls))
+    assert original["status"] == "PASS", original
+    rawfile = Path(calls[0][1][1])
+    assert rawfile.parent == tmp_path / "kept" and rawfile.is_file()
+    original_log = Path(original["executions"][0]["stdout_path"]).with_name("measures.json").read_bytes()
+    if damage == "missing":
+        rawfile.unlink()
+    elif damage == "truncated":
+        rawfile.write_bytes(rawfile.read_bytes()[:-8])
+    elif damage == "stale_deck":
+        deck = project / "phase3/analog/stage/tb_stage.sp"
+        deck.write_text(deck.read_text().replace("from=100n", "from=200n"))
+    elif damage == "included_circuit_edited":
+        circuit = project / "phase3/analog/stage/stage.sp"
+        circuit.write_text(circuit.read_text().replace("r1 in out 1k", "r1 in out 2k"))
+    elif damage == "raw_bytes_changed":
+        data = bytearray(rawfile.read_bytes())
+        data[-1] ^= 0x01
+        rawfile.write_bytes(bytes(data))
+    elif damage == "identity_missing":
+        Path(str(rawfile) + ".identity.json").unlink()
+    elif damage == "simulator_changed":
+        import glitch_deck_cache as cache
+        real = cache.simulator_id()
+        monkeypatch.setattr(cache, "simulator_id",
+                            lambda executable=None: json.dumps({**json.loads(real), "version": "other ngspice"}))
+    elif damage == "startup_changed":
+        (project / "phase3/analog/stage/.spiceinit").write_text("* startup edited after the waveform was kept\n")
+    elif damage == "zero":
+        data = rawfile.read_bytes()
+        head, _, _ = data.partition(b"Binary:\n")
+        rawfile.write_bytes(re.sub(rb"No\. Points:\s*\d+", b"No. Points: 0", head) + b"Binary:\n")
+    monkeypatch.delenv("VIBEIC_KEEP_NOMINAL_RAW")
+    monkeypatch.setenv("VIBEIC_REGRADE_NOMINAL_RAW", str(rawfile))
+    regraded = sim.run_step("A07", project, block, _options(), _ngspice_run(calls))
+    if damage:
+        assert regraded["status"] == "NOT_MEASURED", regraded
+        assert not regraded["detail"].startswith("re-graded")
+        # bytes and presence are refused before ngspice; deck, simulator and
+        # startup after the load-only run, whose result is then discarded
+        assert len(calls) == (2 if damage in ("included_circuit_edited", "simulator_changed",
+                                              "startup_changed") else 1)
+        return
+    assert regraded["status"] == "PASS", regraded
+    assert regraded["detail"].startswith("re-graded from kept waveform, no simulation (" + str(rawfile.resolve()))
+    assert regraded["native_inputs"]["kept_waveform"]["path"] == str(rawfile.resolve())
+    assert regraded["metrics"]["regraded_from"]["sha256"] == regraded["native_inputs"]["kept_waveform"]["sha256"]
+    assert "regraded_from" not in original["metrics"] and not original["detail"].startswith("re-graded")
+    deck = calls[1][0].read_text()
+    assert "run " not in deck and "\ntran " not in deck and "load $vibeic_nominal_raw" in deck
+    assert {k: v for k, v in regraded["metrics"].items() if k != "regraded_from"} == original["metrics"]
+    assert Path(regraded["executions"][0]["stdout_path"]).with_name("measures.json").read_bytes() == original_log
 
 
 def test_real_ngspice_measurement_json_preserves_analysis_and_original_limit(project):

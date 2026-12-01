@@ -1053,6 +1053,17 @@ def _measurement_bindings(netlist, spec_path, config):
 
 def _stream_nominal_transient(deck, rawfile):
     """Use ngspice's streaming run and reload to avoid cloning the plot."""
+    text = _nominal_raw_deck(deck, rawfile)
+    if text is None:
+        return None
+    replay = rawfile.with_suffix(".sp")
+    atomic_write_text(replay, text)
+    return replay
+
+
+def _nominal_raw_deck(deck, rawfile, *, regrade=False):
+    """The streaming deck's text, or with regrade the deck that only loads the
+    retained rawfile and runs the same control-mode measurements (no analysis)."""
     text = deck.read_text()
     control = re.search(r"(?im)^([ \t]*\.control[ \t]*\n)[ \t]*tran[ \t]+([^\n]+)\n", text)
     if not control:
@@ -1062,17 +1073,152 @@ def _stream_nominal_transient(deck, rawfile):
         return None
     if text[control.end():].lstrip(" \t").startswith("+"):
         return None
-    replay = rawfile.with_suffix(".sp")
     path = str(rawfile)
     # The control parser folds run arguments to lowercase before expanding
     # variables. setcs preserves the path, including the attempt's A07 directory.
     if re.fullmatch(r"[/a-zA-Z0-9_.-]+", path) is None:
         raise ValueError("ngspice rawfile path contains an unsupported character")
-    atomic_write_text(replay, text[:control.start()] + ".tran " + control[2] + "\n"
-                      + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
-                      + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
-                      + text[control.end():])
-    return replay
+    if regrade:
+        # Batch ngspice with no analysis reports "no simulations run!" and exits 1
+        # after the control block; quitting at its end keeps the run clean.
+        tail, count = re.subn(r"(?im)^([ \t]*)\.endc\b", r"\1quit 0\n\1.endc", text[control.end():], count=1)
+        if count != 1:
+            return None
+        return (text[:control.start()] + control[1] + f"setcs vibeic_nominal_raw = {path}\n"
+                + "load $vibeic_nominal_raw\nunset vibeic_nominal_raw\n" + tail)
+    return (text[:control.start()] + ".tran " + control[2] + "\n"
+            + control[1] + f"set filetype=binary\nsetcs vibeic_nominal_raw = {path}\n"
+            + "run $vibeic_nominal_raw\nload $vibeic_nominal_raw\nunset vibeic_nominal_raw\n"
+            + text[control.end():])
+
+
+_LIB_FILE = re.compile(r"(?im)^[ \t]*\.lib[ \t]+([^\n]+)")
+_CONTROL_SOURCE = re.compile(r"(?im)^[ \t]*source[ \t]+([^\n]+)")
+_SOURCEPATH = re.compile(r"(?im)^[ \t]*set(?:cs)?[ \t]+sourcepath[ \t]*=[ \t]*\(([^)]*)\)")
+_OSDI = re.compile(r"(?im)^[ \t]*(?:pre_)?(?:osdi|codemodel)[ \t]+([^\n]+)")
+
+
+def _expand(text, environment):
+    return re.sub(r"\$(\w+)|\$\{(\w+)\}", lambda m: environment.get(m.group(1) or m.group(2), m.group(0)), text)
+
+
+def _deck_closure(deck, seen=None, *, search=()):
+    """Every file ngspice reads for `deck`: the deck and, recursively, each
+    `.include`, `.lib <file> <section>` and control `source` it names. A relative
+    name is looked up beside the file that names it, then in each `search`
+    folder (ngspice's working folder and sourcepath); one found nowhere is
+    recorded as missing (None), so that its later appearance changes the closure."""
+    seen = {} if seen is None else seen
+    deck = Path(deck).resolve()
+    if str(deck) in seen:
+        return seen
+    if not deck.is_file():
+        seen[str(deck)] = None
+        return seen
+    seen[str(deck)] = _sha256_file(deck)
+    text = _deck_text(deck)
+    for pattern, minimum in ((_INCLUDE, 1), (_LIB_FILE, 2), (_CONTROL_SOURCE, 1)):
+        for match in pattern.finditer(text):
+            try:
+                parts = shlex.split(match.group(1))
+            except ValueError:
+                continue
+            if len(parts) < minimum:
+                continue
+            candidate = Path(parts[0])
+            if not candidate.is_absolute():
+                folders = [deck.parent, *search]
+                candidate = next((Path(folder) / candidate for folder in folders
+                                  if (Path(folder) / candidate).is_file()), deck.parent / candidate)
+            _deck_closure(candidate, seen, search=search)
+    return seen
+
+
+def _sha256_file(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 22), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _kept_waveform_identity(rawfile_sha, deck, environment):
+    """The reuse key of a kept nominal waveform: its bytes, every file ngspice
+    reads for the testbench, and the simulator that produced it (the same
+    simulator and startup components glitch_deck_cache.deck_key keys on, the
+    startup ngspice was pointed at with SPICE_USERINIT_DIR, and every compiled
+    model binary - OSDI or XSPICE code model - that the startups, ngspice's
+    spinit or the testbench load). Raises OSError/ValueError when a component
+    cannot be read; the caller then keeps no identity / refuses the re-grade."""
+    import glitch_deck_cache as cache
+    deck = Path(deck).resolve()
+    environment = {**os.environ, **{key: str(value) for key, value in (environment or {}).items()}}
+    startups = {"cwd+home": cache._startup(deck.parent)}
+    user = environment.get("SPICE_USERINIT_DIR")
+    if user:
+        path = Path(user) / ".spiceinit"
+        startups["SPICE_USERINIT_DIR"] = path.read_text() if path.is_file() else "absent"
+    # ngspice's own spinit (hashed by simulator_id) loads the XSPICE code models;
+    # the testbench itself may load models too: their binaries are keyed below.
+    exe = shutil.which("ngspice")
+    spinit = Path(exe).resolve().parent.parent / "share/ngspice/scripts/spinit" if exe else None
+    loaded = (spinit.read_text(errors="replace") if spinit and spinit.is_file() else "") + "\n" + _deck_text(deck)
+    texts = "\n".join(startups.values())
+    search = [deck.parent] + [Path(_expand(word, environment)) for match in _SOURCEPATH.finditer(texts)
+                              for word in shlex.split(match.group(1)) if not word.startswith("$sourcepath")]
+    osdi = {}
+    for match in _OSDI.finditer(texts + "\n" + loaded):
+        words = shlex.split(_expand(match.group(1), environment))
+        if not words:
+            continue
+        # A model named on a line ngspice does not execute (ngspice's own spinit
+        # lists its bundled OSDI models under `if $?osdi_enabled` after `unset
+        # osdi_enabled`) may not exist: it is recorded as absent, so that its
+        # later appearance changes the identity. One that ngspice loads must
+        # exist, or ngspice itself fails the run.
+        path = Path(words[0])
+        osdi[str(path.resolve()) if path.is_file() else words[0]] = _sha256_file(path) if path.is_file() else None
+    closure = _deck_closure(deck, search=search)
+    closure["testbench"] = closure.pop(str(deck))
+    return {"rawfile_sha256": rawfile_sha, "closure": closure,
+            "simulator": json.loads(cache.simulator_id()),
+            "startup": {name: hashlib_sha(text) for name, text in startups.items()},
+            "osdi": osdi}
+
+
+def hashlib_sha(text):
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _kept_identity(rawfile):
+    return Path(str(rawfile) + ".identity.json")
+
+
+def _raw_incomplete(rawfile):
+    """Why a retained ngspice binary rawfile cannot be graded, or ''."""
+    try:
+        with open(rawfile, "rb") as stream:
+            header = bytearray()
+            for line in stream:
+                if line.rstrip() == b"Binary:":
+                    break
+                header.extend(line)
+            else:
+                return "retained waveform has no binary section"
+            variables = re.search(rb"No\. Variables:\s*(\d+)", header)
+            points = re.search(rb"No\. Points:\s*(\d+)", header)
+            if not variables or not points or b"complex" in header.lower():
+                return "retained waveform header is not a real binary plot"
+            size = stream.tell() + int(points[1]) * int(variables[1]) * 8
+    except OSError as exc:
+        return f"retained waveform is unreadable: {exc}"
+    if int(points[1]) == 0:
+        return "retained waveform holds no points"
+    if Path(rawfile).stat().st_size != size:
+        return "retained waveform is truncated or extended"
+    return ""
 
 
 def _nominal(project, name, config, options, run, *, step="A07"):
@@ -1093,6 +1239,7 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     native_inputs = {role: {'path': str(path.resolve())}
                      for role, path in (("netlist", netlist), ("testbench", deck), ("spec", spec_path))}
     native_inputs.update(declared_inputs)
+    regraded = None
 
     def result(status, detail, **values):
         measured_inputs = values.pop("native_inputs", {})
@@ -1103,6 +1250,10 @@ def _nominal(project, name, config, options, run, *, step="A07"):
         row = {**_result(status, detail, **values), "native_inputs": {**native_inputs, **measured_inputs}}
         if studies is not None and studies.get("reused_native"):
             row["reused_native"] = True
+        if regraded is not None:
+            row["detail"] = f"re-graded from kept waveform, no simulation ({regraded['path']}): {row['detail']}"
+            row["native_inputs"]["kept_waveform"] = regraded
+            row["metrics"]["regraded_from"] = regraded
         return row
 
     status, detail, required = _validate_deck(netlist, deck, config)
@@ -1149,15 +1300,68 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     native_report = native_log.with_name("measures.json")
     execution_deck = deck
     native_outputs = [str(native_log)]
-    if step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
-        rawfile = native_log.with_name("transient.raw")
+    retained = os.environ.get("VIBEIC_REGRADE_NOMINAL_RAW") if step == "A07" else None
+    kept = None
+    if retained:
+        # Grade-only replay: the deck's own control-mode measurements run on the
+        # retained nominal waveform; ngspice runs no analysis. Only a waveform
+        # this exact deck streamed (its retained streaming deck matches) is used.
+        rawfile = Path(retained)
+        stream_text = _nominal_raw_deck(deck, rawfile)
+        if stream_text is None:
+            return result("NOT_MEASURED", "nominal deck has no single leading control-mode transient to re-grade")
+        sibling = rawfile.with_suffix(".sp")
+        if not rawfile.is_file() or not sibling.is_file() or sibling.read_text() != stream_text:
+            return result("NOT_MEASURED", f"retained nominal waveform {rawfile} is absent or was not "
+                          "streamed by this nominal deck")
+        why = _raw_incomplete(rawfile)
+        if why:
+            return result("NOT_MEASURED", why)
+        # The kept waveform is bound to everything ngspice read when it was
+        # simulated (deck closure) and to its own bytes; any change refuses.
+        # The kept waveform is bound to its bytes, everything ngspice read for the
+        # deck and the simulator that produced it (_kept_waveform_identity). The
+        # bytes are checked here; the rest after the load-only run, against the
+        # environment that run actually used.
+        identity = _read(_kept_identity(rawfile))
+        raw_sha = _sha256_file(rawfile)
+        if not isinstance(identity, dict) or identity.get("rawfile_sha256") != raw_sha:
+            return result("NOT_MEASURED", f"kept waveform {rawfile} has no recorded identity or its bytes changed")
+        execution_deck = native_log.with_name("regrade.sp")
+        atomic_write_text(execution_deck, _nominal_raw_deck(deck, rawfile, regrade=True))
+        regraded = {"path": str(rawfile.resolve()), "sha256": raw_sha}
+    elif step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
+        directory = os.environ.get("VIBEIC_NOMINAL_RAW_DIR")
+        rawfile = (Path(directory) / f"{native_log.parent.name}-{name}.raw" if directory
+                   else native_log.with_name("transient.raw"))
+        if directory:
+            rawfile.parent.mkdir(parents=True, exist_ok=True)
         replay_deck = _stream_nominal_transient(deck, rawfile)
         if replay_deck is not None:
             execution_deck = replay_deck
             native_outputs.append(str(rawfile))
+            kept = (rawfile, deck)
     execution = run("@ngspice", ["-b", str(execution_deck), "-o", str(native_log),
                                   "--json-measure=" + str(native_report)],
                     cwd=deck.parent, outputs=native_outputs)
+    if kept and execution.get("returncode") == 0 and kept[0].is_file():
+        try:
+            atomic_write_text(_kept_identity(kept[0]), json.dumps(_kept_waveform_identity(
+                _sha256_file(kept[0]), kept[1], execution.get("native_environment")), indent=1) + "\n")
+        except (OSError, ValueError):
+            pass  # no identity: this waveform can never be re-graded
+    if regraded is not None:
+        try:
+            used = _kept_waveform_identity(regraded["sha256"], deck, execution.get("native_environment"))
+        except (OSError, ValueError) as exc:
+            used = {"error": str(exc)}
+        recorded = _read(_kept_identity(Path(regraded["path"])))
+        if used != recorded:
+            changed = sorted(key for key in ("rawfile_sha256", "closure", "simulator", "startup", "osdi", "error")
+                             if not isinstance(recorded, dict) or used.get(key) != recorded.get(key))
+            regraded = None
+            return result("NOT_MEASURED", f"kept waveform {rawfile} does not match its recorded identity "
+                          f"(differs: {', '.join(changed)}); the re-grade is discarded", executions=[execution])
     execution = {**execution, "stdout_path": str(native_log)}
     transcript = _log_text(execution)
     metrics = {key.casefold(): value for key, value in sweep.native_meas_rows(transcript).items()}
