@@ -869,6 +869,90 @@ def test_a14_duplicate_post_answers_do_not_erase_failure_or_earn_coverage(
         assert result["metrics"]["specs"] == []
 
 
+@pytest.mark.parametrize("damage,post,expected,runs", [
+    ("none", 1.2, "PASS", 1),
+    ("missing-current", 1.2, "NOT_MEASURED", 0),
+    ("truncated-current", 1.2, "NOT_MEASURED", 0),
+    ("truncated-report", 1.2, "NOT_MEASURED", 0),
+    ("empty", 1.2, "NOT_MEASURED", 0),
+    ("duplicate-block", 1.2, "NOT_MEASURED", 0),
+    ("foreign-report", 1.2, "NOT_MEASURED", 0),
+    ("foreign-block", 1.2, "NOT_MEASURED", 0),
+    ("foreign-corner", 1.2, "NOT_MEASURED", 0),
+    ("stale-corner", 1.2, "NOT_MEASURED", 0),
+    ("nan-corner", 1.2, "NOT_MEASURED", 0),
+    ("empty-netlist", 1.2, "NOT_MEASURED", 0),
+    ("republished-old", 1.2, "NOT_MEASURED", 0),
+    ("short", 1.2, "NOT_MEASURED", 1),
+    ("short", 1.5, "FAIL", 1),
+    ("missing-corner", 1.5, "FAIL", 1),
+    ("none", 1.5, "FAIL", 1),
+])
+def test_a14_only_reads_current_public_extraction(project, monkeypatch, damage, post, expected, runs):
+    import analog_real_corner_sweep as ars
+    from flow_native_analog import _current_extractions
+
+    block, work = physical._paths(project, "unit")
+    circuit = block.joinpath("unit.sp").read_text()
+    _resim_extraction(project, "unit", circuit)
+    selected = put(work / "current/selected.spice", circuit)
+    old = put(work / "old/selected.spice", circuit)
+    extra = work / "current/other.spice"
+    corner = {"style": "ngspice()", "extracted_netlist": str(selected)}
+    row = {"step": "A13", "block": "unit", "status": "PASS",
+           "metrics": {"corners": [corner]}, "outputs": [str(selected)]}
+    published = [str(selected)]
+    if damage in ("short", "missing-corner"):
+        row["outputs"].append(str(extra))
+        published.append(str(extra))
+        if damage == "missing-corner":
+            row["metrics"]["corners"].append({"style": "ngspice(hrhc)", "extracted_netlist": str(extra)})
+    if damage == "empty":
+        row["metrics"]["corners"] = []
+    if damage == "foreign-block":
+        row["block"] = "other"
+    if damage == "foreign-corner":
+        other = put(physical._paths(project, "other")[1] / "current/selected.spice", circuit)
+        corner["extracted_netlist"] = row["outputs"][0] = published[0] = str(other)
+    if damage == "stale-corner":
+        corner["extracted_netlist"] = str(old)
+    if damage == "republished-old":
+        corner["extracted_netlist"] = row["outputs"][0] = str(old)
+    if damage == "nan-corner":
+        corner["extracted_netlist"] = float("nan")
+    if damage == "empty-netlist":
+        put(selected, "")
+    current_path = project / "steps/analog_parasitic_extraction/result.json"
+    report = project / "reports/native/current/analog_results.json"
+    if damage == "foreign-report":
+        report = project.parent / "foreign/reports/native/analog_results.json"
+    put(report, "{" if damage == "truncated-report" else {
+        "blocks": [row, row] if damage == "duplicate-block" else [row]})
+    if damage != "missing-current":
+        put(current_path, "{" if damage == "truncated-current" else {
+            "reports": [str(report), *published]})
+
+    calls = []
+    def spice(container, deck, **kwargs):
+        calls.append(deck)
+        return True, {"vout": post}, "native ngspice output", {}
+
+    monkeypatch.setattr(ars, "_run_ngspice", spice)
+    options = {"current_extractions": _current_extractions(project),
+               "previous_results": {"A07": {"unit": _pre_state(project)}}}
+
+    def run(program, argv, *, outputs):
+        assert program == "analog_native_physical.py"
+        cfg = json.loads(Path(argv[argv.index("--settings-file") + 1]).read_text())
+        native = physical._resim(project, "unit", "", "", "", cfg)
+        put(Path(outputs[0]), native)
+        return {"returncode": {"PASS": 0, "FAIL": 1, "NOT_MEASURED": 2}[native["status"]]}
+
+    result = physical.run_step("A14", project, {"name": "unit"}, options, run)
+    assert result["status"] == expected, result
+    assert len(calls) == runs
+
+
 @pytest.mark.parametrize("post,expected,missing", [
     ({"vout": 1.2}, "NOT_MEASURED", ["dropout", "iq", "psrr"]),
     ({"vout": 1.5}, "FAIL", ["dropout", "iq", "psrr"]),

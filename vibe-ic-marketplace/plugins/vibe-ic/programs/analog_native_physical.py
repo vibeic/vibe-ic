@@ -190,6 +190,8 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         from analog_native_sim import _config
         cfg["_pre_testbench_config"] = _config(options, block, "A07")
         cfg["_current_pre_only"] = options.get("current_nominal", False)
+        if "current_extractions" in options:
+            cfg["_current_extraction"] = options["current_extractions"].get(name, {})
         current = ((options.get("previous_results") or {}).get("A07") or {}).get(name)
         if isinstance(current, dict):
             # Transfer only the already-produced input state and transcript
@@ -371,6 +373,8 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
     state = work / "pex_state_in.json"
     _write(state, {"gds": str(gds), "metrics": {}})
     corners = []
+    bound_dir = work / uuid.uuid4().hex
+    bound_dir.mkdir()
     for style in styles:
         slug = a7._style_slug(str(style))
         source = work / f"pex_{slug}.source.json"
@@ -396,7 +400,7 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
             return _result("FAIL", "Magic.RCX output has no usable parasitics", [extracted],
                            metrics={"extraction_depth": audit.depth, "audit": audit.summary})
         text = mx.bind_step_resistor_bodies(folder, name, text)
-        extracted = work / f"pex_{slug}.bound.spice"
+        extracted = bound_dir / f"pex_{slug}.bound.spice"
         atomic_write_text(extracted, text)
         # Reuse the same device-accounting consumer as the existing A7
         # producer; parasitics on an extraction of a different circuit do
@@ -774,15 +778,29 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
     from corner_yield_vs_spec_check import _spec_limits, _violates
 
     bdir, work = _paths(project, name)
-    extraction = _read(work / "A13.json")
-    data = extraction.get("metrics") or {}
+    current_only = "_current_extraction" in cfg
+    extraction = cfg["_current_extraction"] if current_only else _read(work / "A13.json")
+    extraction_report = extraction.get("current_report", work / "A13.json")
+    data = extraction.get("metrics")
+    data = data if isinstance(data, dict) else {}
     net, tb = bdir / f"{name}.sp", bdir / f"tb_{name}.sp"
     gds = bdir / f"{name}.gds"
     if extraction.get("status") != "PASS" or not all(p.is_file() for p in (net, gds)):
         return _result("NOT_MEASURED", "post-layout performance requires A13 extraction and the source circuit")
     corners = data.get("corners") or []
-    if not corners:
+    if not isinstance(corners, list) or not corners:
         return _result("NOT_MEASURED", "A13 measured no extraction corner")
+    missing_extraction = False
+    if current_only:
+        outputs = extraction.get("outputs")
+        published = {project / path for path in outputs or []
+                     if isinstance(path, str) and Path(path).suffix == ".spice"}
+        valid_corners = [corner for corner in corners if isinstance(corner, dict)
+                         and isinstance(corner.get("style"), str) and corner["style"]
+                         and isinstance(corner.get("extracted_netlist"), str) and corner["extracted_netlist"]]
+        missing_extraction = len(valid_corners) != len(corners) or published != {
+            project / corner["extracted_netlist"] for corner in valid_corners}
+        corners = valid_corners
     # Repeated entries share one simulation path. Run an identical entry once
     # to preserve a measured failure, but never choose between conflicting inputs.
     unique_corners, duplicate_corners, conflicting_corners = {}, set(), set()
@@ -808,7 +826,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         if study_pre or declared_pre else {})
     if study_pre or declared_pre:
         consumed_inputs.update({role: {'path': str(path)} for role, path in
-            (("extraction_record", work / "A13.json"), ("layout", gds))})
+            (("extraction_record", extraction_report), ("layout", gds))})
     if declared_pre:
         consumed_inputs["pre:log"] = {'path': pre_state['log']}
     primary_pre, primary_state = pre, pre_state
@@ -856,6 +874,12 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             (index, case, corner) for index, case in enumerate(study_cases) for corner in corners):
         source_tb = Path(pre_state["native_inputs"]["testbench"]["path"]) if study_pre or declared_pre else tb
         extracted = Path(corner["extracted_netlist"])
+        if current_only:
+            extracted = project / extracted
+        if current_only and (extracted not in published or not extracted.is_file()
+                             or not extracted.resolve().is_relative_to(work.resolve())):
+            missing_extraction = True
+            continue
         if not extracted.is_file():
             return _result("NOT_MEASURED", "extracted SPICE changed since A13")
         slug = a7._style_slug(corner["style"])
@@ -863,8 +887,16 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         destination = work / "measurement_studies" / slug / uuid.uuid4().hex if study_pre else work
         destination.mkdir(parents=True, exist_ok=True)
         post_net = destination / f"{name}_post_{slug}.sp"
-        body, mapping = a7.post_layout_netlist(name, ports, raw,
-            a7.model_binding_lines(net.read_text(), bdir, destination))
+        try:
+            body, mapping = a7.post_layout_netlist(name, ports, raw,
+                a7.model_binding_lines(net.read_text(), bdir, destination))
+        except ValueError as exc:
+            if not current_only:
+                raise
+            missing_extraction = True
+            records.append({"style": corner["style"], "missing": [str(exc)], "violations": [],
+                            "missing_pre": [], "not_comparable": [], "lost_post": []})
+            continue
         post_net.write_text(body)
         rp, ri = a7.rcx_nets(raw, name)
         post_text, dropped = a7.remap_probes(
@@ -1035,7 +1067,8 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         drift_target = document_value(project, {"metric": "pre_post_max_delta_pct"})
     measured_failure = any(c["violations"] for c in records) or (drift_target is not None and any(
         d > drift_target for d in (*deltas, *duplicate_deltas)))
-    incomplete = (bool(duplicate_corners) or incomplete_context or bool(primary_state.get("incomplete_studies"))
+    incomplete = (missing_extraction or bool(duplicate_corners) or incomplete_context
+                  or bool(primary_state.get("incomplete_studies"))
                   or bool(primary_state.get("duplicate_measurements"))
                   or not rows or any(c["missing"] or c["missing_pre"] or c["not_comparable"] or c["lost_post"]
                                      or c.get("duplicate_measurements") for c in records))
@@ -1048,6 +1081,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
                                         if duplicate_corners else {}),
                                      **({"duplicate_comparisons": duplicate_drift_rows}
                                         if duplicate_drift_rows else {}),
+                                     **({"incomplete_extraction": True} if missing_extraction else {}),
                                      "missing_document_targets": ["pre_post_delta_pct"] if drift_target is None else []},
                    **({"native_inputs": _portable_native_views(project, consumed_inputs)}
                       if study_pre or declared_pre else {}))
