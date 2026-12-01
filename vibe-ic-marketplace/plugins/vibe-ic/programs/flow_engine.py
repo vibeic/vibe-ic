@@ -554,6 +554,10 @@ class NativeChain:
         self.initialization_error: Exception | None = None
         # A run resuming after the layout exists keeps that layout's pad-ring plan.
         self.resumes_built_layout = False
+        # Grounded-fill parasitics of the extraction row run by this chain (flow_fill_bound); None when
+        # that row ran here and its fill arm did not measure.
+        self.fill_arm_spefs = None
+        self.fill_arm_extracted_here = False
 
     def observe_preparation(self, run):
         self.preparation_runs.append(run)
@@ -656,6 +660,10 @@ class NativeChain:
         if error is not None:
             return result
         state_in = self.state
+        import flow_fill_bound
+        if not tool.get("fill_arm") and directory.name == flow_fill_bound.EXTRACTION_ROW:
+            flow_fill_bound.clear(directory)
+            self.fill_arm_spefs, self.fill_arm_extracted_here = None, True
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
@@ -786,52 +794,73 @@ class NativeChain:
                 and not (call.get("native_config_disabled") or call.get("native_no_change"))
                 for call in result.native_steps):
             self.state = state_in
-        import flow_fill_bound
         if not tool.get("fill_arm") and flow_fill_bound.applies(directory.name, tool, self.state):
-            self.measure_fill_arm(directory, tool, result)
+            self.measure_fill_arm(directory, tool, result, state_in.metrics)
         result.reports = [str(path) for path in directory.rglob("*") if path.is_file()]
         (directory / "state_out.json").write_text(self.state.dumps())
         return result
 
-    def measure_fill_arm(self, directory: Path, tool: dict, result: ToolResult) -> None:
+    def measure_fill_arm(self, directory: Path, tool: dict, result: ToolResult, metrics_in) -> None:
         """Run the row's native steps again on the grounded-fill parasitics (flow_fill_bound).
 
-        The chain keeps the no-fill State afterwards; the arm's calls and metrics are folded into
-        ``result`` under their arm name."""
+        The arm starts from the metrics the row started with, so nothing of the no-fill run can stand in
+        for a fill-arm number. The chain keeps the no-fill State afterwards; the arm's calls and metrics
+        are folded into ``result`` under their arm name."""
         import flow_fill_bound as bound
-        from librelane.state import DesignFormat
         kept = self.state
         arm_directory = directory / bound.ARM_DIRECTORY
         started = time.perf_counter()
+        written = None
+
+        def not_measured(reason):
+            result.native_steps.append({"name": f"Grounded-fill parasitics{bound.STEP_SUFFIX}", "ran": False,
+                                        "exit_code": None, "status": "NOT_MEASURED", "arm": bound.ARM,
+                                        "tool_seconds": time.perf_counter() - started,
+                                        "detail": f"NOT_MEASURED: {reason}"})
+            result.detail = (result.detail + f" Grounded-fill arm NOT_MEASURED: {reason}").strip()
+            if directory.name == bound.EXTRACTION_ROW:
+                bound.clear(directory)
+                self.fill_arm_spefs = None
+
         try:
             if directory.name == bound.EXTRACTION_ROW:
                 fill_def, summary = bound.grounded_fill_def(self.project, kept, self.config, arm_directory / "fill")
                 (arm_directory / "fill" / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+                written = sum(summary["boxes"].values())
                 result.native_steps.append({"name": f"KLayout fill-shape difference{bound.STEP_SUFFIX}",
                                             "ran": True, "exit_code": 0, "status": "PASS", "arm": bound.ARM,
                                             "tool_seconds": time.perf_counter() - started,
-                                            "detail": f"{summary['rectangles']} fill rectangles on routing layers",
+                                            "detail": bound.describe(summary),
                                             "reports": str(arm_directory / "fill")})
+                result.detail = (result.detail + f" Grounded-fill arm: {bound.describe(summary)}.").strip()
                 result.tool_seconds += time.perf_counter() - started
-                overrides = {DesignFormat.DEF: str(fill_def)}
+                view, value = "DEF", str(fill_def)
             else:
-                spefs = bound.bound_spefs(self.project)
+                # Bound to this run's extraction: the arm row 93 measured in this chain, or, when row 93 did
+                # not run here, the arm its last run left (row 93 clears it before every run).
+                spefs = self.fill_arm_spefs if self.fill_arm_extracted_here else bound.bound_spefs(self.project)
                 if not spefs:
-                    raise FileNotFoundError("final_geometry_rc_and_pex left no grounded-fill parasitics")
-                overrides = {DesignFormat.SPEF: spefs}
+                    raise FileNotFoundError("final_geometry_rc_and_pex left no grounded-fill parasitics for this run")
+                view, value = "SPEF", spefs
         except (OSError, ValueError, KeyError) as exc:
-            result.native_steps.append({"name": f"Grounded-fill parasitics{bound.STEP_SUFFIX}", "ran": False,
-                                        "exit_code": None, "status": "NOT_MEASURED", "arm": bound.ARM,
-                                        "tool_seconds": time.perf_counter() - started,
-                                        "detail": f"NOT_MEASURED: {exc}"})
-            result.detail = (result.detail + f" Grounded-fill arm NOT_MEASURED: {exc}").strip()
+            not_measured(exc)
             return
-        self.state = type(kept)(kept, overrides=overrides, metrics=kept.metrics)
+        from librelane.state import DesignFormat
+        self.state = type(kept)(kept, overrides={getattr(DesignFormat, view): value}, metrics=metrics_in)
         try:
             arm = self.execute(arm_directory, {**tool, "fill_arm": True})
+            arm_state = self.state
         finally:
             self.state = kept
         bound.merge_arm(result, arm)
+        if directory.name != bound.EXTRACTION_ROW:
+            return
+        problem = None if bound.arm_measured(result.native_steps) else "the grounded-fill extraction did not complete"
+        problem = problem or bound.held_problem(directory, written)
+        if problem:
+            not_measured(problem)
+            return
+        self.fill_arm_spefs = arm_state.get("spef")
 
     def snapshot(self, directory: Path, tool: dict) -> ToolResult:
         if self.state is None:
@@ -1267,6 +1296,8 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         if preparation.exit_code:
             native.exit_code = preparation.exit_code
     reader_observations = []
+    import flow_fill_bound
+    independent_reader_metrics = set()
     for reader in tool.get("report_readers", []):
         module, function = reader["reader"].rsplit(".", 1)
         source = directory / reader["native_step"].lower().replace(".", "_")
@@ -1277,11 +1308,29 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             stalled = stalled_result(exc)
             report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
         native.metrics.update(report.get("metrics", {}))
+        if reader["reader"] in flow_fill_bound.PARASITIC_INDEPENDENT_READERS:
+            independent_reader_metrics.update(report.get("metrics", {}))
         native.reports.extend(report.get("reports", []))
         native.detail += " " + report.get("detail", "")
         reader_observations.extend(report.get("observations", []))
         native.tool_seconds += report.get("tool_seconds", 0)
         native.native_steps.extend(report.get("native_steps", []))
+    if row["name"] == flow_fill_bound.TIMING_ROW and flow_fill_bound.arm_ran(native.native_steps):
+        # The fill arm runs the timing row's readers too (every test-mode scene, every corner) from its own
+        # native folder; readers whose numbers do not depend on parasitics are judged once. (The extraction
+        # row's field-solver correlation is an observation of the extractor, not of this layout's timing.)
+        for reader in tool.get("report_readers", []):
+            source = directory / flow_fill_bound.ARM_DIRECTORY / reader["native_step"].lower().replace(".", "_")
+            if reader["reader"] in flow_fill_bound.PARASITIC_INDEPENDENT_READERS:
+                continue
+            module, function = reader["reader"].rsplit(".", 1)
+            try:
+                report = getattr(importlib.import_module(module), function)(
+                    source, read_json(source / "config.json") or config, project=project)
+            except Stalled as exc:
+                stalled = stalled_result(exc)
+                report = {"detail": stalled.detail, "native_steps": stalled.native_steps}
+            flow_fill_bound.merge_report(native, report, reader_observations)
     checks = profile_checks(row, tool, features)
     workload_power = row["name"] == "functional_activity_and_external_loads"
     candidate_power = row["name"] == "candidate_power_analysis"
@@ -1320,12 +1369,12 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     if "Checker.SetupViolations" in tool.get("steps", []):
         from flow_native_adapters import declared_electrical_checks
         checks = [*checks, *declared_electrical_checks(project)]
-    import flow_fill_bound
     if flow_fill_bound.arm_ran(native.native_steps):
         plain = {key: value for key, value in native.metrics.items()
                  if not key.startswith(flow_fill_bound.METRIC_PREFIX)}
-        observed = [*measure(checks, plain, config, features, project),
-                    *measure(flow_fill_bound.arm_checks(checks, plain), native.metrics, config, features, project)]
+        observed = measure(checks, plain, config, features, project)
+        repeated = flow_fill_bound.arm_checks(observed, plain, independent_reader_metrics)
+        observed = [*observed, *measure(repeated, native.metrics, config, features, project)]
     else:
         observed = measure(checks, native.metrics, config, features, project)
     if candidate_power and workload_result and workload_result["status"] in {"PASS", "FAIL"}:
@@ -1359,7 +1408,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     disclosure = preverified_drc_disclosure(native.metrics, config)
     if disclosure and disclosure not in native.detail:
         native.detail = (native.detail + " " + disclosure).strip()
-    fill_disclosure = (flow_fill_bound.SENTENCE if flow_fill_bound.arm_ran(native.native_steps)
+    fill_disclosure = (flow_fill_bound.SENTENCE if flow_fill_bound.arm_measured(native.native_steps)
                        else fill_extraction_disclosure(row["name"], state, tool))
     if fill_disclosure and fill_disclosure not in native.detail:
         native.detail = (native.detail + " " + fill_disclosure).strip()
