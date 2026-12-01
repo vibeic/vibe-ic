@@ -307,7 +307,8 @@ def run(project, directory, tool, commands, *, state, config):
             'reason': 'Native case verdicts do not measure executed comparison population.'},
         'native_steps': rows, 'not_run_arms': not_run}, indent=2) + '\n')
     metrics = {key: value for key, value in timing_result['metrics'].items()
-               if key in {'sdf_delays_applied', 'sdf_annotation_errors', 'power_up_supply_tied_enable_pads'}}
+               if key in {'sdf_delays_applied', 'sdf_annotation_errors', 'power_up_supply_tied_enable_pads',
+                           'power_up_supply_only_instances_not_simulated'}}
     counts = [result['metrics'].get('gls_failures') for result in measured]
     if all(count is not None for count in counts) or any(count for count in counts if count is not None):
         metrics.update(dict.fromkeys({'gls_failures', 'final_gls_function_timing_errors',

@@ -232,6 +232,69 @@ def io_rise_ns(hold_ns: float, sdf_text: str, pads, *, design=None) -> int:
     return math.ceil(hold_ns + max(0.0, max(delays.values())) * ns_per_unit)
 
 
+_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+_MODULE_BLOCK_RE = re.compile(r"\bmodule\s+(\\\S+|[A-Za-z_][\w$]*)\s*(\((.*?)\))?\s*;(.*?)\bendmodule\b", re.S)
+_SUPPLY_DECL_RE = re.compile(r"\bsupply[01]\s+([^;]+);")
+
+
+def _model_ports(model_sources: Dict[str, str]) -> Dict[str, Tuple[set, set]]:
+    """{module: (ports over every definition, names a definition declares supply0/supply1)}.
+
+    The PDK models define a cell once per `ifdef USE_POWER_PINS` branch: with the
+    power pins as ports, and without them as supply0/supply1 nets. Both branches
+    are read as text, so a port is a supply port only when the model itself
+    declares that name a supply."""
+    modules: Dict[str, Tuple[set, set]] = {}
+    for text in model_sources.values():
+        for match in _MODULE_BLOCK_RE.finditer(_COMMENT_RE.sub(" ", text)):
+            name, header, body = match.group(1).lstrip("\\"), match.group(3), match.group(4)
+            ports, supplies = modules.setdefault(name, (set(), set()))
+            for item in (header or "").split(","):
+                words = re.findall(r"\\\S+|[A-Za-z_][\w$]*", re.sub(r"\[[^\]]*\]", " ", item))
+                if words:
+                    ports.add(words[-1].lstrip("\\"))
+            for declared in _SUPPLY_DECL_RE.findall(body):
+                supplies.update(name.strip().lstrip("\\") for name in declared.split(",") if name.strip())
+    return modules
+
+
+def simulation_netlist(netlist_text: str, model_sources: Dict[str, str]) -> Tuple[str, Dict[str, int]]:
+    """The powered netlist for simulation, without instances whose cell model
+    has only supply ports (fill, decap, tap: nothing but the rails to connect).
+
+    Decided from the resolved model text: a cell stays when any of its ports is
+    not declared a supply by the model (a diode's DIODE, a tie cell's HI/LO, a
+    pad's signals, a rail-joining slice). Returns the text and the left-out
+    instance count per cell type. An empty netlist, a cell with no model or a
+    model with no port list is refused."""
+    from sdf_gate_sim import _INSTANCE_STMT_RE, _MODULE_RE, _VERILOG_NON_CELL_WORDS
+
+    if not (netlist_text or "").strip() or not _MODULE_RE.search(netlist_text):
+        raise ValueError("The powered netlist for the pad-ring power-up phase is empty.")
+    defined = set(_MODULE_RE.findall(netlist_text))
+    models = _model_ports(model_sources)
+    supply_only: Dict[str, bool] = {}
+    keep_spans, dropped = [], {}
+    cursor = 0
+    for match in _INSTANCE_STMT_RE.finditer(netlist_text):
+        master = match.group(1)
+        if master in _VERILOG_NON_CELL_WORDS or master in defined:
+            continue
+        if master not in supply_only:
+            if master not in models:
+                raise ValueError(f"The powered netlist instantiates {master}, which no resolved cell model defines.")
+            ports, supplies = models[master]
+            if not ports:
+                raise ValueError(f"The cell model of {master} has no port list.")
+            supply_only[master] = ports <= supplies
+        if supply_only[master]:
+            keep_spans.append(netlist_text[cursor:match.start()])
+            cursor = match.end()
+            dropped[master] = dropped.get(master, 0) + 1
+    keep_spans.append(netlist_text[cursor:])
+    return "".join(keep_spans), dict(sorted(dropped.items()))
+
+
 def bind(tb_text: str, dut_module: str, dut_instance: str, plan: dict, t_io_ns: int
          ) -> Tuple[str, dict]:
     """Connect the chip's supply ports with the power-up phase in the bench.

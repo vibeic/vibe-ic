@@ -323,3 +323,84 @@ def test_the_row_detail_keeps_the_power_up_phase_of_the_timing_arm(tmp_path, mon
     assert result['detail'].startswith(phase)
     assert result['metrics']['power_up_supply_tied_enable_pads'] == 41
     assert result['metrics']['gls_failures'] == 3
+
+
+_CELL_MODELS = {
+    "cells.v": """
+`ifdef USE_POWER_PINS
+module sky130_fd_sc_hd__fill_1 (VPWR, VGND, VPB, VNB);
+  input VPWR; input VGND; input VPB; input VNB;
+endmodule
+module sky130_fd_sc_hd__diode_2 (DIODE, VPWR, VGND, VPB, VNB);
+  input DIODE; input VPWR; input VGND; input VPB; input VNB;
+endmodule
+module sky130_fd_sc_hd__conb_1 (HI, LO, VPWR, VGND, VPB, VNB);
+  output HI; output LO; input VPWR; input VGND; input VPB; input VNB;
+endmodule
+`else
+module sky130_fd_sc_hd__fill_1 ();
+  // Voltage supply signals
+  supply1 VPWR; supply0 VGND; supply1 VPB ; supply0 VNB ;
+endmodule
+module sky130_fd_sc_hd__diode_2 (DIODE);
+  input DIODE;
+  supply1 VPWR; supply0 VGND; supply1 VPB; supply0 VNB;
+endmodule
+module sky130_fd_sc_hd__conb_1 (HI, LO);
+  output HI; output LO;
+  supply1 VPWR, VPB; supply0 VGND, VNB;
+endmodule
+`endif
+""",
+    "pads.v": """
+module sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um(VCCHIB, VCCD, VSWITCH, VDDIO);
+  inout VCCHIB; inout VCCD; inout VSWITCH; inout VDDIO;
+  assign VCCHIB = VCCD;
+endmodule
+/* a signal pin named like a supply, never declared a supply by its model */
+module odd_cell (VPWR);
+  input VPWR;
+endmodule
+""",
+}
+_POWERED = """module chip (VPWR, VGND, a);
+  inout VPWR; inout VGND; input a;
+  wire t;
+  sky130_fd_sc_hd__fill_1 FILLER_0 (.VPWR(VPWR), .VGND(VGND), .VPB(VPWR), .VNB(VGND));
+  sky130_fd_sc_hd__fill_1 \\FILLER_1 (.VPWR(VPWR),
+    .VGND(VGND), .VPB(VPWR), .VNB(VGND));
+  sky130_fd_sc_hd__diode_2 ANTENNA_0 (.DIODE(a), .VPWR(VPWR), .VGND(VGND), .VPB(VPWR), .VNB(VGND));
+  sky130_fd_sc_hd__conb_1 tie_0 (.HI(t), .LO(), .VPWR(VPWR), .VGND(VGND), .VPB(VPWR), .VNB(VGND));
+  sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um slice_0 (.VCCHIB(VPWR), .VCCD(VPWR), .VSWITCH(VPWR), .VDDIO(VPWR));
+  odd_cell odd_0 (.VPWR(t));
+endmodule
+"""
+
+
+def test_simulation_netlist_leaves_out_only_cells_whose_model_has_only_supply_ports():
+    from sdf_gate_sim import _instances
+    text, dropped = power_up.simulation_netlist(_POWERED, _CELL_MODELS)
+    assert dropped == {"sky130_fd_sc_hd__fill_1": 2}
+    assert set(_instances(text)) == {"ANTENNA_0", "tie_0", "slice_0", "odd_0"}
+    # Only the left-out statements are removed; everything else is the original text.
+    assert "FILLER" not in text and "fill_1" not in text
+    for kept in ("sky130_fd_sc_hd__diode_2 ANTENNA_0 (", "sky130_fd_sc_hd__conb_1 tie_0 (", "odd_cell odd_0 (.VPWR(t));",
+                 "module chip (VPWR, VGND, a);\n  inout VPWR; inout VGND; input a;\n  wire t;\n"):
+        assert kept in text
+    assert len(_POWERED) - len(text) == sum(len(m[0]) for m in re.finditer(
+        r"[ ]*sky130_fd_sc_hd__fill_1 \\?FILLER_\d \(.*?\);", _POWERED, re.S))
+
+
+@pytest.mark.parametrize("damage", ["missing model file", "no port list", "unknown cell", "empty netlist"])
+def test_simulation_netlist_refuses_what_it_cannot_decide(damage):
+    models, netlist = dict(_CELL_MODELS), _POWERED
+    if damage == "missing model file":
+        models.pop("cells.v")
+    elif damage == "no port list":
+        models["pads.v"] = models["pads.v"].replace("module odd_cell (VPWR);\n  input VPWR;", "module odd_cell;")
+    elif damage == "unknown cell":
+        netlist = netlist.replace("odd_cell odd_0", "mystery_cell odd_0")
+    else:
+        netlist = ""
+    with pytest.raises(ValueError):
+        power_up.simulation_netlist(netlist, models)

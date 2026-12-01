@@ -1537,12 +1537,25 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     signal_netlist, signal_text, physical = Path(simulated), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
+    supply_only_left_out = {}
     if power_up is not None:
-        from pad_ring_power_up import model_hold_ns
+        from pad_ring_power_up import model_hold_ns, simulation_netlist
         try:
             power_up_hold = model_hold_ns(model_sources)
+            # Cells whose model has only supply ports (fill, decap, tap) carry no
+            # signal; the simulation copy leaves them out (pad_ring_power_up).
+            reduced, supply_only_left_out = simulation_netlist(text, model_sources)
         except ValueError as exc:
             return commands.result(detail=str(exc))
+        if supply_only_left_out:
+            simulated = directory / ("powered_simulation_" + Path(simulated).name)
+            simulated.write_text(reduced)
+            text = reduced
+            used = native.netlist_used_cells(text)
+            closure = native.verilog_model_closure(declared, used)
+            signal_netlist, signal_text = Path(simulated), text
+            model_sources = {path: Path(path).read_text() for path in closure["files"]}
+            model_text = "\n".join(model_sources.values())
     split_corners, unreadable_sdfs, required_timing_checks = {}, {}, {}
     if arm.owns_timing:
         bound_sdfs = {}
@@ -2401,8 +2414,11 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             f"{power_up['io_supply_ports']} from {sorted({r['io_supply_rise_ns'] for r in timed})} ns "
             f"(model hold {power_up_hold[0]} ns at {power_up_hold[1]} plus the largest SDF delay into "
             f"{len(power_up['pads'])} pads' ENABLE_VDDIO); pads are X until the IO supply is valid. "
+            + (f"{sum(supply_only_left_out.values())} instances whose cell model has only supply ports "
+               f"{supply_only_left_out} are not simulated. " if supply_only_left_out else "")
             + citation(power_up) + " ")
         result["detail"] = result["power_up_detail"] + result["detail"]
         result["metrics"]["power_up_supply_tied_enable_pads"] = len(power_up["pads"])
+        result["metrics"]["power_up_supply_only_instances_not_simulated"] = sum(supply_only_left_out.values())
     result["detail"] += left_out_detail(left_out)
     return result
