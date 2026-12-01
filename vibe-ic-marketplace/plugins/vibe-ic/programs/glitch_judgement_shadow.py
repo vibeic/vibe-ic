@@ -161,13 +161,19 @@ def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, 
     `trigger_band(margin)` lowers the replay line by the error of the numerics that measured the
     aligned levels (the candidate guard band, or base_error_v where REF-B re-decides), so an uncertain
     level is replayed, never skipped. `reference_levels` (the native REF-B levels of a case REF-B
-    decided) raise a pin's level to the REF-B level where that is higher."""
+    decided) raise a pin's level to the REF-B level where that is higher; a pin REF-B did not read is
+    NOT_MEASURED, never judged on the original level alone."""
     if not case["receivers"] or aligned.get("receiver_max_v") is None:
         return {"status": "NOT_MEASURED", "reason": "no aligned receiver transient"}
     levels = dict(aligned.get("receivers_level_v") or {})
-    for key, value in (reference_levels or {}).items():
-        if value is not None and math.isfinite(value) and key in levels:
-            levels[key] = max(levels[key], value)
+    if reference_levels is not None:
+        missing = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
+                   if not math.isfinite(reference_levels.get(f"{r['inst']}/{r['pin']}", math.nan))]
+        if missing:
+            return {"status": "NOT_MEASURED", "reason": f"REF-B did not read {missing}"}
+        for key, value in reference_levels.items():
+            if key in levels:
+                levels[key] = max(levels[key], value)
     if any(not math.isfinite(levels.get(f"{r['inst']}/{r['pin']}", math.nan))
            or not math.isfinite(r.get("margin_v") or math.nan) for r in case["receivers"]):
         return {"status": "NOT_MEASURED", "reason": "incomplete aligned receiver levels or margins"}

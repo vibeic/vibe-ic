@@ -251,3 +251,36 @@ def test_shadow_on_step70_leaves_no_state_a_later_row_can_load(tmp_path, monkeyp
     assert left == sorted(["config.json", "glitch_noise.json", "glitch_progress.json", "state_out.json",
                            SHADOW_RCX_ZERO_REPORT])
     assert list((tmp_path / "tmp").glob("vibeic-glitch-shadow-*")) == []
+
+
+def test_shadow_scratch_is_removed_when_the_step_fails(tmp_path, monkeypatch):
+    import tempfile
+    import glitch_noise as glitch
+    from flow_ic_checks import DesignFormat, GlitchNoise
+
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    corner = "nominal"
+    tech = tmp_path / "test_pdk" / "libs.tech" / "ngspice"
+    tech.mkdir(parents=True)
+    owner = SimpleNamespace(
+        step_dir=tmp_path / "step", rcx_config={},
+        config={"PDK_ROOT": tmp_path, "PDK": "test_pdk", "DEFAULT_CORNER": corner,
+                "STA_CORNERS": [corner], "CELL_SPICE_MODELS": ["cells.sp"],
+                "VDD_PIN": "VDD", "GND_PIN": "VSS"},
+        toolbox=SimpleNamespace(
+            get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None),
+            filter_views=lambda *_: ["design.spef"],
+        ),
+    )
+    owner.step_dir.mkdir()
+
+    def analyze(*args, **kwargs):
+        raise ZeroDivisionError("analysis defect")
+
+    monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": path, "cells": {}, "voltage": 1.8})
+    monkeypatch.setattr(glitch, "analyze_corner", analyze)
+    with pytest.raises(ZeroDivisionError):
+        GlitchNoise.measure(owner, {DesignFormat.SPEF: {corner: "design.spef"}}, judgement_shadow=True)
+    assert list((tmp_path / "tmp").glob("vibeic-glitch-shadow-*")) == []
