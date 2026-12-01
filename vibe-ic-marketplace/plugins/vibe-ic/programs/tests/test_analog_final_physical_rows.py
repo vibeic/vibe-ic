@@ -90,3 +90,76 @@ def test_density_count_absent_on_the_analog_path_stays_not_measured():
                              native_steps=[{"name": "KLayout.Filler", "ran": True, "exit_code": 0,
                                             "status": "PASS"}])
     assert engine.evaluate(tool, observed) == "NOT_MEASURED"
+
+
+ANALOG_CHIP = dict(ic=True, hard_ip=False, owner_die=True, physical=True, die_physical=True,
+                   analog_physical=True, digital_physical=False, has_digital=False, has_analog=True,
+                   requires_perc=True)
+
+
+def _violating(check):
+    """A native value that breaks the check's own original limit."""
+    limit = check["limit"]
+    return limit + 1
+
+
+def _finish(tmp_path, row, metrics, features):
+    tool = engine.choose_tool(row["tool"], features)
+    native = engine.ToolResult(ran=True, exit_code=0, metrics=dict(metrics), reports=[], detail="",
+                               native_steps=[{"name": step, "ran": True, "exit_code": 0, "status": "PASS"}
+                                             for step in die.NATIVE[row["name"]]["steps"]])
+    (tmp_path / "steps" / row["name"]).mkdir(parents=True)
+    return tool, engine.finish_step(tmp_path, row, tool, native, {}, features, elapsed=0.0)
+
+
+def _applicable(row, features):
+    return [check for check in row["checks"]
+            if check.get("when", "always") == "otherwise" or engine.predicate(check.get("when", "always"), features)]
+
+
+@pytest.mark.parametrize("position,name", sorted(ROWS.items()))
+def test_analog_profile_fails_on_each_check_violation_at_finish_step(tmp_path, position, name):
+    row = _table()["steps"][position - 1]
+    features = _features(**ANALOG_CHIP)
+    checks = _applicable(row, features)
+    assert checks, name
+    for index, check in enumerate(checks):
+        metric = check["metric"].replace("*", "magic")
+        metrics = {other["metric"].replace("*", "magic"): other["limit"] for other in checks}
+        metrics[metric] = _violating(check)
+        tool, result = _finish(tmp_path / f"v{index}", row, metrics, features)
+        assert tool["adapter"] == "analog"
+        assert result["status"] == "FAIL", (name, metric, result["metrics"])
+        failed = {item["metric"] for item in result["metrics"] if item["status"] == "FAIL"}
+        assert metric in failed
+
+
+@pytest.mark.parametrize("position,name", sorted(ROWS.items()))
+def test_analog_profile_missing_metric_is_not_measured_at_finish_step(tmp_path, position, name):
+    row = _table()["steps"][position - 1]
+    features = _features(**ANALOG_CHIP)
+    checks = _applicable(row, features)
+    for index, check in enumerate(checks):
+        metrics = {other["metric"].replace("*", "magic"): other["limit"] for other in checks
+                   if other is not check}
+        _, result = _finish(tmp_path / f"m{index}", row, metrics, features)
+        assert result["status"] == "NOT_MEASURED", (name, check["metric"], result["metrics"])
+
+
+def test_final_physical_verification_keeps_all_six_checks_on_the_analog_profile():
+    row = _table()["steps"][89 - 1]
+    features = _features(**ANALOG_CHIP)
+    tool = engine.choose_tool(row["tool"], features)
+    assert tool["selected_profile"] == "analog_physical and not digital_physical"
+    metrics = {check["metric"] for check in row["checks"]
+               if check.get("when") != "otherwise" or tool.get("selected_profile", "otherwise") == "otherwise"}
+    assert metrics == {"magic__drc_error__count", "klayout__drc_error__count", "magic__illegal_overlap__count",
+                       "design__lvs_error__count", "klayout__soft_connection_error__count",
+                       "klayout__extraction_error__count"}
+
+
+def test_analog_hard_macro_candidate_reliability_keeps_mains_profile():
+    row = _table()["steps"][81 - 1]
+    hard_macro = {**ANALOG_CHIP, "ic": False, "hard_ip": True}
+    tool = engine.choose_tool(row["tool"], _features(**hard_macro))
+    assert tool.get("adapter") != "analog" and tool["selected_profile"] == "otherwise"
