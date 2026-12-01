@@ -352,7 +352,7 @@ def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
 
     row = tmp_path / "row"
     (row / "rcx_zero_glitch").mkdir(parents=True)
-    (row / "glitch_noise.json").write_text(json.dumps({"corners": {}}))
+    (row / "glitch_noise.json").write_text(json.dumps({"corners": {"c": {"violation_list": []}}}))
     (row / "rcx_zero_glitch" / SHADOW_RCX_ZERO_REPORT).write_text(json.dumps({"corners": {"c": {
         "violation_list": [{"net": "shadow_only", "simulated_v": 0.9, "margin_v": 0.5}]}}}))
     reports = [str(path) for path in row.rglob("*") if path.is_file()]
