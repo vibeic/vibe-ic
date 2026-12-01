@@ -651,6 +651,34 @@ def test_a14_transfers_consumed_native_input_identity_to_resimulation(project, m
     assert captured[0]["_pre_result"]["native_inputs"] == state["native_inputs"]
 
 
+def test_a14_transfers_large_pre_settings_to_the_native_cli(project):
+    marker = "native PRE transcript " * 8192
+    state = {"status": "NOT_MEASURED", "executions": [{"stdout": marker}]}
+
+    def run(program, argv, *, outputs):
+        import subprocess
+        import sys
+
+        # Use an actual process to exercise the operating system's argument
+        # limit and real CLI deserialization. The delegate only echoes PRE.
+        child = subprocess.run([
+            sys.executable, "-c",
+            "import sys; import analog_native_physical as p; "
+            "p._resim = lambda *args: p._result('NOT_MEASURED', args[-1]['_pre_result']); "
+            "raise SystemExit(p.main(sys.argv[1:]))",
+            *argv,
+        ], cwd=Path(physical.__file__).parent, capture_output=True, text=True)
+        assert child.returncode == 2, child.stderr
+        assert Path(outputs[0]).is_file()
+        return {"returncode": child.returncode}
+
+    result = physical.run_step("A14", project, {"name": "unit"},
+                               {"previous_results": {"A07": {"unit": state}}}, run)
+    assert result["status"] == "NOT_MEASURED"
+    assert result["detail"] == state
+    assert not list(Path(result["outputs"][0]).parent.glob("*.settings.json"))
+
+
 @pytest.mark.parametrize("override,expected", [(2, 2), (11, 11), (None, 100)])
 def test_a15_explicit_execution_sample_count_overrides_config_without_mutating_it(
         project, monkeypatch, override, expected):
