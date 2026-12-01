@@ -669,6 +669,12 @@ def _spec_entry(canon: str, bound: Dict[str, Any],
               "comparator", "verification"):
         if raw.get(k) is not None:
             out[k] = raw.get(k)
+    # A row the document declares an applied condition keeps that role (and
+    # the note that declares it), so no consumer grades it as a measurement.
+    from ams_analysis_select import declared_applied_condition, APPLIED_CONDITION_ROLE
+    if declared_applied_condition(raw):
+        out["role"] = APPLIED_CONDITION_ROLE
+        out["note"] = raw.get("note")
     # Where the row came from, for a row read out of a document table: the
     # name the document used, the table row a clause was lifted from, the
     # line, the cell as written and the remark after the value. Nested, so

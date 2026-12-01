@@ -481,5 +481,15 @@
       "analog_ir_em_aging"
     ],
     "disclosure": "The case's workload_rule records stop, bench stop, the declared conversion (count, reset, sources, reset-slot starts, measured conversion periods), the input condition the result holds for (every held source and its value, e.g. the bench's DC input), the periodic sources and the coverage with its reasons; the row detail carries it. A PASS holds for that input condition only, not for the whole input range."
+  },
+  "analog_spec_row_applied_condition": {
+    "authority": "Leader ruling 2026-12-01 (D2), Step 15 analog pre-layout nominal performance: the smallest per-row form, mirroring how observation-only rows are already marked by their own note.",
+    "convention": "In an analog spec table (L5) a row whose own Note cell starts with \"Applied condition\" (any case, colon optional) declares an applied/operating condition: where the circuit is exercised, not a result. A stated range on such a row is the range the condition may take, not an acceptance limit on a measurement. The spec generator carries it into phase3/analog/<block>/spec.json as role \"applied_condition\" with that note; the analysis selector does not require it as a measurement, and the nominal grader reports it OBSERVED, never PASS or FAIL. A row that does not declare it keeps the existing decision by key name.",
+    "selection": "Only rows whose own note carries the prefix; never inferred from prose elsewhere in the document.",
+    "consumers": [
+      "programs/ams_analysis_select.py declared_applied_condition",
+      "programs/analog_a1_spec_emit.py _spec_entry",
+      "programs/flow_native_analog.py declared_spec_checks"
+    ]
   }
 }

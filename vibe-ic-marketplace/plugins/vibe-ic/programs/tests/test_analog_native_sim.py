@@ -332,6 +332,24 @@ def test_a07_all_source_metrics_measured_and_within_bounds_pass(project):
     assert result["metrics"]["source_measurement_coverage"]["missing"] == []
 
 
+@pytest.mark.parametrize("role,expected", [("applied_condition", "PASS"), (None, "NOT_MEASURED")])
+def test_a07_declared_applied_condition_row_is_not_a_required_measurement(project, role, expected):
+    _performance_deck(project)
+    spec = _source_performance_spec(project)
+    rows = json.loads(spec.read_text())
+    condition = {"name": "vref", "min": 0.8, "max": 1.2, "unit": "V"}
+    if role:
+        condition.update(role=role, note="Applied condition: `v(p)-v(n)`")
+    rows["specs"].append(condition)
+    spec.write_text(json.dumps(rows))
+    result = sim.run_step("A07", project, {"name": "stage"}, _options(), _native_context_output(
+        "MEAS vout=1.2 iq=2e-5\n", [
+            {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+            {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}]))
+    assert result["status"] == expected, result["detail"]
+    assert ("vref" in result["detail"]) is (role is None)
+
+
 def _retained_native_study(project, vout=1.2):
     import analog_bound_measurements as producer
     bdir = project / "phase3/analog/stage"
