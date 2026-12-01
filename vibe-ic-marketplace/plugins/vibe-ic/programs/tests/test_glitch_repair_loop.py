@@ -415,3 +415,32 @@ def test_a_trial_with_no_measurement_regenerates_the_adopted_design(tmp_path):
     assert request(tmp_path) == {"victims": {"n1": 1}, "final": True}
     # The regeneration itself leaves no measurement either: the loop ends.
     assert not loop.after_check(tmp_path, broken, ROWS)
+
+
+def test_a_victim_that_only_improves_at_a_later_rank_is_still_repaired_as_main_does(tmp_path):
+    """Several victims at once (review fuzz case 37): n0 gains nothing until rank 4, while n1 and
+    n2 improve. Main's batches carry n0 along to rank 4 and end PASS; the escalation stops n0 after
+    one flat rank, so before ending FAIL it replays main's own search from the baseline."""
+    curves = {"n0": [0.12, 0.12, 0.12, 0.12, 0.0], "n1": [0.1, 0.05, 0.03, 0.0, 0.0],
+              "n2": [0.12, 0.0, 0.0, 0.0, 0.0]}
+    loop.begin(tmp_path, ROWS)
+    passes = 0
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        victims, edits = selected.get("victims") or {}, selected.get("edits") or []
+        cases = []
+        for net, curve in curves.items():
+            excess = curve[min(int(victims.get(net, 0)), 4)]
+            if excess > 0:
+                cases.append((net, 1.4 + excess + (0.001 if edits else 0.0)))
+        netlist = json.dumps([sorted(victims.items()), edits])
+        passes += 1
+        assert passes < 60
+        if not loop.after_check(tmp_path, results(tmp_path, cases, netlist=netlist), ROWS):
+            break
+    recorded = ledger(tmp_path)
+    adopted = recorded["passes"][recorded["adopted"]]
+    assert adopted["excess_v"] == {}
+    assert recorded["passes"][-1] is not None and recorded["passes"][-1]["excess_v"] == {}
+    assert any(item["main_order"] for item in recorded["passes"])

@@ -16,8 +16,12 @@ implementation and checks again; so does the flow:
    goes one rank further, as before. When an upsize reduced a victim's excess
    by less than 10 %, that victim first gets native buffer, spacing, then
    slower-aggressor trials (up to two per method); when those are used up it
-   is upsized again, so every state the upsize-only search reaches stays
-   reachable. Every trial runs the original checks on newly extracted RC.
+   is upsized again. A single stalled victim thus still reaches every rank
+   main reaches; with several victims the stalled one no longer rides along
+   in the others' batches, so before the loop ends with a victim still failing
+   it also runs main's own upsize-only search from the baseline (passes
+   already measured are looked up, not run again). Every trial runs the
+   original checks on newly extracted RC.
    A pass whose native edit command failed is never adopted.
 4. A rejected trial is discarded by replaying only the accepted edits. The
    ledger retains every measurement and the remaining blockers.
@@ -143,6 +147,7 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
     return {"victims_requested": dict(request.get("victims") or {}),
             "edits": list(request.get("edits") or []),
             "trial": request.get("trial"),
+            "main_order": bool(request.get("main_order")),
             "final": bool(request.get("final")),
             "changed": (producer.get("native_metrics") or {}).get(CHANGED),
             "edit_errors": (producer.get("native_metrics") or {}).get(EDIT_ERRORS) or 0,
@@ -207,6 +212,40 @@ def _aggressors(report):
     return {net: sorted(order, key=lambda other: (-order[other], other)) for net, order in coupling.items()}
 
 
+def _improved(base: dict, now: dict) -> list[str]:
+    # A victim improved when its excess fell, or when it left the violation list AND the check
+    # gave it a verdict (not unresolved): leaving FAIL for "unresolved" proves nothing.
+    return sorted(net for net, value in base["excess_v"].items()
+                  if now["excess_v"].get(net, value) < value
+                  or (net not in now["excess_v"] and now["unproven_complete"]
+                      and net not in now["unproven"]))
+
+
+def _main_order(ledger):
+    """Main's own upsize-only search, replayed from the baseline pass: every failing victim of
+    main's adopted pass one rank further, adopted by the same rule. Passes this run already measured
+    are looked up, not run again; the first request main would make that is not measured yet is
+    returned, or None where main's search ends."""
+    passes = ledger["passes"]
+    measured = {}
+    for item in passes:
+        measured.setdefault(_request_key(item["victims_requested"], item["edits"]), item)
+    base = passes[0]
+    while base["excess_v"]:
+        victims = dict(base["victims_requested"])
+        for net in base["excess_v"]:
+            victims[net] = int(victims.get(net, 0)) + 1
+        key = _request_key(victims, base["edits"])
+        if key not in measured:
+            return {"victims": victims, **({"edits": list(base["edits"])} if base["edits"] else {}),
+                    "main_order": True}
+        now = measured[key]
+        if not _improved(base, now) or regressions(base, now):
+            return None
+        base = now
+    return None
+
+
 def _request_key(victims, edits) -> str:
     return json.dumps({"victims": {net: int(rank) for net, rank in (victims or {}).items() if int(rank) > 0},
                        "edits": list(edits or [])}, sort_keys=True)
@@ -241,8 +280,8 @@ def _next_request(ledger, now):
 
     Upsizing is main's search: every failing victim one rank above its adopted rank. A victim
     whose last upsize gained under 10 % is first given its native edits (buffer, spacing, weaken,
-    at most two each); once those are used up it is upsized again, so every state main's loop
-    reaches stays reachable."""
+    at most two each); once those are used up it is upsized again. Before the loop would end with
+    a victim still failing, main's own search order is tried from the baseline (_main_order)."""
     adopted = ledger["passes"][ledger["adopted"]]
     tried = {_request_key(item["victims_requested"], item["edits"]) for item in ledger["passes"]}
     victims = dict(adopted["victims_requested"])
@@ -261,7 +300,8 @@ def _next_request(ledger, now):
         while (trial := _fallback(ledger, adopted, net, record=True)) is not None:
             if _request_key(victims, [*edits, trial]) not in tried:
                 return {"victims": victims, "edits": [*edits, trial], "trial": trial}
-    return None
+    # Before ending with a victim still failing, try what main's own search would have tried.
+    return _main_order(ledger) if failing else None
 
 
 def _explain(project: Path, results: dict, text: str) -> None:
@@ -346,10 +386,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         base = ledger["passes"][ledger["adopted"]]
         # A victim improved when its excess fell, or when it left the violation list AND the check
         # gave it a verdict (not unresolved): leaving FAIL for "unresolved" proves nothing.
-        improved = sorted(net for net, value in base["excess_v"].items()
-                          if now["excess_v"].get(net, value) < value
-                          or (net not in now["excess_v"] and now["unproven_complete"]
-                              and net not in now["unproven"]))
+        improved = _improved(base, now)
         worse = regressions(base, now)
         if not now["trial"]:
             for net, previous in base["excess_v"].items():
