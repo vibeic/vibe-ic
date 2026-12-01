@@ -173,7 +173,7 @@ def test_a_taken_case_says_it_did_not_run_here(tmp_path):
     assert (source["ran"], source["exit_code"], source["compile_exit_code"]) == (True, 0, 0)
     assert source["simulated_seconds"] == 102.5 and source["case_inputs"] == FULL
     assert source["result"].endswith(f"steps/{STEP}/result.json")
-    assert row["detail"].startswith(f"Not simulated here: native result of {STEP}")
+    assert row["detail"].startswith(f"Compiled here, not simulated here: native result of {STEP}")
 
 
 @pytest.mark.parametrize("changes", [

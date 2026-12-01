@@ -18,7 +18,6 @@ The one content-hash comparison is ``same_case_inputs``.
 """
 from __future__ import annotations
 
-from functools import lru_cache
 import hashlib
 import json
 import re
@@ -48,15 +47,10 @@ def _digest(chunks):
     return value.hexdigest()
 
 
-@lru_cache(maxsize=4096)
-def _file(path, mtime_ns, size):
+def _read(path):
+    """Digest and bytes of a file, read now: every comparison is by content."""
     data = Path(path).read_bytes()
     return _digest([data]), data
-
-
-def _read(path):
-    stat = Path(path).stat()
-    return _file(str(path), stat.st_mtime_ns, stat.st_size)
 
 
 def sdf_digest(path):
@@ -195,7 +189,7 @@ def reused_case(published, corner, bench, current, *, step):
         "step": step, "result": str(path), "corner": corner, "testbench": str(bench),
         "ran": row["ran"], "exit_code": row["exit_code"], "compile_exit_code": row.get("compile_exit_code"),
         "simulated_seconds": round(seconds, 3), "case_inputs": dict(current)})
-    reused["detail"] = (f"Not simulated here: native result of {step} for this case, taken because every "
+    reused["detail"] = (f"Compiled here, not simulated here: native result of {step} for this case, taken because every "
                         f"case input is identical ({', '.join(CASE_INPUTS)}; sha256 in reused_from). "
                         + str(row.get("detail", "")))
     return reused, ""
