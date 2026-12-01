@@ -2063,13 +2063,56 @@ def pdk_rail_screen(sp_text: str, tb_text: str = "") -> dict:
             'missing_document_targets': ['applicable device maximum VDS/SOA limits']}
 
 
+def _vds_expression(positive: str, negative: str) -> str:
+    """v(positive) - v(negative) as an ngspice `let` right-hand side."""
+    def voltage(node):
+        return f"v({node})" if re.fullmatch(r"[\w.]+", node) else f'v("{node}")'
+
+    if negative == '0':
+        return voltage(positive)
+    if positive == '0':
+        return f"-{voltage(negative)}"
+    return f"{voltage(positive)}-{voltage(negative)}"
+
+
 def pdk_rail_measurements(sp_text: str, tb_text: str) -> str:
-    """Ask ngspice for each bound device's VDS rather than a node maximum."""
+    """Ask ngspice for each bound device's VDS rather than a node maximum.
+
+    MEASURED (image 0.5.9, ngspice-47): a `.control` `meas` does not accept the
+    two-node form `v(a,b)` - it answers `no such vector as 'v(a,b)'` whether or
+    not both nodes are saved - so the difference is formed with `let` and the
+    card measures that vector. The nodes it reads are added to the deck's
+    `.save` (which was derived before these cards existed); a node that still
+    cannot be read leaves the card unanswered and `tran_rail_report` names it
+    NOT_MEASURED."""
     if not _control_runs_a_transient(tb_text.splitlines()):
         return tb_text
-    cards = [f"meas tran {_RAIL_MEAS_PREFIX}_max_{r['metric']} max v({r['positive']},{r['negative']})"
-             for r in pdk_rail_screen(sp_text, tb_text)['devices']
-             if f"{_RAIL_MEAS_PREFIX}_max_{r['metric']} " not in tb_text]
+    cards, saved = [], []
+    used = set(re.findall(r"\w+", (sp_text + "\n" + tb_text).lower()))
+    sequence = 0
+    for device in pdk_rail_screen(sp_text, tb_text)['devices']:
+        label = f"{_RAIL_MEAS_PREFIX}_max_{device['metric']}"
+        if f"{label} " in tb_text:
+            continue
+        while True:
+            sequence += 1
+            vector = f"{_RAIL_MEAS_PREFIX}_vds_probe_{sequence}"
+            if vector not in used:
+                break
+        positive, negative = device['positive'], device['negative']
+        # ngspice expands dollar substitutions even inside the quoted voltage
+        # expression. Keep this card unanswered and identify its original nodes.
+        unsupported = [node for node in (positive, negative) if "$" in node]
+        if unsupported:
+            cards.append(f"* {label}: unsupported control probe {', '.join(unsupported)}")
+        else:
+            saved.extend(f"v({node})" for node in (positive, negative) if node != '0')
+            cards.append(f"let {vector} = {_vds_expression(positive, negative)}")
+        cards.append(f"meas tran {label} max {vector}")
+        if not unsupported:
+            # Release the full-length difference before computing the next one.
+            cards.append(f"unlet {vector}")
+    tb_text, _ = _retain.retain_also(tb_text, saved)
     return re.sub(
         r'(?im)^\s*(?:quit\b[^\n]*|\.endc)\s*$',
         lambda m: '\n'.join(cards) + '\n' + m[0], tb_text, count=1)

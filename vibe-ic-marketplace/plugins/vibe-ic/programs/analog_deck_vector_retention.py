@@ -43,6 +43,7 @@ In each the deck is returned BYTE FOR BYTE.
 """
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Any, Dict, List, Tuple
 
@@ -82,6 +83,66 @@ def measured_vectors(deck_text: str) -> List[str]:
         if tok not in seen:
             seen.append(tok)
     return seen
+
+
+def retain_also(deck_text: str, added_lines: List[str]) -> Tuple[str, List[str]]:
+    """Extend the deck's top-level `.save` with every vector `added_lines` read.
+
+    For cards written AFTER the retention was derived (the device-VDS rail
+    cards): a deck with a `.save` keeps only what it names, so a card whose
+    vector it does not name answers `no such vector`. A deck with no `.save`
+    already keeps everything and is returned unchanged. Returns the deck and
+    the vectors added."""
+    m = re.search(r"(?im)^[ \t]*\.save\b[^\n]*$", deck_text)
+    if m is None:
+        return deck_text, []
+    card = re.split(r"[ \t]+(?:\$|;|//)", m.group(0), maxsplit=1)[0]
+    have = {token.lower() for token in card.split()[1:]}
+    added = []
+    for vector in measured_vectors("\n".join(added_lines)):
+        if vector.lower() not in have:
+            added.append(vector)
+            have.add(vector.lower())
+    if not added:
+        return deck_text, []
+    end = m.start() + len(card.rstrip())
+    return deck_text[:end] + " " + " ".join(added) + deck_text[end:], added
+
+
+_VDS_ALIAS = r"railx_vds_probe_[0-9]+"
+_VDS_NODE = r'v\((?:"[^"]+"|[\w.]+)\)'
+_VDS_LET = re.compile(
+    rf"let\s+({_VDS_ALIAS})\s*=\s*(?:-?{_VDS_NODE}|{_VDS_NODE}-{_VDS_NODE})", re.I)
+_VDS_MEAS = re.compile(rf"meas\s+tran\s+(railx_max_vds_\w+)\s+max\s+({_VDS_ALIAS})", re.I)
+_VDS_UNLET = re.compile(rf"unlet\s+({_VDS_ALIAS})", re.I)
+_VDS_ALIAS_TOKEN = re.compile(rf"\b{_VDS_ALIAS}\b", re.I)
+
+
+def vds_probe_groups(lines: List[str]) -> Dict[int, str]:
+    """Map each isolated emitter LET's line index to its measurement label."""
+    uses = Counter(alias.lower() for line in lines if not line.lstrip().startswith("*")
+                   for alias in _VDS_ALIAS_TOKEN.findall(line))
+    groups = {}
+    in_control = False
+    for index, line in enumerate(lines):
+        card = line.strip().lower()
+        if card == ".control":
+            in_control = True
+        elif card == ".endc":
+            in_control = False
+        if not in_control or index + 2 >= len(lines):
+            continue
+        let = _VDS_LET.fullmatch(card)
+        if let is None or uses[let[1]] != 3:
+            continue
+        meas = _VDS_MEAS.fullmatch(lines[index + 1].strip().lower())
+        unlet = _VDS_UNLET.fullmatch(lines[index + 2].strip().lower())
+        if not (meas and unlet and let[1] == meas[2] == unlet[1]):
+            continue
+        if index + 3 < len(lines) and lines[index + 3].lstrip().startswith("+"):
+            continue
+        groups[index] = meas[1]
+    return groups
 
 
 def plan(deck_text: str) -> Dict[str, Any]:
