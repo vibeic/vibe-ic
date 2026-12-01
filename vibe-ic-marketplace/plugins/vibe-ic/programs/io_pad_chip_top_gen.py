@@ -1823,7 +1823,7 @@ def _join_ring_tracks(pair, plan, pin_roles, library_cells, macro_sources, measu
             "supply_connections": {str(c["bond"]): rail, rail: rail},
             "chosen_for_class": "PAD POWER", "direction": "inout",
             "class_fallback": False, "selection_declines": [],
-            "source_lefs": [{"path": str(src), "sha256": _sha256(src)}
+            "source_lefs": [{"path": str(src)}
                             for src in sorted(set(macro_sources.get(master, [])))],
             "is_supply_pad": True,
             "derivation": {"bond": c["bond"], "fed_rail": rail,
