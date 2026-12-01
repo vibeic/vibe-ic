@@ -1092,6 +1092,54 @@ def _nominal_raw_deck(deck, rawfile, *, regrade=False):
             + text[control.end():])
 
 
+_LIB_FILE = re.compile(r"(?im)^[ \t]*\.lib[ \t]+(\S+)[ \t]+\S+")
+
+
+def _deck_closure(deck, seen=None):
+    """Every file ngspice reads for `deck`: the deck and, recursively, each
+    `.include` / `.lib <file> <section>` it names (missing files included, so
+    that their later appearance changes the closure)."""
+    seen = {} if seen is None else seen
+    deck = Path(deck).resolve()
+    if str(deck) in seen:
+        return seen
+    if not deck.is_file():
+        seen[str(deck)] = None
+        return seen
+    seen[str(deck)] = _sha256_file(deck)
+    text = _deck_text(deck)
+    for match in [*_INCLUDE.finditer(text), *_LIB_FILE.finditer(text)]:
+        try:
+            parts = shlex.split(match.group(1))
+        except ValueError:
+            continue
+        if parts:
+            candidate = Path(parts[0])
+            _deck_closure(candidate if candidate.is_absolute() else deck.parent / candidate, seen)
+    return seen
+
+
+def _sha256_file(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 22), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _testbench_closure(deck):
+    """The deck closure keyed so that the testbench itself is 'testbench' (its
+    directory is ngspice's working directory for the relative includes)."""
+    closure = _deck_closure(deck)
+    closure["testbench"] = closure.pop(str(Path(deck).resolve()))
+    return closure
+
+
+def _kept_identity(rawfile):
+    return Path(str(rawfile) + ".identity.json")
+
+
 def _raw_incomplete(rawfile):
     """Why a retained ngspice binary rawfile cannot be graded, or ''."""
     try:
@@ -1135,6 +1183,7 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     native_inputs = {role: {'path': str(path.resolve())}
                      for role, path in (("netlist", netlist), ("testbench", deck), ("spec", spec_path))}
     native_inputs.update(declared_inputs)
+    regraded = None
 
     def result(status, detail, **values):
         measured_inputs = values.pop("native_inputs", {})
@@ -1145,6 +1194,10 @@ def _nominal(project, name, config, options, run, *, step="A07"):
         row = {**_result(status, detail, **values), "native_inputs": {**native_inputs, **measured_inputs}}
         if studies is not None and studies.get("reused_native"):
             row["reused_native"] = True
+        if regraded is not None:
+            row["detail"] = f"re-graded from kept waveform, no simulation ({regraded['path']}): {row['detail']}"
+            row["native_inputs"]["kept_waveform"] = regraded
+            row["metrics"]["regraded_from"] = regraded
         return row
 
     status, detail, required = _validate_deck(netlist, deck, config)
@@ -1192,6 +1245,7 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     execution_deck = deck
     native_outputs = [str(native_log)]
     retained = os.environ.get("VIBEIC_REGRADE_NOMINAL_RAW") if step == "A07" else None
+    kept = None
     if retained:
         # Grade-only replay: the deck's own control-mode measurements run on the
         # retained nominal waveform; ngspice runs no analysis. Only a waveform
@@ -1207,8 +1261,17 @@ def _nominal(project, name, config, options, run, *, step="A07"):
         why = _raw_incomplete(rawfile)
         if why:
             return result("NOT_MEASURED", why)
+        # The kept waveform is bound to everything ngspice read when it was
+        # simulated (deck closure) and to its own bytes; any change refuses.
+        identity = _read(_kept_identity(rawfile))
+        raw_sha = _sha256_file(rawfile)
+        if (not isinstance(identity, dict) or identity.get("rawfile_sha256") != raw_sha
+                or identity.get("closure") != _testbench_closure(deck)):
+            return result("NOT_MEASURED", f"kept waveform {rawfile} does not match the current deck closure "
+                          "(testbench, included circuit and model files) or its recorded bytes")
         execution_deck = native_log.with_name("regrade.sp")
         atomic_write_text(execution_deck, _nominal_raw_deck(deck, rawfile, regrade=True))
+        regraded = {"path": str(rawfile.resolve()), "sha256": raw_sha}
     elif step == "A07" and os.environ.get("VIBEIC_KEEP_NOMINAL_RAW") == "1":
         directory = os.environ.get("VIBEIC_NOMINAL_RAW_DIR")
         rawfile = (Path(directory) / f"{native_log.parent.name}-{name}.raw" if directory
@@ -1219,9 +1282,13 @@ def _nominal(project, name, config, options, run, *, step="A07"):
         if replay_deck is not None:
             execution_deck = replay_deck
             native_outputs.append(str(rawfile))
+            kept = (rawfile, deck)
     execution = run("@ngspice", ["-b", str(execution_deck), "-o", str(native_log),
                                   "--json-measure=" + str(native_report)],
                     cwd=deck.parent, outputs=native_outputs)
+    if kept and execution.get("returncode") == 0 and kept[0].is_file():
+        atomic_write_text(_kept_identity(kept[0]), json.dumps({
+            "rawfile_sha256": _sha256_file(kept[0]), "closure": _testbench_closure(kept[1])}, indent=1) + "\n")
     execution = {**execution, "stdout_path": str(native_log)}
     transcript = _log_text(execution)
     metrics = {key.casefold(): value for key, value in sweep.native_meas_rows(transcript).items()}

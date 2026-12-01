@@ -1687,6 +1687,20 @@ def test_opt_in_nominal_binary_waveform_preserves_native_measurement(project, mo
     assert b"Plotname: Transient Analysis" in waveform.read_bytes()
 
 
+def test_kept_waveform_closure_covers_nested_include_and_lib_files(tmp_path):
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m/models.lib").write_text(".lib tt\n.include sub.inc\n.endl\n")
+    (tmp_path / "m/sub.inc").write_text("* device\n")
+    (tmp_path / "c.sp").write_text(".subckt c a b\n.ends\n")
+    deck = tmp_path / "tb.sp"
+    deck.write_text('.include "c.sp"\n.lib m/models.lib tt\n.control\ntran 1n 1u\n.endc\n.end\n')
+    before = sim._testbench_closure(deck)
+    assert set(before) == {"testbench", str((tmp_path / "c.sp").resolve()),
+                           str((tmp_path / "m/models.lib").resolve()), str((tmp_path / "m/sub.inc").resolve())}
+    (tmp_path / "m/sub.inc").write_text("* device edited\n")
+    assert sim._testbench_closure(deck) != before
+
+
 def _ngspice_run(calls):
     def run(program, argv, *, cwd, outputs):
         assert program == "@ngspice"
@@ -1696,7 +1710,8 @@ def _ngspice_run(calls):
     return run
 
 
-@pytest.mark.parametrize("damage", [None, "missing", "truncated", "stale_deck", "zero"])
+@pytest.mark.parametrize("damage", [None, "missing", "truncated", "stale_deck", "zero", "included_circuit_edited",
+                                    "raw_bytes_changed", "identity_missing"])
 def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkeypatch, tmp_path, damage):
     if not shutil.which("ngspice"):
         pytest.skip("native ngspice required")
@@ -1715,6 +1730,15 @@ def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkey
     elif damage == "stale_deck":
         deck = project / "phase3/analog/stage/tb_stage.sp"
         deck.write_text(deck.read_text().replace("from=100n", "from=200n"))
+    elif damage == "included_circuit_edited":
+        circuit = project / "phase3/analog/stage/stage.sp"
+        circuit.write_text(circuit.read_text().replace("r1 in out 1k", "r1 in out 2k"))
+    elif damage == "raw_bytes_changed":
+        data = bytearray(rawfile.read_bytes())
+        data[-1] ^= 0x01
+        rawfile.write_bytes(bytes(data))
+    elif damage == "identity_missing":
+        Path(str(rawfile) + ".identity.json").unlink()
     elif damage == "zero":
         data = rawfile.read_bytes()
         head, _, _ = data.partition(b"Binary:\n")
@@ -1727,9 +1751,13 @@ def test_regrade_from_retained_nominal_waveform_runs_no_analysis(project, monkey
         assert len(calls) == 1
         return
     assert regraded["status"] == "PASS", regraded
+    assert regraded["detail"].startswith("re-graded from kept waveform, no simulation (" + str(rawfile.resolve()))
+    assert regraded["native_inputs"]["kept_waveform"]["path"] == str(rawfile.resolve())
+    assert regraded["metrics"]["regraded_from"]["sha256"] == regraded["native_inputs"]["kept_waveform"]["sha256"]
+    assert "regraded_from" not in original["metrics"] and not original["detail"].startswith("re-graded")
     deck = calls[1][0].read_text()
     assert "run " not in deck and "\ntran " not in deck and "load $vibeic_nominal_raw" in deck
-    assert regraded["metrics"] == original["metrics"]
+    assert {k: v for k, v in regraded["metrics"].items() if k != "regraded_from"} == original["metrics"]
     assert Path(regraded["executions"][0]["stdout_path"]).with_name("measures.json").read_bytes() == original_log
 
 
