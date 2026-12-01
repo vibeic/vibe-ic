@@ -578,6 +578,7 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
         return m.group(0)
 
     dropped: Dict[str, str] = {}
+    dropped_vds: Dict[str, str] = {}
     out: List[str] = []
     lines = tb_text.splitlines()
     groups = vds_probe_groups(lines)
@@ -598,13 +599,14 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
         elif gone:
             mm = _MEAS_NAME_RE.match(line)
             lm = _LET_RE.match(line)
-            name = groups.get(index) or (mm.group(1) if mm else lm.group(1) if lm else None)
+            reason = (f"probes {', '.join(sorted(set(gone)))}: the net is absent "
+                      "from the extracted netlist")
             if index in groups:
                 suppressed.update((index + 1, index + 2))
-            if name:
-                dropped[name.lower()] = (
-                    f"probes {', '.join(sorted(set(gone)))}: the net is absent "
-                    f"from the extracted netlist")
+                # A group's result label can also name a live node or card.
+                dropped_vds[groups[index].lower()] = reason
+            elif mm or lm:
+                dropped[(mm or lm).group(1).lower()] = reason
             new = "* A7: net absent after extraction: " + line
         else:
             lm = _LET_RE.match(line)
@@ -621,7 +623,13 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
                     dropped.setdefault(k, "echoes a measurement whose net is "
                                           "absent after extraction")
         out.append(new)
-    return "\n".join(out) + ("\n" if tb_text.endswith("\n") else ""), dropped
+    remapped = "\n".join(out) + ("\n" if tb_text.endswith("\n") else "")
+    if dropped_vds:
+        retained = set(declared_measurements(remapped))
+        for name, reason in dropped_vds.items():
+            if name not in retained:
+                dropped.setdefault(name, reason)
+    return remapped, dropped
 
 
 def _echo_without(line: str, dropped: Dict[str, str], keys: dict) -> str:

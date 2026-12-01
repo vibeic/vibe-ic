@@ -133,6 +133,33 @@ def test_post_layout_remaps_quoted_nodes_and_removes_measure_of_an_absent_vector
     assert not any(line.startswith(("let ", "meas ", "unlet ")) for line in remapped.splitlines())
 
 
+@pytest.mark.parametrize(("retained", "collision_is_measurement"), [
+    ("let useful = max(v(railx_max_vds_m1))\n", False),
+    ("meas tran railx_max_vds_m1 max v(out)\n"
+     "let useful = railx_max_vds_m1 * 2\n", True),
+])
+def test_absent_post_layout_vds_group_preserves_same_name_consumers(
+        retained, collision_is_measurement):
+    deck = ("xamp in out stage\nVkeep railx_max_vds_m1 0 0.7\n"
+            ".save v(railx_max_vds_m1)\n.control\n"
+            "let railx_vds_probe_1 = v(xamp.absent)-v(out)\n"
+            "meas tran railx_max_vds_m1 max railx_vds_probe_1\n"
+            "unlet railx_vds_probe_1\n"
+            + retained + "echo MEAS useful= $&useful\n.endc\n")
+    remapped, dropped = a7.remap_probes(deck, "stage", {"in", "out"}, set(), {"out": "out"})
+    assert "\n" + retained + "echo MEAS useful= $&useful\n" in remapped
+    assert all(not line.startswith(("let railx_vds_probe_", "unlet railx_vds_probe_"))
+               for line in remapped.splitlines())
+    assert "\nmeas tran railx_max_vds_m1 max railx_vds_probe_1\n" not in remapped
+    if collision_is_measurement:
+        assert not dropped
+        rows = a7.compare({"railx_max_vds_m1": 0.7}, {"railx_max_vds_m1": 0.7},
+                          "rcx", dropped)
+        assert [row["metric"] for row in rows] == ["railx_max_vds_m1"]
+    else:
+        assert set(dropped) == {"railx_max_vds_m1"}
+
+
 @pytest.mark.skipif(not shutil.which('ngspice'), reason='native ngspice required')
 def test_native_quoted_nodes_and_long_missing_card_preserve_later_measurement(tmp_path, monkeypatch):
     import analog_real_corner_sweep as sweep
