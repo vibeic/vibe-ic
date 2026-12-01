@@ -503,6 +503,7 @@
       "when": "The pad's ENABLE_H is tied high by the pad's own TIE_HI_ESD (it rises with the IO supply). A design whose documents connect ENABLE_H to a power-on-reset or enable signal has no tie there; that source is used and this entry does not apply."
     },
     "requirement": "The core supply (VCCD, which makes ENABLE_VDDIO and every low-voltage control valid) is valid before the IO supply (VDDIO, which raises TIE_HI_ESD and so ENABLE_H) rises.",
+    "basis": "Inference, not a stated supply order: no cited document gives a supply sequence for a ring whose ENABLE_H is tied to TIE_HI_ESD. The foundry guide lines below require enable_h low during power-up and every input and low-voltage control valid when it asserts; with ENABLE_H rising with the IO supply and ENABLE_VDDIO tied to a core-domain high, core supply before IO supply is the only order that meets them and the model's own ENABLE_VDDIO->ENABLE_H check.",
     "supply_classes": {
       "core": [
         "VCCD",
@@ -532,7 +533,7 @@
       ]
     },
     "enable_vdda_h": "ENABLE_VDDA_H stays tied low (TIE_LO_ESD): the guide makes enable_vdda_h=0 the analog section's reset with the analog mux open (user_guide.rst:1240, :1907, :2022); nothing in it requires asserting enable_vdda_h for digital use, and the ring uses no analog function.",
-    "simulation": "The SDF gate-level simulation of such a ring runs the powered netlist (State pnl, -DUSE_POWER_PINS), whose pad and tie-cell models follow their supply pins (sky130_fd_io.v:4929-4994; sky130_fd_sc_hd conb_1 with udp_pwrgood_pp$P/$G). The bench drives the ground ports 0 and the core supply ports 1 from time 0, and the IO supply ports 0 until t_io, then 1. t_io is the model's own hold limit of the check above plus the largest SDF INTERCONNECT delay into a pad's ENABLE_VDDIO, rounded up to a whole nanosecond; the guide's allowed enable_h/enable_vddio skew is 100 ns (user_guide.rst:684). The pads drive and receive X until the IO supply is valid; the bench's reset and stimulus run unchanged.",
+    "simulation": "The SDF gate-level simulation of such a ring runs the powered netlist (State pnl, -DUSE_POWER_PINS), whose pad and tie-cell models follow their supply pins (sky130_fd_io.v:4929-4994; sky130_fd_sc_hd conb_1 with udp_pwrgood_pp$P/$G). The bench drives the ground ports 0 and the core supply ports 1 from time 0, and the IO supply ports 0 until t_io, then 1. t_io is the model's own hold limit of the check above plus the largest SDF INTERCONNECT delay into a pad's ENABLE_VDDIO, rounded up to a whole nanosecond: the earliest IO rise the model check allows, chosen by us (no document gives a time); the guide's allowed enable_h/enable_vddio skew is 100 ns (user_guide.rst:684). The pads drive and receive X until the IO supply is valid; the bench's reset and stimulus run unchanged.",
     "sources": [
       {
         "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
@@ -556,7 +557,7 @@
       },
       {
         "document": "efabless/caravel_user_project verilog/dv/io_ports/io_ports_tb.v @ f534826a",
-        "statement": ":194-206 the reference bench raises its supplies in sequence before releasing reset (:185-189)."
+        "statement": "Not a source for this order: :194-206 raise the 3.3 V IO supply (100 ns) before the 1.8 V core supply (200 ns), and :185-189 release reset at 2000 ns, after power-up. Caravel's ENABLE_H comes from a power-on reset, not a TIE_HI_ESD tie. Kept only to record what a user of this IO library's reference bench does."
       }
     ],
     "label": "pad ring power-up: core supply before IO supply (supply-tied ENABLE_H)",

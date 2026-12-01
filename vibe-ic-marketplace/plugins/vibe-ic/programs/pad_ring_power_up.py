@@ -77,7 +77,8 @@ def citation(record: dict) -> str:
         if line:
             lines.setdefault(source["document"], []).append(line[1])
     foundry = "; ".join(f"{document} {', '.join(found)}" for document, found in lines.items())
-    return (f"Required order: {record['requirement']} (pad-ring record {record.get('record', 'not written')}; "
+    return (f"Supply order (our inference from the foundry lines; IO rise at the earliest time the model "
+            f"check allows): {record['requirement']} (pad-ring record {record.get('record', 'not written')}; "
             f"foundry: {foundry or 'no line cited'}).")
 
 
