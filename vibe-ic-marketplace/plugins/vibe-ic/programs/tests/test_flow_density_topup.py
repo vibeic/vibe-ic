@@ -77,6 +77,9 @@ def driver(tmp_path):
         def top_up_metals(self, *args, **kwargs):
             return density.DensityTopUp.top_up_metals(self, *args, **kwargs)
 
+        def trim_overfull(self, *args, **kwargs):
+            return density.DensityTopUp.trim_overfull(self, *args, **kwargs)
+
         def warn(self, message):
             self.warning = message
 
@@ -821,3 +824,147 @@ def test_magic_without_metal_rules_keeps_generator_result(driver, monkeypatch):
     views, metrics = density.DensityTopUp.run_magic(step, state)
     assert metrics == {density.MAGIC_METRIC: 2}
     assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+
+
+def over_report(over, value="0.604"):
+    """Native report whose MET2 windows in `over` read `value` above a 60% maximum."""
+    layers = ("FOM", "POLY", "LI", "MET1", "MET2", "MET3", "MET4", "MET5")
+    tiles = [(x, 0) for x in range(3)]
+    rows = [f"XTILES: {len(tiles) + 9}", "YTILES: 10",
+            f"Stepped area density results (total tiles = {len(tiles)}):",
+            "Side adjustment = 1.000", "Top adjustment = 1.000"]
+    for layer in layers:
+        rows.append(f"{layer} Density:")
+        for tile in tiles:
+            high = layer == "MET2" and tile in over
+            rows.append(f"Tile ({tile[0]}, {tile[1]}):   " + (value if high else "0.500"))
+            if high:
+                rows.append("***Error:  MET2 Density > 60%")
+    rows.append("Whole-chip (global) density results:")
+    rows.extend(f"{layer} Density: 0.500" for layer in layers)
+    return "\n".join(rows) + "\nDone!\n"
+
+
+def test_native_density_values_name_each_window_and_the_whole_chip():
+    values = density._magic_density_values(over_report({(1, 0)}), "sky130A")
+    assert values[("MET2", (1, 0))] == 0.604 and values[("MET2", (0, 0))] == 0.5
+    assert values[("MET5", None)] == 0.5
+    # An incomplete report is refused as it is for its findings.
+    with pytest.raises(ValueError):
+        density._magic_density_values(over_report({(1, 0)}).replace("Tile (2, 0):   0.500\n", "", 1),
+                                      "sky130A")
+
+
+def test_metal_trim_layers_take_only_metal_windows_above_the_printed_maximum():
+    text = over_report({(1, 0), (2, 0)})
+    findings = density._magic_density_findings(text, "sky130A") + [("MET1", "<", 35, (0, 0)),
+                                                                   ("FOM", ">", 70, (1, 0))]
+    values = density._magic_density_values(text, "sky130A")
+    (layer,) = density.metal_trim_layers(findings, values, SKY130_LIKE_MAP, SKY130_LIKE_TLEF,
+                                         {(69, 99), (68, 99)})
+    assert layer["name"] == "met2" and layer["layer"] == [69, 20] and layer["fill_datatype"] == 99
+    assert layer["window_um"] == [700.0, 700.0] and layer["step_um"] == 70.0
+    assert layer["windows"] == [{"tile": [1, 0], "density": 0.604, "max_pct": 60},
+                                {"tile": [2, 0], "density": 0.604, "max_pct": 60}]
+    # SHORT: a finding without its measured value is not trimmed.
+    assert density.metal_trim_layers(findings, {}, SKY130_LIKE_MAP, SKY130_LIKE_TLEF, {(69, 99)}) == []
+    # ZERO: no fill datatype on the layer, nothing to give back.
+    assert density.metal_trim_layers(findings, values, SKY130_LIKE_MAP, SKY130_LIKE_TLEF, set()) == []
+
+
+def trim_driver(driver, tmp_path, monkeypatch, *, trimmed_report, script=None):
+    step, state, _ = driver
+    tlef, layer_map = tmp_path / "tech.tlef", tmp_path / "layers.map"
+    tlef.write_text(SKY130_LIKE_TLEF)
+    layer_map.write_text(SKY130_LIKE_MAP)
+    step.config = {**step.config, "TECH_LEFS": {"nom_*": str(tlef)}, "KLAYOUT_DEF_LAYER_MAP": str(layer_map)}
+    helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
+    (helpers / "check_density.py").write_text(
+        "import pathlib, sys\n"
+        "print('Running density checks on file', sys.argv[1])\n"
+        "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
+        f"print({over_report({(1, 0), (2, 0)})!r} if data == b'layoutpattern' else {trimmed_report!r})\n")
+    monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
+    seen = {}
+
+    def run_pya_script(command, log_to, env, **kwargs):
+        assert Path(command[-1]).name == "klayout_fill_trim.py"
+        seen.update(json.loads(Path(env["TRIM_CONFIG"]).read_text()))
+        seen["cell"] = env["TRIM_CELL"]
+        if script:
+            script(env)
+        else:
+            Path(env["TRIM_OUT"]).write_bytes(Path(env["TRIM_GDS"]).read_bytes() + b"trim")
+            Path(env["TRIM_REPORT"]).write_text('{"layers": []}\n')
+        Path(log_to).write_text("trim test double\n")
+        return {"returncode": 0}
+
+    step.run_pya_script = run_pya_script
+    state = State({DesignFormat.GDS: state[DesignFormat.GDS]}, metrics={density.MAGIC_METRIC: 0})
+    return step, state, seen
+
+
+def test_fill_pushed_over_the_maximum_is_trimmed_and_rechecked_natively(driver, tmp_path, monkeypatch):
+    step, state, seen = trim_driver(driver, tmp_path, monkeypatch, trimmed_report=over_report(set()))
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    adopted = Path(str(views[DesignFormat.GDS]))
+    assert adopted.read_bytes() == b"layoutpatterntrim"
+    assert adopted.parent == Path(step.step_dir) / "trim1"
+    assert metrics == {density.MAGIC_METRIC: 0}
+    (layer,) = seen["layers"]
+    assert layer["name"] == "met2" and [w["tile"] for w in layer["windows"]] == [[1, 0], [2, 0]]
+    assert all(w["max_pct"] == 60 and w["density"] == 0.604 for w in layer["windows"])
+    assert seen["cell"] == "unit"
+    # The generator's own measured findings stay on record beside the trim.
+    assert "MET2 Density > 60%" in (Path(step.step_dir) / "density.log").read_text()
+    assert (Path(step.step_dir) / "trim1/density.log").is_file()
+
+
+def test_trim_that_does_not_lower_the_native_count_is_not_adopted(driver, tmp_path, monkeypatch):
+    step, state, _ = trim_driver(driver, tmp_path, monkeypatch,
+                                 trimmed_report=over_report({(1, 0), (2, 0)}, value="0.601"))
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 2}
+
+
+@pytest.mark.parametrize("case", ["missing", "refused", "stale", "damaged"])
+def test_unmeasured_trim_keeps_the_measured_failure(driver, tmp_path, monkeypatch, case):
+    def script(env):
+        if case == "refused":
+            Path(env["TRIM_REPORT"]).write_text('{"refused": "fill cell is also used by a circuit cell"}\n')
+        elif case == "stale":
+            # The tool wrote its report but no layout; an earlier output cannot stand in.
+            Path(env["TRIM_REPORT"]).write_text('{"layers": []}\n')
+        elif case == "damaged":
+            Path(env["TRIM_OUT"]).write_bytes(b"layoutpatterntrim")
+            Path(env["TRIM_REPORT"]).write_text('{"layers": []}\n')
+
+    step, state, _ = trim_driver(driver, tmp_path, monkeypatch,
+                                 trimmed_report=over_report(set()).replace("Done!\n", ""), script=script)
+    stale = Path(step.step_dir) / "trim1" / "unit.gds"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"earlier trimmed layout")
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert metrics == {density.MAGIC_METRIC: 2}
+    if case == "refused":
+        assert "not trimmed" in step.warning
+    if case == "damaged":
+        assert "could not be trimmed and measured" in step.warning
+
+
+def test_floor_findings_alone_never_start_a_trim(driver, tmp_path, monkeypatch):
+    step, state, _ = trim_driver(driver, tmp_path, monkeypatch, trimmed_report=over_report(set()))
+    helpers = Path(step.config["PDK_ROOT"]) / "sky130A/libs.tech/magic"
+    (helpers / "check_density.py").write_text(
+        "import sys\nprint('Running density checks on file', sys.argv[1])\n"
+        f"print({metal_report({('MET1', (1, 0))})!r})\n")
+    step.config = {**step.config, "KLAYOUT_DEF_LAYER_MAP": None}
+
+    def never(*args, **kwargs):
+        raise AssertionError("no trim without a window above a maximum")
+
+    step.run_pya_script = never
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert metrics == {density.MAGIC_METRIC: 1}
