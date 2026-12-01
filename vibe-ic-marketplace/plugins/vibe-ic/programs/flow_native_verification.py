@@ -2337,6 +2337,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         relieved, disclosed = first_stage.row_disclosure(rows)
         result["metrics"].update(relieved)
         result["detail"] = disclosed + result["detail"]
+        clamped, clamped_detail = native.clamped_limit_disclosure(rows)
+        result["metrics"].update(clamped)
+        result["detail"] += clamped_detail
     if compiled_simulator:
         result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
     result["detail"] += left_out_detail(left_out)

@@ -2926,11 +2926,16 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
         built, executed, retained = native_timing_census(transcript)
         supplied = sum(sum(values.values()) for values in limits.values())
         zeroed = sum(sum(values.values()) for check, values in limits.items() if check in zero)
+        zeroed_by_kind = Counter()
+        for check, values in limits.items():
+            if check in zero:
+                zeroed_by_kind[check[1]] += sum(values.values())
         missing = [item for item in records if (item["line"], item["kind"]) not in limits]
         warnings = [line for line in transcript.splitlines() if line.startswith("SDF WARNING:")]
         retained_checks = [line for line in transcript.splitlines() if line.startswith("TCHK RETAINED:")]
         counts = {"built": built, "executed": executed, "original_applied": supplied - zeroed,
-                  "zeroed_applied": zeroed, "retained": retained, "retained_checks": retained_checks,
+                  "zeroed_applied": zeroed, "zeroed_applied_by_kind": dict(sorted(zeroed_by_kind.items())),
+                  "retained": retained, "retained_checks": retained_checks,
                   "skipped": skipped,
                   "unmatched_lines": [item["line"] for item in missing],
                   "unmatched_checks": missing}
@@ -2946,6 +2951,28 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
         return "", limits
     except (KeyError, TypeError, ValueError) as exc:
         return f"Cannot reconcile the prepared GF180 SDF: {exc}.", None
+
+
+def clamped_limit_disclosure(rows):
+    """Per corner, the HOLD and RECOVERY/REMOVAL limits the simulator evaluated as 0 because the SDF value is
+    negative (Path A). Disclosure only: a check at limit 0 cannot fire, so "0 hold violations" in such a corner
+    is not hold evidence. Returns (metrics, detail); both empty when no corner has such a limit."""
+    per_corner = {}
+    for row in rows:
+        kinds = (row.get("sdf_timing_reconciliation") or {}).get("zeroed_applied_by_kind") or {}
+        if row.get("corner") and row["corner"] not in per_corner and kinds:
+            per_corner[row["corner"]] = kinds
+    hold = {corner: kinds.get("HOLD", 0) for corner, kinds in per_corner.items()}
+    recrem = {corner: kinds.get("RECOVERY", 0) + kinds.get("REMOVAL", 0) for corner, kinds in per_corner.items()}
+    if not any(hold.values()) and not any(recrem.values()):
+        return {}, ""
+    metrics = {"gls_hold_limits_evaluated_as_zero": sum(hold.values()),
+               "gls_recovery_removal_limits_evaluated_as_zero": sum(recrem.values())}
+    detail = (" Negative SDF limits the simulator evaluated as 0 (a check at limit 0 cannot fire; the paired "
+              "setup or recovery/removal side still checks the window, hold itself is signed off by static timing): "
+              + "; ".join(f"{corner} HOLD {hold[corner]}, RECOVERY/REMOVAL {recrem[corner]}"
+                          for corner in sorted(per_corner)) + ".")
+    return metrics, detail
 
 
 def sdf_split_annotation_issue(path, mtm, transcript, inventory, binding, *, skipped=0, row=None):
