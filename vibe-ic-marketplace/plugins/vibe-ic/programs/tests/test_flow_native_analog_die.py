@@ -152,6 +152,7 @@ def test_antenna_only_grades_counts_emitted_for_this_layout(
         counts = {**state.metrics, **current}
         return die._result("native tools", ran=True, status="PASS", metrics={
             **counts, "antenna__violating__nets": openroad, "antenna__violating__pins": openroad,
+            "antenna__ratio__compared__count": 13,
         })
 
     monkeypatch.setattr(die, "_native", native)
@@ -189,6 +190,7 @@ def test_only_a_pad_die_state_uses_klayout_antenna(
             if expected_extra else ["OpenROAD.CheckAntennas"]
         )
         assert selected_state.metrics == (metrics if target == "ip_hardmacro" else {})
+        assert config.get("KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", False) is expected_extra
         return {}
 
     monkeypatch.setattr(die, "_earlier_state", earlier)

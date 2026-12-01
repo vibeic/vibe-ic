@@ -36,17 +36,43 @@ def test_antenna_invalid_counts_do_not_clear_the_original_checks(bad_count):
     row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == "antenna_checks")
     checks = row["checks"]
     zero = {check["metric"]: 0 for check in checks}
+    checked = {"antenna__ratio__compared__count": 13}
     features = {"physical": True, "analog_physical": True, "digital_physical": False}
     tool = engine.ToolResult(ran=True, exit_code=0)
-    assert engine.evaluate(tool, engine.measure(checks, zero, {}, features)) == "PASS"
+    assert engine.evaluate(tool, engine.measure(checks, {**zero, **checked}, {}, features)) == "PASS"
     for metric in zero:
-        counts = {**zero, metric: bad_count}
+        counts = {**zero, metric: bad_count, **checked}
         if bad_count is None:
             del counts[metric]
         assert engine.evaluate(tool, engine.measure(checks, counts, {}, features)) == "NOT_MEASURED"
         for other in zero.keys() - {metric}:
             measured = engine.measure(checks, {**counts, other: 1}, {}, features)
             assert engine.evaluate(tool, measured) == "FAIL"
+
+
+@pytest.mark.parametrize("checked", [None, 0, -3, 2.5, float("nan"), float("inf"), True, "13", Decimal("NaN")])
+def test_antenna_zero_without_a_checked_population_is_not_measured(checked):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == "antenna_checks")
+    features = {"physical": True, "analog_physical": False, "digital_physical": True}
+    tool = engine.ToolResult(ran=True, exit_code=0)
+    zero = {"antenna__violating__nets": 0, "antenna__violating__pins": 0}
+    population = {} if checked is None else {"antenna__ratio__compared__count": checked}
+    measured = engine.measure(row["checks"], {**zero, **population}, {}, features)
+    assert engine.evaluate(tool, measured) == "NOT_MEASURED"
+    assert all("no checked population" in item["missing"] for item in measured)
+    # A violation the same run reported is never hidden by a missing population.
+    failed = engine.measure(row["checks"], {**zero, "antenna__violating__pins": 2, **population}, {}, features)
+    assert engine.evaluate(tool, failed) == "FAIL"
+
+
+@pytest.mark.parametrize("checked", [1, 13, 13.0, Decimal("13")])
+def test_antenna_zero_on_a_checked_population_passes(checked):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == "antenna_checks")
+    features = {"physical": True, "analog_physical": False, "digital_physical": True}
+    metrics = {"antenna__violating__nets": 0, "antenna__violating__pins": 0,
+               "antenna__ratio__compared__count": checked}
+    measured = engine.measure(row["checks"], metrics, {}, features)
+    assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), measured) == "PASS"
 
 
 @pytest.fixture

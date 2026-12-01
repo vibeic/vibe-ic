@@ -309,6 +309,9 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
     if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
         if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
+            # The runset's own marker count must reconcile with its report; a
+            # deck that emits none cannot show that no marker was lost.
+            config = {**config, "KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED": True}
         # A missing pad build or an unset runset emits no KLayout count.
         # Grade the counts emitted by this attempt, not the incoming State.
         counts = {"antenna__violating__nets", "antenna__violating__pins", "klayout__antenna_error__count"}

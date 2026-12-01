@@ -3505,6 +3505,8 @@
           "operator": "==",
           "limit": 0,
           "when": "physical",
+          "population_metric": "antenna__ratio__compared__count",
+          "population_reason": "OpenROAD check_antennas reported no antenna ratio it compared against a limit in this run, so its zero violation count has no checked population.",
           "source": {
             "file": "flow/flow109.json",
             "line": 10978
@@ -3516,6 +3518,8 @@
           "operator": "==",
           "limit": 0,
           "when": "physical",
+          "population_metric": "antenna__ratio__compared__count",
+          "population_reason": "OpenROAD check_antennas reported no antenna ratio it compared against a limit in this run, so its zero violation count has no checked population.",
           "source": {
             "file": "flow/flow109.json",
             "line": 10978
