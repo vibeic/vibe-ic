@@ -437,7 +437,7 @@ def test_a07_pass_needs_a_graded_limit_bearing_row(project):
     assert result["detail"] == "no limit-bearing measurement was graded"
 
 
-def _retained_native_study(project, vout=1.2):
+def _retained_native_study(project, vout=1.2, *, vout_label="vout", iq_unit="uA"):
     import analog_bound_measurements as producer
     bdir = project / "phase3/analog/stage"
     _source_performance_spec(project)
@@ -446,14 +446,14 @@ def _retained_native_study(project, vout=1.2):
     template = bdir / "study_tb.sp"
     template.write_text(deck.read_text().replace('.include "stage.sp"', f'.include "{bdir / "stage.sp"}"'))
     bindings = {"analysis": {"kind": "OP"}, "measurements": {
-        "vout": {"analysis": "OP", "expression": "v(out)", "unit": "V"},
-        "iq": {"analysis": "OP", "expression": "-i(v1)*1e6", "unit": "uA"}}}
+        vout_label: {"analysis": "OP", "expression": "v(out)", "unit": "V"},
+        "iq": {"analysis": "OP", "expression": "-i(v1)*1e6", "unit": iq_unit}}}
     binding_path = bdir / "study-bindings.json"
     binding_path.write_text(json.dumps(bindings))
     destination = project / "study-results"
     def run(*args, **kwargs):
         log = destination / "native.log"
-        log.write_text(f"MEAS vout={vout} iq=20\n")
+        log.write_text(f"MEAS {vout_label}={vout} iq=20\n")
         return {"returncode": 0, "log": str(log), "log_sha256": producer.sha(log)}
     record = producer.run_measurements(project, bdir / "stage.sp", template, bindings, destination, run)
     record["native_inputs"]["bindings"] = {"path": str(binding_path), "sha256": producer.sha(binding_path)}
@@ -845,6 +845,26 @@ def test_completed_op_native_pass_cannot_erase_an_explicit_study_violation(proje
     result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
     assert result["status"] == "FAIL"
     assert "vout" in result["metrics"]["measured_spec_violations"]
+
+
+def test_a07_operating_point_never_adds_a_second_spelling_of_an_explicit_value(project):
+    entry = _retained_native_study(project, vout_label="Vout")
+    options, _ = _completed_a05(project)
+    options["config"] = {"blocks": {"stage": {"measurement_studies": [entry]}}}
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    spelled = [key for key in result["metrics"] if key.casefold() == "vout"]
+    assert len(spelled) <= 1, spelled
+
+
+def test_a07_operating_point_never_fills_an_explicit_not_measured_row(project):
+    entry = _retained_native_study(project, iq_unit="V")
+    options, _ = _completed_a05(project)
+    options["config"] = {"blocks": {"stage": {"measurement_studies": [entry]}}}
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    explicit = [row for row in result["metrics"]["attributed_measurements"]
+                if row["name"] == "iq" and row.get("native_unit") == "V"]
+    assert explicit and explicit[0]["status"] == "NOT_MEASURED", result["metrics"]["attributed_measurements"]
+    assert "iq" not in result["metrics"]
 
 
 def test_completed_op_wrong_native_dimension_is_unmeasured(project):

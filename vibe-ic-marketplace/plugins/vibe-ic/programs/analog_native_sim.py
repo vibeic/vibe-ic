@@ -772,7 +772,7 @@ def _bound_studies(project, name, config, options, run, step):
     values, units, studies, outputs, executions = {}, {}, [], [], []
     attributed, methods, analyses, native_inputs = [], [], set(), {}
     calibrations = []
-    op_values = {}
+    op_values, op_rows = {}, 0
     if completed is not None:
         studies.append({key: completed[key] for key in ("status", "scope", "reused", "measurements")})
         outputs += completed["outputs"]
@@ -783,6 +783,7 @@ def _bound_studies(project, name, config, options, run, step):
                     for row in graded for binding in [completed["bindings"]["measurements"][row["label"]]]
                     if isinstance(row["value"], (int, float)) and math.isfinite(row["value"])]
         analyses.update(completed["analyses"])
+        op_rows = len(attributed)
         if step == "A07":
             # The reused A05 operating point is a native measurement of this block:
             # publish its measured values where the row grader reads block values,
@@ -954,8 +955,13 @@ def _bound_studies(project, name, config, options, run, step):
             executions.append(execution)
             calibrations.append(calibration)
             outputs.append(calibration["report"])
+    # An explicit study's own row for the same quantity (any spelling, any
+    # status, including NOT_MEASURED) decides it; the operating point never fills it.
+    explicit = {str(row.get(field)).casefold() for row in attributed[op_rows:] for field in ("name", "label")
+                if row.get(field)} | {str(key).casefold() for key in values}
     for key, value in op_values.items():
-        values.setdefault(key, value)
+        if str(key).casefold() not in explicit:
+            values[key] = value
     violations = [row["label"] for row in attributed if row["violation"]]
     context, _ = _context_coverage(spec, methods, attributed, analyses)
     coverage = context["source_measurement_coverage"]
