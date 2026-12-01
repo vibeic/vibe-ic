@@ -155,14 +155,19 @@ def linear_waveforms(case, spef, folder, run, period):
 
     return glitch.linear_waveforms(case, spef, folder, read_native, period)
 
-def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None):
+def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
     """Record all aligned-PASS pins; re-simulate only pins whose estimate reaches margin.
 
     `trigger_band(margin)` lowers the replay line by the error of the numerics that measured the
-    aligned levels (the candidate guard band), so an uncertain level is replayed, never skipped."""
+    aligned levels (the candidate guard band, or base_error_v where REF-B re-decides), so an uncertain
+    level is replayed, never skipped. `reference_levels` (the native REF-B levels of a case REF-B
+    decided) raise a pin's level to the REF-B level where that is higher."""
     if not case["receivers"] or aligned.get("receiver_max_v") is None:
         return {"status": "NOT_MEASURED", "reason": "no aligned receiver transient"}
-    levels = aligned.get("receivers_level_v") or {}
+    levels = dict(aligned.get("receivers_level_v") or {})
+    for key, value in (reference_levels or {}).items():
+        if value is not None and math.isfinite(value) and key in levels:
+            levels[key] = max(levels[key], value)
     if any(not math.isfinite(levels.get(f"{r['inst']}/{r['pin']}", math.nan))
            or not math.isfinite(r.get("margin_v") or math.nan) for r in case["receivers"]):
         return {"status": "NOT_MEASURED", "reason": "incomplete aligned receiver levels or margins"}

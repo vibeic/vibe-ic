@@ -1018,7 +1018,7 @@ def test_two_stage_clear_pass_still_records_shadow_alignment(tmp_path, monkeypat
         calls.append((models, kwargs["numerics"]))
         return trial
 
-    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None):
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
         assert aligned is trial
         assert trigger_band(0.5) == max(2 * settings["candidate_error_v"], 0.005)
         assert replay({"source": 1e-9}, aligned["shifts"])["shadow_numerics"] == "candidate"
@@ -1249,7 +1249,7 @@ def test_shadow_replay_follows_the_native_d4_stages(tmp_path, monkeypatch):
                  else "reference")
         return {"receiver_max_v": 0.2, "passes": [], "receivers_level_v": {}, "stage": stage}
 
-    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None):
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
         seen["result"] = replay({"source": 1e-9}, aligned["shifts"])
         return {"status": "PASS"}
 
@@ -1271,7 +1271,7 @@ def test_shadow_replay_keeps_an_original_fail_without_ref_b(tmp_path, monkeypatc
         calls.append(kwargs["numerics"])
         return trial if not kwargs.get("offsets") else {"receiver_max_v": 0.9, "passes": [], "level": "high"}
 
-    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None):
+    def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
         seen["result"] = replay({"source": 1e-9}, aligned["shifts"])
         return {"status": "FAIL"}
 
@@ -1338,3 +1338,73 @@ def test_shadow_alignment_replays_inside_the_trigger_band():
     assert replayed == [{}]
     assert banded["receivers"]["rx/A"]["replay_line_v"] == pytest.approx(0.48)
     assert banded["receivers"]["rx/A"]["status"] == "PASS"
+
+
+def test_original_path_shadow_uses_the_ref_b_band_and_levels(tmp_path, monkeypatch):
+    """On a case the original numerics measured and REF-B re-decided, the shadow starts from the REF-B
+    levels and lowers its replay line by base_error_v, as the native reference_decides does."""
+    aligned = {"receiver_max_v": 0.38, "passes": [], "shifts": {"source": 0.0},
+               "receivers_level_v": {"rx/A": 0.38}}
+    seen = {}
+
+    def simulate(case, spef, libs, cells, models, *args, **kwargs):
+        numerics = kwargs.get("numerics")
+        if numerics is glitch.TWO_STAGE["gf180mcuD"]:
+            return {"receiver_max_v": 0.38, "passes": []}
+        if numerics:  # REF-B
+            return {"receiver_max_v": 0.388, "passes": [], "receivers_level_v": {"rx/A": 0.388}}
+        return aligned
+
+    def alignment(case, levels, spef, slews, waveforms, replay, trigger_band=None, reference_levels=None):
+        seen.update(levels=levels, band=trigger_band(0.39), reference=reference_levels)
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(glitch, "candidate_decides", lambda *_: False)
+    monkeypatch.setattr(glitch, "reference_decides", lambda *_: True)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *_: ())
+    monkeypatch.setattr(glitch, "window_resolve", lambda case, aligned, *a, **k: aligned)
+    case, settings, _, result, _ = _shadow_settle(tmp_path, monkeypatch, simulate, alignment)
+    assert result["numerics"] == "REF-B"
+    assert seen["levels"] is aligned
+    assert seen["band"] == settings["base_error_v"]
+    assert seen["reference"] == {"rx/A": 0.388}
+
+
+@pytest.mark.parametrize("ref_b, replayed, status", [(0.388, True, "FAIL"), (0.395, None, None)])
+def test_shadow_alignment_reviewer_example_sky130a(ref_b, replayed, status):
+    """sky130A, margin 390 mV, original 380 mV, R 0.99: the plan replays (REF-B 388 mV gives
+    388 x 0.99 x 1.02 = 391.8 mV >= 390 mV); a REF-B level above the margin is a FAIL by itself."""
+    import unittest.mock as mock
+    import glitch_judgement_shadow as shadow
+
+    base_error = glitch.TWO_STAGE["sky130A"]["base_error_v"]
+    case = {"receivers": [{"inst": "rx", "pin": "A", "node": "n", "margin_v": 0.39}],
+            "holding_basis": glitch.HOLDING_LABEL, "holding_ohm": 1000, "wire_ohm": 0,
+            "aggressors": [{"net": "a", "ramp_s": 1e-10}]}
+    aligned = {"receiver_max_v": 0.38, "receivers_level_v": {"rx/A": 0.38}, "shifts": {}}
+    plan = {"rx/A": {"ratio": 0.99, "aligned_linear_v": 1.0, "worst_linear_v": 0.99, "offsets_s": {},
+                     "instant_s": None}}
+    replays = []
+
+    def replay(offsets, shifts):
+        replays.append(offsets)
+        return {"receivers_level_v": {"rx/A": 0.3905}}
+
+    band = lambda margin: base_error if base_error > 0.01 * margin else 0.0
+    with mock.patch.object(shadow, "alignment_ratios", lambda *a, **k: plan), \
+            mock.patch.object(glitch, "_window_spans", lambda *a: (None, "no window")), \
+            mock.patch.object(glitch, "linear_deck", lambda *a: (None, None, 2e-8)):
+        # Without the band and the REF-B level (the rejected behaviour) the pin is not replayed.
+        before = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay)
+        assert before["receivers"]["rx/A"]["replayed"] is False and replays == []
+        result = shadow.alignment(case, aligned, {}, None, lambda *_: None, replay,
+                                  trigger_band=band, reference_levels={"rx/A": ref_b})
+    rows = result["receivers"]
+    if ref_b > 0.39:
+        assert rows == {} and result["status"] == "NOT_APPLICABLE"
+        return
+    row = rows["rx/A"]
+    assert row["original_level_v"] == pytest.approx(ref_b)
+    assert row["replay_line_v"] == pytest.approx(0.39 - base_error)
+    assert row["replayed"] is replayed and replays == [{}]
+    assert row["status"] == status

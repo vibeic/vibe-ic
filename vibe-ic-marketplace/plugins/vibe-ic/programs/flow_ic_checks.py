@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -449,6 +451,10 @@ class GlitchNoise(Step):
             judgement_shadow = os.environ.get("VIBEIC_GLITCH_JUDGEMENT_SHADOW") == "1"
 
         shadow_replays = {} if judgement_shadow else None
+        # Every shadow working file (replay decks, its zero-threshold State, config and SPEF, its re-run)
+        # lives in a temporary folder outside the row: no State, config or report lookup can find it.
+        # Only the diagnostic report JSON comes back into the row, under names no lookup uses.
+        shadow_scratch = Path(tempfile.mkdtemp(prefix="vibeic-glitch-shadow-")) if judgement_shadow else None
 
         def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
             return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
@@ -511,7 +517,8 @@ class GlitchNoise(Step):
             publish()
             def simulate(cases, **options):
                 if judgement_shadow:
-                    options.update(judgement_shadow=shadow_replays, shadow_run=deck_run)
+                    options.update(judgement_shadow=shadow_replays, shadow_run=deck_run,
+                                   shadow_folder=shadow_scratch / name)
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
@@ -662,15 +669,19 @@ class GlitchNoise(Step):
             original = {entry: {(c["net"], c["state"]): c["verdict"] for c in cases if c["scope"] == "core"}
                         for entry, cases in zip(report["corners"], (row[2] for row in analysed))}
             try:
-                report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(state_in, root, original)
+                report["judgement_shadow"]["rcx_zero"] = self.zero_coupling_shadow(
+                    state_in, shadow_scratch, original, root)
             except Exception as exc:  # the shadow boundary: never the row's result
                 report["judgement_shadow"]["rcx_zero"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
         (root / report_name).write_text(json.dumps(report, indent=2, default=str) + "\n")
+        if shadow_scratch is not None:
+            shutil.rmtree(shadow_scratch, ignore_errors=True)
         return {}, metrics
 
 
-    def zero_coupling_shadow(self, state, root, original):
-        """Re-use the native RCX recipe without passing shadow parasitics to other steps."""
+    def zero_coupling_shadow(self, state, scratch, original, root):
+        """Re-use the native RCX recipe without passing shadow parasitics to other steps: the
+        extraction and re-run work in `scratch`; only the re-run's report JSON is copied to `root`."""
         from librelane.steps.openroad import RCX
 
         class ZeroCouplingRCX(RCX):
@@ -689,13 +700,17 @@ class GlitchNoise(Step):
         try:
             init = State(state, overrides={DesignFormat.SPEF: {}}, metrics=state.metrics)
             extracted = ZeroCouplingRCX(self.rcx_config, init).start(
-                toolbox=self.toolbox, step_dir=str(root / "rcx_zero"))
-            rerun = root / "rcx_zero_glitch"
+                toolbox=self.toolbox, step_dir=str(scratch / "rcx_zero"))
+            rerun = scratch / "rcx_zero_glitch"
             rerun.mkdir()
             observed = {}
             # Its own report name: the repair loop and later steps read only glitch_noise.json.
             self.measure(extracted, root=rerun, judgement_shadow=False, cases_by_corner=observed,
                          report_name=SHADOW_RCX_ZERO_REPORT)
+            shutil.copyfile(rerun / SHADOW_RCX_ZERO_REPORT, root / SHADOW_RCX_ZERO_REPORT)
+            resources = {}
+            for stats in sorted((scratch / "rcx_zero").glob("*/rcx.process_stats.json")):
+                resources[stats.parent.name] = json.loads(stats.read_text())
         except Exception as exc:
             return {"status": "NOT_MEASURED", "reason": str(exc)}
         changed = []
@@ -711,7 +726,7 @@ class GlitchNoise(Step):
         return {"conditional_pass_cases": checked, "changes": changed,
                 "status": "FAIL" if any(c["status"] == "FAIL" for c in changed) else
                           "NOT_MEASURED" if changed or not checked else "PASS",
-                "report": str(rerun / SHADOW_RCX_ZERO_REPORT)}
+                "report": str(root / SHADOW_RCX_ZERO_REPORT), "rcx_process_stats": resources}
 
 def design_margin(design_dir):
     """The design documents' stated receiver noise margin (`receiver_noise_margin_v`: a number

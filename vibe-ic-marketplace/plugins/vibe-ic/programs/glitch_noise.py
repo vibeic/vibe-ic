@@ -2906,7 +2906,8 @@ def reference_decides(case, result, base_error_v):
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
-           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None):
+           batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None,
+           shadow_folder=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -2975,10 +2976,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 case["alignment_shadow"] = {"status": "NOT_MEASURED", "reason": f"shadow error: {exc!r}"}
                 judgement_shadow.pop(id(case), None)
 
-        def shadow_diagnostics(aligned, result, stepped, numerics=None, model_path=models_path):
+        def shadow_diagnostics(aligned, result, stepped, numerics=None, model_path=models_path,
+                               reference_levels=None):
             import glitch_judgement_shadow as shadow
 
-            diagnostic = deck_dir / "judgement_shadow"
+            diagnostic = (Path(shadow_folder) / f"deck_{number:04d}" if shadow_folder is not None
+                          else deck_dir / "judgement_shadow")
             replay_numbers = itertools.count()
             execute_shadow = shadow_run or unbounded_run
 
@@ -2999,14 +3002,22 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                             "shadow_numerics": "reference"}
                 return {**original, "shadow_numerics": "original"}
 
-            band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin))
-                    if numerics is not None else None)
+            # The replay line is lowered by the error of the numerics that measured the levels, where the
+            # native judgement re-decides there: the candidate guard band (candidate_decides), or on the
+            # original path base_error_v where it exceeds 1 % of the margin (reference_decides -> REF-B).
+            if numerics is not None:
+                band = lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)
+            elif two_stage:
+                band = lambda margin: (two_stage["base_error_v"]
+                                       if two_stage["base_error_v"] > 0.01 * margin else 0.0)
+            else:
+                band = None
             case["alignment_shadow"] = shadow.alignment(
                 case, aligned, spef, slews,
                 lambda period: shadow.linear_waveforms(case, spef, diagnostic / "linear", execute_shadow, period),
                 lambda offsets, shifts: judged(diagnostic / f"receiver_{next(replay_numbers)}",
                                                lambda run: run, offsets, shifts),
-                trigger_band=band)
+                trigger_band=band, reference_levels=reference_levels)
             if stepped and numerics is None:
                 native_alignment = result.get("alignment") or {}
                 offsets = native_alignment["offsets_s"] if native_alignment.get("mode") == "timing_window" else None
@@ -3063,12 +3074,14 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
-        if judgement_shadow is not None:
-            record_shadow(aligned, result, stepped)
         if not two_stage:
+            if judgement_shadow is not None:
+                record_shadow(aligned, result, stepped)
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
         if not reference_decides(case, result, two_stage["base_error_v"]):
+            if judgement_shadow is not None:
+                record_shadow(aligned, result, stepped)
             return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
         offsets = (result.get("alignment") or {}).get("offsets_s") if (
             result.get("alignment") or {}).get("mode") == "timing_window" else None
@@ -3078,6 +3091,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                   numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
         passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
         decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
+        if judgement_shadow is not None:
+            # The shadow starts from the levels the native judgement decided with: REF-B's, never lower.
+            record_shadow(aligned, result, stepped, reference_levels=reference.get("receivers_level_v") or {})
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
