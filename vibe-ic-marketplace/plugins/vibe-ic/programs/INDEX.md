@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 750
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 750)
+- **Total programs (excluding helpers / shims):** 751
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 751)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 749 |
+| `any` | 750 |
 
 ## Alphabetical listing
 
@@ -360,6 +360,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `glitch_noise` | any | — | Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty. |
 | `glitch_repair_loop` | any | — | Closed loop from the glitch check back into post-route repair. |
 | `glitch_shards` | any | — | Run a prepared Step 70 Tier 2 round in separate queue jobs. |
+| `gls_case_reuse` | any | — | Final SDF replay takes an earlier step's case result when the case it would simulate is identical. |
 | `gls_synchronizer_convention` | any | — | First-stage synchroniser flops in SDF gate-level simulation (convention). |
 | `gls_workload` | any | — | gls_workload |
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
@@ -802,7 +803,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (749 programs)
+### `any` (750 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1138,6 +1139,7 @@ _(no programs in this group)_
 - `glitch_noise` — Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 - `glitch_repair_loop` — Closed loop from the glitch check back into post-route repair.
 - `glitch_shards` — Run a prepared Step 70 Tier 2 round in separate queue jobs.
+- `gls_case_reuse` — Final SDF replay takes an earlier step's case result when the case it would simulate is identical.
 - `gls_synchronizer_convention` — First-stage synchroniser flops in SDF gate-level simulation (convention).
 - `gls_workload` — gls_workload
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
