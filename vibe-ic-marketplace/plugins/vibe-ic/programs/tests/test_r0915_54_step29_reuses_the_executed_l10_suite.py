@@ -204,6 +204,7 @@ def test_the_shared_oracle_marker_still_wins_when_present():
 @pytest.mark.parametrize("failure,counts", [
     ("[TB alpha] FAIL", (0, 1)),
     ("ORACLE_TB_DONE pass=6/7", (6, 7)),
+    ("ORACLE_MISMATCH vec 3", (0, 1)),
 ])
 @pytest.mark.parametrize("pass_first", [False, True])
 def test_a_successful_summary_cannot_mask_a_reported_failure(failure, counts, pass_first):
