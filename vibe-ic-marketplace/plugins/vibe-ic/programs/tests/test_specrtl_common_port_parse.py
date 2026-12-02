@@ -8,6 +8,7 @@
     NEVER a literal 1 (which fabricates a false width-mismatch).
 """
 import importlib
+import re
 
 C = importlib.import_module("_specrtl_common")
 
@@ -139,3 +140,14 @@ def test_other_content_gets_its_own_answer():
     assert [p.width for p in common.parse_rtl_ports(wider, "chip")[1]] == [1, 8, 1]
     renamed = NETLIST.replace("module chip", "module chip2", 1)
     assert native._netlist_top(renamed)[0] == "chip2"
+
+
+def test_module_check_is_the_uncached_answer():
+    for module in ("chip", "core", "chi", "absent"):
+        expected = re.search(r"(?m)^\s*module\s+" + re.escape(module) + r"\b", NETLIST) is not None
+        assert native._defines_module(NETLIST, module) is expected
+        assert native._defines_module(NETLIST, module) is expected
+    assert native._defines_module(NETLIST.replace("module core", "module core2", 1), "core") is False
+    bench = "core u_dut (.clk(clk), .d(d), .q(q));"
+    assert native.bind_dut_module(bench, "core", "u_dut", NETLIST) == (
+        bench, {"dut_module": "core", "rebound": False})
