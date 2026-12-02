@@ -1963,6 +1963,10 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows, *, pool_siz
         def __exit__(self, *exc):
             return False
 
+        # Keep the fixture usable when these regressions are overlaid on the old pool.
+        def map(self, fn, jobs):
+            return map(fn, jobs)
+
         def submit(self, fn, job):
             future = concurrent.futures.Future()
             future.set_result(fn(job))
