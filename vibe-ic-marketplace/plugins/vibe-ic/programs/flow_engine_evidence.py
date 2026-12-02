@@ -194,6 +194,14 @@ def implementation_decisions(report):
     return found
 
 
+def _small_delay_observations(report):
+    from sdd_report import descriptions
+
+    for row in report.get("steps", []):
+        if row.get("name") == "small_delay_defect_atpg" and row.get("tool_ran"):
+            yield from descriptions(row.get("native_metrics") or {})
+
+
 def publishing_text(report, table=None):
     summary = evidence_summary(report, table) if diagnostic_report(report) else report["evidence_summary"]
     title = "Diagnostic flow evidence" if diagnostic_report(report) else "Flow evidence"
@@ -214,6 +222,9 @@ def publishing_text(report, table=None):
               "| Row | Evidence | Native status | Acceptance status | Waived findings | Unmeasured subchecks |", "| --- | --- | --- | --- | --- | --- |"]
     for row in summary["rows"]:
         lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {row['native_status']} | {row['acceptance_status']} | {row['waived_findings']} | {', '.join(row['unmeasured_subchecks'])} |")
+    sdd = list(_small_delay_observations(report))
+    if sdd:
+        lines.extend(["", "Small-delay-defect ATPG observations", "", *[f"- {item}" for item in sdd]])
     return "\n".join(lines) + "\n"
 
 
@@ -250,7 +261,13 @@ def publishing_html(report, table=None):
         parts.append('<tr>' + ''.join(f'<td>{esc(str(value))}</td>' for value in
                      (row["title"], row["group"] or "measured failure", row["native_status"], row['acceptance_status'], row['waived_findings']))
                      + f'<td>{milestone}</td><td>{esc(", ".join(row["unmeasured_subchecks"]))}</td></tr>')
-    parts.append('</tbody></table></details></section>')
+    parts.append('</tbody></table></details>')
+    sdd = list(_small_delay_observations(report))
+    if sdd:
+        parts.append('<details><summary>Small-delay-defect ATPG observations</summary><ul>')
+        parts.extend(f'<li>{esc(item)}</li>' for item in sdd)
+        parts.append('</ul></details>')
+    parts.append('</section>')
     return "\n".join(parts) + "\n"
 
 
