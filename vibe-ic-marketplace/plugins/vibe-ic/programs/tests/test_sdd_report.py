@@ -10,6 +10,9 @@ from sdd_report import read_observations
 GRADE = "serial/sdd_fault_grade/production_test_grade.json"
 READBACK = "serial/native_transition_serial_readback/stil_roundtrip.json"
 GENERATION = "atpg/transition_fault_atpg_run.json"
+SCOPE = {"model": "transition", "top": "core", "small_delay_ps": 4000,
+         "sdf": {"path": "/native/corner/core.sdf", "mtm": "TYPICAL"}}
+SAMPLES = {"parallel_scan_load": "results/parallel.json", "serial": "results/serial.json"}
 
 
 def put(directory, path, content):
@@ -34,13 +37,21 @@ def test_report_keeps_missing_partial_and_zero_distinct(tmp_path, case):
                               "sta_screened_fault_ids": [], "sta_screen_error": "<STA failed>"})
         put(transition, GENERATION, {"verdict": "PASS", "launch_capture_pattern_count": 2})
         put(transition, READBACK, {"measured": True, "errors": 1, "readback_patterns": 0})
+        put(tmp_path, "input/sdd_observations.json", {"selection": "results/selection.json"})
+        put(tmp_path, "results/selection.json", {"pool": [3, 5], "patterns": [], "optimal": False})
     elif case == "zero":
-        put(transition, GRADE, {"status": "PASS", "faults": 8, "detected": 0, "undetected": 8,
+        put(transition, GRADE, {**SCOPE, "status": "PASS", "faults": 8, "detected": 0, "undetected": 8,
                               "transition_fault_class_counts": {"clock": 0, "data": 8},
                               "sta_screened_fault_ids": [], "sta_screen_applied": True})
         put(transition, READBACK, {"measured": True, "errors": 0, "readback_patterns": 0})
-        put(transition, "selection.json", {"pool": [3, 5], "patterns": [], "optimal": False})
-    metrics = read_observations([tmp_path / "sdd_coverage.json"])
+        put(tmp_path, "input/sdd_observations.json", {
+            "selection": "results/selection.json", "selection_grade": "results/selection.grade.json"})
+        put(tmp_path, "results/selection.json", {
+            "pool": [3, 5], "patterns": [], "optimal": False, "known_ids": [1]})
+        put(tmp_path, "results/selection.grade.json", {
+            **SCOPE, "status": "PASS", "ungraded_faults": 0, "faults": 8,
+            "fault_subset": [1], "fault_simulation": {"patterns": 0}})
+    metrics = read_observations([tmp_path / "sdd_coverage.json"], project=tmp_path)
     assert set(metrics).isdisjoint({"sdd_graded_fault_coverage"})
     text, html = render(metrics)
     for output in (text, html):
@@ -50,6 +61,8 @@ def test_report_keeps_missing_partial_and_zero_distinct(tmp_path, case):
         if case == "zero":
             assert "clock=0, control=NOT_MEASURED" in output
             assert "before selection=2, selected=0, selector optimality=NOT_PROVED" in output
+        else:
+            assert "before selection=NOT_MEASURED, selected=NOT_MEASURED" in output
     if case == "partial":
         assert "universe=8" in text and "ungraded=6" in text
         assert "generated=2" in text and "serial read back=NOT_MEASURED" in text
@@ -61,12 +74,15 @@ def test_sample_and_serial_supplement_are_observations(tmp_path, monkeypatch):
     row = table["steps"][72]
     assert row["name"] == "small_delay_defect_atpg"
     directory = tmp_path / "adapter" / "native_current" / "transition"
-    put(directory, GRADE, {"faults": 8, "detected": 2, "small_delay_ps": 4000, "sta_screened_fault_ids": [0, 1]})
+    put(directory, GRADE, {**SCOPE, "faults": 8, "detected": 2, "sta_screened_fault_ids": [0, 1]})
     put(directory, "sdd_fault_grade/production_test_grade.json", {"faults": 9999, "detected": 9999})
-    sample = {"status": "PASS", "faults": 8, "fault_subset": [0, 1], "detected": 0,
-              "possibly_detected": 0, "undetected": 2, "ungraded_faults": 0, "small_delay_ps": 4000}
-    put(directory, "sta_screen/serial.report.json", {**sample, "fault_simulation": {"mode": "serial"}})
-    put(directory, "sta_screen/parallel_scan_load.report.json", {
+    sample = {**SCOPE, "status": "PASS", "faults": 8, "fault_subset": [0, 1], "detected": 0,
+              "possibly_detected": 0, "undetected": 2, "ungraded_faults": 0,
+              "classes": {"detected": [], "possibly_detected": [], "undetected": ["a str", "a stf"],
+                          "not_modeled": []}}
+    put(tmp_path, "input/sdd_observations.json", {"sta_samples": SAMPLES})
+    put(tmp_path, SAMPLES["serial"], {**sample, "fault_simulation": {"mode": "serial"}})
+    put(tmp_path, SAMPLES["parallel_scan_load"], {
         **sample, "fault_subset": [2, 3], "fault_simulation": {"mode": "parallel_scan_load"}})
     supplement = {"status": "PASS", "faults_total": 8, "faults_graded": 3, "serial_hard": 1,
                   "serial_possible": 0, "parallel_hard_in_subset": 0,
@@ -110,13 +126,15 @@ def test_malformed_observations_do_not_erase_step_73_failure(tmp_path, monkeypat
     directory = archive / "transition"
     put(archive, "sdd_coverage.json", {})
     put(directory, GRADE, {
-        "faults": 8, "detected": 2, "small_delay_ps": 4000, "sta_screened_fault_ids": [0],
+        **SCOPE, "faults": 8, "detected": 2, "sta_screened_fault_ids": [0],
         "classes": {"not_modeled": []}, "transition_fault_class_counts": {"clock": 0},
         **grade_damage,
     })
-    put(directory, "sta_screen/serial.report.json", {
-        "status": "PASS", "faults": 8, "small_delay_ps": 4000, "fault_subset": [0],
+    put(tmp_path, "input/sdd_observations.json", {"sta_samples": SAMPLES})
+    put(tmp_path, SAMPLES["serial"], {
+        **SCOPE, "status": "PASS", "faults": 8, "fault_subset": [0],
         "detected": 0, "possibly_detected": 0, "undetected": 1, "ungraded_faults": 0,
+        "classes": {"detected": [], "possibly_detected": [], "undetected": ["a str"], "not_modeled": []},
         "fault_simulation": {"mode": "serial"}, **sample_damage,
     })
     monkeypatch.setattr(engine, "document_value", lambda _project, item:
@@ -134,30 +152,38 @@ def test_malformed_observations_do_not_erase_step_73_failure(tmp_path, monkeypat
     assert all(missing_text in output for output in render(metrics, table))
 
 
-@pytest.mark.parametrize(("subset", "measured"), [
-    ([35, 80, 99], True),
-    ([35, 80, 35], False),
-    ([35, 80], False),
-], ids=["intact", "repeated-id", "missing-id"])
-def test_sta_sample_reconciles_native_population(tmp_path, monkeypatch, subset, measured):
+@pytest.mark.parametrize("case", [
+    "intact", "repeated-id", "missing-id", "matching-short-count", "missing-class", "outside-request",
+    "no-handoff",
+])
+def test_sta_sample_reconciles_native_population(tmp_path, monkeypatch, case):
     table = engine.read_json(engine.TABLE)
     row = table["steps"][72]
     transition = tmp_path / "transition"
     # Use IDs from the retained STA calibration in a portable scoped report.
     put(transition, GRADE, {
-        "faults": 13712, "detected": 172, "small_delay_ps": 4000,
-        "sta_screened_fault_ids": [35, 80, 99],
+        **SCOPE, "faults": 13712, "detected": 172, "fault_subset": [35, 80, 99, 124],
+        "sta_screened_fault_ids": [35, 80, 0 if case == "outside-request" else 99],
     })
     sample = {
-        "status": "PASS", "faults": 13712, "small_delay_ps": 4000,
+        **SCOPE, "status": "PASS", "faults": 13712,
         "detected": 0, "possibly_detected": 0, "undetected": 2, "ungraded_faults": 0,
-        "classes": {"not_modeled": ["scan_out str"]},
+        "classes": {"detected": [], "possibly_detected": [],
+                    "undetected": ["a stf", "b str"], "not_modeled": ["scan_out str"]},
     }
-    put(transition, "sta_screen/serial.report.json", {
-        **sample, "fault_subset": subset, "fault_simulation": {"mode": "serial"},
-    })
-    put(transition, "sta_screen/parallel_scan_load.report.json", {
+    if case != "no-handoff":
+        put(tmp_path, "input/sdd_observations.json", {"sta_samples": SAMPLES})
+    put(tmp_path, SAMPLES["parallel_scan_load"], {
         **sample, "fault_subset": [35, 80, 99], "fault_simulation": {"mode": "parallel_scan_load"},
+    })
+    subset = {"repeated-id": [35, 80, 35], "missing-id": [35, 80],
+              "matching-short-count": [35, 80], "outside-request": [35, 80, 0]}.get(case, [35, 80, 99])
+    if case == "matching-short-count":
+        sample["undetected"] = 1
+    if case == "missing-class":
+        del sample["classes"]["not_modeled"]
+    put(tmp_path, SAMPLES["serial"], {
+        **sample, "fault_subset": subset, "fault_simulation": {"mode": "serial"},
     })
     coverage = 100 * 172 / 13712
     monkeypatch.setattr(engine, "document_value", lambda _project, item:
@@ -172,11 +198,13 @@ def test_sta_sample_reconciles_native_population(tmp_path, monkeypatch, subset, 
     metrics = result["native_metrics"]
     assert metrics["sdd_graded_fault_coverage"] == coverage
     assert metrics["sdd_native_fault_counts"]["faults"] == 13712
-    screen = metrics["sdd_native_sta_screen"]
-    assert screen["screened_faults"] == 3
+    screen = metrics.get("sdd_native_sta_screen", {})
+    measured = case == "intact"
+    assert screen.get("screened_faults") == (None if case == "outside-request" else 3)
     assert ("serial" in screen) is measured
     for output in render(metrics, table):
-        assert "STA screened-fault sample (parallel scan load): sampled=3" in output
+        parallel = "NOT_MEASURED" if case in ("outside-request", "no-handoff") else "3"
+        assert f"STA screened-fault sample (parallel scan load): sampled={parallel}" in output
         expected = "3, hard detected=0, possibly detected=0, undetected=2" if measured else (
             "NOT_MEASURED, hard detected=NOT_MEASURED, possibly detected=NOT_MEASURED, undetected=NOT_MEASURED")
         not_modeled = 1 if measured else "NOT_MEASURED"

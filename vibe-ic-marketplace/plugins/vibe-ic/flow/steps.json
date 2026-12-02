@@ -4037,7 +4037,7 @@
             "sdd_native_serial_supplement"
           ],
           "when": "requires_sdd",
-          "reason": "Report native fault counts and classes, STA screening and sample results, pattern counts and selection optimality, and the optional serial supplement as observations."
+          "reason": "Report native fault counts and classes, STA screening, pattern counts and the optional serial supplement as observations. Completed STA samples and pattern selection can be supplied in input/sdd_observations.json."
         }
       ],
       "milestone": "volume",

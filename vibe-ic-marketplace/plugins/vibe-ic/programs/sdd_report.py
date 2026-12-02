@@ -1,4 +1,16 @@
-"""Read Step 73 observations from its own transition ATPG and grading reports."""
+"""Read Step 73 observations from native transition ATPG and grading reports.
+
+To include completed optional work on the same implementation, list its report
+paths in the project's input/sdd_observations.json. Paths may be absolute or
+relative to the project, for example:
+{
+  "sta_samples": {"parallel_scan_load": "parallel.report.json", "serial": "serial.report.json"},
+  "selection": "selection.json",
+  "selection_grade": "selection-1-parallel.grade.json"
+}
+The selection grade is the selector's completed replay of the selected patterns.
+Omit any unavailable optional inputs.
+"""
 
 import json
 from pathlib import Path
@@ -20,7 +32,54 @@ def fault_ids(value):
     return isinstance(value, list) and all(type(item) is int and item >= 0 for item in value)
 
 
-def read_observations(reports):
+def _referenced_report(project, sources, key):
+    path = sources.get(key) if isinstance(sources, dict) else None
+    return read(project / path) if isinstance(path, str) and path else {}
+
+
+def _grading_scope(grade):
+    sdf = grade.get("sdf")
+    if grade.get("model") != "transition" or not isinstance(sdf, dict):
+        return None
+    path = sdf.get("path")
+    values = (grade.get("top"), grade.get("faults"), grade.get("small_delay_ps"), sdf.get("mtm"))
+    if all(values) and isinstance(path, str) and Path(path).name:
+        return (*values, Path(path).name)
+    return None
+
+
+def _sample_counts(sample, size):
+    classes = sample.get("classes")
+    keys = ("detected", "possibly_detected", "undetected", "not_modeled")
+    if not isinstance(classes, dict) or any(not isinstance(classes.get(key), list) for key in keys):
+        return {}
+    records = [name for key in keys for name in classes[key]]
+    if (len(records) != size or any(not isinstance(name, str) for name in records)
+            or len(set(records)) != size):
+        return {}
+    outcomes = {key: len(classes[key]) for key in keys}
+    return outcomes if counts(sample, *keys[:3]) == {key: outcomes[key] for key in keys[:3]} else {}
+
+
+def _selection_counts(project, sources, scope):
+    if scope is None:
+        return {}
+    selection = _referenced_report(project, sources, "selection")
+    replay = _referenced_report(project, sources, "selection_grade")
+    simulation = replay.get("fault_simulation")
+    pool, selected = selection.get("pool"), selection.get("patterns")
+    known = selection.get("known_ids")
+    if (replay.get("status") != "PASS" or _grading_scope(replay) != scope
+            or replay.get("ungraded_faults") != 0 or not fault_ids(known) or not known
+            or replay.get("fault_subset") != sorted(known)
+            or not fault_ids(pool) or not fault_ids(selected) or not set(selected) <= set(pool)
+            or not isinstance(simulation, dict) or simulation.get("patterns") != len(selected)
+            or type(selection.get("optimal")) is not bool):
+        return {}
+    return {"selection_pool": len(pool), "selected": len(selected), "selection_optimal": selection["optimal"]}
+
+
+def read_observations(reports, *, project):
     # The adapter owns a fresh native work directory outside the project step directory.
     source = next((Path(path) for path in reports if Path(path).name == "sdd_coverage.json"), None)
     if source is None:
@@ -29,40 +88,38 @@ def read_observations(reports):
     grade = read(directory / "serial/sdd_fault_grade/production_test_grade.json")
     generation = read(directory / "atpg/transition_fault_atpg_run.json")
     readback = read(directory / "serial/native_transition_serial_readback/stil_roundtrip.json")
-    selection = read(directory / "selection.json")
+    sources = read(project / "input/sdd_observations.json")
+    scope = _grading_scope(grade)
     observed = counts(grade, "faults", "detected", "possibly_detected", "undetected", "ungraded_faults")
     classes = grade.get("classes")
     if isinstance(classes, dict) and isinstance(classes.get("not_modeled"), list):
         observed["not_modeled"] = len(classes["not_modeled"])
-    if fault_ids(grade.get("fault_subset")):
-        observed["requested_faults"] = len(grade["fault_subset"])
+    requested = grade.get("fault_subset")
+    if fault_ids(requested):
+        observed["requested_faults"] = len(requested)
     structural = grade.get("transition_fault_class_counts")
     screened = grade.get("sta_screened_fault_ids")
     sta = {}
     universe = counts(grade, "faults").get("faults")
     if (universe is not None and fault_ids(screened) and len(set(screened)) == len(screened)
             and all(fault < universe for fault in screened)
+            and ("fault_subset" not in grade or fault_ids(requested) and set(screened) <= set(requested))
             and (screened or grade.get("sta_screen_applied") is True)):
         sta["screened_faults"] = len(screened)
         screened = set(screened)
         for mode in ("parallel_scan_load", "serial"):
-            sample = read(directory / "sta_screen" / f"{mode}.report.json")
+            sample = _referenced_report(project, sources.get("sta_samples"), mode)
             subset = sample.get("fault_subset")
             simulation = sample.get("fault_simulation")
             if (sample.get("status") != "PASS" or not fault_ids(subset) or not subset
                     or len(set(subset)) != len(subset) or not set(subset) <= screened
                     or sample.get("sta_screened_fault_ids")
                     or counts(sample, "ungraded_faults", "faults") != {"ungraded_faults": 0, "faults": universe}
-                    or sample.get("small_delay_ps") != grade.get("small_delay_ps")
+                    or scope is None or _grading_scope(sample) != scope
                     or not isinstance(simulation, dict) or simulation.get("mode") != mode):
                 continue
-            outcomes = counts(sample, "detected", "possibly_detected", "undetected")
-            classes = sample.get("classes", {})
-            not_modeled = classes.get("not_modeled", []) if isinstance(classes, dict) else None
-            # Icarus counts simulated but unmodeled faults separately from misses.
-            if (len(outcomes) == 3 and isinstance(not_modeled, list)
-                    and sum(outcomes.values()) + len(not_modeled) == len(subset)):
-                sta[mode] = {"sampled_faults": len(subset), **outcomes, "not_modeled": len(not_modeled)}
+            if outcomes := _sample_counts(sample, len(subset)):
+                sta[mode] = {"sampled_faults": len(subset), **outcomes}
     screen_error = grade.get("sta_screen_error")
     if isinstance(screen_error, str) and screen_error:
         sta["detail"] = screen_error
@@ -71,19 +128,13 @@ def read_observations(reports):
         patterns["generated"] = generation.get("launch_capture_pattern_count")
     if readback.get("measured") is True and readback.get("errors") == 0:
         patterns["serial_readback"] = readback.get("readback_patterns")
-    pool = selection.get("pool")
-    patterns["selection_pool"] = len(pool) if isinstance(pool, list) else pool
-    if isinstance(selection.get("patterns"), list):
-        patterns["selected"] = len(selection["patterns"])
-    if type(selection.get("optimal")) is bool:
-        patterns["selection_optimal"] = selection["optimal"]
     metrics = {"sdd_native_fault_counts": observed,
                "sdd_native_fault_class_counts": counts(structural, "clock", "control", "scan_path", "data")
                if isinstance(structural, dict) else {},
                "sdd_native_sta_screen": sta,
                "sdd_native_pattern_counts": {
-                   **counts(patterns, "generated", "serial_readback", "selection_pool", "selected"),
-                   **({"selection_optimal": patterns["selection_optimal"]} if "selection_optimal" in patterns else {})}}
+                   **counts(patterns, "generated", "serial_readback"),
+                   **_selection_counts(project, sources, scope)}}
     return {key: value for key, value in metrics.items() if value}
 
 

@@ -1374,7 +1374,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     if row["name"] == "small_delay_defect_atpg":
         from sdd_report import read_observations
 
-        native.metrics.update(read_observations(native.reports))
+        native.metrics.update(read_observations(native.reports, project=project))
     observations, declared_checks = report_observations(row, directory, native, config, features, project)
     observations.extend(reader_observations)
     if kind == "aggregate":
