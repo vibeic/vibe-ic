@@ -411,7 +411,7 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
 
 
 def measure(expected, stil, controls, directory, *, model, form="serial_scan_protocol",
-            scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=()):
+            scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=(), pattern_ids=None):
     from flow_native_adapters import Commands
     from native_stil_readback import read_expanded
 
@@ -442,6 +442,14 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         report["parametric_statements"] = len(read)
         report["errors"] += sum(a != b for a, b in zip(read, statements)) + abs(len(read) - len(statements))
         report["measured"] = True
+        if pattern_ids is not None and report["errors"] == 0:
+            from _atomic_artefact import write_json
+
+            # Preserve the verified source order on the exact input the grader reads.
+            # Keep OpenSTIL's compact cycle table intact.
+            expansion = json.loads(decoded.read_text())
+            expansion["loc_pattern_ids"] = list(pattern_ids)
+            write_json(decoded, expansion, indent=None)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         report["reason"] = str(exc)
     path.write_text(json.dumps(report, indent=2) + "\n")
@@ -551,7 +559,8 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
                            model=model if not iddq else "iddq", scan_enable_level=level,
                            iddq_expected=len(rows) if iddq else 0,
                            chain_expected=facts["chain_patterns"] * facts["cells"],
-                           statements=facts["parametric_statements"])
+                           statements=facts["parametric_statements"],
+                           pattern_ids=ids if pattern_ids is not None else None)
         results.append((output, readback, facts))
     return results
 

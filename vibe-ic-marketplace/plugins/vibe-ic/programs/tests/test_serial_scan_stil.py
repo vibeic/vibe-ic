@@ -31,6 +31,7 @@ def test_transition_export_selects_original_loc_models_only_when_requested(tmp_p
     def measure(expected, data, *args, **kwargs):
         assert data.split() == expected
         assert kwargs["chain_expected"] == 4
+        assert kwargs["pattern_ids"] == ((1, 3) if expected == ["one", "three"] else None)
         return {"vectors": len(expected)}
 
     monkeypatch.setattr(subject, "measure", measure)
