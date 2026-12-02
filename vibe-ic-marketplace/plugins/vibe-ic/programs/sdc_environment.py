@@ -89,13 +89,16 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
     ))
     script.write_text("\n".join(lines) + "\n")
     process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
+    diagnostics = f"{process.stdout}\n{process.stderr}" if process is not None else ""
     if (process is None or process.returncode or not resolved.is_file()
             or "INPUT_DRIVER_PORTS_COMPLETE" not in process.stdout.splitlines()
-            or re.search(r"^Error:", process.stdout + process.stderr, re.M)):
+            or re.search(r"^Error:", diagnostics, re.M)):
         raise ValueError("OpenSTA could not resolve the routed SDC input drivers")
-    if re.search(r"^Warning 347: .*current_design for other than top cell",
-                 process.stdout + process.stderr, re.M):
+    if re.search(r"^Warning 347: .*current_design for other than top cell", diagnostics, re.M):
         raise ValueError("OpenSTA reported that the routed SDC names a different top design")
+    if re.search(r"^Warning 366: .*port '.*' not found\.$", diagnostics, re.M):
+        # Keep the original SDC available for native timing and noise results.
+        return sdc
     drivers = resolved_sdc_drivers(resolved.read_text())
     clock_ports = config.get("CLOCK_PORT") or []
     if isinstance(clock_ports, str):

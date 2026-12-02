@@ -117,6 +117,43 @@ def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
                                toolbox, tmp_path, SimpleNamespace(run=run))
 
 
+@pytest.mark.parametrize("diagnostic", [
+    "",
+    "Warning 366: candidate.sdc line 2, port 'retired_port' not found.",
+], ids=["driver_only", "unresolved_port"])
+def test_input_driver_completion_preserves_sdc_with_unresolved_port(tmp_path, diagnostic):
+    from sdc_environment import complete_input_drivers
+
+    state = pytest.importorskip("librelane.state")
+    native_path = pytest.importorskip("librelane.common").Path
+    sdc = tmp_path / "candidate.sdc"
+    original = "current_design candidate\n"
+    if diagnostic:
+        original += "set_case_analysis 1 [get_ports {retired_port}]\n"
+    sdc.write_text(original)
+    netlist = tmp_path / "candidate.v"
+    netlist.write_text("module candidate(input data); endmodule\n")
+    native = state.State(overrides={state.DesignFormat.SDC: native_path(str(sdc)),
+                                    state.DesignFormat.NETLIST: native_path(str(netlist))})
+    toolbox = SimpleNamespace(get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None))
+    config = {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate", "SYNTH_DRIVING_CELL": "buf/Y"}
+
+    def run(_argv):
+        (tmp_path / "input_driver_resolved.sdc").write_text("current_design candidate\n")
+        return SimpleNamespace(returncode=0, stdout="INPUT_DRIVER_PORT data\nINPUT_DRIVER_PORTS_COMPLETE",
+                               stderr=diagnostic)
+
+    result = complete_input_drivers(native, config, toolbox, tmp_path, SimpleNamespace(run=run))
+    assert sdc.read_text() == original
+    if diagnostic:
+        assert result == str(sdc)
+        assert not (tmp_path / "signal_integrity.sdc").exists()
+    else:
+        assert Path(result).read_text() == original + (
+            "\n# LibreLane default driving cells\nset_driving_cell -lib_cell buf -pin Y [get_ports {data}]\n"
+        )
+
+
 def test_native_si_tool_failure_cannot_pass_from_positive_slack():
     observed = engine.measure(si_row()["checks"],
         {"vyges__timing__setup__ws": 1, "vyges__timing__hold__ws": 1,
