@@ -76,7 +76,7 @@ def choose(candidates, needed, weight):
     return chosen, removed
 
 
-def trim_layer(layout, top, spec, roots, tree):
+def trim_layer(layout, top, spec, roots, tree, *, extent_um=None, density_rounding=0.0):
     import pya
 
     dbu = layout.dbu
@@ -90,8 +90,11 @@ def trim_layer(layout, top, spec, roots, tree):
         # Each root sits once at the origin, so its coordinates are the top's.
         fill.insert(pya.RecursiveShapeIterator(layout, layout.cell(cell), index))
     fill.merged_semantics = False
-    bbox = top.bbox()
-    extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+    if extent_um is None:
+        bbox = top.bbox()
+        extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+    else:
+        extent = tuple(to_dbu(value) for value in extent_um)
     windows = []
     for window in spec["windows"]:
         if window.get("tile") is None:
@@ -102,7 +105,8 @@ def trim_layer(layout, top, spec, roots, tree):
         box = pya.Box(*box)
         density, maximum = float(window["density"]), float(window["max_pct"]) / 100.0
         windows.append({"tile": window.get("tile"), "box": box, "density": density,
-                        "max_pct": window["max_pct"], "excess": (density - maximum) * box.area()})
+                        "max_pct": window["max_pct"],
+                        "excess": (density + density_rounding - maximum) * box.area()})
     boxes = [window["box"] for window in windows]
     key = lambda polygon: (polygon.bbox().left, polygon.bbox().bottom, polygon.bbox().right,
                            polygon.bbox().top, polygon.area())
@@ -153,7 +157,11 @@ def main():
             raise Refused("no fill cells are placed under the top")
         tree = fill_tree(layout, top, roots)
         report["fill_cells"] = sorted(roots.values())
-        report["layers"] = [trim_layer(layout, top, spec, roots, tree) for spec in config["layers"]]
+        report["layers"] = [
+            trim_layer(layout, top, spec, roots, tree, extent_um=config.get("extent_um"),
+                       density_rounding=config.get("density_rounding", 0.0))
+            for spec in config["layers"]
+        ]
     except Refused as exc:
         report["refused"] = str(exc)
     else:
