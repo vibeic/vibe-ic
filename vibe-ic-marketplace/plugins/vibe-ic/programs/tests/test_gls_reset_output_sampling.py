@@ -36,6 +36,43 @@ def test_owned_reset_observation_uses_sdc_deadline_and_preserves_checks():
     assert bind(text, producer=original) == (text, {})
 
 
+@pytest.mark.parametrize('edge', ['', '-clock_fall '])
+def test_reset_glitch_release_uses_its_declared_input_launch_edge(edge):
+    original = bench()
+    sdc = ('create_clock -name core -period 14 [get_ports {clk}]\n'
+           f'set_input_delay 2.8 -clock core {edge}[get_ports {{rst}}]\n'
+           'set_input_delay 2.8 -clock core [get_ports {data[0]}]\n' + SDC)
+    text, evidence = bind(original, sdc)
+    assert "if ((cyc) === 1'b1) begin" in text
+    assert "if (^(cyc) === 1'bx) begin" in text
+    if edge:
+        assert "rst = 1'b1;\n    repeat (4) @(posedge clk);" in text
+        assert "@(negedge clk);\n    rst = 1'b0;" in text
+        assert evidence['cyc']['reset_release'] == 'unchanged negedge'
+    else:
+        assert "@(posedge clk);\n    rst <= 1'b0;\n    #11.2;" in text
+        assert evidence['cyc']['reset_release'] == 'SDC posedge'
+
+
+@pytest.mark.parametrize(('reset', 'active', 'inactive'), [
+    ('rst', '1', '0'), ('rst_n', '0', '1'),
+])
+def test_reset_glitch_startup_launches_then_keeps_all_reset_captures(reset, active, inactive):
+    original = emit_case_oracle_from_ports(
+        {'name': 'reset_glitch', 'stimulus': 'reset glitch must not cause a fetch race'},
+        'chip', [('clk', ''), (reset, '')], [('cyc', '')], [])
+    sdc = ('create_clock -name core -period 14 [get_ports {clk}]\n'
+           f'set_input_delay 2.8 -clock core [get_ports {{{reset}}}]\n' + SDC)
+    text, _ = bind(original, sdc)
+    assert (f"@(posedge clk);\n    {reset} <= 1'b{active};\n"
+            f"    repeat (4) @(posedge clk);\n    {reset} <= 1'b{inactive};") in text
+    assert text.count("=== 1'b1") == original.count("=== 1'b1")
+    assert text.count("=== 1'bx") == original.count("=== 1'bx")
+    assert '#11.2;' in text
+    assert 'always #5 clk = ~clk;' in text
+    assert bind(text, producer=original, sdc=sdc) == (text, {})
+
+
 def test_unsupported_output_constraints_and_unowned_benches_are_unchanged():
     original = bench()
     fallback, evidence = bind(original, '')

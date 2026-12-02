@@ -633,8 +633,8 @@ def _emit_retention_oracle(case: dict, dut: str, inputs, outputs, inouts,
 
 
 def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
-                                deadlines: dict) -> tuple[str, dict]:
-    """Observe this producer's reset response without moving its release event."""
+                                deadlines: dict, rising_input_signals=()) -> tuple[str, dict]:
+    """Check the reset response at its deadline and honor the declared launch edge."""
     if ("// family=RESET_GLITCH_NO_RACE (reset_invariant_oracle_tb_gen)" not in producer_text
             or "// Auto-generated RESET-INVARIANT oracle TB for case=" not in producer_text):
         return tb_text, {}
@@ -643,7 +643,7 @@ def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
         r"    @\(negedge " + re.escape(clock) + r"\);\n"
         r"(?P<check>    if \(\((?P<signal>[A-Za-z_$]\w*)\) === 1'b1\) begin\n"
         r".*?\n    end)\n"
-        r"(?P<release>    [A-Za-z_$]\w* = 1'b[01];)\n"
+        r"(?P<release>    (?P<reset>[A-Za-z_$]\w*) = (?P<inactive>1'b[01]);)\n"
         r"(?=    for \(_i = 0;)", re.DOTALL)
     matches = list(pulse.finditer(tb_text))
     if len(matches) != 1:
@@ -658,15 +658,41 @@ def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
     after = tb_text[match.end():]
     if after.count(sampling) != 1:
         return tb_text, {}
-    replacement = (match['edge'] + "\n    fork\n      begin\n        #" + offset + ";\n"
-                   + match['check'] + "\n      end\n      begin\n"
-                   + f"        @(negedge {clock});\n" + match['release']
-                   + "\n      end\n    join\n")
+    before = tb_text[:match.start()]
+    if match['reset'] in rising_input_signals:
+        reset = match['reset']
+        inactive = match['inactive']
+        active = "1'b1" if inactive == "1'b0" else "1'b0"
+        startup = re.compile(
+            rf"    {reset} = {active};\n"
+            rf"(?P<hold>    repeat \([1-9]\d*\) @\(posedge {re.escape(clock)}\);)\n"
+            rf"    {reset} = {inactive};\n"
+        )
+        starts = list(startup.finditer(before))
+        if len(starts) == 1:
+            launch = starts[0]
+            # The first posedge launches reset. The original reset captures
+            # start on the following edge, after the declared input arrival.
+            before = (before[:launch.start()] + f"    @(posedge {clock});\n"
+                      + f"    {reset} <= {active};\n" + launch['hold']
+                      + f"\n    {reset} <= {inactive};\n" + before[launch.end():])
+        # The assertion already launches at a rising edge. Release on the next
+        # rising edge through the same input bridge, so the pulse spans one cycle.
+        # The output still belongs to the clock edge that captured asserted reset.
+        replacement = (match['edge'] + f"\n    {match['reset']} <= {match['inactive']};"
+                       + f"\n    #{offset};\n" + match['check'] + "\n")
+        reset_release = 'SDC posedge'
+    else:
+        replacement = (match['edge'] + "\n    fork\n      begin\n        #" + offset + ";\n"
+                       + match['check'] + "\n      end\n      begin\n"
+                       + f"        @(negedge {clock});\n" + match['release']
+                       + "\n      end\n    join\n")
+        reset_release = 'unchanged negedge'
     after = after.replace(sampling, f"      @(posedge {clock}); #{offset};", 1)
-    return (tb_text[:match.start()] + replacement + after,
+    return (before + replacement + after,
             {name: {'sample_offset': offset, 'bench_default': 'negedge',
                     'basis': 'SDC T - output_delay - clock_uncertainty',
-                    'reset_release': 'unchanged negedge'} for name in sorted(checked)})
+                    'reset_release': reset_release} for name in sorted(checked)})
 
 
 def bind_gls_retention_observations(tb_text: str, producer_text: str, clock: str,
