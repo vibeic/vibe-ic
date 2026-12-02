@@ -41,6 +41,56 @@ def _design_input_transition(project: Path) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _input_delay_coverage(text):
+    """Read the edge/side and reference of each port delay from OpenSTA write_sdc."""
+    from glitch_noise import _plain
+
+    coverage = {}
+    for line in text.splitlines():
+        row = re.fullmatch(r"set_input_delay \S+(.*?) -add_delay (.*?)"
+                           r"\[get_ports \{([^}]+)\}\]", line)
+        if row is None:
+            continue
+        options, reference_pin, port = row.groups()
+        # OpenSTA compresses equal values into one record. Expand its flags
+        # before comparing coverage so different delay values don't matter.
+        flags = re.search(r"( -rise| -fall)?( -min| -max)?$", options)
+        edge, side = flags.groups()
+        reference = (options[:flags.start()], reference_pin)
+        slots = coverage.setdefault(_plain(port), set())
+        slots.update((reference, e, m)
+                     for e in ((edge,) if edge else (" -rise", " -fall"))
+                     for m in ((side,) if side else (" -min", " -max")))
+    return coverage
+
+
+def _declared_input_delays(sdc, config, directory, commands, link):
+    """Resolve the configured PnR constraints on a fresh OpenSTA link."""
+    from librelane.common import TclUtils
+    from librelane.steps.tclstep import TclStep
+
+    source = config.get("PNR_SDC_FILE") or config.get("FALLBACK_SDC")
+    if not source or not Path(source).is_file() or Path(source).samefile(sdc):
+        return {}
+    script = directory / "declared_input_delays.tcl"
+    resolved = directory / "declared_input_delays.sdc"
+    quote = TclUtils.escape
+    settings = [f"set ::env({key}) {quote(TclStep.value_to_tcl(value))}"
+                for key, value in config.items() if value is not None and key.isidentifier()]
+    script.write_text("\n".join([
+        *link, *settings,
+        f"if {{[catch {{read_sdc {quote(str(source))}}} message]}} {{puts stderr $message; exit 1}}",
+        f"write_sdc -no_timestamp {quote(str(resolved))}",
+        "exit",
+    ]) + "\n")
+    process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
+    if (process is None or process.returncode or not resolved.is_file()
+            or re.search(r"^(?:Error(?: \d+)?|Warning (?:347|366)):",
+                         f"{process.stdout}\n{process.stderr}", re.M)):
+        return {}
+    return _input_delay_coverage(resolved.read_text())
+
+
 def complete_input_drivers(state, config, toolbox, directory, commands):
     """Supply LibreLane's port drivers to the shared post-route SI SDC."""
     from librelane.state import DesignFormat
@@ -62,10 +112,11 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
     pad_libs = {str(path) for paths in (config.get("PAD_LIBS") or {}).values() for path in paths}
     resolved = directory / "input_driver_resolved.sdc"
     script = directory / "input_drivers.tcl"
-    lines = [f"read_liberty {_tcl_word(path)}" for path in libs]
-    lines.extend((
-        f"read_verilog {_tcl_word(netlist)}",
-        f"if {{![link_design {_tcl_word(config['DESIGN_NAME'])}]}} {{exit 1}}",
+    link = [*(f"read_liberty {_tcl_word(path)}" for path in libs),
+            f"read_verilog {_tcl_word(netlist)}",
+            f"if {{![link_design {_tcl_word(config['DESIGN_NAME'])}]}} {{exit 1}}"]
+    lines = [
+        *link,
         f"if {{[catch {{read_sdc {_tcl_word(sdc)}}} message]}} {{puts stderr $message; exit 1}}",
         f"set pad_libs [list {' '.join(_tcl_word(path) for path in sorted(pad_libs))}]",
         "foreach port [all_inputs] {",
@@ -89,7 +140,7 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
         f"write_sdc -no_timestamp {_tcl_word(resolved)}",
         'puts "INPUT_DRIVER_PORTS_COMPLETE"',
         "exit",
-    ))
+    ]
     script.write_text("\n".join(lines) + "\n")
     process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
     diagnostics = f"{process.stdout}\n{process.stderr}" if process is not None else ""
@@ -107,23 +158,39 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
         return sdc
     missing_timing = {_plain(name) for kind, _, names in sections
                       if kind == "no_input_delay" for name in names}
-    drivers = resolved_sdc_drivers(resolved.read_text())
+    applied = resolved.read_text()
+    drivers = resolved_sdc_drivers(applied)
+    applied_delays = _input_delay_coverage(applied)
+    declared_delays = None
     clock_ports = config.get("CLOCK_PORT") or []
     if isinstance(clock_ports, str):
         clock_ports = [clock_ports]
     additions = []
     for port in re.findall(r"^INPUT_DRIVER_PORT (.+)$", process.stdout, re.M):
-        entry = drivers.get(_plain(port), {})
+        name = _plain(port)
+        entry = drivers.get(name, {})
         if entry.get("cell") or any(value != 0 for value in entry.get("ohm", {}).values()):
             continue
         # Preserve the native unresolved noise case if a driver alone would
         # leave this port without the timing OpenSTA expects.
-        if _plain(port) in missing_timing:
+        if name in missing_timing:
             continue
         setting = config.get("SYNTH_DRIVING_CELL")
         if port in clock_ports:
             setting = config.get("SYNTH_CLK_DRIVING_CELL") or setting
         if not setting:
+            continue
+        if declared_delays is None:
+            try:
+                declared_delays = _declared_input_delays(sdc, config, directory, commands, link)
+            except OSError:
+                declared_delays = {}
+        required = declared_delays.get(name)
+        actual = applied_delays.get(name, set())
+        if required:
+            if not required <= actual:
+                continue
+        elif port not in clock_ports or actual:
             continue
         cell, _, pin = str(setting).partition("/")
         output = f" -pin {_tcl_word(pin)}" if pin else ""

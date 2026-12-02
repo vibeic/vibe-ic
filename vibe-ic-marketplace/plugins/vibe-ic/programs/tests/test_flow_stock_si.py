@@ -117,27 +117,57 @@ def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
                                toolbox, tmp_path, SimpleNamespace(run=run))
 
 
-@pytest.mark.parametrize("case", ["driver_only", "missing_delay", "unresolved_port"])
-def test_input_driver_completion_uses_native_timing(tmp_path, case):
+@pytest.mark.parametrize("case,complete", [
+    ("driver_only", True),
+    ("missing_delay", False),
+    ("missing_max", False),
+    ("missing_fall", False),
+    ("different_clock", False),
+    ("selective_with_exception", True),
+    ("unknown_obligation", False),
+    ("unresolved_port", False),
+])
+def test_input_driver_completion_uses_native_timing(tmp_path, case, complete):
     from sdc_environment import complete_input_drivers
 
     state = pytest.importorskip("librelane.state")
     native_path = pytest.importorskip("librelane.common").Path
     sdc = tmp_path / "candidate.sdc"
-    original = "current_design candidate\ncreate_clock -period 10 [get_ports clk]\n"
-    if case != "missing_delay":
-        original += "set_input_delay 2 -clock clk [get_ports {data}]\n"
+    source = tmp_path / "pnr.sdc"
+    clocks = ("current_design candidate\ncreate_clock -period 10 [get_ports clk]\n"
+              "create_clock -name separate -period 10\n")
+
+    def delay(flags="", clock="clk"):
+        return f"set_input_delay 2 -clock [get_clocks {{{clock}}}]{flags} -add_delay [get_ports {{data}}]\n"
+
+    declared = clocks + delay()
+    original = clocks + {
+        "missing_delay": "",
+        "missing_max": delay(" -rise -min") + delay(" -fall -min"),
+        "missing_fall": delay(" -rise"),
+        "different_clock": delay(clock="separate"),
+    }.get(case, delay())
+    if case == "selective_with_exception":
+        exception = "set_false_path -setup -from [get_ports {data}]\n"
+        declared = clocks + delay(" -min") + exception
+        original = clocks + delay(" -rise -min") + delay(" -fall -min") + exception
     if case == "unresolved_port":
         original += "set_case_analysis 1 [get_ports {retired_port}]\n"
     sdc.write_text(original)
+    if case != "unknown_obligation":
+        source.write_text(declared)
     netlist = tmp_path / "candidate.v"
     netlist.write_text("module candidate(input clk, data); endmodule\n")
     native = state.State(overrides={state.DesignFormat.SDC: native_path(str(sdc)),
                                     state.DesignFormat.NETLIST: native_path(str(netlist))})
     toolbox = SimpleNamespace(get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None))
-    config = {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate", "SYNTH_DRIVING_CELL": "buf/Y"}
+    config = {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate", "SYNTH_DRIVING_CELL": "buf/Y",
+              "PNR_SDC_FILE": str(source)}
 
-    def run(_argv):
+    def run(argv):
+        if argv[-1].name == "declared_input_delays.tcl":
+            (tmp_path / "declared_input_delays.sdc").write_text(declared)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         (tmp_path / "input_driver_resolved.sdc").write_text(original)
         report = "INPUT_DRIVER_PORT data\ncheck_setup -no_input_delay -verbose\n"
         if case == "missing_delay":
@@ -149,7 +179,7 @@ def test_input_driver_completion_uses_native_timing(tmp_path, case):
 
     result = complete_input_drivers(native, config, toolbox, tmp_path, SimpleNamespace(run=run))
     assert sdc.read_text() == original
-    if case == "driver_only":
+    if complete:
         assert Path(result).read_text() == original + (
             "\n# LibreLane default driving cells\nset_driving_cell -lib_cell buf -pin Y [get_ports {data}]\n"
         )
