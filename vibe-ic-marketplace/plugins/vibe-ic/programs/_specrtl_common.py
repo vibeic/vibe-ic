@@ -26,7 +26,9 @@ import ast
 import json
 import operator
 import re
-from dataclasses import dataclass, field
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -460,8 +462,39 @@ def parse_verilog_ports(text: str,
     return ports
 
 
+_TEXT_FACTS: "OrderedDict[tuple, object]" = OrderedDict()
+_TEXT_FACTS_LOCK = threading.Lock()
+_TEXT_FACTS_LIMIT = 256
+
+
+def text_fact(kind: str, text: str, args: tuple, compute):
+    """`compute()`, evaluated once per (kind, `text`, args).
+
+    For pure functions of a text: a gate-level step asks the same question of
+    the same netlist once per case. The cached value is shared; callers return
+    copies of anything mutable. An exception is not cached."""
+    key = (kind, text, args)
+    with _TEXT_FACTS_LOCK:
+        if key in _TEXT_FACTS:
+            _TEXT_FACTS.move_to_end(key)
+            return _TEXT_FACTS[key]
+    value = compute()
+    with _TEXT_FACTS_LOCK:
+        _TEXT_FACTS[key] = value
+        while len(_TEXT_FACTS) > _TEXT_FACTS_LIMIT:
+            _TEXT_FACTS.popitem(last=False)
+    return value
+
+
 def parse_rtl_ports(src: str, top: Optional[str]) -> Tuple[str, List[Port]]:
     """Return (module_name, ports) for the chosen/first module in RTL `src`."""
+    if not isinstance(src, str) or not (top is None or isinstance(top, str)):
+        return _parse_rtl_ports(src, top)
+    name, ports = text_fact("rtl_ports", src, (top,), lambda: _parse_rtl_ports(src, top))
+    return name, [replace(port) for port in ports]
+
+
+def _parse_rtl_ports(src: str, top: Optional[str]) -> Tuple[str, List[Port]]:
     mods = list(re.finditer(r'\bmodule\s+(\w+)\b', src))
     if not mods:
         return '', []

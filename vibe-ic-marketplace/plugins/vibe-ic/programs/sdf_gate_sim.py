@@ -1903,6 +1903,14 @@ def netlist_used_cells(text: str) -> set:
 
 def _netlist_top(text: str) -> Optional[Tuple[str, List[str]]]:
     """(module, ports) of the module no other module instantiates."""
+    if not isinstance(text, str):
+        return _netlist_top_of(text)
+    from _specrtl_common import text_fact
+    found = text_fact("netlist_top", text, (), lambda: _netlist_top_of(text))
+    return (found[0], list(found[1])) if found is not None else None
+
+
+def _netlist_top_of(text: str) -> Optional[Tuple[str, List[str]]]:
     modules = {m.group(1): [p.strip() for p in m.group(2).split(",") if p.strip()]
                for m in _MODULE_PORTS_RE.finditer(text or "")}
     used = set(_ESCAPED_INST_RE.findall(text or ""))
@@ -1944,7 +1952,7 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
     The native chip producer preserves port names. Older or renamed producers
     may provide an explicit port_map; pad connectivity is the simulator's job.
     """
-    if top and re.search(r"(?m)^\s*module\s+" + re.escape(top) + r"\b", netlist_text or ""):
+    if top and _defines_module(netlist_text or "", top):
         return {"dut_module": top, "rebound": False, "port_map": None,
                 "source": "the routed netlist defines the DUT's own module"}
     rec_path = project / CHIP_TOP_RECORD_REL
@@ -2038,6 +2046,16 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
     return binding
 
 
+def _defines_module(text: str, module: str) -> bool:
+    """Whether `text` defines `module`; asked once per case of the same netlist."""
+    def search() -> bool:
+        return re.search(r"(?m)^\s*module\s+" + re.escape(module) + r"\b", text) is not None
+    if not isinstance(text, str) or not isinstance(module, str):
+        return search()
+    from _specrtl_common import text_fact
+    return text_fact("defines_module", text, (module,), search)
+
+
 def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
                     netlist_text: str, declared: Optional[Dict[str, object]] = None
                     ) -> Tuple[str, Dict[str, object]]:
@@ -2047,7 +2065,7 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
     `declared` (`declared_dut_binding`): the instance is re-typed to the
     declared chip top and each connection renamed to the chip port its core
     port traces to. Without a declaration it REFUSES (F21: never by name)."""
-    if re.search(r"(?m)^\s*module\s+" + re.escape(dut_module) + r"\b", netlist_text):
+    if _defines_module(netlist_text, dut_module):
         return tb_text, {"dut_module": dut_module, "rebound": False}
     if not declared or not declared.get("port_map"):
         raise ValueError(f"netlist defines no {dut_module} and no chip top is "
