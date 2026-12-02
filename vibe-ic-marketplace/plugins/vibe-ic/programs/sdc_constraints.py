@@ -417,12 +417,14 @@ def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
     return period, rise, fall, bool(waveform)
 
 
-def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float) -> dict:
+def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,
+                       *, require_physical_clock_name: bool = False) -> dict:
     """External driver's latest arrival and the clock's own waveform, from the SDC.
 
     Every listed input needs a ``set_input_delay -max`` relative to the rising
     edge of the clock on ``clock_port``; the latest one is returned. The clock
     rise/fall come from ``create_clock -waveform`` (default 0 and half period).
+    Reset rescheduling can require the name of the physical clock object.
     """
     from decimal import Decimal
     text = _substitute_vars(text, _collect_tcl_vars(text))
@@ -432,6 +434,13 @@ def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns:
     selected = [c for c in create_clocks_in_text(text) if c['port_name'] == clock_port]
     period, rise, fall, _ = clock_waveform(text, clock_port, 'scan clock')
     clock_names = {clock_port, selected[0]['name'] or clock_port}
+    clock_reference = r"-clock\s+(?:\[get_clocks\s+)?\{?([\w$]+)"
+    if require_physical_clock_name:
+        declaration = text.splitlines()[selected[0]['line'] - 1]
+        explicit = re.search(r'-name\s+(\{[^{}]+\}|"[^"]+"|[^\s]+)', declaration)
+        clock_names = {explicit[1].strip('{}"') if explicit else clock_port}
+        clock_reference = r'-clock\s+(?:\[get_clocks\s+)?(\{[^{}]+\}|"[^"]+"|[^\s\]{}"]+)'
+    requested = set(inputs) | {re.sub(r'\[\d+\]$', '', port) for port in inputs}
     delays = {}
     for line in text.splitlines():
         if not re.match(r"\s*set_input_delay\b", line) or re.search(r"(?:^|\s)-min(?:\s|$)", line):
@@ -439,15 +448,18 @@ def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns:
         ports = re.search(r"\[get_ports\s+(?:\{([^}]+)\}|([A-Za-z_][\w$]*(?:\[\d+\])?))\]", line)
         if ports is None:
             raise ValueError('input delay has no supported explicit port collection')
-        clock = re.search(r"-clock\s+(?:\[get_clocks\s+)?\{?([\w$]+)", line)
-        if not clock or clock[1] not in clock_names or '-clock_fall' in line:
+        delay_ports = (ports[1] or ports[2]).split()
+        if require_physical_clock_name and requested.isdisjoint(delay_ports):
+            continue
+        clock = re.search(clock_reference, line)
+        if not clock or clock[1].strip('{}"') not in clock_names or '-clock_fall' in line:
             raise ValueError('input delay is not relative to the scan clock rising edge')
         numeric = re.sub(r'-clock\s+(?:\[get_clocks\s+\{?[^}\]]+\}?\]|\{?[^}\s]+\}?)', '', line)
         numeric = re.sub(r'-(?:max|add_delay|rise|fall)\b', '', numeric)
         number = re.search(r'set_input_delay\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)', numeric)
         if not number:
             raise ValueError('input delay has no supported numeric maximum')
-        for port in (ports[1] or ports[2]).split():
+        for port in delay_ports:
             delays[port] = max(delays.get(port, Decimal('-Infinity')), Decimal(number[1]) * Decimal(str(factor)))
     missing = [name for name in inputs if name not in delays and re.sub(r'\[\d+\]$', '', name) not in delays]
     if missing:

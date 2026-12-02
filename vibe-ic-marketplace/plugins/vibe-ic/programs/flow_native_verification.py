@@ -2073,16 +2073,23 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                                 raise
                             row["clock"] = {**clocks, "drive": "native DUT-port period observation"}
                             clock_trace = work / "flow_clocks.vcd"
-                        input_delays = native.bench_input_delays(tb_text, clocks, Path(sdc).read_text())
+                        sdc_text = Path(sdc).read_text()
+                        input_delays = native.bench_input_delays(tb_text, clocks, sdc_text)
                         row["input_arrivals"] = input_delays
                         from cpu_datapath_program import bind_gls_reset_launch
                         tb_text, row["reset_launch"] = bind_gls_reset_launch(
                             tb_text, bench.read_text(), input_delays)
                         from reset_invariant_oracle_tb_gen import bind_gls_retention_startup
                         tb_text, row["retention_startup"] = bind_gls_retention_startup(
-                            tb_text, bench.read_text(), row["clock"], input_delays)
+                            tb_text, bench.read_text(), row["clock"], input_delays, sdc_text)
+                        from cpu_boot_latency_oracle_tb_gen import bind_gls_boot_reset
+                        tb_text, boot_reset = bind_gls_boot_reset(
+                            tb_text, bench.read_text(), row["clock"], instance,
+                            input_delays, sdc_text)
+                        if boot_reset:
+                            row["boot_reset"] = boot_reset
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
-                            tb_text, instance, clocks, Path(sdc).read_text(),
+                            tb_text, instance, clocks, sdc_text,
                             producer_text=bench.read_text(), port_ranges=load_port_ranges)
                 if instance and not (plan or generated) and arm.owns_timing:
                     from _specrtl_common import parse_rtl_ports
