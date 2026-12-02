@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from fnmatch import fnmatch
 from pathlib import Path
@@ -221,6 +222,39 @@ def check_magic_density(step, source, report, environment, **kwargs):
     except (OSError, ValueError) as exc:
         raise StepException("NOT_MEASURED: native Magic density report is incomplete or unmeasured") from exc
     return {MAGIC_METRIC: count}
+
+
+def sky130_density_extent(step, source, work, environment, **kwargs):
+    """Ask Magic for the same extent check_density.py uses before stepping."""
+    helpers = magic_helpers(step.config, "sky130A.magicrc")
+    script = work / "extent.tcl"
+    script.write_text("""crashbackups stop
+drc off
+snap internal
+gds readonly true
+gds rescale false
+gds read $::env(VIBEIC_DENSITY_GDS)
+load [file rootname [file tail $::env(VIBEIC_DENSITY_GDS)]]
+select top cell
+expand
+set extent [property FIXED_BBOX]
+if {$extent eq ""} {set extent [box values]}
+puts "Density extent: [cif scale out] $extent"
+quit -noprompt
+""")
+    log = work / "extent.log"
+    result = step.run_subprocess(
+        ["magic", "-dnull", "-noconsole", "-rcfile", str(helpers / "sky130A.magicrc"), str(script)],
+        log_to=log, env={**environment, "MAGTYPE": "mag", "VIBEIC_DENSITY_GDS": str(source)},
+        **{**kwargs, "cwd": str(source.parent), "check": False})
+    match = re.search(r"^Density extent: (.+)$", log.read_text(), re.M)
+    if result["returncode"] or match is None:
+        raise ValueError("Magic density extent is unavailable")
+    scale, left, bottom, right, top = map(float, match[1].split())
+    if not (all(map(math.isfinite, (scale, left, bottom, right, top)))
+            and scale > 0 and left < right and bottom < top):
+        raise ValueError("Magic density extent is invalid")
+    return [coordinate * scale for coordinate in (left, bottom, right, top)]
 
 
 def gds_layer_datatypes(path):
@@ -672,7 +706,12 @@ class DensityTopUp(Density):
         work.mkdir(exist_ok=True)
         name = self.config["DESIGN_NAME"]
         config_path, output, trim_report = work / "config.json", work / f"{name}.gds", work / "trim_report.json"
-        config_path.write_text(json.dumps({"layers": layers}, indent=2) + "\n")
+        trim_config = {"layers": layers}
+        if pdk == "sky130A":
+            trim_config["extent_um"] = sky130_density_extent(self, filled, work, environment, **kwargs)
+            # Native findings compare unrounded values and print three decimal places.
+            trim_config["density_rounding"] = 0.0005
+        config_path.write_text(json.dumps(trim_config, indent=2) + "\n")
         output.unlink(missing_ok=True)
         trim_report.unlink(missing_ok=True)
         environment = {**environment, "TRIM_GDS": str(filled), "TRIM_CONFIG": str(config_path),

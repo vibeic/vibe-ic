@@ -885,6 +885,7 @@ def trim_driver(driver, tmp_path, monkeypatch, *, trimmed_report, script=None):
         "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
         f"print({over_report({(1, 0), (2, 0)})!r} if data == b'layoutpattern' else {trimmed_report!r})\n")
     monkeypatch.setattr(density, "gds_layer_datatypes", lambda path: {(69, 99)})
+    monkeypatch.setattr(density, "sky130_density_extent", lambda *args, **kwargs: [5, 7, 905, 707])
     seen = {}
 
     def run_pya_script(command, log_to, env, **kwargs):
@@ -915,6 +916,7 @@ def test_fill_pushed_over_the_maximum_is_trimmed_and_rechecked_natively(driver, 
     assert layer["name"] == "met2" and [w["tile"] for w in layer["windows"]] == [[1, 0], [2, 0]]
     assert all(w["max_pct"] == 60 and w["density"] == 0.604 for w in layer["windows"])
     assert seen["cell"] == "unit"
+    assert seen["extent_um"] == [5, 7, 905, 707]
     # The generator's own measured findings stay on record beside the trim.
     assert "MET2 Density > 60%" in (Path(step.step_dir) / "density.log").read_text()
     assert (Path(step.step_dir) / "trim1/density.log").is_file()
