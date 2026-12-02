@@ -90,3 +90,82 @@ def test_omitted_macro_class_uses_core_for_native_perc(tmp_path):
                                    'FP_TAPCELL_DIST': 30}, step_dir=tmp_path)
     with pytest.raises(StepError, match='conclusive'):
         checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})
+
+
+@pytest.mark.parametrize(('classes', 'reason'), [
+    (['BLOCK'], 'MACRO_INTERNAL_TAP_SPACING_UNMEASURED'),
+    (['BLOCK', 'CORE'], 'LEF_CLASS_UNDETERMINED'),
+    (['BLOCK BLACKBOX'], 'LEF_CLASS_UNDETERMINED'),
+    (['BLOCK SOFT'], 'LEF_CLASS_UNDETERMINED'),
+    (['CORE'], 'LEF_CLASS_UNDETERMINED'),
+    (['missing'], 'LEF_UNAVAILABLE'),
+    ([], 'LEF_CLASS_UNDETERMINED'),
+])
+def test_native_perc_scopes_configured_macro_lefs(tmp_path, classes, reason):
+    lefs = []
+    for index, cls in enumerate(classes):
+        lef = tmp_path / f'macro_{index}.lef'
+        if cls != 'missing':
+            lef.write_text(f'VERSION 5.8 ;\nMACRO hard_ip\n CLASS {cls} ;\n'
+                           ' SIZE 20 BY 20 ;\nEND hard_ip\nEND LIBRARY\n')
+        lefs.append(str(lef))
+    # Production LibreLane supplies typed Macro values.
+    macros = {'hard_ip': SimpleNamespace(lef=lefs)} if lefs else {}
+    physical = tmp_path / 'current.def'
+    physical.write_text('VERSION 5.8 ;\nDESIGN unit ;\nUNITS DISTANCE MICRONS 1000 ;\n'
+                        'DIEAREA ( 0 0 ) ( 250000 250000 ) ;\nCOMPONENTS 1 ;\n'
+                        '- u_ip hard_ip + FIXED ( 10000 10000 ) N ;\n'
+                        'END COMPONENTS\nEND DESIGN\n')
+    step = SimpleNamespace(config={'MACROS': macros}, step_dir=tmp_path)
+    with pytest.raises(StepException, match='NOT_MEASURED'):
+        checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})
+    report = json.loads((tmp_path / 'perc_geometry.json').read_text())
+    spacing = report['spacing']
+    assert spacing['reason'] == reason
+    assert not report['any_conclusive_gap']
+    if classes == ['missing']:
+        assert spacing['status'] == 'INCOMPLETE'
+        assert [entry['path'] for entry in spacing['unavailable_macro_lefs']] == lefs
+        assert spacing['unknown_masters'] == ['hard_ip']
+        return
+    assert (spacing['n_std'], spacing['n_tap']) == (0, 0)
+    if classes == ['BLOCK']:
+        assert spacing['status'] == 'INCOMPLETE'
+        assert spacing['lef_noncore_masters'] == ['hard_ip']
+        assert spacing['macro_masters'] == ['hard_ip']
+        assert 'unknown_masters' not in spacing
+    else:
+        assert spacing['status'] == 'UNDECIDED'
+        assert spacing['unknown_masters'] == ['hard_ip']
+
+
+
+def test_native_perc_keeps_untapped_region_with_missing_macro_lef(tmp_path):
+    cells = tmp_path / 'cells.lef'
+    cells.write_text('VERSION 5.8 ;\n'
+                     'MACRO logic\n CLASS CORE ;\n SIZE 4 BY 4 ;\nEND logic\n'
+                     'MACRO well_tie\n CLASS CORE WELLTAP ;\n SIZE 4 BY 4 ;\nEND well_tie\n'
+                     'END LIBRARY\n')
+    macro = tmp_path / 'ip.lef'
+    physical = tmp_path / 'mixed.def'
+    logic = ''.join(f'- c{i} logic + PLACED ( 110000 {10000 + i * 1000} ) N ;\n'
+                    for i in range(50))
+    physical.write_text('VERSION 5.8 ;\nDESIGN unit ;\nUNITS DISTANCE MICRONS 1000 ;\n'
+                        'DIEAREA ( 0 0 ) ( 250000 250000 ) ;\nCOMPONENTS 52 ;\n'
+                        + logic + '- t0 well_tie + PLACED ( 10000 10000 ) N ;\n'
+                        '- u_ip hard_ip + FIXED ( 40000 40000 ) N ;\n'
+                        'END COMPONENTS\nEND DESIGN\n')
+    step = SimpleNamespace(config={'CELL_LEFS': [str(cells)], 'WELLTAP_CELL': 'well_tie',
+                                   'FP_TAPCELL_DIST': 30,
+                                   'MACROS': {'hard_ip': {'lef': [str(macro)]}}},
+                           step_dir=tmp_path)
+
+    with pytest.raises(StepError, match='conclusive'):
+        checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})
+    report = json.loads((tmp_path / 'perc_geometry.json').read_text())
+    spacing = report['spacing']
+    assert report['any_conclusive_gap']
+    assert (spacing['status'], spacing['reason']) == ('WELLTAP_SPACING_GAP', 'UNTAPPED_REGION')
+    assert (spacing['n_std'], spacing['n_tap']) == (50, 1)
+    assert [entry['path'] for entry in spacing['unavailable_macro_lefs']] == [str(macro)]
+    assert spacing['unknown_masters'] == ['hard_ip']

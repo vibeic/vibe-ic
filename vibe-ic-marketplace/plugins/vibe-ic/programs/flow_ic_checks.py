@@ -765,15 +765,21 @@ class PercGeometry(Step):
                    if variable.name in {"WELLTAP_CELL", "FP_TAPCELL_DIST"}]
 
     def run(self, state_in, **kwargs):
+        from flow_chip_inputs import _paths
         from latchup_esd_spacing_check import run_geometry_layer, GAP_STATUSES
 
         lefs = [path for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS")
-                for path in self.config.get(key) or []]
+                for path in _paths(self.config.get(key))]
+        macro_lefs = [path for macro in (self.config.get("MACROS") or {}).values()
+                      for path in _paths(macro.get("lef") if isinstance(macro, dict) else macro.lef)]
+        tech_lefs = (self.toolbox.filter_views(self.config, self.config["TECH_LEFS"])
+                     if macro_lefs and self.config.get("TECH_LEFS") else ())
         tap = self.config.get("WELLTAP_CELL")
         settings = ({"screen_um": float(self.config["FP_TAPCELL_DIST"])}
                     if self.config.get("FP_TAPCELL_DIST") else {})
         report = run_geometry_layer(str(state_in[DesignFormat.DEF]),
             netlist_file=state_in.get(DesignFormat.SPICE), lefs=lefs,
+            macro_lefs=macro_lefs, tech_lefs=tech_lefs,
             rated_tap_masters=[tap] if tap else [], tapless_pdk=not bool(tap), **settings)
         (Path(self.step_dir) / "perc_geometry.json").write_text(json.dumps(report, indent=2) + "\n")
         if report["any_conclusive_gap"]:
