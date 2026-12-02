@@ -164,6 +164,90 @@ def test_a_joiner_black_box_failure_falls_back_to_mains_ring(
         assert connections["VSSA"] == connections["VSSD"]
 
 
+def test_a_joiner_black_box_failure_leaves_floating_rails_unbridged(tmp_path, monkeypatch):
+    from sys import modules
+    from types import SimpleNamespace
+
+    electrical = chip.electrical
+    rails = ["P", "G", "A", "B"]
+    roles = {rail: ("INOUT", "POWER" if rail == "P" else "GROUND") for rail in rails}
+    classes = {"lib__power": "PAD POWER", "lib__ground": "PAD POWER",
+               "lib__join_a": "PAD POWER", "lib__join_b": "PAD POWER",
+               "lib__bridge": "PAD SPACER"}
+
+    def supply(master, rail, net):
+        return {"master": master, "port": net, "terminal": rail, "direction": "inout",
+                "is_supply_pad": True, "supply_connections": {rail: net},
+                "derivation": {"fed_rail": rail}}
+
+    def same_domain(*_):
+        raise electrical.Refusal("SUPPLY_PAD_PAIR_UNRESOLVED", "fixture is multi-rail")
+
+    def multi_rail(*_, library_cells, **_kwargs):
+        library_cells["cells"] = {
+            master: {"fed": rail, "use": "GROUND", "uses": [rail], "bond": rail, "how": "fixture"}
+            for master, rail in (("lib__join_a", "A"), ("lib__join_b", "B"))
+        }
+        return [supply("lib__power", "P", "VP"), supply("lib__ground", "G", "VG")], {
+            "core_rails_on_ring": {"power": "P", "ground": "G"},
+            "ring_rails_unbound": {"POWER": [], "GROUND": ["A", "B"]},
+            "ring_rail_bond_paths": {}, "supplemental_supply_pads": [],
+        }
+
+    def measure(_masters):
+        return {"filler": "lib__filler", "tracks": {"A": [10, 20], "B": [30, 40]},
+                "joins": {"lib__power": {"A": [[0], [1]], "B": [[0], [1]]},
+                          "lib__ground": {}, "lib__join_a": {"A": [[0, 1]]},
+                          "lib__join_b": {"B": [[0, 1]]}, "lib__bridge": {}}}
+
+    blackbox_masters = []
+
+    def fail_blackbox(masters, *_args, **_kwargs):
+        blackbox_masters.extend(masters)
+        raise RuntimeError("fixture black-box extraction failed")
+
+    pg_pins = [SimpleNamespace(id="pg_pin", args=[rail], children=[]) for rail in rails]
+    voltage_map = [SimpleNamespace(id="voltage_map", args=[rail, "1.8" if rail == "P" else "0"])
+                   for rail in rails]
+    liberty = SimpleNamespace(children=[SimpleNamespace(id="cell", children=pg_pins), *voltage_map])
+    lib = _write(tmp_path / "io.lib", "")
+    library = {"classes": classes, "roles": dict.fromkeys(classes, roles),
+               "cells": {}, "sources": {}, "terminals": {}, "prefix": "lib__",
+               "libs": [lib], "root": str(tmp_path), "pdk": "fixture",
+               "verilog": [], "sizes": dict.fromkeys(classes, (10, 20)),
+               "pg_pins": {"lib__bridge": {"A", "B"}}}
+    native = {"VDD_PIN": "VP", "GND_PIN": "VG", "LIB": [str(lib)],
+              "SYNTH_TIEHI_CELL": "tie_hi/Y", "SYNTH_TIELO_CELL": "tie_lo/Y"}
+
+    monkeypatch.setitem(modules, "libparse", SimpleNamespace(
+        LibertyParser=lambda _: SimpleNamespace(ast=liberty)))
+    monkeypatch.setattr(chip, "_side_ports", lambda *_: ({s: [] for s in chip.SIDES}, None, []))
+    monkeypatch.setattr(chip, "_librelane_knows", lambda *_: False)
+    monkeypatch.setattr(electrical, "output_enable_bindings", lambda *_: {})
+    monkeypatch.setattr(electrical, "klayout_layer_map", lambda *_: None)
+    monkeypatch.setattr(electrical, "io_model_context", lambda *_: ([], [], []))
+    monkeypatch.setattr(electrical, "ring_track_measurer", lambda **_: (measure, None))
+    monkeypatch.setattr(electrical, "core_rail_voltage", lambda *_: (1.8, "fixture"))
+    monkeypatch.setattr(electrical, "_derive_supply_pad_pair", same_domain)
+    monkeypatch.setattr(electrical, "_derive_multi_rail_supply_pair", multi_rail)
+    monkeypatch.setattr(electrical, "liberty_less_blackbox", fail_blackbox)
+    monkeypatch.setattr(electrical, "io_bus_ports", lambda *_, **_kwargs: {})
+    monkeypatch.setattr(chip.pads, "discover_io_netlists", lambda *_: [])
+    monkeypatch.setattr(chip.pads, "rail_model_connections",
+                        lambda _paths, master, **_: [("A", "B")] if master == "lib__bridge" else [])
+
+    chosen, sides, supplies, *_ = chip._ring(tmp_path, native, [], library)
+    wrapper = chip._wrapper("core", "fixture", [], chosen, sides, supplies,
+                            native, library, chip_ports=[])
+
+    assert blackbox_masters == ["lib__join_a", "lib__join_b"]
+    assert library["ring_tracks"]["status"] == "NOT_MEASURED"
+    assert "joiner black box failed" in library["ring_tracks"]["ring_tracks_not_measured"]
+    assert not any(entry.get("derivation", {}).get("ring_track_join") for entry in chosen.values())
+    assert "lib__bridge " not in wrapper
+    assert not any(entry.get("is_ring_connector") for entry in chosen.values())
+
+
 def test_core_sizing_uses_configured_or_native_default_strategy_once(tmp_path, native_inputs):
     Path(native_inputs["VERILOG_FILES"][0]).write_text(
         "module unit(input clk, reset_n, output reg [15:0] q);\n"
