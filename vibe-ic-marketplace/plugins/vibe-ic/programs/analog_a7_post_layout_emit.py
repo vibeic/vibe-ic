@@ -553,6 +553,8 @@ _VDS_PROBE_RE = re.compile(r'\bv\(\s*(?P<quote>"?)([A-Za-z_][\w]*)\.([^"\s,()]+)
 _MEAS_NAME_RE = re.compile(r"^\s*\.?meas(?:ure)?\s+\w+\s+(\w+)", re.I)
 _LET_RE = re.compile(r"^\s*let\s+(\w+)\s*=(.*)$", re.I)
 _ECHO_VAR_RE = re.compile(r"\$&(\w+)")
+_MEAS_ECHO_RE = re.compile(r'^\s*(?i:echo)\s+"?MEAS\b(.*)')
+_MEAS_ECHO_FIELD_RE = re.compile(r'\b(\w+)=\s*"?\s*\$&\w+')
 
 
 def remap_probes(tb_text: str, block: str, ports: set, internal: set,
@@ -626,6 +628,11 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
     remapped = "\n".join(out) + ("\n" if tb_text.endswith("\n") else "")
     if dropped_vds:
         retained = set(declared_measurements(remapped))
+        # The native reader also accepts MEAS summaries. A surviving summary
+        # field is a declared output even when the removed card had its label.
+        for line in out:
+            if echo := _MEAS_ECHO_RE.match(line):
+                retained.update(key.lower() for key in _MEAS_ECHO_FIELD_RE.findall(echo[1]))
         for name, reason in dropped_vds.items():
             if name not in retained:
                 dropped.setdefault(name, reason)
