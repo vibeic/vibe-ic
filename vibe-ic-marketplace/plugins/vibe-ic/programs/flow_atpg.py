@@ -940,7 +940,7 @@ def _serial_timed_replay(project, directory, *, state, config):
         mode, why = "whole_serial", ("asked by " + TIMED_REPLAY_OPTION + "=whole" if whole_asked
                                      else "the stuck-at program is replayed whole" if model == "stuck_at"
                                      else "no documented scan-enable shift level" if scan is None else "")
-        result = None
+        result, partial_split = None, None
         if not whole_asked and scan is not None and model == "transition":
             # The split has its own guard: any failure falls back to the whole serial replay below.
             try:
@@ -948,7 +948,13 @@ def _serial_timed_replay(project, directory, *, state, config):
                                                   context=_context(project, state, config))
             except Exception as exc:
                 result, why = None, f"split timed replay failed ({type(exc).__name__}: {exc})"
-            mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+            if why:
+                partial_split, result = result, None
+            elif result is not None:
+                mode = "opening_serial_plus_parallel_capture"
+        split_applied = result is not None
+        if model == "transition" and not split_applied:
+            print(f"STIL transition replay: split_applied=false; {why}", flush=True)
         try:
             if result is None:
                 result = serial_scan_stil.timed_replay(project, target, path, state=state, config=config,
@@ -957,8 +963,28 @@ def _serial_timed_replay(project, directory, *, state, config):
                                                        dump_activity=model == "stuck_at")
         except (StepException, OSError, ValueError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
-        rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
-                                               "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
+        rows = list(result.get("native_steps") or [])
+        if model == "transition":
+            if not split_applied:
+                sdfs = state.get("sdf") or {}
+                corners = sdfs if isinstance(sdfs, dict) else {"default": sdfs}
+                reported_corners = {row.get("corner") for row in rows}
+                rows.extend({"name": "Icarus.STILReplay", "corner": corner, "ran": False, "exit_code": None,
+                             "status": "NOT_MEASURED", "detail": result.get("detail", "")}
+                            for corner in corners if corner not in reported_corners)
+            if partial_split:
+                rows.extend(partial_split["native_steps"])
+                errors = result.setdefault("metrics", {})
+                key = "stil_timed_replay_errors"
+                # The opening is a prefix of the whole replay. Use the whole
+                # replay's positive count when available; keep both native rows.
+                if not errors.get(key) and partial_split["metrics"].get(key):
+                    errors[key] = partial_split["metrics"][key]
+        if not rows:
+            rows = [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
+                     "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
+        if model == "transition":
+            rows = [{**row, "split_applied": split_applied, "split_reason": why} for row in rows]
         steps.extend({**row, "name": f"{row['name']} ({model})"} for row in rows)
         for key, value in result.get("metrics", {}).items():
             short = key.replace("stil_timed_replay_", "")
@@ -971,11 +997,137 @@ def _serial_timed_replay(project, directory, *, state, config):
     return metrics, steps, " ".join(details)
 
 
+def _capture_memory_headroom():
+    """Available bytes under the tightest visible cgroup v2 memory limit."""
+    root = Path("/sys/fs/cgroup")
+    try:
+        membership = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        membership = ()
+    relative = next((line[4:] for line in membership if line.startswith("0::/")), "")
+    group = root / relative
+    available = []
+    for path in (group, *group.parents):
+        if not path.is_relative_to(root):
+            break
+        try:
+            limit = int((path / "memory.max").read_text())
+        except (OSError, ValueError):
+            continue
+        try:
+            available.append(max(0, limit - int((path / "memory.current").read_text())))
+        except (OSError, ValueError):
+            return 0
+    return min(available, default=None)
+
+
+def _capture_worker_group(registry):
+    os.setsid()
+    (registry / str(os.getpid())).touch()
+
+
+def _measured_capture_control(job):
+    import resource
+
+    row, report = _parallel_capture_control(job)
+    # The simulator and its worker can hold their memory at the same time.
+    peak = sum(resource.getrusage(kind).ru_maxrss for kind in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return {**row, "worker_peak_rss_bytes": peak * 1024}, report
+
+
+def _capture_pool(jobs, workers):
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    import ctypes
+    import signal
+    from vibeic_temp import TemporaryDirectory
+
+    # Adopt orphaned Icarus processes so the parent can stop and reap them
+    # before another worker writes to the same corner directory.
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    previous = ctypes.c_int()
+    set_subreaper, get_subreaper = 36, 37
+    if (prctl(get_subreaper, ctypes.byref(previous), 0, 0, 0)
+            or prctl(set_subreaper, 1, 0, 0, 0)):
+        raise OSError(ctypes.get_errno(), "Could not enable child subreaping for timed replay")
+    completed, retry, errors = {}, [], []
+    try:
+        with TemporaryDirectory(prefix="timed-capture-groups-") as tmp:
+            registry = Path(tmp)
+            try:
+                with ProcessPoolExecutor(max_workers=workers, initializer=_capture_worker_group,
+                                         initargs=(registry,)) as pool:
+                    futures = {}
+                    for job in jobs:
+                        try:
+                            futures[job[0]] = (job, pool.submit(_measured_capture_control, job))
+                        except BrokenProcessPool:
+                            retry.append(job)
+                    for index, (job, future) in futures.items():
+                        try:
+                            completed[index] = future.result()
+                        except (BrokenProcessPool, MemoryError):
+                            retry.append(job)
+                        except Exception as exc:
+                            errors.append(f"{job[1]}: {type(exc).__name__}: {exc}")
+            finally:
+                for marker in registry.iterdir():
+                    group = int(marker.name)
+                    try:
+                        os.killpg(group, signal.SIGKILL)
+                    except ProcessLookupError:
+                        continue
+                    while True:
+                        try:
+                            os.waitpid(-group, 0)
+                        except ChildProcessError:
+                            break
+    finally:
+        prctl(set_subreaper, previous.value, 0, 0, 0)
+    return completed, retry, errors
+
+
+def _timed_capture_controls(jobs, cpu_workers):
+    completed = {}
+    peak = 0
+    reason = ""
+    # Run one actual corner first; its result is also the first completed row.
+    for batch, limit in ((jobs[:1], 1), (jobs[1:], cpu_workers)):
+        for attempt in range(2):
+            if not batch:
+                break
+            available = _capture_memory_headroom()
+            workers = min(limit, len(batch))
+            if peak and available is not None:
+                workers = min(workers, available // peak)
+            corners = ", ".join(str(job[1]) for job in batch)
+            if not workers or available == 0:
+                reason = f"insufficient cgroup memory for parallel capture at {corners} ({available} bytes free)"
+                break
+            print(f"STIL parallel capture at {corners}: {workers} worker(s), cgroup free bytes={available}, "
+                  f"measured peak bytes={peak}, attempt={attempt + 1}", flush=True)
+            try:
+                results, batch, errors = _capture_pool(batch, workers)
+            except OSError as exc:
+                reason = f"parallel capture worker setup failed: {exc}"
+                break
+            completed.update(results)
+            peak = max((row["worker_peak_rss_bytes"] for row, _ in completed.values()), default=0)
+            if errors:
+                reason = "parallel capture failed at " + "; ".join(errors)
+                break
+            if batch and attempt:
+                reason = "parallel capture retry failed at " + ", ".join(str(job[1]) for job in batch)
+            limit = max(1, workers // 2)
+        if reason:
+            break
+    return [completed[index] for index in sorted(completed)], reason
+
+
 def _split_timed_replay(project, directory, native_path, model, scan, *, state, config, context):
     """(result, why): the opening part replayed whole with SDF plus every pattern's capture window by
-    the parallel scan-load bench with SDF at every corner; (None, why) when it does not apply (the
-    caller then replays the whole serial program)."""
-    from concurrent.futures import ProcessPoolExecutor
+    the parallel scan-load bench with SDF at every corner. A nonempty reason requests whole replay;
+    the result can still carry completed native observations."""
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     import serial_scan_stil
@@ -1035,29 +1187,41 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
              work / f"corner_{index + 1}", logic, scan, project, state["nl"], config["DESIGN_NAME"],
              _pad_binding_project(simulated, config)) for index, (corner, sdf_path) in enumerate(sdfs.items())]
     # Each corner builds its own bench in its own process (the bench preparation is Python-bound).
-    with ProcessPoolExecutor(max_workers=max(1, min(container_cpus(thread_budget=False), len(sdfs)))) as pool:
-        controls = list(pool.map(_parallel_capture_control, jobs))
+    controls, reason = _timed_capture_controls(jobs, max(1, container_cpus(thread_budget=False)))
+    capture_rows = [row for row, _ in controls]
+    capture_errors = sum(row.get("timing_violations", 0) + row.get("sdf_errors", 0)
+                         + row.get("fatal", 0) for row in capture_rows)
+
+    def fallback(reason, opening_rows=(), opening_errors=0):
+        measured = [row for row in (*opening_rows, *capture_rows) if row["status"] in ("PASS", "FAIL")]
+        return ({"native_steps": measured, "metrics": {"stil_timed_replay_errors": opening_errors + capture_errors}}
+                if measured else None), reason
+
+    if reason:
+        return fallback(reason)
     refused = [(row["corner"], row.get("detail")) for row, report in controls
                if report is None or report.get("status") != "PASS"]
     if refused:
-        # Never a weaker replay: the whole serial program decides.
-        return None, "parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused)
-    opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
-                                            config=config, context=context, dump_activity=model == "stuck_at")
-    opening_rows = opening.get("native_steps") or []
+        return fallback("parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused))
+    try:
+        opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
+                                                config=config, context=context, dump_activity=model == "stuck_at")
+    except Exception as exc:
+        return fallback(f"opening replay failed ({type(exc).__name__}: {exc})")
+    opening_rows = [{**row, "name": row["name"] + " opening part"} for row in opening.get("native_steps") or []]
+    opening_errors = opening.get("metrics", {}).get("stil_timed_replay_errors", 0)
     if sorted(str(row.get("corner")) for row in opening_rows) != sorted(map(str, sdfs)):
-        return None, "the opening part was not replayed at every corner: " + str(opening.get("detail", ""))
-    rows = [*({**row, "name": row["name"] + " opening part"} for row in opening_rows), *(row for row, _ in controls)]
+        return fallback("the opening part was not replayed at every corner: " + str(opening.get("detail", "")),
+                        opening_rows, opening_errors)
+    rows = [*opening_rows, *capture_rows]
     undecided = [(row["name"], row.get("corner")) for row in rows if row["status"] not in ("PASS", "FAIL")]
     if undecided:
         # A result that is neither PASS nor FAIL somewhere is less than the whole replay gives.
-        return None, f"no PASS or FAIL at {undecided}"
+        return fallback(f"no PASS or FAIL at {undecided}", opening_rows, opening_errors)
     patterns = controls[0][0].get("patterns")
     metrics = {}
     if rows and (any(row["status"] == "FAIL" for row in rows) or all(row["status"] == "PASS" for row in rows)):
-        metrics["stil_timed_replay_errors"] = (opening.get("metrics", {}).get("stil_timed_replay_errors", 0)
-                                               + sum(row.get("timing_violations", 0) + row.get("sdf_errors", 0)
-                                                     + row.get("fatal", 0) for row, _ in controls))
+        metrics["stil_timed_replay_errors"] = opening_errors + capture_errors
         metrics["sdf_delays_applied"] = (opening.get("metrics", {}).get("sdf_delays_applied", 0)
                                          + sum(row.get("sdf_delays_applied") or 0 for row, _ in controls))
         metrics["sdf_annotation_errors"] = (opening.get("metrics", {}).get("sdf_annotation_errors", 0)

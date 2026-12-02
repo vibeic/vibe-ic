@@ -1947,7 +1947,7 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
     monkeypatch.setattr(flow_atpg, "_pad_binding_project", lambda simulated, config: None)
 
     class Inline:
-        def __init__(self, max_workers=None):
+        def __init__(self, max_workers=None, **kwargs):
             pass
 
         def __enter__(self):
@@ -1958,10 +1958,142 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
 
         def map(self, fn, jobs):
             return [controls[job[1]] for job in jobs]
+
+        def submit(self, fn, job):
+            future = concurrent.futures.Future()
+            row, report = controls[job[1]]
+            future.set_result(({**row, "worker_peak_rss_bytes": 4 * 1024**3}, report))
+            return future
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Inline)
+    monkeypatch.setattr(flow_atpg, "_capture_memory_headroom", lambda: None, raising=False)
     monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda *a, **k: {
         "metrics": {"stil_timed_replay_errors": 0, "sdf_delays_applied": 5}, "native_steps": opening_rows, "detail": "o"})
     return netlist
+
+
+@pytest.mark.parametrize("worker_loss,fallback_errors,expected", [
+    ("killed", 0, 1),
+    ("not_admitted", 0, 1),
+    ("killed_clean", 0, None),
+    ("opening_incomplete", 1, 1),
+    ("opening_incomplete", 3, 3),
+])
+def test_timed_replay_keeps_native_observations_on_fallback(tmp_path, monkeypatch, worker_loss, fallback_errors, expected):
+    import concurrent.futures
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+    import os
+    import signal
+    import subprocess
+    import sys
+    from types import ModuleType
+
+    import flow_native_adapters
+    import serial_scan_stil
+
+    corners = ("c1", "c2", "c3")
+    controls = {corner: _control_row(corner) for corner in corners}
+    if worker_loss == "not_admitted":
+        controls["c1"] = _control_row("c1", "FAIL", violations=1)
+    netlist = _mock_split_tools(tmp_path, monkeypatch, controls, [])
+    monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **kwargs: 3)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda *args: {
+        "controls": PAR_CONTROLS, "shift_value": 1,
+    })
+    context = ModuleType("atpg_pattern_replay")
+    context._context = lambda *args: None
+    monkeypatch.setitem(sys.modules, context.__name__, context)
+    steps = ModuleType("librelane.steps")
+    steps.StepException = type("StepException", (Exception,), {})
+    monkeypatch.setitem(sys.modules, steps.__name__, steps)
+
+    path = tmp_path / "transition" / "serial" / "readback" / "native_stil_expanded.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)))
+    (path.parent / "stil_roundtrip.json").write_text('{"model":"transition"}')
+
+    if worker_loss == "not_admitted":
+        headroom = iter([None, 1])
+        monkeypatch.setattr(flow_atpg, "_capture_memory_headroom", lambda: next(headroom))
+    if worker_loss.startswith("killed"):
+        monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", lambda **kwargs: ProcessPoolExecutor(
+            mp_context=multiprocessing.get_context("fork"), **kwargs))
+
+        def capture(job):
+            corner = job[1]
+            if corner == "c2":
+                previous = list(tmp_path.glob("child-*"))
+                for marker in previous:
+                    assert not Path(f"/proc/{marker.read_text()}").exists()
+                child = subprocess.Popen([sys.executable, "-c", "import signal; signal.alarm(15); signal.pause()"])
+                (tmp_path / f"child-{len(previous)}").write_text(str(child.pid))
+                os.kill(os.getpid(), signal.SIGKILL)
+            with (tmp_path / f"completed-{corner}").open("a") as marker:
+                marker.write("completed\n")
+            if corner == "c1" and worker_loss == "killed":
+                return _control_row(corner, "FAIL", violations=1)
+            return controls[corner]
+
+        monkeypatch.setattr(flow_atpg, "_parallel_capture_control", capture)
+
+    def serial_replay(project, target, native_path, **kwargs):
+        opening = native_path.name == "opening_program.json"
+        present = corners[:1] if worker_loss.startswith("killed") else corners
+        counts = [1, 0, 0] if opening else [fallback_errors, 0, 0]
+        rows = [{"name": "Icarus.STILReplay", "corner": c, "ran": True, "exit_code": 0,
+                 "status": "FAIL" if count else "PASS", "timing_violations": count,
+                 "timing_violation_lines": ["Timing violation: $setup at 5, scope=tb.dut.u"] if count else []}
+                for c, count in zip(present, counts)]
+        if opening and worker_loss == "opening_incomplete":
+            rows[1]["status"] = "NOT_MEASURED"
+        return {"native_steps": rows, "metrics": {"stil_timed_replay_errors": sum(counts)}}
+
+    monkeypatch.setattr(serial_scan_stil, "timed_replay", serial_replay)
+    timed, rows, detail = flow_atpg._serial_timed_replay(
+        tmp_path, tmp_path, state={"nl": str(netlist), "sdf": dict.fromkeys(corners, "chip.sdf")},
+        config={"DESIGN_NAME": "chip"})
+    metrics = {"final_pattern_good_machine_errors": 0}
+    flow_atpg._good_machine_errors(metrics, timed, rows)
+    assert metrics.get("final_pattern_good_machine_errors") == expected
+    assert all(row.get("split_applied") is False for row in rows)
+    failures = [row for row in rows if row["status"] == "FAIL"]
+    if worker_loss == "opening_incomplete":
+        assert len(failures) == 2
+        assert {row["name"] for row in failures} == {
+            "Icarus.STILReplay (transition)", "Icarus.STILReplay opening part (transition)",
+        }
+        assert failures[0]["timing_violation_lines"] == failures[1]["timing_violation_lines"]
+    if worker_loss.startswith("killed"):
+        assert "parallel capture retry failed" in detail
+        assert (tmp_path / "completed-c1").read_text() == "completed\n"
+        children = list(tmp_path.glob("child-*"))
+        assert len(children) == 2
+        assert all(not Path(f"/proc/{marker.read_text()}").exists() for marker in children)
+        assert {row["corner"] for row in rows if row["status"] == "NOT_MEASURED"} == {"c2", "c3"}
+    if worker_loss == "not_admitted":
+        assert "insufficient cgroup memory" in detail
+        assert len(failures) == 1
+
+
+def test_timed_capture_admits_and_retries_only_unfinished_corners(monkeypatch):
+    calls = []
+    gib = 1024**3
+    jobs = [(i, f"c{i}") for i in range(4)]
+    headroom = iter([None, 9 * gib, 5 * gib])
+    monkeypatch.setattr(flow_atpg, "_capture_memory_headroom", lambda: next(headroom))
+
+    def pool(batch, workers):
+        calls.append(([job[0] for job in batch], workers))
+        retry = batch[1:2] if len(calls) == 2 else []
+        return ({index: ({"worker_peak_rss_bytes": 4 * gib, "corner": corner}, {})
+                 for index, corner in batch if (index, corner) not in retry}, retry, [])
+
+    monkeypatch.setattr(flow_atpg, "_capture_pool", pool)
+    rows, reason = flow_atpg._timed_capture_controls(jobs, 4)
+    assert not reason
+    assert calls == [([0], 1), ([1, 2, 3], 2), ([2], 1)]
+    assert [row["corner"] for row, _ in rows] == ["c0", "c1", "c2", "c3"]
 
 
 def _control_row(corner, status="PASS", violations=0):
@@ -1997,7 +2129,11 @@ def test_split_timed_replay_counts_and_falls_back(tmp_path, monkeypatch, case):
         assert [row["status"] for row in result["native_steps"]].count("FAIL") == (case == "violation")
         assert "Not replayed with timing" in result["detail"] and "stuck-at program's whole timed replay" in result["detail"]
     else:
-        assert result is None and why, why
+        assert why
+        if case in ("late timing unseen", "compare outside windows"):
+            assert result is None
+        else:
+            assert result["native_steps"] and all(row["status"] == "PASS" for row in result["native_steps"])
         expected = {"refused corner": "refused", "opening corner missing": "not replayed at every corner",
                     "undecided corner": "no PASS or FAIL", "late timing unseen": "event timing the opening part",
                     "compare outside windows": "neither in a pattern's timed capture window"}[case]
