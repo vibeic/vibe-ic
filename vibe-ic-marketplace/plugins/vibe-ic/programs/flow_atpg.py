@@ -961,7 +961,7 @@ def _serial_timed_replay(project, directory, *, state, config):
                                                        context=_context(project, state, config),
                                                        # The stuck-at set is the one every die gets.
                                                        dump_activity=model == "stuck_at")
-        except (StepException, OSError, ValueError) as exc:
+        except (StepException, OSError, ValueError, MemoryError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = list(result.get("native_steps") or [])
         if model == "transition":
@@ -974,12 +974,24 @@ def _serial_timed_replay(project, directory, *, state, config):
                             for corner in corners if corner not in reported_corners)
             if partial_split:
                 rows.extend(partial_split["native_steps"])
-                errors = result.setdefault("metrics", {})
-                key = "stil_timed_replay_errors"
-                # The opening is a prefix of the whole replay. Use the whole
-                # replay's positive count when available; keep both native rows.
-                if not errors.get(key) and partial_split["metrics"].get(key):
-                    errors[key] = partial_split["metrics"][key]
+                serial_counts, capture_errors = {}, 0
+                for row in rows:
+                    timing_errors = row.get("timing_violations", 0)
+                    sdf_errors = row.get("sdf_errors", 0)
+                    fatals = row.get("fatal", 0)
+                    if row["name"] == "Icarus.ParallelCaptureReplay":
+                        capture_errors += timing_errors + sdf_errors + fatals
+                        continue
+                    mismatches = row.get("mismatches") or 0
+                    counts = (timing_errors, sdf_errors, fatals, mismatches,
+                              int(bool(row.get("exit_code")) and not mismatches))
+                    # Opening is a serial prefix at this corner. The parallel
+                    # capture uses a different waveform and contributes separately.
+                    previous = serial_counts.get(row.get("corner"), (0,) * len(counts))
+                    serial_counts[row.get("corner")] = tuple(map(max, previous, counts))
+                error_count = capture_errors + sum(map(sum, serial_counts.values()))
+                if error_count:
+                    result.setdefault("metrics", {})["stil_timed_replay_errors"] = error_count
         if not rows:
             rows = [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
                      "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
@@ -1061,7 +1073,7 @@ def _capture_pool(jobs, workers):
                     for job in jobs:
                         try:
                             futures[job[0]] = (job, pool.submit(_measured_capture_control, job))
-                        except BrokenProcessPool:
+                        except (BrokenProcessPool, MemoryError):
                             retry.append(job)
                     for index, (job, future) in futures.items():
                         try:
@@ -1108,7 +1120,7 @@ def _timed_capture_controls(jobs, cpu_workers):
                   f"measured peak bytes={peak}, attempt={attempt + 1}", flush=True)
             try:
                 results, batch, errors = _capture_pool(batch, workers)
-            except OSError as exc:
+            except (OSError, MemoryError) as exc:
                 reason = f"parallel capture worker setup failed: {exc}"
                 break
             completed.update(results)

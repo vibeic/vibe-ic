@@ -1974,6 +1974,10 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
 @pytest.mark.parametrize("worker_loss,fallback_errors,expected", [
     ("killed", 0, 1),
     ("not_admitted", 0, 1),
+    ("pool_memoryerror", 0, 1),
+    ("serial_memoryerror", 0, 1),
+    ("other_corner_fail", 2, 3),
+    ("same_corner_capture_fail", 2, 3),
     ("killed_clean", 0, None),
     ("opening_incomplete", 1, 1),
     ("opening_incomplete", 3, 3),
@@ -1993,7 +1997,8 @@ def test_timed_replay_keeps_native_observations_on_fallback(tmp_path, monkeypatc
 
     corners = ("c1", "c2", "c3")
     controls = {corner: _control_row(corner) for corner in corners}
-    if worker_loss == "not_admitted":
+    if worker_loss in ("not_admitted", "pool_memoryerror", "serial_memoryerror",
+                       "other_corner_fail", "same_corner_capture_fail"):
         controls["c1"] = _control_row("c1", "FAIL", violations=1)
     netlist = _mock_split_tools(tmp_path, monkeypatch, controls, [])
     monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
@@ -2013,9 +2018,18 @@ def test_timed_replay_keeps_native_observations_on_fallback(tmp_path, monkeypatc
     path.write_text(json.dumps(_par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)))
     (path.parent / "stil_roundtrip.json").write_text('{"model":"transition"}')
 
-    if worker_loss == "not_admitted":
+    if worker_loss in ("not_admitted", "serial_memoryerror", "other_corner_fail", "same_corner_capture_fail"):
         headroom = iter([None, 1])
         monkeypatch.setattr(flow_atpg, "_capture_memory_headroom", lambda: next(headroom))
+    if worker_loss == "pool_memoryerror":
+        pool = flow_atpg._capture_pool
+
+        def allocate(batch, workers):
+            if batch[0][1] != "c1":
+                raise MemoryError("cannot allocate the next worker pool")
+            return pool(batch, workers)
+
+        monkeypatch.setattr(flow_atpg, "_capture_pool", allocate)
     if worker_loss.startswith("killed"):
         monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", lambda **kwargs: ProcessPoolExecutor(
             mp_context=multiprocessing.get_context("fork"), **kwargs))
@@ -2039,8 +2053,13 @@ def test_timed_replay_keeps_native_observations_on_fallback(tmp_path, monkeypatc
 
     def serial_replay(project, target, native_path, **kwargs):
         opening = native_path.name == "opening_program.json"
+        if worker_loss == "serial_memoryerror":
+            raise MemoryError("cannot allocate the serial replay bench")
         present = corners[:1] if worker_loss.startswith("killed") else corners
         counts = [1, 0, 0] if opening else [fallback_errors, 0, 0]
+        if worker_loss == "other_corner_fail":
+            present = corners[1:]
+            counts = [fallback_errors, 0]
         rows = [{"name": "Icarus.STILReplay", "corner": c, "ran": True, "exit_code": 0,
                  "status": "FAIL" if count else "PASS", "timing_violations": count,
                  "timing_violation_lines": ["Timing violation: $setup at 5, scope=tb.dut.u"] if count else []}
@@ -2074,6 +2093,11 @@ def test_timed_replay_keeps_native_observations_on_fallback(tmp_path, monkeypatc
     if worker_loss == "not_admitted":
         assert "insufficient cgroup memory" in detail
         assert len(failures) == 1
+    if worker_loss == "other_corner_fail":
+        assert {row["corner"]: row["timing_violations"] for row in failures} == {"c1": 1, "c2": 2}
+        assert {row["corner"] for row in rows if row["status"] == "NOT_MEASURED"} == {"c1"}
+    if worker_loss == "same_corner_capture_fail":
+        assert [(row["corner"], row["timing_violations"]) for row in failures] == [("c1", 2), ("c1", 1)]
 
 
 def test_timed_capture_admits_and_retries_only_unfinished_corners(monkeypatch):
