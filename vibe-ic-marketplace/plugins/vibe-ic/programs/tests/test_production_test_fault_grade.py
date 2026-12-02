@@ -1853,7 +1853,8 @@ def test_parallel_control_only_replays_every_capture_and_refuses_a_mismatch(tmp_
         assert "does not match every compare" in report["detail"]
 
 
-def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_asked_or_refused(tmp_path, monkeypatch):
+def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_asked_or_refused(
+        tmp_path, monkeypatch, capsys):
     import serial_scan_stil
     import atpg_pattern_replay
     for model in ("stuck_at", "transition"):
@@ -1866,7 +1867,7 @@ def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_aske
     monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda project, state, config: {"controls": {}})
     monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda project, target, path, **kw: calls.append(
         ("whole", target.name)) or {"metrics": {"stil_timed_replay_errors": 0}, "native_steps": [
-            {"name": "Icarus.STILReplay", "status": "PASS"}], "detail": "whole"})
+            {"name": "Icarus.STILReplay", "status": "PASS", "corner": "tt"}], "detail": "whole"})
 
     def split(project, target, path, model, scan, **kw):
         calls.append(("split", target.name))
@@ -1876,12 +1877,17 @@ def test_timed_replay_takes_the_split_by_default_and_the_whole_program_when_aske
                 "native_steps": [{"name": "Icarus.ParallelCaptureReplay", "status": "FAIL"}], "detail": "split"}, ""
     monkeypatch.setattr(flow_atpg, "_split_timed_replay", split)
     monkeypatch.delenv(flow_atpg.TIMED_REPLAY_OPTION, raising=False)
-    metrics, steps, detail = flow_atpg._serial_timed_replay(tmp_path, tmp_path / "replay", state={}, config={})
+    metrics, steps, detail = flow_atpg._serial_timed_replay(
+        tmp_path, tmp_path / "replay", state={"sdf": {"tt": "tt.sdf", "ss": "ss.sdf"}}, config={})
     # the stuck-at program stays whole; the transition program is split, here refused -> whole
     assert calls == [("whole", "timed_replay_stuck_at"), ("split", "timed_replay_transition"),
                      ("whole", "timed_replay_transition")]
     assert metrics["stil_timed_replay_stuck_at_mode"] == metrics["stil_timed_replay_transition_mode"] == "whole_serial"
     assert "refused" in detail and "stuck-at program is replayed whole" in detail
+    transition = {row["corner"]: row for row in steps if row["name"].endswith("(transition)")}
+    assert {corner: row["status"] for corner, row in transition.items()} == {"tt": "PASS", "ss": "NOT_MEASURED"}
+    assert all(not row["split_applied"] and "refused at tt" in row["split_reason"] for row in transition.values())
+    assert "split_applied=false" in capsys.readouterr().out
     # a split that raises anything falls back to the whole replay, never to less
     calls.clear()
     monkeypatch.setattr(flow_atpg, "_split_timed_replay",
@@ -1926,11 +1932,11 @@ def _split_project(tmp_path, monkeypatch, native, controls, opening_rows):
     netlist = _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows)
     return flow_atpg._split_timed_replay(tmp_path, tmp_path / "out", path, "transition",
                                          {"controls": PAR_CONTROLS, "shift_value": 1},
-                                         state={"nl": str(netlist), "sdf": {"c1": "a.sdf", "c2": "b.sdf"}},
+                                         state={"nl": str(netlist), "sdf": {corner: f"{corner}.sdf" for corner in controls}},
                                          config={"DESIGN_NAME": "chip"}, context=None)
 
 
-def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
+def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows, *, pool_sizes=None):
     """Replace the split's native tools (the parallel corners, the opening replay); the netlist path."""
     import concurrent.futures
     import flow_native_verification
@@ -1947,8 +1953,9 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
     monkeypatch.setattr(flow_atpg, "_pad_binding_project", lambda simulated, config: None)
 
     class Inline:
-        def __init__(self, max_workers=None):
-            pass
+        def __init__(self, max_workers=None, initializer=None, initargs=()):
+            if pool_sizes is not None:
+                pool_sizes.append(max_workers)
 
         def __enter__(self):
             return self
@@ -1956,9 +1963,12 @@ def _mock_split_tools(tmp_path, monkeypatch, controls, opening_rows):
         def __exit__(self, *exc):
             return False
 
-        def map(self, fn, jobs):
-            return [controls[job[1]] for job in jobs]
+        def submit(self, fn, job):
+            future = concurrent.futures.Future()
+            future.set_result(fn(job))
+            return future
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Inline)
+    monkeypatch.setattr(flow_atpg, "_parallel_capture_control", lambda job: controls[job[1]])
     monkeypatch.setattr(serial_scan_stil, "timed_replay", lambda *a, **k: {
         "metrics": {"stil_timed_replay_errors": 0, "sdf_delays_applied": 5}, "native_steps": opening_rows, "detail": "o"})
     return netlist
@@ -1968,6 +1978,109 @@ def _control_row(corner, status="PASS", violations=0):
     return ({"name": "Icarus.ParallelCaptureReplay", "corner": corner, "status": status, "checks": 10, "patterns": 2,
              "timing_violations": violations, "sdf_errors": 0, "fatal": 0, "sdf_delays_applied": 3},
             {"status": "PASS"})
+
+
+def test_split_caps_workers_by_free_cgroup_memory_and_measured_peak(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import flow_native_adapters
+    import resource
+
+    sizes = []
+    corners = ("c1", "c2", "c3")
+    controls = {corner: _control_row(corner) for corner in corners}
+    opening = [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in corners]
+    netlist = _mock_split_tools(tmp_path, monkeypatch, controls, opening, pool_sizes=sizes)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **kw: 16)
+    monkeypatch.setattr(resource, "getrusage", lambda kind: SimpleNamespace(
+        ru_maxrss=(3 if kind == resource.RUSAGE_SELF else 1) * 1024**2))
+    read_text = Path.read_text
+
+    def read_memory(path, *args, **kwargs):
+        if path.name == "memory.max":
+            return str(32 * 2**30)
+        if path.name == "memory.current":
+            return str(27 * 2**30)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_memory)
+    path = tmp_path / "program.json"
+    path.write_text(json.dumps(_par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)))
+    result, reason = flow_atpg._split_timed_replay(
+        tmp_path, tmp_path / "out", path, "transition", {"controls": PAR_CONTROLS, "shift_value": 1},
+        state={"nl": str(netlist), "sdf": {corner: f"{corner}.sdf" for corner in corners}},
+        config={"DESIGN_NAME": "chip"}, context=None)
+    assert reason == "" and result is not None
+    assert sizes == [1, 1]  # Measure one real corner, then fit one 4 GiB worker into 5 GiB free.
+    assert [row["corner"] for row in result["native_steps"] if row["name"] == "Icarus.ParallelCaptureReplay"] == list(corners)
+
+
+def _kill_capture_worker(tmp_path, retry_succeeds, job):
+    import os
+    import signal
+    import subprocess
+
+    corner = job[1]
+    attempts = sorted(tmp_path.glob(f"{corner}-attempt-*"))
+    for previous in attempts:
+        if pid := previous.read_text():
+            assert not Path(f"/proc/{pid}").exists(), f"Unreaped simulator at retry: {pid}"
+    attempt = tmp_path / f"{corner}-attempt-{len(attempts)}"
+    attempt.touch()
+    if corner == "c2" and (not attempts or not retry_succeeds):
+        child = subprocess.Popen([sys.executable, "-c", "import signal; signal.alarm(20); signal.pause()"])
+        attempt.write_text(str(child.pid))
+        os.kill(os.getpid(), signal.SIGKILL)
+    return _control_row(corner)
+
+
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_split_retries_killed_worker_and_reaps_its_native_child(tmp_path, monkeypatch, retry_succeeds):
+    import concurrent.futures
+    from functools import partial
+    import multiprocessing
+    import os
+    import signal
+    import flow_native_adapters
+
+    corners = ("c1", "c2", "c3")
+    controls = {corner: _control_row(corner) for corner in corners}
+    opening = [{"name": "Icarus.STILReplay", "corner": corner, "status": "PASS"} for corner in corners]
+    executor = concurrent.futures.ProcessPoolExecutor
+    netlist = _mock_split_tools(tmp_path, monkeypatch, controls, opening)
+    sizes = []
+
+    def pool(max_workers, **kwargs):
+        sizes.append(max_workers)
+        return executor(max_workers=max_workers, mp_context=multiprocessing.get_context("fork"), **kwargs)
+
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", pool)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **kw: 16)
+    monkeypatch.setattr(flow_atpg, "_parallel_capture_control", partial(_kill_capture_worker, tmp_path, retry_succeeds))
+    path = tmp_path / "program.json"
+    path.write_text(json.dumps(_par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False)))
+    try:
+        result, reason = flow_atpg._split_timed_replay(
+            tmp_path, tmp_path / "out", path, "transition", {"controls": PAR_CONTROLS, "shift_value": 1},
+            state={"nl": str(netlist), "sdf": {corner: f"{corner}.sdf" for corner in corners}},
+            config={"DESIGN_NAME": "chip"}, context=None)
+        assert sizes == [1, 2, 1]
+        assert len(list(tmp_path.glob("c1-attempt-*"))) == 1
+        assert len(list(tmp_path.glob("c2-attempt-*"))) == 2
+        assert (result is not None) == retry_succeeds
+        assert (reason == "") == retry_succeeds
+        if reason:
+            assert "BrokenProcessPool" in reason and "c2" in reason
+        for attempt in tmp_path.glob("c2-attempt-*"):
+            if pid := attempt.read_text():
+                assert not Path(f"/proc/{pid}").exists(), f"Unreaped simulator {pid}"
+    finally:
+        for attempt in tmp_path.glob("c2-attempt-*"):
+            if pid := attempt.read_text():
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                    os.waitpid(int(pid), 0)
+                except (ProcessLookupError, ChildProcessError):
+                    pass
 
 
 @pytest.mark.parametrize("case", ["clean", "violation", "refused corner", "opening corner missing",

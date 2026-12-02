@@ -949,6 +949,11 @@ def _serial_timed_replay(project, directory, *, state, config):
             except Exception as exc:
                 result, why = None, f"split timed replay failed ({type(exc).__name__}: {exc})"
             mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+        split_applied = result is not None
+        sdfs = state.get("sdf") or {}
+        corners = list(sdfs) if isinstance(sdfs, dict) else ["default"]
+        if model == "transition" and not split_applied:
+            print(f"STIL transition replay at {corners}: split_applied=false; {why}", flush=True)
         try:
             if result is None:
                 result = serial_scan_stil.timed_replay(project, target, path, state=state, config=config,
@@ -959,6 +964,15 @@ def _serial_timed_replay(project, directory, *, state, config):
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
                                                "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
+        if model == "transition":
+            # Preserve the whole replay's own verdict; record why the split was not used even
+            # when that replay did not produce a row for a requested corner.
+            represented = {row.get("corner") for row in rows}
+            if not split_applied:
+                rows = [*rows, *({"name": "Icarus.STILReplay", "corner": corner, "ran": False,
+                                  "exit_code": None, "status": "NOT_MEASURED",
+                                  "detail": result.get("detail", "")} for corner in corners if corner not in represented)]
+            rows = [{**row, "split_applied": split_applied, "split_reason": why} for row in rows]
         steps.extend({**row, "name": f"{row['name']} ({model})"} for row in rows)
         for key, value in result.get("metrics", {}).items():
             short = key.replace("stil_timed_replay_", "")
@@ -971,11 +985,139 @@ def _serial_timed_replay(project, directory, *, state, config):
     return metrics, steps, " ".join(details)
 
 
+def _capture_memory_headroom():
+    """Least free memory in this job's cgroup v2 and its visible ancestors, in bytes."""
+    root = Path("/sys/fs/cgroup")
+    group = root
+    try:
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            if line.startswith("0::/"):
+                group = root / line[4:]
+                break
+    except OSError:
+        pass
+    headroom = []
+    for path in (group, *group.parents):
+        if not path.is_relative_to(root):
+            break
+        try:
+            limit = int((path / "memory.max").read_text())
+        except (OSError, ValueError):  # No memory controller or "max".
+            continue
+        try:
+            headroom.append(max(0, limit - int((path / "memory.current").read_text())))
+        except (OSError, ValueError):
+            return 0
+    return min(headroom, default=None)
+
+
+def _capture_worker_group(registry):
+    # Icarus, its compiler helpers and vvp inherit this worker's group.
+    os.setsid()
+    (registry / str(os.getpid())).touch()
+
+
+def _measured_capture_control(job):
+    import resource
+
+    row, report = _parallel_capture_control(job)
+    # The worker still holds the bench data while the simulator runs. Budget both
+    # high-water marks, conservatively even if they occurred at different times.
+    peak = sum(resource.getrusage(kind).ru_maxrss for kind in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return {**row, "worker_peak_rss_bytes": peak * 1024}, report
+
+
+def _capture_pool(jobs, workers):
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    import ctypes
+    import signal
+    from vibeic_temp import TemporaryDirectory
+
+    completed, failed = {}, {}
+    # After ProcessPoolExecutor reaps its killed workers, their native children
+    # must be waitable here, not handed to a container PID 1 that may never reap.
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    previous = ctypes.c_int()
+    PR_SET_CHILD_SUBREAPER, PR_GET_CHILD_SUBREAPER = 36, 37
+    if prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(previous), 0, 0, 0) or prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "Could not enable child subreaping for timed replay")
+    try:
+        with TemporaryDirectory(prefix="timed-capture-groups-") as tmp:
+            registry = Path(tmp)
+            try:
+                with ProcessPoolExecutor(max_workers=workers, initializer=_capture_worker_group,
+                                         initargs=(registry,)) as pool:
+                    futures = {}
+                    for index, job in jobs.items():
+                        # Each future has exactly one corner, so a broken pool can keep
+                        # already delivered results and resubmit only the unfinished work.
+                        try:
+                            futures[index] = pool.submit(_measured_capture_control, job)
+                        except BrokenProcessPool as exc:
+                            failed[index] = f"{type(exc).__name__}: {exc}"
+                    for index, future in futures.items():
+                        try:
+                            completed[index] = future.result()
+                        except (BrokenProcessPool, MemoryError) as exc:
+                            failed[index] = f"{type(exc).__name__}: {exc}"
+            finally:
+                for marker in registry.iterdir():
+                    group = int(marker.name)
+                    try:
+                        os.killpg(group, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    while True:
+                        try:
+                            os.waitpid(-group, 0)
+                        except ChildProcessError:
+                            break
+    finally:
+        prctl(PR_SET_CHILD_SUBREAPER, previous.value, 0, 0, 0)
+    return completed, failed
+
+
+def _timed_capture_controls(jobs, cpu_workers):
+    completed = {}
+
+    def run(indices, limit, peak):
+        prior_failure = ""
+        for attempt in range(2):
+            free = _capture_memory_headroom()
+            workers = min(limit, len(indices))
+            if peak and free is not None:
+                workers = min(workers, free // peak)
+            if not workers or free == 0:
+                corners = ", ".join(str(jobs[i][1]) for i in indices)
+                return (f"insufficient cgroup memory for parallel capture at {corners} "
+                        f"(free bytes={free}, measured worker peak bytes={peak}){prior_failure}")
+            print(f"STIL parallel capture: {workers} worker(s), cgroup free bytes={free}, "
+                  f"measured worker peak bytes={peak}, attempt={attempt + 1}", flush=True)
+            results, failed = _capture_pool({i: jobs[i] for i in indices}, workers)
+            completed.update(results)
+            if not failed:
+                return ""
+            indices = sorted(failed)
+            limit = max(1, workers // 2)
+            peak = max((row["worker_peak_rss_bytes"] for row, _ in completed.values()), default=peak)
+            reason = "; ".join(f"{jobs[i][1]}: {failed[i]}" for i in indices)
+            print(f"STIL parallel capture pool failed: {reason}", flush=True)
+            prior_failure = f"; previous attempt failed: {reason}"
+        return f"parallel capture retry failed: {reason}"
+
+    # Measure an actual corner once, keeping that verdict. The same full STIL
+    # program and scan bench are used at each corner, with corner-specific SDF.
+    reason = run([0], 1, None)
+    if not reason and len(jobs) > 1:
+        reason = run(range(1, len(jobs)), cpu_workers, completed[0][0]["worker_peak_rss_bytes"])
+    return ([completed[i] for i in range(len(jobs))] if not reason else None), reason
+
+
 def _split_timed_replay(project, directory, native_path, model, scan, *, state, config, context):
     """(result, why): the opening part replayed whole with SDF plus every pattern's capture window by
     the parallel scan-load bench with SDF at every corner; (None, why) when it does not apply (the
     caller then replays the whole serial program)."""
-    from concurrent.futures import ProcessPoolExecutor
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     import serial_scan_stil
@@ -1035,8 +1177,9 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
              work / f"corner_{index + 1}", logic, scan, project, state["nl"], config["DESIGN_NAME"],
              _pad_binding_project(simulated, config)) for index, (corner, sdf_path) in enumerate(sdfs.items())]
     # Each corner builds its own bench in its own process (the bench preparation is Python-bound).
-    with ProcessPoolExecutor(max_workers=max(1, min(container_cpus(thread_budget=False), len(sdfs)))) as pool:
-        controls = list(pool.map(_parallel_capture_control, jobs))
+    controls, reason = _timed_capture_controls(jobs, container_cpus(thread_budget=False))
+    if controls is None:
+        return None, reason
     refused = [(row["corner"], row.get("detail")) for row, report in controls
                if report is None or report.get("status") != "PASS"]
     if refused:
