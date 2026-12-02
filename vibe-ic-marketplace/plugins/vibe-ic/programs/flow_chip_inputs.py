@@ -665,7 +665,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
 
     _, defines, include_dirs = electrical.io_model_context(native)
 
-    def resolve_with_connectors():
+    def resolve_with_connectors(*, fallback=False):
         pair, plan, _ = resolve()
         unbound = set(plan.get("ring_rails_without_bond", []))
         connectors = set()
@@ -679,9 +679,31 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                     options=("--no-synthesis-define", "--single-unit"))
                 if bridges and any(a in unbound or b in unbound for a, b in bridges):
                     connectors.add(master)
-        if connectors:
+        if not connectors:
+            return pair, plan
+        without_connectors = pair, plan
+        while connectors:
             pair, plan, _ = resolve(sorted(connectors))
-        return pair, plan
+            if not fallback:
+                return pair, plan
+
+            # A passive short can only be placed when every shorted pair
+            # reaches a bond and shares a wrapper net. Re-resolve after
+            # pruning because other paths can depend on a removed connector.
+            entries = plan["ring_connectors"]
+            bonded = set(plan["core_rails_on_ring"].values()) | set(plan["ring_rail_bond_paths"])
+            trial = copy.deepcopy(pair + plan["supplemental_supply_pads"] + entries)
+            electrical.connect_bonded_ring_rails(trial, plan, library["roles"], power, ground)
+            retained = {
+                entry["master"] for entry in trial if entry.get("is_ring_connector")
+                and all(a in bonded and b in bonded
+                        and entry["supply_connections"][a] == entry["supply_connections"][b]
+                        for a, b in entry["rail_bridges"])
+            }
+            if retained == connectors:
+                return pair, plan
+            connectors = retained
+        return without_connectors
 
     pair, plan = resolve_with_connectors()
     # A joiner without Liberty reaches synthesis only as its PDK Verilog black
@@ -702,7 +724,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             def unmeasured(_masters):
                 raise RuntimeError(reason)
             track_measure = unmeasured
-            pair, plan = resolve_with_connectors()
+            pair, plan = resolve_with_connectors(fallback=True)
             plan["ring_tracks_not_measured"] = reason
     library["ring_tracks"] = ring_track_status(plan, track_gap)
     supplemental = list(plan.get("supplemental_supply_pads") or [])
