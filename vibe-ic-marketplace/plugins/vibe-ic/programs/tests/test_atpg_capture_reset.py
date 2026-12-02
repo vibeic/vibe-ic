@@ -385,7 +385,9 @@ def test_the_parallel_scan_load_shifts_at_the_derived_level(tmp_path, monkeypatc
     monkeypatch.setattr(flow_dft_steps, "scan_intent",
                         lambda project: (CHAIN, {"signal": "rst_n", "shift_value": 1}))
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: libraries)
-    assert flow_atpg._parallel_scan_controls(tmp_path, {"nl": str(netlist)}, {}) == {"controls": CHAIN, "shift_value": shift}
+    assert flow_atpg._parallel_scan_controls(tmp_path, {"nl": str(netlist)}, {}) == {
+        "controls": CHAIN, "shift_value": shift, "reset_port": "rst_n",
+    }
 
 
 def test_the_parallel_scan_load_refuses_a_shift_level_it_cannot_establish(tmp_path, monkeypatch):

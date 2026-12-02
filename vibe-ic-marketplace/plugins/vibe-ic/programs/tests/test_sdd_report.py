@@ -92,3 +92,41 @@ def test_sample_and_serial_supplement_are_observations(tmp_path, monkeypatch):
     supplement.update(status="NOT_MEASURED", detail="partial serial subset")
     assert "NOT_MEASURED (partial serial subset)" in render(native.metrics)[0]
     assert "serial-only hard=1" not in render(native.metrics)[0]
+
+
+@pytest.mark.parametrize(("grade_damage", "sample_damage", "missing_text"), [
+    ({"classes": ["bad"]}, {}, "not modeled=NOT_MEASURED"),
+    ({"transition_fault_class_counts": [1]}, {}, "clock=NOT_MEASURED"),
+    ({"sta_screened_fault_ids": [{}]}, {}, "screened=NOT_MEASURED"),
+    ({}, {"fault_subset": [{}]}, "sample (serial): sampled=NOT_MEASURED"),
+    ({}, {"fault_simulation": None}, "sample (serial): sampled=NOT_MEASURED"),
+])
+def test_malformed_observations_do_not_erase_step_73_failure(tmp_path, monkeypatch, grade_damage,
+                                                           sample_damage, missing_text):
+    table = engine.read_json(engine.TABLE)
+    row = table["steps"][72]
+    archive = tmp_path / "adapter"
+    directory = archive / "transition"
+    put(archive, "sdd_coverage.json", {})
+    put(directory, GRADE, {
+        "faults": 8, "detected": 2, "small_delay_ps": 4000, "sta_screened_fault_ids": [0],
+        "classes": {"not_modeled": []}, "transition_fault_class_counts": {"clock": 0},
+        **grade_damage,
+    })
+    put(directory, "sta_screen/serial.report.json", {
+        "status": "PASS", "faults": 8, "small_delay_ps": 4000, "fault_subset": [0],
+        "detected": 0, "possibly_detected": 0, "undetected": 1, "ungraded_faults": 0,
+        "fault_simulation": {"mode": "serial"}, **sample_damage,
+    })
+    monkeypatch.setattr(engine, "document_value", lambda _project, item:
+                        {"min": 50} if item.get("metric") == "sdd_graded_fault_coverage" else None)
+    native = engine.ToolResult(ran=True, exit_code=0,
+                               reports=[str(archive / "sdd_coverage.json"), str(directory / GRADE)],
+                               metrics={"sdd_graded_fault_coverage": 25})
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_sdd": True}, elapsed=0)
+    assert result["status"] == "FAIL"
+    metrics = result["native_metrics"]
+    assert metrics["sdd_graded_fault_coverage"] == 25
+    assert metrics["sdd_native_fault_counts"]["faults"] == 8
+    assert metrics["sdd_native_fault_counts"]["detected"] == 2
+    assert all(missing_text in output for output in render(metrics, table))

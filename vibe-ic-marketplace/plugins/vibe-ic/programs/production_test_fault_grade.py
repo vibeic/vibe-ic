@@ -1733,17 +1733,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     screened, class_counts, screen_applied, screen_error = [], None, False, None
     if model == "transition" and not gross and sdf and parallel_scan and not fresh:
         # The same classification supplies both the report and the optional OpenSTA screen.
-        reset = sta_screen["reset"] if sta_screen is not None else None
-        if reset is None and sdf.get("project") is not None:
-            from flow_dft_steps import scan_intent
-            from librelane.steps import StepException
-
-            try:
-                _, declared_reset = scan_intent(sdf["project"])
-                reset = declared_reset.get("signal") if declared_reset else None
-            except StepException:
-                pass
-        if reset is not None or sta_screen is not None:
+        reset = sta_screen["reset"] if sta_screen is not None else parallel_scan.get("reset_port")
+        if sta_screen is not None or (isinstance(reset, str) and reset):
             try:
                 classes = transition_fault_classes(text, top, logic, native["scan_chains"],
                     control_ports=(parallel_scan["controls"]["scan_enable"], reset))

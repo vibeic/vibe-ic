@@ -16,6 +16,10 @@ def counts(source, *keys):
     return {key: source[key] for key in keys if type(source.get(key)) is int and source[key] >= 0}
 
 
+def fault_ids(value):
+    return isinstance(value, list) and all(type(item) is int and item >= 0 for item in value)
+
+
 def read_observations(reports):
     # The adapter owns a fresh native work directory outside the project step directory.
     source = next((Path(path) for path in reports if Path(path).name == "sdd_coverage.json"), None)
@@ -27,25 +31,26 @@ def read_observations(reports):
     readback = read(directory / "serial/native_transition_serial_readback/stil_roundtrip.json")
     selection = read(directory / "selection.json")
     observed = counts(grade, "faults", "detected", "possibly_detected", "undetected", "ungraded_faults")
-    classes = grade.get("classes") or {}
-    if isinstance(classes.get("not_modeled"), list):
+    classes = grade.get("classes")
+    if isinstance(classes, dict) and isinstance(classes.get("not_modeled"), list):
         observed["not_modeled"] = len(classes["not_modeled"])
-    if isinstance(grade.get("fault_subset"), list):
+    if fault_ids(grade.get("fault_subset")):
         observed["requested_faults"] = len(grade["fault_subset"])
-    structural = grade.get("transition_fault_class_counts") or {}
+    structural = grade.get("transition_fault_class_counts")
     screened = grade.get("sta_screened_fault_ids")
     sta = {}
-    if isinstance(screened, list) and (screened or grade.get("sta_screen_applied") is True):
+    if fault_ids(screened) and (screened or grade.get("sta_screen_applied") is True):
         sta["screened_faults"] = len(screened)
         screened = set(screened)
         for mode in ("parallel_scan_load", "serial"):
             sample = read(directory / "sta_screen" / f"{mode}.report.json")
             subset = sample.get("fault_subset")
-            if (sample.get("status") != "PASS" or not isinstance(subset, list) or not subset
+            simulation = sample.get("fault_simulation")
+            if (sample.get("status") != "PASS" or not fault_ids(subset) or not subset
                     or not set(subset) <= screened or sample.get("sta_screened_fault_ids")
                     or sample.get("ungraded_faults") != 0 or sample.get("faults") != grade.get("faults")
                     or sample.get("small_delay_ps") != grade.get("small_delay_ps")
-                    or sample.get("fault_simulation", {}).get("mode") != mode):
+                    or not isinstance(simulation, dict) or simulation.get("mode") != mode):
                 continue
             sta[mode] = {"sampled_faults": len(subset),
                          **counts(sample, "detected", "possibly_detected", "undetected")}
@@ -63,7 +68,8 @@ def read_observations(reports):
     if type(selection.get("optimal")) is bool:
         patterns["selection_optimal"] = selection["optimal"]
     metrics = {"sdd_native_fault_counts": observed,
-               "sdd_native_fault_class_counts": counts(structural, "clock", "control", "scan_path", "data"),
+               "sdd_native_fault_class_counts": counts(structural, "clock", "control", "scan_path", "data")
+               if isinstance(structural, dict) else {},
                "sdd_native_sta_screen": sta,
                "sdd_native_pattern_counts": {
                    **counts(patterns, "generated", "serial_readback", "selection_pool", "selected"),
