@@ -4026,6 +4026,18 @@
           ],
           "when": "requires_sdd",
           "reason": "The margin/slack grade is a plugin estimate, including with a document-declared margin. It does not supply native SDD fault coverage."
+        },
+        {
+          "metric": "sdd_native_report",
+          "native_metrics": [
+            "sdd_native_fault_counts",
+            "sdd_native_fault_class_counts",
+            "sdd_native_sta_screen",
+            "sdd_native_pattern_counts",
+            "sdd_native_serial_supplement"
+          ],
+          "when": "requires_sdd",
+          "reason": "Report native fault counts and classes, STA screening and sample results, pattern counts and selection optimality, and the optional serial supplement as observations."
         }
       ],
       "milestone": "volume",
