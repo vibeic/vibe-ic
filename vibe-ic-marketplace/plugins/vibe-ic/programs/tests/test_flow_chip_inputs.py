@@ -103,7 +103,47 @@ def test_native_chip_places_the_inferred_ring_joiner_bond(tmp_path, native_input
         assert bterm.getFirstPinPlacementStatus() in {"PLACED", "FIRM", "FIXED", "LOCKED"}
 
 
-def test_a_joiner_black_box_failure_falls_back_to_mains_ring(tmp_path, native_inputs, monkeypatch):
+@pytest.mark.parametrize("alternate_connector", [False, True], ids=["stock", "alternate-connector"])
+def test_a_joiner_black_box_failure_falls_back_to_mains_ring(
+        tmp_path, native_inputs, monkeypatch, alternate_connector):
+    connector = None
+    if alternate_connector:
+        # Model a library where the joiner is the only direct VSSA bond and a
+        # distinct spacer bridges VSSA to the already bonded ground rail.
+        library_for = chip._library
+        supply_pair = chip.electrical._derive_multi_rail_supply_pair
+        resistor_paths = chip.pads.bond_resistor_paths
+        model_connections = chip.pads.rail_model_connections
+
+        def library_with_connector(native):
+            nonlocal connector
+            library = library_for(native)
+            connector = next(master for master in native["PAD_FILLERS"]
+                             if library["classes"][master].upper() == "PAD SPACER"
+                             and {"VSSA", "VSSD"} <= library["roles"][master].keys())
+            return library
+
+        def pair_without_direct_bond(*args, **kwargs):
+            pair, plan = supply_pair(*args, **kwargs)
+            plan["ring_rail_bond_paths"].pop("VSSA", None)
+            plan["supplemental_supply_pads"] = [
+                pad for pad in plan["supplemental_supply_pads"] if pad["port"] != "VSSA"]
+            return pair, plan
+
+        def paths_without_resistor(*args):
+            return {rail: path for rail, path in resistor_paths(*args).items() if rail != "VSSA"}
+
+        def models_with_connector(models, master, **kwargs):
+            if master == connector:
+                return [("VSSA", "VSSD")]
+            return [pair for pair in model_connections(models, master, **kwargs) or ()
+                    if "VSSA" not in pair]
+
+        monkeypatch.setattr(chip, "_library", library_with_connector)
+        monkeypatch.setattr(chip.electrical, "_derive_multi_rail_supply_pair", pair_without_direct_bond)
+        monkeypatch.setattr(chip.pads, "bond_resistor_paths", paths_without_resistor)
+        monkeypatch.setattr(chip.pads, "rail_model_connections", models_with_connector)
+
     def fail(*args, **kwargs):
         raise RuntimeError("pad black-box extraction failed: test double")
 
@@ -118,6 +158,94 @@ def test_a_joiner_black_box_failure_falls_back_to_mains_ring(tmp_path, native_in
     assert report["ring_tracks"]["status"] == "NOT_MEASURED"
     assert "joiner black box failed" in report["ring_tracks"]["ring_tracks_not_measured"]
     assert not any(str(path).endswith("pad-blackbox.v") for path in prepared.get("EXTRA_VERILOG_MODELS") or [])
+    if alternate_connector:
+        connectors = {pad["master"]: pad for pad in report["pads"].values() if pad.get("is_ring_connector")}
+        connections = connectors[connector]["supply_connections"]
+        assert connections["VSSA"] == connections["VSSD"]
+
+
+def test_a_joiner_black_box_failure_leaves_floating_rails_unbridged(tmp_path, monkeypatch):
+    from sys import modules
+    from types import SimpleNamespace
+
+    electrical = chip.electrical
+    rails = ["P", "G", "A", "B"]
+    roles = {rail: ("INOUT", "POWER" if rail == "P" else "GROUND") for rail in rails}
+    classes = {"lib__power": "PAD POWER", "lib__ground": "PAD POWER",
+               "lib__join_a": "PAD POWER", "lib__join_b": "PAD POWER",
+               "lib__bridge": "PAD SPACER"}
+
+    def supply(master, rail, net):
+        return {"master": master, "port": net, "terminal": rail, "direction": "inout",
+                "is_supply_pad": True, "supply_connections": {rail: net},
+                "derivation": {"fed_rail": rail}}
+
+    def same_domain(*_):
+        raise electrical.Refusal("SUPPLY_PAD_PAIR_UNRESOLVED", "fixture is multi-rail")
+
+    def multi_rail(*_, library_cells, **_kwargs):
+        library_cells["cells"] = {
+            master: {"fed": rail, "use": "GROUND", "uses": [rail], "bond": rail, "how": "fixture"}
+            for master, rail in (("lib__join_a", "A"), ("lib__join_b", "B"))
+        }
+        return [supply("lib__power", "P", "VP"), supply("lib__ground", "G", "VG")], {
+            "core_rails_on_ring": {"power": "P", "ground": "G"},
+            "ring_rails_unbound": {"POWER": [], "GROUND": ["A", "B"]},
+            "ring_rail_bond_paths": {}, "supplemental_supply_pads": [],
+        }
+
+    def measure(_masters):
+        return {"filler": "lib__filler", "tracks": {"A": [10, 20], "B": [30, 40]},
+                "joins": {"lib__power": {"A": [[0], [1]], "B": [[0], [1]]},
+                          "lib__ground": {}, "lib__join_a": {"A": [[0, 1]]},
+                          "lib__join_b": {"B": [[0, 1]]}, "lib__bridge": {}}}
+
+    blackbox_masters = []
+
+    def fail_blackbox(masters, *_args, **_kwargs):
+        blackbox_masters.extend(masters)
+        raise RuntimeError("fixture black-box extraction failed")
+
+    pg_pins = [SimpleNamespace(id="pg_pin", args=[rail], children=[]) for rail in rails]
+    voltage_map = [SimpleNamespace(id="voltage_map", args=[rail, "1.8" if rail == "P" else "0"])
+                   for rail in rails]
+    liberty = SimpleNamespace(children=[SimpleNamespace(id="cell", children=pg_pins), *voltage_map])
+    lib = _write(tmp_path / "io.lib", "")
+    library = {"classes": classes, "roles": dict.fromkeys(classes, roles),
+               "cells": {}, "sources": {}, "terminals": {}, "prefix": "lib__",
+               "libs": [lib], "root": str(tmp_path), "pdk": "fixture",
+               "verilog": [], "sizes": dict.fromkeys(classes, (10, 20)),
+               "pg_pins": {"lib__bridge": {"A", "B"}}}
+    native = {"VDD_PIN": "VP", "GND_PIN": "VG", "LIB": [str(lib)],
+              "SYNTH_TIEHI_CELL": "tie_hi/Y", "SYNTH_TIELO_CELL": "tie_lo/Y"}
+
+    monkeypatch.setitem(modules, "libparse", SimpleNamespace(
+        LibertyParser=lambda _: SimpleNamespace(ast=liberty)))
+    monkeypatch.setattr(chip, "_side_ports", lambda *_: ({s: [] for s in chip.SIDES}, None, []))
+    monkeypatch.setattr(chip, "_librelane_knows", lambda *_: False)
+    monkeypatch.setattr(electrical, "output_enable_bindings", lambda *_: {})
+    monkeypatch.setattr(electrical, "klayout_layer_map", lambda *_: None)
+    monkeypatch.setattr(electrical, "io_model_context", lambda *_: ([], [], []))
+    monkeypatch.setattr(electrical, "ring_track_measurer", lambda **_: (measure, None))
+    monkeypatch.setattr(electrical, "core_rail_voltage", lambda *_: (1.8, "fixture"))
+    monkeypatch.setattr(electrical, "_derive_supply_pad_pair", same_domain)
+    monkeypatch.setattr(electrical, "_derive_multi_rail_supply_pair", multi_rail)
+    monkeypatch.setattr(electrical, "liberty_less_blackbox", fail_blackbox)
+    monkeypatch.setattr(electrical, "io_bus_ports", lambda *_, **_kwargs: {})
+    monkeypatch.setattr(chip.pads, "discover_io_netlists", lambda *_: [])
+    monkeypatch.setattr(chip.pads, "rail_model_connections",
+                        lambda _paths, master, **_: [("A", "B")] if master == "lib__bridge" else [])
+
+    chosen, sides, supplies, *_ = chip._ring(tmp_path, native, [], library)
+    wrapper = chip._wrapper("core", "fixture", [], chosen, sides, supplies,
+                            native, library, chip_ports=[])
+
+    assert blackbox_masters == ["lib__join_a", "lib__join_b"]
+    assert library["ring_tracks"]["status"] == "NOT_MEASURED"
+    assert "joiner black box failed" in library["ring_tracks"]["ring_tracks_not_measured"]
+    assert not any(entry.get("derivation", {}).get("ring_track_join") for entry in chosen.values())
+    assert "lib__bridge " not in wrapper
+    assert not any(entry.get("is_ring_connector") for entry in chosen.values())
 
 
 def test_core_sizing_uses_configured_or_native_default_strategy_once(tmp_path, native_inputs):
