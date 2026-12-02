@@ -58,11 +58,13 @@ def density(path):
     return metal.merged().area() / (70000 * 70000)
 
 
-def run(tmp_path, monkeypatch, measured, *, max_pct=60, gds="in.gds", tile=(0, 0)):
+def run(tmp_path, monkeypatch, measured, *, max_pct=60, gds="in.gds", tile=(0, 0), extent_um=None):
     config = {"layers": [{"name": "met4", "layer": list(DRAWN), "fill_datatype": FILL[1],
                           "window_um": [WINDOW, WINDOW], "step_um": STEP,
                           "windows": [{"tile": list(tile) if tile is not None else None,
                                        "density": measured, "max_pct": max_pct}]}]}
+    if extent_um is not None:
+        config["extent_um"] = extent_um
     paths = {"cfg": tmp_path / "cfg.json", "out": tmp_path / "out.gds", "rep": tmp_path / "rep.json"}
     paths["cfg"].write_text(json.dumps(config))
     for key, value in (("TRIM_GDS", tmp_path / gds), ("TRIM_CONFIG", paths["cfg"]),
@@ -135,3 +137,27 @@ def test_a_second_round_trims_the_earlier_trim_cell(tmp_path, monkeypatch):
     second, report = run(tmp_path, monkeypatch, middle, max_pct=round(middle * 100) - 2, gds="round1.gds")
     assert density(second) <= (round(middle * 100) - 2) / 100
     assert any(name.startswith("unit_filltrim_") for name in report["fill_cells"])
+
+
+def test_trim_uses_native_extent_for_a_window_above_the_first_row(tmp_path, monkeypatch):
+    path = tmp_path / "in.gds"
+    layout = pya.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("unit")
+    # The stream includes geometry below and to the left of the checker extent.
+    top.shapes(layout.layer(235, 4)).insert(pya.Box(-10000, -15000, 85000, 85000))
+    top.shapes(layout.layer(*DRAWN)).insert(pya.Box(5000, 20000, 75000, 62000))
+    pattern = layout.create_cell("unit_fill_pattern")
+    index = layout.layer(*FILL)
+    outside = pya.Box(6000, 10000, 16000, 11000)
+    inside = pya.Box(6000, 70000, 16000, 71000)
+    for shape in (outside, inside):
+        pattern.shapes(index).insert(shape)
+    top.insert(pya.CellInstArray(pattern.cell_index(), pya.Trans()))
+    layout.write(str(path))
+
+    out, report = run(tmp_path, monkeypatch, 2950 / 4900, tile=(0, 1),
+                      extent_um=[5, 5, 75, 85])
+    assert (region(out, FILL) ^ pya.Region(outside)).is_empty()
+    assert (region(out, DRAWN) ^ region(path, DRAWN)).is_empty()
+    assert report["layers"][0]["windows"][0]["enough"] is True
