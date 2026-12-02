@@ -121,7 +121,8 @@ endmodule
     sdf.write_text('''(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit")
 (DIVIDER /) (TIMESCALE 1ns)
 (CELL (CELLTYPE "unit") (INSTANCE) (DELAY (ABSOLUTE
-(INTERCONNECT clock_port clock_input/A (0.1:0.1:0.1))))))
+(INTERCONNECT clock_port clock_input/A (0.1:0.1:0.1)))))
+(CELL (CELLTYPE "boundary") (INSTANCE clock_input)))
 ''')
     sdc = project / 'clock.sdc'
     sdc.write_text(f'set_units -time ns\ncreate_clock -period {period} [get_ports clock_port]\n')
