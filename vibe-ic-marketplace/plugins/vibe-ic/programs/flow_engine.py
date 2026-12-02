@@ -453,6 +453,16 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
             or not plan or plan[-1] != "OpenROAD.STAPostPNR"):
         return False
     names = [call.get("name") for call in calls]
+    # A window resumed at this row records its State preparation (restore, floorplan
+    # sizing) ahead of the row's own calls. Only complete runs of tools outside the
+    # plan may come before the plan's first call.
+    first = names.index(plan[0]) if plan[0] in names else None
+    if first is None or any(
+            call.get("ran") is not True or type(call.get("exit_code")) is not int
+            or call["exit_code"] != 0 or call.get("status") != "PASS" or call.get("name") in plan
+            for call in calls[:first]):
+        return False
+    calls, names = calls[first:], names[first:]
     repeat = tool.get("repeat_while_changed", {})
     if repeat:
         block = repeat["steps"]

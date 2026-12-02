@@ -1465,6 +1465,37 @@ def test_routed_activity_requires_adopted_route_state(tmp_path, control):
     assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
 
 
+@pytest.mark.parametrize("prefix", ["preparation", "unconfigured", "failed", "plan_step", "after_start"])
+def test_routed_activity_accepts_resumed_window_preparation(tmp_path, prefix):
+    # A window resumed at the repair row records its State preparation ahead of the row's plan.
+    producer = tmp_path / "steps/post_route_timing_repair"
+    netlist = tmp_path / "routed.v"
+    netlist.write_text("module mark; endmodule\n")
+    state = {"nl": str(netlist)}
+    digest = engine.power_netlist_sha256(tmp_path, state)
+    tool = {"steps": ["Vibeic.PostRouteSizing", "OpenROAD.STAPostPNR"]}
+
+    def call(name, **changes):
+        return {"name": name, "ran": True, "exit_code": 0, "status": "PASS", **changes}
+
+    preparation = [call(name) for name in ("Yosys.JsonHeader", "Yosys.Synthesis",
+                                           "OpenROAD.ReportDesignArea", "KLayout.SealRing (PDK footprint)")]
+    if prefix == "unconfigured":
+        preparation.append({"name": "Native configuration", "ran": False, "exit_code": None,
+                            "status": "NOT_MEASURED"})
+    if prefix == "failed":
+        preparation[2].update(exit_code=1, status="FAIL")
+    if prefix == "plan_step":
+        preparation.append(call("OpenROAD.STAPostPNR"))
+    calls = [*preparation, *(call(name) for name in tool["steps"])]
+    if prefix == "after_start":
+        calls = [calls[4], *preparation, *calls[5:]]
+    engine.write_json(producer / "state_out.json", state)
+    engine.write_json(producer / "result.json", {"tool_exit_code": 0, "status": "PASS",
+        "power_netlist_sha256": digest, "native_steps": calls})
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (prefix == "preparation")
+
+
 @pytest.mark.parametrize("override", [None, {"*_tt": ["custom-pad.lib"]}, {}])
 def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, override):
     from types import ModuleType, SimpleNamespace
