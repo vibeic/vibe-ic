@@ -32,7 +32,8 @@ high_cell hi(.clk(clk),.y(result[5]));
 endmodule
 """)
     sdf = project/'timing.sdf'
-    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER /) (TIMESCALE 1ns)\n(CELL (CELLTYPE "chip") (INSTANCE)\n(DELAY (ABSOLUTE (INTERCONNECT clk lo/clk (0.1:0.1:0.1))\n(INTERCONNECT clk hi/clk (0.1:0.1:0.1))))))\n')
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER /) (TIMESCALE 1ns)\n(CELL (CELLTYPE "chip") (INSTANCE)\n(DELAY (ABSOLUTE (INTERCONNECT clk lo/clk (0.1:0.1:0.1))\n(INTERCONNECT clk hi/clk (0.1:0.1:0.1)))))\n'
+        '(CELL (CELLTYPE "low_cell") (INSTANCE lo))\n(CELL (CELLTYPE "high_cell") (INSTANCE hi)))\n')
     sdc = project/'timing.sdc'
     sdc.write_text('set_units -time ns\ncreate_clock -period 24 [get_ports clk]\n' +
         ('set_output_delay 4 -clock clk [get_ports {result[4]}]\n'

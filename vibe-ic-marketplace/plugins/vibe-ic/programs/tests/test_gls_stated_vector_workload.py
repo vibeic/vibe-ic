@@ -87,7 +87,8 @@ endmodule
                         for i in range(8))
         sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "register_unit") '
                        '(DIVIDER /) (TIMESCALE 1ns) '
-                       '(CELL (CELLTYPE "register_unit") (INSTANCE) (DELAY (ABSOLUTE ' + paths + '))))\n')
+                       '(CELL (CELLTYPE "register_unit") (INSTANCE) (DELAY (ABSOLUTE ' + paths + ')))'
+                       '(CELL (CELLTYPE "input_cell") (INSTANCE input_boundary)))\n')
         sdfs[corner] = str(sdf)
     bench = project / 'tb_complete.py'
     bench.write_text('''import random

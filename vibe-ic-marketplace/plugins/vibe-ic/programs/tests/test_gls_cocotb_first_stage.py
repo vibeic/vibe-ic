@@ -39,7 +39,8 @@ def test_cocotb_bench_receives_the_first_stage_list(tmp_path, monkeypatch, bound
                        " dff s1 (.CLK(clk), .D(a), .Q(q1));\n dff s2 (.CLK(clk), .D(q1), .Q(y));\n"
                        + reader + "endmodule\n")
     sdf = project / "timing.sdf"
-    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns))\n')
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns)\n'
+                   + ''.join(f'(CELL (CELLTYPE "dff") (INSTANCE {name}))\n' for name in ("s1", "s2", "other")) + ')\n')
     bench = project / "tb_unit.py"
     bench.write_text("import cocotb\n@cocotb.test()\nasync def check(dut):\n    pass\n")
     makefiles = []

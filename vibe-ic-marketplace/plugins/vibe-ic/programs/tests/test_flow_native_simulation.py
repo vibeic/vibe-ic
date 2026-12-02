@@ -317,7 +317,10 @@ def test_cocotb_gls_drives_declared_inputs_through_native_interconnect(tmp_path,
         '(DIVIDER /) (TIMESCALE 1ns)\n'
         '(CELL (CELLTYPE "' + top + '") (INSTANCE) (DELAY (ABSOLUTE\n'
         '(INTERCONNECT pad_clk clock_input/PAD (0.1:0.1:0.1))\n'
-        '(INTERCONNECT pad_data data_input/PAD (0.1:0.1:0.1))))))\n')
+        '(INTERCONNECT pad_data data_input/PAD (0.1:0.1:0.1)))))\n'
+        '(CELL (CELLTYPE "input_pad") (INSTANCE clock_input))\n'
+        '(CELL (CELLTYPE "input_pad") (INSTANCE data_input))\n'
+        '(CELL (CELLTYPE "output_pad") (INSTANCE result_output)))\n')
     sdc = project / "clock.sdc"
     sdc.write_text("set_units -time ns\ncreate_clock -period 25.9 [get_ports pad_clk]\n")
     bench = project / "tb_boundary.py"

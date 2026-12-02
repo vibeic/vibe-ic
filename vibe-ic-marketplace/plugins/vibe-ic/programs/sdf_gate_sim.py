@@ -3078,6 +3078,71 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
         raise ValueError(f"No current producer for {path}: {exc}") from exc
 
 
+_SDF_CELL_HEAD_RE = re.compile(
+    r'\(\s*CELL\s*\(\s*CELLTYPE\s+"([^"]+)"\s*\)\s*\(\s*INSTANCE\b([^()]*)\)', re.S)
+_SPECIFY_TIMING_RE = re.compile(r"\bspecify\b(?:(?!\bendspecify\b).)*?(?:[=*]>|\$[a-z]+\s*\()", re.S)
+
+
+def timed_cell_types(models: Dict[str, str]) -> set:
+    """Model names that carry SDF-annotatable timing. PURE.
+
+    A module is timed when its own specify block declares a path or a timing
+    check, or when it instantiates a timed module (a PDK size wrapper around
+    its base cell). Fill, tap, decap and black-box models are not timed.
+    """
+    bodies: Dict[str, List[str]] = {}
+    for text in models.values():
+        for match in _MODULE_BODY_RE.finditer(strip_comments(text)):
+            if match.group(1) == "module":
+                bodies.setdefault(match.group(2), []).append(match.group(3))
+    timed = {name for name, texts in bodies.items() if any(_SPECIFY_TIMING_RE.search(t) for t in texts)}
+    children = {name: {master for t in texts for master, _ in _instances(t).values()}
+                for name, texts in bodies.items()}
+    grew = True
+    while grew:
+        grew = False
+        for name, masters in children.items():
+            if name not in timed and masters & timed:
+                timed.add(name)
+                grew = True
+    return timed
+
+
+def timed_top_instances(netlist_text: str, top: str, models: Dict[str, str]) -> Dict[str, str]:
+    """Top-level instances of `top` whose model is timed, name -> model. PURE.
+
+    Only top-level instances of the netlist the SDF was written for are
+    listed; escaped names are compared without their backslashes.
+    """
+    module = next((m for m in _MODULE_BODY_RE.finditer(strip_comments(netlist_text))
+                   if m.group(1) == "module" and m.group(2) == top), None)
+    if module is None:
+        raise ValueError(f"SDF cell coverage: the netlist has no module {top!r}")
+    timed = timed_cell_types(models)
+    return {name.replace("\\", "").strip(): master
+            for name, (master, _) in _instances(module.group(3)).items() if master in timed}
+
+
+def sdf_cell_coverage(sdf_text: str, instances: Dict[str, str]) -> Dict[str, object]:
+    """Which timed instances (timed_top_instances) have no SDF CELL record. PURE.
+
+    An instance of a timed model that no CELL record names keeps the model's
+    declared delays and limits (often 0) in simulation, which reads as
+    "annotated, no violation". A wildcard INSTANCE covers its CELLTYPE.
+    """
+    named, wildcard = set(), set()
+    for celltype, instance in _SDF_CELL_HEAD_RE.findall(sdf_text or ""):
+        instance = instance.strip()
+        if instance == "*":
+            wildcard.add(celltype)
+        elif instance:
+            named.add(instance.replace("\\", ""))
+    missing = sorted(name for name, master in instances.items()
+                     if name not in named and master not in wildcard)
+    return {"timed_instances": len(instances), "covered": len(instances) - len(missing),
+            "missing": len(missing), "missing_instances": [f"{name} ({instances[name]})" for name in missing[:20]]}
+
+
 def prepare_sdf_annotation(path, output, models, *, top, cells, corner, mtm=None,
                            source=None, fill_first=False, project=None, netlist=None):
     """Return the annotation deck and any GF180 timing checks to reconcile."""

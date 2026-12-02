@@ -71,8 +71,9 @@ module pad_out(input A,inout PAD);assign PAD=A;endmodule
     sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER /) (TIMESCALE 1ns)\n'
                    '(CELL (CELLTYPE "chip") (INSTANCE) (DELAY (ABSOLUTE '
                    '(INTERCONNECT chip_clock clock_pad/PAD (0.1:0.1:0.1)))))\n'
-                   '(CELL (CELLTYPE "pad_in") (INSTANCE clock_pad) '
-                   '(DELAY (ABSOLUTE (IOPATH PAD Y (0:0:0) (0:0:0))))))\n')
+                   + ''.join(f'(CELL (CELLTYPE "pad_in") (INSTANCE {pad}) '
+                             '(DELAY (ABSOLUTE (IOPATH PAD Y (0:0:0) (0:0:0)))))\n'
+                             for pad in ('clock_pad', 'reset_pad', 'serial_pad')) + ')\n')
     if unobserved_output:
         sdf.write_text(sdf.read_text().replace(
             '(INTERCONNECT chip_clock clock_pad/PAD (0.1:0.1:0.1))',
