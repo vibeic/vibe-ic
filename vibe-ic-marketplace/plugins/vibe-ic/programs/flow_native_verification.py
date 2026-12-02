@@ -1562,7 +1562,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             model_text = "\n".join(model_sources.values())
     split_corners, unreadable_sdfs, required_timing_checks, sdf_cell_coverage = {}, {}, {}, {}
     if arm.owns_timing:
-        bound_sdfs = {}
+        bound_sdfs, timed_instances = {}, None
         for corner, path in sdfs.items():
             bound_sdfs[corner] = path
             try:
@@ -1574,8 +1574,9 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(bound.read_text()))
                 # Every timed instance needs its own CELL record; a missing one silently keeps the
                 # model's declared delays and limits.
-                coverage = native.sdf_cell_coverage(Path(path).read_text(), Path(netlist).read_text(),
-                                                    top, model_sources)
+                if timed_instances is None:
+                    timed_instances = native.timed_top_instances(Path(netlist).read_text(), top, model_sources)
+                coverage = native.sdf_cell_coverage(Path(path).read_text(), timed_instances)
                 sdf_cell_coverage[corner] = coverage
                 if coverage["missing"]:
                     raise ValueError(f"SDF_CELL_RECORDS_MISSING: {coverage['missing']} of "

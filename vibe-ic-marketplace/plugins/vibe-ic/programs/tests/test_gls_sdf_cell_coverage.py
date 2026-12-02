@@ -20,6 +20,18 @@ module cell__fill_1 ();
 endmodule
 module cell__tap_1 (input VPWR);
 endmodule
+module cell__nand2_1 (input A, input B, output Y);
+  assign Y = ~(A & B);
+  specify
+    (A, B *> Y) = (0, 0);
+  endspecify
+endmodule
+module cell__const_1 (output HI);
+  assign HI = 1'b1;
+  specify
+    specparam tpd = 0;
+  endspecify
+endmodule
 """}
 
 NETLIST = r"""
@@ -39,43 +51,56 @@ def cell(name, celltype="cell__dff_1"):
             " (TIMINGCHECK (SETUPHOLD (posedge D) (posedge CLK) (0.3:0.3:0.3) (-0.1:-0.1:-0.1))))\n")
 
 
+def coverage(text, top="chip"):
+    return native.sdf_cell_coverage(text, native.timed_top_instances(NETLIST, top, MODELS))
+
+
 def sdf(*cells):
     return '(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (DIVIDER /)\n(CELL (CELLTYPE "chip") (INSTANCE ))\n' \
         + "".join(cells) + ")\n"
 
 
 def test_wrapper_of_a_timed_base_cell_is_timed_and_physical_cells_are_not():
-    assert native.timed_cell_types(MODELS) == {"cell__dff", "cell__dff_1"}
+    assert native.timed_cell_types(MODELS) == {"cell__dff", "cell__dff_1", "cell__nand2_1"}
+
+
+def test_a_full_connection_path_is_timed_and_a_specparam_alone_is_not():
+    timed = native.timed_cell_types(MODELS)
+    assert "cell__nand2_1" in timed and "cell__const_1" not in timed
 
 
 def test_every_timed_instance_named_is_covered():
-    got = native.sdf_cell_coverage(sdf(cell("_101_"), cell(r"u_core\.r\[3\]")), NETLIST, "chip", MODELS)
+    got = coverage(sdf(cell("_101_"), cell(r"u_core\.r\[3\]")))
     assert got == {"timed_instances": 2, "covered": 2, "missing": 0, "missing_instances": []}
 
 
 def test_a_missing_cell_record_is_named():
-    got = native.sdf_cell_coverage(sdf(cell(r"u_core\.r\[3\]")), NETLIST, "chip", MODELS)
+    got = coverage(sdf(cell(r"u_core\.r\[3\]")))
     assert got["missing"] == 1 and got["missing_instances"] == ["_101_ (cell__dff_1)"]
 
 
 def test_an_empty_sdf_covers_nothing():
-    got = native.sdf_cell_coverage("", NETLIST, "chip", MODELS)
+    got = coverage("")
     assert got["missing"] == 2 and got["covered"] == 0
 
 
 def test_a_wildcard_instance_covers_its_cell_type():
-    got = native.sdf_cell_coverage(sdf(cell("*")), NETLIST, "chip", MODELS)
+    got = coverage(sdf(cell("*")))
     assert got["missing"] == 0
 
 
 def test_a_record_for_another_cell_type_or_name_does_not_cover():
-    got = native.sdf_cell_coverage(sdf(cell("_999_"), cell("*", "cell__other_1")), NETLIST, "chip", MODELS)
+    got = coverage(sdf(cell("_999_"), cell("*", "cell__other_1")))
     assert got["missing"] == 2
+
+
+def test_only_timed_top_level_instances_are_listed():
+    assert native.timed_top_instances(NETLIST, "chip", MODELS) == {"_101_": "cell__dff_1", "u_core.r[3]": "cell__dff_1"}
 
 
 def test_netlist_without_the_top_module_is_refused():
     with pytest.raises(ValueError, match="no module 'other'"):
-        native.sdf_cell_coverage(sdf(cell("_101_")), NETLIST, "other", MODELS)
+        coverage(sdf(cell("_101_")), top="other")
 
 
 def test_the_gate_names_missing_records_as_a_refusal():
