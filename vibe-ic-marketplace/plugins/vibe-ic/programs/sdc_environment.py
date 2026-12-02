@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Design-declared input transitions."""
+"""Native SDC input drive and design-declared input transitions."""
 
 from __future__ import annotations
 import math
@@ -39,3 +39,195 @@ def _design_input_transition(project: Path) -> Optional[Tuple[str, str]]:
                 if math.isfinite(number) and number > 0:
                     return f"{number:g}", f"{_DESIGN_TIER}{path}:{lineno}"
     return None
+
+
+def _input_delay_coverage(text):
+    """Read the edge/side and reference of each port delay from OpenSTA write_sdc."""
+    from glitch_noise import _plain
+
+    coverage = {}
+    for line in text.splitlines():
+        row = re.fullmatch(r"set_input_delay \S+(.*?) -add_delay (.*?)"
+                           r"\[get_ports \{([^}]+)\}\]", line)
+        if row is None:
+            continue
+        options, reference_pin, port = row.groups()
+        # OpenSTA compresses equal values into one record. Expand its flags
+        # before comparing coverage so different delay values don't matter.
+        flags = re.search(r"( -rise| -fall)?( -min| -max)?$", options)
+        edge, side = flags.groups()
+        reference = (options[:flags.start()], reference_pin)
+        slots = coverage.setdefault(_plain(port), set())
+        slots.update((reference, e, m)
+                     for e in ((edge,) if edge else (" -rise", " -fall"))
+                     for m in ((side,) if side else (" -min", " -max")))
+    return coverage
+
+
+def _input_false_paths(text):
+    """Read port-wide false paths from OpenSTA write_sdc, including port lists."""
+    from glitch_noise import _plain
+
+    port = r"\[get_ports \{[^}]+\}\]"
+    paths = set()
+    for line in re.sub(r"\\\n\s*", " ", text).splitlines():
+        match = re.fullmatch(
+            rf"set_false_path(?: -(setup|hold))? -(rise_|fall_)?from "
+            rf"({port}|\[list {port}(?: {port})*\])(?: -comment \{{[^}}]*\}})?", line)
+        if match is None:
+            continue
+        check, edge, ports = match.groups()
+        edges = {"rise_": (" -rise",), "fall_": (" -fall",)}.get(edge, (" -rise", " -fall"))
+        sides = {"setup": (" -max",), "hold": (" -min",)}.get(check, (" -min", " -max"))
+        paths.update((_plain(name), e, side) for name in re.findall(r"\{([^}]+)\}", ports)
+                     for e in edges for side in sides)
+    return paths
+
+
+def _declared_input_timing(sdc, config, directory, commands, link):
+    """Resolve the configured PnR constraints on a fresh OpenSTA link."""
+    from librelane.common import TclUtils
+    from librelane.steps.tclstep import TclStep
+
+    source = config.get("PNR_SDC_FILE") or config.get("FALLBACK_SDC")
+    if not source or not Path(source).is_file() or Path(source).samefile(sdc):
+        return ""
+    script = directory / "declared_input_delays.tcl"
+    resolved = directory / "declared_input_delays.sdc"
+    quote = TclUtils.escape
+    settings = [f"set ::env({key}) {quote(TclStep.value_to_tcl(value))}"
+                for key, value in config.items() if value is not None and key.isidentifier()]
+    script.write_text("\n".join([
+        *link, *settings,
+        f"if {{[catch {{read_sdc {quote(str(source))}}} message]}} {{puts stderr $message; exit 1}}",
+        f"write_sdc -no_timestamp {quote(str(resolved))}",
+        "exit",
+    ]) + "\n")
+    process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
+    if (process is None or process.returncode or not resolved.is_file()
+            or re.search(r"^(?:Error(?: \d+)?|Warning (?:347|366)):",
+                         f"{process.stdout}\n{process.stderr}", re.M)):
+        return ""
+    return resolved.read_text()
+
+
+def complete_input_drivers(state, config, toolbox, directory, commands):
+    """Supply LibreLane's port drivers to the shared post-route SI SDC."""
+    from librelane.state import DesignFormat
+    from flow_chip_inputs import _tcl_word
+    from glitch_noise import _plain, resolved_sdc_drivers
+    from librelane_prelayout import check_setup_sections
+
+    sdc = state.get(DesignFormat.SDC)
+    netlist = state.get(DesignFormat.NETLIST)
+    if not sdc or not netlist or not Path(sdc).is_file() or not Path(netlist).is_file():
+        raise ValueError("Signal integrity needs a routed netlist and its SDC to resolve input driving cells")
+    original = Path(sdc).read_text()
+    if not original.strip():
+        raise ValueError("The routed SDC is empty")
+    corner = config["DEFAULT_CORNER"]
+    _, libs, _, _ = toolbox.get_timing_files_categorized(config, corner)
+    if not libs:
+        raise ValueError(f"No timing libraries for input drivers at {corner}")
+    pad_libs = {str(path) for paths in (config.get("PAD_LIBS") or {}).values() for path in paths}
+    resolved = directory / "input_driver_resolved.sdc"
+    script = directory / "input_drivers.tcl"
+    link = [*(f"read_liberty {_tcl_word(path)}" for path in libs),
+            f"read_verilog {_tcl_word(netlist)}",
+            f"if {{![link_design {_tcl_word(config['DESIGN_NAME'])}]}} {{exit 1}}"]
+    lines = [
+        *link,
+        f"if {{[catch {{read_sdc {_tcl_word(sdc)}}} message]}} {{puts stderr $message; exit 1}}",
+        f"set pad_libs [list {' '.join(_tcl_word(path) for path in sorted(pad_libs))}]",
+        "foreach port [all_inputs] {",
+        "  set direct 0",
+        "  set padded 0",
+        "  set net [[[sta::get_port_pin $port] term] net]",
+        "  if {$net ne \"NULL\" && $net ne \"\"} {",
+        "    foreach pin [get_pins -of_objects $net] {",
+        "      if {[$pin is_top_level_port] || [get_property $pin direction] ni {input bidirect}} {continue}",
+        "      set lib_pin [$pin liberty_port]",
+        '      if {$lib_pin ne "NULL" && $lib_pin ne "" && '
+        '[get_property [get_property [get_property $lib_pin lib_cell] library] filename] in $pad_libs} {',
+        "        set padded 1",
+        "      } else {set direct 1}",
+        "    }",
+        "  }",
+        '  if {!$padded || $direct} {puts "INPUT_DRIVER_PORT [get_full_name $port]"}',
+        "}",
+        'puts "check_setup -no_input_delay -verbose"',
+        "check_setup -no_input_delay -verbose",
+        f"write_sdc -no_timestamp {_tcl_word(resolved)}",
+        'puts "INPUT_DRIVER_PORTS_COMPLETE"',
+        "exit",
+    ]
+    script.write_text("\n".join(lines) + "\n")
+    process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
+    diagnostics = f"{process.stdout}\n{process.stderr}" if process is not None else ""
+    if (process is None or process.returncode or not resolved.is_file()
+            or "INPUT_DRIVER_PORTS_COMPLETE" not in process.stdout.splitlines()
+            or re.search(r"^Error(?: \d+)?:", diagnostics, re.M)):
+        raise ValueError("OpenSTA could not resolve the routed SDC input drivers")
+    if re.search(r"^Warning 347: .*current_design for other than top cell", diagnostics, re.M):
+        raise ValueError("OpenSTA reported that the routed SDC names a different top design")
+    if re.search(r"^Warning 366: .*port '.*' not found\.$", diagnostics, re.M):
+        # Keep the original SDC available for native timing and noise results.
+        return sdc
+    sections = check_setup_sections(process.stdout)
+    if sections is None or any(count != len(names) for _, count, names in sections):
+        return sdc
+    missing_timing = {_plain(name) for kind, _, names in sections
+                      if kind == "no_input_delay" for name in names}
+    applied = resolved.read_text()
+    drivers = resolved_sdc_drivers(applied)
+    applied_delays = _input_delay_coverage(applied)
+    declared_delays = None
+    retained_exceptions = set()
+    clock_ports = config.get("CLOCK_PORT") or []
+    if isinstance(clock_ports, str):
+        clock_ports = [clock_ports]
+    additions = []
+    for port in re.findall(r"^INPUT_DRIVER_PORT (.+)$", process.stdout, re.M):
+        name = _plain(port)
+        entry = drivers.get(name, {})
+        if entry.get("cell") or any(value != 0 for value in entry.get("ohm", {}).values()):
+            continue
+        # Preserve the native unresolved noise case if a driver alone would
+        # leave this port without the timing OpenSTA expects.
+        if name in missing_timing:
+            continue
+        setting = config.get("SYNTH_DRIVING_CELL")
+        if port in clock_ports:
+            setting = config.get("SYNTH_CLK_DRIVING_CELL") or setting
+        if not setting:
+            continue
+        if declared_delays is None:
+            try:
+                declared = _declared_input_timing(sdc, config, directory, commands, link)
+            except OSError:
+                declared = ""
+            declared_delays = _input_delay_coverage(declared)
+            retained_exceptions = _input_false_paths(declared) & _input_false_paths(applied)
+        required = declared_delays.get(name)
+        actual = applied_delays.get(name, set())
+        if required:
+            if not required <= actual:
+                continue
+            # Include edges with no delay at all. A missing slot needs a
+            # port-wide exception in both OpenSTA readbacks.
+            references = {reference for reference, _, _ in required}
+            missing = {(reference, edge, side) for reference in references
+                       for edge in (" -rise", " -fall") for side in (" -min", " -max")} - required
+            if any((name, edge, side) not in retained_exceptions for _, edge, side in missing):
+                continue
+        elif port not in clock_ports or actual:
+            continue
+        cell, _, pin = str(setting).partition("/")
+        output = f" -pin {_tcl_word(pin)}" if pin else ""
+        additions.append(f"set_driving_cell -lib_cell {_tcl_word(cell)}{output} [get_ports {{{port}}}]")
+    if not additions:
+        return sdc
+    completed = directory / "signal_integrity.sdc"
+    completed.write_text(original + "\n# LibreLane default driving cells\n"
+                         + "\n".join(additions) + "\n")
+    return str(completed)
