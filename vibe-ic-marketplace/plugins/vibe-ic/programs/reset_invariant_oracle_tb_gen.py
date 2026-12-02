@@ -676,6 +676,8 @@ def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
             before = (before[:launch.start()] + f"    @(posedge {clock});\n"
                       + f"    {reset} <= {active};\n" + launch['hold']
                       + f"\n    {reset} <= {inactive};\n" + before[launch.end():])
+            before = re.sub(rf"(?m)^  reg {re.escape(reset)} = [01];$",
+                            f"  reg {reset} = {inactive[-1]};", before, count=1)
         # The assertion already launches at a rising edge. Release on the next
         # rising edge through the same input bridge, so the pulse spans one cycle.
         # The output still belongs to the clock edge that captured asserted reset.

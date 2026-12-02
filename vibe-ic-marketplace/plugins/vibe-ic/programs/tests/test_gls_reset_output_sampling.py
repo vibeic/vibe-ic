@@ -1,10 +1,11 @@
+import re
 import shutil
 import subprocess
 
 import pytest
 
 from reset_invariant_oracle_tb_gen import emit_case_oracle_from_ports
-from sdf_gate_sim import bind_bench_output_samples
+from sdf_gate_sim import bench_input_delays, bind_bench_output_samples, bridge_bench_inputs
 
 CLOCKS = {'clocks_s': {'clk': 14e-9}, 'unit_s': 1e-9}
 SDC = '''set_output_delay 2.8 -clock core [get_ports {cyc}]
@@ -61,16 +62,36 @@ def test_reset_glitch_startup_launches_then_keeps_all_reset_captures(reset, acti
     original = emit_case_oracle_from_ports(
         {'name': 'reset_glitch', 'stimulus': 'reset glitch must not cause a fetch race'},
         'chip', [('clk', ''), (reset, '')], [('cyc', '')], [])
-    sdc = ('create_clock -name core -period 14 [get_ports {clk}]\n'
-           f'set_input_delay 2.8 -clock core [get_ports {{{reset}}}]\n' + SDC)
-    text, _ = bind(original, sdc)
-    assert (f"@(posedge clk);\n    {reset} <= 1'b{active};\n"
-            f"    repeat (4) @(posedge clk);\n    {reset} <= 1'b{inactive};") in text
+    clocks = {'clocks_s': {'clk': 1e-8}, 'unit_s': 1e-9}
+    sdc = ('create_clock -name core -period 10 [get_ports {clk}]\n'
+           f'set_input_delay 2 -clock core [get_ports {{{reset}}}]\n'
+           'set_output_delay 2 -clock core [get_ports {cyc}]\n')
+    text, _ = bind_bench_output_samples(original, 'u_dut', clocks, sdc, producer_text=original)
+    chip = f"module chip(input clk, input {reset}, output cyc); endmodule"
+    bridged, bridges = bridge_bench_inputs(
+        text, 'chip', 'u_dut', {reset: 1}, chip, bench_input_delays(text, clocks, sdc))
+    startup = re.search(
+        rf"@\(posedge clk\);\n    {reset} <= 1'b{active};\n"
+        rf"    repeat \((\d+)\) @\(posedge clk\);\n    {reset} <= 1'b{inactive};",
+        bridged)
+    captures = int(startup[1])
+    initial = re.search(rf"\breg {reset} = ([01]);", bridged)[1]
+    half_period = int(re.search(r'always #(\d+) clk = ~clk;', bridged)[1])
+    delay = int(re.search(rf'assign #\((\d+)\) {bridges[reset]} = {reset};', bridged)[1])
+    assert 0 < delay < half_period
+    first_clock = half_period
+    period = 2 * half_period
+    asserted_at = first_clock + delay
+    released_at = first_clock + captures * period + delay
+    asserted_edges = [
+        edge for edge in range(first_clock, released_at, period)
+        if asserted_at <= edge or initial == active
+    ]
+    assert asserted_edges == [15, 25, 35, 45]
     assert text.count("=== 1'b1") == original.count("=== 1'b1")
     assert text.count("=== 1'bx") == original.count("=== 1'bx")
-    assert '#11.2;' in text
-    assert 'always #5 clk = ~clk;' in text
-    assert bind(text, producer=original, sdc=sdc) == (text, {})
+    assert '#8;' in text
+    assert bind_bench_output_samples(text, 'u_dut', clocks, sdc, producer_text=original) == (text, {})
 
 
 def test_unsupported_output_constraints_and_unowned_benches_are_unchanged():
