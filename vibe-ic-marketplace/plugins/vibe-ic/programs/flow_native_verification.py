@@ -1560,7 +1560,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             signal_netlist, signal_text = Path(simulated), text
             model_sources = {path: Path(path).read_text() for path in closure["files"]}
             model_text = "\n".join(model_sources.values())
-    split_corners, unreadable_sdfs, required_timing_checks = {}, {}, {}
+    split_corners, unreadable_sdfs, required_timing_checks, sdf_cell_coverage = {}, {}, {}, {}
     if arm.owns_timing:
         bound_sdfs = {}
         for corner, path in sdfs.items():
@@ -1572,6 +1572,15 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     project=project, netlist=netlist)
                 bound_sdfs[corner] = str(bound)
                 required_timing_checks[corner] = bool(_TIMING_CHECK_LIMIT.search(bound.read_text()))
+                # Every timed instance needs its own CELL record; a missing one silently keeps the
+                # model's declared delays and limits.
+                coverage = native.sdf_cell_coverage(Path(path).read_text(), Path(netlist).read_text(),
+                                                    top, model_sources)
+                sdf_cell_coverage[corner] = coverage
+                if coverage["missing"]:
+                    raise ValueError(f"SDF_CELL_RECORDS_MISSING: {coverage['missing']} of "
+                                     f"{coverage['timed_instances']} timed instance(s) have no CELL record in "
+                                     f"{path}: {', '.join(coverage['missing_instances'])}")
                 if split_inventory:
                     split_corners[corner] = split_inventory
             except (OSError, ValueError) as exc:
@@ -2377,6 +2386,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     summary.write_text(json.dumps({"runs": rows, "cell_models": closure,
         "macro_instances_simulated_from_their_own_netlist": macro_instances,
         "physical_only_types_omitted": physical,
+        "sdf_cell_coverage": sdf_cell_coverage,
         "selected_corners": selected, "unmeasured_corners": unmeasured,
         "discovery_left_out": list(map(str, left_out)),
         "suite_fully_launched": not incomplete, "stop_on_failure": stop_on_failure,
