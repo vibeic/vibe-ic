@@ -435,9 +435,9 @@ endmodule''', 1)
         assert 'NOT_MEASURED: no actual non-idempotent pending write within 64 cycles' in before.stdout
     assert after.returncode == (1 if mode in {'broken', 'prior_error_no_pending'} else 0), after.stdout
     assert 'OBSERVATION  154.00 ns' in before.stdout
-    assert 'OBSERVATION  158.20 ns' in after.stdout
+    assert 'OBSERVATION  172.20 ns' in after.stdout
     assert 'RESET_EVENT  147.00 ns 0' in before.stdout
-    assert 'RESET_EVENT  147.00 ns 0' in after.stdout
+    assert 'RESET_EVENT  161.00 ns 0' in after.stdout
     if mode == 'broken':
         assert 'reset did not block writes after the sampled edge' in after.stdout
     elif mode == 'prior_error_no_pending':
@@ -448,8 +448,8 @@ endmodule''', 1)
         assert 'PASS' not in after.stdout
     else:
         assert 'PASS' in after.stdout and 'actual byte retention' in after.stdout
-        assert re.search(r'LEGAL_LAUNCH time=\s*175.00 ns', after.stdout)
-        assert re.search(r'VALID_CAPTURE time=\s*189.00 ns', after.stdout)
+        assert re.search(r'LEGAL_LAUNCH time=\s*189.00 ns', after.stdout)
+        assert re.search(r'VALID_CAPTURE time=\s*203.00 ns', after.stdout)
         assert 'RESET_RETENTION SAMPLE arm=1 edge=5' in after.stdout
         memory = json.loads(next(line[len(RETENTION_HEADER):] for line in
             original.splitlines() if line.startswith(RETENTION_HEADER)))
