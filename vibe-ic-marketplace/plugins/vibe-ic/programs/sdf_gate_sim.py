@@ -2980,10 +2980,30 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
         return f"Cannot reconcile the prepared GF180 SDF: {exc}.", None
 
 
+#: vibeic/iverilog: a signed SETUPHOLD/RECREM whose two complete SDF limits do not sum above the time precision has
+#: no delayed-signal solution, so the simulator evaluates its negative limit as 0 and keeps the other limit
+#: (IEEE 1364-2005 15.5.1). It names the check, both SDF values and the limit set to 0 in one warning per check.
+_SDF_NEGATIVE_SUM_RE = re.compile(
+    r"^SDF WARNING: [^\n]+?:\d+: signed (?:SETUPHOLD|RECREM) in [^\n]+? \((?:SETUP|RECOVERY) \S+, (?:HOLD|REMOVAL) "
+    r"\S+\) does not sum above the time precision, so no delayed-signal solution exists; "
+    r"(SETUP|HOLD|RECOVERY|REMOVAL) evaluated as 0 \(IEEE 1364-2005 15\.5\.1\)$", re.M)
+
+
+def negative_sum_limits(transcript):
+    """Per kind, the signed-window limits the simulator evaluated as 0 because the window has no delayed-signal
+    solution (IEEE 1364-2005 15.5.1). PURE; empty when there is none."""
+    from collections import Counter
+
+    return dict(sorted(Counter(_SDF_NEGATIVE_SUM_RE.findall(transcript or "")).items()))
+
+
 def clamped_limit_disclosure(rows):
     """Per corner, the HOLD and RECOVERY/REMOVAL limits the simulator evaluated as 0 because the SDF value is
-    negative (Path A). Disclosure only: a check at limit 0 cannot fire, so "0 hold violations" in such a corner
-    is not hold evidence. Returns (metrics, detail); both empty when no corner has such a limit."""
+    negative (Path A), and the negative limits of signed windows without a delayed-signal solution that the
+    simulator evaluated as 0 (IEEE 1364-2005 15.5.1). Disclosure only: a check at limit 0 cannot fire, so "0 hold
+    violations" in such a corner is not hold evidence. Returns (metrics, detail); both empty when no corner has
+    such a limit."""
+    metrics, detail = {}, ""
     per_corner = {}
     for row in rows:
         kinds = (row.get("sdf_timing_reconciliation") or {}).get("zeroed_applied_by_kind") or {}
@@ -2991,14 +3011,28 @@ def clamped_limit_disclosure(rows):
             per_corner[row["corner"]] = kinds
     hold = {corner: kinds.get("HOLD", 0) for corner, kinds in per_corner.items()}
     recrem = {corner: kinds.get("RECOVERY", 0) + kinds.get("REMOVAL", 0) for corner, kinds in per_corner.items()}
-    if not any(hold.values()) and not any(recrem.values()):
-        return {}, ""
-    metrics = {"gls_hold_limits_evaluated_as_zero": sum(hold.values()),
-               "gls_recovery_removal_limits_evaluated_as_zero": sum(recrem.values())}
-    detail = (" Negative SDF limits the simulator evaluated as 0 (a check at limit 0 cannot fire; the paired "
-              "setup or recovery/removal side still checks the window, hold itself is signed off by static timing): "
-              + "; ".join(f"{corner} HOLD {hold[corner]}, RECOVERY/REMOVAL {recrem[corner]}"
-                          for corner in sorted(per_corner)) + ".")
+    if any(hold.values()) or any(recrem.values()):
+        metrics = {"gls_hold_limits_evaluated_as_zero": sum(hold.values()),
+                   "gls_recovery_removal_limits_evaluated_as_zero": sum(recrem.values())}
+        detail = (" Negative SDF limits the simulator evaluated as 0 (a check at limit 0 cannot fire; the paired "
+                  "setup or recovery/removal side still checks the window, hold itself is signed off by static "
+                  "timing): " + "; ".join(f"{corner} HOLD {hold[corner]}, RECOVERY/REMOVAL {recrem[corner]}"
+                                          for corner in sorted(per_corner)) + ".")
+    # Every bench of one corner annotates the same SDF, so the first row with such limits stands for the corner.
+    unsolved = {}
+    for row in rows:
+        kinds = row.get("sdf_negative_sum_limits_evaluated_as_zero") or {}
+        if row.get("corner") and row["corner"] not in unsolved and kinds:
+            unsolved[row["corner"]] = kinds
+    if unsolved:
+        metrics["gls_negative_sum_limits_evaluated_as_zero"] = sum(sum(kinds.values())
+                                                                   for kinds in unsolved.values())
+        detail += (" Signed SDF timing-check windows whose two limits do not sum above the time precision have no "
+                   "delayed-signal solution; as IEEE 1364-2005 15.5.1 specifies, the simulator evaluated their "
+                   "negative limit as 0 and still checks the other limit (the simulator log names each check and "
+                   "both SDF values): "
+                   + "; ".join(f"{corner} " + ", ".join(f"{kind} {count}" for kind, count in kinds.items())
+                               for corner, kinds in sorted(unsolved.items())) + ".")
     return metrics, detail
 
 
