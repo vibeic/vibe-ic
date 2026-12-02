@@ -674,6 +674,7 @@ class NativeChain:
         if not tool.get("fill_arm") and directory.name == flow_fill_bound.EXTRACTION_ROW:
             flow_fill_bound.clear(directory)
             self.fill_arm_spefs, self.fill_arm_extracted_here = None, True
+        from librelane.state import DesignFormat
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
@@ -773,9 +774,11 @@ class NativeChain:
                 detail = str(exc)
                 status = "NOT_MEASURED" if "NOT_MEASURED" in detail else "FAIL"
             if code or not ran:
-                self.state = type(self.state)(self.state, overrides={item: None for item in step.outputs
-                                                                    if entered_run or item not in step.inputs},
-                                              metrics=self.state.metrics)
+                invalid = {item: None for item in step.outputs if entered_run or item not in step.inputs}
+                if name == "Magic.StreamOut" and step.config.get("PRIMARY_GDSII_STREAMOUT_TOOL") == "klayout":
+                    # With KLayout primary, Magic writes its own GDS view only.
+                    invalid.pop(DesignFormat.GDS, None)
+                self.state = type(self.state)(self.state, overrides=invalid, metrics=self.state.metrics)
             result.metrics.update(emitted)
             if (netlist_digest and ran and code == 0
                     and netlist_digest == power_netlist_sha256(self.project, power_input_state)):

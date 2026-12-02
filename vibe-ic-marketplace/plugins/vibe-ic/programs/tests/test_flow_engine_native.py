@@ -216,6 +216,30 @@ def test_failed_inout_transform_cannot_reuse_candidate(
     assert json.loads((tmp_path / "downstream/test_candidateconsumer/state_in.json").read_text()).get("gds") == expected
 
 
+@pytest.mark.parametrize("primary", ["klayout", "magic"])
+def test_magic_streamout_failure_only_clears_views_it_can_produce(
+        tmp_path, monkeypatch, native_candidate_chain, primary):
+    from librelane.state import DesignFormat
+    from librelane.steps import Step, StepError
+    from librelane.steps.magic import StreamOut
+
+    class FailedStreamOut(StreamOut):
+        def run(self, state_in, **kwargs):
+            raise StepError("Magic cannot read the macro PR boundary")
+
+    monkeypatch.setattr(Step.factory, "get", {StreamOut.id: FailedStreamOut}.get)
+    chain = native_candidate_chain
+    chain.owner.config = chain.owner.config.copy(PRIMARY_GDSII_STREAMOUT_TOOL=primary)
+    chain.config = chain.owner.config.to_raw_dict()
+    original = chain.state[DesignFormat.GDS]
+
+    result = chain.execute(tmp_path / "streamout", {"steps": [StreamOut.id]})
+
+    assert result.native_steps[0]["status"] == "FAIL"
+    assert chain.state[DesignFormat.MAG_GDS] is None
+    assert chain.state[DesignFormat.GDS] == (original if primary == "klayout" else None)
+
+
 def test_checker_failure_preserves_actual_candidate(tmp_path, native_candidate_chain):
     import flow_engine as engine
     from librelane.state import DesignFormat, State
