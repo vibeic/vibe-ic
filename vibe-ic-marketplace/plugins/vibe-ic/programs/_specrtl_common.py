@@ -23,7 +23,6 @@ Exposed:
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import operator
 import re
@@ -469,12 +468,12 @@ _TEXT_FACTS_LIMIT = 256
 
 
 def text_fact(kind: str, text: str, args: tuple, compute):
-    """`compute()`, evaluated once per (kind, SHA-256 of `text`, args).
+    """`compute()`, evaluated once per (kind, `text`, args).
 
     For pure functions of a text: a gate-level step asks the same question of
     the same netlist once per case. The cached value is shared; callers return
     copies of anything mutable. An exception is not cached."""
-    key = (kind, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), args)
+    key = (kind, text, args)
     with _TEXT_FACTS_LOCK:
         if key in _TEXT_FACTS:
             _TEXT_FACTS.move_to_end(key)
