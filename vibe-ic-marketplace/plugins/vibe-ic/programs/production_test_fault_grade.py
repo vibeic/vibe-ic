@@ -2999,6 +2999,7 @@ def held_clock_flops(netlist_text, top, faults, logic):
     A flip-flop is frozen when it is edge-triggered (no latch, statetable or
     set/reset), every clock pin is held constant by the fault (as in
     clock_blocked_detections), and each output it has drives its net alone.
+    A held flip-flop with no output connected drives nothing and is skipped.
     A fault on a frozen flip-flop's output net, and a fault that freezes
     nothing, are left out. Any other cell keeps its simulated value.
     """
@@ -3015,7 +3016,10 @@ def held_clock_flops(netlist_text, top, faults, logic):
                     or not all((name, clock) in blocked_pins or pins.get(clock) in constant for clock in clocks)):
                 continue
             outputs = [out for out in sorted(info.get("outputs", ())) if pins.get(out)]
-            if not outputs or any(pins[out] in assigned or len(drivers.get(pins[out], [])) != 1 for out in outputs):
+            if not outputs:
+                # Drives no net (an unused spare flip-flop with a tied clock): no strobe can see its value.
+                continue
+            if any(pins[out] in assigned or len(drivers.get(pins[out], [])) != 1 for out in outputs):
                 frozen = None
                 break
             if fault_net in {pins[out] for out in outputs}:

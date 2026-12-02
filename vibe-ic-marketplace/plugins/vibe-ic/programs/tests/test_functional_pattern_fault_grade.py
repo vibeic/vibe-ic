@@ -280,6 +280,17 @@ def test_a_held_clock_freezes_exactly_the_flops_it_clocks():
     assert grader.held_clock_flops(gated, "chip", ["clk sa1"], SEQ_LOGIC) == {}
 
 
+
+def test_an_unconnected_spare_flop_on_a_tied_clock_does_not_hide_the_frozen_flops():
+    # A spare flip-flop whose clock and data are tied and whose output is unconnected is held for every
+    # fault. It drives nothing, so it must neither join a frozen set nor cancel the search for the others.
+    spare = _seq("BUF ob (.I(n), .Z(q));\n  TIEH ts (.Z(one));\n  DFF spare (.CLK(one), .D(one));")
+    assert grader.held_clock_flops(spare, "chip", ["clk sa0", "f0.CLK sa1", "f0.D sa0"], SEQ_LOGIC) == {
+        "clk sa0": [["f0", "Q"]], "f0.CLK sa1": [["f0", "Q"]]}
+    # the same spare flop with its output driving a net is still a flop the fault freezes
+    used = spare.replace(".D(one));", ".D(one), .Q(s));")
+    assert grader.held_clock_flops(used, "chip", ["clk sa0"], SEQ_LOGIC) == {"clk sa0": [["f0", "Q"], ["spare", "Q"]]}
+
 def _power_up(tmp_path, stimulus, frozen):
     tmp_path.mkdir()
     (tmp_path / "cells.v").write_text(MODELS)
