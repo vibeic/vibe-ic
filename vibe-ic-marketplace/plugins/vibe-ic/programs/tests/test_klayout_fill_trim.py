@@ -150,7 +150,7 @@ def test_trim_uses_native_extent_for_a_window_above_the_first_row(tmp_path, monk
     top = layout.create_cell("unit")
     # The stream includes geometry below and to the left of the checker extent.
     top.shapes(layout.layer(235, 4)).insert(pya.Box(-10000, -15000, 85000, 85000))
-    strap_end = 61870 if rounded_to_limit else 62000
+    strap_end = 61870 if rounded_to_limit else 61950
     top.shapes(layout.layer(*DRAWN)).insert(pya.Box(5000, 20000, 75000, strap_end))
     pattern = layout.create_cell("unit_fill_pattern")
     index = layout.layer(*FILL)
@@ -161,7 +161,7 @@ def test_trim_uses_native_extent_for_a_window_above_the_first_row(tmp_path, monk
     top.insert(pya.CellInstArray(pattern.cell_index(), pya.Trans()))
     layout.write(str(path))
 
-    measured = 0.600 if rounded_to_limit else 2950 / 4900
+    measured = 0.600 if rounded_to_limit else 0.601
     out, report = run(tmp_path, monkeypatch, measured, tile=(0, 1),
                       extent_um=[5, 5, 75, 85], density_rounding=0.0005)
     assert (region(out, FILL) ^ pya.Region(outside)).is_empty()
