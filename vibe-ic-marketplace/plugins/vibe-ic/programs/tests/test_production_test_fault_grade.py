@@ -1722,6 +1722,55 @@ def _grade_par(tmp_path, name, netlist, parallel, **options):
                         parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None, **options)
 
 
+@pytest.mark.parametrize("damage", [{"scan_chains": 1}, {"scan_chains": [PAR_CONTROLS], "test_mode": None}])
+@pytest.mark.parametrize("resolved", [False, True])
+def test_timed_parallel_grade_does_not_reread_optional_l20(tmp_path, damage, resolved):
+    import shutil
+
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    doc = tmp_path / "phase1/generated_docs/L20_TEST.json"
+    doc.parent.mkdir(parents=True)
+    # Resolve the real adapter controls before the optional document becomes unreadable.
+    doc.write_text(json.dumps({
+        "scan_chains": [PAR_CONTROLS],
+        "test_mode": {"reset": {"signal": "rst_n", "shift_value": 0}, "functional_values": {"se": 0}},
+    }))
+    parallel = (flow_atpg._parallel_scan_controls(tmp_path, {}, {}) if resolved else
+                {"controls": PAR_CONTROLS, "shift_value": 1})
+    doc.write_text(json.dumps(damage))
+    models = tmp_path / "cells.v"
+    models.write_text(PAR_MODELS.replace("assign Z = I; endmodule",
+                                         "assign Z = I; specify (I => Z) = (0, 0); endspecify endmodule"))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text(PAR_NETLIST)
+    sdf = tmp_path / "chip.sdf"
+    sdf.write_text(
+        '(DELAYFILE (SDFVERSION "3.0") (DESIGN "chip") (TIMESCALE 1ns)\n'
+        '(CELL (CELLTYPE "BUF") (INSTANCE b0)\n'
+        '(DELAY (ABSOLUTE (IOPATH I Z (0.1:0.1:0.1) (0.1:0.1:0.1)))))\n'
+        '(CELL (CELLTYPE "chip") (INSTANCE)\n'
+        ' (DELAY (ABSOLUTE (INTERCONNECT clk s0.CLK (0.1:0.1:0.1)))))\n'
+        ')'
+    )
+    patterns = tmp_path / "patterns.json"
+    patterns.write_text(json.dumps(_par_program()))
+
+    report = grader.grade(netlist, "chip", [models], patterns, tmp_path / "grade", jobs=1,
+                          logic=PAR_LOGIC, model="transition", delay_ps=4000,
+                          sdf={"path": sdf, "mtm": "TYPICAL", "project": tmp_path}, parallel_scan=parallel)
+
+    assert report["status"] == "PASS", report.get("detail")
+    assert report["sdf_errors"] == 0 and report["sdf_delays_applied"] > 0
+    assert (report["faults"], report["detected"], report["possibly_detected"], report["undetected"]) == (42, 3, 0, 39)
+    assert report["fault_coverage_pct"] == pytest.approx(100 * 3 / 42)
+    if resolved:
+        assert parallel["reset_port"] == "rst_n"
+        assert sum(report["transition_fault_class_counts"].values()) == 42
+    else:
+        assert "transition_fault_class_counts" not in report
+
+
 def test_parallel_scan_load_detects_nothing_the_serial_program_does_not(tmp_path):
     serial = _grade_par(tmp_path, "serial", PAR_NETLIST, False)
     parallel = _grade_par(tmp_path, "parallel", PAR_NETLIST, True)

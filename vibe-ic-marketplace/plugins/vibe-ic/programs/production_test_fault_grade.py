@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 from array import array
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -1729,22 +1730,30 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
-    if sta_screen is not None and model == "transition" and not gross and sdf and parallel_scan and not fresh:
-        from sdd_sta_screen import screened_faults
+    screened, class_counts, screen_applied, screen_error = [], None, False, None
+    if model == "transition" and not gross and sdf and parallel_scan and not fresh:
+        # The same classification supplies both the report and the optional OpenSTA screen.
+        reset = sta_screen["reset"] if sta_screen is not None else parallel_scan.get("reset_port")
+        if sta_screen is not None or (isinstance(reset, str) and reset):
+            try:
+                classes = transition_fault_classes(text, top, logic, native["scan_chains"],
+                    control_ports=(parallel_scan["controls"]["scan_enable"], reset))
+                class_counts = Counter(classes[site]["class"] for site in sites)
+            except (ValueError, KeyError):
+                if sta_screen is not None:
+                    raise
+        if sta_screen is not None:
+            from sdd_sta_screen import screened_faults
 
-        reset = sta_screen["reset"]
-        classes = transition_fault_classes(text, top, logic, native["scan_chains"],
-                                          control_ports=(parallel_scan["controls"]["scan_enable"], reset))
-        try:
-            screened = screened_faults(directory, sta_netlist, top, sta_screen["libraries"], native,
-                                       sites, classes, set(unmodeled), sdf, delay_ps, parallel_scan, reset)
-        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-            screened = []
-            (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {exc}\n")
-        if fault_subset is not None:
-            screened = sorted(set(screened).intersection(fault_subset))
-    else:
-        screened = []
+            try:
+                screened = screened_faults(directory, sta_netlist, top, sta_screen["libraries"], native,
+                                           sites, classes, set(unmodeled), sdf, delay_ps, parallel_scan, reset)
+                screen_applied = True
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+                screen_error = str(exc)
+                (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {exc}\n")
+            if fault_subset is not None:
+                screened = sorted(set(screened).intersection(fault_subset))
     # The per-fault fault-free run of the program only sets state the scan load would not.
     warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
     if logic and not fresh:
@@ -1792,8 +1801,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "per_fault_warm_up": {"run": warm_up and not facts.get("fresh_replay", False), "why": warm_up_why}}
     if fault_subset is not None:
         report["fault_subset"] = fault_subset
+    if class_counts is not None:
+        report["transition_fault_class_counts"] = {
+            kind: 2 * class_counts[kind] for kind in ("clock", "control", "scan_path", "data")}
     if sta_screen is not None:
         report["sta_screened_fault_ids"] = screened
+        report["sta_screen_applied"] = screen_applied
+        if screen_error is not None:
+            report["sta_screen_error"] = screen_error
     if all_hits:
         report["all_hits"] = True
     if model == "transition":
@@ -2300,6 +2315,10 @@ def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
     return process
 
 
+def transition_fault_name(sites, fault):
+    return f"{sites[fault // 2]} {('str', 'stf')[fault % 2]}"
+
+
 def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, crashes, vvp, binary):
     model, total = report["model"], report["faults"]
     unmodeled = report.get("not_modeled_sites", [])
@@ -2329,9 +2348,11 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
     if model == "transition":
         classes["not_modeled"] = []
     first_time, state_dependent = {}, []
-    suffix = ("str", "stf") if model == "transition" else ("sa0", "sa1")
+    if model == "transition":
+        report["ordered_fault_sites"] = sites
     for fault in population:
-        name = f"{sites[fault // 2]} {suffix[fault % 2]}"
+        name = (transition_fault_name(sites, fault) if model == "transition"
+                else f"{sites[fault // 2]} {('sa0', 'sa1')[fault % 2]}")
         if fault in screened:
             classes["undetected"].append(name)
             continue

@@ -12204,7 +12204,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "other",
-          "tools": "Yosys + OpenSTA timing + Python SDD grading",
+          "tools": "Yosys transition ATPG, optional OpenSTA screening and Icarus SDF fault grading. Reports fault counts and classes, STA screening and samples, pattern counts before and after selection, optimality and optional serial detections. The declared bound applies to sdd_graded_fault_coverage with its original denominator. Supplemental detections are reported separately.",
           "native_steps": [
             "SmallDelayDefectATPG",
             "SmallDelayDefectCoverageConsumer"

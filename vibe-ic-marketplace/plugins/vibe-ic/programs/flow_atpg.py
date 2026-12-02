@@ -248,7 +248,7 @@ def _parallel_scan_controls(project, state, config):
     from librelane.steps import StepException
 
     try:
-        controls, _reset = scan_intent(project)
+        controls, reset = scan_intent(project)
     except StepException:
         return None
     if not controls:
@@ -257,7 +257,7 @@ def _parallel_scan_controls(project, state, config):
         libraries = _atpg_libraries(config, state.get("nl"))
     except _LibrarySelectionError:
         libraries = ()
-    return {"controls": controls,
+    return {"controls": controls, "reset_port": reset["signal"],
             "shift_value": 1 - _capture_level(project, controls, state.get("nl"), libraries)}
 
 
