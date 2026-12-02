@@ -718,6 +718,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 unlibertied, library["verilog"],
                 Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
                 defines=defines, include_dirs=include_dirs)
+            if library["joiner_blackbox"] is None:
+                raise RuntimeError(f"no PDK Verilog model for {', '.join(unlibertied)}")
         except Exception as exc:  # noqa: BLE001 - the joiner is optional; main's plan is the fallback
             reason = f"ring tracks not measured: joiner black box failed: {type(exc).__name__}: {exc}"
 
@@ -1625,11 +1627,8 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
         key = f"PDN_CORE_{axis}_LAYER"
         if result.get(key) == native.get(f"PDN_{axis}_LAYER"):
             result.pop(key, None)
-    # A ring master no pad Liberty carries (a supply pad proved from the PDK
-    # netlist) reaches synthesis as a port-only model from the PDK Verilog
-    # (a master no model declares is left to synthesis to name).
-    # Only a track joiner this plan added can be a ring master without Liberty;
-    # its black box was made with the plan (`_ring`).
+    # A track joiner without pad Liberty reaches synthesis as a port-only
+    # model from the PDK Verilog, generated alongside the ring plan.
     blackbox = None
     if library.get("joiner_blackbox") is not None:
         blackbox = destination / "pad-blackbox.v"

@@ -103,9 +103,11 @@ def test_native_chip_places_the_inferred_ring_joiner_bond(tmp_path, native_input
         assert bterm.getFirstPinPlacementStatus() in {"PLACED", "FIRM", "FIXED", "LOCKED"}
 
 
-@pytest.mark.parametrize("alternate_connector", [False, True], ids=["stock", "alternate-connector"])
+@pytest.mark.parametrize(("alternate_connector", "absent_model"), [
+    (False, False), (True, False), (True, True),
+], ids=["stock", "alternate-connector", "absent-model"])
 def test_a_joiner_black_box_failure_falls_back_to_mains_ring(
-        tmp_path, native_inputs, monkeypatch, alternate_connector):
+        tmp_path, native_inputs, monkeypatch, alternate_connector, absent_model):
     connector = None
     if alternate_connector:
         # Model a library where the joiner is the only direct VSSA bond and a
@@ -147,11 +149,38 @@ def test_a_joiner_black_box_failure_falls_back_to_mains_ring(
     def fail(*args, **kwargs):
         raise RuntimeError("pad black-box extraction failed: test double")
 
-    monkeypatch.setattr(chip.electrical, "liberty_less_blackbox", fail)
     monkeypatch.chdir(tmp_path)
     Path(native_inputs["VERILOG_FILES"][0]).write_text(
         "module unit(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n")
-    prepared = chip.prepare(tmp_path, dict(native_inputs))
+    config = dict(native_inputs)
+    if absent_model:
+        import re
+        from flow_config import create_native_flow
+
+        flow_args = {"design_dir": str(tmp_path), "pdk_root": os.environ["PDK_ROOT"]}
+        owner = create_native_flow("Chip", config, **flow_args)
+        joiner = "sky130_ef_io__vssa_hvc_clamped_pad"
+        models = []
+        removed = 0
+        for index, source in enumerate(map(Path, owner.config["PAD_VERILOG_MODELS"])):
+            model, count = re.subn(rf"(?m)^(\s*module\s+){joiner}\b",
+                                   rf"\g<1>{joiner}_unused", source.read_text())
+            removed += count
+            models.append(str(_write(tmp_path / f"models-{index}.v", model) if count else source))
+        assert removed > 0
+        config["PAD_VERILOG_MODELS"] = models
+    else:
+        monkeypatch.setattr(chip.electrical, "liberty_less_blackbox", fail)
+    prepared = chip.prepare(tmp_path, config)
+    if absent_model:
+        from librelane.state import DesignFormat
+
+        owner = create_native_flow("Chip", prepared, **flow_args)
+        state = owner.start(frm="Yosys.JsonHeader", to="Yosys.Synthesis",
+                            _force_run_dir=str(tmp_path / "native"))
+        mapped = Path(state[DesignFormat.NETLIST]).read_text()
+        assert connector in mapped
+        assert joiner not in mapped
     report = json.loads((tmp_path / "work/flow/chip/preparation.json").read_text())
     assert not [entry for entry in report["pads"].values()
                 if entry.get("derivation", {}).get("ring_track_join")]
