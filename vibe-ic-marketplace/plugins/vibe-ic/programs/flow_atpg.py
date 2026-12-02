@@ -665,7 +665,8 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config, state=None, sta_screen=False, fault_dropping=False):
+def small_delay(project, directory, *, config, state=None, sta_screen=False, fault_dropping=False,
+                serial_supplement=False):
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
@@ -673,8 +674,11 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
     clock = (config or {}).get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
     if not source.is_file() or len(clocks) != 1:
-        return {"ran": False, "exit_code": None,
-                "detail": "Small-delay grading needs the native path-delay report and one functional clock."}
+        detail = "Small-delay grading needs the native path-delay report and one functional clock."
+        result = {"ran": False, "exit_code": None, "detail": detail}
+        if serial_supplement:
+            result["metrics"] = {"sdd_native_serial_supplement": {"status": "NOT_MEASURED", "detail": detail}}
+        return result
     fraction = document_value(project, {"metric": "sdd_margin_fraction"})
     margin = document_value(project, {"metric": "sdd_margin_ns"})
     args = SimpleNamespace(clock=clocks[0], top=config["DESIGN_NAME"], dt2_json=str(source),
@@ -705,7 +709,11 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
                                                               margin_ns=float(data.get("margin_ns") or 0),
                                                               **({"sta_screen": True} if sta_screen else {}),
-                                                              **({"fault_dropping": True} if fault_dropping else {}))
+                                                              **({"fault_dropping": True} if fault_dropping else {}),
+                                                              **({"serial_supplement": True} if serial_supplement else {}))
+    if serial_supplement:
+        native.setdefault("sdd_native_serial_supplement",
+                          {"status": "NOT_MEASURED", "detail": native_detail})
     native["sdd_native_small_delay_source"] = origin
     native_detail = f"Small-delay size {data.get('margin_ns')} ns from the {origin}. " + native_detail
     metrics.update(native)
@@ -723,7 +731,8 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
             "detail": native_detail + " " + estimate}
 
 
-def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False, fault_dropping=False):
+def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False,
+                        fault_dropping=False, serial_supplement=False):
     """Native SDD fault coverage: transition patterns generated on this implementation, written as
     the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
     delay of the disclosed margin at every transition fault site of the chip pins."""
@@ -768,7 +777,8 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     graded, steps, detail = _grade_production_set(
         expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
         model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]},
-        parallel_scan=parallel_scan, **({"sta_screen": True} if sta_screen else {}))
+        parallel_scan=parallel_scan, **({"sta_screen": True} if sta_screen else {}),
+        **({"sdd_serial_supplement": True} if serial_supplement else {}))
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
@@ -1638,7 +1648,8 @@ def _production_test_grading(project, directory, *, state, config):
 
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
                           model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None,
-                          shard_spans=None, fault_shards=None, sta_screen=False, serial_prefix=False):
+                          shard_spans=None, fault_shards=None, sta_screen=False, serial_prefix=False,
+                          sdd_serial_supplement=False):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule.
 
@@ -1699,8 +1710,40 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         prefix = "production_test_" + ("" if model == "stuck_at" else model + "_")
         return {prefix + "grading_failed": 1}, [step], step["detail"]
     if model == "transition":
-        return _transition_coverage(report, simulated.read_text(), work, step, top=config["DESIGN_NAME"],
-                                    logic=logic, chain=chain)
+        netlist_text = simulated.read_text()
+        metrics, steps, detail = _transition_coverage(
+            report, netlist_text, work, step, top=config["DESIGN_NAME"], logic=logic, chain=chain)
+        if sdd_serial_supplement and "production_test_transition_coverage_lower" in metrics:
+            from librelane.steps import StepException
+
+            from flow_dft_steps import scan_intent
+            from sdd_serial_supplement import serial_supplement
+
+            def grade_serial(ids):
+                serial_work = work / "serial_supplement"
+                replay = grader.grade(
+                    simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
+                    serial_work, jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps,
+                    sdf=sdf, project=_pad_binding_project(simulated, config), fault_subset=ids)
+                (serial_work / "production_test_grade.json").write_text(json.dumps(replay, indent=1) + "\n")
+                return replay
+
+            try:
+                top = config["DESIGN_NAME"]
+                if (report.get("fault_simulation") or {}).get("mode") == "parallel_scan_load":
+                    _, sites = grader.fault_sites(netlist_text, top)
+                    controls, reset = scan_intent(sdf["project"])
+                    scan_chains = read_expanded(expanded)["scan_chains"]
+                    site_classes = grader.transition_fault_classes(
+                        netlist_text, top, logic, scan_chains,
+                        control_ports=(controls["scan_enable"], reset["signal"]))
+                else:
+                    sites, site_classes = (), {}
+                supplement = serial_supplement(report, sites, site_classes, serial_grade=grade_serial)
+            except (OSError, ValueError, KeyError, MemoryError, StepException, subprocess.SubprocessError) as exc:
+                supplement = {"status": "NOT_MEASURED", "detail": str(exc)}
+            metrics["production_test_transition_serial_supplement"] = supplement
+        return metrics, steps, detail
     if not chain and report["classes"]["possibly_detected"]:
         # No scan state: a fault that holds every clock of a strobed pin's cone is a certain mismatch.
         upgraded = grader.clock_blocked_detections(simulated.read_text(), config["DESIGN_NAME"],
