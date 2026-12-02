@@ -2352,6 +2352,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 row["simulation_mode"] = "zero_delay"
             else:
                 row.update(sdf_delays_applied=applied, sdf_nonzero_delays_applied=nonzero, sdf_errors=errors)
+                if unsolved := native.negative_sum_limits(transcript):
+                    row["sdf_negative_sum_limits_evaluated_as_zero"] = unsolved
             row["commands"] = [{"tool": Path(record["command"][0]).name,
                                 "seconds": round(record["seconds"], 3)}
                                for record in commands.records]
