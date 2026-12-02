@@ -7,7 +7,7 @@ from flow_engine_evidence import evidence_summary, publishing_html, publishing_t
 from sdd_report import read_observations
 
 
-GRADE = "sdd_fault_grade/production_test_grade.json"
+GRADE = "serial/sdd_fault_grade/production_test_grade.json"
 READBACK = "serial/native_transition_serial_readback/stil_roundtrip.json"
 GENERATION = "atpg/transition_fault_atpg_run.json"
 
@@ -62,6 +62,7 @@ def test_sample_and_serial_supplement_are_observations(tmp_path, monkeypatch):
     assert row["name"] == "small_delay_defect_atpg"
     directory = tmp_path / "adapter" / "native_current" / "transition"
     put(directory, GRADE, {"faults": 8, "detected": 2, "small_delay_ps": 4000, "sta_screened_fault_ids": [0, 1]})
+    put(directory, "sdd_fault_grade/production_test_grade.json", {"faults": 9999, "detected": 9999})
     sample = {"status": "PASS", "faults": 8, "fault_subset": [0, 1], "detected": 0,
               "possibly_detected": 0, "undetected": 2, "ungraded_faults": 0, "small_delay_ps": 4000}
     put(directory, "sta_screen/serial.report.json", {**sample, "fault_simulation": {"mode": "serial"}})
@@ -80,6 +81,7 @@ def test_sample_and_serial_supplement_are_observations(tmp_path, monkeypatch):
     result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == "FAIL"
     assert result["native_metrics"]["sdd_graded_fault_coverage"] == 25
+    assert result["native_metrics"]["sdd_native_fault_counts"] == {"faults": 8, "detected": 2}
     assert result["native_metrics"]["sdd_native_sta_screen"]["serial"]["detected"] == 0
     assert "parallel_scan_load" not in result["native_metrics"]["sdd_native_sta_screen"]
     text, html = render(result["native_metrics"], table)

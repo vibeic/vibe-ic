@@ -22,7 +22,7 @@ def read_observations(reports):
     if source is None:
         return {}
     directory = source.parent / "transition"
-    grade = read(directory / "sdd_fault_grade/production_test_grade.json")
+    grade = read(directory / "serial/sdd_fault_grade/production_test_grade.json")
     generation = read(directory / "atpg/transition_fault_atpg_run.json")
     readback = read(directory / "serial/native_transition_serial_readback/stil_roundtrip.json")
     selection = read(directory / "selection.json")
