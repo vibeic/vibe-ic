@@ -427,6 +427,50 @@ def test_bounded_replay_recomputes_later_aggregates_without_rerunning_tools(tmp_
         assert result["native_metrics"]["non_passing_steps"] == 0
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_resume_gls_refreshes_legacy_scan_cdc_from_its_own_state(tmp_path, monkeypatch, legacy):
+    import flow_native_adapters
+    from gls_synchronizer_convention import CDC_ROW, qualified_first_stages
+
+    producer, cdc, extraction, gls = [command_row(name) for name in
+                                     ("routed", CDC_ROW, "extraction", "gls")]
+    rows = [producer, cdc, extraction, gls]
+    execute(tmp_path, rows)
+    steps = tmp_path / "steps"
+    for row in (producer, extraction):
+        (steps / row["name"] / "state_out.json").write_text("{}")
+    mode = tmp_path / "native" / "functional_mode"
+    mode.mkdir(parents=True)
+    cdc_report = mode / "cdc.json"
+    engine.write_json(cdc_report, {"async_input_synchronisers": {
+        "traversal_complete": True, "synchronisers": [{
+            "stage1_cell": "first", "stage2_cells": ["second"], "declaration_sources": ["design"]}]}})
+    graphs = [str(mode / "graph.json")]
+    pin_graphs = [str(mode.parent / "graph_raw.json"), str(mode / "graph_functional_pins.json")]
+    detail = "Functional-mode analysis used with scan_enable = 0."
+    engine.write_json(steps / CDC_ROW / "result.json", {
+        "status": "PASS", "detail": detail,
+        "reports": [str(cdc_report), *graphs, *([] if legacy else pin_graphs)]})
+
+    cdc["tool"] = {"kind": "adapter", "adapter": "implemented_cdc"}
+    gls["tool"] = {"kind": "adapter", "adapter": "gls"}
+    calls = []
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: setattr(self, "state", path.name))
+
+    def adapter(project, directory, tool, route, *, state, config):
+        calls.append((tool["adapter"], state))
+        if tool["adapter"] == "gls":
+            assert qualified_first_stages(project)["cdc_functional_mode"]["graphs"] == [*graphs, *pin_graphs]
+        return {"ran": True, "exit_code": 0, "metrics": {"errors": 0},
+                "reports": [str(cdc_report), *graphs, *pin_graphs], "detail": detail}
+
+    monkeypatch.setattr(flow_native_adapters, "execute", adapter)
+    assert execute(tmp_path, rows, from_name="gls", to_name="gls")["pass"] == 1
+    assert calls == ([("implemented_cdc", "routed")] if legacy else []) + [("gls", "extraction")]
+    assert (steps / "extraction/state_out.json").read_bytes() == b"{}"
+
+
 def test_added_table_entry_runs_without_runner_change(tmp_path):
     report = execute(tmp_path, [command_row("existing"), command_row("new_step")])
     assert report["pass"] == 2

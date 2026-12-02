@@ -151,8 +151,13 @@ def _functional_mode(result, paths, report) -> dict:
         return {}
     modes = _MODE_RE.findall(detail)
     graphs = [p for p in paths if isinstance(p, str) and p.endswith(".json") and Path(p) != report]
-    if len(modes) != 1 or len(graphs) < 2:
+    if len(modes) != 1:
         return {}
+    if len(graphs) < 2:
+        # Older functional-mode results published only the normalized graph.
+        # A resumed GLS needs the producer to publish the two pin graphs.
+        legacy = report.parent.name == "functional_mode" and graphs == [str(report.with_name("graph.json"))]
+        return {"legacy_functional_mode": True} if legacy else {}
     return {"cdc_functional_mode": {"pin": modes[0][0], "value": int(modes[0][1]), "graphs": graphs}}
 
 
