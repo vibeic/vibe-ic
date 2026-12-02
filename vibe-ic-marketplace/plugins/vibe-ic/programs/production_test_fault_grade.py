@@ -1799,6 +1799,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
               "input_pin_branches": len(branches),
               "compile_exit": built.returncode, "model": model,
               "per_fault_warm_up": {"run": warm_up and not facts.get("fresh_replay", False), "why": warm_up_why}}
+    if model == "transition" and "loc_pattern_ids" in native:
+        report["loc_pattern_ids"] = native["loc_pattern_ids"]
     if fault_subset is not None:
         report["fault_subset"] = fault_subset
     if class_counts is not None:

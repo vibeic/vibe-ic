@@ -62,7 +62,7 @@ def test_report_keeps_missing_partial_and_zero_distinct(tmp_path, case):
         put(tmp_path, SELECTED_GRADE, {
             **SCOPE, "status": "PASS", "ungraded_faults": 0, "faults": 8,
             "fault_subset": [1], **outcomes(detected=["a stf"]),
-            "pattern_set": "/tmp/export-selection-1/native_transition_serial_readback/native_stil_expanded.json",
+            "loc_pattern_ids": [],
             "fault_simulation": {"mode": "parallel_scan_load", "patterns": 0}})
     metrics = read_observations([tmp_path / "sdd_coverage.json"], project=tmp_path)
     assert set(metrics).isdisjoint({"sdd_graded_fault_coverage"})
@@ -227,21 +227,24 @@ def test_sta_sample_reconciles_native_population(tmp_path, monkeypatch, case):
         assert f"STA screened-fault sample (serial): sampled={expected}, not modeled={not_modeled}" in output
 
 
-@pytest.mark.parametrize("case", ["complete", "mixed-outcomes", "duplicate", "different-patterns", "other-replay"])
+@pytest.mark.parametrize("case", ["complete", "mixed-outcomes", "duplicate", "different-patterns",
+                                 "same-size-swap", "other-replay", "no-replay-ids"])
 def test_selection_uses_the_actual_pattern_ids_and_grade(tmp_path, case):
     put(tmp_path / "transition", GRADE, {**SCOPE, "faults": 8, "ordered_fault_sites": SITES})
     put(tmp_path, "input/sdd_observations.json", {
         "selection": "results/selection.json", "selection_grade": SELECTED_GRADE})
+    selected = {"duplicate": [1, 1], "different-patterns": [1, 2], "same-size-swap": [1, 2]}.get(case, [1, 3])
     put(tmp_path, "results/selection.json", {
-        "pool": [1, 2, 3], "patterns": {"duplicate": [1, 1], "different-patterns": [1, 2]}.get(case, [1, 3]),
-        "known_ids": [0, 1], "optimal": True})
-    put(tmp_path, "results/convergence.json", [{"patterns": [1, 3], "missing": []}])
+        "pool": [1, 2, 3], "patterns": selected, "known_ids": [0, 1], "optimal": True})
+    put(tmp_path, "results/convergence.json", [
+        {"patterns": selected if case == "same-size-swap" else [1, 3], "missing": []}])
     result = (outcomes(detected=["a str"], undetected=["a stf"]) if case == "mixed-outcomes"
               else outcomes(detected=["a str", "a stf"]))
-    iteration = 2 if case == "other-replay" else 1
+    replayed = [2, 3] if case == "other-replay" else [1, 3]
     put(tmp_path, SELECTED_GRADE, {
         **SCOPE, **result, "faults": 8, "status": "PASS", "ungraded_faults": 0, "fault_subset": [0, 1],
-        "pattern_set": f"/export-selection-{iteration}/native_transition_serial_readback/native_stil_expanded.json",
+        "pattern_set": "/export-selection-1/native_transition_serial_readback/native_stil_expanded.json",
+        **({"loc_pattern_ids": replayed} if case != "no-replay-ids" else {}),
         "fault_simulation": {"mode": "parallel_scan_load", "patterns": 2}})
     metrics = read_observations([tmp_path / "sdd_coverage.json"], project=tmp_path)
     expected = {"selection_pool": 3, "selected": 2} if case in ("complete", "mixed-outcomes") else {}

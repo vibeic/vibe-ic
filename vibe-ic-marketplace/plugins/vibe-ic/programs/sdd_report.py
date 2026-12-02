@@ -9,9 +9,9 @@ relative to the project, for example:
   "selection": "selection.json",
   "selection_grade": "selection-1-parallel.grade.json"
 }
-The selector's convergence.json beside selection.json names its final replay
-by iteration and records the exact pattern IDs it replayed. Supply the grader's
-original ordered sites only for retained primary reports that lack them.
+Selection uses the final convergence.json entry beside selection.json and the
+original LOC IDs from the grade's replay input. Supply the grader's original
+ordered sites only for retained primary reports that lack them.
 Omit any unavailable optional inputs.
 """
 
@@ -103,23 +103,19 @@ def _selection_counts(project, sources, scope, sites):
     simulation = replay.get("fault_simulation")
     pool, selected = selection.get("pool"), selection.get("patterns")
     known = selection.get("known_ids")
+    replayed = replay.get("loc_pattern_ids")
     if (replay.get("status") != "PASS" or _grading_scope(replay) != scope
             or counts(replay, "ungraded_faults") != {"ungraded_faults": 0}
             or replay.get("sta_screened_fault_ids")
             or not fault_ids(known) or not known or replay.get("fault_subset") != sorted(known)
             or not fault_ids(pool) or not pool or 0 in pool or len(set(pool)) != len(pool)
             or not fault_ids(selected) or len(set(selected)) != len(selected) or not set(selected) <= set(pool)
+            or not fault_ids(replayed) or replayed != selected
             or not isinstance(simulation, dict) or simulation.get("mode") != "parallel_scan_load"
             or counts(simulation, "patterns") != {"patterns": len(set(selected))}
             or type(selection.get("optimal")) is not bool
             or not isinstance(history, list) or not history or not isinstance(history[-1], dict)
             or history[-1].get("patterns") != selected):
-        return {}
-    pattern_set = replay.get("pattern_set")
-    if (not isinstance(pattern_set, str)
-            or Path(pattern_set).parts[-3:] != (f"export-selection-{len(history)}",
-                                                "native_transition_serial_readback",
-                                                "native_stil_expanded.json")):
         return {}
     outcomes = _outcome_counts(replay, known, sites)
     if not outcomes:
