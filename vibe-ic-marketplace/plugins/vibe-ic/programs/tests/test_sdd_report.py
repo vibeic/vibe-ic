@@ -100,6 +100,7 @@ def test_sample_and_serial_supplement_are_observations(tmp_path, monkeypatch):
     ({"sta_screened_fault_ids": [{}]}, {}, "screened=NOT_MEASURED"),
     ({}, {"fault_subset": [{}]}, "sample (serial): sampled=NOT_MEASURED"),
     ({}, {"fault_simulation": None}, "sample (serial): sampled=NOT_MEASURED"),
+    ({"sta_screen_error": {"missing_document_targets": 1}}, {}, "STA screen: screened=1"),
 ])
 def test_malformed_observations_do_not_erase_step_73_failure(tmp_path, monkeypatch, grade_damage,
                                                            sample_damage, missing_text):
@@ -129,4 +130,5 @@ def test_malformed_observations_do_not_erase_step_73_failure(tmp_path, monkeypat
     assert metrics["sdd_graded_fault_coverage"] == 25
     assert metrics["sdd_native_fault_counts"]["faults"] == 8
     assert metrics["sdd_native_fault_counts"]["detected"] == 2
+    assert "detail" not in metrics.get("sdd_native_sta_screen", {})
     assert all(missing_text in output for output in render(metrics, table))

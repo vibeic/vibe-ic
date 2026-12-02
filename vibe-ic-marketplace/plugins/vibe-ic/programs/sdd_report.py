@@ -54,8 +54,9 @@ def read_observations(reports):
                 continue
             sta[mode] = {"sampled_faults": len(subset),
                          **counts(sample, "detected", "possibly_detected", "undetected")}
-    if grade.get("sta_screen_error"):
-        sta["detail"] = grade["sta_screen_error"]
+    screen_error = grade.get("sta_screen_error")
+    if isinstance(screen_error, str) and screen_error:
+        sta["detail"] = screen_error
     patterns = {}
     if generation.get("verdict") == "PASS":
         patterns["generated"] = generation.get("launch_capture_pattern_count")
