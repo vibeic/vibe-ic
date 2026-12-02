@@ -915,7 +915,7 @@ def test_arm_d_a_shortfall_is_drawn_and_recorded_as_a_structured_record(
         assert (census["examined"], census["below_min_area"],
                 census["left"], census["grown"]) == (1, 1, int(blocked),
                                                      int(not blocked))
-        script = stage.scripts["__layout__"]
+        script = stage.scripts["a5layout_blk.tcl"]
         area = _island_component_area(script, _device_origin(script))
         if blocked:
             # The native cage also meets the routed bulk conductor: retain
