@@ -1747,6 +1747,15 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 and "Verilator.Lint" in tool.get("steps", [])):
             tools[name] = {"kind": "adapter", "function": "rtl_validate"}
     selected_names = set(tools)
+    from gls_synchronizer_convention import CDC_ROW, qualified_first_stages
+    if (positions.get(CDC_ROW, first) < first
+            and any(tool.get("adapter") == "gls" for tool in tools.values())
+            and any(row["name"] == CDC_ROW for row in complete_selection)):
+        retained_cdc = qualified_first_stages(project)
+        if retained_cdc["records"] and retained_cdc.get("legacy_functional_mode"):
+            # Replay the producer from its own input. The requested GLS window
+            # still restores its original State and uses the normal binder.
+            run(project, table=table, route=route, from_name=CDC_ROW, to_name=CDC_ROW, pdk=pdk)
     replayed_aggregates = [row for row in complete_selection if from_name and to_name
         and positions[row["name"]] > positions[to_name]
         and choose_tool(row["tool"], features)["kind"] == "aggregate"
