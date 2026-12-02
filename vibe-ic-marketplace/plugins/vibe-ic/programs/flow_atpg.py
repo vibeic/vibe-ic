@@ -940,7 +940,7 @@ def _serial_timed_replay(project, directory, *, state, config):
         mode, why = "whole_serial", ("asked by " + TIMED_REPLAY_OPTION + "=whole" if whole_asked
                                      else "the stuck-at program is replayed whole" if model == "stuck_at"
                                      else "no documented scan-enable shift level" if scan is None else "")
-        result = None
+        result, split_failure = None, None
         if not whole_asked and scan is not None and model == "transition":
             # The split has its own guard: any failure falls back to the whole serial replay below.
             try:
@@ -948,7 +948,10 @@ def _serial_timed_replay(project, directory, *, state, config):
                                                   context=_context(project, state, config))
             except Exception as exc:
                 result, why = None, f"split timed replay failed ({type(exc).__name__}: {exc})"
-            mode = "opening_serial_plus_parallel_capture" if result is not None else mode
+            if why:
+                split_failure, result = result, None
+            elif result is not None:
+                mode = "opening_serial_plus_parallel_capture"
         split_applied = result is not None
         sdfs = state.get("sdf") or {}
         corners = list(sdfs) if isinstance(sdfs, dict) else ["default"]
@@ -965,13 +968,17 @@ def _serial_timed_replay(project, directory, *, state, config):
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
                                                "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
         if model == "transition":
-            # Preserve the whole replay's own verdict; record why the split was not used even
-            # when that replay did not produce a row for a requested corner.
+            # Record missing whole-replay corners before adding any observed split failures.
             represented = {row.get("corner") for row in rows}
             if not split_applied:
                 rows = [*rows, *({"name": "Icarus.STILReplay", "corner": corner, "ran": False,
                                   "exit_code": None, "status": "NOT_MEASURED",
                                   "detail": result.get("detail", "")} for corner in corners if corner not in represented)]
+                if split_failure is not None:
+                    rows.extend(split_failure["native_steps"])
+                    reported = result.setdefault("metrics", {})
+                    key = "stil_timed_replay_errors"
+                    reported[key] = reported.get(key, 0) + split_failure["metrics"][key]
             rows = [{**row, "split_applied": split_applied, "split_reason": why} for row in rows]
         steps.extend({**row, "name": f"{row['name']} ({model})"} for row in rows)
         for key, value in result.get("metrics", {}).items():
@@ -1111,13 +1118,13 @@ def _timed_capture_controls(jobs, cpu_workers):
     reason = run([0], 1, None)
     if not reason and len(jobs) > 1:
         reason = run(range(1, len(jobs)), cpu_workers, completed[0][0]["worker_peak_rss_bytes"])
-    return ([completed[i] for i in range(len(jobs))] if not reason else None), reason
+    return [completed[i] for i in sorted(completed)], reason
 
 
 def _split_timed_replay(project, directory, native_path, model, scan, *, state, config, context):
     """(result, why): the opening part replayed whole with SDF plus every pattern's capture window by
-    the parallel scan-load bench with SDF at every corner; (None, why) when it does not apply (the
-    caller then replays the whole serial program)."""
+    the parallel scan-load bench with SDF at every corner. A fallback reason asks the caller to
+    replay the whole serial program and retain any native failures returned with that reason."""
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     import serial_scan_stil
@@ -1178,29 +1185,42 @@ def _split_timed_replay(project, directory, native_path, model, scan, *, state, 
              _pad_binding_project(simulated, config)) for index, (corner, sdf_path) in enumerate(sdfs.items())]
     # Each corner builds its own bench in its own process (the bench preparation is Python-bound).
     controls, reason = _timed_capture_controls(jobs, container_cpus(thread_budget=False))
-    if controls is None:
-        return None, reason
+    capture_rows = [row for row, _ in controls]
+    capture_errors = sum(row.get("timing_violations", 0) + row.get("sdf_errors", 0)
+                         + row.get("fatal", 0) for row in capture_rows)
+
+    def fallback(reason, opening_rows=(), opening_errors=0):
+        failures = [row for row in (*opening_rows, *capture_rows) if row["status"] == "FAIL"]
+        if not failures:
+            return None, reason
+        return {"native_steps": failures,
+                "metrics": {"stil_timed_replay_errors": opening_errors + capture_errors}}, reason
+
+    if reason:
+        return fallback(reason)
     refused = [(row["corner"], row.get("detail")) for row, report in controls
                if report is None or report.get("status") != "PASS"]
     if refused:
-        # Never a weaker replay: the whole serial program decides.
-        return None, "parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused)
-    opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
-                                            config=config, context=context, dump_activity=model == "stuck_at")
-    opening_rows = opening.get("native_steps") or []
+        return fallback("parallel capture replay refused at " + "; ".join(f"{corner}: {why}" for corner, why in refused))
+    try:
+        opening = serial_scan_stil.timed_replay(project, directory / "opening" / "replay", opening_path, state=state,
+                                                config=config, context=context, dump_activity=model == "stuck_at")
+    except Exception as exc:
+        return fallback(f"split timed replay failed ({type(exc).__name__}: {exc})")
+    opening_rows = [{**row, "name": row["name"] + " opening part"} for row in opening.get("native_steps") or []]
+    opening_errors = opening.get("metrics", {}).get("stil_timed_replay_errors", 0)
     if sorted(str(row.get("corner")) for row in opening_rows) != sorted(map(str, sdfs)):
-        return None, "the opening part was not replayed at every corner: " + str(opening.get("detail", ""))
-    rows = [*({**row, "name": row["name"] + " opening part"} for row in opening_rows), *(row for row, _ in controls)]
+        return fallback("the opening part was not replayed at every corner: " + str(opening.get("detail", "")),
+                        opening_rows, opening_errors)
+    rows = [*opening_rows, *capture_rows]
     undecided = [(row["name"], row.get("corner")) for row in rows if row["status"] not in ("PASS", "FAIL")]
     if undecided:
         # A result that is neither PASS nor FAIL somewhere is less than the whole replay gives.
-        return None, f"no PASS or FAIL at {undecided}"
+        return fallback(f"no PASS or FAIL at {undecided}", opening_rows, opening_errors)
     patterns = controls[0][0].get("patterns")
     metrics = {}
     if rows and (any(row["status"] == "FAIL" for row in rows) or all(row["status"] == "PASS" for row in rows)):
-        metrics["stil_timed_replay_errors"] = (opening.get("metrics", {}).get("stil_timed_replay_errors", 0)
-                                               + sum(row.get("timing_violations", 0) + row.get("sdf_errors", 0)
-                                                     + row.get("fatal", 0) for row, _ in controls))
+        metrics["stil_timed_replay_errors"] = opening_errors + capture_errors
         metrics["sdf_delays_applied"] = (opening.get("metrics", {}).get("sdf_delays_applied", 0)
                                          + sum(row.get("sdf_delays_applied") or 0 for row, _ in controls))
         metrics["sdf_annotation_errors"] = (opening.get("metrics", {}).get("sdf_annotation_errors", 0)
