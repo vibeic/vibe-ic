@@ -56,7 +56,8 @@ def read_observations(reports):
         patterns["generated"] = generation.get("launch_capture_pattern_count")
     if readback.get("measured") is True and readback.get("errors") == 0:
         patterns["serial_readback"] = readback.get("readback_patterns")
-    patterns["selection_pool"] = selection.get("pool")
+    pool = selection.get("pool")
+    patterns["selection_pool"] = len(pool) if isinstance(pool, list) else pool
     if isinstance(selection.get("patterns"), list):
         patterns["selected"] = len(selection["patterns"])
     if type(selection.get("optimal")) is bool:
@@ -84,7 +85,7 @@ def descriptions(metrics):
             ("faults", "universe"), ("detected", "hard detected"), ("possibly_detected", "possibly detected"),
             ("undetected", "undetected"), ("not_modeled", "not modeled"), ("ungraded_faults", "ungraded")))
         + (f", requested subset={faults['requested_faults']}" if "requested_faults" in faults else ""),
-        "Fault classes: " + fields(classes, (
+        "Fault classes (full universe): " + fields(classes, (
             ("clock", "clock"), ("control", "control"), ("scan_path", "scan path"), ("data", "data"))),
         "STA screen: " + fields(sta, (("screened_faults", "screened"),))
         + (f" ({sta['detail']})" if "detail" in sta else ""),

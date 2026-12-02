@@ -39,7 +39,7 @@ def test_report_keeps_missing_partial_and_zero_distinct(tmp_path, case):
                               "transition_fault_class_counts": {"clock": 0, "data": 8},
                               "sta_screened_fault_ids": [], "sta_screen_applied": True})
         put(transition, READBACK, {"measured": True, "errors": 0, "readback_patterns": 0})
-        put(transition, "selection.json", {"pool": 2, "patterns": [], "optimal": False})
+        put(transition, "selection.json", {"pool": [3, 5], "patterns": [], "optimal": False})
     metrics = read_observations([tmp_path / "sdd_coverage.json"])
     assert set(metrics).isdisjoint({"sdd_graded_fault_coverage"})
     text, html = render(metrics)
