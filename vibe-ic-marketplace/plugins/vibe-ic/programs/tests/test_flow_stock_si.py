@@ -72,19 +72,49 @@ def test_nominal_sta_cannot_substitute_for_native_si():
 def test_missing_native_si_import_is_not_measured(tmp_path, monkeypatch):
     import flow_native_analog_die as physical
     import flow_native_adapters as adapters
+    import sdc_environment
+
+    native_state = pytest.importorskip("librelane.state")
+    sdc = tmp_path / "candidate.sdc"
+    sdc.write_text("# Input drivers already resolved\n")
 
     def missing(*args, **kwargs):
         raise ImportError("native sta-si unavailable")
 
+    monkeypatch.setattr(sdc_environment, "complete_input_drivers", lambda *args: str(sdc))
     monkeypatch.setattr(physical, "_native", missing)
     tool = engine.choose_tool(si_row()["tool"], {"analog_physical": False,
         "digital_physical": True, "ic": True, "hard_ip": False, "assembly_only": False})
     assert tool.get("adapter") == "physical_state"
     tmp_path.mkdir(exist_ok=True)
     result = adapters.execute(tmp_path, tmp_path, tool, {"delivery_target": "gds"},
-                             state={}, config={"DESIGN_NAME": "fixture"})
+                             state=native_state.State(), config={"DESIGN_NAME": "fixture"})
     assert engine.evaluate(engine.ToolResult(**result), []) == "NOT_MEASURED"
     assert "sta-si unavailable" in result["detail"]
+
+
+def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
+    from sdc_environment import complete_input_drivers
+
+    state = pytest.importorskip("librelane.state")
+    native_path = pytest.importorskip("librelane.common").Path
+    sdc = tmp_path / "candidate.sdc"
+    sdc.write_text("current_design other_top\n")
+    netlist = tmp_path / "candidate.v"
+    netlist.write_text("module candidate(); endmodule\n")
+    native = state.State(overrides={state.DesignFormat.SDC: native_path(str(sdc)),
+                                    state.DesignFormat.NETLIST: native_path(str(netlist))})
+    toolbox = SimpleNamespace(get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None))
+
+    def run(_argv):
+        (tmp_path / "input_driver_resolved.sdc").write_text("current_design candidate\n")
+        return SimpleNamespace(returncode=0, stdout="INPUT_DRIVER_PORTS_COMPLETE\n", stderr=(
+            "Warning 347: candidate.sdc line 1, current_design for other than top cell not supported.\n"
+        ))
+
+    with pytest.raises(ValueError, match="different top design"):
+        complete_input_drivers(native, {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate"},
+                               toolbox, tmp_path, SimpleNamespace(run=run))
 
 
 def test_native_si_tool_failure_cannot_pass_from_positive_slack():
