@@ -245,6 +245,30 @@ def test_positive_only_deck_still_reconciles_a_missing_native_hold(tmp_path):
         inventory, None)
 
 
+def test_edgeless_check_binds_each_compiled_edge_once(tmp_path):
+    import sdf_gate_sim as native
+
+    # OpenSTA's record for a tied-off spare flop: equal rise/fall limits, no edge on D.
+    raw = tmp_path / "chip__nom_tt.sdf"
+    raw.write_text(deck("(SETUP D (posedge CLK) (0.000:0.000:0.000))\n" + SETUP))
+    output, inventory = native.prepare_sdf_annotation(
+        raw, tmp_path / "run" / raw.name, {}, top="chip",
+        cells={FAMILY + "__dffq_1"}, corner="nom_tt", mtm="TYPICAL")
+    edgeless, edged = [row["line"] for row in inventory["timing_checks"]]
+    transcript = (f"SDF INFO: {output}:{edgeless}: SETUP D -> CLK limit 0\n" * 2
+                  + f"SDF INFO: {output}:{edged}: SETUP D -> CLK limit 0.081\n"
+                  + "TCHK SUMMARY: built=3 executed=3 retained=0")
+    assert not native.sdf_split_annotation_issue(output, "TYPICAL", transcript, inventory, None)
+    # A record with an edge on both ports still names exactly one compiled check.
+    doubled = (transcript.replace("built=3 executed=3", "built=4 executed=4")
+               + f"\nSDF INFO: {output}:{edged}: SETUP D -> CLK limit 0.081")
+    assert "Duplicate Icarus SETUP update" in native.sdf_split_annotation_issue(
+        output, "TYPICAL", doubled, inventory, None)
+    # Each compiled check still needs its own update.
+    assert native.sdf_split_annotation_issue(
+        output, "TYPICAL", transcript.replace("built=3 executed=3", "built=4 executed=4"), inventory, None)
+
+
 def test_unselected_negative_component_requires_native_split_binding(tmp_path):
     from types import SimpleNamespace
 

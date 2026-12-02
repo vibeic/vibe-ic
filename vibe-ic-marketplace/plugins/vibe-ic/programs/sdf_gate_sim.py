@@ -2852,6 +2852,8 @@ def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str], *, bound_scopes
 
 _SDF_SPLIT_INFO = re.compile(
     r"^SDF INFO: (.+\.sdf):(\d+): (SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .+ limit (\S+)$", re.M)
+# SDF 3.0 port_edge; a timing-check port written without one covers every edge.
+_SDF_PORT_EDGE = re.compile(r"\(\s*(?:posedge|negedge|01|10|0z|z1|1z|z0)\s", re.I)
 
 
 def gf180_timing_families(cells):
@@ -2945,8 +2947,15 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
             raise ValueError(f"Incomplete native timing-check reconciliation: {counts}; {warnings}")
         if supplied + foreign_updates != built - retained:
             raise ValueError("Native timing update records disagree with the simulator census")
+        # OpenSTA writes "(SETUP D (posedge CLK) ...)" when the rise and fall limits
+        # are equal. Without an edge on D, Icarus binds that one record to every
+        # compiled check it covers (a GF180 flop's $setup on posedge D and on
+        # negedge D). The census above still requires one update per check.
+        edgeless = {(item["line"], item["kind"]) for item in records
+                    if not all(_SDF_PORT_EDGE.search(event) for event in item["events"])}
         for (line, kind), values in limits.items():
-            if kind not in {"WIDTH", "PERIOD"} and sum(values.values()) != 1:
+            if (kind not in {"WIDTH", "PERIOD"} and (line, kind) not in edgeless
+                    and sum(values.values()) != 1):
                 raise ValueError(f"Duplicate Icarus {kind} update at {path}:{line}")
         return "", limits
     except (KeyError, TypeError, ValueError) as exc:
