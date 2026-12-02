@@ -2338,13 +2338,28 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
         from reset_invariant_oracle_tb_gen import (
             bind_gls_glitch_observations, bind_gls_retention_observations,
         )
+        input_delays = bench_input_delays(tb_text, clocks, sdc_text)
+        rising_inputs = {}
+        for port, delay in input_delays.items():
+            if port not in connections or not 0 <= float(delay) < period / unit:
+                continue
+            try:
+                sdc_constraints.bench_input_timing(
+                    sdc_text, [port], clock_port, period / 1e-9,
+                    require_physical_clock_name=True)
+            except ValueError:
+                continue
+            rising_inputs[connections[port]] = delay
+        reset_pins = {signal: f"{dut_instance}.{port}" for port, signal in connections.items()
+                      if re.fullmatch(r"[A-Za-z_][\w$]*", port)}
         tb_text, reset_samples = bind_gls_glitch_observations(
-            tb_text, producer_text, clock, deadlines)
+            tb_text, producer_text, clock, deadlines,
+            {signal for signal, delay in rising_inputs.items() if float(delay) > 0},
+            reset_pins=reset_pins)
         observations.update(reset_samples)
         tb_text, retention_samples = bind_gls_retention_observations(
             tb_text, producer_text, clock, deadlines, period / unit / 2,
-            {connections[port]: value for port, value in
-             bench_input_delays(tb_text, clocks, sdc_text).items() if port in connections})
+            rising_inputs)
         observations.update(retention_samples)
     return tb_text, observations
 

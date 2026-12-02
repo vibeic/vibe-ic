@@ -633,8 +633,9 @@ def _emit_retention_oracle(case: dict, dut: str, inputs, outputs, inouts,
 
 
 def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
-                                deadlines: dict) -> tuple[str, dict]:
-    """Observe this producer's reset response without moving its release event."""
+                                deadlines: dict, rising_input_signals=(), *,
+                                reset_pins: dict | None = None) -> tuple[str, dict]:
+    """Check the reset response at its deadline and honor the declared launch edge."""
     if ("// family=RESET_GLITCH_NO_RACE (reset_invariant_oracle_tb_gen)" not in producer_text
             or "// Auto-generated RESET-INVARIANT oracle TB for case=" not in producer_text):
         return tb_text, {}
@@ -643,7 +644,7 @@ def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
         r"    @\(negedge " + re.escape(clock) + r"\);\n"
         r"(?P<check>    if \(\((?P<signal>[A-Za-z_$]\w*)\) === 1'b1\) begin\n"
         r".*?\n    end)\n"
-        r"(?P<release>    [A-Za-z_$]\w* = 1'b[01];)\n"
+        r"(?P<release>    (?P<reset>[A-Za-z_$]\w*) = (?P<inactive>1'b[01]);)\n"
         r"(?=    for \(_i = 0;)", re.DOTALL)
     matches = list(pulse.finditer(tb_text))
     if len(matches) != 1:
@@ -658,15 +659,82 @@ def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
     after = tb_text[match.end():]
     if after.count(sampling) != 1:
         return tb_text, {}
-    replacement = (match['edge'] + "\n    fork\n      begin\n        #" + offset + ";\n"
-                   + match['check'] + "\n      end\n      begin\n"
-                   + f"        @(negedge {clock});\n" + match['release']
-                   + "\n      end\n    join\n")
+    before = tb_text[:match.start()]
+    reset = match['reset']
+    inactive = match['inactive']
+    active = "1'b1" if inactive == "1'b0" else "1'b0"
+    if reset in rising_input_signals:
+        startup = re.compile(
+            rf"    {reset} = {active};\n"
+            rf"(?P<hold>    repeat \([1-9]\d*\) @\(posedge {re.escape(clock)}\);)\n"
+            rf"    {reset} = {inactive};\n"
+        )
+        starts = list(startup.finditer(before))
+        if len(starts) == 1:
+            launch = starts[0]
+            # The first posedge launches reset. The original reset captures
+            # start on the following edge, after the declared input arrival.
+            before = (before[:launch.start()] + f"    @(posedge {clock});\n"
+                      + f"    {reset} <= {active};\n" + launch['hold']
+                      + f"\n    {reset} <= {inactive};\n" + before[launch.end():])
+            before = re.sub(rf"(?m)^  reg {re.escape(reset)} = [01];$",
+                            f"  reg {reset} = {inactive[-1]};", before, count=1)
+        # The assertion already launches at a rising edge. Release on the next
+        # rising edge through the same input bridge, so the pulse spans one cycle.
+        # The output still belongs to the clock edge that captured asserted reset.
+        replacement = (match['edge'] + f"\n    {match['reset']} <= {match['inactive']};"
+                       + f"\n    #{offset};\n" + match['check'] + "\n")
+        reset_release = 'SDC posedge'
+    else:
+        replacement = (match['edge'] + "\n    fork\n      begin\n        #" + offset + ";\n"
+                       + match['check'] + "\n      end\n      begin\n"
+                       + f"        @(negedge {clock});\n" + match['release']
+                       + "\n      end\n    join\n")
+        reset_release = 'unchanged negedge'
     after = after.replace(sampling, f"      @(posedge {clock}); #{offset};", 1)
-    return (tb_text[:match.start()] + replacement + after,
+    reset_pin = (reset_pins or {}).get(reset)
+    launch = f"    {reset} = {active};\n"
+    initial = before.rfind("\n  initial begin\n")
+    if reset_pin and before.endswith(launch) and initial >= 0:
+        observed = match['signal']
+        before = (before[:-len(launch)]
+                  + f"    flow_glitch_prior = ({observed} === 1'b1);\n"
+                  + "    flow_glitch_high = flow_glitch_prior;\n"
+                  + "    flow_glitch_armed = 1;\n" + launch)
+        capture = match['edge']
+        replacement = replacement.replace(
+            capture, capture + "\n    flow_glitch_captured = 1;", 1)
+        # Track the last level while reset is asserted at the pin. At release
+        # the output may change in the same time slot, so use the saved level.
+        # A request carried into the pulse can settle by the existing deadline.
+        monitor = f'''
+  reg flow_glitch_armed = 0, flow_glitch_captured = 0;
+  reg flow_glitch_prior, flow_glitch_high, flow_glitch_new = 0;
+  always @({reset_pin} or {observed} or flow_glitch_armed or flow_glitch_captured) begin
+    if (flow_glitch_armed) begin
+      if ({reset_pin} === {active}) begin
+        if (!flow_glitch_high && ({observed} === 1'b1))
+          flow_glitch_new = 1;
+        flow_glitch_high = ({observed} === 1'b1);
+        if (!flow_glitch_high) flow_glitch_prior = 0;
+      end else if (!flow_glitch_captured) begin
+        flow_glitch_prior = ({observed} === 1'b1);
+        flow_glitch_high = flow_glitch_prior;
+      end else if ({reset_pin} === {inactive}) begin
+        if (flow_glitch_new || (flow_glitch_high && !flow_glitch_prior)) begin
+          errors = errors + 1;
+          $display("FAIL: '{observed}' asserted during captured reset at the DUT pin");
+        end
+        flow_glitch_armed = 0;
+      end
+    end
+  end
+'''
+        before = before[:initial] + monitor + before[initial:]
+    return (before + replacement + after,
             {name: {'sample_offset': offset, 'bench_default': 'negedge',
                     'basis': 'SDC T - output_delay - clock_uncertainty',
-                    'reset_release': 'unchanged negedge'} for name in sorted(checked)})
+                    'reset_release': reset_release} for name in sorted(checked)})
 
 
 def bind_gls_retention_observations(tb_text: str, producer_text: str, clock: str,
@@ -723,6 +791,20 @@ def bind_gls_retention_observations(tb_text: str, producer_text: str, clock: str
     text = tb_text.replace(records[0], records[0].replace('PENDING address=', 'SEARCH_PENDING address='), 1)
     text = text.replace(task, task + launch, 1)
     text = text.replace(pending, pending + f" #{wait};", 1)
+    signal = reset['signal']
+    if 0 < float(input_arrivals[signal]) < half_period:
+        inactive = "0" if reset['asserted'] == "1'b1" else "1"
+        startup = f"    {signal} = {reset['asserted']};\n    repeat ("
+        release = f"    observe_reset(0);\n    @(posedge {clock});\n    {signal} <= 1'b{inactive};"
+        drivers = list(re.finditer(
+            rf"(?m)^  always (?P<toggle>#\d+(?:\.\d+)? {re.escape(clock)} = ~{re.escape(clock)};)$", text))
+        if len(drivers) == 1 and text.count(startup) == text.count(release) == 1:
+            driver = drivers[0]
+            period = f"{2 * half_period:.9f}".rstrip('0').rstrip('.')
+            # Settle the asserted reset before the first clock edge so no
+            # unreset transaction can alter the SRAM warm-up baseline.
+            text = (text[:driver.start()] + f"  initial begin\n    #{period};\n"
+                    + f"    forever {driver['toggle']}\n  end" + text[driver.end():])
     text = text.replace(sampling,
         f"        if (arm == 0 || edge_number != 0) @(posedge {clock}); #{offset};", 1)
     return (text, {name: {'sample_offset': offset, 'bench_default': 'negedge',
@@ -735,8 +817,8 @@ def bind_gls_retention_observations(tb_text: str, producer_text: str, clock: str
 
 
 def bind_gls_retention_startup(tb_text: str, producer_text: str, clock: dict,
-                               input_delays: dict) -> tuple[str, dict]:
-    """Launch only this producer's initial reset release on the SDC clock.
+                               input_delays: dict, sdc_text: str) -> tuple[str, dict]:
+    """Launch this producer's initial release on the reset pin's SDC clock.
 
     Keep both measured reset windows and the in-flight assertion untouched.
     One additional asserted setup edge follows the idle retention window;
@@ -745,9 +827,10 @@ def bind_gls_retention_startup(tb_text: str, producer_text: str, clock: dict,
     """
     if not any(line.startswith(RETENTION_HEADER) for line in producer_text.splitlines()):
         return tb_text, {}
-    signals = {entry.get("signal") for entry in clock.get("clocks", []) if entry.get("signal")}
-    if len(signals) != 1:
+    clocks = clock.get("clocks", [])
+    if len(clocks) != 1:
         return tb_text, {}
+    timing = clocks[0]
     pattern = re.compile(r"(?P<before>\bobserve_reset\s*\(\s*0\s*\)\s*;\s*)"
                          r"(?P<reset>[A-Za-z_$]\w*)\s*=\s*(?P<off>1'b[01])\s*;\s*"
                          r"(?P<after>pending_found\s*=\s*0\s*;)")
@@ -757,16 +840,24 @@ def bind_gls_retention_startup(tb_text: str, producer_text: str, clock: dict,
     match = matches[0]
     ports = re.findall(r"\.\s*\\?([A-Za-z_$]\w*)\s*\(\s*" + re.escape(match['reset'])
                        + r"\s*\)", tb_text)
-    if not any(port in input_delays for port in ports):
+    ports = [port for port in ports if port in input_delays]
+    if len(ports) != 1:
         return tb_text, {}
-    signal = next(iter(signals))
+    from sdc_constraints import bench_input_timing
+    try:
+        bench_input_timing(
+            sdc_text, ports, timing["port"], timing["period_s"] / 1e-9,
+            require_physical_clock_name=True)
+    except ValueError:
+        return tb_text, {}
+    signal = timing["signal"]
     replacement = (match['before'] + f"@(posedge {signal});\n    " + match['reset']
                    + " <= " + match['off'] + "; " + match['after'])
     return (tb_text[:match.start()] + replacement + tb_text[match.end():],
             {"producer": "reset_invariant_oracle_tb_gen", "clock": signal,
              "reset": match['reset'], "initialization_only": True,
              "added_asserted_setup_edges": 1,
-             "pin_arrival": {port: input_delays[port] for port in ports if port in input_delays}})
+             "pin_arrival": {ports[0]: input_delays[ports[0]]}})
 
 
 def retention_measurement(transcript: str, memory: dict) -> dict:

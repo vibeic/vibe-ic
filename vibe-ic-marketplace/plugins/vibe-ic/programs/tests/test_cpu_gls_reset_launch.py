@@ -62,8 +62,11 @@ if(errors) $fatal(1);
 end
 endmodule
 """
+    clock = {"clocks": [{"signal": "clk", "port": "clk", "period_s": 10e-9}]}
+    sdc = ("create_clock -period 10 [get_ports {clk}]\n"
+           "set_input_delay 2 -clock clk [get_ports {reset_n}]\n")
     body, evidence = bind_gls_retention_startup(text, RETENTION_HEADER+'{}\n'+text,
-        {'clocks':[{'signal':'clk'}]}, {'reset_n':'2'})
+        clock, {'reset_n':'2'}, sdc)
     assert "observe_reset(0);\n@(posedge clk);\n    rst <= 1'b1; pending_found = 0;" in body
     assert body[:body.index('observe_reset(0);')] == text[:text.index('observe_reset(0);')]
     suffix=text[text.index('for(active_cycles=0;'):]
@@ -71,4 +74,4 @@ endmodule
     assert evidence['initialization_only'] is True
     assert evidence['added_asserted_setup_edges']==1
     assert bind_gls_retention_startup(body, RETENTION_HEADER+'{}\n'+text,
-        {'clocks':[{'signal':'clk'}]}, {'reset_n':'2'}) == (body,{})
+        clock, {'reset_n':'2'}, sdc) == (body,{})
