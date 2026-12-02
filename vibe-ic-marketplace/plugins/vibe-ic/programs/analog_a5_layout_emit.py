@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import shlex
 import shutil
@@ -5082,6 +5083,53 @@ def layout_tcl(block: str, plan: Plan, out_dir: str) -> str:
     return "\n".join(L)
 
 
+def add_placement_boundary(stage: Stage, magicrc: str, block: str,
+                           gds_path: Path) -> Optional[str]:
+    """Replace the published GDS only after Magic writes the bounded stream."""
+    from analog_a8_hardmacro_emit import build_lef_tcl
+    from analog_lef_gds_outline_check import parse_lef_frame_ll, parse_lef_size
+
+    stem = f"a5placement_{block}"
+    lef, gds = f"{stem}.lef", f"{stem}.gds"
+    try:
+        script = build_lef_tcl(block, f"{block}.gds", lef)
+        magic_run(stage, magicrc, f"file delete -force {lef}\n{script}", stem, "A8_LEF_OK")
+        rc, text, err = stage.sh(
+            f"cd {shlex.quote(stage.path or '.')} && cat {shlex.quote(lef)}")
+        size = parse_lef_size(text)
+        if rc or size is None or min(size) <= 0:
+            raise MagicError(f"native LEF placement size is unavailable: {err}")
+        x, y, _ = parse_lef_frame_ll(text)
+        coords = " ".join(f"{value:.12g}um" for value in (x, y, x + size[0], y + size[1]))
+
+        script = ["drc off", "load layout"]
+        if block != "layout":
+            script.append(f"cellname rename layout {block}")
+        script += [
+            f"property FIXED_BBOX {coords}",
+            f"file delete -force {gds}",
+            f"gds write {gds}",
+            f"if {{[file size {gds}] == 0}} {{error {{Magic wrote an empty placement stream}}}}",
+            'puts "A5_PLACEMENT_STREAM_OK"', "quit -noprompt", "",
+        ]
+        magic_run(stage, magicrc, "\n".join(script), f"{stem}_write", "A5_PLACEMENT_STREAM_OK")
+        fd, path = tempfile.atomic_mkstemp(prefix=f".{gds_path.name}.placement-",
+                                           dir=gds_path.parent)
+        candidate = Path(path)
+        try:
+            os.close(fd)
+            ok, err = stage.get(gds, candidate)
+            if not ok:
+                raise MagicError(f"could not retrieve bounded stream: {err}")
+            shutil.copymode(gds_path, candidate)
+            candidate.replace(gds_path)
+        finally:
+            candidate.unlink(missing_ok=True)
+    except (MagicError, OSError) as exc:
+        return f"Placement boundary unavailable. Original GDS retained. {exc}"
+    return None
+
+
 # ──────────────────────────────────────────────────────────────────────
 # 8. the producer
 # ──────────────────────────────────────────────────────────────────────
@@ -5539,6 +5587,10 @@ def emit_block(project: Path, block: str, stage: Stage, magicrc: str,
         return RC_REFUSED, report
     if not ok_gds:
         report["gds_note"] = f"{blockname}.gds did not come back: {err_gds}"
+    else:
+        note = add_placement_boundary(stage, magicrc, blockname, bdir / f"{block}.gds")
+        if note is not None:
+            report["gds_note"] = note
 
     from analog_a5_layout_check import die_fit
     report["die_fit"] = die_fit(project, block)
