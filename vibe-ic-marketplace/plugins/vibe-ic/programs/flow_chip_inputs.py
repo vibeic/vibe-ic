@@ -664,21 +664,26 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             ring_fillers=list(native.get("PAD_FILLERS") or []))
 
     _, defines, include_dirs = electrical.io_model_context(native)
-    pair, plan, _ = resolve()
-    unbound = set(plan.get("ring_rails_without_bond", []))
-    connectors = set()
-    if unbound:
-        for master, macro_class in library["classes"].items():
-            if (macro_class.upper() not in ("PAD AREAIO", "PAD SPACER")
-                    or (library["prefix"] and not master.startswith(library["prefix"]))):
-                continue
-            bridges = pads.rail_model_connections(
-                library["verilog"], master, defines=defines, include_dirs=include_dirs,
-                options=("--no-synthesis-define", "--single-unit"))
-            if bridges and any(a in unbound or b in unbound for a, b in bridges):
-                connectors.add(master)
-    if connectors:
-        pair, plan, _ = resolve(sorted(connectors))
+
+    def resolve_with_connectors():
+        pair, plan, _ = resolve()
+        unbound = set(plan.get("ring_rails_without_bond", []))
+        connectors = set()
+        if unbound:
+            for master, macro_class in library["classes"].items():
+                if (macro_class.upper() not in ("PAD AREAIO", "PAD SPACER")
+                        or (library["prefix"] and not master.startswith(library["prefix"]))):
+                    continue
+                bridges = pads.rail_model_connections(
+                    library["verilog"], master, defines=defines, include_dirs=include_dirs,
+                    options=("--no-synthesis-define", "--single-unit"))
+                if bridges and any(a in unbound or b in unbound for a, b in bridges):
+                    connectors.add(master)
+        if connectors:
+            pair, plan, _ = resolve(sorted(connectors))
+        return pair, plan
+
+    pair, plan = resolve_with_connectors()
     # A joiner without Liberty reaches synthesis only as its PDK Verilog black
     # box. When that box cannot be made, the joiner is dropped: main's plan
     # stands and the ring tracks are recorded NOT_MEASURED.
@@ -697,7 +702,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             def unmeasured(_masters):
                 raise RuntimeError(reason)
             track_measure = unmeasured
-            pair, plan, _ = resolve(sorted(connectors))
+            pair, plan = resolve_with_connectors()
             plan["ring_tracks_not_measured"] = reason
     library["ring_tracks"] = ring_track_status(plan, track_gap)
     supplemental = list(plan.get("supplemental_supply_pads") or [])

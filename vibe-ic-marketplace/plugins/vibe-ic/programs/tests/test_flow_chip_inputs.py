@@ -103,7 +103,47 @@ def test_native_chip_places_the_inferred_ring_joiner_bond(tmp_path, native_input
         assert bterm.getFirstPinPlacementStatus() in {"PLACED", "FIRM", "FIXED", "LOCKED"}
 
 
-def test_a_joiner_black_box_failure_falls_back_to_mains_ring(tmp_path, native_inputs, monkeypatch):
+@pytest.mark.parametrize("alternate_connector", [False, True], ids=["stock", "alternate-connector"])
+def test_a_joiner_black_box_failure_falls_back_to_mains_ring(
+        tmp_path, native_inputs, monkeypatch, alternate_connector):
+    connector = None
+    if alternate_connector:
+        # Model a library where the joiner is the only direct VSSA bond and a
+        # distinct spacer bridges VSSA to the already bonded ground rail.
+        library_for = chip._library
+        supply_pair = chip.electrical._derive_multi_rail_supply_pair
+        resistor_paths = chip.pads.bond_resistor_paths
+        model_connections = chip.pads.rail_model_connections
+
+        def library_with_connector(native):
+            nonlocal connector
+            library = library_for(native)
+            connector = next(master for master in native["PAD_FILLERS"]
+                             if library["classes"][master].upper() == "PAD SPACER"
+                             and {"VSSA", "VSSD"} <= library["roles"][master].keys())
+            return library
+
+        def pair_without_direct_bond(*args, **kwargs):
+            pair, plan = supply_pair(*args, **kwargs)
+            plan["ring_rail_bond_paths"].pop("VSSA", None)
+            plan["supplemental_supply_pads"] = [
+                pad for pad in plan["supplemental_supply_pads"] if pad["port"] != "VSSA"]
+            return pair, plan
+
+        def paths_without_resistor(*args):
+            return {rail: path for rail, path in resistor_paths(*args).items() if rail != "VSSA"}
+
+        def models_with_connector(models, master, **kwargs):
+            if master == connector:
+                return [("VSSA", "VSSD")]
+            return [pair for pair in model_connections(models, master, **kwargs) or ()
+                    if "VSSA" not in pair]
+
+        monkeypatch.setattr(chip, "_library", library_with_connector)
+        monkeypatch.setattr(chip.electrical, "_derive_multi_rail_supply_pair", pair_without_direct_bond)
+        monkeypatch.setattr(chip.pads, "bond_resistor_paths", paths_without_resistor)
+        monkeypatch.setattr(chip.pads, "rail_model_connections", models_with_connector)
+
     def fail(*args, **kwargs):
         raise RuntimeError("pad black-box extraction failed: test double")
 
@@ -118,6 +158,10 @@ def test_a_joiner_black_box_failure_falls_back_to_mains_ring(tmp_path, native_in
     assert report["ring_tracks"]["status"] == "NOT_MEASURED"
     assert "joiner black box failed" in report["ring_tracks"]["ring_tracks_not_measured"]
     assert not any(str(path).endswith("pad-blackbox.v") for path in prepared.get("EXTRA_VERILOG_MODELS") or [])
+    if alternate_connector:
+        connectors = {pad["master"]: pad for pad in report["pads"].values() if pad.get("is_ring_connector")}
+        connections = connectors[connector]["supply_connections"]
+        assert connections["VSSA"] == connections["VSSD"]
 
 
 def test_core_sizing_uses_configured_or_native_default_strategy_once(tmp_path, native_inputs):
