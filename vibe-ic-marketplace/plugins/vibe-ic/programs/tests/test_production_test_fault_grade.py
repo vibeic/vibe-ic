@@ -339,6 +339,54 @@ def test_final_replay_grading_takes_the_parallel_scan_load_where_known(tmp_path,
         assert metrics["production_test_transition_not_graded_on_serial_program"] == 0
 
 
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+def test_production_shard_merge_runs_the_same_serial_prefix(tmp_path, monkeypatch, model):
+    import flow_native_verification
+
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    expanded = tmp_path / "expanded.json"
+    scan = {"controls": {"clock": "clk", "scan_enable": "se"}, "shift_value": 1}
+    shard_outputs = [tmp_path / "returned.json"]
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, *_: (nl, ()))
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: {})
+
+    def native_grade():
+        return {"status": "PASS", "fault_simulation": {"mode": "parallel_scan_load"},
+                "gross_delay_ps": 15000, "not_graded_on_serial_program": None,
+                "classes": {"detected": ["y sa0"], "possibly_detected": [], "undetected": []}}
+
+    monkeypatch.setattr(grader, "grade", lambda *args, **options: native_grade())
+
+    def merge(work, paths):
+        assert paths == shard_outputs
+        return native_grade()
+
+    monkeypatch.setattr(grader, "merge_fault_shards", merge)
+
+    def regrade(report, nl, top, models, program, directory, parallel_scan, **options):
+        assert nl == netlist and top == "chip" and program == expanded and parallel_scan == scan
+        assert options["model"] == model and options["delay_ps"] == 15000
+        report["not_graded_on_serial_program"] = 1
+        return report
+
+    monkeypatch.setattr(grader, "serial_prefix_regrade", regrade)
+    monkeypatch.setattr(flow_atpg, "_transition_coverage", lambda report, *_args, **_kw: (report, [], ""))
+    monkeypatch.setattr(grader, "structural_classes", lambda *_: {"y sa0": "tied"})
+
+    reports = []
+    for name, outputs in (("local", None), ("external", shard_outputs)):
+        work = tmp_path / name
+        report, _, _ = flow_atpg._grade_production_set(
+            expanded, work, state={"nl": netlist}, config={"DESIGN_NAME": "chip"},
+            model=model, chain=["s0"], parallel_scan=scan, serial_prefix=True, fault_shards=outputs)
+        if model == "stuck_at":
+            report = json.loads((work / "production_test_grade.json").read_text())
+        reports.append(report["not_graded_on_serial_program"])
+    assert reports == [1, 1]
+
+
 COMPILE_MODELS ="""`timescale 1ns/1ps
 module BUF(input I, output Z); assign Z = I; endmodule
 module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
@@ -1850,6 +1898,123 @@ def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path,
     native_hits.insert(0, native_hits[0])
     outputs[0].write_text(json.dumps(document))
     assert grader.merge_fault_shards(directory, outputs)["status"] == "NOT_MEASURED"
+
+
+
+
+@pytest.mark.parametrize("state", [0, 1])
+def test_fault_matrix_refuses_swapped_preload_flags(state):
+    flags = ("1", "0") if state == 0 else ("0", "1")
+    first_row = "2" if state == 0 else "4"
+    native = ("0", *flags, "0", first_row, "2", "1")
+    hits = [f"FAULT_HIT 0 {state} 0 2 0", "FAULT_HITS_END 0 1"]
+    grader._matrix_records(hits, [native], 4, "vvp")
+    swapped = (native[0], *flags[::-1], *native[3:])
+    with pytest.raises(ValueError, match="Icarus fault hits disagree with FAULT_GRADE"):
+        grader._matrix_records(hits, [swapped], 4, "vvp")
+
+
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+@pytest.mark.parametrize("final_unload", [True, False], ids=["late_shift", "missing_final_unload"])
+def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unload):
+    import shutil
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import flow_native_adapters
+
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+
+    program = _par_program()
+    if not final_unload:
+        program["cycles"] = program["cycles"][:-2]
+    scan = {"controls": PAR_CONTROLS, "shift_value": 1}
+    expanded, netlist, models = (tmp_path / name for name in ("program.json", "chip.v", "cells.v"))
+    expanded.write_text(json.dumps(program))
+    netlist.write_text(PAR_NETLIST)
+    models.write_text(PAR_MODELS)
+    workers = 2
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: workers)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: CONE_LOGIC)
+    config = {"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(models)]}
+    opts = {"state": {"nl": netlist}, "config": config, "chain": ["s0", "s1"], "model": model}
+
+    times = {}
+    for name, controls in (("serial", None), ("local", scan)):
+        started = time.monotonic()
+        flow_atpg._grade_production_set(expanded, tmp_path / name, **opts,
+                                       parallel_scan=controls, serial_prefix=True)
+        times[name] = time.monotonic() - started
+
+    work = tmp_path / "external"
+    started = time.monotonic()
+    flow_atpg._grade_production_set(expanded, work, **opts, parallel_scan=scan, serial_prefix=True,
+                                   shard_spans=8)
+    plan = json.loads((work / "fault_shards.json").read_text())
+
+    def dispatch(span):
+        lo, hi = span
+        output = work / f"shard-{lo}-{hi}.json"
+        assert grader.run_fault_shard(work, lo, hi, output)
+        return output
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outputs = list(pool.map(dispatch, plan["spans"]))
+    flow_atpg._grade_production_set(expanded, work, **opts, parallel_scan=scan, serial_prefix=True,
+                                   fault_shards=outputs[::-1])
+    times["external"] = time.monotonic() - started
+    (tmp_path / "wall-seconds.json").write_text(json.dumps(times))
+
+    def report(name):
+        return json.loads((tmp_path / name / "production_test_grade.json").read_text())
+
+    local, external, serial = map(report, ("local", "external", "serial"))
+    assert local["status"] == external["status"] == serial["status"] == "PASS"
+    if final_unload:
+        assert local["fault_simulation"]["mode"] == "parallel_scan_load"
+        assert local["serial_prefix_regrade"]["status"] == "PASS"
+    assert serial["fault_simulation"]["mode"] == "serial"
+    assert external["faults"] == local["faults"] == serial["faults"]
+
+    def roster(result):
+        return sorted(fault for population in result["classes"].values() for fault in population)
+
+    assert roster(external) == roster(local) == roster(serial)
+    assert len(set(roster(serial))) == serial["faults"]
+    for field in ("classes", "state_dependent", "first_detection_time_ps", "not_graded_on_serial_program",
+                  "not_graded_faults", "serial_prefix_regrade", "fault_free"):
+        assert external.get(field) == local.get(field), field
+
+    def records(directory, prefix):
+        return sorted((match.groups() for log in directory.glob(f"{prefix}_[0-9]*.log")
+                       for match in grader._GRADE_RE.finditer(log.read_text())), key=lambda row: int(row[0]))
+
+    prefix = plan["bench"]["prefix"]
+    native_local = records(tmp_path / "local", prefix)
+    native_external = records(work, prefix)
+    assert native_external == native_local
+    assert [int(row[0]) for row in native_external] == list(range(serial["faults"]))
+    assert Path(external["vvp_command"][2]).name == Path(plan["bench"]["binary"]).name
+    native_serial = records(tmp_path / "serial", "vvp")
+    assert [int(row[0]) for row in native_serial] == list(range(serial["faults"]))
+    (tmp_path / "serial-record-deltas.json").write_text(json.dumps([
+        {"local": local_row, "serial": serial_row}
+        for local_row, serial_row in zip(native_local, native_serial, strict=True) if local_row != serial_row
+    ], indent=2))
+
+    assert grader.merge_fault_shards(work, outputs[:-1])["detail"] == "Missing Icarus fault spans."
+    assert "duplicate" in grader.merge_fault_shards(work, outputs + outputs[:1])["detail"]
+    retry = json.loads(outputs[0].read_text())
+    record = retry["spans"][0]["records"]
+    fields = record[0].split()
+    fields[2] = "0" if fields[2] == "1" else "1"
+    record[0] = " ".join(fields)
+    retry_file = work / "conflicting-retry.json"
+    retry_file.write_text(json.dumps(retry))
+    rejected = grader.merge_fault_shards(work, [retry_file, *outputs])
+    assert rejected["status"] == "NOT_MEASURED" and "duplicate" in rejected["detail"]
 
 
 def test_sta_screen_keeps_undetected_faults_in_full_population(tmp_path):
