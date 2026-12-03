@@ -1,5 +1,6 @@
 """Bounded native serial reference for Step 98, also usable by shard tests."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
@@ -101,7 +102,8 @@ def ordered_case(path, *, late_strobe=6):
                 for name, value in drive.items()]
         pins.append(_pin("clk", "P", (("U", "'5ns'"), ("D", "'8ns'"))))
         pins.extend(_pin(name, "HL"[not compare[name]], (("HL"[not compare[name]], "'2ns'"),))
-                    if name in compare else _pin(name, "X") for name in outputs)
+                    if name in compare else _pin(name, "X", (("X", "'2ns'"),) if name == "so" else ())
+                    for name in outputs)
         cycles.append({"period": "'10ns'", "pins": pins})
         comparisons.append(compare)
     program = {
@@ -119,9 +121,8 @@ def ordered_case(path, *, late_strobe=6):
 
 
 def fault_ids(case, model):
-    suffixes = ("sa0", "sa1") if model == "stuck_at" else ("str", "stf")
-    return sorted(2 * case["sites"].index(site) + suffixes.index(polarity if model == "stuck_at" else
-                  {"sa0": "stf", "sa1": "str"}[polarity])
+    polarity_ids = {"sa0": 0, "sa1": 1} if model == "stuck_at" else {"sa0": 1, "sa1": 0}
+    return sorted(2 * case["sites"].index(site) + polarity_ids[polarity]
                   for site, polarity in (name.split() for name in STUCK_AT_WITNESSES))
 
 
@@ -178,6 +179,10 @@ def _record(case, directory, report):
     snapshot = native_snapshot(case, report, native_records(directory))
     assert snapshot["denominator"] == 64
     assert snapshot["not_graded_on_serial_program"] == 0
+    assert report["first_detection_time_ps"] == {
+        record["name"]: record["first_hard_time_ps"]
+        for record in snapshot["faults"].values() if record["class"] == "detected"
+    }
     (directory / "reference.json").write_text(json.dumps(snapshot, indent=2) + "\n")
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     return snapshot
@@ -224,6 +229,22 @@ def test_equal_coverage_cannot_hide_first_observation(tmp_path):
     assert (expected["first_hard_time_ps"], actual["first_hard_time_ps"]) == (62_000, 32_000)
     with pytest.raises(AssertionError, match=r"late_buf\.I sa1.*first_hard_row"):
         assert_same_native(baseline, changed)
+
+
+def test_comparator_rejects_swapped_preloads_and_duplicate_fault(tmp_path):
+    case = ordered_case(tmp_path / "case")
+    directory = tmp_path / "serial"
+    report = run_serial(case, directory, "stuck_at")
+    baseline = _record(case, directory, report)
+    swapped = deepcopy(baseline)
+    record = next(entry for entry in swapped["faults"].values() if entry["name"] == "obs.B sa1")
+    assert (record["hard0"], record["hard1"]) == (0, 1)
+    record["hard0"], record["hard1"] = record["hard1"], record["hard0"]
+    with pytest.raises(AssertionError, match=r"obs\.B sa1.*hard0"):
+        assert_same_native(baseline, swapped)
+    records = native_records(directory)
+    with pytest.raises(AssertionError, match="duplicate fault ID"):
+        native_snapshot(case, report, records + records[:1])
 
 
 def test_native_fault_span_retries_with_same_record(tmp_path):
