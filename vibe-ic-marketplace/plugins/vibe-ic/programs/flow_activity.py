@@ -30,6 +30,26 @@ def _paths(value, project, corner):
     return [path if path.is_absolute() else project / path]
 
 
+def _configured_pad_spacers(project, config, corner, candidates):
+    fillers = config.get("PAD_FILLERS")
+    if not isinstance(fillers, (list, tuple)) or not (candidates := candidates.intersection(fillers)):
+        return set()
+
+    from _pad_ring import lef_database
+
+    classes = {name: set() for name in candidates}
+    for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS"):
+        for path in _paths(config.get(key), project, corner):
+            if not path.is_file():
+                continue
+            with lef_database([path]) as database:
+                for library in database.getLibs():
+                    for master in library.getMasters():
+                        if (name := master.getName()) in classes:
+                            classes[name].add(str(master.getType()))
+    return {name for name, kinds in classes.items() if kinds == {"PAD_SPACER"}}
+
+
 def _word(value):
     return "{" + str(value).replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}") + "}"
 
@@ -324,8 +344,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         if absent:
             return result("NOT_MEASURED", "Activity executables unavailable: " + ", ".join(absent))
         from flow_native_verification import hierarchy_netlist
+        simulation_config = core_config if core_scope else config
         simulated = hierarchy_netlist(directory, simulation_netlist[0], simulation_netlist[0].read_text(),
-                                      core_config if core_scope else config)[0]
+                                      simulation_config)[0]
         closure = verilog_model_closure(models, netlist_used_cells(simulated.read_text()))
         if closure["unresolved"] or closure["clashes"]:
             return result("NOT_MEASURED", "Activity functional cell models are incomplete: " + str(closure))
@@ -335,8 +356,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             if ports is None:
                 return result("FAIL" if any(row["exit_code"] for row in commands.records) else "NOT_MEASURED",
                               "Native Liberty reader did not produce functional pin directions.")
-            active = [name for name in closure["blackboxed"] if name not in ports
-                      or any(direction in {"output", "inout"} for direction in ports[name].values())]
+            directions = {name: set(ports[name].values()) for name in closure["blackboxed"] if name in ports}
+            spacers = _configured_pad_spacers(project, simulation_config, corner, {
+                name for name, pins in directions.items() if "inout" in pins and "output" not in pins
+            })
+            active = [name for name in closure["blackboxed"] if name not in directions
+                      or "output" in directions[name] or ("inout" in directions[name] and name not in spacers)]
             if active:
                 return result("NOT_MEASURED", "Activity functional cell models are incomplete: "
                               + str({**closure, "blackboxed": active}))
