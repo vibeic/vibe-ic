@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 import pytest
@@ -299,6 +300,50 @@ def test_native_sky130_pad_spacer_activity(activity_case, case):
         assert rejected in result["detail"]
         assert result["metrics"] == {}
         assert "vvp" not in {row["name"] for row in result["native_steps"]}
+
+
+@pytest.mark.parametrize("conflict", ["mixed-inline", "liberty-masks-output"])
+def test_native_sky130_refuses_conflicting_pad_spacer_views(activity_case, conflict):
+    native_tools()
+    pdk = Path(os.environ.get("PDK_ROOT", "/nonexistent")) / "sky130A/libs.ref/sky130_fd_io"
+    lef = pdk / "lef/sky130_ef_io.lef"
+    model = pdk / "verilog/sky130_ef_io.v"
+    if not lef.is_file() or not model.is_file():
+        pytest.skip("Stock SKY130 pad LEF and vendor Verilog are required")
+    assert shutil.which("yosys"), "Native Yosys is required"
+
+    project, state, config, tool = activity_case
+    master = "sky130_ef_io__com_bus_slice_1um"
+    if conflict == "mixed-inline":
+        macro = re.search(rf"(?ms)^MACRO\s+{master}\s*$.*?^END\s+{master}\s*$", lef.read_text())[0]
+        other = re.sub(r"CLASS\s+PAD\s+SPACER\s*;", "CLASS PAD INPUT ;", macro)
+        assert macro != other
+        lef = project / "conflicting.lef"
+        lef.write_text(f"VERSION 5.8 ;\n{macro}\n{other}\nEND LIBRARY\n")
+    else:
+        model = project / "pad.v"
+        model.write_text(f"module {master}(inout AMUXBUS_A, output AMUXBUS_B); endmodule\n")
+        liberty = project / "test.lib"
+        stock = Path(config["LIB"]["nominal"][0]).read_text()
+        liberty.write_text(stock.rsplit("}", 1)[0] +
+                           f"cell({master}) {{ pin(AMUXBUS_A) {{ direction: inout; }} "
+                           "pin(AMUXBUS_B) { direction: inout; } } }\n")
+        config["LIB"]["nominal"] = [str(liberty)]
+    config.update(PAD_LEFS=[str(lef)], PAD_FILLERS=[master], PAD_VERILOG_MODELS=[str(model)])
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text()
+        .replace("unit(a, y);", "unit(a, y, ring_b); input ring_b;")
+        .replace("endmodule", f"\n{master} pad0(.AMUXBUS_A(a), .AMUXBUS_B(ring_b));\nendmodule"))
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text()
+        .replace("unit dut(.a(a), .y(y));", "wire ring_b = ~a; unit dut(.a(a), .y(y), .ring_b(ring_b));")
+        .replace("if(y !== 1)", "if(y !== 1 || dut.ring_b !== 0)"))
+
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED", result
+    assert result["metrics"] == {}
+    assert master in result["detail"]
+    assert "vvp" not in {step["name"] for step in result["native_steps"]}
 
 
 @pytest.mark.parametrize("backend", ["icarus", "verilator"])
