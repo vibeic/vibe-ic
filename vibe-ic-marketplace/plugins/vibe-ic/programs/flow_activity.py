@@ -30,24 +30,36 @@ def _paths(value, project, corner):
     return [path if path.is_absolute() else project / path]
 
 
-def _configured_pad_spacers(project, config, corner, candidates):
+def _configured_pad_spacers(project, config, corner, candidates, commands):
     fillers = config.get("PAD_FILLERS")
     if not isinstance(fillers, (list, tuple)) or not (candidates := candidates.intersection(fillers)):
         return set()
 
-    from _pad_ring import lef_database
+    lefs = list(dict.fromkeys(path
+        for key in ("TECH_LEFS", "CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS")
+        for path in _paths(config.get(key), project, corner) if path.is_file()))
+    script = commands.directory / "activity_pad_masters.tcl"
+    script.write_text("\n".join([
+        *("read_lef " + _word(path) for path in lefs),
+        "set candidates [list " + " ".join(_word(name) for name in sorted(candidates)) + "]",
+        "foreach library [[ord::get_db] getLibs] {",
+        "    foreach master [$library getMasters] {",
+        "        set name [$master getName]",
+        '        if {$name in $candidates} { puts "ACTIVITY_PAD_MASTER $name [$master getType]" }',
+        "    }",
+        "}",
+    ]) + "\n")
+    completed = commands.run(["openroad", "-no_init", "-exit", script])
+    if completed is None or completed.returncode:
+        return set()
 
+    output = completed.stdout + "\n" + completed.stderr
+    duplicates = set(re.findall(r"\bODB-0406\] duplicate MACRO \(([^)]+)\)", output))
     classes = {name: set() for name in candidates}
-    for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS"):
-        for path in _paths(config.get(key), project, corner):
-            if not path.is_file():
-                continue
-            with lef_database([path]) as database:
-                for library in database.getLibs():
-                    for master in library.getMasters():
-                        if (name := master.getName()) in classes:
-                            classes[name].add(str(master.getType()))
-    return {name for name, kinds in classes.items() if kinds == {"PAD_SPACER"}}
+    for name, kind in re.findall(r"(?m)^ACTIVITY_PAD_MASTER (\S+) (\S+)$", output):
+        if name in classes:
+            classes[name].add(kind)
+    return {name for name, kinds in classes.items() if kinds == {"PAD_SPACER"}} - duplicates
 
 
 def _word(value):
@@ -351,15 +363,15 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         if closure["unresolved"] or closure["clashes"]:
             return result("NOT_MEASURED", "Activity functional cell models are incomplete: " + str(closure))
         if closure["blackboxed"]:
-            ports, model_reports = library_cell_ports(directory, libraries, commands,
-                models=[simulated, *closure["files"]], cells=closure["blackboxed"])
+            spacers = _configured_pad_spacers(project, simulation_config, corner,
+                                              set(closure["blackboxed"]), commands)
+            ports, port_reports = library_cell_ports(directory, libraries, commands,
+                models=[simulated, *closure["files"]], cells=closure["blackboxed"], verify_models=spacers)
+            model_reports.extend(port_reports)
             if ports is None:
                 return result("FAIL" if any(row["exit_code"] for row in commands.records) else "NOT_MEASURED",
                               "Native Liberty reader did not produce functional pin directions.")
             directions = {name: set(ports[name].values()) for name in closure["blackboxed"] if name in ports}
-            spacers = _configured_pad_spacers(project, simulation_config, corner, {
-                name for name, pins in directions.items() if "inout" in pins and "output" not in pins
-            })
             active = [name for name in closure["blackboxed"] if name not in directions
                       or "output" in directions[name] or ("inout" in directions[name] and name not in spacers)]
             if active:

@@ -3375,8 +3375,9 @@ def verilog_model_closure_of_texts(candidates: List[str], texts: Dict[str, str],
             "clashes": clashes}
 
 
-def library_cell_ports(directory: Path, libraries: List[Path], commands, *, models=(), cells=()):
-    """Read native Liberty pins, then supplied model pins for cells it omits."""
+def library_cell_ports(directory: Path, libraries: List[Path], commands, *, models=(), cells=(),
+                       verify_models=()):
+    """Read Liberty ports and check the selected Verilog ports where required."""
     from flow_native_adapters import _word
 
     script, report = directory / "library_ports.ys", directory / "library_ports.json"
@@ -3388,7 +3389,10 @@ def library_cell_ports(directory: Path, libraries: List[Path], commands, *, mode
         return None, reports
     modules = json.loads(report.read_text())["modules"]
     missing = set(cells) - modules.keys()
-    if missing and models:
+    checked = set(verify_models)
+    model_cells = missing | checked
+    model_modules = {}
+    if model_cells and models:
         preprocessed = directory / "preprocessed_models.v"
         completed = commands.run(["iverilog", "-g2012", "-E", "-o", preprocessed, *models])
         reports += [preprocessed] if preprocessed.is_file() else []
@@ -3396,7 +3400,7 @@ def library_cell_ports(directory: Path, libraries: List[Path], commands, *, mode
             return None, reports
         definitions = {}
         for match in _MODULE_BODY_RE.finditer(strip_comments(preprocessed.read_text())):
-            if match[1] == "module" and match[2] in missing:
+            if match[1] == "module" and match[2] in model_cells:
                 definitions.setdefault(match[2], match[0])
         if definitions:
             source = directory / "blackbox_models.v"
@@ -3408,9 +3412,21 @@ def library_cell_ports(directory: Path, libraries: List[Path], commands, *, mode
             reports += [source, script, *([report] if report.is_file() else [])]
             if completed is None or completed.returncode or not report.is_file():
                 return None, reports
-            modules.update(json.loads(report.read_text())["modules"])
-    return {name: {pin: data["direction"] for pin, data in module["ports"].items()}
-            for name, module in modules.items() if isinstance(module.get("ports"), dict)}, reports
+            model_modules = json.loads(report.read_text())["modules"]
+
+    def directions(modules):
+        return {name: {pin: data["direction"] for pin, data in module["ports"].items()}
+                for name, module in modules.items() if isinstance(module.get("ports"), dict)}
+
+    ports = directions(modules)
+    model_ports = directions(model_modules)
+    ports.update({name: model_ports[name] for name in missing if name in model_ports})
+    for name in checked:
+        library = ports.pop(name, {})
+        model = model_ports.get(name)
+        if model is not None and all(model.get(pin) == direction for pin, direction in library.items()):
+            ports[name] = model
+    return ports, reports
 
 
 def _postlayout_output_deadline(project: Path, plan: dict, declared: dict,
