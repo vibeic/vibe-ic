@@ -252,14 +252,26 @@ def _recorded_noncore_masters(def_file: Path, *,
         return set()
 
 
-def _lef_roles(lefs):
+def _lef_roles(lefs, *, macro_lefs=(), tech_lefs=(), unavailable_macro_lefs=None):
     from _pad_ring import lef_database
     from _source_record_merge import merge_source_records
     sources = []
-    for path in lefs:
-        with lef_database([path]) as database:
-            sources.append({master.getName(): str(master.getType()).replace("_", " ")
-                            for library in database.getLibs() for master in library.getMasters()})
+    library_lefs = set(lefs)
+    for path in dict.fromkeys([*lefs, *macro_lefs]):
+        library_view = path in library_lefs
+        try:
+            with lef_database([path], tech_lefs=() if library_view else tech_lefs) as database:
+                classes = {master.getName(): str(master.getType()).replace("_", " ")
+                           for library in database.getLibs() for master in library.getMasters()}
+        except (OSError, RuntimeError) as exc:
+            if library_view or unavailable_macro_lefs is None:
+                raise
+            unavailable_macro_lefs.append({"path": str(path), "detail": str(exc)})
+            continue
+        # A hierarchical input may only establish hard-block scope. In particular,
+        # OpenDB's default CORE class cannot make a macro into a standard cell.
+        sources.append({name: cls if library_view or cls == "BLOCK" else f"MACRO {cls}"
+                        for name, cls in classes.items()})
     roles, conflicts = merge_source_records(sources)
     for conflict in conflicts:
         roles.pop(conflict['key'], None)
@@ -411,7 +423,8 @@ def _latchup_tap_spacing_check(def_file: Path,
                                rated_tap_masters: Optional[Sequence[str]] = None,
                                tapless_pdk: bool = False,
                                lef_context: Optional[Dict[str, Any]] = None,
-                               lefs: Optional[Sequence[str]] = None
+                               lefs: Optional[Sequence[str]] = None,
+                               *, macro_lefs=(), tech_lefs=()
                                ) -> Dict[str, Any]:
     """Screen well/substrate-tap SPATIAL coverage of the std-cell field from the
     routed DEF. CONCLUSIVE-FAIL-ONLY per the anti-over-claim rule.
@@ -449,16 +462,28 @@ def _latchup_tap_spacing_check(def_file: Path,
     die = tuple(_die.rect) if _die.rect else None
     geom = _parse_placed_geometry(text)
     roles = _checked_lef_roles(lef_context, def_file) if lef_context is not None else {}
+    unavailable_macro_lefs = []
     if lefs is not None:
-        roles = _lef_roles(lefs)
-        noncore = {m for m, cls in roles.items() if cls.partition(' ')[0] in {'PAD', 'ENDCAP'}}
+        try:
+            roles = _lef_roles(lefs, macro_lefs=macro_lefs, tech_lefs=tech_lefs,
+                               unavailable_macro_lefs=unavailable_macro_lefs)
+        except (OSError, RuntimeError) as exc:
+            return {**base, "status": "INCOMPLETE", "reason": "LEF_UNAVAILABLE",
+                    "note": str(exc)}
+        noncore = {m for m, cls in roles.items() if cls.partition(" ")[0] in {"PAD", "ENDCAP"}}
     elif lef_context is None:
         noncore = _recorded_noncore_masters(def_file, roles_out=roles)
     else:
         noncore = {m for m, cls in roles.items()
                    if cls.partition(" ")[0] in {"PAD", "ENDCAP"}}
+    if unavailable_macro_lefs:
+        base["unavailable_macro_lefs"] = unavailable_macro_lefs
+    macro_masters = {m for _i, m, _x, _y in geom if roles.get(m) == "BLOCK"}
+    if macro_masters:
+        base["macro_masters"] = sorted(macro_masters)
+        noncore |= macro_masters
     unknown_roles = sorted({m for _i, m, _x, _y in geom
-                            if roles.get(m, "").partition(" ")[0]
+                            if m not in macro_masters and roles.get(m, "").partition(" ")[0]
                             not in {"CORE", "PAD", "ENDCAP"}})
     std = [(x / units, y / units) for _i, m, x, y in geom
            if (roles.get(m, "").partition(" ")[0] == "CORE"
@@ -500,16 +525,11 @@ def _latchup_tap_spacing_check(def_file: Path,
         known_worst = _grid_min_dist_exceeds(std, taps, screen_um)
     if unknown_roles:
         base["unknown_masters"] = unknown_roles
-    if unknown_roles and known_worst is None:
-        return {**base, "status": "UNDECIDED", "reason": "LEF_CLASS_UNDETERMINED",
-                "unknown_masters": unknown_roles,
-                "note": "Placed master LEF CLASS missing, unreadable, conflicting or unsupported; "
-                        "cannot classify the tap-spacing population."}
 
     # CONCLUSIVE GAP #1: placed logic but ZERO taps. This is the same conclusive
     # signal the shipped presence check finds — restated here in the spacing layer
     # so the geometry report is self-contained.
-    if len(std) >= 1 and not taps:
+    if std and not taps and not unknown_roles:
         extra = (f" ({len(unknown_taps)} 'tap'-token master(s) seen but none rated: "
                  + ", ".join(unknown_taps[:4]) + ")") if unknown_taps else ""
         # #684 round-8 — §4.05 NO-LEAK: a genuine 0-tap break STILL FAILs.
@@ -562,6 +582,21 @@ def _latchup_tap_spacing_check(def_file: Path,
                          f"cell(s){extra} — every logic transistor is infinitely far "
                          "from any tap = categorical latch-up exposure. CONCLUSIVE "
                          "structural GAP (the tapcell step was skipped).")}
+
+    if unavailable_macro_lefs and known_worst is None:
+        return {**base, "status": "INCOMPLETE", "reason": "LEF_UNAVAILABLE",
+                "note": "Configured macro LEF views are unavailable."}
+
+    if unknown_roles and known_worst is None:
+        return {**base, "status": "UNDECIDED", "reason": "LEF_CLASS_UNDETERMINED",
+                "unknown_masters": unknown_roles,
+                "note": "Placed master LEF CLASS missing, unreadable, conflicting or unsupported; "
+                        "cannot classify the tap-spacing population."}
+
+    if macro_masters and known_worst is None:
+        return {**base, "status": "INCOMPLETE", "reason": "MACRO_INTERNAL_TAP_SPACING_UNMEASURED",
+                "note": "LEF CLASS BLOCK identifies hierarchical masters outside the "
+                        "top-level standard-cell screen. DEF does not expose their internal taps."}
 
     # Below the meaningful-block threshold, a sparse field is not a spacing signal.
     if len(std) < _MIN_STD_FOR_SPACING:
@@ -801,7 +836,8 @@ def run_geometry_layer(def_file: str,
                        rated_tap_masters: Optional[Sequence[str]] = None,
                        tapless_pdk: bool = False,
                        lef_context: Optional[Dict[str, Any]] = None,
-                       lefs: Optional[Sequence[str]] = None
+                       lefs: Optional[Sequence[str]] = None,
+                       *, macro_lefs=(), tech_lefs=()
                        ) -> Dict[str, Any]:
     """Run the open-source PERC GEOMETRY layer on a routed DEF (and optional
     extracted netlist). Returns ONE aggregate report dict.
@@ -813,7 +849,8 @@ def run_geometry_layer(def_file: str,
     spacing = _latchup_tap_spacing_check(dp, screen_um=screen_um,
                                          rated_tap_masters=rated_tap_masters,
                                          tapless_pdk=tapless_pdk, lef_context=lef_context,
-                                         **({'lefs': lefs} if lefs is not None else {}))
+                                         **({'lefs': lefs, 'macro_lefs': macro_lefs, 'tech_lefs': tech_lefs}
+                                            if lefs is not None else {}))
     guardring = _guardring_topology_check(dp)
     report: Dict[str, Any] = {
         "def": str(def_file),
