@@ -26,7 +26,7 @@ NATIVE = {
                                       "imports": ["flow_ic_checks"]},
     "seal_ring_and_die_identification": {"steps": ["KLayout.SealRing", "VibeIC.DieCornerGuidelines"],
                                          "imports": ["flow_manual_guidelines"]},
-    "metal_density_fill": {"steps": ["KLayout.Filler", "VibeIC.FillGuidelines"],
+    "metal_density_fill": {"steps": ["KLayout.Filler", "KLayout.Density", "VibeIC.FillGuidelines"],
                            "imports": ["flow_manual_guidelines"]},
     "final_physical_verification": {"steps": ["Magic.DRC", "KLayout.DRC", "Checker.MagicDRC", "Checker.KLayoutDRC",
                                               "VibeIC.WellSoftConnections", "Magic.SpiceExtraction",
