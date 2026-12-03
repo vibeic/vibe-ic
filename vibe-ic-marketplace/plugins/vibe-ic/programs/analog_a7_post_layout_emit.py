@@ -512,8 +512,12 @@ def device_inventory(a3: List[dict], rcx: List[dict], summed: set,
     return out
 
 
-def rcx_nets(rcx_text: str, block: str) -> Tuple[set, set]:
-    """(ports, internal nets) of the extracted `.subckt block`, lower-cased."""
+def rcx_nets(rcx_text: str, block: str, *, connected_ports_only: bool = False) -> Tuple[set, set]:
+    """Return lower-cased ports and internal nets from the extracted subcircuit.
+
+    Magic can leave a formal port for a node replaced by an RC network. For
+    probes, require each reported port to occur on an extracted element.
+    """
     ports: set = set()
     nets: set = set()
     for line in _joined_lines(rcx_text):
@@ -533,7 +537,8 @@ def rcx_nets(rcx_text: str, block: str) -> Tuple[set, set]:
             nets.update(t.lower() for t in pos[:2])
         elif kind in "mdq":
             nets.update(t.lower() for t in pos[:-1])
-    return ports, nets - ports
+    internal = nets - ports
+    return (ports & nets if connected_ports_only else ports), internal
 
 
 def dut_instances(tb_text: str, block: str) -> List[str]:
@@ -1335,7 +1340,7 @@ def run(project: Path, block: str, container: str, image: str,
             post_net = work / f"{block}_post_{slug}.sp"
             write_text(post_net, post_text)
             post_tb = work / f"tb_{block}_post_{slug}.sp"
-            rports, rinternal = rcx_nets(rcx_text, block)
+            rports, rinternal = rcx_nets(rcx_text, block, connected_ports_only=True)
             post_tb_text, dropped = remap_probes(
                 post_layout_testbench(tb_text, block, post_net.name, bdir,
                                       work),
