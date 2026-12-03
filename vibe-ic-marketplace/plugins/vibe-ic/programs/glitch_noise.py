@@ -519,6 +519,47 @@ def non_receiver_loads(spef, libs, pads=frozenset()):
             "rule": "a load cell with no output/inout pin and no ff/latch/statetable (Liberty) is not a receiver"}
 
 
+def _driver_component(entry):
+    graph = {}
+    for a, b, _ in entry["res"]:
+        graph.setdefault(a, []).append(b)
+        graph.setdefault(b, []).append(a)
+    connected = {entry["driver"]["node"]}
+    pending = list(connected)
+    while pending:
+        for node in graph.get(pending.pop(), ()):
+            if node not in connected:
+                connected.add(node)
+                pending.append(node)
+    return connected
+
+
+def _endpoint_gaps(entry, nets, aggressors, components):
+    """The shortcut has one waveform per aggressor. Require a common extracted terminal."""
+    endpoints = {}
+    for _, other, net, cap in entry["pairs"]:
+        if cap > 0:
+            endpoints.setdefault(net, set()).add(other)
+    gaps = {}
+    for agg in aggressors:
+        net = agg["net"]
+        terminals = sorted(endpoints.get(net, ()))
+        source = nets.get(net) or {}
+        if not source.get("complete") or not source.get("driver") or not terminals:
+            gaps[net] = {"reason": "missing complete aggressor SPEF, driver or coupling terminal",
+                         "terminals": terminals}
+        else:
+            if net not in components:
+                components[net] = _driver_component(source)
+            if not set(terminals) <= components[net]:
+                gaps[net] = {"reason": "coupling terminal is disconnected from the aggressor driver",
+                             "terminals": terminals}
+            elif len(terminals) > 1:
+                gaps[net] = {"reason": "coupling terminals are distinct in the extracted circuit",
+                             "terminals": terminals}
+    return gaps
+
+
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
@@ -528,6 +569,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
     net without a switching neighbour is a case too (its bump is zero when its SPEF block is
     complete)."""
     nets = spef["nets"]
+    components = {}
     out = []
     for net, entry in nets.items():
         scope = net_scope(entry, pads)
@@ -591,6 +633,9 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
+            gaps = _endpoint_gaps(entry, nets, aggressors, components)
+            if gaps:
+                case["endpoint_gaps"] = gaps
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             out.append(case)
@@ -844,12 +889,14 @@ def judge(cases, libs, margins=None, design=None):
         elif len(known) != len(receivers):
             missing = [f"{r['cell']}/{r['pin']}" for r in receivers if r["margin_v"] is None]
             _set(case, "NOT_MEASURED", "no_margin", "no noise margin at receiver " + ", ".join(sorted(set(missing))))
+        elif case.get("endpoint_gaps"):
+            _set(case, "NOT_MEASURED", "pending", "native deck required: aggressor endpoint equivalence unproven")
         elif (case["rc_bound"].get("error") is None and case["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
               and (case["holding_basis"] == DECLARED_LABEL or case["rc_bound"]["driver_v"] <= reach)
               and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
             _set(case, "PASS", "bound", "bound below margin")
         else:
-            _set(case, "NOT_MEASURED", "pending", "bound above margin; not simulated")
+            _set(case, "NOT_MEASURED", "pending", "bound does not establish margin clearance; not simulated")
     return cases
 
 
@@ -917,7 +964,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
-    todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
+    todo = [c for c in cases if c.get("reason") == "pending" and not c.get("endpoint_gaps") and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
             and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
     todo.sort(key=lambda c: (c["holding_ohm"] or 0) * (spef["nets"][c["net"]]["ground_f"]
                                                        + sum(spef["nets"][c["net"]]["coupling_f"].values()))
@@ -1044,7 +1091,8 @@ def _brief(case):
                                      "holding_basis", "wire_ohm", "total_f")} | {
         "aggressors": len(case["aggressors"]),
         "coupling_f": sum(a["cc_f"] for a in case["aggressors"]),
-        "simulated_v": (case.get("simulation") or {}).get("receiver_max_v")}
+        "simulated_v": (case.get("simulation") or {}).get("receiver_max_v"),
+        **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {})}
 
 
 # ----------------------------------------------------- ngspice correlation
@@ -1296,6 +1344,19 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             seen.add(key)
             far = sourced.get(other_net) or (_node(other) if other_net in wired else "0")
             lines.append(f"CC_{len(seen)} {_node(own)} {far} {cap:.9g}")
+    # Use one instance for every set of extracted load pins in the native circuit.
+    full_loads = case.get("endpoint_gaps") and not ideal
+    loads = {}
+    if full_loads:
+        for net in wired:
+            for sink in nets[net]["sinks"]:
+                cell, connections = loads.setdefault(sink["inst"], (sink["cell"], {}))
+                connections[sink["pin"]] = _node(sink["node"])
+
+    def driver_connections(driver):
+        _, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
+        return {**pins, driver["pin"]: _node(driver["node"])}
+
     # victim driver held at its rail
     victim = nets[case["net"]]
     drv = victim["driver"]
@@ -1307,9 +1368,10 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
         if plan is not None and plan.get("sequential"):
             plan = {**plan, "before": plan["after"]}
-        instance("vdrv", drv["cell"], {drv["pin"]: _node(drv["node"])}, plan, None)
-    for k, sink in enumerate(victim["sinks"]):
-        instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
+        instance("vdrv", drv["cell"], driver_connections(drv), plan, None)
+    if not full_loads:
+        for k, sink in enumerate(victim["sinks"]):
+            instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
         adrv = entry["driver"]
@@ -1317,7 +1379,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
-            instance(f"adrv{k}", adrv["cell"], {adrv["pin"]: _node(adrv["node"])}, aplan, at, adrv.get("inst"))
+            instance(f"adrv{k}", adrv["cell"], driver_connections(adrv), aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
             # An aggressor without a PDK cell (an IO pad) is a step: for a linear victim network
@@ -1328,11 +1390,14 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             start = at - tau * math.log(2) if ideal else at  # ideal: 50 % points aligned at t_switch
             lines.append(f"VA{k} {sourced[agg['net']]} 0 EXP({v0} {v1} {start:.9g} {tau:.9g} 1 {tau:.9g})")
             continue
-        for j, sink in enumerate(entry["sinks"]):
-            slib, scell = _cell(libs, sink["cell"])
-            pin = scell["pins"].get(sink["pin"]) if scell else None
-            if pin:
-                lines.append(f"CP_a{k}_{j} {_node(sink['node'])} 0 {pin['capacitance_f']:.9g}")
+        if not full_loads:
+            for j, sink in enumerate(entry["sinks"]):
+                _, scell = _cell(libs, sink["cell"])
+                pin = scell["pins"].get(sink["pin"]) if scell else None
+                if pin:
+                    lines.append(f"CP_a{k}_{j} {_node(sink['node'])} 0 {pin['capacitance_f']:.9g}")
+    for k, (cell, connections) in enumerate(loads.values()):
+        instance(f"load{k}", cell, connections, None, None)
     watch = sorted({_node(n) for n in [drv["node"], *(s["node"] for s in victim["sinks"]),
                                        *(n for n, _ in victim["caps"])]})
     drivers = [sourced.get(a["net"]) or _node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
@@ -1381,8 +1446,47 @@ def deck_gap(case, spef, libs, ports=None):
         if _cell(libs, sink["cell"])[1] is None or (ports is not None and sink["cell"].lower() not in ports):
             return f"receiver {sink['cell']} has no library cell or PDK subcircuit"
     for agg in case["aggressors"]:
-        if not (nets.get(agg["net"]) or {}).get("driver"):
-            return f"aggressor {agg['net']} has no driver node in the SPEF"
+        net = agg["net"]
+        entry = nets.get(net) or {}
+        if not entry.get("driver"):
+            return f"aggressor {net} has no driver node in the SPEF"
+    if case.get("endpoint_gaps"):
+        instances, drivers = {}, set()
+        for net in (case["net"], *(agg["net"] for agg in case["aggressors"])):
+            entry = nets[net]
+            driver = entry["driver"]
+            switching = net != case["net"]
+            if not entry.get("complete"):
+                return f"{net} has no complete extracted SPEF block"
+            if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True):
+                return f"aggressor {net} has no transistor driver or drive plan"
+            pins = [*entry["sinks"]]
+            if not driver.get("declared_ohm"):
+                pins.append(driver)
+                inst = driver.get("inst")
+                if inst in drivers:
+                    return f"instance {inst} has multiple driven outputs in the native circuit"
+                drivers.add(inst)
+                if ports is not None:
+                    _, cell = _cell(libs, driver["cell"])
+                    inputs = {name for name, pin in cell["pins"].items() if pin["direction"] in ("input", "inout")}
+                    missing = inputs - set(ports.get(driver["cell"].lower(), ()))
+                    if missing:
+                        return f"driver {inst} has no transistor model pins: {', '.join(sorted(missing))}"
+            for pin in pins:
+                _, cell = _cell(libs, pin["cell"])
+                subckt = ports.get(pin["cell"].lower(), ()) if ports is not None and pin["cell"] else ()
+                if cell is None or pin["pin"] not in cell["pins"] or (ports is not None and pin["pin"] not in subckt):
+                    return f"{pin['cell']}/{pin['pin']} at {pin['node']} has no transistor pin model"
+                identity, connected = instances.setdefault(pin.get("inst"), (pin["cell"], {}))
+                if not pin.get("inst") or identity != pin["cell"] or connected.get(pin["pin"], net) != net:
+                    return f"inconsistent extracted instance or connection at {pin['node']}"
+                connected[pin["pin"]] = net
+            required = {*(node for node, _ in entry["caps"]), *(sink["node"] for sink in entry["sinks"]),
+                        *(own for own, _, _, cap in entry["pairs"] if cap > 0), *entry["ports"]}
+            disconnected = required - _driver_component(entry)
+            if disconnected:
+                return f"{net} has disconnected nodes: {', '.join(sorted(disconnected))}"
     return None
 
 
@@ -1492,7 +1596,7 @@ def _decide(case, result):
     case["simulation"] = result
     if result.get("receiver_max_v") is None:
         _set(case, "NOT_MEASURED", result.get("reason", "deck_incomplete"),
-             f"bound above margin; not simulated: {result.get('error', 'no receiver measured')}")
+             f"native transient unavailable: {result.get('error', 'no receiver measured')}")
         return
     measured = result["receivers_v"]
     missing = [r for r in case["receivers"] if f"{r['inst']}/{r['pin']}" not in measured]
@@ -1513,7 +1617,8 @@ def _decide(case, result):
     case["bound_exceeded"] = [f"{r['inst']}/{r['pin']}" for r in case["receivers"]
                               if level[f"{r['inst']}/{r['pin']}"] <= r["margin_v"] and
                               any(b is not None and b * (1 + 1e-6) < measured[f"{r['inst']}/{r['pin']}"]
-                                     for b in (r["bound_v"], window.get(f"{r['inst']}/{r['pin']}")))]
+                                     for b in (None if case.get("endpoint_gaps") else r["bound_v"],
+                                               window.get(f"{r['inst']}/{r['pin']}")))]
     case["bound_exceeded_detail"] = [
         {"receiver": key, "bound_v": r["bound_v"], "window_bound_v": window.get(key),
          "simulated_bump_v": measured[key], "simulated_level_v": level[key], "margin_v": r["margin_v"]}
@@ -2341,6 +2446,11 @@ def arrival_window(early, late, time_s):
     return (min(lo, hi) * time_s, max(lo, hi) * time_s)
 
 
+def _window_driver_pin(net, spef):
+    driver = (spef["nets"].get(net) or {}).get("driver") or {}
+    return _plain(f"{driver['inst']}/{driver['pin']}" if driver.get("inst") else driver.get("node"))
+
+
 def _window_spans(case, spef, slews):
     """({aggressor net: (earliest s, latest s) or None}, period s) of each aggressor's OpenSTA
     arrival window for the edge that pushes the victim off its rail, at its driver pin (an input
@@ -2359,8 +2469,7 @@ def _window_spans(case, spef, slews):
     edge = "rise" if case["state"] == "low" else "fall"
     spans = {}
     for agg in case["aggressors"]:
-        drv = (spef["nets"].get(agg["net"]) or {}).get("driver") or {}
-        pin = _plain(f"{drv['inst']}/{drv['pin']}" if drv.get("inst") else drv.get("node"))
+        pin = _window_driver_pin(agg["net"], spef)
         span = (windows.get(pin) or {}).get(edge)
         spans[agg["net"]] = span if span and span[1] - span[0] < period else None
     if not any(spans.values()):
@@ -2551,6 +2660,64 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
             "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
 
+def _distributed_window(case, aligned, simulate, spef, slews):
+    """Use the native aligned failure without timing constraints, or a legal timed witness."""
+
+    def unresolved(reason, sample=None):
+        return {"reason": "distributed_window_unresolved", "error": reason,
+                "alignment": {"mode": "distributed_window", "all_aligned": aligned, "timed_sample": sample},
+                "passes": [*aligned.get("passes", ()),
+                           *({**item, "attempt": "window"} for item in (sample or {}).get("passes", ()))]}
+
+    def fails(result):
+        levels = result.get("receivers_level_v") or {}
+        return any(levels.get(f"{r['inst']}/{r['pin']}", -math.inf) > r["margin_v"] for r in case["receivers"])
+
+    windows = (slews or {}).get("_windows")
+    if windows is not None and not isinstance(windows, dict):
+        return unresolved("malformed OpenSTA arrival windows")
+    pins = {_window_driver_pin(agg["net"], spef) for agg in case["aggressors"]} if windows else set()
+    if not windows or ("" not in pins and windows.keys().isdisjoint(pins)):
+        why = "no applicable OpenSTA arrival windows"
+        if fails(aligned):
+            return {**aligned, "alignment": {"mode": "all_aligned", "reason": why}}
+        return unresolved(why + "; the aligned sample cannot establish clearance")
+
+    try:
+        found, why = _window_spans(case, spef, slews)
+        if found is None:
+            return unresolved(why)
+        spans, period = found
+        if any(span is None for span in spans.values()):
+            return unresolved("missing an aggressor's arrival window")
+        if not math.isfinite(period) or any(
+                not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi) for lo, hi in spans.values()):
+            return unresolved("malformed OpenSTA arrival windows")
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError):
+        return unresolved("malformed OpenSTA arrival windows")
+
+    def legal(result):
+        crossings = result.get("aggressor_crossings_s") or {}
+        if not spans.keys() <= crossings.keys():
+            return False
+        return max(lo - crossings[net] for net, (lo, _) in spans.items()) <= min(
+            hi - crossings[net] for net, (_, hi) in spans.items())
+
+    if legal(aligned) and fails(aligned):
+        return {**aligned, "alignment": {"mode": "all_aligned", "arrival_spans_s": spans}}
+    centers = {net: (lo + hi) / 2 for net, (lo, hi) in spans.items()}
+    first = min(centers.values())
+    offsets = {net: center - first for net, center in centers.items()}
+    result = simulate(offsets, aligned.get("shifts"))
+    if not legal(result):
+        return unresolved("no complete native sample with crossings inside the arrival windows", result)
+    if not fails(result):
+        return unresolved("the native sample meets the margin but does not bound other legal alignments", result)
+    return {**result, "passes": [*aligned.get("passes", ()),
+                                 *({**item, "attempt": "window"} for item in result.get("passes", ()))],
+            "alignment": {"mode": "timing_window", "arrival_spans_s": spans, "offsets_s": offsets}}
+
+
 def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=math.inf, stepped=frozenset(),
                    *, stage_seconds=None):
     """The all-aligned deck's result, or, where it fails a receiver's margin, the deck at the worst
@@ -2562,6 +2729,8 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
     aggressors the deck switches as a near step."""
     if aligned.get("receiver_max_v") is None:
         return aligned
+    if case.get("endpoint_gaps") and len(case["aggressors"]) > 1:
+        return _distributed_window(case, aligned, simulate, spef, slews)
     measured = aligned.get("receivers_level_v")
     if measured is None:  # _decide leaves the case NOT_MEASURED
         return aligned
@@ -2873,7 +3042,7 @@ def bounded(run, deadline):
 def candidate_decides(case, result, two_stage):
     """A candidate-numerics result decides only a clear PASS (TWO_STAGE): no retry, and every receiver
     measured, farther than the guard band below its margin, its bump within its bound."""
-    if result.get("receiver_max_v") is None or not case["receivers"]:
+    if case.get("endpoint_gaps") or result.get("receiver_max_v") is None or not case["receivers"]:
         return False
     if any(item["retry"] for item in result.get("passes", ())):
         return False
@@ -2995,6 +3164,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     trial = stage("candidate", numerics=numerics, model_path=model_path)
                     if candidate_decides(case, trial, two_stage):
                         return {**trial, "shadow_numerics": "candidate"}
+                if precision is not None:
+                    return {**stage("reference", numerics=precision), "shadow_numerics": "reference"}
                 original = stage("original")
                 if two_stage and reference_decides(case, original, two_stage["base_error_v"]):
                     return {**stage("reference", numerics={"tmax": "2p", "options": REFERENCE_OPTIONS}),
@@ -3032,7 +3203,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 judgement_shadow[id(case)] = replay_shadow
 
         spent = []
-        if two_stage:
+        distributed = bool(case.get("endpoint_gaps"))
+        precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
+        if two_stage and not distributed:
             def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
                                      deck_dir / "candidate", candidate_run, place, slews,
@@ -3066,16 +3239,22 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                deck_dir, run, place, slews, timing=timing)
+                                deck_dir, run, place, slews, timing=timing, numerics=precision)
         stepped = stepped_aggressors(case, spef, libs, ports)
-        result = window_resolve(case, aligned, lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing),
+        result = window_resolve(case, aligned,
+                                lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
+                                                               numerics=precision),
                                 spef, slews, waveforms=lambda period: linear_waveforms(
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
-        if not two_stage:
+        if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)
+            if distributed:
+                result = {**result, "numerics": "REF-B",
+                          "passes": [{**item, "attempt": "reference_" + item["attempt"]}
+                                     for item in result.get("passes", ())]}
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
         if not reference_decides(case, result, two_stage["base_error_v"]):
