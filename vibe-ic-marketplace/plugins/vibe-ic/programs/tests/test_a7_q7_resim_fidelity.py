@@ -262,6 +262,42 @@ def test_remap_targets_the_wrapper_node_for_an_extracted_port():
     assert dropped == {}
 
 
+def test_remap_refuses_a_disconnected_extracted_formal():
+    rcx = (".subckt blk a b reset reset.t1\n"
+           "R1 a reset.t1 20\nR2 reset.t1 b 30\n.ends blk\n")
+    tb = ("X9 a b blk\nmeas tran stale max v(x9.reset)\n"
+          "meas tran live max v(x9.reset.t1)\n")
+    _, mapping = A7.post_layout_netlist("blk", ["a", "b"], rcx, [])
+    ports, internal = A7.rcx_nets(rcx, "blk", connected_ports_only=True)
+    out, dropped = A7.remap_probes(tb, "blk", ports, internal, mapping)
+    assert set(dropped) == {"stale"}
+    assert "meas tran live max v(x9.rcx_int_3)" in out
+    assert "reset" in A7.rcx_nets(rcx, "blk")[0]
+
+
+def test_remap_keeps_saved_vector_with_a_retired_formal_prefix():
+    rcx = ".subckt blk reset reset_sense\nR1 reset_sense 0 1k\n.ends blk\n"
+    tb = "X1 a b blk\n.save v(x1.reset) v(x1.reset_sense) v(a)\n"
+    _, mapping = A7.post_layout_netlist("blk", ["reset", "reset_sense"], rcx, [])
+    ports, internal = A7.rcx_nets(rcx, "blk", connected_ports_only=True)
+    out, dropped = A7.remap_probes(tb, "blk", ports, internal, mapping)
+    assert out.splitlines()[1] == ".save v(x1.reset_sense) v(a)"
+    assert dropped == {}
+
+
+def test_rcx_nets_counts_a_zero_volt_short_as_connected():
+    rcx = ".subckt blk a tap\nV1 tap a 0.0\nR1 a 0 1k\n.ends blk\n"
+    ports, _ = A7.rcx_nets(rcx, "blk", connected_ports_only=True)
+    assert ports == {"a", "tap"}
+
+
+def test_rcx_nets_does_not_count_a_diode_model_as_a_terminal():
+    rcx = ".subckt blk p dmod\nD1 p 0 dmod off\n.model dmod D\n.ends blk\n"
+    ports, internal = A7.rcx_nets(rcx, "blk", connected_ports_only=True)
+    assert ports == {"p"}
+    assert internal == {"0"}
+
+
 def test_an_echo_that_names_a_dropped_measurement_loses_only_that_key():
     tb = ("X1 a b 0 blk\nmeas tran g max v(x1.gone)\nlet h = g / 2\n"
           "echo \"MEAS keep=\" $&k \" hh=\" $&h\n")

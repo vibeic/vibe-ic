@@ -512,8 +512,12 @@ def device_inventory(a3: List[dict], rcx: List[dict], summed: set,
     return out
 
 
-def rcx_nets(rcx_text: str, block: str) -> Tuple[set, set]:
-    """(ports, internal nets) of the extracted `.subckt block`, lower-cased."""
+def rcx_nets(rcx_text: str, block: str, *, connected_ports_only: bool = False) -> Tuple[set, set]:
+    """Return lower-cased ports and internal nets from the extracted subcircuit.
+
+    Magic can leave a formal port for a node replaced by an RC network. For
+    probes, require each reported port to occur on an extracted element.
+    """
     ports: set = set()
     nets: set = set()
     for line in _joined_lines(rcx_text):
@@ -529,11 +533,12 @@ def rcx_nets(rcx_text: str, block: str) -> Tuple[set, set]:
         pos = [t for t in toks[1:] if "=" not in t]
         if kind == "x":
             nets.update(t.lower() for t in pos[:-1])
-        elif kind in "rcl":
+        elif kind in "rclvd":
             nets.update(t.lower() for t in pos[:2])
-        elif kind in "mdq":
+        elif kind in "mq":
             nets.update(t.lower() for t in pos[:-1])
-    return ports, nets - ports
+    internal = nets - ports
+    return (ports & nets if connected_ports_only else ports), internal
 
 
 def dut_instances(tb_text: str, block: str) -> List[str]:
@@ -564,7 +569,7 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
     low_map = {k.lower(): v for k, v in mapping.items()}
     absent: set = set()
 
-    def sub(m: "re.Match") -> str:
+    def sub(m: "re.Match", *, save: bool) -> str:
         inst, node = m.groups()[-2:]
         quote = m.groupdict().get("quote", "")
         if inst.lower() not in duts:
@@ -575,7 +580,7 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
         if n in internal:
             return f"v({quote}{inst}.xrcx.{node}{quote})"
         absent.add(f"{inst.lower()}.{n}")
-        return m.group(0)
+        return "" if save else m.group(0)
 
     dropped: Dict[str, str] = {}
     dropped_vds: Dict[str, str] = {}
@@ -588,13 +593,13 @@ def remap_probes(tb_text: str, block: str, ports: set, internal: set,
             out.append("* A7: depends on an absent net: " + line)
             continue
         probes = _VDS_PROBE_RE if index in groups else _PROBE_RE
-        new = probes.sub(sub, line)
+        low = line.lstrip().lower()
+        save = low.startswith(".save")
+        new = probes.sub(lambda match: sub(match, save=save), line)
         nodes = [".".join(match.groups()[-2:]).lower() for match in probes.finditer(line)]
         gone = [node for node in nodes if node in absent]
-        low = line.strip().lower()
-        if gone and low.startswith(".save"):
-            keep = [t for t in new.split()[1:]
-                    if not any(g in t.lower() for g in gone)]
+        if gone and save:
+            keep = new.split()[1:]
             new = ".save " + " ".join(keep) if keep else "* " + line
         elif gone:
             mm = _MEAS_NAME_RE.match(line)
@@ -1335,7 +1340,7 @@ def run(project: Path, block: str, container: str, image: str,
             post_net = work / f"{block}_post_{slug}.sp"
             write_text(post_net, post_text)
             post_tb = work / f"tb_{block}_post_{slug}.sp"
-            rports, rinternal = rcx_nets(rcx_text, block)
+            rports, rinternal = rcx_nets(rcx_text, block, connected_ports_only=True)
             post_tb_text, dropped = remap_probes(
                 post_layout_testbench(tb_text, block, post_net.name, bdir,
                                       work),
