@@ -24,3 +24,56 @@ def test_distributed_endpoints_cannot_pass_either_bound(tmp_path, renamed):
     assert report["safe_by_bound"] == 0
     assert all(c["reason"] == "pending" for c in core)
     assert all(c["bound_v"] < 1.5 for c in core)  # an estimate is still useful
+
+
+def test_one_load_instance_connects_both_pins_and_model_must_have_driver_output(tmp_path):
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("*5:Y O *D INV", "*5:Y O *D INV\n*I load:A I *D NAND2\n*I load:B I *D NAND2")
+    text = text.replace("1 *5:Y *2:1 10",
+                        "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:1 load:A 1\n4 *2:2 load:B 1")
+    path = tmp_path / "load.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "nand2": ["A", "B", "Y", "VDD", "VSS"]}
+    assert glitch.deck_gap(case, spef, libs, ports) is None
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp",
+                             "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    nand = [row for row in deck.splitlines() if row.lower().endswith(" nand2")]
+    assert len(nand) == 1 and nand[0].split()[1:3] == ["n_load_A", "n_load_B"]
+    ports["inv"].remove("Y")
+    assert "INV/Y" in glitch.deck_gap(case, spef, libs, ports)
+
+
+def test_disconnected_single_endpoint_requires_electrical_evidence(tmp_path):
+    text = SPEF.replace("1 *5:Y *2:1 10", "1 *5:Y *2:2 10")
+    path = tmp_path / "disconnected.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    assert case["reason"] == "pending"
+    assert "aggr:1" in glitch.deck_gap(case, spef, libs)
+
+
+def test_distributed_timing_sample_cannot_clear_the_case(monkeypatch):
+    from test_glitch_two_stage import _deck
+    spans = {"a": (1e-9, 2e-9), "b": (3e-9, 4e-9)}
+    monkeypatch.setattr(glitch, "_window_spans", lambda *_: ((spans, 10e-9), None))
+    monkeypatch.setattr(glitch, "window_bound", lambda *_: ({
+        "offsets_s": {"a": 0, "b": 2e-9}, "receivers_bound_v": {"u_r/A": 0.9}}, None))
+    case = {"state": "low", "endpoint_gaps": {"a": {}}, "aggressors": [{"net": "a"}, {"net": "b"}],
+            "holding_ohm": 100, "holding_basis": glitch.HOLDING_LABEL,
+            "receivers": [{"inst": "u_r", "pin": "A", "margin_v": 1.0}]}
+    aligned = {**_deck(1.1), "aggressor_crossings_s": {"a": 6e-9, "b": 6e-9}}
+
+    def replay(offsets, shifts):
+        start = 6e-9
+        return {**_deck(0.8), "aggressor_crossings_s": {n: start + value for n, value in offsets.items()}}
+
+    result = glitch.window_resolve(case, aligned, replay, {}, {}, waveforms=lambda _: {})
+    assert result.get("receiver_max_v") is None
+    assert result["reason"] == "distributed_window_unresolved"
