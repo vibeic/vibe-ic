@@ -1953,6 +1953,8 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
     flow_atpg._grade_production_set(expanded, work, **opts, parallel_scan=scan, serial_prefix=True,
                                    shard_spans=8)
     plan = json.loads((work / "fault_shards.json").read_text())
+    if model == "transition":
+        assert plan["spans"] == [[fault, fault] for fault in range(plan["report"]["faults"])]
 
     def dispatch(span):
         lo, hi = span

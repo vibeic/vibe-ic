@@ -2018,7 +2018,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     span_count = jobs if prepare_shards is None else prepare_shards
     step = max(1, -(-total // max(1, span_count)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
-    if fresh or all_hits or fault_subset is not None:
+    # Changing the selected gross transition fault does not reset the DUT or
+    # Icarus's pending delayed events. Start each fault in its own process.
+    if fresh or all_hits or fault_subset is not None or (model == "transition" and gross):
         spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
     if screened:
         skipped = set(screened)
