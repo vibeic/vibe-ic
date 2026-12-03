@@ -46,6 +46,9 @@ def test_one_load_instance_connects_both_pins_and_model_must_have_driver_output(
     assert len(nand) == 1 and nand[0].split()[1:3] == ["n_load_A", "n_load_B"]
     ports["inv"].remove("Y")
     assert "INV/Y" in glitch.deck_gap(case, spef, libs, ports)
+    ports["inv"].append("Y")
+    ports["inv"].remove("A")
+    assert "no transistor model pins: A" in glitch.deck_gap(case, spef, libs, ports)
 
 
 def test_disconnected_single_endpoint_requires_electrical_evidence(tmp_path):

@@ -1451,7 +1451,7 @@ def deck_gap(case, spef, libs, ports=None):
         if not entry.get("driver"):
             return f"aggressor {net} has no driver node in the SPEF"
     if case.get("endpoint_gaps"):
-        instances = {}
+        instances, drivers = {}, set()
         for net in (case["net"], *(agg["net"] for agg in case["aggressors"])):
             entry = nets[net]
             driver = entry["driver"]
@@ -1463,6 +1463,16 @@ def deck_gap(case, spef, libs, ports=None):
             pins = [*entry["sinks"]]
             if not driver.get("declared_ohm"):
                 pins.append(driver)
+                inst = driver.get("inst")
+                if inst in drivers:
+                    return f"instance {inst} has multiple driven outputs in the native circuit"
+                drivers.add(inst)
+                if ports is not None:
+                    _, cell = _cell(libs, driver["cell"])
+                    inputs = {name for name, pin in cell["pins"].items() if pin["direction"] in ("input", "inout")}
+                    missing = inputs - set(ports.get(driver["cell"].lower(), ()))
+                    if missing:
+                        return f"driver {inst} has no transistor model pins: {', '.join(sorted(missing))}"
             for pin in pins:
                 _, cell = _cell(libs, pin["cell"])
                 subckt = ports.get(pin["cell"].lower(), ()) if ports is not None and pin["cell"] else ()
