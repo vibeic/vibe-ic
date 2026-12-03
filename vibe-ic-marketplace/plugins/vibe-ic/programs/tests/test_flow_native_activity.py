@@ -1,5 +1,6 @@
 """Activity uses the captured native netlist and the real simulation/power tools."""
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -243,6 +244,61 @@ def test_native_outputless_blackboxes_preserve_functional_activity(activity_case
         assert result["metrics"]["activity__annotated_pin_count"] > 0
     else:
         assert result["metrics"] == {}
+
+
+@pytest.mark.parametrize("case", ["spacers", "unlisted", "corner", "unknown"])
+def test_native_sky130_pad_spacer_activity(activity_case, case):
+    native_tools()
+    pdk = Path(os.environ.get("PDK_ROOT", "/nonexistent")) / "sky130A/libs.ref/sky130_fd_io"
+    lef = pdk / "lef/sky130_ef_io.lef"
+    model = pdk / "verilog/sky130_ef_io.v"
+    if not lef.is_file() or not model.is_file():
+        pytest.skip("Stock SKY130 pad LEF and vendor Verilog are required")
+    assert shutil.which("yosys"), "Native Yosys is required"
+
+    project, state, config, tool = activity_case
+    spacers = [f"sky130_ef_io__com_bus_slice_{width}um" for width in (1, 5, 10, 20)]
+    fillers = spacers.copy()
+    masters = spacers.copy()
+    if case == "unlisted":
+        fillers.remove(spacers[-1])
+    if case == "corner":
+        corner = "sky130_ef_io__corner_pad"
+        fillers.append(corner)
+        masters.append(corner)
+    if case == "unknown":
+        unknown = "undefined_pad_master"
+        fillers.append(unknown)
+        masters.append(unknown)
+    config.update(PAD_LEFS=[str(lef)], PAD_FILLERS=fillers, PAD_VERILOG_MODELS=[str(model)])
+
+    netlist = Path(state["nl"])
+    instances = "".join(
+        f"{master} pad_{i}(.AMUXBUS_A(a), .AMUXBUS_B(ring_b));\n"
+        for i, master in enumerate(masters)
+    )
+    netlist.write_text(netlist.read_text()
+        .replace("unit(a, y);", "unit(a, y, ring_b); input ring_b;")
+        .replace("endmodule", "\n" + instances + "endmodule"))
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text()
+        .replace("unit dut(.a(a), .y(y));", "wire ring_b = ~a; unit dut(.a(a), .y(y), .ring_b(ring_b));")
+        .replace("if(y !== 1)", "if(y !== 1 || dut.ring_b !== 0)"))
+    before = netlist.read_bytes()
+    result = run_case(activity_case)
+    expected = "PASS" if case == "spacers" else "NOT_MEASURED"
+    assert evaluate(ToolResult(**result), []) == expected, result
+    assert netlist.read_bytes() == before
+    if case == "spacers":
+        assert {"yosys", "iverilog", "vvp", "sta"} <= {row["name"] for row in result["native_steps"]}
+        assert (project / "result/library_ports.json").is_file()
+        assert result["metrics"]["activity__annotated_pin_count"] > 0
+    else:
+        rejected = {"unlisted": spacers[-1], "corner": "sky130_ef_io__corner_pad",
+                    "unknown": "undefined_pad_master"}[case]
+        assert rejected in result["detail"]
+        assert result["metrics"] == {}
+        assert "vvp" not in {row["name"] for row in result["native_steps"]}
 
 
 @pytest.mark.parametrize("backend", ["icarus", "verilator"])
