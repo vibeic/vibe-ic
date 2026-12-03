@@ -1692,15 +1692,15 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                               jobs=jobs, logic=logic, fresh=fresh, model=model, delay_ps=delay_ps, sdf=sdf,
                               project=_pad_binding_project(simulated, config), parallel_scan=parallel_scan,
                               **({"prepare_shards": shard_spans} if shard_spans is not None else {}), **screen)
-        if (serial_prefix and report.get("status") == "PASS"
-                and (report.get("fault_simulation") or {}).get("mode") == "parallel_scan_load"):
-            report = grader.serial_prefix_regrade(
-                report, simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
-                work / "serial_prefix", parallel_scan, jobs=jobs, logic=logic, model=model,
-                delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
-                project=_pad_binding_project(simulated, config))
     else:
         report = grader.merge_fault_shards(work, fault_shards)
+    if (serial_prefix and report.get("status") == "PASS"
+            and (report.get("fault_simulation") or {}).get("mode") == "parallel_scan_load"):
+        report = grader.serial_prefix_regrade(
+            report, simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
+            work / "serial_prefix", parallel_scan, jobs=jobs, logic=logic, model=model,
+            delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
+            project=_pad_binding_project(simulated, config))
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",

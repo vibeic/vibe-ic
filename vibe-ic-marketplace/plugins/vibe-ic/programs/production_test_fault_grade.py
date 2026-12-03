@@ -2018,7 +2018,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     span_count = jobs if prepare_shards is None else prepare_shards
     step = max(1, -(-total // max(1, span_count)))
     spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
-    if fresh or all_hits or fault_subset is not None:
+    # Changing the selected gross transition fault does not reset the DUT or
+    # Icarus's pending delayed events. Start each fault in its own process.
+    if fresh or all_hits or fault_subset is not None or (model == "transition" and gross):
         spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
     if screened:
         skipped = set(screened)
@@ -2032,7 +2034,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         return report
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
-                               pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, binary)
+                               pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, bench_run["binary"])
     if all_hits and report["status"] == "PASS":
         report["fault_hits"] = _matrix_report(
             (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
@@ -2235,6 +2237,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     gained, whole, cone, why = set(), False, None, "nothing left"
     if left:
         try:
+            if parallel_scan is None:
+                raise ValueError("Serial prefix regrade needs the original scan controls.")
             native = read_expanded(expanded)
             cut = serial_prefix_cycles(native, parallel_scan["controls"], parallel_scan["shift_value"])
             prefix = directory / "serial_prefix_expanded.json"
@@ -2506,7 +2510,7 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
         report = plan["report"]
         facts = {**plan["facts"], "times_ps": times}
         report = _fault_report(report, plan["sites"], facts, golden[5], report.get("fresh_replay", False), spans,
-                               (found[span][:2] for span in spans), crashes, vvp, directory / "grade.vvp")
+                               (found[span][:2] for span in spans), crashes, vvp, plan["bench"]["binary"])
         if report.get("all_hits") and report["status"] == "PASS":
             report["fault_hits"] = _matrix_report((matrix[span] for span in spans), facts, prefix)
         return report
