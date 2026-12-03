@@ -898,7 +898,7 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
                             "missing_pre": [], "not_comparable": [], "lost_post": []})
             continue
         post_net.write_text(body)
-        rp, ri = a7.rcx_nets(raw, name)
+        rp, ri = a7.rcx_nets(raw, name, connected_ports_only=True)
         post_text, dropped = a7.remap_probes(
             a7.post_layout_testbench(source_tb.read_text(), name, post_net.name, source_tb.parent, destination),
             name, rp, ri, mapping)
