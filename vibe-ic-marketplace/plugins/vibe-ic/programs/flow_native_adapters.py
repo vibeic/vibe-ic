@@ -248,8 +248,13 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
 
     native_inputs = {name: direction for name, (direction, _) in netlist.ports.items()
                      if direction in {"input", "inout"}}
+    # An asynchronous output is outside input CDC when both interfaces agree.
+    native_outputs = {name for name, (direction, _) in netlist.ports.items() if direction == "output"}
     ports = {name: row["timing_class_sources"] for name, row in rows.items()
              if row.get("timing_class") == "asynchronous"
+             and not (name in native_outputs and _norm_dir(str(
+                 row.get("direction") or row.get("mode") or row.get("dir") or ""
+             )) == "output")
              and (chip_l9 is None or name in native_inputs)}
     if problem is None and rows and not rows.keys() & netlist.ports.keys():
         problem = "top port list has no ports in the native top"
