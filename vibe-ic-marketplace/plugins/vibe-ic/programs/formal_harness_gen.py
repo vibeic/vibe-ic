@@ -40,6 +40,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1033,6 +1034,7 @@ class ModuleIface:
     # (`module m import p::*; #(...)`). A harness that mirrors a typed port
     # must mirror the scope the type is visible in; see `emit_harness`.
     imports: List[str] = field(default_factory=list)
+    param_types: Dict[str, str] = field(default_factory=dict)
 
 
 def _split_top_level(text: str, sep: str = ",") -> List[str]:
@@ -1090,13 +1092,14 @@ def _find_module_span(text: str, name: str) -> Optional[Tuple[int, int, int]]:
     return (start, header_end, end)
 
 
-def _parse_params(header: str) -> List[Tuple[str, str]]:
+def _parse_params(header: str) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
     """Parse `#( parameter A = x, parameter B = y )` → [(A,x),(B,y)]."""
     mp = re.search(r"#\s*\((.*?)\)\s*\(", header, re.DOTALL)
     if not mp:
-        return []
+        return [], {}
     inner = mp.group(1)
     out: List[Tuple[str, str]] = []
+    types: Dict[str, str] = {}
     for chunk in _split_top_level(inner):
         c = chunk.strip()
         if not c:
@@ -1104,11 +1107,15 @@ def _parse_params(header: str) -> List[Tuple[str, str]]:
         # `parameter [type] NAME = VALUE`
         mm = re.search(
             r"(?:parameter|localparam)?\s*(?:\[[^\]]*\]\s*)?"
-            r"(?:integer|int|logic|bit|signed|unsigned|\s)*"
-            r"([A-Za-z_]\w*)\s*=\s*(.+)$", c)
+            r"(?:(?:integer|int|logic|bit|signed|unsigned)\b|\s)*"
+            r"(?:(?P<data_type>(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*)\s+)?"
+            r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<default>.+)$", c)
         if mm:
-            out.append((mm.group(1), mm.group(2).strip()))
-    return out
+            name = mm["name"]
+            out.append((name, mm["default"].strip()))
+            if mm["data_type"]:
+                types[name] = mm["data_type"] + " "
+    return out, types
 
 
 def _parse_ansi_ports(header: str) -> List[Port]:
@@ -1213,7 +1220,8 @@ def parse_module(text: str, name: str) -> Optional[ModuleIface]:
     start, body_start, end = span
     header = text[start:body_start]
     body = text[body_start:end]
-    return ModuleIface(name=name, params=_parse_params(header),
+    params, param_types = _parse_params(header)
+    return ModuleIface(name=name, params=params, param_types=param_types,
                        ports=_parse_ansi_ports(header), body=body,
                        imports=_parse_header_imports(header))
 
@@ -1879,7 +1887,7 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
     param_conn = ""
     if iface.params:
         param_decl = " #(\n" + ",\n".join(
-            f"    parameter {n} = {v}" for n, v in iface.params) + "\n)"
+            f"    parameter {iface.param_types.get(n, '')}{n} = {v}" for n, v in iface.params) + "\n)"
         param_conn = " #(" + ", ".join(
             f".{n}({n})" for n, _ in iface.params) + ")"
 
@@ -2126,6 +2134,46 @@ def _module_texts(rtl_files: List[Path]) -> Dict[str, Tuple[str, Path]]:
     return out
 
 
+def _formal_module_texts(rtl_files: List[Path]) -> Dict[str, Tuple[str, Path]]:
+    """Read conditional headers with the default formal deck's macro settings."""
+    modules = _module_texts(rtl_files)
+    conditional = {}
+    for name, (text, path) in modules.items():
+        text = strip_comments(text)
+        span = _find_module_span(text, name)
+        if span and "`if" in text[span[0]:span[1]]:
+            conditional[name] = text, path, span
+    if not conditional:
+        return modules
+
+    # read_verilog -formal defines FORMAL and YOSYS for the whole source list.
+    # Run the native preprocessor on that list, retaining the original body for
+    # the existing structural analysis and the original sources for SBY itself.
+    includes = dict.fromkeys(str(path.parent) for path in rtl_files)
+    last_header = max(rtl_files.index(path) for _, path, _ in conditional.values())
+    argv = ["iverilog", "-g2012", "-E", "-o", "/dev/stdout", "-DFORMAL", "-DYOSYS",
+            *["-I" + directory for directory in includes],
+            *map(str, rtl_files[:last_header + 1])]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as error:
+        print(f"Formal port preprocessing could not start: {error}", file=sys.stderr)
+        prepared = ""
+    else:
+        if result.returncode:
+            print(f"Formal port preprocessing failed: {result.stderr.strip()}", file=sys.stderr)
+        prepared = strip_comments(result.stdout) if result.returncode == 0 else ""
+    for name, (text, path, (_, body, end)) in conditional.items():
+        span = _find_module_span(prepared, name)
+        if span is None:
+            # An unresolved interface cannot safely be instantiated.
+            del modules[name]
+            continue
+        start, header_end, _ = span
+        modules[name] = (prepared[start:header_end] + text[body:end] + "endmodule", path)
+    return modules
+
+
 def _child_modules(body: str, known: List[str], self_name: str) -> List[str]:
     """Known module names INSTANTIATED in `body` (`M [#(..)] inst (`). Used to
     descend a thin rename wrapper to the leaf module that holds the logic."""
@@ -2213,7 +2261,7 @@ def _hierarchy_below(mtexts: Dict[str, Tuple[str, Path]], known: List[str],
 
 
 def _pick_provable(rtl_files: List[Path], top_name: Optional[str],
-                   project: Optional[Path]
+                   project: Optional[Path], mtexts=None
                    ) -> Optional[Tuple[ModuleIface, Path, dict, bool, str]]:
     """Pick a module with a construction-safe reset-safety property, PREFERRING
     the declared top and DESCENDING through thin single-child rename wrappers
@@ -2244,7 +2292,8 @@ def _pick_provable(rtl_files: List[Path], top_name: Optional[str],
     property proven on a sub-module is a WEAKER statement than one proven on the
     top, and a reader who cannot tell the two apart has been handed the same
     kind of answer this fix removes."""
-    mtexts = _module_texts(rtl_files)
+    if mtexts is None:
+        mtexts = _formal_module_texts(rtl_files)
     if not mtexts:
         return None
     start = _resolve_top(rtl_files, top_name, project)
@@ -2505,7 +2554,8 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
                 "property_denominator": len(unresolved),
                 "unresolved_obligations": unresolved}
 
-    picked = _pick_provable(rtl_files, top, project)
+    modules = _formal_module_texts(rtl_files)
+    picked = _pick_provable(rtl_files, top, project, modules)
     if picked is None:
         # The claim names the scope it actually covered: the declared top and
         # every module instantiated under it. It used to say "no module" after
@@ -2551,7 +2601,6 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
         # A structural declaration is about the declared RTL top even when
         # none of its outputs admits the reset-property construction rule.
         # Keep routing those claims to the existing native structural owner.
-        modules = _module_texts(rtl_files)
         if subject_top in modules and any(
                 (row.get("program_rule") or {}).get("kind") in (KIND_STRUCTURAL, KIND_MIXED)
                 for row in unresolved):
@@ -2602,7 +2651,7 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
     # harness can never `` `include `` a file sby would fail to stage.
     _expert = out_path.parent / EXPERT_PROPERTIES_SVH
     # R-0915-144 — the program answers the TEMPORAL claims it has a rule for.
-    _mtexts = _module_texts(rtl_files)
+    _mtexts = modules
     _known = list(_mtexts.keys())
     # R-0915-144 / review H5 — a rule is about a 1-bit INPUT of the design. A
     # declared reset or clock that is an OUTPUT (the flow's own L8 emitter

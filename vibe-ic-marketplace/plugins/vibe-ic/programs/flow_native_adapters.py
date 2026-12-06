@@ -1167,11 +1167,13 @@ def formal(project, directory, tool, commands):
         if fragment.is_file() and not any(deck_runs_expert_fragment(path, fragment.parent) for path in paths):
             kept, paths = paths, []
     if not paths:
+        from _rtl_include_hub import macro_headers_first
         from formal_harness_gen import generate
         from formal_property_run import (
-            _ensure_expert_fragment_staged, emit_invariant_sby, parse_harness_pragmas,
+            _stage_include_headers, emit_invariant_sby, parse_harness_pragmas,
         )
         files, top, parameters = inputs(project, tool)
+        files = macro_headers_first(files)
         authored = generate(project=project, top=top, rtl=files)
         report = directory / "formal_authoring.json"
         report.write_text(json.dumps(authored, indent=2) + "\n")
@@ -1192,10 +1194,12 @@ def formal(project, directory, tool, commands):
                 names = {task["name"] for task in expert["tasks"]}
                 tasks = [task for task in own if task["name"] not in names] + expert["tasks"]
             path = harness.with_suffix(".sby")
+            headers = _stage_include_headers([*files, harness], harness.parent,
+                                             already=[file.name for file in files])
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"] + expert["connects"],
-                pragmas["chparams"] + expert["chparams"], tasks=tasks or None))
-            _ensure_expert_fragment_staged(path, harness.parent)
+                pragmas["chparams"] + expert["chparams"], tasks=tasks or None,
+                include_files=[str(harness.parent / name) for name in headers]))
             paths = [path]
         # Clock-domain crossings: protocol properties in their own multiclock
         # deck beside the harness (none for one clock domain).

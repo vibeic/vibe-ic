@@ -1343,7 +1343,9 @@ def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,
         tasks = [{"name": "prove", "mode": "prove", "depth": None,
                   "defines": ""},
                  {"name": "bmc", "mode": "bmc", "depth": None, "defines": ""}]
-    reads = " ".join(Path(source).name for source in [harness_file, *rtl_files])
+    # A generated wrapper can reference packages in the ordered RTL sources
+    # through its parameter defaults or port types.
+    reads = " ".join(Path(source).name for source in [*rtl_files, harness_file])
     # See emit_sby: staged into sby's src/ for `` `include ``, never read.
     srcs = list(rtl_files) + [harness_file] + list(include_files or [])
     files_block = "\n".join(os.path.relpath(source, Path(harness_file).parent) for source in srcs)
