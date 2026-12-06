@@ -1196,7 +1196,8 @@ def formal(project, directory, tool, commands):
             path = harness.with_suffix(".sby")
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"] + expert["connects"],
-                pragmas["chparams"] + expert["chparams"], tasks=tasks or None))
+                pragmas["chparams"] + expert["chparams"], tasks=tasks or None,
+                include_files=list(map(str, resolve_include_headers([*files, harness])))))
             _ensure_expert_fragment_staged(path, harness.parent)
             paths = [path]
         # Clock-domain crossings: protocol properties in their own multiclock
