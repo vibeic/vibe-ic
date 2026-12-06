@@ -13,11 +13,9 @@ Selection uses the final convergence.json entry beside selection.json and the
 original LOC IDs from the grade's replay input. Supply the grader's original
 ordered sites only for retained primary reports that lack them.
 Omit any unavailable optional inputs. A `loc_witnesses` path supplies the measured
-input to the default native LOC compaction attempt. It binds the original STIL,
-netlist, SDF, Liberty and cell models to the delay and STA screen settings. Its
-pattern costs, logical coverage alternatives and timed spans refer to original
-1-based LOC IDs. The measured fault population, screen roster and detected
-classes are used to preserve existing evidence during native replay.
+input to the default native LOC compaction attempt. Its pattern costs, logical
+coverage alternatives and timed spans refer to original 1-based LOC IDs.
+Native replay checks the fault population, screen roster and detected classes.
 """
 
 import json

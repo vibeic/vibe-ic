@@ -213,24 +213,8 @@ def converge(costs, logical_witnesses, timed_witnesses, original_witnesses, repl
         locked.update(restore)
 
 
-def witness_scope(stil, netlist, sdf, libraries, models, *, delay_ps, mtm, sta_screen):
-    """Bind LOC numbers and measured obligations to the native grading inputs."""
-    from _l10_execution import file_sha256 as digest
-
-    return {"stil": digest(stil), "netlist": digest(netlist), "sdf": digest(sdf),
-            "liberty": [digest(path) for path in libraries],
-            "models": [digest(path) for path in models],
-            "delay_ps": delay_ps, "mtm": mtm, "sta_screen": sta_screen}
-
-
-def compact(source, scope, replay, *, pattern_count):
-    """Use measured witnesses only for the original program and timing conditions.
-
-    The existing full-set path remains available if evidence is missing or
-    selection fails. Native replay supplies classifications for each attempt.
-    """
-    if source.get("scope") != scope:
-        return None
+def compact(source, replay, *, pattern_count):
+    """Select from measured witnesses and validate each attempt by native replay."""
     costs = {int(pattern): cost for pattern, cost in source["costs"].items()}
     if any(not 1 <= pattern <= pattern_count for pattern in costs):
         raise ValueError("witness pool contains an unknown LOC pattern")

@@ -805,21 +805,15 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
 def _compact_small_delay(project, folder, expanded, report, options):
     """Try the measured LOC witness pool before grading the unselected set."""
     from librelane.steps import StepException
-    from sdd_pattern_select import compact, witness_scope
+    from sdd_pattern_select import compact
     from sdd_report import read, _referenced_report
 
-    config, state, sdf = options["config"], options["state"], options["sdf"]
+    config, state = options["config"], options["state"]
     index = read(project / "input/sdd_observations.json")
     witnesses = _referenced_report(project, index, "loc_witnesses")
     if not witnesses or not options["parallel_scan"]:
         return None, ""
     try:
-        original = expanded.parent.parent / "transition_serial.stil"
-        libraries = _atpg_libraries(config, state["nl"])
-        models = [path for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS") for path in config.get(key) or ()]
-        scope = witness_scope(original, state["nl"], sdf["path"], libraries, models,
-                              delay_ps=options["delay_ps"], mtm=sdf["mtm"],
-                              sta_screen=options.get("sta_screen", False))
         current = None
         attempt = 0
 
@@ -840,11 +834,9 @@ def _compact_small_delay(project, folder, expanded, report, options):
             return read(work / "production_test_grade.json")
 
         count = read(expanded.parent / "stil_roundtrip.json")["readback_patterns"]
-        result = compact(witnesses, scope, replay, pattern_count=count)
-        if result is not None:
-            return current, f"Ordered LOC witnesses selected {len(result.patterns)} of {count} patterns. "
-        return None, "LOC witnesses did not match the current grading inputs. "
-    except (StepException, _LibrarySelectionError, KeyError, OSError, TypeError, ValueError) as exc:
+        result = compact(witnesses, replay, pattern_count=count)
+        return current, f"Ordered LOC witnesses selected {len(result.patterns)} of {count} patterns. "
+    except (StepException, KeyError, OSError, TypeError, ValueError) as exc:
         return None, f"LOC compaction unavailable, retained the original program: {exc}. "
 
 

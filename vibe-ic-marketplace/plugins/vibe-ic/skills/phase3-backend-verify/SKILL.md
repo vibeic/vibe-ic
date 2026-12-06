@@ -57,7 +57,7 @@ continues through signoff aggregation and adoption.
 ## Small-delay-defect ATPG
 
 Step 73 tries ordered LOC compaction when measured logical and timed witnesses
-match the original tester program, implementation and grading conditions.
+are available for the original tester program.
 Preserve the chain-test prefix, each chosen launch/capture and unload, and any
 predecessors required by a serial witness. Use the native STIL readback and
 fault grade to review the selected program. If native replay loses a known hit,

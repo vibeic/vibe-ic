@@ -90,9 +90,8 @@ def test_selector_rejects_a_missing_or_disordered_witness():
 def test_default_compaction_restores_lost_native_witness_and_keeps_the_screen():
     from sdd_pattern_select import compact
 
-    scope = {"stil": "original"}
     source = {
-        "scope": scope, "costs": {"1": 1, "2": 1, "3": 1},
+        "costs": {"1": 1, "2": 1, "3": 1},
         "logical_witnesses": {"logical": [1, 2]},
         "timed_witnesses": {"node str": [[1], [2]]},
         "original_witnesses": {"node str": [2]},
@@ -107,9 +106,7 @@ def test_default_compaction_restores_lost_native_witness_and_keeps_the_screen():
                 "fault_simulation": {"mode": "parallel_scan_load"}, "fault_free": {"mismatches": 0},
                 "classes": {"detected": ["node str"] if 2 in patterns else [], "possibly_detected": []}}
 
-    assert compact(source, {"stil": "different"}, replay, pattern_count=3) is None
-    assert not attempts
-    assert compact(source, scope, replay, pattern_count=3).patterns == (2,)
+    assert compact(source, replay, pattern_count=3).patterns == (2,)
     assert attempts == [(1,), (2,)]
     with pytest.raises(ValueError, match="STA screen changed"):
-        compact({**source, "screened": []}, scope, replay, pattern_count=3)
+        compact({**source, "screened": []}, replay, pattern_count=3)
