@@ -833,13 +833,15 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     # Whole-proof switch, gated on a declared TAP (IEEE 1149.1 uses TCK on both edges);
     # the edge polarities are read from the instantiated Liberty masters, not traced to TCK.
     both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
-    if clock_gates or both_edges:
+    clock_lowered = bool(clock_gates or both_edges)
+    lower_clocks = "formalff -declockgate\nopt_clean\nclk2fflogic\n"
+    if clock_lowered:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
         # generic clock-edge model preserves both latch and FF behavior.
         # EQY's sat strategy (formalff -clk2ff) also rejects one clock used on
         # both edges and asks for clk2fflogic instead.
-        source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
+        source = source.replace("async2sync\n", lower_clocks)
     # The first EQY run tries ABC's complete latch-pair induction (pdr -E: base
     # plus CEC-proved step, never a bounded check) before the stock strategies.
     # It only proves or stays undecided; EQY then continues the stock chain, so
@@ -876,10 +878,18 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     status, count, detail, reports = eqy_partitions(directory / "scratch")
     earlier_reports = []
     refinement = 0
-    while status == "FAIL":
+    while True:
         scratch = directory / "scratch"
-        rules = failed_partition_merges(scratch)
-        if not rules:
+        # A clock inferred from RTL can reach EQY without an instantiated
+        # Liberty ICG. In a merged partition, xprop then sees the derived
+        # clock as logic and rejects the flop. Use the same native
+        # edge model as for a Liberty ICG, on both sides.
+        retry_clock = (not clock_lowered and completed.returncode != 0
+                       and "Only non-x CLK inputs are currently supported"
+                       in completed.stdout + completed.stderr
+                       and "async2sync\n" in source)
+        rules = failed_partition_merges(scratch) if status == "FAIL" and not retry_clock else ""
+        if not retry_clock and not rules:
             break
         before_count = len(list((scratch / "partitions").glob("*.json")))
         refinement += 1
@@ -889,14 +899,18 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         shutil.copyfile(script, earlier_script)
         earlier_reports.extend([earlier_script, earlier / "partition.list",
                                 *sorted((earlier / "strategies").glob("*/*/status"))])
-        source += rules
+        if retry_clock:
+            source = initial_source.replace("async2sync\n", lower_clocks)
+            clock_lowered = True
+        else:
+            source += rules
         script.write_text(source)
         completed = commands.run(["eqy", "-j", str(jobs), "-f", "-d", scratch, script])
         if completed is None:
             return commands.result(reports=[script, *earlier_reports, *wrapper_reports],
                                    detail="The native EQY executable is unavailable.")
         status, count, detail, reports = eqy_partitions(scratch)
-        if len(list((scratch / "partitions").glob("*.json"))) >= before_count:
+        if not retry_clock and len(list((scratch / "partitions").glob("*.json"))) >= before_count:
             break
     undriven, shared, gold_logs = eqy_gold_undriven(directory / "scratch")
     reports.extend(gold_logs)
@@ -939,7 +953,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
-        "clock_model": "clk2fflogic" if clock_gates or both_edges else "async2sync",
+        "clock_model": "clk2fflogic" if clock_lowered else "async2sync",
         "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
