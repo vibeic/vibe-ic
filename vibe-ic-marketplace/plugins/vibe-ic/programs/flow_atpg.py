@@ -724,8 +724,14 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
         native_steps = [{**item, "status": "NOT_MEASURED"} if item["status"] == "PASS" else item
                         for item in native_steps]
     failed = status == "FAIL" or any(item["status"] == "FAIL" for item in native_steps)
+    reports = [source, report, *Path(directory).rglob("production_test_grade.json")]
+    primary_grade = directory / "transition/serial/sdd_fault_grade"
+    if primary_grade.is_symlink():
+        serial = primary_grade.resolve().parent
+        reports.extend((serial / "transition_serial.stil",
+                        serial / "native_transition_serial_readback/stil_roundtrip.json"))
     return {"ran": True, "exit_code": 1 if failed else 0, "metrics": metrics,
-            "reports": [str(source), str(report), *map(str, Path(directory).rglob("production_test_grade.json"))],
+            "reports": list(map(str, reports)),
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [*steps, *native_steps],
             "detail": native_detail + " " + estimate}
@@ -774,17 +780,72 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     except _CaptureLevelUndeclared as exc:
         step["detail"] = f"Native SDD fault simulation has no scan-enable shift level: {exc}"
         return {}, [step], step["detail"]
-    graded, steps, detail = _grade_production_set(
-        expanded[0], expanded[0].parent.parent / "sdd_fault_grade", state=state, config=config, chain=chain,
-        model="transition", delay_ps=round(margin_ns * 1000), sdf={"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]},
-        parallel_scan=parallel_scan, **({"sta_screen": True} if sta_screen else {}),
-        **({"sdd_serial_supplement": True} if serial_supplement else {}))
+    delay_ps = round(margin_ns * 1000)
+    sdf = {"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]}
+    grade_options = {"state": state, "config": config, "chain": chain, "model": "transition",
+                     "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan,
+                     **({"sta_screen": True} if sta_screen else {}),
+                     **({"sdd_serial_supplement": True} if serial_supplement else {})}
+    original_grade = expanded[0].parent.parent / "sdd_fault_grade"
+    selected, selection_detail = _compact_small_delay(project, folder, expanded[0], report, grade_options)
+    if selected is None:
+        graded, steps, detail = _grade_production_set(expanded[0], original_grade, **grade_options)
+    else:
+        selected_grade, (graded, steps, detail) = selected
+        original_grade.symlink_to(os.path.relpath(selected_grade, original_grade.parent), target_is_directory=True)
+    detail = selection_detail + detail
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
     return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
                             + detail.replace("Production transition set", "transition set"))
+
+
+def _compact_small_delay(project, folder, expanded, report, options):
+    """Try the measured LOC witness pool before grading the unselected set."""
+    from librelane.steps import StepException
+    from sdd_pattern_select import compact, witness_scope
+    from sdd_report import read, _referenced_report
+
+    config, state, sdf = options["config"], options["state"], options["sdf"]
+    index = read(project / "input/sdd_observations.json")
+    witnesses = _referenced_report(project, index, "loc_witnesses")
+    if not witnesses or not options["parallel_scan"]:
+        return None, ""
+    try:
+        original = expanded.parent.parent / "transition_serial.stil"
+        libraries = _atpg_libraries(config, state["nl"])
+        models = [path for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS") for path in config.get(key) or ()]
+        scope = witness_scope(original, state["nl"], sdf["path"], libraries, models,
+                              delay_ps=options["delay_ps"], mtm=sdf["mtm"],
+                              sta_screen=options.get("sta_screen", False))
+        current = None
+        attempt = 0
+
+        def replay(patterns):
+            nonlocal current, attempt
+            attempt += 1
+            candidate = folder / "compacted" / str(attempt)
+            detail, steps = _serial_stil(project, candidate, state=state, config=config, model="transition",
+                                         report=report, pattern_ids=patterns)
+            serial = candidate / "serial"
+            decoded = serial / "native_transition_serial_readback/native_stil_expanded.json"
+            if steps or not decoded.is_file():
+                raise ValueError(detail)
+            work = serial / "sdd_fault_grade"
+            current = work, _grade_production_set(decoded, work, **options)
+            if any(step["status"] != "PASS" for step in current[1][1]):
+                raise ValueError(current[1][2])
+            return read(work / "production_test_grade.json")
+
+        count = read(expanded.parent / "stil_roundtrip.json")["readback_patterns"]
+        result = compact(witnesses, scope, replay, pattern_count=count)
+        if result is not None:
+            return current, f"Ordered LOC witnesses selected {len(result.patterns)} of {count} patterns. "
+        return None, "LOC witnesses did not match the current grading inputs. "
+    except (StepException, _LibrarySelectionError, KeyError, OSError, TypeError, ValueError) as exc:
+        return None, f"LOC compaction unavailable, retained the original program: {exc}. "
 
 
 def _stuck_at_stil_export(project, directory, *, state, config):
@@ -819,7 +880,7 @@ def _stuck_at_stil_export(project, directory, *, state, config):
     return "STIL export not produced for stuck_at: " + reason + "."
 
 
-def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None):
+def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None, pattern_ids=None):
     """Serial scan-protocol STIL of one model: (detail, native steps that decide the row).
 
     Only an image STIL writer/reader without the scan-protocol modes leaves the
@@ -849,7 +910,8 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
         plan = pad_parametric.measurement_plan(pads)
     try:
         results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
-                                          model=model, report=report, parametric=plan)
+                                          model=model, report=report, parametric=plan,
+                                          **({"pattern_ids": pattern_ids} if pattern_ids is not None else {}))
     except (StepException, OSError, ValueError) as exc:
         detail = f"Serial scan-protocol {model} STIL not produced: {exc}."
         return detail, [{"name": f"Serial {model} STIL export (OpenSTIL)", "ran": True, "exit_code": None,
