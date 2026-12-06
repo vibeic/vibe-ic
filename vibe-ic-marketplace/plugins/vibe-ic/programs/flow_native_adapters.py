@@ -1170,7 +1170,7 @@ def formal(project, directory, tool, commands):
         from _rtl_include_hub import macro_headers_first
         from formal_harness_gen import generate
         from formal_property_run import (
-            _ensure_expert_fragment_staged, emit_invariant_sby, parse_harness_pragmas,
+            _stage_include_headers, emit_invariant_sby, parse_harness_pragmas,
         )
         files, top, parameters = inputs(project, tool)
         files = macro_headers_first(files)
@@ -1194,11 +1194,12 @@ def formal(project, directory, tool, commands):
                 names = {task["name"] for task in expert["tasks"]}
                 tasks = [task for task in own if task["name"] not in names] + expert["tasks"]
             path = harness.with_suffix(".sby")
+            headers = _stage_include_headers([*files, harness], harness.parent,
+                                             already=[file.name for file in files])
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"] + expert["connects"],
                 pragmas["chparams"] + expert["chparams"], tasks=tasks or None,
-                include_files=list(map(str, resolve_include_headers([*files, harness])))))
-            _ensure_expert_fragment_staged(path, harness.parent)
+                include_files=[str(harness.parent / name) for name in headers]))
             paths = [path]
         # Clock-domain crossings: protocol properties in their own multiclock
         # deck beside the harness (none for one clock domain).

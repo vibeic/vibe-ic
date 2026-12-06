@@ -1034,6 +1034,7 @@ class ModuleIface:
     # (`module m import p::*; #(...)`). A harness that mirrors a typed port
     # must mirror the scope the type is visible in; see `emit_harness`.
     imports: List[str] = field(default_factory=list)
+    param_types: Dict[str, str] = field(default_factory=dict)
 
 
 def _split_top_level(text: str, sep: str = ",") -> List[str]:
@@ -1091,13 +1092,14 @@ def _find_module_span(text: str, name: str) -> Optional[Tuple[int, int, int]]:
     return (start, header_end, end)
 
 
-def _parse_params(header: str) -> List[Tuple[str, str]]:
+def _parse_params(header: str) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
     """Parse `#( parameter A = x, parameter B = y )` → [(A,x),(B,y)]."""
     mp = re.search(r"#\s*\((.*?)\)\s*\(", header, re.DOTALL)
     if not mp:
-        return []
+        return [], {}
     inner = mp.group(1)
     out: List[Tuple[str, str]] = []
+    types: Dict[str, str] = {}
     for chunk in _split_top_level(inner):
         c = chunk.strip()
         if not c:
@@ -1105,11 +1107,15 @@ def _parse_params(header: str) -> List[Tuple[str, str]]:
         # `parameter [type] NAME = VALUE`
         mm = re.search(
             r"(?:parameter|localparam)?\s*(?:\[[^\]]*\]\s*)?"
-            r"(?:integer|int|logic|bit|signed|unsigned|\s)*"
-            r"([A-Za-z_]\w*)\s*=\s*(.+)$", c)
+            r"(?:(?:integer|int|logic|bit|signed|unsigned)\b|\s)*"
+            r"(?:(?P<data_type>(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*)\s+)?"
+            r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<default>.+)$", c)
         if mm:
-            out.append((mm.group(1), mm.group(2).strip()))
-    return out
+            name = mm["name"]
+            out.append((name, mm["default"].strip()))
+            if mm["data_type"]:
+                types[name] = mm["data_type"] + " "
+    return out, types
 
 
 def _parse_ansi_ports(header: str) -> List[Port]:
@@ -1214,7 +1220,8 @@ def parse_module(text: str, name: str) -> Optional[ModuleIface]:
     start, body_start, end = span
     header = text[start:body_start]
     body = text[body_start:end]
-    return ModuleIface(name=name, params=_parse_params(header),
+    params, param_types = _parse_params(header)
+    return ModuleIface(name=name, params=params, param_types=param_types,
                        ports=_parse_ansi_ports(header), body=body,
                        imports=_parse_header_imports(header))
 
@@ -1880,7 +1887,7 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
     param_conn = ""
     if iface.params:
         param_decl = " #(\n" + ",\n".join(
-            f"    parameter {n} = {v}" for n, v in iface.params) + "\n)"
+            f"    parameter {iface.param_types.get(n, '')}{n} = {v}" for n, v in iface.params) + "\n)"
         param_conn = " #(" + ", ".join(
             f".{n}({n})" for n, _ in iface.params) + ")"
 
