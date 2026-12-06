@@ -333,7 +333,7 @@
   },
   "interface_payload_qualification": {
     "authority": "Leader ruling 2026-11-19 (general interface convention, applied as a convention, never as an input-stated value).",
-    "rule": "An address or data output of a memory or bus interface is don't-care while its own strobe is inactive. X on the strobe, or payload X while the strobe is active, is a failure.",
+    "rule": "A request payload output (address, data, mask or write enable) of a memory or bus interface is don't-care while its own strobe is inactive. X on the strobe, or payload X while the strobe is active, is a failure.",
     "relation_source": "The design's interface declaration (plugin_output/declaration.json): inside one declared interface object, an output named under a strobe role qualifies the outputs named under payload roles of the same operation prefix. A payload with no declared strobe of its operation, or whose strobe has no declared active level, is not qualified.",
     "strobe_roles": [
       "enable",
@@ -344,7 +344,9 @@
     "payload_roles": [
       "address",
       "addr",
-      "data"
+      "data",
+      "mask",
+      "we"
     ],
     "active_level": "Only as declared: the same interface object must declare <operation>_<strobe role>_active as \"high\" or \"low\". There is no default polarity; without the declaration the payload is not qualified.",
     "timing": "Payload and strobe are judged in the same cycle.",
