@@ -85,3 +85,28 @@ def test_selector_rejects_a_missing_or_disordered_witness():
         select_patterns({1: 1}, {"a": []}, {})
     with pytest.raises(ValueError, match="ordered contiguous span"):
         select_patterns({1: 1, 2: 2, 3: 3}, {}, {11: [(1, 3)]})
+
+
+def test_default_compaction_restores_lost_native_witness_and_keeps_the_screen():
+    from sdd_pattern_select import compact
+
+    source = {
+        "costs": {"1": 1, "2": 1, "3": 1},
+        "logical_witnesses": {"logical": [1, 2]},
+        "timed_witnesses": {"node str": [[1], [2]]},
+        "original_witnesses": {"node str": [2]},
+        "detected": ["node str"], "possibly_detected": [], "faults": 2, "screened": [1],
+    }
+    attempts = []
+
+    def replay(patterns):
+        attempts.append(patterns)
+        return {"status": "PASS", "ungraded_faults": 0, "sdf_errors": 0,
+                "faults": 2, "sta_screened_fault_ids": [1],
+                "fault_simulation": {"mode": "parallel_scan_load"}, "fault_free": {"mismatches": 0},
+                "classes": {"detected": ["node str"] if 2 in patterns else [], "possibly_detected": []}}
+
+    assert compact(source, replay, pattern_count=3).patterns == (2,)
+    assert attempts == [(1,), (2,)]
+    with pytest.raises(ValueError, match="STA screen changed"):
+        compact({**source, "screened": []}, replay, pattern_count=3)

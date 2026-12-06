@@ -12,7 +12,10 @@ relative to the project, for example:
 Selection uses the final convergence.json entry beside selection.json and the
 original LOC IDs from the grade's replay input. Supply the grader's original
 ordered sites only for retained primary reports that lack them.
-Omit any unavailable optional inputs.
+Omit any unavailable optional inputs. A `loc_witnesses` path supplies the measured
+input to the default native LOC compaction attempt. Its pattern costs, logical
+coverage alternatives and timed spans refer to original 1-based LOC IDs.
+Native replay checks the fault population, screen roster and detected classes.
 """
 
 import json
@@ -176,7 +179,9 @@ def read_observations(reports, *, project):
     patterns = {}
     if generation.get("verdict") == "PASS":
         patterns["generated"] = generation.get("launch_capture_pattern_count")
-    if readback.get("measured") is True and readback.get("errors") == 0:
+    if grade.get("status") == "PASS" and fault_ids(grade.get("loc_pattern_ids")) and grade["loc_pattern_ids"]:
+        patterns["serial_readback"] = len(grade["loc_pattern_ids"])
+    elif readback.get("measured") is True and readback.get("errors") == 0:
         patterns["serial_readback"] = readback.get("readback_patterns")
     metrics = {"sdd_native_fault_counts": observed,
                "sdd_native_fault_class_counts": counts(structural, "clock", "control", "scan_path", "data")

@@ -54,6 +54,17 @@ annotation or functional errors. The professional case retains seed 1794359088
 and 82,215,675 ns of simulated work. The retained electrical-capacitance failure
 continues through signoff aggregation and adoption.
 
+## Small-delay-defect ATPG
+
+Step 73 tries ordered LOC compaction when measured logical and timed witnesses
+are available for the original tester program.
+Preserve the chain-test prefix, each chosen launch/capture and unload, and any
+predecessors required by a serial witness. Use the native STIL readback and
+fault grade to review the selected program. If native replay loses a known hit,
+restore its original witness span. If the evidence is unavailable or the
+selected replay cannot preserve it, use the original program. Review coverage
+on the existing denominator and against the original documented target.
+
 ## Verification checklist
 
 1. **Synth quality**:

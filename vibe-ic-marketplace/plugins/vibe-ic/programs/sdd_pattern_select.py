@@ -211,3 +211,35 @@ def converge(costs, logical_witnesses, timed_witnesses, original_witnesses, repl
         if restore.issubset(selection.patterns):
             raise ValueError("native replay still loses known hits with their original witnesses present")
         locked.update(restore)
+
+
+def compact(source, replay, *, pattern_count):
+    """Select from measured witnesses and validate each attempt by native replay."""
+    costs = {int(pattern): cost for pattern, cost in source["costs"].items()}
+    if any(not 1 <= pattern <= pattern_count for pattern in costs):
+        raise ValueError("witness pool contains an unknown LOC pattern")
+    timed = source["timed_witnesses"]
+    originals = source["original_witnesses"]
+    hard = set(source["detected"])
+    possible = set(source["possibly_detected"])
+    if not hard or set(timed) != set(originals) or not set(timed) <= hard:
+        raise ValueError("timing witnesses must refer to previously detected faults")
+
+    def check(patterns):
+        if len(patterns) == pattern_count:
+            raise ValueError("selection requires the original program")
+        grade = replay(patterns)
+        if grade.get("status") != "PASS" or grade.get("ungraded_faults") != 0 or grade.get("sdf_errors") != 0:
+            raise ValueError("selected LOC native grade did not complete")
+        if grade["fault_simulation"]["mode"] != "parallel_scan_load":
+            raise ValueError("timing witnesses require parallel scan load")
+        if grade["faults"] != source["faults"] or grade.get("sta_screened_fault_ids", []) != source["screened"]:
+            raise ValueError("selected LOC population or STA screen changed")
+        classes = grade["classes"]
+        detected = set(classes["detected"])
+        missing = (hard - detected) | (possible - detected - set(classes["possibly_detected"]))
+        # Restore known timing spans. Any loss without a recorded original
+        # span causes the caller to grade the original program.
+        return Replay(0, grade["fault_free"]["mismatches"], frozenset(missing))
+
+    return converge(costs, source["logical_witnesses"], timed, originals, check)
