@@ -33,6 +33,7 @@ import math
 import os
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import time
 from pathlib import Path
@@ -3107,10 +3108,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
+    Only the parsed result survives a victim's scratch directory.
     `two_stage` (a TWO_STAGE entry) first runs the candidate numerics; each simulated case records
     in `numerics` which setting decided it."""
     import threading
     folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
     unbounded_run = run
     views, lock, numbers = {}, threading.Lock(), itertools.count()
     candidate_spefs = {}
@@ -3135,6 +3138,11 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             return views[key]
 
     def simulate(case, context):
+        number = next(numbers)
+        with TemporaryDirectory(prefix=".tier2-", dir=folder) as scratch:
+            return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}")
+
+    def simulate_deck(case, context, number, deck_dir):
         key, spef, libs, slews = context
         began = time.monotonic()
         found = view(key, libs)
@@ -3145,7 +3153,6 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         gap = deck_gap(case, spef, libs, ports)
         if gap:
             return {"error": gap, "reason": "no_deck"}
-        number = next(numbers)
         execute = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)
         timing = {"spice_views": view_seconds, "deck_generation": 0.0, "ngspice": 0.0, "waveform_read": 0.0}
 
@@ -3155,7 +3162,6 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 return execute(argv, cwd)
             finally:
                 timing["ngspice"] += time.monotonic() - began
-        deck_dir = folder / f"deck_{number:04d}"
         place_w = deck_dir / "window"
 
         def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None,
@@ -3177,7 +3183,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             import glitch_judgement_shadow as shadow
 
             diagnostic = (Path(shadow_folder) / f"deck_{number:04d}" if shadow_folder is not None
-                          else deck_dir / "judgement_shadow")
+                          else folder / deck_dir.name / "judgement_shadow")
             replay_numbers = itertools.count()
             execute_shadow = shadow_run or unbounded_run
 

@@ -40,10 +40,12 @@ def _settle(monkeypatch, tmp_path, outcomes, two_stage, case=None):
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *a, **k: set())
     calls = []
 
-    def simulate_case(case, *args, numerics=None, offsets=None, shifts=None, timing=None):
-        folder = args[7].name
-        calls.append((folder, numerics, shifts))
-        return dict(outcomes[folder])
+    def simulate_case(case, *args, numerics=None, offsets=None, shifts=None, timing=None, start_delay=0.0):
+        directory = args[7]
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "aligned.txt").write_text("scratch waveform")
+        calls.append((directory.name, numerics, shifts))
+        return dict(outcomes[directory.name])
     monkeypatch.setattr(glitch, "simulate_case", simulate_case)
     case = case or {"net": "v", "state": "low", "bound_v": 5.0, "margin_v": 1.0, "verdict": "NOT_MEASURED",
                     "reason": "pending", "aggressors": [],
@@ -52,6 +54,7 @@ def _settle(monkeypatch, tmp_path, outcomes, two_stage, case=None):
     stats = glitch.settle([(case, ("corner", {"nets": {}}, [{"voltage": 5.0}], {}))], cell_sources=[],
                           tech_dir="t", power="VDD", ground="VSS", folder=tmp_path, run=None, seconds=None,
                           workers=1, two_stage=two_stage)
+    assert not list(tmp_path.rglob("*.txt"))
     return case, stats, calls
 
 
@@ -93,6 +96,24 @@ def test_everything_else_is_decided_by_the_original_decks(monkeypatch, tmp_path,
 def test_candidate_pass_never_hides_an_original_fail(monkeypatch, tmp_path):
     case, _, _ = _settle(monkeypatch, tmp_path, {"candidate": _deck(0.995), "deck_0000": _deck(1.01)}, TS)
     assert case["verdict"] == "FAIL" and case["simulation"]["numerics"] == "original"
+
+
+def test_window_traces_are_scratch_after_the_receiver_is_decided(monkeypatch, tmp_path):
+    def linear_waveforms(case, spef, directory, run, period, *, timing):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "window_linear.txt").write_text("scratch linear waveform")
+
+    def window_resolve(case, aligned, replay, spef, slews, *, waveforms, **options):
+        waveforms(1e-9)
+        return replay({}, aligned["shifts"])
+
+    monkeypatch.setattr(glitch, "linear_waveforms", linear_waveforms)
+    monkeypatch.setattr(glitch, "window_resolve", window_resolve)
+    case, _, calls = _settle(monkeypatch, tmp_path, {"deck_0000": _deck(1.1), "window": _deck(0.9)}, None)
+
+    assert [name for name, _, _ in calls] == ["deck_0000", "window"]
+    assert case["verdict"] == "PASS"
+    assert case["simulation"]["receivers_level_v"] == {"u_r/A": 0.9}
 
 
 def test_original_pass_within_its_own_error_of_the_margin_is_decided_by_ref_b(monkeypatch, tmp_path):
