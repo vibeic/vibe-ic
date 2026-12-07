@@ -434,8 +434,8 @@ def synthesis_only_fanout(fields: dict, pdk: str) -> bool:
 
 def _chip_pdn(project: Path, pdk: str) -> dict:
     registry = _load(PROGRAMS / "pdk_registry.json")
-    ring = next((row.get("pdn_ring", {}) for row in registry.get("pdks", [])
-                 if row.get("name") == pdk), {})
+    platform = next((row for row in registry.get("pdks", []) if row.get("name") == pdk), {})
+    ring = platform.get("pdn_ring", {})
     result: dict[str, Any] = {"PDN_SKIPTRIM": True, "PDN_CORE_RING": True,
                               "PDN_CORE_RING_CONNECT_TO_PADS": True}
     for field, keys in {
@@ -452,6 +452,33 @@ def _chip_pdn(project: Path, pdk: str) -> dict:
     script = project / "work/flow/pdn_cfg.tcl"
     script.parent.mkdir(parents=True, exist_ok=True)
     lines = ["source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl"]
+    if rail := platform.get("pdn_rail_connect"):
+        # A full stripe period leaves no channel around a wide via stack.
+        # Keep the routing-only metal in the native core rail connect at minimum width.
+        lines = [
+            """set supply_count [expr {[llength $::env(VDD_NETS)] + [llength $::env(GND_NETS)]}]
+if {$::env(PDN_VPITCH) <= $supply_count * ($::env(PDN_VWIDTH) + $::env(PDN_VSPACING))} {
+    rename add_pdn_connect native_add_pdn_connect
+    proc add_pdn_connect {args} {
+        set grid [lsearch -exact $args -grid]
+        set layers [lsearch -exact $args -layers]
+        if {$grid >= 0 && $layers >= 0
+            && [lindex $args [expr {$grid + 1}]] eq "stdcell_grid"
+            && [lrange [lindex $args [expr {$layers + 1}]] 0 end] eq {%s}} {
+            lappend args -min_width_layers {%s}
+        }
+        tailcall native_add_pdn_connect {*}$args
+    }
+    try {
+        source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl
+    } finally {
+        rename add_pdn_connect {}
+        rename native_add_pdn_connect add_pdn_connect
+    }
+} else {
+    source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl
+}""" % (" ".join(rail["layers"]), " ".join(rail["min_width_layers"])),
+        ]
     for layers in ring.get("connects", []):
         lines.append("add_pdn_connect -grid stdcell_grid -layers {" + " ".join(layers) + "}")
     script.write_text("\n".join(lines) + "\n")
