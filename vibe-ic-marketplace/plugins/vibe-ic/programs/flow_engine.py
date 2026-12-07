@@ -735,8 +735,17 @@ class NativeChain:
                     emitted.update(metrics)
                     return views, metrics
 
+            destination = directory / (name.lower().replace(".", "_")
+                                       + (f"_round{round_number}" if round_number > 1 else ""))
             from timing_corner_coverage import timeable_config
-            step = ObservedStep(timeable_config(self.owner.config, self.state), self.state)
+            config = timeable_config(self.owner.config, self.state)
+            if name == "OpenROAD.GeneratePDN":
+                from flow_config import filled_pitch_pdn
+                from librelane.common import Path as NativePath
+
+                if script := filled_pitch_pdn(self.project, config, destination):
+                    config = config.copy(PDN_CFG=NativePath(str(script)))
+            step = ObservedStep(config, self.state)
             metric_name = getattr(step, "metric_name", None)
             if (metric_name and any((not item["ran"] or item.get("exit_code"))
                     and not (item.get("native_config_disabled") or item.get("native_no_change"))
@@ -749,8 +758,6 @@ class NativeChain:
             if metric_name:
                 result.metrics.update({key: value for key, value in self.state.metrics.items()
                                        if key == metric_name or key.startswith(metric_name + "__corner:")})
-            destination = directory / (name.lower().replace(".", "_")
-                                       + (f"_round{round_number}" if round_number > 1 else ""))
             started = time.perf_counter()
             code, ran, detail = 0, True, ""
             status = "PASS"
