@@ -1867,9 +1867,11 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         else:
             wave = directory / f"{attempt}.txt"
             transient = f"tran 2p {end:.9g}" + (f" 0 {numerics['tmax']}" if numerics else "")
-            body = text + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n" \
-                f"{transient}\nlet vibeic_sample = vector(length(time))\nwrdata {wave} " \
-                + " ".join(f"v({c})" for c in columns) + " vibeic_sample\n.endc\n.end\n"
+            vectors = " ".join(f"v({column})" for column in columns)
+            # The transient plot otherwise retains every internal node and branch, per deck.
+            body = (f"{text}\n.save {vectors}\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
+                    f"{transient}\nlet vibeic_sample = vector(length(time))\n"
+                    f"wrdata {wave} {vectors} vibeic_sample\n.endc\n.end\n")
             if numerics:
                 body = body.replace(".option method=gear\n", f".option method=gear {numerics['options']}\n")
             deck_path = directory / f"{attempt}.sp"
