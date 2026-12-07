@@ -434,8 +434,8 @@ def synthesis_only_fanout(fields: dict, pdk: str) -> bool:
 
 def _chip_pdn(project: Path, pdk: str) -> dict:
     registry = _load(PROGRAMS / "pdk_registry.json")
-    ring = next((row.get("pdn_ring", {}) for row in registry.get("pdks", [])
-                 if row.get("name") == pdk), {})
+    platform = next((row for row in registry.get("pdks", []) if row.get("name") == pdk), {})
+    ring = platform.get("pdn_ring", {})
     result: dict[str, Any] = {"PDN_SKIPTRIM": True, "PDN_CORE_RING": True,
                               "PDN_CORE_RING_CONNECT_TO_PADS": True}
     for field, keys in {
@@ -457,6 +457,53 @@ def _chip_pdn(project: Path, pdk: str) -> dict:
     script.write_text("\n".join(lines) + "\n")
     result["PDN_CFG"] = str(script)
     return result
+
+
+def filled_pitch_pdn(project: Path, config, directory: Path) -> Path | None:
+    """Use the settled stripe geometry to keep a routing channel under the rail stack."""
+    if not config.get("PDN_CORE_RING_CONNECT_TO_PADS") or not config.get("PDN_CFG"):
+        return None
+    original_path = Path(config["PDN_CFG"])
+    flow = project / "work/flow"
+    if original_path not in (flow / "pdn_cfg.tcl", flow / "chip/pdn_cfg.tcl"):
+        return None
+    registry = _load(PROGRAMS / "pdk_registry.json")
+    platform = next((row for row in registry.get("pdks", []) if row.get("name") == config["PDK"]), {})
+    rail = platform.get("pdn_rail_connect")
+    keys = ("PDN_VWIDTH", "PDN_VSPACING", "PDN_VPITCH")
+    if not rail or any(config.get(key) is None for key in keys):
+        return None
+    width, spacing, pitch = (Decimal(str(config[key])) for key in keys)
+    count = sum(len(config.get(f"{supply}_NETS") or [config[f"{supply}_PIN"]])
+                for supply in ("VDD", "GND"))
+    if pitch != count * (width + spacing):
+        return None
+    source = b"source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl\n"
+    original = original_path.read_bytes()
+    if not original.startswith(source):
+        return None
+    wrapper = """rename add_pdn_connect native_add_pdn_connect
+proc add_pdn_connect {args} {
+    set grid [lsearch -exact $args -grid]
+    set layers [lsearch -exact $args -layers]
+    if {$grid >= 0 && $layers >= 0
+        && [lindex $args [expr {$grid + 1}]] eq "stdcell_grid"
+        && [lrange [lindex $args [expr {$layers + 1}]] 0 end] eq {%s}} {
+        lappend args -min_width_layers {%s}
+    }
+    tailcall native_add_pdn_connect {*}$args
+}
+try {
+    %s
+} finally {
+    rename add_pdn_connect {}
+    rename native_add_pdn_connect add_pdn_connect
+}
+""" % (" ".join(rail["layers"]), " ".join(rail["min_width_layers"]), source.decode().rstrip())
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "pdn_cfg.tcl"
+    script.write_bytes(wrapper.encode() + original[len(source):])
+    return script
 
 
 def _input_docs(project: Path) -> dict[str, str]:

@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import time
 
+from librelane.common import Path as NativePath
 from librelane.state import DesignFormat
 from librelane.steps import StepError, StepException
 from librelane.steps.openroad import GeneratePDN, OpenROADStep
 
-from flow_config import _load, _native_pdn_numbers
+from flow_config import _load, _native_pdn_numbers, filled_pitch_pdn
 from flow_pdn_current import current_settings
 
 
@@ -40,7 +41,10 @@ def resize(project, config, state, toolbox, directory, on_tool_run):
     for step_class in (RipUpPDN, GeneratePDN):
         destination = (directory / step_class.id.lower().replace(".", "_")).resolve()
         destination.mkdir(parents=True, exist_ok=True)
-        step = step_class(config, state)
+        step_config = config
+        if step_class is GeneratePDN and (script := filled_pitch_pdn(project, config, destination)):
+            step_config = config.copy(PDN_CFG=NativePath(str(script)))
+        step = step_class(step_config, state)
         started = time.perf_counter()
         code, ran, status, detail = None, False, "NOT_MEASURED", ""
         working_directory = Path.cwd()

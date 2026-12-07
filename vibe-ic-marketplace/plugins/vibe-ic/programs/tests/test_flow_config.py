@@ -658,6 +658,53 @@ def test_chip_pdn_uses_native_script_and_registry_connections(project, monkeypat
         "add_pdn_connect -grid stdcell_grid -layers {pad horizontal}\n")
 
 
+@pytest.mark.parametrize("pitch,option", [
+    ("187.4", " -min_width_layers met2"),
+    ("210", ""),
+])
+def test_native_pdn_rail_connect_retains_pass_through_tracks(project, pitch, option):
+    import shutil
+    from flow_config import _chip_pdn, filled_pitch_pdn
+
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("Tcl interpreter unavailable")
+    scripts = project / "scripts"
+    common = scripts / "openroad/common"
+    common.mkdir(parents=True)
+    (common / "pdn_cfg.tcl").write_text(
+        "add_pdn_connect -grid stdcell_grid -layers {met1 met4}\n"
+        "add_pdn_connect -grid stdcell_grid -layers {met3 met4}\n"
+        "add_pdn_connect -grid other_grid -layers {met1 met4}\n"
+    )
+    config = _chip_pdn(project, "sky130A")
+    original = Path(config["PDN_CFG"])
+    script = filled_pitch_pdn(project, dict(config, PDK="sky130A", VDD_NETS=["VPWR"], GND_NETS=["VGND"],
+                                   PDN_VPITCH=pitch, PDN_VWIDTH=92, PDN_VSPACING=1.7),
+                              project / "generate_pdn")
+    assert (script is not None) == bool(option)
+    driver = project / "run-pdn.tcl"
+    driver.write_text(
+        f"set ::env(SCRIPTS_DIR) {{{scripts}}}\n"
+        "set ::env(VDD_NETS) VPWR\n"
+        "set ::env(GND_NETS) VGND\n"
+        f"set ::env(PDN_VPITCH) {pitch}\n"
+        "set ::env(PDN_VWIDTH) 92\n"
+        "set ::env(PDN_VSPACING) 1.7\n"
+        "proc add_pdn_connect {args} {puts $args}\n"
+        f"proc read_pdn_cfg {{}} {{source {{{script or original}}}}}\n"
+        "read_pdn_cfg\n"
+        "add_pdn_connect -grid stdcell_grid -layers {met1 met4}\n"
+    )
+    result = subprocess.run([tclsh, str(driver)], check=True, capture_output=True, text=True)
+    assert result.stdout.splitlines() == [
+        "-grid stdcell_grid -layers {met1 met4}" + option,
+        "-grid stdcell_grid -layers {met3 met4}",
+        "-grid other_grid -layers {met1 met4}",
+        "-grid stdcell_grid -layers {met1 met4}",
+    ]
+
+
 @pytest.mark.parametrize("route", ["ic", "DIE"])
 @pytest.mark.parametrize("ring", [{}, {"widths": [1, 2]}])
 def test_ic_pdn_connects_pads_without_optional_registry_layers(project, monkeypatch, route, ring):

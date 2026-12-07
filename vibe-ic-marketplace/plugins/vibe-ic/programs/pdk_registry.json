@@ -4,6 +4,10 @@
   "pdks": [
     {
       "name": "sky130A",
+      "pdn_rail_connect": {
+        "layers": ["met1", "met4"],
+        "min_width_layers": ["met2"]
+      },
       "process_node_nm": 130,
       "open_source": true,
       "container_path": "/foss/pdks/sky130A",
