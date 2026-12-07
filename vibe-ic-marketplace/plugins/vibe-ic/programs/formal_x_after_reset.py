@@ -114,6 +114,27 @@ def payload_strobes(project, outputs):
     return found
 
 
+def response_channels(project, inputs, qualified, levels):
+    """Bind declared delayed responses to their public request and grant ports."""
+    try:
+        declaration = json.loads((Path(project) / "plugin_output/declaration.json").read_text())
+    except (OSError, ValueError):
+        return []
+    channels = []
+    strobes = {strobe for strobe, level in qualified.values() if level == 1}
+    bindings = declaration.get("delayed_response_channels") if isinstance(declaration, dict) else None
+    for binding in bindings if isinstance(bindings, list) else []:
+        if not isinstance(binding, dict) or not binding.get("source"):
+            continue
+        request, grant, response, reset = (binding.get(role) for role in ("request", "grant", "response", "reset"))
+        if not all(isinstance(port, str) for port in (request, grant, response, reset)):
+            continue
+        if (request in strobes and (grant, 1) in inputs and (response, 1) in inputs
+                and len({grant, response}) == 2 and reset in levels):
+            channels.append((request, grant, response, reset))
+    return channels
+
+
 FETCH_CONVENTION = "processor_instruction_stream_in_declared_isa"
 COVER_DEPTH = 100  # run budget of the vacuity cover; not reaching it is NOT_MEASURED, never PASS
 
@@ -210,7 +231,7 @@ def _id(name):
     return "\\" + name + " "
 
 
-def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=()):
+def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=(), channels=()):
     """The reset sequence and one assertion per output X mask.
 
     `qualified` maps a payload output to (strobe output, active level): its X
@@ -282,6 +303,33 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
                 s = index_of[strobe]
                 lines.append(f"  always @* if (vibeic_xr_released) {_label(row['name'])}_reaches_{_label(strobe)}: "
                              f"cover ({seen} && vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {level});")
+
+    for channel, (request, grant, response, reset) in enumerate(channels):
+        index = index_of[request]
+        state = f"vibeic_pending_{channel}"
+        accepted = f"vibeic_accepted_{channel}"
+        reset_index = next(i for i, (name, _) in enumerate(inputs) if name == reset)
+        reset_wire = f"vibeic_xr_reset_{reset_index}"
+        reset_active = f"{reset_wire} == 1'b{levels[reset]}"
+        sample = f"{clock[1]} {_id(clock[0])}" if clock else "$global_clock"
+        event = sample
+        if clock:
+            edge = "posedge" if levels[reset] else "negedge"
+            event += f"or {edge} {reset_wire}"
+        lines += [
+            f"  reg [2:0] {state} = 0;",
+            f"  wire {accepted} = vibeic_xr_x_{index} == 0 && vibeic_xr_d_{index} && {_id(grant)};",
+            f"  always @({event}) begin",
+            f"    if ({reset_active}) {state} <= 0;",
+            # Saturation only loosens the environment after the tracked history fills.
+            # Legal traffic never needs to satisfy a monitor-capacity assertion.
+            f"    else if ({state} != 7 && {accepted} != {_id(response)})",
+            f"      {state} <= {accepted} ? {state} + 1'b1 : {state} - 1'b1;",
+            "  end",
+            f"  always @({sample}) if (!({reset_active})) begin",
+            f"    response_has_grant_{channel}: assume (!{_id(response)} || {state} != 0);",
+            "  end",
+        ]
     lines.append("  always @* if (vibeic_xr_released) begin")
     for index, (name, _) in enumerate(unknown):
         if name in qualified:
@@ -492,8 +540,11 @@ def prove(project, directory, commands, rtl_inputs):
                  if dict(unknown).get(value[0]) == 1}
     if "data" in fetch:
         fetch["strobes"] = sorted({value for value in qualified.values()})
+    channels = response_channels(project, inputs, qualified, levels)
     text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified,
-                           fetch if "data" in fetch else None, exposed)
+                           fetch if "data" in fetch else None, exposed, channels)
+    row["delayed_response_channels"] = [dict(zip(("request", "grant", "response", "reset"), channel))
+                                        for channel in channels]
     row["payload_qualified_by_strobe"] = {name: value[0] for name, value in sorted(qualified.items())}
     row["instruction_stream_convention"] = (
         {key: fetch[key] for key in ("convention", "base", "extensions", "data", "valid", "document_lines", "alignment")}
@@ -501,7 +552,7 @@ def prove(project, directory, commands, rtl_inputs):
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     lemma = None
-    if "data" not in fetch:
+    if "data" not in fetch and not channels:
         try:
             lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered)
         except Exception as exc:  # noqa: BLE001 -- the lemma gives no verdict; the outputs-only proof decides
@@ -511,7 +562,8 @@ def prove(project, directory, commands, rtl_inputs):
         row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops"), "depth": lemma.get("depth"),
                                    **({"error": lemma["error"]} if "error" in lemma else {})}
     deck = output / "x_after_reset.sby"
-    deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
+    multiclock = "multiclock on\n" if clock and channels else ""
+    deck.write_text(f"[options]\nmode prove\n{multiclock}\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
                     "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
@@ -539,7 +591,7 @@ def prove(project, directory, commands, rtl_inputs):
     cover_status = None
     if "data" in fetch:
         cover_deck = output / "x_after_reset_cover.sby"
-        cover_deck.write_text(f"[options]\nmode cover\ndepth {COVER_DEPTH}\n\n[engines]\nsmtbmc yices\n\n[script]\n"
+        cover_deck.write_text(f"[options]\nmode cover\ndepth {COVER_DEPTH}\n{multiclock}\n[engines]\nsmtbmc yices\n\n[script]\n"
                               f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
                               "chformal -assert -remove\n\n"
                               f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
