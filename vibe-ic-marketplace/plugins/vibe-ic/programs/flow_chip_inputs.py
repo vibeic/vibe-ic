@@ -597,16 +597,19 @@ def _core_supply_pairs(project: Path, pair: list[dict], used_ports: set[str]) ->
     if sides is None:
         return (), [pair]
     if (not isinstance(sides, list) or not sides
-            or any(not isinstance(side, str) or side not in SIDES for side in sides)
-            or len(sides) != len(set(sides))):
-        raise ValueError("core_supply_pad_sides must list distinct sides from N, E, S, W")
+            or any(not isinstance(side, str) or side not in SIDES for side in sides)):
+        raise ValueError("core_supply_pad_sides must list a side from N, E, S, W for each pair")
     if len(sides) > 1 and any(pad.get("grid_net") in (None, pad["port"]) for pad in pair):
         raise ValueError("Multiple core supply pairs require separate bond and grid terminals")
     pairs = [pair]
+    counts = {sides[0]: 1}
     for side in sides[1:]:
+        count = counts.get(side, 0) + 1
+        counts[side] = count
+        suffix = side if count == 1 else f"{side}{count}"
         replicas = []
         for pad in pair:
-            port = f"{pad['port']}_{side}"
+            port = f"{pad['port']}_{suffix}"
             if port in used_ports:
                 raise ValueError(f"Core supply bond port {port!r} is already in use")
             connections = {**pad["supply_connections"], pad["terminal"]: port}

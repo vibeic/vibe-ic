@@ -2727,6 +2727,18 @@ def test_declared_core_pads_share_grid_rails_and_have_separate_bonds(tmp_path):
     with pytest.raises(ValueError, match="already in use"):
         chip._core_supply_pairs(tmp_path, pair, {"VCCD_PAD_E"})
 
+    answers.write_text(json.dumps({"core_supply_pad_sides": ["N", "E", "N", "E", "N"]}))
+    sides, pairs = chip._core_supply_pairs(tmp_path, pair, {pad["port"] for pad in pair})
+    groups = [[pad["port"] for pad in group] for group in pairs]
+    assert groups == [["VCCD_PAD", "VSSD_PAD"],
+                      *[[f"VCCD_PAD_{suffix}", f"VSSD_PAD_{suffix}"]
+                        for suffix in ("E", "N2", "E2", "N3")]]
+    ordered = {side: [f"{side}{i}" for i in range(5)] for side in ("N", "E")}
+    chip._spread_supply_pads(ordered, groups, lambda _: 1, core_sides=sides)
+    assert ordered["N"] == ["N0", *groups[0], "N1", *groups[2], "N2",
+                            "N3", *groups[4], "N4"]
+    assert ordered["E"] == ["E0", "E1", *groups[1], "E2", *groups[3], "E3", "E4"]
+
 
 def test_declared_core_pairs_each_feed_a_bridged_core_rail():
     pairs = [[{"port": "VCCD_PAD"}, {"port": "VSSD_PAD"}],
