@@ -2728,6 +2728,17 @@ def test_declared_core_pads_share_grid_rails_and_have_separate_bonds(tmp_path):
         chip._core_supply_pairs(tmp_path, pair, {"VCCD_PAD_E"})
 
 
+def test_declared_core_pairs_each_feed_a_bridged_core_rail():
+    pairs = [[{"port": "VCCD_PAD"}, {"port": "VSSD_PAD"}],
+             [{"port": "VCCD_PAD_E"}, {"port": "VSSD_PAD_E"}]]
+    core = {"supply_connections": {"VCCD": "VPWR", "VCCHIB": "VPWR",
+                                   "VDDIO": "VDDIO", "VSWITCH": "VDDIO"}}
+    auxiliary = {"supply_connections": {"VDDA": "VDDIO", "VDDIO": "VDDIO"}}
+    groups, remaining = chip._core_supply_groups(pairs, [auxiliary, core], "VPWR")
+    assert groups == [[core, *pair] for pair in pairs]
+    assert remaining == [auxiliary]
+
+
 # Recorded main pad orders (preparation config of the main IC whole runs: spm-ic-whole-v14663-i057-cla,
 # pwm4-ic-whole-v14661-i053-cla, subservient-ic-whole-v14650-i053-cla), as signals per side, supply groups and widths.
 def _ring_case(signals, supplies, widths):

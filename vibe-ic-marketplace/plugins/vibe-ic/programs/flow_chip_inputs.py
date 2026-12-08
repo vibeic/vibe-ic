@@ -616,6 +616,13 @@ def _core_supply_pairs(project: Path, pair: list[dict], used_ports: set[str]) ->
     return sides, pairs
 
 
+def _core_supply_groups(pairs: list[list[dict]], connectors: list[dict], power: str) -> tuple:
+    """Feed a bridged core rail locally at every bonded supply pair."""
+    bridges = [entry for entry in connectors if power in entry["supply_connections"].values()]
+    independent = [entry for entry in connectors if entry not in bridges]
+    return [[*bridges, *pair] for pair in pairs], independent
+
+
 def ring_track_status(plan: dict, gap: str | None) -> dict:
     """The ring-track fact the chip preparation persists for one supply plan."""
     if "ring_track_joins" in plan:
@@ -766,6 +773,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                                         signal_pads=list(chosen.values()))
     core_sides, pairs = _core_supply_pairs(project, pair, set(directions) | {
         str(entry["port"]) for entry in supply if entry.get("is_supply_pad")})
+    if core_sides:
+        pairs, connectors = _core_supply_groups(pairs, connectors, power)
     groups, index = [], 0
     for group in (*pairs, supplemental, *([entry] for entry in connectors)):
         if group:
