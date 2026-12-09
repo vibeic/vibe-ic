@@ -573,3 +573,47 @@ endmodule
     assert result["row"]["status"] == "NOT_MEASURED", result
     assert declaration in result["detail"] and diagnostic in result["detail"]
     assert not (work / "x_after_reset/x_after_reset.sby").exists()
+
+
+def test_wrapper_checks_several_resets_only_after_a_joint_reset():
+    from formal_x_after_reset import wrapper
+
+    inputs = [("clk_a", 1), ("rst_a_n", 1), ("clk_b", 1), ("rst_b_n", 1)]
+    text, _ = wrapper("dut", inputs, [("q", 1)], {"rst_a_n": 0, "rst_b_n": 1}, 1)
+    assert "{(vibeic_xr_reset_1 == {1{1'b0}}), (vibeic_xr_reset_3 == {1{1'b1}})}" in text
+    assert "always @* if (vibeic_xr_released && vibeic_xr_joint) begin" in text
+    single, _ = wrapper("dut", inputs[:2], [("q", 1)], {"rst_a_n": 0}, 1)
+    assert "vibeic_xr_joint" not in single and "always @* if (vibeic_xr_released) begin" in single
+
+
+# Two-domain queue of two entries: pointers reset on their own domain, storage
+# unreset, output gated by valid. A reset of one domain alone desynchronizes the
+# pointers and reads an entry never written; a joint reset never does.
+TWO_DOMAIN = """module dut(input clk_a, rst_a_n, push, d, input clk_b, rst_b_n, pop, output valid, output q);
+  reg wp, rp; reg [1:0] mem;
+  always @(posedge clk_a or negedge rst_a_n) if (!rst_a_n) wp <= 0; else if (push && !(valid && wp != rp)) wp <= !wp;
+  always @(posedge clk_a) if (push) mem[wp] <= d;
+  always @(posedge clk_b or negedge rst_b_n) if (!rst_b_n) rp <= 0; else if (pop && valid) rp <= !rp;
+  assign valid = wp != rp;
+  assign q = GATE mem[rp];
+endmodule
+"""
+
+
+@pytest.mark.parametrize("defect", [False, True])
+def test_native_two_domains_lone_reset_is_out_of_contract(tmp_path, defect):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(TWO_DOMAIN.replace("GATE", "" if defect else "valid &&"))
+    path = tmp_path / "phase1/generated_docs/L8_TIMING_WAVEFORM.json"
+    path.write_text(json.dumps({"clock_and_reset_waveform": {
+        "clocks": [{"name": "clk_a", "edge": "posedge"}, {"name": "clk_b", "edge": "posedge"}],
+        "resets": [{"name": "rst_a_n", "polarity": "active_low"}, {"name": "rst_b_n", "polarity": "active_low"}]}}))
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    assert result["row"]["status"] == ("FAIL" if defect else "PASS"), result
+    assert "checked after a joint reset" in result["detail"]

@@ -2,7 +2,10 @@
 
 Every flip-flop starts unknown (X). The documented resets are held at their
 active level for the documented number of cycles; afterwards every input is
-free but defined. An undriven net is X too (setundef -undriven -undef): nothing
+free but defined. With several documented resets, outputs are checked after a
+joint reset of all of them and while no reset has been asserted alone since (a
+lone assertion ends the check until every reset is asserted together again),
+the reset model of the CDC proof (cdc_signoff.py). An undriven net is X too (setundef -undriven -undef): nothing
 in silicon defines it. SymbiYosys then proves that no primary output is X on any
 cycle after release. The verdict is SBY's own status.
 
@@ -257,6 +260,22 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             connections.append(f".{_id(name)}(vibeic_xr_reset_{len(connections)})")
         else:
             connections.append(f".{_id(name)}({_id(name)})")
+    # Several resets: check only after a joint reset with no lone assertion since.
+    resets = [f"(vibeic_xr_reset_{index} == {{{width_}{{1'b{levels[name]}}}}})"
+              for index, (name, width_) in enumerate(inputs) if name in levels]
+    checked = "vibeic_xr_released"
+    if len(resets) > 1:
+        count = len(resets)
+        lines += [f"  wire [{count - 1}:0] vibeic_xr_rst_on = {{{', '.join(resets)}}};",
+                  f"  reg [{count - 1}:0] vibeic_xr_rst_on_q = {{{count}{{1'b1}}}};",
+                  "  reg vibeic_xr_joint_q = 1'b1;",
+                  "  wire vibeic_xr_joint = &vibeic_xr_rst_on || "
+                  "(vibeic_xr_joint_q && !(|(vibeic_xr_rst_on & ~vibeic_xr_rst_on_q)));",
+                  "  always @($global_clock) begin",
+                  "    vibeic_xr_rst_on_q <= vibeic_xr_rst_on;",
+                  "    vibeic_xr_joint_q <= vibeic_xr_joint;",
+                  "  end"]
+        checked = "vibeic_xr_released && vibeic_xr_joint"
     labels, index_of = {}, {name: index for index, (name, _) in enumerate(unknown)}
     strobes = {strobe for strobe, _ in qualified.values()}
     tags = {name: tag for tag, name in (fetch or {}).get("signals", {}).items()}
@@ -330,7 +349,7 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             f"    response_has_grant_{channel}: assume (!{_id(response)} || {state} != 0);",
             "  end",
         ]
-    lines.append("  always @* if (vibeic_xr_released) begin")
+    lines.append(f"  always @* if ({checked}) begin")
     for index, (name, _) in enumerate(unknown):
         if name in qualified:
             strobe, level = qualified[name]
@@ -618,6 +637,8 @@ def prove(project, directory, commands, rtl_inputs):
     row["assumptions"] = [
         f"reset stimulus: {', '.join(f'{name} held at {level}' for name, level in sorted(levels.items()))} "
         f"for {cycles} cycle(s); every flop starts X; afterwards every primary input is free but defined",
+        *([f"joint reset: outputs checked after {', '.join(sorted(levels))} are asserted together, "
+           "until one is asserted alone"] if len(levels) > 1 else []),
         *(f"interface_payload_qualification: {name} may be X only while {value[0]} is known and inactive "
           f"(declared active {'high' if value[1] else 'low'})" for name, value in sorted(qualified.items())),
         *([f"{FETCH_CONVENTION}: fetched word at {fetch['data']} (known, when {fetch['valid']}) is a valid "
@@ -628,6 +649,7 @@ def prove(project, directory, commands, rtl_inputs):
                 *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
     detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
+              + ("; checked after a joint reset, until one reset is asserted alone" if len(levels) > 1 else "")
               + (f"; X after reset: {', '.join(failed)}" if failed else "")
               + (f"; {witness['detail']}" if witness else "")
               + ("; payload X accepted only while its strobe is known and inactive "
