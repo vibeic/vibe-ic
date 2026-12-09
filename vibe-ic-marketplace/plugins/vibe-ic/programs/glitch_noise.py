@@ -432,7 +432,10 @@ DECLARED_LABEL = "drive resistance declared by the constraints (set_drive)"
 
 def resolved_sdc_drivers(text):
     """{port: {"cell", "pin"} or {"ohm": {"low", "high"}}} from an SDC OpenSTA wrote back
-    (write_sdc: literal names, no variables): set_driving_cell and set_drive."""
+    (write_sdc: literal names, no variables): set_driving_cell and set_drive. Several set_driving_cell
+    lines for one port (-min/-max, -rise/-fall) keep every distinct cell in "cells" (declare_port_drivers
+    picks the worst for each role); several set_drive values keep the largest resistance per edge (the
+    weakest holder; a port with only a resistance never drives an aggressor deck)."""
     out = {}
     for line in re.sub(r"\\\n", " ", text).splitlines():
         words = line.split()
@@ -445,7 +448,14 @@ def resolved_sdc_drivers(text):
             pin = re.search(r"-pin\s+\{?([^\s}]+)", line)
             if cell:
                 for port in ports:
-                    out[port] = {"cell": cell[1], "pin": pin[1] if pin else None}
+                    found = (cell[1], pin[1] if pin else None)
+                    earlier = out.get(port) if "cell" in (out.get(port) or {}) else None
+                    if earlier is None:
+                        out[port] = {"cell": found[0], "pin": found[1]}
+                    elif found != (earlier["cell"], earlier["pin"]):
+                        cells = earlier.setdefault("cells", [(earlier["cell"], earlier["pin"])])
+                        if found not in cells:
+                            cells.append(found)
         else:
             value = re.search(r"\s(-?[\d.eE+-]+)\s+\[get_ports", line)
             if value:
@@ -456,7 +466,7 @@ def resolved_sdc_drivers(text):
                         continue
                     for state, applies in (("high", rise or not fall), ("low", fall or not rise)):
                         if applies:
-                            entry["ohm"][state] = float(value[1])
+                            entry["ohm"][state] = max(float(value[1]), entry["ohm"].get(state, -math.inf))
     return out
 
 
@@ -474,11 +484,23 @@ def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
         if not found:
             continue
         if found.get("cell"):
-            _, cell = _cell(libs, found["cell"])
-            outputs = [p for p, a in (cell or {"pins": {}})["pins"].items() if a["direction"] == "output"]
-            pin = found.get("pin") or (outputs[0] if len(outputs) == 1 else None)
-            if cell is not None and pin in cell["pins"]:
-                driver.update(cell=found["cell"], pin=pin, declared="set_driving_cell")
+            options = []
+            for name, named_pin in found.get("cells") or [(found["cell"], found.get("pin"))]:
+                lib, cell = _cell(libs, name)
+                outputs = [p for p, a in (cell or {"pins": {}})["pins"].items() if a["direction"] == "output"]
+                pin = named_pin or (outputs[0] if len(outputs) == 1 else None)
+                if cell is not None and pin in cell["pins"]:
+                    ohm = [holding_ohm(lib, cell["pins"][pin], state) for state in ("low", "high")]
+                    options.append((name, pin, None if None in ohm else ohm))
+            if len(options) == 1:
+                driver.update(cell=options[0][0], pin=options[0][1], declared="set_driving_cell")
+            elif options and all(o[2] is not None for o in options):
+                # The weakest holds a victim; the strongest (lowest drive resistance) switches an aggressor.
+                weak = max(options, key=lambda o: max(o[2]))
+                strong = min(options, key=lambda o: min(o[2]))
+                driver.update(cell=weak[0], pin=weak[1], declared="set_driving_cell")
+                if strong[:2] != weak[:2]:
+                    driver["aggressor"] = {"cell": strong[0], "pin": strong[1]}
         elif len(found.get("ohm", {})) == 2:
             driver["declared_ohm"] = {k: v * time_s / cap_f for k, v in found["ohm"].items()}
             driver["declared"] = "set_drive"
@@ -1413,7 +1435,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
-        adrv = entry["driver"]
+        adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
         if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
@@ -1464,11 +1486,16 @@ def _modelled(driver, libs, ports, target, *, toggle):
     return drive_plan(cell, driver["pin"], target, toggle=toggle) is not None
 
 
+def _switching(driver):
+    """The driver as an aggressor: an input port declared with several driving cells switches by the strongest."""
+    return {**driver, **driver["aggressor"]} if (driver or {}).get("aggressor") else driver
+
+
 def stepped_aggressors(case, spef, libs, ports):
     """The aggressors deck() cannot drive by their PDK cell: it switches them as a near step."""
     target = 1 if case["state"] == "low" else 0
     return {a["net"] for a in case.get("aggressors", ())
-            if not _modelled(spef["nets"][a["net"]]["driver"], libs, ports, target, toggle=True)}
+            if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True)}
 
 
 def deck_gap(case, spef, libs, ports=None):
@@ -1493,8 +1520,8 @@ def deck_gap(case, spef, libs, ports=None):
         instances, drivers = {}, set()
         for net in (case["net"], *(agg["net"] for agg in case["aggressors"])):
             entry = nets[net]
-            driver = entry["driver"]
             switching = net != case["net"]
+            driver = _switching(entry["driver"]) if switching else entry["driver"]
             if not entry.get("complete"):
                 return f"{net} has no complete extracted SPEF block"
             if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True):

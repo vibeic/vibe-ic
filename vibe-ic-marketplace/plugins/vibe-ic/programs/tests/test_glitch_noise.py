@@ -1421,3 +1421,27 @@ def test_shadow_alignment_without_a_ref_b_reading_is_not_measured(reference):
     result = shadow.alignment(case, aligned, {}, None, lambda *_: pytest.fail("no waveform"),
                               lambda *_: pytest.fail("no replay"), reference_levels=reference)
     assert result["status"] == "NOT_MEASURED" and "REF-B did not read" in result["reason"]
+
+
+def test_several_driving_cells_for_one_port_take_the_worst_for_each_role(tmp_path):
+    """-min/-max (or -rise/-fall) set_driving_cell lines for one port: the weakest cell holds the
+    victim, the strongest switches the net as an aggressor; set_drive keeps the largest resistance."""
+    import copy
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    strong = copy.deepcopy(libs[0]["cells"]["INV"])
+    for arc in strong["pins"]["Y"]["arcs"]:
+        for key in ("cell_rise", "cell_fall"):
+            arc[key]["values"] = [[v / 4 for v in row] for row in arc[key]["values"]]
+    libs[0]["cells"]["INVS"] = strong
+    sdc = ("set_driving_cell -lib_cell INVS -pin {Y} -min [get_ports {in_a}]\n"
+           "set_driving_cell -lib_cell INV -pin {Y} -max [get_ports {in_a}]\n"
+           "set_drive -rise -max 3 [get_ports {in_b}]\nset_drive -rise -min 2 [get_ports {in_b}]\n")
+    ports = glitch.resolved_sdc_drivers(sdc)
+    assert ports["in_a"]["cells"] == [("INVS", "Y"), ("INV", "Y")] and ports["in_b"]["ohm"] == {"high": 3.0}
+    path = tmp_path / "port.spef"
+    path.write_text(PORT_SPEF)
+    parsed = glitch.read_spef(path)
+    glitch.declare_port_drivers(parsed, libs, ports)
+    driver = parsed["nets"]["victim"]["driver"]
+    assert (driver["cell"], driver["aggressor"]) == ("INV", {"cell": "INVS", "pin": "Y"})
+    assert glitch._switching(driver)["cell"] == "INVS" and glitch._switching({"cell": "INV"}) == {"cell": "INV"}
