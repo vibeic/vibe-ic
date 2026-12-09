@@ -724,3 +724,25 @@ def test_successful_native_em_child_preserves_conclusive_fail(tmp_path, monkeypa
     report = f"%OL_CREATE_REPORT em.rpt\n=== EM_NET VGND ===\n{damaged}%OL_END_REPORT\n"
     with pytest.raises(StepError, match="Native current-density report verdict is FAIL"):
         _run_native_em_fixture(tmp_path, monkeypatch, _IR_REPORT + report)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_per_net_native_em_reports_are_judged_as_one_corner(tmp_path, complete):
+    pytest.importorskip("librelane")
+    from flow_em_corners import current_density_metrics, merge_em_nets
+
+    supply = "=== EM_NET VPWR ===\n" + _native_em_summary("VPWR", "hot", 84.2)
+    ground = "=== EM_NET VGND ===\n" + _native_em_summary("VGND", "hot", 110, violations=3)
+    parts = []
+    for net, report, done in (("VPWR", supply, True), ("VGND", ground, complete)):
+        directory = tmp_path / f"net_{net}"
+        directory.mkdir()
+        (directory / "irdrop.rpt").write_text(f"{net}\n")
+        metrics = {"ir__drop__worst": 0.01, "em_violations": 0}
+        parts.append((metrics, directory, {"em_report": report, "em_complete": done}))
+    merged = merge_em_nets(parts, tmp_path, "hot", ["VPWR", "VGND"])
+    single = current_density_metrics(supply + ground, ["VPWR", "VGND"], "hot", complete=complete)
+    assert {key: value for key, value in merged.items() if key.startswith("em_")} == single
+    assert single["em_violations"] == 3 and single["em_worst_utilization_pct"] == 110
+    assert (tmp_path / "em.rpt").read_text() == supply + ground
+    assert (tmp_path / "irdrop.rpt").read_text() == "VPWR\nVGND\n"
