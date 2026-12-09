@@ -430,6 +430,23 @@ def net_scope(entry, pads):
 DECLARED_LABEL = "drive resistance declared by the constraints (set_drive)"
 
 
+def resolved_sdc_loads(text):
+    """{port: largest set_load} (library capacitance unit) from an SDC OpenSTA wrote back."""
+    out = {}
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        words = line.split()
+        if not words or words[0] != "set_load":
+            continue
+        value = re.search(r"\s(-?[\d.eE+-]+)\s+\[get_ports", line)
+        if not value:
+            continue
+        for group in re.findall(r"\[get_ports\s+(\{[^}]*\}|\S+?)\]", line):
+            for port in group.strip("{}").split():
+                port = _plain(port.strip("{}"))
+                out[port] = max(float(value[1]), out.get(port, float("-inf")))
+    return out
+
+
 def resolved_sdc_drivers(text):
     """{port: {"cell", "pin"} or {"ohm": {"low", "high"}}} from an SDC OpenSTA wrote back
     (write_sdc: literal names, no variables): set_driving_cell and set_drive. Several set_driving_cell
@@ -1172,10 +1189,15 @@ def evaluate(expr, values):
     return alternative()
 
 
-def drive_plan(cell, pin_name, target, *, toggle):
+def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     """Input levels so that `pin_name` reaches `target` (and, for a toggle, starts at the
     opposite value).  Returns {"static": {pin: v}, "before": {pin: v}, "after": {pin: v},
-    "clock": (pin, inactive, active) or None} or None when the cell is not modelled."""
+    "clock": (pin, inactive, active) or None} or None when the cell is not modelled.
+    `fixed` {pin: 0/1}: inputs the netlist ties to a constant; a plan never sets them otherwise."""
+    fixed = fixed or {}
+
+    def agrees(values):
+        return all(values.get(p, v) == v for p, v in fixed.items())
     pin = cell["pins"][pin_name]
     inputs = sorted(p for p, a in cell["pins"].items() if a["direction"] in ("input", "inout")
                     and p != pin_name)
@@ -1189,11 +1211,11 @@ def drive_plan(cell, pin_name, target, *, toggle):
     if not flops:
         for vector in itertools.product((0, 1), repeat=len(inputs)):
             values = dict(zip(inputs, vector))
-            if evaluate(pin["function"], values) != target:
+            if not agrees(values) or evaluate(pin["function"], values) != target:
                 continue
             if not toggle:
                 return {"static": values, "clock": None}
-            for flip in inputs:
+            for flip in (p for p in inputs if p not in fixed):
                 other = {**values, flip: 1 - values[flip]}
                 if evaluate(pin["function"], other) == 1 - target:
                     return {"before": other, "after": values, "clock": None}
@@ -1213,6 +1235,8 @@ def drive_plan(cell, pin_name, target, *, toggle):
         held = {state_names[0]: 1 - state, **({state_names[1]: state} if len(state_names) > 1 else {})}
         for vector in itertools.product((0, 1), repeat=len(others)):
             values = dict(zip(others, vector))
+            if not agrees(values):
+                continue
             if any(flop.get(k) and evaluate(flop[k], {**held, **values, clock: 0}) for k in ("clear", "preset")):
                 continue
             if evaluate(flop["next_state"], {**held, **values, clock: 0}) == state:
@@ -1296,6 +1320,16 @@ def holding_independent(cell, pin_name, target, free, plan_static):
     return []
 
 
+def tied_value(spef, libs, inst, port):
+    """1 or 0 when the routed netlist ties this input of `inst` to a constant (its net's driver is a cell whose
+    Liberty function is the constant, e.g. a tie-high / tie-low cell), else None."""
+    net = spef["node_net"].get(f"{inst}{spef.get('divider', ':')}{port}") if inst else None
+    driver = ((spef["nets"].get(net) or {}).get("driver") or {}) if net else {}
+    _, cell = _cell(libs, driver.get("cell")) if driver.get("cell") else (None, None)
+    function = ((cell or {"pins": {}})["pins"].get(driver.get("pin")) or {}).get("function", "").strip()
+    return int(function) if function in ("0", "1") else None
+
+
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
          slews=None, ideal=False, offsets=None):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
@@ -1341,6 +1375,31 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         lib, cell = _cell(libs, cell_name)
         port_order = ports[cell_name.lower()]
         nodes = []
+        # An unconnected output of this instance that drives a top-level port (an IO pad's PAD) carries the load
+        # the constraints declare on that port (set_load); without one, the netlist's ties are not applied to the
+        # instance (an enabled pad output would drive a floating node) and the deck says so.
+        floating = {}
+        for port in port_order:
+            if port in connections or cell["pins"].get(port, {}).get("direction") not in ("output", "inout"):
+                continue
+            net = spef["node_net"].get(f"{inst}{spef.get('divider', ':')}{port}") if inst else None
+            names = [_plain(n) for n in (spef["nets"].get(net) or {}).get("ports", [])] if net else []
+            if inst and not names and _plain(f"{inst}/{port}") in (slews or {}).get("_port_pins", {}):
+                names = [slews["_port_pins"][_plain(f"{inst}/{port}")]]  # a pad pin the core SPEF does not extract
+            if inst and not names and net is None:
+                if (slews or {}).get("_drivers", {}).get(_plain(f"{inst}/{port}"), (0, None))[0]:
+                    floating[port] = None  # loads on a net that is neither extracted nor a port: unknown
+                continue  # otherwise no load and no port on its net: nothing loads it
+            if names:
+                declared = [(slews or {}).get("_port_loads", {}).get(n) for n in names]
+                floating[port] = max((d for d in declared if d is not None), default=None)
+        tie_ok = all(v is not None for v in floating.values())
+        if not tie_ok:
+            lines.append(f"* tie_default {inst}: no declared load (set_load) on the port its "
+                         f"{','.join(sorted(p for p, v in floating.items() if v is None))} drives")
+        for port, load in floating.items():
+            if load is not None:
+                lines.append(f"CPORT_{name}_{port} {name}_{port} 0 {load * libs[0]['cap_f']:.9g}")
         for port in port_order:
             ramp = input_ramp(lib, inst, port)
             if port == power:
@@ -1353,7 +1412,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 nodes.append(f"{name}_{port}")
                 if plan is None:
                     if cell["pins"].get(port, {}).get("direction") == "input":
-                        lines.append(source(f"{name}_{port}", 0, 0, None))
+                        lines.append(source(f"{name}_{port}", 0, (tied_value(spef, libs, inst, port) if tie_ok else None) or 0,
+                                            None))
                     continue
                 if plan.get("clock") and port == plan["clock"][0]:
                     _, inactive, active = plan["clock"]
@@ -1396,6 +1456,12 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 cell, connections = loads.setdefault(sink["inst"], (sink["cell"], {}))
                 connections[sink["pin"]] = _node(sink["node"])
 
+    def ties(driver):
+        _, tcell = _cell(libs, driver.get("cell"))
+        found = {p: tied_value(spef, libs, driver.get("inst"), p) for p, a in (tcell or {"pins": {}})["pins"].items()
+                 if a["direction"] in ("input", "inout")}
+        return {p: v for p, v in found.items() if v is not None}
+
     def driver_connections(driver, keep=()):
         # A driver that is also a load of a net in this deck keeps those pins as a separate load copy
         # of its cell (inputs tied): wired into the driver they would let an aggressor edge re-clock,
@@ -1415,7 +1481,10 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                      f"{drv['declared_ohm']['low' if target_low else 'high']:.9g}")
     else:
         lib, cell = _cell(libs, drv["cell"])
-        plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
+        plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False, fixed=ties(drv))
+        if plan is None:  # the netlist ties leave no holding assignment: the plan of the free cell, noted
+            plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
+            lines.append(f"* tie_conflict {drv.get('inst')}: {sorted(ties(drv))}")
         if plan is not None and plan.get("sequential"):
             plan = {**plan, "before": plan["after"]}
         # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
@@ -1432,14 +1501,17 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         instance("vdrv", drv["cell"], driver_connections(drv, kept), plan, None)
     if not full_loads:
         for k, sink in enumerate(victim["sinks"]):
-            instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
+            instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None, sink.get("inst"))
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
         adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
         if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
-            aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
+            aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True, fixed=ties(adrv))
+            if aplan is None:
+                aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
+                lines.append(f"* tie_conflict {adrv.get('inst')}: {sorted(ties(adrv))}")
             instance(f"adrv{k}", adrv["cell"], driver_connections(adrv), aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
@@ -1457,8 +1529,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 pin = scell["pins"].get(sink["pin"]) if scell else None
                 if pin:
                     lines.append(f"CP_a{k}_{j} {_node(sink['node'])} 0 {pin['capacitance_f']:.9g}")
-    for k, (cell, connections) in enumerate(loads.values()):
-        instance(f"load{k}", cell, connections, None, None)
+    for k, (inst, (cell, connections)) in enumerate(loads.items()):
+        instance(f"load{k}", cell, connections, None, None, inst.removesuffix("__split_load") if inst else inst)
     watch = sorted({_node(n) for n in [drv["node"], *(s["node"] for s in victim["sinks"]),
                                        *(n for n, _ in victim["caps"])]})
     drivers = [sourced.get(a["net"]) or _node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
@@ -2534,6 +2606,8 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "      }",
               "      if {[catch {get_property [get_cells -of_objects $pin] ref_name} ref]} {set ref NA}",
               "      puts \"DRV [get_full_name $pin] $loads $ref\"",
+              "      if {![catch {get_ports -of_objects $net} ps]} { foreach p $ps "
+              "{ puts \"PORTPIN [get_full_name $p] [get_full_name $pin]\" } }",
               "      " + window % ("pin", "pin"),
               "    }",
               "  }",
@@ -2546,7 +2620,10 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     slews = {"_unannotated": unannotated_drivers(process.stdout),
              "_drivers": {_plain(pin): (int(loads), cell) for pin, loads, cell
                           in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)},
-             "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {}}
+             "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {},
+             "_port_loads": resolved_sdc_loads(resolved.read_text()) if resolved.is_file() else {},
+             "_port_pins": {_plain(pin): _plain(port) for port, pin
+                            in re.findall(r"^PORTPIN (\S+) (\S+)$", process.stdout, re.M)}}
     slews["_clocks"] = {name: float(period) * time_s
                         for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
     slews["_propagated"] = propagated_clocks(resolved.read_text(), slews["_clocks"]) if resolved.is_file() else None
