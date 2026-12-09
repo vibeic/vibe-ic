@@ -21,8 +21,11 @@ def _declare(tmp_path, entry):
     return path
 
 
-def test_the_shipped_conventions_declare_no_guards():
-    assert glitch.declared_guards() is None
+def test_the_shipped_conventions_declare_usable_guards_with_their_authority():
+    guards = glitch.declared_guards()
+    assert guards is not None and guards["authority"].strip()
+    assert guards["declaration"] == "flow/rtl_conventions.json#distributed_glitch_guard_bands"
+    assert all(guards[k] >= 0 for k in guards if k not in ("authority", "declaration"))
 
 
 @pytest.mark.parametrize("entry", [
