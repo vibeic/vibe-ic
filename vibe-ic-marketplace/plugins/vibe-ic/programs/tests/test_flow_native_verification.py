@@ -1465,6 +1465,8 @@ def test_eqy_reports_native_witness_interpreter_failure(tmp_path, monkeypatch):
 
     class NativeFailure(Commands):
         def run(self, argv, cwd=None):
+            if str(argv[0]) == "yosys":
+                return None  # the clock-structure probe is not under test here
             scratch = tmp_path / "scratch"
             scratch.mkdir()
             partition(scratch, "unit", "UNKNOWN")
