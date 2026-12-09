@@ -1445,3 +1445,45 @@ def test_several_driving_cells_for_one_port_take_the_worst_for_each_role(tmp_pat
     driver = parsed["nets"]["victim"]["driver"]
     assert (driver["cell"], driver["aggressor"]) == ("INV", {"cell": "INVS", "pin": "Y"})
     assert glitch._switching(driver)["cell"] == "INVS" and glitch._switching({"cell": "INV"}) == {"cell": "INV"}
+
+def test_netlist_ties_set_load_inputs_and_constrain_driver_plans(tmp_path):
+    """An input the routed netlist ties to a constant (tie-high / tie-low cell) takes that value in the deck:
+    a load's tied input is no longer forced to 0, and a driver plan never sets a tied input otherwise."""
+    import copy
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    tieh = copy.deepcopy(libs[0]["cells"]["TIEL"])
+    tieh["pins"]["Y"]["function"] = "1"
+    libs[0]["cells"]["TIEH"] = tieh
+    spef = {"divider": ":", "node_net": {"u_p:B": "one", "u_q:B": "zero", "u_r:B": "sig"},
+            "nets": {"one": {"driver": {"cell": "TIEH", "pin": "Y"}}, "zero": {"driver": {"cell": "TIEL", "pin": "Y"}},
+                     "sig": {"driver": {"cell": "INV", "pin": "Y"}}}}
+    assert glitch.tied_value(spef, libs, "u_p", "B") == 1 and glitch.tied_value(spef, libs, "u_q", "B") == 0
+    assert glitch.tied_value(spef, libs, "u_r", "B") is None and glitch.tied_value(spef, libs, None, "B") is None
+    nand = libs[0]["cells"]["NAND2"]
+    assert glitch.drive_plan(nand, "Y", 1, toggle=False)["static"] == {"A": 0, "B": 0}
+    assert glitch.drive_plan(nand, "Y", 1, toggle=False, fixed={"A": 1})["static"] == {"A": 1, "B": 0}
+    toggle = glitch.drive_plan(nand, "Y", 0, toggle=True, fixed={"A": 1})
+    assert toggle["before"] == {"A": 1, "B": 0} and toggle["after"] == {"A": 1, "B": 1}
+    assert glitch.drive_plan(nand, "Y", 0, toggle=False, fixed={"A": 0}) is None
+
+
+def test_a_load_keeps_its_three_state_output_disabled(tmp_path):
+    """A load whose output is three-state (an IO pad: high impedance while !OE) is held with the output off; the
+    deck says so. Its input loading is what the deck net sees."""
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert "load_output_disabled" not in text
+    libs[0]["cells"]["DFF"]["pins"]["Q"] = {**libs[0]["cells"]["DFF"]["pins"]["Q"], "three_state": "RN"}
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert "* load_output_disabled" in text and "RN=1" in text
+    assert re.search(r"^VS\d+ \w+_RN 0 5(\.0)?$", text, re.M)
+
+
+def test_port_loads_come_from_the_written_back_constraints():
+    sdc = ("set_load -pin_load 0.0334 [get_ports {pwm_out[0]}]\n"
+           "set_load -min 0.01 [get_ports {a b}]\nset_load 0.02 [get_ports a]\n")
+    assert glitch.resolved_sdc_loads(sdc) == {"pwm_out[0]": 0.0334, "a": 0.02, "b": 0.01}
