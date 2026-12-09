@@ -1139,8 +1139,7 @@ def _brief(case):
 
 
 def _standard_b_brief(record):
-    return {**{k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")},
-            **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {})}
+    return {k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")}
 
 
 def _standard_b_summary(cases):
@@ -3246,6 +3245,14 @@ def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, tim
         return 1e-3, "stiff"
     quiet = {net: chord(net) for net in wired[1:]}
     hold = max(case["holding_ohm"] - case["wire_ohm"], 1e-3)
+    # A victim-driver input the native deck keeps on its (aggressor) net couples that net into the held output
+    # through the cell's gate: bounded by the pin's whole Liberty capacitance, from the pin's node to the driver
+    # output. (The holding chord already is the weakest over every input set that holds the rail.)
+    kept_pins = set(victim_kept_inputs(case, spef, libs, ports))
+    _, driver_cell = _cell(libs, victim["driver"].get("cell"))
+    kept = [(net, sink["node"], driver_cell["pins"][sink["pin"]]["capacitance_f"]) for net in wired
+            for sink in nets[net]["sinks"] if kept_pins and sink.get("inst") is not None
+            and sink["inst"] == victim["driver"].get("inst") and sink["pin"] in kept_pins]
 
     def total(net):
         e = nets[net]
@@ -3287,6 +3294,8 @@ def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, tim
                     far = "0"
                 lines.append(f"CC{prefix}{len(seen)} {n(net, own)} {far} {cap:.9g}")
         lines.append(f"RH{prefix} {n(case['net'], root)} 0 {hold:.9g}")
+        for q, (knet, knode, kcap) in enumerate(kept):
+            lines.append(f"CK{prefix}{q} {n(knet, knode)} {n(case['net'], root)} {kcap:.9g}")
         source = (f"0 {swing[agg['net']]:.9g} {start:.9g} {tau[agg['net']]:.9g} 1 {tau[agg['net']]:.9g}")
         for w, net in enumerate(wired[1:], 1):
             node = n(net, nets[net]["driver"]["node"])
@@ -3339,7 +3348,8 @@ def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, tim
         timing["screen_read"] = time.monotonic() - began
     return _screen_values(case, spef, slews, h, dt, {net: tau[net] * math.log(2) for net in tau}, root,
                           {"stepped": sorted(stepped), "quiet_basis": {k: v[1] for k, v in quiet.items()},
-                           "elements": len(lines) - 1, "columns": len(columns)})
+                           "elements": len(lines) - 1, "columns": len(columns),
+                           **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})})
 
 
 def _screen_values(case, spef, slews, h, dt, lag, root, facts):
@@ -3468,7 +3478,6 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         passes += [{**item, "attempt": "window"} for item in result.get("passes", ())]
         samples.append((name, offsets, result))
     record = {"tier": "decision", "guards": {k: v for k, v in guards.items()}, "legality": legality,
-              **({"screen_excluded": screen["excluded"]} if screen.get("excluded") else {}),
               "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
               "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
                            if result.get("receivers_level_v") is not None else None,
@@ -3942,12 +3951,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
                                          deck_dir / "screen", run, slews, timing)
-            kept = victim_kept_inputs(case, spef, libs, ports)
-            if kept:  # the linear screen holds the victim with a fixed chord; a kept input switching changes it
-                screen = {**screen, "excluded": f"victim driver {spef['nets'][case['net']]['driver'].get('inst')} keeps real in-deck "
-                                                f"input(s) {','.join(kept)}: the linear screen's fixed holding chord "
-                                                "cannot follow them; decision tier"}
-            if not kept and screen_clears(case, screen, guards, reach):
+            if screen_clears(case, screen, guards, reach):
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
                                                     for r in case["receivers"]},
