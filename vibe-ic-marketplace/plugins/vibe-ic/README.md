@@ -1,4 +1,4 @@
-# vibe-ic — AI-Native IC Design plugin (**v1.49.40**)
+# vibe-ic — AI-Native IC Design plugin (**v1.49.41**)
 
 **Design rules: [CHARTER.md](CHARTER.md).** Fixed by the owner: use the tools, judge on their native results, add no self-imposed gates.
 
@@ -8,7 +8,7 @@ The plugin is no longer "compliance regexes over agent prose". It is **870 top-l
 programs** (757 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
 113 are helper modules and shims) that run the flow, **71 skills** that back the programs up
 where judgment is genuinely required, **7 slash commands**, **9 agents**, and
-**3260 test files**. Programs decide; skills only fill the holes the programs
+**3261 test files**. Programs decide; skills only fill the holes the programs
 deliberately leave.
 
 ## ► The one front door
@@ -217,7 +217,7 @@ plugins/vibe-ic/
 │   ├── l_doc_taxonomy.py          — L1..L27 layer definitions
 │   ├── _commercial_pdk.py         — config-driven commercial-PDK resolution
 │   ├── gds_antenna/, metal_fill/  — sub-packages
-│   └── tests/                     — 3260 test files
+│   └── tests/                     — 3261 test files
 ├── skills/                        — 71 skills, each with SKILL.md
 │   └── <skill>/tests/             — 81 per-skill compliance regression files
 ├── commands/                      — 7 slash commands + _anti_fabrication_rules.md
@@ -231,7 +231,7 @@ plugins/vibe-ic/
 
 ## Test suite
 
-**3260 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
+**3261 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
 under `skills/*/tests/`.
 
 Run tests from the plugin root:
