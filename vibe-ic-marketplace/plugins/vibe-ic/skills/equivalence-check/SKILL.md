@@ -181,6 +181,23 @@ adopt a gated physical point merely because this equivalence step passes.
 
 ## Captured rule
 
+### Read the prepared clocks before choosing `async2sync`
+
+EQY's `sat` and `sby` strategies run `formalff -clk2ff`, which treats every
+flip-flop as clocked by one global clock without checking. A clock gate built
+from discrete cells (a latch and an AND, or a divided or derived clock) has no
+Liberty clock-gate pin role, so the instantiated-ICG rule above never fires,
+and a flip-flop wired to the wrong gated or ungated clock was compared as if
+both were ungated (measured: a flip-flop moved onto the gated clock passed).
+`flow_native_verification.eqy_clock_structure` therefore runs the exact EQY
+preparation of each side in native Yosys and counts the clock nets that drive
+flip-flops and the latches that remain. One clock net and no latch on both
+sides keeps the unchanged `async2sync` script. Otherwise the model is chosen
+from what native lowering leaves: `formalff -declockgate; opt_clean` when that
+gives one clock and no latch, `clk2fflogic` when it does not, and the row is
+NOT_MEASURED (never PASS) when a clock or latch survives lowering or a side
+cannot be prepared. The model is recorded as `clock_model` in the native step.
+
 ### Keep native EQY partitions and the stock strategy list
 
 The shared synthesis and final adopted-netlist comparisons use EQY's native

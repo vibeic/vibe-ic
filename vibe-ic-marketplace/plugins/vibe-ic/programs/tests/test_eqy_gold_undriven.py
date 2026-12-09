@@ -19,6 +19,8 @@ from test_flow_native_verification import reset_docs
 
 def _fake_eqy(gold_log, gate_log="Found and reported 0 problems.\n"):
     def run(self, argv, **kwargs):
+        if argv[0] != "eqy":
+            return None  # the clock-structure probe is Yosys; only EQY is faked here
         scratch = argv[argv.index("-d") + 1]
         from pathlib import Path
         scratch = Path(scratch)

@@ -47,6 +47,8 @@ def test_eqy_honors_run_thread_override_through_refinement(
 
     class Dispatch:
         def run(self, argv):
+            if str(argv[0]) == "yosys":
+                return None  # the clock-structure probe is not under test here
             calls.append(list(map(str, argv)))
             scratch = Path(argv[argv.index("-d") + 1])
             deck = Path(argv[-1]).read_text()
