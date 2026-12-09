@@ -1379,10 +1379,10 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         # of its cell (inputs tied): wired into the driver they would let an aggressor edge re-clock,
         # reset or drive the held driver (logic, not coupling); the driver keeps its plan on every input.
         # Pins in `keep` (they cannot change the held output) stay on their nets.
-        cell, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
+        cell, pins = loads.pop(driver.get("inst"), (None, {})) if full_loads else (None, {})
         rest = {pin: node for pin, node in pins.items() if pin not in keep}
         if rest:
-            loads[str(driver["inst"]) + "__split_load"] = (cell, rest)
+            loads[str(driver.get("inst")) + "__split_load"] = (cell, rest)
         return {**{pin: pins[pin] for pin in keep}, driver["pin"]: _node(driver["node"])}
 
     # victim driver held at its rail
@@ -1398,7 +1398,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             plan = {**plan, "before": plan["after"]}
         # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
         # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
-        free = sorted(p for p in (loads.get(drv["inst"], (None, {}))[1] if full_loads else {}) if p != drv["pin"])
+        free = sorted(p for p in (loads.get(drv.get("inst"), (None, {}))[1] if full_loads else {}) if p != drv["pin"])
         kept = (holding_independent(cell, drv["pin"], 0 if target_low else 1, free, (plan or {}).get("static"))
                 if free else [])
         if free:
@@ -1471,6 +1471,14 @@ def stepped_aggressors(case, spef, libs, ports):
             if not _modelled(spef["nets"][a["net"]]["driver"], libs, ports, target, toggle=True)}
 
 
+def _instance(pin):
+    """The instance a deck pin belongs to: its extracted instance, or for an input port the driving cell
+    its constraints declare (set_driving_cell; declare_port_drivers), which the deck instantiates on its own."""
+    if pin.get("inst"):
+        return pin["inst"]
+    return f"port {pin['port']}" if pin.get("declared") == "set_driving_cell" and pin.get("port") else None
+
+
 def deck_gap(case, spef, libs, ports=None):
     """Why this victim has no deck, or None: the victim driver must be a modelled cell holding
     its rail and every receiver a cell with a PDK subcircuit; an aggressor needs only a driver
@@ -1502,7 +1510,7 @@ def deck_gap(case, spef, libs, ports=None):
             pins = [*entry["sinks"]]
             if not driver.get("declared_ohm"):
                 pins.append(driver)
-                inst = driver.get("inst")
+                inst = _instance(driver)
                 if inst in drivers:
                     return f"instance {inst} has multiple driven outputs in the native circuit"
                 drivers.add(inst)
@@ -1517,8 +1525,8 @@ def deck_gap(case, spef, libs, ports=None):
                 subckt = ports.get(pin["cell"].lower(), ()) if ports is not None and pin["cell"] else ()
                 if cell is None or pin["pin"] not in cell["pins"] or (ports is not None and pin["pin"] not in subckt):
                     return f"{pin['cell']}/{pin['pin']} at {pin['node']} has no transistor pin model"
-                identity, connected = instances.setdefault(pin.get("inst"), (pin["cell"], {}))
-                if not pin.get("inst") or identity != pin["cell"] or connected.get(pin["pin"], net) != net:
+                identity, connected = instances.setdefault(_instance(pin), (pin["cell"], {}))
+                if not _instance(pin) or identity != pin["cell"] or connected.get(pin["pin"], net) != net:
                     return f"inconsistent extracted instance or connection at {pin['node']}"
                 connected[pin["pin"]] = net
             required = {*(node for node, _ in entry["caps"]), *(sink["node"] for sink in entry["sinks"]),
