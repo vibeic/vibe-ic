@@ -668,6 +668,136 @@ def eqy_clock_gates(used, libraries, edges=None):
                 found.add(str(master.args[0]).strip('"'))
     return sorted(found)
 
+_CLOCKED_CELLS = ("$*ff*", "$*FF*", "$mem*")
+_LATCH_CELLS = ("$*latch*", "$*LATCH*", "$sr", "$_SR_*")
+_PROBE_STOP = {"sim", "async2sync", "setundef", "formalff", "clk2fflogic"}
+
+
+def eqy_probe_scripts(script):
+    """Per-side Yosys preparation exactly as EQY runs it, up to its clock model.
+
+    Returns ({side: read lines}, {side: preparation lines}) from an EQY script:
+    the side-only read sections, then the shared and side-only lines of [script]
+    up to the first command that depends on how clocks are modeled."""
+    reads, body = {"gold": [], "gate": []}, {"gold": [], "gate": []}
+    in_script, side = False, None
+    for raw in script.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            name = line[1:-1].split()[0] if line[1:-1].split() else ""
+            if name == "script":
+                in_script, side = True, None
+            elif name in reads:
+                side = name
+            elif in_script:
+                break
+            else:
+                side = "skip"
+            continue
+        if not in_script:
+            if side in reads:
+                reads[side].append(line)
+        elif side is None and line.split()[0] in _PROBE_STOP:
+            break
+        elif not line.startswith("write_json"):
+            for target in ((side,) if side else ("gold", "gate")):
+                body[target].append(line)
+    return reads, body
+
+
+def _clock_census(path):
+    """(clock nets driving flip-flops or memory ports, latch count) of a written design."""
+    clocks, latches = set(), 0
+    for name, module in json.loads(Path(path).read_text())["modules"].items():
+        for cell in module["cells"].values():
+            kind, connections = cell["type"], cell["connections"]
+            if any(fnmatch.fnmatchcase(kind, pattern) for pattern in _LATCH_CELLS):
+                latches += 1
+                continue
+            if kind.startswith("$mem"):
+                pins = [pin for pin in ("WR_CLK", "RD_CLK", "CLK") if pin in connections
+                        and "1" in str(cell["parameters"].get(pin + "_ENABLE", "0"))]
+            else:
+                pins = [pin for pin in ("CLK", "C") if pin in connections]
+            clocks.update((name, bit) for pin in pins for bit in connections[pin] if type(bit) is int)
+    return len(clocks), latches
+
+
+def eqy_clock_structure(directory, script, commands):
+    """How EQY must model clocks for this pair of designs.
+
+    EQY's sat and sby strategies run `formalff -clk2ff`, which treats every
+    flip-flop as clocked by one global clock without checking. A design whose
+    flip-flops sit on a gated or derived clock (a latch and an AND built from
+    discrete cells, a divided clock) is then not compared as gated: a flip-flop
+    wired to the wrong clock is equivalent. Read what the preparation leaves
+    on each side and pick the model that keeps the clocks:
+      "async2sync"   one clock net and no latch on both sides: unchanged;
+      "declockgate"  one clock and no latch once clock gates become enables;
+      "clk2fflogic"  otherwise, which removes every latch and every clock;
+      "unresolved"   a side could not be prepared or still has a clock or latch.
+    Returns (model, detail, reports); model None when Yosys cannot be run."""
+    reads, body = eqy_probe_scripts(script)
+    from flow_native_adapters import _word
+    stages = ("prepared design", "after formalff -declockgate", "after clk2fflogic")
+    census = {}
+    reports = []
+    for side in ("gold", "gate"):
+        paths = [directory / f"clock_probe_{side}_{stage}.json" for stage in range(3)]
+        keep = ("select -set vibeic_sequential " + " ".join("t:" + pattern for pattern in
+                (*_CLOCKED_CELLS, *_LATCH_CELLS)) + "\n"
+                "select -set vibeic_combinational c:* @vibeic_sequential %d\n"
+                "delete @vibeic_combinational\n")
+        lines = [*reads[side], *body[side],
+                 "design -save vibeic_probe_prepared", keep + f"write_json {_word(paths[0])}",
+                 "design -load vibeic_probe_prepared",
+                 "formalff -declockgate", "opt_clean", "design -save vibeic_probe_declocked",
+                 keep + f"write_json {_word(paths[1])}",
+                 "design -load vibeic_probe_declocked",
+                 "clk2fflogic", keep + f"write_json {_word(paths[2])}"]
+        probe = directory / f"clock_probe_{side}.ys"
+        probe.write_text("\n".join(lines) + "\n")
+        reports.append(probe)
+        completed = commands.run(["yosys", "-s", probe])
+        if completed is None:
+            return None, "", reports
+        measured = []
+        for path in paths:
+            try:
+                measured.append(_clock_census(path))
+            except (OSError, ValueError, KeyError):
+                measured.append(None)
+        census[side] = measured
+        reports.extend(path for path in paths if path.is_file())
+        if completed.returncode and measured[0] is None:
+            return "unresolved", (f"Clock structure of the {side} side could not be read: Yosys exited "
+                                  f"{completed.returncode} before the design was prepared."), reports
+
+    def clean(stage):
+        counts = [census[side][stage] for side in census]
+        return all(item is not None and item[0] <= 1 and item[1] == 0 for item in counts)
+
+    def describe(stage):
+        return "; ".join(f"{side}: " + ("unreadable" if census[side][stage] is None else
+                         f"{census[side][stage][0]} clock net(s), {census[side][stage][1]} latch(es)")
+                         for side in census)
+
+    if clean(0):
+        return "async2sync", "", reports
+    if clean(1):
+        return "declockgate", (f"Clock gating found in the prepared netlists ({describe(0)}); modeled as "
+                               f"enables by formalff -declockgate ({describe(1)})."), reports
+    if clean(2):
+        return "clk2fflogic", (f"More than one clock net or a latch is left in the prepared netlists "
+                               f"({describe(0)}; {describe(1)} after formalff -declockgate): clk2fflogic "
+                               "models every clock edge."), reports
+    return "unresolved", (f"Clocks are not lowered: {describe(0)}; {describe(1)} after formalff -declockgate; "
+                          f"{describe(2)} after clk2fflogic. EQY's single-clock engines would treat every "
+                          "flip-flop as ungated, so equivalence is not measured."), reports
+
+
 def synthesis_fsm_encoding(project, netlist):
     """The synthesis row's FSM encoding report for a later netlist of the same step tree."""
     from lec_run import FSM_ENCFILE_NAME
@@ -835,6 +965,20 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
     clock_lowered = bool(clock_gates or both_edges)
     lower_clocks = "formalff -declockgate\nopt_clean\nclk2fflogic\n"
+    declocked, clock_note = False, ""
+    if not clock_lowered:
+        model, clock_note, probe_reports = eqy_clock_structure(directory, source, commands)
+        if model == "unresolved":
+            script.write_text(source)
+            result = commands.result(reports=[script, *probe_reports, *wrapper_reports], detail=clock_note)
+            result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
+                "exit_code": None, "status": "NOT_MEASURED", "clock_model": "unresolved",
+                "clock_gates": clock_gates, "logical_netlist": str(state.get("nl")), "detail": clock_note}]
+            return result
+        clock_lowered, declocked = model == "clk2fflogic", model == "declockgate"
+        wrapper_detail = (wrapper_detail + " " + clock_note).strip()
+    if declocked:
+        source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nasync2sync\n")
     if clock_lowered:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
@@ -953,7 +1097,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
-        "clock_model": "clk2fflogic" if clock_lowered else "async2sync",
+        "clock_model": "clk2fflogic" if clock_lowered else "declockgate" if declocked else "async2sync",
         "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
