@@ -1467,6 +1467,22 @@ def test_netlist_ties_set_load_inputs_and_constrain_driver_plans(tmp_path):
     assert glitch.drive_plan(nand, "Y", 0, toggle=False, fixed={"A": 0}) is None
 
 
+def test_a_load_keeps_its_three_state_output_disabled(tmp_path):
+    """A load whose output is three-state (an IO pad: high impedance while !OE) is held with the output off; the
+    deck says so. Its input loading is what the deck net sees."""
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert "load_output_disabled" not in text
+    libs[0]["cells"]["DFF"]["pins"]["Q"] = {**libs[0]["cells"]["DFF"]["pins"]["Q"], "three_state": "RN"}
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert "* load_output_disabled" in text and "RN=1" in text
+    assert re.search(r"^VS\d+ \w+_RN 0 5(\.0)?$", text, re.M)
+
+
 def test_port_loads_come_from_the_written_back_constraints():
     sdc = ("set_load -pin_load 0.0334 [get_ports {pwm_out[0]}]\n"
            "set_load -min 0.01 [get_ports {a b}]\nset_load 0.02 [get_ports a]\n")

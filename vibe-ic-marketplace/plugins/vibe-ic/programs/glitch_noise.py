@@ -302,6 +302,7 @@ def read_liberty(path):
                 continue
             attrs = _attrs(child)
             pin = {"direction": attrs.get("direction"), "function": attrs.get("function"),
+                   "three_state": attrs.get("three_state"),
                    "capacitance_f": float(attrs.get("capacitance", 0)) * cap,
                    "clock": attrs.get("clock") == "true",
                    "input_voltage": attrs.get("input_voltage"),
@@ -1394,6 +1395,28 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 declared = [(slews or {}).get("_port_loads", {}).get(n) for n in names]
                 floating[port] = max((d for d in declared if d is not None), default=None)
         tie_ok = all(v is not None for v in floating.values())
+        # A load keeps its three-state outputs in high impedance (an IO pad's output stage disabled): what a deck net
+        # sees of a load is its input loading, and an enabled output stage switching an off-deck node (the PAD) is
+        # not a coupling path into the deck (it also stops ngspice). The other inputs keep their netlist ties.
+        disabled = {}
+        if plan is None:
+            inputs = sorted(p for p, a in cell["pins"].items() if a["direction"] == "input")
+            for port, attrs in sorted(cell["pins"].items()):
+                expr = attrs.get("three_state")
+                if not expr or port in connections or attrs.get("direction") not in ("output", "inout"):
+                    continue
+                used = [p for p in inputs if re.search(rf"(?<![\w]){re.escape(p)}(?![\w])", expr)]
+                ties_now = {p: (tied_value(spef, libs, inst, p) if tie_ok else None) for p in used}
+                for vector in sorted(itertools.product((0, 1), repeat=len(used)),
+                                     key=lambda v: sum(t is not None and t != x for t, x in zip(ties_now.values(), v))):
+                    with suppress(KeyError, IndexError, TypeError, ValueError):
+                        if evaluate(expr, {**disabled, **dict(zip(used, vector))}) == 1:
+                            disabled.update(zip(used, vector))
+                            break
+            if disabled:
+                lines.append(f"* load_output_disabled {inst}: "
+                             f"{','.join(f'{p}={v}' for p, v in sorted(disabled.items()))}: a load's three-state "
+                             "outputs are held off; its input loading is what couples to the deck")
         if not tie_ok:
             lines.append(f"* tie_default {inst}: no declared load (set_load) on the port its "
                          f"{','.join(sorted(p for p, v in floating.items() if v is None))} drives")
@@ -1412,8 +1435,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 nodes.append(f"{name}_{port}")
                 if plan is None:
                     if cell["pins"].get(port, {}).get("direction") == "input":
-                        lines.append(source(f"{name}_{port}", 0, (tied_value(spef, libs, inst, port) if tie_ok else None) or 0,
-                                            None))
+                        value = disabled[port] if port in disabled else (
+                            tied_value(spef, libs, inst, port) if tie_ok else None) or 0
+                        lines.append(source(f"{name}_{port}", 0, value, None))
                     continue
                 if plan.get("clock") and port == plan["clock"][0]:
                     _, inactive, active = plan["clock"]
