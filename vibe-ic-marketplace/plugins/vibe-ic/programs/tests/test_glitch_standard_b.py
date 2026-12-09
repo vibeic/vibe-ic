@@ -31,7 +31,9 @@ def test_the_shipped_conventions_declare_no_guards():
     {"authority": "x", "g_screen": 0.1},
     {"authority": "x", "g_screen": 0.1, "g_align_v": 0.01, "g_align_margin_fraction": 0.1},
     {"authority": "x", "g_screen": True, "g_align_v": 0.01},
-    {"authority": "x", "g_screen": float("nan"), "g_align_v": 0.01}])
+    {"authority": "x", "g_screen": float("nan"), "g_align_v": 0.01},
+    {"authority": "x", "g_screen": 0.1, "g_align_v": 0.01, "a_screen_v": 0.01, "a_screen_margin_fraction": 0.1},
+    {"authority": "x", "g_screen": 0.1, "g_align_v": 0.01, "a_screen_v": -0.01}])
 def test_an_absent_or_unusable_declaration_is_no_declaration(tmp_path, entry):
     assert glitch.declared_guards(_declare(tmp_path, entry)) is None
 
@@ -41,6 +43,9 @@ def test_a_declaration_names_its_source(tmp_path):
     assert guards["g_screen"] == 0.25 and guards["g_align_v"] == 0.05
     assert guards["declaration"] == "flow/rtl_conventions.json#distributed_glitch_guard_bands"
     assert glitch._align_guard({"g_align_margin_fraction": 0.1}, 0.5) == pytest.approx(0.05)
+    assert glitch._screen_offset(guards, 0.5) == 0.0
+    guards = glitch.declared_guards(_declare(tmp_path, {**TEST_ONLY, "a_screen_margin_fraction": 0.05}))
+    assert guards["a_screen_margin_fraction"] == 0.05 and glitch._screen_offset(guards, 0.5) == pytest.approx(0.025)
 
 
 def _case(margin=1.0):
@@ -141,6 +146,10 @@ def test_screen_clears_on_the_tighter_linear_bound_and_a_valid_holding_model():
     assert not glitch.screen_clears(case, low, guards, 0.2)  # driver node beyond the chord's reach
     assert not glitch.screen_clears({**case, "holding_basis": "liberty"}, low, guards, 3.0)
     assert not glitch.screen_clears(case, {"error": "screen: failed"}, guards, 3.0)
+    # the additive term: 0.7 x 1.25 + 0.2 x 1.0 > 1.0, + 0.1 V <= 1.0
+    assert not glitch.screen_clears(case, low, {**guards, "a_screen_margin_fraction": 0.2}, 3.0)
+    assert glitch.screen_clears(case, low, {**guards, "a_screen_v": 0.1}, 3.0)
+    assert glitch.declared_guards.__doc__ and "a_screen" in glitch.declared_guards.__doc__
 
 
 def test_screen_and_guard_verdicts_name_the_tier():

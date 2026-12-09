@@ -1810,7 +1810,7 @@ def _decide(case, result):
         case["standard_b"] = standard
         if standard["tier"] == "screen":
             _set(case, "PASS", "standard_b_screen",
-                 "full-network linear screen x (1 + declared g_screen) within every receiver margin "
+                 "full-network linear screen x (1 + declared g_screen) + declared a_screen within every receiver margin "
                  "(standard B: a calibrated method, not a proof)")
             return
         if standard["verdict"] == "NOT_MEASURED":
@@ -3106,8 +3106,8 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 # MEASURED one-sided guard band that the owner DECLARES; it is not a proof. The two guard bands are
 # read from one entry of the plugin's conventions table and never supplied here: without that entry
 # nothing below runs and every verdict is main's.
-#   screen tier:   the full-network linear worst case x (1 + g_screen) within every receiver's margin
-#                  -> PASS without a transistor deck;
+#   screen tier:   the full-network linear worst case x (1 + g_screen) + a_screen within every
+#                  receiver's margin -> PASS without a transistor deck;
 #   decision tier: native REF-B decks (simulate_case unchanged) at the all-aligned placement, the
 #                  arrival-window centres and the linear model's worst offsets (all-alignment and
 #                  window versions); the highest receiver level + g_align within every margin -> PASS;
@@ -3125,6 +3125,7 @@ def declared_guards(path=_CONVENTIONS):
     flow/rtl_conventions.json#distributed_glitch_guard_bands:
       {"authority": "<who declared it, when, from which calibration>",
        "g_screen": <relative, >= 0>,
+       optional "a_screen_v": <volts, >= 0>  or  "a_screen_margin_fraction": <of each receiver's margin, >= 0>,
        "g_align_v": <volts, >= 0>  or  "g_align_margin_fraction": <of each receiver's margin, >= 0>}"""
     try:
         table = json.loads(Path(path).read_text())
@@ -3138,14 +3139,20 @@ def declared_guards(path=_CONVENTIONS):
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
         return value if ok else None
     align = [name for name in ("g_align_v", "g_align_margin_fraction") if name in entry]
-    if number(entry.get("g_screen")) is None or len(align) != 1 or number(entry[align[0]]) is None:
+    offset = [name for name in ("a_screen_v", "a_screen_margin_fraction") if name in entry]
+    if (number(entry.get("g_screen")) is None or len(align) != 1 or number(entry[align[0]]) is None
+            or len(offset) > 1 or any(number(entry[name]) is None for name in offset)):
         return None
-    return {"g_screen": entry["g_screen"], align[0]: entry[align[0]], "authority": entry["authority"],
-            "declaration": f"flow/rtl_conventions.json#{GUARD_CONVENTION}"}
+    return {"g_screen": entry["g_screen"], **{name: entry[name] for name in (*offset, align[0])},
+            "authority": entry["authority"], "declaration": f"flow/rtl_conventions.json#{GUARD_CONVENTION}"}
 
 
 def _align_guard(guards, margin):
     return guards["g_align_v"] if "g_align_v" in guards else guards["g_align_margin_fraction"] * margin
+
+
+def _screen_offset(guards, margin):
+    return guards.get("a_screen_v", guards.get("a_screen_margin_fraction", 0.0) * margin)
 
 
 def holding_chords(cases):
@@ -3371,7 +3378,7 @@ def screen_value(screen, node):
 
 
 def screen_clears(case, screen, guards, reach):
-    """True when U x (1 + g_screen) is within every receiver's margin, on a valid holding model
+    """True when U x (1 + g_screen) + a_screen is within every receiver's margin, on a valid holding model
     (PDK chord or declared resistance; the chord also needs the driver node within reach)."""
     if screen.get("error") or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL):
         return False
@@ -3379,7 +3386,8 @@ def screen_clears(case, screen, guards, reach):
     root = next(iter(screen["U_all_v"]))
     if case["holding_basis"] != DECLARED_LABEL and screen_value(screen, root) * scale > reach:
         return False
-    return all(r.get("margin_v") is not None and screen_value(screen, r["node"]) * scale <= r["margin_v"]
+    return all(r.get("margin_v") is not None
+               and screen_value(screen, r["node"]) * scale + _screen_offset(guards, r["margin_v"]) <= r["margin_v"]
                for r in case["receivers"])
 
 
