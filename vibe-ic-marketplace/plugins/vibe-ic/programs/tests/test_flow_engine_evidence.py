@@ -149,3 +149,26 @@ def test_publishing_discloses_implementation_decisions_from_their_structured_rec
     prose={'steps':[row],'feature_sources':{'requires_scan':'scan added by implementation decision'}}
     prose['evidence_summary']=report['evidence_summary']
     assert 'Implementation decision' not in publishing_text(prose)
+
+
+def test_a_step70_pass_through_standard_b_says_what_it_rests_on():
+    """A Step 70 PASS that includes cases passed through standard B must not read as a bare PASS: the row states that
+    the PASS rests on declared guard bands over a calibrated method, with the guard values."""
+    guarded=result('candidate_signal_integrity',
+                   native_metrics={'glitch__standard_b__pass__count': 12,
+                                   'glitch__standard_b__guard__g_screen': 0,
+                                   'glitch__standard_b__guard__a_screen_margin_fraction': 0.05,
+                                   'glitch__standard_b__guard__g_align_margin_fraction': 0.03})
+    plain=result('other_row', native_metrics={'glitch__standard_b__pass__count': 0})
+    guarded['metrics']=[check()]; plain['metrics']=[check()]
+    report={'steps':[guarded, plain]}
+    report['evidence_summary']=evidence_summary(report)
+    rows={r['name']: r for r in report['evidence_summary']['rows']}
+    assert rows['candidate_signal_integrity']['native_status']=='PASS'
+    assert 'native_qualification' not in rows['other_row']
+    text=publishing_text(report)
+    line=next(l for l in text.splitlines() if l.startswith('| candidate_signal_integrity |'))
+    assert 'PASS (12 case(s) PASS through standard B: resting on declared guard bands over a calibrated method' in line
+    assert 'a_screen_margin_fraction=0.05' in line and 'g_align_margin_fraction=0.03' in line and 'g_screen=0' in line
+    assert '| other_row | measured_within_limit | PASS |' in text
+    assert 'declared guard bands over a calibrated method' in publishing_html(report)
