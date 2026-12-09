@@ -344,6 +344,12 @@ class GlitchNoise(Step):
                 pads |= set(re.findall(r"^\s*MACRO\s+(\S+)", Path(str(lef)).read_text(errors="replace"), re.M))
             except OSError:
                 pass
+        # A design that places IO cells also gets the PDK's IO-cell SPICE, so an IO cell that drives a core
+        # net is its transistor circuit in the deck (the distributed deck has no other model for it).
+        if pads and netlist and re.search(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(pads))) + r")(?![\w$])",
+                                          Path(str(netlist)).read_text(errors="replace")):
+            cells += [p for p in dict.fromkeys(map(str, self.config.get("PAD_SPICE_MODELS") or []))
+                      if p.endswith((".spice", ".sp")) and p not in cells]
         design, design_note = design_margin(self.config.get("DESIGN_DIR"))
         report["design_margin"] = {"value": design, "note": design_note}
 

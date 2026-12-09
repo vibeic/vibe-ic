@@ -415,3 +415,60 @@ def test_shadow_scratch_is_removed_when_the_step_fails(tmp_path, monkeypatch):
     with pytest.raises(ZeroDivisionError):
         GlitchNoise.measure(owner, {DesignFormat.SPEF: {corner: "design.spef"}}, judgement_shadow=True)
     assert list((tmp_path / "tmp").glob("vibeic-glitch-shadow-*")) == []
+
+
+@pytest.mark.parametrize("places_io_cell", [True, False])
+def test_io_cell_spice_joins_the_deck_cells_only_when_the_design_places_io_cells(tmp_path, monkeypatch, places_io_cell):
+    pytest.importorskip("librelane")
+    import glitch_noise as glitch
+    from flow_ic_checks import DesignFormat, GlitchNoise
+
+    corner = "nominal"
+    tech = tmp_path / "test_pdk" / "libs.tech" / "ngspice"
+    tech.mkdir(parents=True)
+    lef = tmp_path / "io.lef"
+    lef.write_text("MACRO IO_IN_C\nEND IO_IN_C\n")
+    netlist = tmp_path / "design.nl.v"
+    netlist.write_text("module top;\n" + ("  IO_IN_C u_pad (.Y(a));\n" if places_io_cell else "") + "  INV u1 (.A(a));\nendmodule\n")
+    owner = SimpleNamespace(
+        step_dir=tmp_path / "step",
+        config={"PDK_ROOT": tmp_path, "PDK": "test_pdk", "DEFAULT_CORNER": corner,
+                "STA_CORNERS": [corner], "CELL_SPICE_MODELS": ["cells.sp"],
+                "PAD_LEFS": [str(lef)], "PAD_SPICE_MODELS": ["io.spice", "io.cdl"],
+                "DESIGN_NAME": "top", "VDD_PIN": "VDD", "GND_PIN": "VSS"},
+        toolbox=SimpleNamespace(
+            get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None),
+            filter_views=lambda *_: ["design.spef"],
+        ),
+    )
+    owner.step_dir.mkdir()
+    owner.measure = GlitchNoise.measure.__get__(owner)
+    seen = {}
+
+    def characterizer(libraries, cells, *args):
+        seen["characterizer"] = list(cells)
+        return lambda receivers, drivers: ({}, {}, {})
+
+    def settle(pending, **kwargs):
+        seen["settle"] = list(kwargs["cell_sources"])
+        for case, _ in pending:
+            case.update(verdict="PASS", reason="simulated")
+        return {}
+
+    monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": path, "cells": {}, "voltage": 1.8, "time_s": 1e-9})
+    monkeypatch.setattr(glitch, "characterizer", characterizer)
+    monkeypatch.setattr(glitch, "sta_slews", lambda *a, **k: None)
+    monkeypatch.setattr(glitch, "analyze_corner", lambda *a, **k: (
+        {}, [{"reason": "pending"}], {"stage_seconds": {"openroad": 0}, "linear": {"seconds": 0}}))
+    monkeypatch.setattr(glitch, "settle", settle)
+    monkeypatch.setattr(glitch, "correlate", lambda *args, **kwargs: {})
+    monkeypatch.setattr(glitch, "contradicted_nets", lambda *args: set())
+    monkeypatch.setattr(glitch, "reopen_bound_passes", lambda *args: [])
+    monkeypatch.setattr(glitch, "summary", lambda cases, voltage: {
+        "violations": 0, "judged": 1, "simulated": 1, "victims": 1, "peak_max_v": 0.1,
+        "state_changing_violations": 0, "observed": 0, "observed_by_scope": {}, "uncoupled": 0,
+        "safe_by_bound": 0, "not_measured": 0})
+
+    GlitchNoise.run(owner, {DesignFormat.SPEF: {corner: "design.spef"}, DesignFormat.NETLIST: str(netlist)})
+    expected = ["cells.sp", "io.spice"] if places_io_cell else ["cells.sp"]
+    assert seen["settle"] == expected and seen["characterizer"] == expected
