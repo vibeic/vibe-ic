@@ -1139,7 +1139,8 @@ def _brief(case):
 
 
 def _standard_b_brief(record):
-    return {k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")}
+    return {**{k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")},
+            **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {})}
 
 
 def _standard_b_summary(cases):
@@ -1322,6 +1323,34 @@ def on_stimulus_grid(text):
 
 def _node(name):
     return "n_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def _victim_inputs(cell, drv, target_low, plan, pins):
+    """(free, kept): the victim driver's other pins on nets of the deck, and those deck() keeps on their nets
+    (they cannot change the held output under the plan's static inputs)."""
+    free = sorted(p for p in pins if p != drv["pin"])
+    return free, (holding_independent(cell, drv["pin"], 0 if target_low else 1, free, (plan or {}).get("static"))
+                  if free else [])
+
+
+def victim_kept_inputs(case, spef, libs, ports):
+    """The victim driver's in-deck inputs that the distributed deck (deck()) keeps wired: [] for a case without
+    a full-load deck, a declared-drive victim, or a driver whose inputs are all split."""
+    nets = spef["nets"]
+    drv = nets[case["net"]]["driver"]
+    if not case.get("endpoint_gaps") or drv.get("declared_ohm"):
+        return []
+    stepped = stepped_aggressors(case, spef, libs, ports)
+    wired = [net for net in [case["net"]] + [a["net"] for a in case["aggressors"]] if net not in stepped]
+    pins = {sink["pin"]: sink["node"] for net in wired for sink in (nets.get(net) or {}).get("sinks", ())
+            if sink.get("inst") is not None and sink["inst"] == drv.get("inst")}
+    if not pins:
+        return []
+    _, cell = _cell(libs, drv["cell"])
+    plan = drive_plan(cell, drv["pin"], 0 if case["state"] == "low" else 1, toggle=False)
+    if plan is not None and plan.get("sequential"):
+        plan = {**plan, "before": plan["after"]}
+    return _victim_inputs(cell, drv, case["state"] == "low", plan, pins)[1]
 
 
 def holding_independent(cell, pin_name, target, free, plan_static):
@@ -1542,9 +1571,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             plan = {**plan, "before": plan["after"]}
         # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
         # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
-        free = sorted(p for p in (loads.get(drv.get("inst"), (None, {}))[1] if full_loads else {}) if p != drv["pin"])
-        kept = (holding_independent(cell, drv["pin"], 0 if target_low else 1, free, (plan or {}).get("static"))
-                if free else [])
+        free, kept = _victim_inputs(cell, drv, target_low, plan,
+                                    (loads.get(drv.get("inst"), (None, {}))[1] if full_loads else {}))
         if free:
             split = [p for p in free if p not in kept]
             notes = ([f"real {','.join(kept)}: cannot change the held output (Liberty function)"] if kept else []) + (
@@ -3440,6 +3468,7 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         passes += [{**item, "attempt": "window"} for item in result.get("passes", ())]
         samples.append((name, offsets, result))
     record = {"tier": "decision", "guards": {k: v for k, v in guards.items()}, "legality": legality,
+              **({"screen_excluded": screen["excluded"]} if screen.get("excluded") else {}),
               "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
               "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
                            if result.get("receivers_level_v") is not None else None,
@@ -3913,7 +3942,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
                                          deck_dir / "screen", run, slews, timing)
-            if screen_clears(case, screen, guards, reach):
+            kept = victim_kept_inputs(case, spef, libs, ports)
+            if kept:  # the linear screen holds the victim with a fixed chord; a kept input switching changes it
+                screen = {**screen, "excluded": f"victim driver {spef['nets'][case['net']]['driver'].get('inst')} keeps real in-deck "
+                                                f"input(s) {','.join(kept)}: the linear screen's fixed holding chord "
+                                                "cannot follow them; decision tier"}
+            if not kept and screen_clears(case, screen, guards, reach):
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
                                                     for r in case["receivers"]},

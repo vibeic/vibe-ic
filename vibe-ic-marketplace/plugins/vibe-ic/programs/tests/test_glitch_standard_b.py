@@ -72,7 +72,7 @@ LEGAL = {"a": 1.5e-9, "b": 3.5e-9}
 ILLEGAL = {"a": 6e-9, "b": 6e-9}
 
 
-def _decide(levels, legal=(True, True, True, True), guards=None):
+def _decide(levels, legal=(True, True, True, True), guards=None, screen=SCREEN):
     """Main's _distributed_window, then the decision tier, with native levels per sample:
     all-aligned, window centres, linear worst (all-alignment), linear worst (window)."""
     spef, slews = _windows()
@@ -84,7 +84,7 @@ def _decide(levels, legal=(True, True, True, True), guards=None):
     if unresolved.get("reason") != "distributed_window_unresolved":
         glitch._decide(case, unresolved)
         return case
-    result = glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, SCREEN,
+    result = glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, screen,
                                         guards or {**TEST_ONLY, "declaration": "test"})
     glitch._decide(case, result)
     return case
@@ -171,3 +171,34 @@ def test_screen_values_sum_each_aggressor_peak_and_find_its_worst_offset():
     assert out["U_all_v"]["r"] == pytest.approx(0.7) and out["U_win_v"] is None
     # the peaks at 2 and 5 steps after each edge coincide when b's edge leads a's by 3 steps
     assert out["offsets_all_s"]["a"] - out["offsets_all_s"]["b"] == pytest.approx(3 * dt)
+
+
+@pytest.mark.parametrize("state, kept", [("high", ["B"]), ("low", [])])
+def test_a_victim_driver_with_a_kept_input_is_not_screened(tmp_path, state, kept):
+    """The screen tier holds the victim with a fixed chord. A victim driver that keeps a real in-deck input (deck()'s
+    kept set) can change its holding strength when that input switches, which the linear screen cannot see: such a
+    case goes to the decision tier. victim_kept_inputs() is exactly deck()'s set (NAND2 driver, B on the aggressor)."""
+    from test_glitch_noise import SPEF, engine, library, pdk_holding
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:B 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:B I *D NAND2")
+    text = text.replace("*I *3:Y O *D INV", "*I *3:Y O *D NAND2")
+    path = tmp_path / "nand_driver.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == state)
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "nand2": ["A", "B", "Y", "VDD", "VSS"]}
+    assert glitch.victim_kept_inputs(case, spef, libs, ports) == kept
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    note = next(r for r in deck.splitlines() if r.startswith("* driver_inputs u_drv"))
+    assert ("real B" in note) == bool(kept)
+
+
+def test_the_decision_record_says_why_the_screen_was_skipped():
+    reason = "victim driver u_drv keeps real in-deck input(s) B: decision tier"
+    case = _decide([0.80, 0.85, 0.90, 0.94], screen={**SCREEN, "excluded": reason})
+    assert case["standard_b"]["screen_excluded"] == reason
+    assert "screen_excluded" not in _decide([0.80, 0.85, 0.90, 0.94])["standard_b"]
