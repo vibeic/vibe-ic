@@ -1254,6 +1254,26 @@ def _node(name):
     return "n_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
 
 
+def holding_independent(cell, pin_name, target, free, plan_static):
+    """The `free` inputs whose values cannot change `pin_name` from `target` under the plan's static inputs:
+    each one may take either value with the others at the plan, and all of them together for every
+    combination (combinational Liberty function, evaluated). [] for a sequential cell, no static plan, or a
+    function that cannot be evaluated."""
+    pin = cell["pins"].get(pin_name) or {}
+    if (not plan_static or not pin.get("function")
+            or any(isinstance(s, dict) for k, s in cell["state"].items() if k != "_names")):
+        return []
+    try:
+        kept = [p for p in free if p in plan_static
+                and evaluate(pin["function"], {**plan_static, p: 1 - plan_static[p]}) == target]
+        if all(evaluate(pin["function"], {**plan_static, **dict(zip(kept, values))}) == target
+               for values in itertools.product((0, 1), repeat=len(kept))):
+            return kept
+    except (KeyError, IndexError, TypeError):
+        pass
+    return []
+
+
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
          slews=None, ideal=False, offsets=None):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
@@ -1354,9 +1374,16 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 cell, connections = loads.setdefault(sink["inst"], (sink["cell"], {}))
                 connections[sink["pin"]] = _node(sink["node"])
 
-    def driver_connections(driver):
-        _, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
-        return {**pins, driver["pin"]: _node(driver["node"])}
+    def driver_connections(driver, keep=()):
+        # A driver that is also a load of a net in this deck keeps those pins as a separate load copy
+        # of its cell (inputs tied): wired into the driver they would let an aggressor edge re-clock,
+        # reset or drive the held driver (logic, not coupling); the driver keeps its plan on every input.
+        # Pins in `keep` (they cannot change the held output) stay on their nets.
+        cell, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
+        rest = {pin: node for pin, node in pins.items() if pin not in keep}
+        if rest:
+            loads[str(driver["inst"]) + "__split_load"] = (cell, rest)
+        return {**{pin: pins[pin] for pin in keep}, driver["pin"]: _node(driver["node"])}
 
     # victim driver held at its rail
     victim = nets[case["net"]]
@@ -1369,7 +1396,18 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
         if plan is not None and plan.get("sequential"):
             plan = {**plan, "before": plan["after"]}
-        instance("vdrv", drv["cell"], driver_connections(drv), plan, None)
+        # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
+        # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
+        free = sorted(p for p in (loads.get(drv["inst"], (None, {}))[1] if full_loads else {}) if p != drv["pin"])
+        kept = (holding_independent(cell, drv["pin"], 0 if target_low else 1, free, (plan or {}).get("static"))
+                if free else [])
+        if free:
+            split = [p for p in free if p not in kept]
+            notes = ([f"real {','.join(kept)}: cannot change the held output (Liberty function)"] if kept else []) + (
+                [f"split {','.join(split)}: " + ("sequential cell" if plan is None or plan.get("sequential")
+                                                  else "can change the held output")] if split else [])
+            lines.append(f"* driver_inputs {drv['inst']}: " + "; ".join(notes))
+        instance("vdrv", drv["cell"], driver_connections(drv, kept), plan, None)
     if not full_loads:
         for k, sink in enumerate(victim["sinks"]):
             instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
@@ -2013,6 +2051,9 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                     "receiver_max_v": max(receivers.values(), default=None),
                     "held_v": max(base) if case["state"] == "high" else min(base),
                     "aggressor_edge_spread_s": spread, "shifts": shifts, "aggressor_crossings_s": crossing}
+        driver_inputs = [line[len("* driver_inputs "):] for line in text.splitlines() if line.startswith("* driver_inputs ")]
+        if driver_inputs:
+            measured["driver_inputs"] = driver_inputs
     return {**measured, "passes": passes}
 
 

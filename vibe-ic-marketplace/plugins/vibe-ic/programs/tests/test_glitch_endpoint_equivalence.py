@@ -82,3 +82,58 @@ def test_distributed_timing_sample_cannot_clear_the_case(monkeypatch):
     result = glitch.window_resolve(case, aligned, replay, spef, slews, waveforms=lambda _: {})
     assert result.get("receiver_max_v") is None
     assert result["reason"] == "distributed_window_unresolved"
+
+
+def test_a_driver_that_is_also_a_load_keeps_its_plan_and_a_separate_load_copy(tmp_path):
+    """The victim driver u_drv also receives the aggressor (u_drv:A on aggr). Wired into the held
+    driver, the aggressor edge would drive it (logic, not coupling); the deck keeps u_drv's input on
+    its drive plan and puts the extracted load pin on a separate copy of the cell, inputs tied."""
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:A 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:A I *D INV")
+    path = tmp_path / "driver_load.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    assert case.get("endpoint_gaps")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    rows = deck.splitlines()
+    driver = next(r for r in rows if r.startswith("Xvdrv "))
+    assert driver.split()[1:3] == ["vdrv_A", "n_u_drv_Y"]
+    assert any(r.split()[0].startswith("VS") and r.split()[1] == "vdrv_A" for r in rows)  # its drive plan
+    copy = [r for r in rows if r.startswith("Xload") and "n_u_drv_A" in r.split()]
+    assert len(copy) == 1 and copy[0].split()[2] != "n_u_drv_Y"  # the load pin stays, not on the held output
+
+
+@pytest.mark.parametrize("state, kept", [("high", True), ("low", False)])
+def test_a_driver_input_that_cannot_change_the_held_output_stays_connected(tmp_path, state, kept):
+    """Victim driver u_drv is a NAND2 whose B input is on the aggressor. Held high, A = 0 holds the
+    output whatever B does, so B stays on the aggressor net (its real load and feedthrough); held low,
+    B can change the output, so B is split off as before."""
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:B 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:B I *D NAND2")
+    text = text.replace("*I *3:Y O *D INV", "*I *3:Y O *D NAND2")
+    path = tmp_path / "nand_driver.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == state)
+    assert case.get("endpoint_gaps")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "nand2": ["A", "B", "Y", "VDD", "VSS"]}
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    rows = deck.splitlines()
+    driver = next(r for r in rows if r.startswith("Xvdrv ")).split()
+    note = next(r for r in rows if r.startswith("* driver_inputs u_drv"))
+    if kept:
+        assert driver[1:4] == ["vdrv_A", "n_u_drv_B", "n_u_drv_Y"] and "real B" in note
+        assert any(r.startswith("VS") and r.split()[1] == "vdrv_A" and float(r.split()[-1]) == 0 for r in rows)  # A = 0 holds it high
+        assert not any(r.startswith("Xload") and "n_u_drv_B" in r.split() for r in rows)
+    else:
+        assert driver[1:4] == ["vdrv_A", "vdrv_B", "n_u_drv_Y"] and "split B" in note
+        assert any(r.startswith("Xload") and "n_u_drv_B" in r.split() for r in rows)
