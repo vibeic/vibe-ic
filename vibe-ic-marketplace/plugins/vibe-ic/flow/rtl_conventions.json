@@ -607,9 +607,9 @@
     "mechanism": "flow_atpg._serial_timed_replay / _split_timed_replay: (i) serial_scan_stil.timed_replay on the program cut by production_test_fault_grade.serial_prefix_cycles; (ii) _parallel_capture_control per corner in its own process: production_test_fault_grade.grade(..., sdf, parallel_scan, parallel_control_only=True), counting its timing-violation lines, SDF errors and fatal lines; (iii) _production_test_grading records each grade's fault-free mismatches and _good_machine_errors adds them to final_pattern_good_machine_errors. Fallback, never weaker: any refusal or condition above not met, and any exception of any type in the split, replays the whole serial program with SDF exactly as before, with the reason in the row."
   },
   "distributed_glitch_guard_bands": {
-    "authority": "Vibe-IC leader as IC expert under the owner's delegation of 2026-12-09 (standard B); from the Step 70 shadow calibration of 2026-12-10: gf180mcuD 300 nets, sky130A <n> nets on the v1.49.34 decision circuit, sample maxima plus the measured aggressor-feedback residual. PROVISIONAL until the sky130 calibration completes.",
+    "authority": "Vibe-IC leader as IC expert under the owner's delegation of 2026-12-09 (standard B), from the Step 70 shadow calibration of 2026-12-10: gf180mcuD 301 and sky130A 319 independent nets on the v1.49.34 decision circuit (sky130A screen population 282); per PDK sample maximum plus the measured aggressor-feedback and alignment-search residuals, added linearly; the larger PDK taken, rounded up to the next whole percent with one point of headroom.",
     "g_screen": 0,
-    "a_screen_margin_fraction": 0.13,
-    "g_align_margin_fraction": 0.06
+    "a_screen_margin_fraction": 0.15,
+    "g_align_margin_fraction": 0.07
   }
 }
