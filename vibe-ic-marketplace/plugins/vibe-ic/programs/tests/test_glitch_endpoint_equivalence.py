@@ -137,3 +137,29 @@ def test_a_driver_input_that_cannot_change_the_held_output_stays_connected(tmp_p
     else:
         assert driver[1:4] == ["vdrv_A", "vdrv_B", "n_u_drv_Y"] and "split B" in note
         assert any(r.startswith("Xload") and "n_u_drv_B" in r.split() for r in rows)
+
+
+def test_an_input_port_with_a_declared_driving_cell_is_a_deck_driver(tmp_path):
+    """The aggressor is driven from input port aggr_in, whose constraints declare a driving cell
+    (set_driving_cell). The deck instantiates that cell; it has no extracted instance name, which
+    is not an inconsistent extraction."""
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("*I *5:Y O *D INV", "*P aggr_in I\n*I u_ld:A I *D INV")  # one load: the port is declared
+    text = text.replace("1 *5:Y *2:1 10", "1 aggr_in *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 u_ld:A 1")
+    path = tmp_path / "port.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    slews = {"_ports": {"aggr_in": {"cell": "INV", "pin": "Y"}}}
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100), slews)
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    assert case.get("endpoint_gaps") and [a["net"] for a in case["aggressors"]] == ["aggr"]
+    assert spef["nets"]["aggr"]["driver"]["declared"] == "set_driving_cell"
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    assert glitch.deck_gap(case, spef, libs, ports) is None
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    assert any(r.startswith("Xadrv0 ") and r.split()[2] == "n_aggr_in" for r in deck.splitlines())
+    undeclared = {**spef["nets"]["aggr"]["driver"]}
+    undeclared.pop("declared")
+    spef["nets"]["aggr"]["driver"] = undeclared  # without a declared cell it is still refused
+    assert glitch.deck_gap(case, spef, libs, ports) is not None
