@@ -1310,10 +1310,15 @@ def holding_independent(cell, pin_name, target, free, plan_static):
     if (not plan_static or not pin.get("function")
             or any(isinstance(s, dict) for k, s in cell["state"].items() if k != "_names")):
         return []
+    # A three-state output (Liberty three_state: high impedance while the expression is true) is held only while
+    # enabled: an input that can disable it can change the held state.
+    enabled = (lambda values: evaluate(pin["three_state"], values) == 0) if pin.get("three_state") else (lambda values: True)
     try:
         kept = [p for p in free if p in plan_static
-                and evaluate(pin["function"], {**plan_static, p: 1 - plan_static[p]}) == target]
+                and evaluate(pin["function"], {**plan_static, p: 1 - plan_static[p]}) == target
+                and enabled({**plan_static, p: 1 - plan_static[p]})]
         if all(evaluate(pin["function"], {**plan_static, **dict(zip(kept, values))}) == target
+               and enabled({**plan_static, **dict(zip(kept, values))})
                for values in itertools.product((0, 1), repeat=len(kept))):
             return kept
     except (KeyError, IndexError, TypeError):
@@ -1499,6 +1504,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
 
     # victim driver held at its rail
     victim = nets[case["net"]]
+    victim_nodes = {_node(s["node"]) for s in victim["sinks"]}
     drv = victim["driver"]
     if drv.get("declared_ohm"):  # the constraints' declared drive: a resistance to the held rail
         lines.append(f"RDECL {_node(drv['node'])} {'0' if target_low else 'vdd'} "
@@ -1536,7 +1542,19 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             if aplan is None:
                 aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
                 lines.append(f"* tie_conflict {adrv.get('inst')}: {sorted(ties(adrv))}")
-            instance(f"adrv{k}", adrv["cell"], driver_connections(adrv), aplan, at, adrv.get("inst"))
+            # An input of this aggressor driver on the victim net sits at the held value: it stays wired (the
+            # aggressor's edge then feeds back into the victim through it) when the aggressor's own plan already
+            # holds it at that value before and after its edge; otherwise it is split off as every other in-deck input.
+            apins = (loads.get(adrv.get("inst"), (None, {}))[1] if full_loads else {})
+            on_victim = sorted(p for p, node in apins.items() if p != adrv["pin"] and node in victim_nodes)
+            held = 0 if target_low else 1
+            akept = (on_victim if aplan is not None and not aplan.get("sequential") and "before" in aplan and all(
+                aplan["before"].get(p) == held and aplan["after"].get(p) == held for p in on_victim) else [])
+            if on_victim:
+                lines.append(f"* driver_inputs {adrv.get('inst')} (aggressor): {'real' if akept else 'split'} "
+                             f"{','.join(on_victim)}: on the victim net, "
+                             f"{'the plan holds it at the held value' if akept else 'the plan sets it otherwise'}")
+            instance(f"adrv{k}", adrv["cell"], driver_connections(adrv, akept), aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
             # An aggressor without a PDK cell (an IO pad) is a step: for a linear victim network
