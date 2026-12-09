@@ -741,7 +741,6 @@ def eqy_clock_structure(directory, script, commands):
     Returns (model, detail, reports); model None when Yosys cannot be run."""
     reads, body = eqy_probe_scripts(script)
     from flow_native_adapters import _word
-    stages = ("prepared design", "after formalff -declockgate", "after clk2fflogic")
     census = {}
     reports = []
     for side in ("gold", "gate"):
