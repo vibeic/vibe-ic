@@ -3216,6 +3216,15 @@ def _pin_capacitance(libs, sink):
 
 
 def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None):
+    """The screen tier's linear worst case (see _full_network_screen). Missing or malformed network data is a screen
+    error (the case then takes the decision tier), never an exception that stops the step."""
+    try:
+        return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing)
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
+        return {"error": f"screen: {type(exc).__name__}: {exc}"}
+
+
+def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None):
     """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
 
     One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
