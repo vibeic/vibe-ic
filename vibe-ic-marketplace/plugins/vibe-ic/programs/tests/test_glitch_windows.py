@@ -998,3 +998,47 @@ def test_wrdata_rejects_incomplete_native_output(tmp_path, damage, target):
         with pytest.raises(RuntimeError):
             glitch.characterize(libs, "c.sp", "m.sp", _flop_devices(), {("eflop", "D")}, set(),
                                "VDD", "VSS", directory, run, directory)
+
+
+@pytest.mark.parametrize("same_crossing,stops", [(False, True), (True, True), (False, False)])
+def test_probe_prefix_only_supplies_shifts(tmp_path, monkeypatch, same_crossing, stops):
+    case = {"net": "v", "state": "low", "aggressors": [{"net": "a"}, {"net": "b"}]}
+    spef = {"nets": {"v": {"sinks": [{"inst": "u_rx", "pin": "A", "node": "rx"}]}}}
+    args = (spef, [{"voltage": 5.0}], None, None, None, None, None)
+    aligned_deck = ".option method=gear\n* shifted"
+
+    def make_deck(*args, shifts, **kwargs):
+        text = aligned_deck if any(shifts.values()) else ".option method=gear\n* unshifted"
+        return text, ["n_rx"], ["a", "b"]
+
+    monkeypatch.setattr(glitch, "deck", make_deck)
+    end_rows = [(0.0, 0, 0, 0), (5.0e-9, 0, 0, 0), (6.0e-9, 0.4, 0, 0),
+                (6.1e-9, 0.2, 5, 5 if same_crossing else 0), (6.2e-9, 0.15, 5, 5),
+                (13e-9, 0.8, 5, 5), (20e-9, 0, 5, 5)]
+    names = []
+
+    def run(argv, cwd):
+        path = Path(argv[-1])
+        names.append(path.name)
+        text = path.read_text()
+        wave = Path(re.search(r"wrdata (\S+)", text)[1])
+        prefix = path.name == "probe_prefix.sp"
+        if prefix:
+            assert "stop when v(a) gt 2.5 when v(b) gt 2.5 when 6e-09 lt time" in text
+        rows = end_rows[:5] if prefix and stops else end_rows
+        wave.write_text("".join(" ".join(map(str, (*row, i))) + "\n" for i, row in enumerate(rows)))
+        output = f"vibeic_probe_rows {len(rows)}\n" if prefix else ""
+        if not prefix or not stops:
+            output += f"No. of Data Rows : {len(rows)}\n"
+        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    numerics = {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+    main = glitch.simulate_case(case, *args, tmp_path / "main", run, tmp_path, numerics=numerics)
+    names.clear()
+    head = glitch.simulate_case(case, *args, tmp_path / "head", run, tmp_path, numerics=numerics,
+                                stop_probe=True)
+    assert names == ["probe_prefix.sp", "probe.sp" if same_crossing else "aligned.sp"]
+    assert head["passes"][-1]["reused_probe"] is same_crossing
+    assert main["receiver_max_v"] == head["receiver_max_v"] == 0.8
+    assert {key: value for key, value in main.items() if key != "passes"} == {
+        key: value for key, value in head.items() if key != "passes"}

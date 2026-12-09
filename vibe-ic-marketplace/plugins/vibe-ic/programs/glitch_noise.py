@@ -1811,8 +1811,23 @@ class _CandidateBatch:
         return self.run(argv, cwd)
 
 
+def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate):
+    midpoint = vdd / 2
+    crossing = {}
+    for k, agg in enumerate(case["aggressors"]):
+        series = [(t, v[len(watch) + k]) for t, v in rows]
+        hit = next((t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
+                    for (t0, a), (t, b) in zip(series, series[1:])
+                    if t > earliest and (a - midpoint) * (b - midpoint) <= 0 and a != b), None)
+        if hit is not None:
+            crossing[agg["net"]] = hit
+    return crossing
+
+
+
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0):
+                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
+                  stop_probe=False):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -1834,6 +1849,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     measured = None
     simulated = {}  # (deck text, stop) -> parsed waveform from this case's own probe
     passes = []
+    aligned_deck = None
 
     def run_pass(path, wave, attempt, retry):
         began = time.monotonic()
@@ -1851,9 +1867,12 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         at, end = ((t_switch + lead + start_delay, stop + lead + late + start_delay)
                    if attempt == "aligned" else (t_switch, stop))
         began = time.monotonic()
-        text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                    t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
-                                    offsets=offsets if attempt == "aligned" else None)
+        if attempt == "aligned" and aligned_deck is not None:
+            text, watch, drivers = aligned_deck
+        else:
+            text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                        t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
+                                        offsets=offsets if attempt == "aligned" else None)
         columns = watch + drivers
         if (text, end) in simulated:
             # The aligned deck is the probe deck itself (one aggressor, or no aggressor shifted):
@@ -1874,53 +1893,95 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                     f"wrdata {wave} {vectors} vibeic_sample\n.endc\n.end\n")
             if numerics:
                 body = body.replace(".option method=gear\n", f".option method=gear {numerics['options']}\n")
-            deck_path = directory / f"{attempt}.sp"
-            deck_path.write_text(body)
-            wave.unlink(missing_ok=True)  # only this ngspice invocation can supply its waveform
-            if timing is not None:
-                timing["deck_generation"] += time.monotonic() - began
-            process = run_pass(deck_path, wave, attempt, False)
-            if _stopped(process):
-                return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-            if not _transient_complete(process, wave):
-                # ngspice's own convergence aids, then one retry of the same circuit.
+            rows = None
+            can_stop_probe = stop_probe and attempt == "probe" and len(drivers) > 1 and not offsets and not start_delay
+            if can_stop_probe:
+                # Start with a voltage comparison to avoid scheduling a time breakpoint.
+                # Use the prefix only to find shifts.
+                prefix = directory / "probe_prefix.sp"
+                sense = "gt" if case["state"] == "low" else "lt"
+                condition = "stop" + "".join(
+                    f" when v({driver}) {sense} {vdd / 2:.17g}" for driver in drivers)
+                condition += f" when {t_switch:.9g} lt time"
+                observe = f"{condition}\n{transient}\nlet vibeic_count = length(time)\n"
+                observe += "echo vibeic_probe_rows $&vibeic_count\n"
+                prefix.write_text(body.replace(f"{transient}\n", observe, 1))
                 wave.unlink(missing_ok=True)
-                deck_path = directory / f"{attempt}_retry.sp"
-                began = time.monotonic()
-                deck_path.write_text(body.replace(".option method=gear",
-                                                  ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
                 if timing is not None:
                     timing["deck_generation"] += time.monotonic() - began
-                process = run_pass(deck_path, wave, attempt, True)
+                process = run_pass(prefix, wave, attempt, False)
                 if _stopped(process):
                     return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-            if not _transient_complete(process, wave):
-                tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
-                return {"passes": passes, "error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
-            began = time.monotonic()
-            rows = []
-            try:
-                counts = _native_row_counts(process)
-                if len(counts) != 1:
-                    raise ValueError(f"expected one native row count, got {counts}")
-                _read_wrdata(wave, len(columns), counts[0], 0.0, end, rows=rows)
-            except (OSError, ValueError) as exc:
-                return {"passes": passes, "error": f"ngspice {attempt} waveform is unreadable: {exc}",
-                        "reason": "deck_incomplete"}
-            finally:
-                elapsed = time.monotonic() - began
-                passes[-1].update(parse_seconds=elapsed, rows=len(rows), columns=len(columns) + 2 if rows else None)
+                if _transient_complete(process, wave):
+                    parsed = time.monotonic()
+                    counts = re.findall(r"^\s*vibeic_probe_rows\s+([0-9]+)\s*$", process.stdout or "", re.M)
+                    if len(counts) == 1:
+                        try:
+                            probe_rows = _read_wrdata(wave, len(columns), counts[0], 0.0, t_switch)
+                        except (OSError, ValueError):
+                            probe_rows = []
+                        crossing = _aggressor_crossings(probe_rows, case, watch, vdd, t_switch - 3e-9,
+                                                        interpolate=bool(numerics))
+                        parse_seconds = time.monotonic() - parsed
+                        passes[-1].update(parse_seconds=parse_seconds, rows=len(probe_rows),
+                                          columns=len(columns) + 2 if probe_rows else None)
+                        if timing is not None:
+                            timing["waveform_read"] += parse_seconds
+                        if (probe_rows and probe_rows[-1][0] >= end * (1 - 1e-6)
+                                and _native_row_counts(process) == counts):
+                            rows = probe_rows  # The condition never stopped the full transient.
+                        elif len(crossing) == len(case["aggressors"]):
+                            target = max(crossing.values())
+                            trial_shifts = {net: hit - target for net, hit in crossing.items()}
+                            trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                              t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal)
+                            if trial_deck[0] != text:
+                                aligned_deck, shifts = trial_deck, trial_shifts
+                                continue
+            if rows is None:
+                if can_stop_probe:
+                    began = time.monotonic()
+                deck_path = directory / f"{attempt}.sp"
+                deck_path.write_text(body)
+                wave.unlink(missing_ok=True)  # only this ngspice invocation can supply its waveform
                 if timing is not None:
-                    timing["waveform_read"] += elapsed
+                    timing["deck_generation"] += time.monotonic() - began
+                process = run_pass(deck_path, wave, attempt, False)
+                if _stopped(process):
+                    return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                if not _transient_complete(process, wave):
+                    # ngspice's own convergence aids, then one retry of the same circuit.
+                    wave.unlink(missing_ok=True)
+                    deck_path = directory / f"{attempt}_retry.sp"
+                    began = time.monotonic()
+                    deck_path.write_text(body.replace(".option method=gear",
+                                                      ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
+                    if timing is not None:
+                        timing["deck_generation"] += time.monotonic() - began
+                    process = run_pass(deck_path, wave, attempt, True)
+                    if _stopped(process):
+                        return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                if not _transient_complete(process, wave):
+                    tail = " ".join(((process.stdout or "") + (process.stderr or "")).split()[-40:]) if process else ""
+                    return {"passes": passes, "error": f"ngspice {attempt} did not complete: {tail}", "reason": "deck_incomplete"}
+                began = time.monotonic()
+                rows = []
+                try:
+                    counts = _native_row_counts(process)
+                    if len(counts) != 1:
+                        raise ValueError(f"expected one native row count, got {counts}")
+                    _read_wrdata(wave, len(columns), counts[0], 0.0, end, rows=rows)
+                except (OSError, ValueError) as exc:
+                    return {"passes": passes, "error": f"ngspice {attempt} waveform is unreadable: {exc}",
+                            "reason": "deck_incomplete"}
+                finally:
+                    elapsed = time.monotonic() - began
+                    passes[-1].update(parse_seconds=elapsed, rows=len(rows), columns=len(columns) + 2 if rows else None)
+                    if timing is not None:
+                        timing["waveform_read"] += elapsed
             simulated[(text, end)] = rows
-        crossing = {}
-        for k, agg in enumerate(case["aggressors"]):
-            series = [(t, v[len(watch) + k]) for t, v in rows]
-            hit = next((t0 + (t - t0) * (vdd / 2 - a) / (b - a) if numerics else t
-                        for (t0, a), (t, b) in zip(series, series[1:])
-                        if t > t_switch - 3e-9 and (a - vdd / 2) * (b - vdd / 2) <= 0 and a != b), None)
-            if hit is not None:
-                crossing[agg["net"]] = hit
+        crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - 3e-9,
+                                        interpolate=bool(numerics))
         if len(crossing) != len(case["aggressors"]):
             return {"passes": passes, "error": f"an aggressor driver did not switch in the {attempt} pass", "reason": "deck_incomplete",
                     "switched": len(crossing), "aggressors": len(case["aggressors"])}
@@ -3275,7 +3336,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
         aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                deck_dir, run, place, slews, timing=timing, numerics=precision)
+                                deck_dir, run, place, slews, timing=timing, numerics=precision,
+                                **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
         stepped = stepped_aggressors(case, spef, libs, ports)
         result = window_resolve(case, aligned,
                                 lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
