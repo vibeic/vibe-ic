@@ -1102,7 +1102,8 @@ def summary(cases, voltage):
             "worst": [_brief(c) for c in ranked[:20]],
             "violation_list": [{**_brief(c), "failing_receivers": c.get("failing_receivers"),
                                 "aggressor_nets": [a["net"] for a in c["aggressors"]]}
-                               for c in sequential + [c for c in failures if c not in sequential]]}
+                               for c in sequential + [c for c in failures if c not in sequential]],
+            **_standard_b_summary(cases)}
 
 
 BOUND_PASSES = ("bound", "linear_bound")
@@ -1133,7 +1134,29 @@ def _brief(case):
         "aggressors": len(case["aggressors"]),
         "coupling_f": sum(a["cc_f"] for a in case["aggressors"]),
         "simulated_v": (case.get("simulation") or {}).get("receiver_max_v"),
-        **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {})}
+        **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {}),
+        **({"standard_b": _standard_b_brief(case["standard_b"])} if case.get("standard_b") else {})}
+
+
+def _standard_b_brief(record):
+    return {k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")}
+
+
+def _standard_b_summary(cases):
+    """Standard B's per-corner account: the declared guards and their source, and per case the tier that
+    decided it (a reader sees that each PASS rests on a calibrated method, not on a proof)."""
+    decided = [c for c in cases if c.get("standard_b")]
+    if not decided:
+        return {}
+    counts = {}
+    for case in decided:
+        key = f"{case['standard_b']['tier']}:{case['verdict']}"
+        counts[key] = counts.get(key, 0) + 1
+    return {"standard_b": {"guards": decided[0]["standard_b"]["guards"],
+                           "statement": "PASS here rests on the owner's declared guard bands over a calibrated "
+                                        "method (standard B), not on a proof",
+                           "by_tier_and_verdict": dict(sorted(counts.items())),
+                           "cases": [_brief(c) for c in decided]}}
 
 
 # ----------------------------------------------------- ngspice correlation
@@ -1782,6 +1805,17 @@ def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
 
 def _decide(case, result):
     case["simulation"] = result
+    standard = result.get("standard_b")
+    if standard is not None:  # only with the owner's declared guard bands (declared_guards)
+        case["standard_b"] = standard
+        if standard["tier"] == "screen":
+            _set(case, "PASS", "standard_b_screen",
+                 "full-network linear screen x (1 + declared g_screen) within every receiver margin "
+                 "(standard B: a calibrated method, not a proof)")
+            return
+        if standard["verdict"] == "NOT_MEASURED":
+            _set(case, "NOT_MEASURED", "distributed_guard_band", f"standard B decision tier: {result.get('error')}")
+            return
     if result.get("receiver_max_v") is None:
         _set(case, "NOT_MEASURED", result.get("reason", "deck_incomplete"),
              f"native transient unavailable: {result.get('error', 'no receiver measured')}")
@@ -1812,6 +1846,10 @@ def _decide(case, result):
          "simulated_bump_v": measured[key], "simulated_level_v": level[key], "margin_v": r["margin_v"]}
         for r in case["receivers"] for key in [f"{r['inst']}/{r['pin']}"] if key in case["bound_exceeded"]]
     _set(case, "FAIL" if failing else "PASS", "simulated", MARGIN_QUANTITY)
+    if standard is not None and not failing:
+        _set(case, "PASS", "standard_b_decision",
+             "highest receiver level over the decision-tier native samples + declared g_align within every "
+             "receiver margin (standard B: a calibrated method, not a proof)")
     case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
                                   "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
                                   "simulated_level_v": level[f"{r['inst']}/{r['pin']}"],
@@ -3061,6 +3099,368 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
                           "all_aligned": {k: aligned.get(k) for k in ("receivers_v", "receiver_max_v")}}}
 
 
+# ------------------------------------------- distributed multi-aggressor victims: standard B
+# A core victim with distributed endpoints (`endpoint_gaps`) and more than one aggressor has no
+# provable all-alignment bound on its native circuit, so _distributed_window() can only FAIL it or
+# leave it unresolved. The owner's standard B lets such a case PASS on a validated method plus a
+# MEASURED one-sided guard band that the owner DECLARES; it is not a proof. The two guard bands are
+# read from one entry of the plugin's conventions table and never supplied here: without that entry
+# nothing below runs and every verdict is main's.
+#   screen tier:   the full-network linear worst case x (1 + g_screen) within every receiver's margin
+#                  -> PASS without a transistor deck;
+#   decision tier: native REF-B decks (simulate_case unchanged) at the all-aligned placement, the
+#                  arrival-window centres and the linear model's worst offsets (all-alignment and
+#                  window versions); the highest receiver level + g_align within every margin -> PASS;
+#                  a legal sample above a margin -> FAIL; otherwise NOT_MEASURED (inside a guard).
+# Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
+GUARD_CONVENTION = "distributed_glitch_guard_bands"
+_CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
+#: Grid of the screen's responses: samples over its window (the calibration's own grid).
+SCREEN_STEPS = 3000
+
+
+def declared_guards(path=_CONVENTIONS):
+    """The owner's declared guard bands, or None (no declaration, or one that is not usable).
+
+    flow/rtl_conventions.json#distributed_glitch_guard_bands:
+      {"authority": "<who declared it, when, from which calibration>",
+       "g_screen": <relative, >= 0>,
+       "g_align_v": <volts, >= 0>  or  "g_align_margin_fraction": <of each receiver's margin, >= 0>}"""
+    try:
+        table = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    entry = table.get(GUARD_CONVENTION) if isinstance(table, dict) else None
+    if not isinstance(entry, dict) or not str(entry.get("authority") or "").strip():
+        return None
+
+    def number(value):
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+        return value if ok else None
+    align = [name for name in ("g_align_v", "g_align_margin_fraction") if name in entry]
+    if number(entry.get("g_screen")) is None or len(align) != 1 or number(entry[align[0]]) is None:
+        return None
+    return {"g_screen": entry["g_screen"], align[0]: entry[align[0]], "authority": entry["authority"],
+            "declaration": f"flow/rtl_conventions.json#{GUARD_CONVENTION}"}
+
+
+def _align_guard(guards, margin):
+    return guards["g_align_v"] if "g_align_v" in guards else guards["g_align_margin_fraction"] * margin
+
+
+def holding_chords(cases):
+    """{net: {held state: holding chord ohm}} of one corner's analysed cases (the screen holds a quiet
+    aggressor through its own victim case's chord)."""
+    chords = {}
+    for case in cases:
+        if case.get("holding_ohm") is not None:
+            chords.setdefault(case["net"], {})[case["state"]] = case["holding_ohm"] - case["wire_ohm"]
+    return chords
+
+
+def _pin_capacitance(libs, sink):
+    _, cell = _cell(libs, sink["cell"])
+    pin = cell["pins"].get(sink["pin"]) if cell else None
+    return pin["capacitance_f"] if pin else 0.0
+
+
+def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None):
+    """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
+
+    One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
+    aggressor net with its full SPEF resistance and ground capacitance, the couplings among these
+    nets kept, every other coupling grounded, Liberty pin capacitance at every sink of these nets;
+    the victim driver node to ground through its holding chord (holding_ohm - wire_ohm, as
+    linear_deck); aggressor j an ideal EXP edge of its swing (tau = its OpenSTA ramp) at its driver
+    node; a quiet aggressor's driver node to ground through the larger of its two held-state chords
+    (its own cases; else the Liberty holding slope; else stiff); a stepped aggressor (no PDK cell
+    in the native deck) an ideal EXP edge, tau = stimulus edge / 10, on its coupling capacitors.
+    The copies are sampled on a uniform grid; by superposition, U_all at a node is the sum of each
+    aggressor's own positive peak there (every alignment) and U_win is window_bound()'s
+    construction over OpenSTA's arrival windows (circular period, an older switch counted at the
+    period's end), both without allowance. Returns per node U_all / U_win and the linear model's
+    worst offsets (all-alignment and window versions), or {"error"}."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    began = time.monotonic()
+    nets = spef["nets"]
+    victim = nets[case["net"]]
+    stepped = stepped_aggressors(case, spef, libs, ports)
+    edge = stimulus_edge_s(libs)
+    aggs = case["aggressors"]
+    wired = [case["net"]] + [a["net"] for a in aggs if a["net"] not in stepped]
+    if any(not (nets.get(net) or {}).get("driver") for net in wired):
+        return {"error": "a wired net has no driver in the SPEF"}
+    root = victim["driver"]["node"]
+    watch = list(dict.fromkeys([root] + [s["node"] for s in victim["sinks"]]))
+    tau = {a["net"]: (edge / 10 if a["net"] in stepped else (a["ramp_s"] if a["ramp_s"] > 0 else edge / 10))
+           for a in aggs}
+    swing = {a["net"]: a["swing_v"] for a in aggs}
+
+    def chord(net):
+        values = [x for x in (chords.get(net) or {}).values() if x is not None]
+        if values:
+            return max(max(values), 1e-3), "case"
+        driver = nets[net].get("driver") or {}
+        lib, cell = _cell(libs, driver.get("cell"))
+        pin = cell["pins"].get(driver.get("pin")) if cell else None
+        if pin:
+            values = [x for x in (holding_ohm(lib, pin, s) for s in ("low", "high")) if x]
+            if values:
+                return max(values), "liberty"
+        return 1e-3, "stiff"
+    quiet = {net: chord(net) for net in wired[1:]}
+    hold = max(case["holding_ohm"] - case["wire_ohm"], 1e-3)
+
+    def total(net):
+        e = nets[net]
+        return e["ground_f"] + sum(e["coupling_f"].values()) + sum(_pin_capacitance(libs, s) for s in e["sinks"])
+    window = max(30 * max(tau.values()), 15 * (hold * total(case["net"]) + max(
+        [(nets[n]["wire_ohm"] + quiet[n][0]) * total(n) for n in wired[1:]] + [0.0])), 2e-9)
+    start, dt = 1e-9, window / SCREEN_STEPS
+    end = start + window + dt
+    lines, columns = ["* standard B full-network linear screen"], []
+    for k, agg in enumerate(aggs):
+        prefix = f"a{k}_"
+
+        def n(net, node):
+            e = nets[net]
+            return prefix + _node(e["driver"]["node"] if not e["res"] else node)
+        for w, net in enumerate(wired):
+            e = nets[net]
+            for i, (a, b, ohm) in enumerate(e["res"]):
+                lines.append(f"R{prefix}{w}_{i} {n(net, a)} {n(net, b)} {max(ohm, 1e-3):.9g}")
+            for i, (node, cap) in enumerate(e["caps"]):
+                if cap > 0:
+                    lines.append(f"C{prefix}{w}_{i} {n(net, node)} 0 {cap:.9g}")
+            for j, sink in enumerate(e["sinks"]):
+                cap = _pin_capacitance(libs, sink)
+                if cap > 0:
+                    lines.append(f"CP{prefix}{w}_{j} {n(net, sink['node'])} 0 {cap:.9g}")
+        seen = set()
+        for net in wired:
+            for own, other, other_net, cap in nets[net]["pairs"]:
+                pair = tuple(sorted((own, other)))
+                if pair in seen or cap <= 0:
+                    continue
+                seen.add(pair)
+                if other_net in wired:
+                    far = n(other_net, other)
+                elif other_net == agg["net"] and other_net in stepped:
+                    far = prefix + "src"
+                else:
+                    far = "0"
+                lines.append(f"CC{prefix}{len(seen)} {n(net, own)} {far} {cap:.9g}")
+        lines.append(f"RH{prefix} {n(case['net'], root)} 0 {hold:.9g}")
+        source = (f"0 {swing[agg['net']]:.9g} {start:.9g} {tau[agg['net']]:.9g} 1 {tau[agg['net']]:.9g}")
+        for w, net in enumerate(wired[1:], 1):
+            node = n(net, nets[net]["driver"]["node"])
+            lines.append(f"V{prefix} {node} 0 EXP({source})" if net == agg["net"]
+                         else f"RQ{prefix}{w} {node} 0 {quiet[net][0]:.9g}")
+        if agg["net"] in stepped:
+            lines.append(f"V{prefix} {prefix}src 0 EXP({source})")
+        columns += [(agg["net"], node, n(case["net"], node)) for node in watch]
+    wave, deck_path = folder / "screen.txt", folder / "screen.sp"
+    wave.unlink(missing_ok=True)
+    deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
+                         f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
+                         f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+    if timing is not None:
+        timing["deck_generation"] += time.monotonic() - began
+    began = time.monotonic()
+    try:
+        process = run(["ngspice", "-b", deck_path], folder)
+    finally:
+        if timing is not None:
+            timing["screen_ngspice"] = time.monotonic() - began
+    rows = []
+    try:
+        if process is None or process.returncode or _stopped(process):
+            raise ValueError("the screen deck did not complete")
+        with wave.open() as data:
+            for line in data:
+                numbers = [float(x) for x in line.split()]
+                if len(numbers) != len(columns) + 1 or not all(map(math.isfinite, numbers)):
+                    raise ValueError("wrong width or non-finite sample")
+                rows.append(numbers)
+        if len(rows) < 2 or rows[-1][0] < end * (1 - 1e-6):
+            raise ValueError("the screen deck ended early")
+    except (OSError, ValueError) as exc:
+        return {"error": f"screen: {exc}"}
+    count = int(round((end - start) / dt))
+    h, j = {}, 0
+    times = [start + i * dt for i in range(count)]
+    series = [[] for _ in columns]
+    for t in times:  # numpy.interp onto u = i * dt (the calibration's grid)
+        while j + 1 < len(rows) - 1 and rows[j + 1][0] <= t:
+            j += 1
+        (t0, *v0), (t1, *v1) = rows[j], rows[j + 1]
+        x = 0.0 if t <= t0 or t1 <= t0 else min(1.0, (t - t0) / (t1 - t0))
+        for c in range(len(columns)):
+            series[c].append(v0[c] + (v1[c] - v0[c]) * x)
+    for c, (net, node, _) in enumerate(columns):
+        h.setdefault(net, {})[node] = series[c]
+    if timing is not None:
+        timing["screen_read"] = time.monotonic() - began
+    return _screen_values(case, spef, slews, h, dt, {net: tau[net] * math.log(2) for net in tau}, root,
+                          {"stepped": sorted(stepped), "quiet_basis": {k: v[1] for k, v in quiet.items()},
+                           "elements": len(lines) - 1, "columns": len(columns)})
+
+
+def _screen_values(case, spef, slews, h, dt, lag, root, facts):
+    aggs = [a["net"] for a in case["aggressors"]]
+    receivers = [r for r in case["receivers"] if r.get("margin_v")]
+    nodes = list(dict.fromkeys([root] + [r["node"] for r in case["receivers"]]))
+    u_all = {node: sum(max(max(h[a][node]), 0.0) for a in aggs) for node in nodes}
+    out = {**facts, "dt_s": dt, "U_all_v": u_all, "U_win_v": None}
+    worst = max(receivers, key=lambda r: u_all[r["node"]] / r["margin_v"])
+    peak = {a: max(range(len(h[a][worst["node"]])), key=h[a][worst["node"]].__getitem__) * dt for a in aggs}
+    offsets = {a: lag[a] - peak[a] for a in aggs}
+    base = min(offsets.values())
+    out["offsets_all_s"] = {a: offsets[a] - base for a in aggs}
+    out["worst_all"] = f"{worst['inst']}/{worst['pin']}"
+    found, why = _window_spans(case, spef, slews)
+    out["window_reason"] = why
+    if found is None:
+        return out
+    spans, period = found
+    n = int(round(period / dt))
+    totals, out["U_win_v"] = {}, {}
+    for node in nodes:
+        total, older = [0.0] * n, 0.0
+        for a in aggs:
+            positive = [max(v, 0.0) for v in h[a][node]]
+            positive = positive[:n] if len(positive) >= n else positive + [positive[-1]] * (n - len(positive))
+            older += abs(h[a][node][min(n, len(h[a][node])) - 1])
+            span = spans[a]
+            if span is None:
+                term = [max(positive)] * n
+            else:
+                low = int(math.floor(((span[0] - lag[a]) % period) / dt))
+                width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+                best = _circular_window_max(positive, 0, min(width, n - 1))
+                term = [best[(i - low) % n] for i in range(n)]
+            total = [x + y for x, y in zip(total, term)]
+        totals[node] = total
+        out["U_win_v"][node] = max(total) + older
+    worst = max(receivers, key=lambda r: out["U_win_v"][r["node"]] / r["margin_v"])
+    total = totals[worst["node"]]
+    index = total.index(max(total))
+    offsets = {}
+    for a in aggs:
+        positive = [max(v, 0.0) for v in h[a][worst["node"]]][:n]
+        span = spans[a]
+        if span is None:
+            age = positive.index(max(positive))
+        else:
+            first = int(math.floor(((span[0] - lag[a]) % period) / dt))
+            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
+            allowed = [x for x in ((index - first - k) % n for k in range(width + 1)) if x < len(positive)] or [0]
+            age = max(allowed, key=lambda x: positive[x])
+        offsets[a] = lag[a] - age * dt
+    base = min(offsets.values())
+    out["offsets_win_s"] = {a: offsets[a] - base for a in aggs}
+    out["worst_win"] = f"{worst['inst']}/{worst['pin']}"
+    return out
+
+
+def screen_value(screen, node):
+    """The screen tier's linear worst case at a node: the tighter of its two bounds of the linear model."""
+    values = [v[node] for v in (screen.get("U_all_v"), screen.get("U_win_v")) if v and node in v]
+    return min(values) if values else None
+
+
+def screen_clears(case, screen, guards, reach):
+    """True when U x (1 + g_screen) is within every receiver's margin, on a valid holding model
+    (PDK chord or declared resistance; the chord also needs the driver node within reach)."""
+    if screen.get("error") or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL):
+        return False
+    scale = 1 + guards["g_screen"]
+    root = next(iter(screen["U_all_v"]))
+    if case["holding_basis"] != DECLARED_LABEL and screen_value(screen, root) * scale > reach:
+        return False
+    return all(r.get("margin_v") is not None and screen_value(screen, r["node"]) * scale <= r["margin_v"]
+               for r in case["receivers"])
+
+
+def _legality(case, spef, slews):
+    """(legal(result) -> True / False / None, mode) for standard B's samples: main's arrival-window test
+    where every aggressor has a bounded window on one propagated clock; every placement where
+    _distributed_window() finds no applicable window; otherwise unknown (None)."""
+    windows = (slews or {}).get("_windows")
+    pins = {_window_driver_pin(agg["net"], spef) for agg in case["aggressors"]} if windows else set()
+    unbounded = (slews or {}).get("_unbounded_arrival_pins", ())
+    if windows is not None and not isinstance(windows, dict):
+        return (lambda result: None), "malformed windows"
+    if not windows or ("" not in pins and "" not in windows
+                       and (windows.keys().isdisjoint(pins) or pins.issubset(unbounded))):
+        return (lambda result: True), "no applicable arrival windows: every placement"
+    try:
+        found, _ = _window_spans(case, spef, slews)
+        spans = found and found[0]
+        if not spans or any(span is None for span in spans.values()) or any(
+                not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi) for lo, hi in spans.values()):
+            return (lambda result: None), "arrival windows incomplete: legality unknown"
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError):
+        return (lambda result: None), "malformed windows"
+
+    def legal(result):
+        crossings = result.get("aggressor_crossings_s") or {}
+        if not spans.keys() <= crossings.keys():
+            return False
+        return max(lo - crossings[net] for net, (lo, _) in spans.items()) <= min(
+            hi - crossings[net] for net, (_, hi) in spans.items())
+    return legal, "OpenSTA arrival windows"
+
+
+def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards):
+    """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
+    legal, legality = _legality(case, spef, slews)
+    keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
+    samples = [("all_aligned", {}, aligned)]
+    timed = (unresolved.get("alignment") or {}).get("timed_sample")
+    if timed is not None:
+        found, _ = _window_spans(case, spef, slews)
+        centres = {net: (lo + hi) / 2 for net, (lo, hi) in found[0].items()}
+        samples.append(("window_centres", {net: c - min(centres.values()) for net, c in centres.items()}, timed))
+    passes = list(unresolved.get("passes", ()))
+    for name, field in (("linear_worst_all", "offsets_all_s"), ("linear_worst_window", "offsets_win_s")):
+        offsets = {k: round(v, 15) for k, v in (screen.get(field) or {}).items()}
+        if field not in screen or any(offsets == {k: round(v, 15) for k, v in o.items()} for _, o, _ in samples):
+            continue
+        result = simulate(offsets, aligned.get("shifts"))
+        passes += [{**item, "attempt": "window"} for item in result.get("passes", ())]
+        samples.append((name, offsets, result))
+    record = {"tier": "decision", "guards": {k: v for k, v in guards.items()}, "legality": legality,
+              "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
+              "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
+                           if result.get("receivers_level_v") is not None else None,
+                           "receivers_level_v": result.get("receivers_level_v"),
+                           "error": result.get("error")} for name, offsets, result in samples],
+              "decks": sum(1 for item in passes if not item.get("reused_probe"))}
+    for name, offsets, result in samples:
+        levels = result.get("receivers_level_v") or {}
+        if legal(result) and any(levels.get(key, -math.inf) > r["margin_v"] for key, r in keys.items()):
+            return {**result, "passes": passes, "standard_b": {**record, "verdict": "FAIL", "decided_by": name},
+                    "alignment": {"mode": "standard_b", "sample": name, "offsets_s": offsets}}
+    complete = all(s[2].get("receivers_level_v") is not None and keys.keys() <= s[2]["receivers_level_v"].keys()
+                   and keys.keys() <= (s[2].get("receivers_v") or {}).keys() for s in samples)
+    if complete:
+        level = {key: max(s[2]["receivers_level_v"][key] for s in samples) for key in keys}
+        bump = {key: max(s[2]["receivers_v"][key] for s in samples) for key in keys}
+        record["max_level_v"] = level
+        if all(level[key] + _align_guard(guards, r["margin_v"]) <= r["margin_v"] for key, r in keys.items()):
+            worst = max(samples, key=lambda s: max(s[2]["receivers_level_v"][k] / keys[k]["margin_v"] for k in keys))
+            return {**worst[2], "receivers_level_v": level, "receivers_v": bump,
+                    "receiver_level_max_v": max(level.values()), "receiver_max_v": max(bump.values()),
+                    "passes": passes, "standard_b": {**record, "verdict": "PASS"},
+                    "alignment": {"mode": "standard_b", "samples": [s[0] for s in samples]}}
+    why = ("a decision sample did not complete" if not complete
+           else "the highest sampled receiver level is inside the declared alignment guard band")
+    return {**unresolved, "passes": passes, "reason": "distributed_guard_band", "error": why,
+            "standard_b": {**record, "verdict": "NOT_MEASURED"}}
+
+
 def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None, *,
                    pads=frozenset(), design=None, workers=1, deck_run=None):
     """SI2 engine over every victim of one corner; returns (spef, cases, summary). Scope is
@@ -3362,17 +3762,20 @@ def reference_decides(case, result, base_error_v):
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
            batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None,
-           shadow_folder=None):
+           shadow_folder=None, holding_chords=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
     Only the parsed result survives a victim's scratch directory.
     `two_stage` (a TWO_STAGE entry) first runs the candidate numerics; each simulated case records
-    in `numerics` which setting decided it."""
+    in `numerics` which setting decided it. With the owner's declared guard bands (declared_guards),
+    a distributed multi-aggressor case takes standard B (screen tier, then decision tier);
+    `holding_chords` {id(spef): holding_chords(corner cases)} holds its quiet aggressors."""
     import threading
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     unbounded_run = run
+    guards = declared_guards()
     views, lock, numbers = {}, threading.Lock(), itertools.count()
     candidate_spefs = {}
     if two_stage and prepared_views is None and Path(tech_dir).parent.parent.name == "sky130A":
@@ -3497,6 +3900,18 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         spent = []
         distributed = bool(case.get("endpoint_gaps"))
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
+        reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
+        screen = None
+        if guards is not None and distributed and len(case["aggressors"]) > 1:
+            screen = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
+                                         deck_dir / "screen", run, slews, timing)
+            if screen_clears(case, screen, guards, reach):
+                return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
+                                       "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
+                                                    for r in case["receivers"]},
+                                       "screen": {k: v for k, v in screen.items() if k not in ("U_all_v", "U_win_v")},
+                                       "decks": 0},
+                        "passes": [], "stage_seconds": timing}
         if two_stage and not distributed:
             def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
@@ -3541,6 +3956,11 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
+        if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
+            result = standard_b_decision(case, aligned, result,
+                                         lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
+                                                                        numerics=precision),
+                                         spef, slews, screen, guards)
         if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)
@@ -3746,7 +4166,8 @@ def main(argv=None):
         tier2 = settle(pending, cell_sources=args.cell_spice, tech_dir=args.tech_dir, power=args.power,
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
                        seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
-                       near_step_error_fraction=args.shadow_near_step_base_error_fraction)
+                       near_step_error_fraction=args.shadow_near_step_base_error_fraction,
+                       holding_chords={id(spef): holding_chords(cases)})
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
@@ -3770,7 +4191,8 @@ def main(argv=None):
         settle([(c, ("corner", spef, libs, slews)) for c in reopened], cell_sources=args.cell_spice,
                tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
                run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
-               near_step_error_fraction=args.shadow_near_step_base_error_fraction)
+               near_step_error_fraction=args.shadow_near_step_base_error_fraction,
+               holding_chords={id(spef): holding_chords(cases)})
         first = result
         result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):

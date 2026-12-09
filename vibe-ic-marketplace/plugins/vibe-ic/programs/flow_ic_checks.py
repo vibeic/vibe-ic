@@ -537,7 +537,7 @@ class GlitchNoise(Step):
                 return glitch.settle(
                     cases, **settings, folder=root / name, run=tier2_run,
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
-                    batch_candidates=deck_cache is None, **options)
+                    batch_candidates=deck_cache is None, holding_chords=chords, **options)
 
             if shards is None:
                 result = simulate(selected, on_settled=on_settled)
@@ -548,6 +548,7 @@ class GlitchNoise(Step):
             publish()
             return result
 
+        chords = {id(spef): glitch.holding_chords(cases) for _, spef, cases, *_ in analysed}
         # Tier 2: a core bound above a margin is decided by simulating that victim, decks side by
         # side on the container's CPUs; no clock is chosen here (vibe-ic#2051).
         pending = [(case, (key, spef, libraries, slews))

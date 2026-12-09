@@ -1,0 +1,164 @@
+"""Standard B for distributed multi-aggressor victims: inert without the owner's declaration."""
+import json
+import math
+
+import pytest
+
+import glitch_noise as glitch
+
+
+def _deck(level):
+    return {"receiver_max_v": level, "receivers_v": {"u_r/A": level}, "receivers_level_v": {"u_r/A": level},
+            "shifts": {}, "passes": [{"attempt": "aligned", "retry": False, "reused_probe": False}]}
+
+TEST_ONLY = {"authority": "TEST ONLY - not a declaration", "g_screen": 0.25, "g_align_v": 0.05}
+SPANS = {"a": (1e-9, 2e-9), "b": (3e-9, 4e-9)}
+
+
+def _declare(tmp_path, entry):
+    path = tmp_path / "rtl_conventions.json"
+    path.write_text(json.dumps({"other": {}, **({glitch.GUARD_CONVENTION: entry} if entry is not None else {})}))
+    return path
+
+
+def test_the_shipped_conventions_declare_no_guards():
+    assert glitch.declared_guards() is None
+
+
+@pytest.mark.parametrize("entry", [
+    None, {}, {"g_screen": 0.1, "g_align_v": 0.01},  # no authority
+    {"authority": "x", "g_screen": -0.1, "g_align_v": 0.01},
+    {"authority": "x", "g_screen": 0.1},
+    {"authority": "x", "g_screen": 0.1, "g_align_v": 0.01, "g_align_margin_fraction": 0.1},
+    {"authority": "x", "g_screen": True, "g_align_v": 0.01},
+    {"authority": "x", "g_screen": float("nan"), "g_align_v": 0.01}])
+def test_an_absent_or_unusable_declaration_is_no_declaration(tmp_path, entry):
+    assert glitch.declared_guards(_declare(tmp_path, entry)) is None
+
+
+def test_a_declaration_names_its_source(tmp_path):
+    guards = glitch.declared_guards(_declare(tmp_path, TEST_ONLY))
+    assert guards["g_screen"] == 0.25 and guards["g_align_v"] == 0.05
+    assert guards["declaration"] == "flow/rtl_conventions.json#distributed_glitch_guard_bands"
+    assert glitch._align_guard({"g_align_margin_fraction": 0.1}, 0.5) == pytest.approx(0.05)
+
+
+def _case(margin=1.0):
+    return {"net": "v", "state": "low", "endpoint_gaps": {"a": {}}, "aggressors": [{"net": "a"}, {"net": "b"}],
+            "holding_ohm": 100, "wire_ohm": 10, "holding_basis": glitch.HOLDING_LABEL,
+            "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "r", "margin_v": margin,
+                           "bound_v": None, "state_changing_input": False}]}
+
+
+def _windows():
+    spef = {"nets": {net: {"driver": {"node": net}} for net in SPANS}}
+    slews = {"_windows": {net: {"rise": span} for net, span in SPANS.items()},
+             "_clocks": {"clk": 10e-9}, "_propagated": {"clk"}}
+    return spef, slews
+
+
+def _level(level, crossings):
+    return {**_deck(level), "aggressor_crossings_s": crossings}
+
+
+SCREEN = {"U_all_v": {"d": 0.2, "r": 2.0}, "U_win_v": {"d": 0.2, "r": 1.5},
+          "offsets_all_s": {"a": 0.0, "b": 1e-10}, "offsets_win_s": {"a": 0.0, "b": 2.5e-9}}
+LEGAL = {"a": 1.5e-9, "b": 3.5e-9}
+ILLEGAL = {"a": 6e-9, "b": 6e-9}
+
+
+def _decide(levels, legal=(True, True, True, True), guards=None):
+    """Main's _distributed_window, then the decision tier, with native levels per sample:
+    all-aligned, window centres, linear worst (all-alignment), linear worst (window)."""
+    spef, slews = _windows()
+    case = _case()
+    aligned = _level(levels[0], LEGAL if legal[0] else ILLEGAL)
+    replies = iter([_level(level, LEGAL if ok else ILLEGAL) for level, ok in zip(levels[1:], legal[1:])])
+    replay = lambda offsets, shifts: next(replies)
+    unresolved = glitch.window_resolve(case, aligned, replay, spef, slews, waveforms=lambda _: {})
+    if unresolved.get("reason") != "distributed_window_unresolved":
+        glitch._decide(case, unresolved)
+        return case
+    result = glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, SCREEN,
+                                        guards or {**TEST_ONLY, "declaration": "test"})
+    glitch._decide(case, result)
+    return case
+
+
+def test_decision_tier_passes_only_with_the_guard_clear_of_every_margin():
+    case = _decide([0.80, 0.85, 0.90, 0.94])
+    assert (case["verdict"], case["reason"]) == ("PASS", "standard_b_decision")
+    assert case["standard_b"]["max_level_v"] == {"u_r/A": 0.94}
+    assert [s["sample"] for s in case["standard_b"]["samples"]] == [
+        "all_aligned", "window_centres", "linear_worst_all", "linear_worst_window"]
+    assert case["simulation"]["receivers_level_v"] == {"u_r/A": 0.94}
+
+
+def test_inside_the_alignment_guard_is_not_measured():
+    case = _decide([0.80, 0.85, 0.90, 0.96])
+    assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "distributed_guard_band")
+
+
+def test_a_legal_sample_above_the_margin_fails_and_an_illegal_one_does_not():
+    case = _decide([0.80, 0.85, 1.20, 0.90])
+    assert (case["verdict"], case["reason"]) == ("FAIL", "simulated")
+    assert case["standard_b"]["decided_by"] == "linear_worst_all"
+    case = _decide([0.80, 0.85, 1.20, 0.90], legal=(True, True, False, True))
+    assert case["verdict"] == "NOT_MEASURED"  # never PASS with a sample above the margin
+
+
+def test_main_failures_are_untouched():
+    case = _decide([1.20, 0.5, 0.5, 0.5])  # legal all-aligned failure: main's FAIL
+    assert (case["verdict"], case["reason"]) == ("FAIL", "simulated") and "standard_b" not in case
+
+
+@pytest.mark.parametrize("g_screen", [0.0, 0.5])
+@pytest.mark.parametrize("g_align", [0.0, 0.05])
+@pytest.mark.parametrize("legal", [True, False])
+def test_the_v1_49_22_public_cases_never_pass(g_screen, g_align, legal):
+    """574.07492 / 641.38690 mV against a 390 mV margin: no non-negative guard lets the decision tier pass
+    either (the screen's U_lin on the real fixture is checked against its native level by the queue run)."""
+    guards = {"authority": "TEST ONLY", "g_screen": g_screen, "g_align_v": g_align, "declaration": "test"}
+    for level in (0.57407492, 0.64138690):
+        spef, slews = _windows()
+        case = _case(0.390)
+        aligned = _level(level, LEGAL if legal else ILLEGAL)
+        replay = lambda offsets, shifts: _level(0.2, LEGAL)
+        unresolved = glitch.window_resolve(case, aligned, replay, spef, slews, waveforms=lambda _: {})
+        result = (glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, SCREEN, guards)
+                  if unresolved.get("reason") == "distributed_window_unresolved" else unresolved)
+        glitch._decide(case, result)
+        assert case["verdict"] in ("FAIL", "NOT_MEASURED")
+
+
+def test_screen_clears_on_the_tighter_linear_bound_and_a_valid_holding_model():
+    case = _case()
+    guards = {**TEST_ONLY, "g_screen": 0.25}
+    assert not glitch.screen_clears(case, SCREEN, guards, 3.0)  # 1.5 x 1.25 > 1.0
+    low = {"U_all_v": {"d": 0.2, "r": 0.9}, "U_win_v": {"d": 0.2, "r": 0.7}}
+    assert glitch.screen_value(low, "r") == 0.7
+    assert glitch.screen_clears(case, low, guards, 3.0)  # 0.7 x 1.25 <= 1.0
+    assert not glitch.screen_clears(case, low, guards, 0.2)  # driver node beyond the chord's reach
+    assert not glitch.screen_clears({**case, "holding_basis": "liberty"}, low, guards, 3.0)
+    assert not glitch.screen_clears(case, {"error": "screen: failed"}, guards, 3.0)
+
+
+def test_screen_and_guard_verdicts_name_the_tier():
+    case = _case()
+    glitch._decide(case, {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": TEST_ONLY}, "passes": []})
+    assert (case["verdict"], case["reason"]) == ("PASS", "standard_b_screen")
+    summary = glitch._standard_b_summary([{**case, "scope": "core", "aggressors": []}])
+    assert summary["standard_b"]["by_tier_and_verdict"] == {"screen:PASS": 1}
+    assert summary["standard_b"]["guards"] == TEST_ONLY
+    assert glitch._standard_b_summary([_case()]) == {}
+
+
+def test_screen_values_sum_each_aggressor_peak_and_find_its_worst_offset():
+    dt = 1e-12
+    h = {"a": {"d": [0.0] * 10, "r": [0.0, 0.1, 0.3, 0.2, 0.1, 0, 0, 0, 0, 0]},
+         "b": {"d": [0.0] * 10, "r": [0.0, 0.0, 0.0, 0.0, 0.2, 0.4, 0.1, 0, 0, -0.1]}}
+    case = {**_case(), "aggressors": [{"net": "a"}, {"net": "b"}]}
+    out = glitch._screen_values(case, {"nets": {}}, None, h, dt, {"a": 0.0, "b": 0.0}, "d", {})
+    assert out["U_all_v"]["r"] == pytest.approx(0.7) and out["U_win_v"] is None
+    # the peaks at 2 and 5 steps after each edge coincide when b's edge leads a's by 3 steps
+    assert out["offsets_all_s"]["a"] - out["offsets_all_s"]["b"] == pytest.approx(3 * dt)
