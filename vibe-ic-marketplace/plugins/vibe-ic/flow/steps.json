@@ -3861,6 +3861,7 @@
             "glitch__simulated",
             "glitch__not_measured",
             "glitch__unresolved__*",
+            "glitch__standard_b__*",
             "glitch__io__cases",
                         "glitch__spice__decks",
             "glitch__spice__bound_violations",

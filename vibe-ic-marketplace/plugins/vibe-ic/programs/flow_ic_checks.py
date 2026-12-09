@@ -643,6 +643,15 @@ class GlitchNoise(Step):
             "glitch__wall_seconds": time.monotonic() - started})
         for reason, number in reasons.items():
             metrics[f"glitch__unresolved__count__reason:{reason}"] = number
+        # A PASS through standard B rests on the declared guard bands: the row carries the count and the guards.
+        standard_b = [c["standard_b"] for c in corners if c.get("standard_b")]
+        passed = sum(n for sb in standard_b for key, n in (sb.get("by_tier_and_verdict") or {}).items()
+                     if key.endswith(":PASS"))
+        if passed:
+            metrics["glitch__standard_b__pass__count"] = passed
+            for name, value in (standard_b[0].get("guards") or {}).items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    metrics[f"glitch__standard_b__guard__{name}"] = value
         # Verdict order: a confirmed core failure FAILs; else any unresolved core case leaves the
         # count absent (the row reads NOT_MEASURED, reasons above); else every core case passed.
         if count is not None:

@@ -96,6 +96,7 @@ def row_evidence(result, definition=None, *, diagnostic=False):
         group = "measured_within_limit"
     else:
         group = "observed_only"
+    qualification = native_qualification(result)
     missing = [item["metric"] for item in checks if item.get("status") == "NOT_MEASURED"]
     missing += [item["metric"] for item in result.get("observations", [])
                 if item.get("status") == "NOT_MEASURED"]
@@ -112,8 +113,22 @@ def row_evidence(result, definition=None, *, diagnostic=False):
                            or ((definition or {}).get("tool", {}).get("from") if kind == "native_report"
                                else "selected prior results" if kind == "aggregate" else None),
             "unmeasured_subchecks": missing,
+            **({"native_qualification": qualification} if qualification else {}),
             "retained_checks": checks,
             "historical_checks_not_in_current_table": ignored}
+
+
+def native_qualification(result):
+    """What a native PASS rests on when it is not a proof: Step 70 cases passed through standard B rest on the owner's
+    declared guard bands over a calibrated method; the row says so, with the guard values."""
+    metrics = result.get("native_metrics") or {}
+    count = metrics.get("glitch__standard_b__pass__count")
+    if not count:
+        return None
+    prefix = "glitch__standard_b__guard__"
+    guards = ", ".join(f"{name[len(prefix):]}={metrics[name]:g}" for name in sorted(metrics) if name.startswith(prefix))
+    return (f"{count} case(s) PASS through standard B: resting on declared guard bands over a calibrated method, "
+            f"not on a proof ({guards or 'guards not recorded'})")
 
 
 def evidence_summary(report, table=None):
@@ -221,7 +236,8 @@ def publishing_text(report, table=None):
     lines += [readiness.get("scope", "Milestone scope not supplied."), "",
               "| Row | Evidence | Native status | Acceptance status | Waived findings | Unmeasured subchecks |", "| --- | --- | --- | --- | --- | --- |"]
     for row in summary["rows"]:
-        lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {row['native_status']} | {row['acceptance_status']} | {row['waived_findings']} | {', '.join(row['unmeasured_subchecks'])} |")
+        native = row['native_status'] + (f" ({row['native_qualification']})" if row.get('native_qualification') else "")
+        lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {native} | {row['acceptance_status']} | {row['waived_findings']} | {', '.join(row['unmeasured_subchecks'])} |")
     sdd = list(_small_delay_observations(report))
     if sdd:
         lines.extend(["", "Small-delay-defect ATPG observations", "", *[f"- {item}" for item in sdd]])
@@ -259,7 +275,9 @@ def publishing_html(report, table=None):
         if reference.get("url", "").startswith("https://"):
             milestone = f'<a href="{esc(reference["url"], quote=True)}">{milestone}</a>'
         parts.append('<tr>' + ''.join(f'<td>{esc(str(value))}</td>' for value in
-                     (row["title"], row["group"] or "measured failure", row["native_status"], row['acceptance_status'], row['waived_findings']))
+                     (row["title"], row["group"] or "measured failure",
+                      row["native_status"] + (f" ({row['native_qualification']})" if row.get("native_qualification") else ""),
+                      row['acceptance_status'], row['waived_findings']))
                      + f'<td>{milestone}</td><td>{esc(", ".join(row["unmeasured_subchecks"]))}</td></tr>')
     parts.append('</tbody></table></details>')
     sdd = list(_small_delay_observations(report))

@@ -21,8 +21,11 @@ def _declare(tmp_path, entry):
     return path
 
 
-def test_the_shipped_conventions_declare_no_guards():
-    assert glitch.declared_guards() is None
+def test_the_shipped_conventions_declare_usable_guards_with_their_authority():
+    guards = glitch.declared_guards()
+    assert guards is not None and guards["authority"].strip()
+    assert guards["declaration"] == "flow/rtl_conventions.json#distributed_glitch_guard_bands"
+    assert all(guards[k] >= 0 for k in guards if k not in ("authority", "declaration"))
 
 
 @pytest.mark.parametrize("entry", [
@@ -277,3 +280,12 @@ def test_a_pad_sink_on_a_screened_net_never_takes_the_screen_tier(tmp_path):
     assert not glitch.screen_clears(_case(), {**clearing, "io_sink_nets": ["a"]}, TEST_ONLY, reach)
     case = _decide([0.80, 0.85, 0.90, 0.94], screen={**SCREEN, "io_sink_nets": ["a"]})
     assert case["reason"] != "standard_b_screen" and "IO pad cell sink on screened net(s) a" in case["standard_b"]["screen_excluded"]
+
+
+def test_a_net_missing_from_the_spef_is_a_screen_error_that_never_clears(tmp_path):
+    """Missing network data is a screen error result, not an exception that stops the step, and it never clears."""
+    case = {**_case(), "net": "absent"}
+    screen = glitch.full_network_screen(case, {"nets": {}}, [{"voltage": 1.8}], {}, {}, tmp_path / "screen",
+                                        lambda argv, cwd: None, {})
+    assert screen.get("error", "").startswith("screen: KeyError")
+    assert not glitch.screen_clears(case, screen, TEST_ONLY, glitch.HOLD_DEVIATION * 1.8)
