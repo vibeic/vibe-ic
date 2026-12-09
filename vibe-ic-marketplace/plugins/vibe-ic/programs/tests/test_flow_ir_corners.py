@@ -56,7 +56,7 @@ def setup(tmp_path, monkeypatch):
                         "vibeic__ir_dynamic__scaled_static_bound": 1}
 
         def start(self, toolbox, step_dir, **kwargs):
-            calls.append((self.config, self.state, toolbox, step_dir, Path.cwd()))
+            calls.append((self.config, self.state, toolbox, step_dir, Path.cwd(), kwargs))
             self.run(self.state, **kwargs)
 
     monkeypatch.setattr(ir.IRDropCorners, "report_class", Native)
@@ -238,12 +238,14 @@ def test_native_pad_bterms_supply_each_corner_at_its_liberty_voltage(pad_step):
     step, calls, state, queries = pad_step
     step.run(state)
     assert len(queries) == 1
+    assert len(calls) == 2 * len(step.config["STA_CORNERS"])
     for config, *_ in calls:
         corner = config["DEFAULT_CORNER"]
         voltage = float(step.toolbox.get_lib_voltage(config["LIB"][corner]))
-        assert source_rows(config, "core_power") == [[20, 95, 2, voltage]]
-        assert source_rows(config, "core_ground") == [[80, 95, 3, 0]]
-        assert set(config["VSRC_LOC_FILES"]) == {"core_power", "core_ground"}
+        net, = config["VDD_NETS"] + config["GND_NETS"]
+        expected = {"core_power": [[20, 95, 2, voltage]], "core_ground": [[80, 95, 3, 0]]}[net]
+        assert source_rows(config, net) == expected
+        assert set(config["VSRC_LOC_FILES"]) == {net}
     assert step.config["VSRC_LOC_FILES"] is None
 
 
@@ -255,8 +257,10 @@ def test_explicit_owner_sources_stay_authoritative_while_missing_net_is_filled(p
     step.run(state)
     assert len(queries) == 1
     for config, *_ in calls:
-        assert config["VSRC_LOC_FILES"]["core_power"] == str(source)
-        assert source_rows(config, "core_ground") == [[80, 95, 3, 0]]
+        if config["VDD_NETS"] == ["core_power"]:
+            assert config["VSRC_LOC_FILES"] == {"core_power": str(source)}
+        else:
+            assert source_rows(config, "core_ground") == [[80, 95, 3, 0]]
     assert source.read_text() == "1,2,3,4.25\n"
     assert step.config["VSRC_LOC_FILES"] == {"core_power": str(source)}
 
@@ -267,7 +271,8 @@ def test_complete_owner_source_map_needs_no_pad_geometry_query(pad_step):
     step.config["VSRC_LOC_FILES"] = owner
     step.run(state)
     assert not queries
-    assert all(config["VSRC_LOC_FILES"] == owner for config, *_ in calls)
+    assert all(config["VSRC_LOC_FILES"] == {net: owner[net] for net in config["VDD_NETS"] + config["GND_NETS"]}
+               for config, *_ in calls)
 
 
 def test_empty_analysis_net_lists_are_not_expanded_to_fallback_pins(pad_step):
@@ -334,3 +339,56 @@ def test_complete_native_child_power_keeps_every_corner_measurable(setup, tmp_pa
     step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
     step.run(object())
     assert len(calls) == len(step.config["STA_CORNERS"])
+
+
+def test_each_supply_net_is_solved_in_its_own_native_process(setup, tmp_path, monkeypatch):
+    step, calls, native = setup
+    step.config.update(VDD_NETS=["VPWR"], GND_NETS=["VGND"],
+                       VSRC_LOC_FILES={"VPWR": "power.csv", "VGND": "ground.csv"})
+    drops = {"VPWR": Decimal("0.01"), "VGND": Decimal("0.03")}
+
+    def run(self, state, **kwargs):
+        net, = self.config["VDD_NETS"] + self.config["GND_NETS"]
+        corner = self.config["DEFAULT_CORNER"]
+        Path("irdrop.rpt").write_text(f"{net} report\n")
+        return {}, {"ir__voltage__worst": Decimal("1.79") if net == "VPWR" else drops[net],
+                    "ir__drop__worst": drops[net], "ir__drop__avg": drops[net] / 10,
+                    "ir__analysed_net__count": 1, "flow__warnings__count": 3,
+                    f"design_powergrid__drop__worst__net:{net}__corner:{corner}": drops[net],
+                    f"design_powergrid__drop__worst__corner:{corner}": drops[net]}
+
+    monkeypatch.setattr(native, "run", run)
+    step.config["STA_CORNERS"] = ["max_tt"]
+    _, metrics = step.run(object())
+    assert [(call[0]["VDD_NETS"], call[0]["GND_NETS"], call[0]["VSRC_LOC_FILES"]) for call in calls] == [
+        (["VPWR"], [], {"VPWR": "power.csv"}), ([], ["VGND"], {"VGND": "ground.csv"})]
+    assert [Path(call[3]) for call in calls] == [tmp_path / "max_tt/net_VPWR", tmp_path / "max_tt/net_VGND"]
+    assert [call[5].get("env") for call in calls] == [None, {"VIBEIC_PSM_POWER_NETS": "VPWR"}]
+    assert (tmp_path / "max_tt/irdrop.rpt").read_text() == "VPWR report\nVGND report\n"
+    assert metrics["ir__drop__worst__corner:max_tt"] == Decimal("0.03")
+    assert metrics["ir__voltage__worst__corner:max_tt"] == Decimal("1.79")
+    assert metrics["ir__analysed_net__count__corner:max_tt"] == 2
+    assert metrics["flow__warnings__count__corner:max_tt"] == 6
+    assert metrics["design_powergrid__drop__worst__net:VPWR__corner:max_tt__corner:max_tt"] == Decimal("0.01")
+    assert metrics["design_powergrid__drop__worst__corner:max_tt__corner:max_tt"] == Decimal("0.03")
+
+
+def test_transient_ir_keeps_one_process_for_every_net(setup, monkeypatch):
+    _, calls, native = setup
+    monkeypatch.setattr(ir.TransientIRCorners, "report_class", native)
+    step = object.__new__(ir.TransientIRCorners)
+    step.config = Config(STA_CORNERS=["max_ff"], DEFAULT_CORNER="max_ff", LIB={"max_ff": "fast.lib"},
+                         VDD_NETS=["VPWR"], GND_NETS=["VGND"])
+    step.toolbox, step.step_dir = Toolbox(), setup[0].step_dir
+    step.run(object())
+    assert [(call[0]["VDD_NETS"], call[0]["GND_NETS"]) for call in calls] == [(["VPWR"], ["VGND"])]
+
+
+def test_a_ground_net_alone_gets_the_power_net_voltages_before_it_is_solved(tmp_path):
+    step = object.__new__(ir.NetIRDropReport)
+    step.step_dir = str(tmp_path)
+    script = Path(step.get_script_path())
+    text = script.read_text()
+    assert script == tmp_path / "irdrop_net.tcl"
+    assert "set_pdnsim_net_voltage -net $net -voltage $::env(LIB_VOLTAGE)" in text
+    assert text.rstrip().endswith(f"source {ir.IRDropReport.get_script_path(step)}")

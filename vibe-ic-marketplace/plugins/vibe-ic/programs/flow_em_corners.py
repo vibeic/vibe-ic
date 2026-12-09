@@ -9,7 +9,7 @@ from librelane.steps.openroad import IRDropReport
 
 from em_current_density_check import (em_temperature_derating, judge_em_corners, native_limits,
                                       pdk_em_basis_temperature_c)
-from flow_ir_corners import IRDropCorners
+from flow_ir_corners import POWER_NET_VOLTAGES_TCL, IRDropCorners
 
 
 _SUMMARY_OPEN = "########## EM current-density signoff ##########"
@@ -156,7 +156,7 @@ class CurrentDensityReport(IRDropReport):
         env["VIBEIC_IR_SCRIPT"] = IRDropReport.get_script_path(self)
         env["VIBEIC_EM_LIMITS_FILE"] = str(limits_path)
         Path(self.get_script_path()).write_text('''source $::env(_TCL_ENV_IN)
-source $::env(VIBEIC_IR_SCRIPT)
+''' + POWER_NET_VOLTAGES_TCL + '''source $::env(VIBEIC_IR_SCRIPT)
 puts "%OL_CREATE_REPORT em.rpt"
 set index 0
 foreach net [concat $::env(VDD_NETS) $::env(GND_NETS)] {
@@ -184,8 +184,24 @@ puts "%OL_END_REPORT"
             nets.extend(configured if configured is not None else [self.config[f"{supply}_PIN"]])
         for name in ("em_violations", "em_worst_utilization_pct", "em_partial_worst_utilization_pct"):
             metrics.pop(name, None)
+        self.net_merge_inputs = {"em_report": report, "em_complete": complete}
         metrics.update(current_density_metrics(report, nets, self.config["DEFAULT_CORNER"], complete=complete))
         return views, metrics
+
+
+def merge_em_nets(parts, destination, corner, nets):
+    """Judge one corner's per-net native EM reports together, as one multi-net report."""
+    from flow_ir_corners import merge_ir_nets
+    metrics = merge_ir_nets(parts, destination, corner, nets)
+    for name in ("em_violations", "em_worst_utilization_pct", "em_partial_worst_utilization_pct"):
+        metrics.pop(name, None)
+    reports = [extras.get("em_report") for _, _, extras in parts]
+    complete = all(report is not None and extras.get("em_complete") for report, (_, _, extras)
+                   in zip(reports, parts))
+    report = "".join(report or "" for report in reports)
+    (destination / "em.rpt").write_text(report)
+    metrics.update(current_density_metrics(report, nets, corner, complete=complete))
+    return metrics
 
 
 @Step.factory.register()
@@ -194,6 +210,7 @@ class EMCorners(IRDropCorners):
     name = "Current density at every STA corner"
     long_name = name
     report_class = CurrentDensityReport
+    merge_nets = staticmethod(merge_em_nets)
 
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
