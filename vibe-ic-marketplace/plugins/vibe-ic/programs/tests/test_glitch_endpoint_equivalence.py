@@ -163,3 +163,41 @@ def test_an_input_port_with_a_declared_driving_cell_is_a_deck_driver(tmp_path):
     undeclared.pop("declared")
     spef["nets"]["aggr"]["driver"] = undeclared  # without a declared cell it is still refused
     assert glitch.deck_gap(case, spef, libs, ports) is not None
+@pytest.mark.parametrize("state, kept", [("high", True), ("low", False)])
+def test_an_aggressor_driver_input_on_the_victim_stays_connected_at_the_held_value(tmp_path, state, kept):
+    """Aggressor driver u_agg is a NAND2 whose B input is on the victim net. Held high, B = 1 and the NAND still
+    switches through A, so B stays on the victim net (the aggressor's edge feeds back through it); held low,
+    B = 0 blocks the transition, so B is split off as before."""
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000")
+    text = text.replace("*I *6:CLK I *D DFF", "*I *6:CLK I *D DFF\n*I *5:B I *D NAND2")
+    text = text.replace("3 *1:1 *6:CLK 400", "3 *1:1 *6:CLK 400\n4 *1:1 *5:B 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D NAND2")
+    path = tmp_path / "agg_on_victim.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == state)
+    assert case.get("endpoint_gaps")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "nand2": ["A", "B", "Y", "VDD", "VSS"]}
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    rows = deck.splitlines()
+    driver = next(r for r in rows if r.startswith("Xadrv0 ")).split()
+    note = next(r for r in rows if r.startswith("* driver_inputs u_agg (aggressor)"))
+    if kept:
+        assert driver[2] == "n_u_agg_B" and "real B" in note
+    else:
+        assert driver[2] == "adrv0_B" and "split B" in note
+        assert any(r.startswith("Xload") and "n_u_agg_B" in r.split() for r in rows)
+
+
+def test_an_input_that_can_tri_state_the_held_output_is_split():
+    """A three-state driver (Liberty three_state "!EN": high impedance while EN = 0) holds its output only while
+    enabled: EN can change the held state even where the function alone does not depend on it."""
+    cell = {"state": {}, "pins": {"A": {"direction": "input"}, "EN": {"direction": "input"},
+                                  "Z": {"direction": "output", "function": "A", "three_state": "!EN"}}}
+    assert glitch.holding_independent(cell, "Z", 0, ["EN"], {"A": 0, "EN": 1}) == []
+    plain = {"state": {}, "pins": {**cell["pins"], "Z": {"direction": "output", "function": "A"}}}
+    assert glitch.holding_independent(plain, "Z", 0, ["EN"], {"A": 0, "EN": 1}) == ["EN"]
