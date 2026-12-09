@@ -72,7 +72,7 @@ LEGAL = {"a": 1.5e-9, "b": 3.5e-9}
 ILLEGAL = {"a": 6e-9, "b": 6e-9}
 
 
-def _decide(levels, legal=(True, True, True, True), guards=None):
+def _decide(levels, legal=(True, True, True, True), guards=None, screen=SCREEN):
     """Main's _distributed_window, then the decision tier, with native levels per sample:
     all-aligned, window centres, linear worst (all-alignment), linear worst (window)."""
     spef, slews = _windows()
@@ -84,7 +84,7 @@ def _decide(levels, legal=(True, True, True, True), guards=None):
     if unresolved.get("reason") != "distributed_window_unresolved":
         glitch._decide(case, unresolved)
         return case
-    result = glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, SCREEN,
+    result = glitch.standard_b_decision(case, aligned, unresolved, replay, spef, slews, screen,
                                         guards or {**TEST_ONLY, "declaration": "test"})
     glitch._decide(case, result)
     return case
@@ -255,3 +255,25 @@ def test_a_netlist_tie_on_the_victim_driver_reaches_the_screen_kept_set(tmp_path
     assert glitch.victim_kept_inputs(case, spef, libs, ports) == ["B"]
     deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
     assert "real B" in next(r for r in deck.splitlines() if r.startswith("* driver_inputs u_drv"))
+
+
+def test_a_pad_sink_on_a_screened_net_never_takes_the_screen_tier(tmp_path):
+    """An IO pad cell's Liberty pin capacitance (bi_24t A: 38 fF) is far above its transistor input loading (8-13 fF);
+    on a screened net it shrinks the linear bump, so a case with a pad sink on its victim or a screened aggressor net
+    goes to the decision tier (native decks model the pad transistors), and the record says why."""
+    from test_glitch_noise import SPEF, engine, library, pdk_holding
+    text = SPEF.replace("*6 u_ff\n", "*6 u_ff\n*7 u_pad\n")
+    text = text.replace("*I *5:Y O *D INV\n", "*I *5:Y O *D INV\n*I *7:A I *D PADIN\n")
+    text = text.replace("1 *5:Y *2:1 10\n", "1 *5:Y *2:1 10\n2 *2:1 *7:A 5\n")
+    path = tmp_path / "pad_load.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    _, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100), pads=frozenset({"PADIN"}))
+    victim = next(c for c in cases if c["net"] == "victim")
+    assert victim["pad_sink_nets"] == ["aggr"]
+    reach = glitch.HOLD_DEVIATION * 5
+    clearing = {**SCREEN, "U_all_v": {"d": 0.1, "r": 0.3}, "U_win_v": {"d": 0.1, "r": 0.3}}
+    assert glitch.screen_clears(_case(), clearing, TEST_ONLY, reach)
+    assert not glitch.screen_clears(_case(), {**clearing, "io_sink_nets": ["a"]}, TEST_ONLY, reach)
+    case = _decide([0.80, 0.85, 0.90, 0.94], screen={**SCREEN, "io_sink_nets": ["a"]})
+    assert case["reason"] != "standard_b_screen" and "IO pad cell sink on screened net(s) a" in case["standard_b"]["screen_excluded"]

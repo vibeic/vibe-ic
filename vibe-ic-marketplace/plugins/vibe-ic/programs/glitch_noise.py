@@ -677,6 +677,10 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
             gaps = _endpoint_gaps(entry, nets, aggressors, components)
             if gaps:
                 case["endpoint_gaps"] = gaps
+            pad_nets = [n for n in [net] + [a["net"] for a in aggressors]
+                        if any(s.get("cell") in pads for s in (nets.get(n) or {}).get("sinks", ()))]
+            if pad_nets:  # an IO pad cell loads these nets (standard B's screen does not model it)
+                case["pad_sink_nets"] = pad_nets
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             out.append(case)
@@ -1139,7 +1143,8 @@ def _brief(case):
 
 
 def _standard_b_brief(record):
-    return {k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")}
+    return {**{k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")},
+            **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {})}
 
 
 def _standard_b_summary(cases):
@@ -3257,6 +3262,9 @@ def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, tim
         return 1e-3, "stiff"
     quiet = {net: chord(net) for net in wired[1:]}
     hold = max(case["holding_ohm"] - case["wire_ohm"], 1e-3)
+    # A pad cell's Liberty pin capacitance is far above its transistor input loading (bi_24t A: 38 fF vs 8-13 fF):
+    # on a screened net it would shrink the linear bump, so such a case is never cleared by the screen.
+    io_nets = [net for net in wired if net in set(case.get("pad_sink_nets", ()))]
     # A victim-driver input the native deck keeps on its (aggressor) net couples that net into the held output
     # through the cell's gate: bounded by the pin's whole Liberty capacitance, from the pin's node to the driver
     # output. (The holding chord already is the weakest over every input set that holds the rail.)
@@ -3361,6 +3369,7 @@ def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, tim
     return _screen_values(case, spef, slews, h, dt, {net: tau[net] * math.log(2) for net in tau}, root,
                           {"stepped": sorted(stepped), "quiet_basis": {k: v[1] for k, v in quiet.items()},
                            "elements": len(lines) - 1, "columns": len(columns),
+                           **({"io_sink_nets": io_nets} if io_nets else {}),
                            **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})})
 
 
@@ -3430,7 +3439,8 @@ def screen_value(screen, node):
 def screen_clears(case, screen, guards, reach):
     """True when U x (1 + g_screen) + a_screen is within every receiver's margin, on a valid holding model
     (PDK chord or declared resistance; the chord also needs the driver node within reach)."""
-    if screen.get("error") or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL):
+    if (screen.get("error") or screen.get("io_sink_nets")
+            or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL)):
         return False
     scale = 1 + guards["g_screen"]
     root = next(iter(screen["U_all_v"]))
@@ -3490,6 +3500,9 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         passes += [{**item, "attempt": "window"} for item in result.get("passes", ())]
         samples.append((name, offsets, result))
     record = {"tier": "decision", "guards": {k: v for k, v in guards.items()}, "legality": legality,
+              **({"screen_excluded": f"IO pad cell sink on screened net(s) {', '.join(screen['io_sink_nets'])}: "
+                                     "its Liberty pin capacitance is not an upper bound for the linear screen"}
+                 if screen.get("io_sink_nets") else {}),
               "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
               "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
                            if result.get("receivers_level_v") is not None else None,
