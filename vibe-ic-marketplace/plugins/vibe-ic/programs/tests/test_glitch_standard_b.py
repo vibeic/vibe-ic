@@ -221,3 +221,37 @@ def test_the_screen_couples_a_kept_victim_driver_input_into_the_held_output(tmp_
         assert float(rows[0][3]) == pytest.approx(cap)
     else:
         assert rows == []
+
+
+def test_a_netlist_tie_on_the_victim_driver_reaches_the_screen_kept_set(tmp_path):
+    """Review probe: victim driver OR2 with A on a tie-high net and B on the aggressor net, victim held high. With the
+    tie, A = 1 holds the output whatever B does, so deck() keeps B wired; the screen must see the same kept set (and
+    add B's coupling). Without the tie the plan would hold A = 0, B = 1 and B would be split."""
+    import copy
+    from test_glitch_noise import SPEF, engine, library, pdk_holding
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:B 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:B I *D OR2")
+    text = text.replace("*I *3:Y O *D INV", "*I *3:Y O *D OR2")
+    path = tmp_path / "or_driver.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    or2 = copy.deepcopy(libs[0]["cells"]["NAND2"])
+    or2["pins"]["Y"] = {**or2["pins"]["Y"], "function": "(A+B)"}
+    libs[0]["cells"]["OR2"] = or2
+    tieh = copy.deepcopy(libs[0]["cells"]["TIEL"])
+    tieh["pins"]["Y"] = {**tieh["pins"]["Y"], "function": "1"}
+    libs[0]["cells"]["TIEH"] = tieh
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "or2": ["A", "B", "Y", "VDD", "VSS"]}
+    assert glitch.victim_kept_inputs(case, spef, libs, ports) == []  # no tie: A = 0, B = 1 holds it; B can change it
+    spef["nets"]["one"] = {"driver": {"cell": "TIEH", "pin": "Y", "inst": "u_tie"}, "sinks": [], "res": [], "caps": [],
+                           "pairs": [], "ports": []}
+    spef["node_net"][f"u_drv{spef.get('divider', ':')}A"] = "one"
+    assert glitch.netlist_ties(spef, libs, spef["nets"]["victim"]["driver"]) == {"A": 1}
+    assert glitch.victim_kept_inputs(case, spef, libs, ports) == ["B"]
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    assert "real B" in next(r for r in deck.splitlines() if r.startswith("* driver_inputs u_drv"))

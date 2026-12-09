@@ -1346,10 +1346,28 @@ def victim_kept_inputs(case, spef, libs, ports):
     if not pins:
         return []
     _, cell = _cell(libs, drv["cell"])
-    plan = drive_plan(cell, drv["pin"], 0 if case["state"] == "low" else 1, toggle=False)
+    plan, _ = _victim_plan(cell, drv, case["state"] == "low", netlist_ties(spef, libs, drv))
+    return _victim_inputs(cell, drv, case["state"] == "low", plan, pins)[1]
+
+
+def netlist_ties(spef, libs, driver):
+    """{input pin: 0/1} of a deck cell's inputs that the routed netlist ties to a constant (tied_value)."""
+    _, tcell = _cell(libs, driver.get("cell"))
+    found = {p: tied_value(spef, libs, driver.get("inst"), p) for p, a in (tcell or {"pins": {}})["pins"].items()
+             if a["direction"] in ("input", "inout")}
+    return {p: v for p, v in found.items() if v is not None}
+
+
+def _victim_plan(cell, drv, target_low, ties):
+    """(plan, tie_conflict): the victim driver's holding plan with the netlist ties fixed (deck() and the screen
+    share it); when the ties leave no holding assignment, the plan of the free cell and tie_conflict True."""
+    plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False, fixed=ties)
+    conflict = plan is None
+    if plan is None:
+        plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
     if plan is not None and plan.get("sequential"):
         plan = {**plan, "before": plan["after"]}
-    return _victim_inputs(cell, drv, case["state"] == "low", plan, pins)[1]
+    return plan, conflict
 
 
 def holding_independent(cell, pin_name, target, free, plan_static):
@@ -1537,10 +1555,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 connections[sink["pin"]] = _node(sink["node"])
 
     def ties(driver):
-        _, tcell = _cell(libs, driver.get("cell"))
-        found = {p: tied_value(spef, libs, driver.get("inst"), p) for p, a in (tcell or {"pins": {}})["pins"].items()
-                 if a["direction"] in ("input", "inout")}
-        return {p: v for p, v in found.items() if v is not None}
+        return netlist_ties(spef, libs, driver)
 
     def driver_connections(driver, keep=()):
         # A driver that is also a load of a net in this deck keeps those pins as a separate load copy
@@ -1562,12 +1577,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                      f"{drv['declared_ohm']['low' if target_low else 'high']:.9g}")
     else:
         lib, cell = _cell(libs, drv["cell"])
-        plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False, fixed=ties(drv))
-        if plan is None:  # the netlist ties leave no holding assignment: the plan of the free cell, noted
-            plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
+        plan, conflict = _victim_plan(cell, drv, target_low, ties(drv))
+        if conflict:  # the netlist ties leave no holding assignment: the plan of the free cell, noted
             lines.append(f"* tie_conflict {drv.get('inst')}: {sorted(ties(drv))}")
-        if plan is not None and plan.get("sequential"):
-            plan = {**plan, "before": plan["after"]}
         # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
         # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
         free, kept = _victim_inputs(cell, drv, target_low, plan,
