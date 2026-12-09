@@ -1355,8 +1355,13 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 connections[sink["pin"]] = _node(sink["node"])
 
     def driver_connections(driver):
-        _, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
-        return {**pins, driver["pin"]: _node(driver["node"])}
+        # A driver that is also a load of a net in this deck keeps those pins as a separate load copy
+        # of its cell (inputs tied): wired into the driver they would let an aggressor edge re-clock,
+        # reset or drive the held driver (logic, not coupling); the driver keeps its plan on every input.
+        cell, pins = loads.pop(driver["inst"], (None, {})) if full_loads else (None, {})
+        if pins:
+            loads[str(driver["inst"]) + "__split_load"] = (cell, pins)
+        return {driver["pin"]: _node(driver["node"])}
 
     # victim driver held at its rail
     victim = nets[case["net"]]
