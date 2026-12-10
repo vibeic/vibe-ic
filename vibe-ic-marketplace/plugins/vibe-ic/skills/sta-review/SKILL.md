@@ -813,7 +813,16 @@ bound or a deck can pass a victim. A Liberty-stated margin is the receiver's own
 input level: VIL for a low victim, VDD - VIH for a high one (not VIL - VOL of a
 driver). The repair loop acts on every victim the judge fails on any basis it
 decides with, Liberty included; a basis the judge cannot use stops the loop with
-its reason on the row.
+its reason on the row. A victim standard B leaves inside its guard band
+(`distributed_guard_band`) is repaired the same way: upsizing a holder only adds
+margin, and the next measurement decides it; never move the guard band to clear it.
+
+Design rule the program cannot check: a 1x holder (`buf_1`, `dfxtp_1`, any `_1`
+output stage) on a core net coupled to many neighbours or an input pad's core-side
+net is the first to fail at the fast corner (ff, -40 C, margin VDD - VIH about
+0.39 V on sky130): give such a net a 2x driver at implementation instead of
+waiting for Step 70. A Step 70 that runs without Step 63 in its window leaves the
+rank-1 request (`work/flow/glitch_repair_request.json`); re-enter from Step 63.
 
 ## Captured rule — OpenSTA black boxes and dropped connections leave corners untimed
 
