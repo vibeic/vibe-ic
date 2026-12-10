@@ -37,7 +37,42 @@ def test_declared_functional_values_is_empty_without_the_declaration(tmp_path):
     ("flow_activity.py", "declared_functional_values"),
     ("flow_native_verification.py", "declared_functional_values"),
     ("flow_native_verification.py", "connect_undriven_inputs"),
+    ("flow_native_verification.py", "cocotb_shim_wrapper"),
     ("ate_pattern_replay.py", "undriven_input_levels"),
 ])
 def test_post_dft_bench_consumers_bind_the_declared_ports(program, binding):
     assert re.search(r"\b" + binding + r"\b", (PROGRAMS / program).read_text()), (program, binding)
+
+
+POST_DFT = """module unit(input clk, input rst, input [1:0] x, input scan_enable, input scan_in,
+                 output p, output scan_out);
+endmodule
+"""
+
+
+def _shim(tmp_path, declared):
+    from _specrtl_common import parse_rtl_ports
+    from flow_native_verification import cocotb_shim_wrapper
+    ports = parse_rtl_ports(POST_DFT, "unit")[1]
+    driven = {port.name: port.width for port in ports if port.direction == "input"}
+    return cocotb_shim_wrapper("unit", ports, driven, False, declared)
+
+
+def test_cocotb_shim_starts_the_declared_scan_enable_at_its_functional_level(tmp_path):
+    shim = _shim(tmp_path, {"scan_enable": 0})
+    assert "reg scan_enable = 1'b0;" in shim
+    assert "reg scan_in;" in shim and "reg rst;" in shim and "reg [1:0] x;" in shim
+    assert "wire p;" in shim and "wire scan_out;" in shim
+    assert "unit dut(.clk(clk),.rst(rst),.x(x),.scan_enable(scan_enable),.scan_in(scan_in),.p(p),.scan_out(scan_out));" in shim
+
+
+def test_cocotb_shim_leaves_every_undeclared_input_as_it_was(tmp_path):
+    shim = _shim(tmp_path, {})
+    assert " = " not in shim
+    assert "reg scan_enable;" in shim and "reg scan_in;" in shim
+
+
+def test_cocotb_shim_does_not_initialise_an_output_or_a_name_the_netlist_lacks(tmp_path):
+    shim = _shim(tmp_path, {"p": 1, "absent": 1, "x": 1})
+    assert "wire p;" in shim and "absent" not in shim
+    assert "reg [1:0] x = 2'b01;" in shim
