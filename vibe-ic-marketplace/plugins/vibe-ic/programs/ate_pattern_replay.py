@@ -225,10 +225,10 @@ def run(project, directory, *, state, config, route=None) -> dict:
         return out
     from _specrtl_common import parse_rtl_ports
     ports = {port.name for port in parse_rtl_ports(text, top)[1] or []}
-    from l_doc_consumer_contract import load_l_doc, l_doc_fields
-    _, document = load_l_doc(project, "L20")
-    mode = (l_doc_fields(document) if isinstance(document, dict) else {}).get("test_mode")
-    functional_values = mode.get("functional_values") if isinstance(mode, dict) else None
+    # The levels the pattern conversion used for inputs a functional bench leaves undriven: L20
+    # test_mode.functional_values, then the recorded scan_data_input_low convention for each scan_in.
+    from ate_pattern_gen import undriven_input_levels
+    functional_values = {name: row["level"] for name, row in undriven_input_levels(project).items()}
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound, split_corners = {}, {}

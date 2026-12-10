@@ -123,6 +123,22 @@ def test_inputs_that_are_no_column_take_their_declared_functional_value_or_are_n
     assert R.tie_non_column_inputs(bench, "chip", NETLIST, None)[1] == ["scan_en", "scan_in"]
 
 
+def test_replay_ties_scan_in_by_the_convention_the_patterns_were_made_with(tmp_path):
+    import json
+    import ate_pattern_gen as ate
+    docs = tmp_path / "phase1" / "generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "scan_en", "scan_in": "scan_in", "scan_out": "so", "clock": "clk"}],
+        "test_mode": {"functional_values": {"scan_en": 0}}}}))
+    values = {name: row["level"] for name, row in ate.undriven_input_levels(tmp_path).items()}
+    assert values == {"scan_in": 0, "scan_en": 0}
+    bench = R.replay_bench(HEADER, tmp_path / "events.txt", "chip", {"clk", "a", "y", "scan_en", "scan_in"})
+    tied, floating = R.tie_non_column_inputs(bench, "chip", NETLIST, values)
+    assert floating == []
+    assert ".scan_in(flow_functional_" in tied
+
+
 @pytest.mark.parametrize("wants, transcript, status", [
     (["1", "0"], "REPLAY_RESULT checks=2 mismatches=0", "PASS"),
     (["1", "0"], "", "NOT_MEASURED"),
