@@ -200,3 +200,32 @@ When the analysis tool refuses an input it should accept (for example a
 negative instance power from the activity annotation), the quantity it was asked
 for was not computed: the row is NOT_MEASURED with the refusal named, never PASS
 and never a design FAIL. Fix the tool (fork) or the input producer, then re-run.
+
+## Captured rule
+
+Size the core supply pads from the current and the power-integrity limits, not
+as one fixed pair. A bonded supply/return pair carries only what its pad cell
+and bond wire are rated for (read it from the PDK or provider datasheet), every
+ring segment between neighbouring pairs carries the current of the core sector
+it feeds against that segment's own Jmax, width and thickness, IR drop falls as
+feed points are added, and simultaneous-switching bounce falls with the number
+of parallel bonds. An IC designer therefore needs at least the largest of: the
+peak core current of the native power analysis divided by the pad rating; the
+current of the busiest ring segment divided by its native EM capacity at the
+hottest and derated corner; and the pair count that brings the native static IR
+inside its budget. Spread the pairs evenly around the ring, weighted toward the
+sides that feed the most current, with every side that feeds logic having one.
+
+When native EM or IR violations sit on the ring tracks and the worst segment ends
+at the only feed, add pairs through the design declaration
+`core_supply_pad_sides` (one bonded pair per listed side, a side may repeat; the
+pairs share the same internal rails and each has its own bond port). Do not widen
+metal, relax a limit or hand-edit the pad ring instead. Rebuild the pad ring,
+PDN and routing, then remeasure EM and IR at every eligible corner, including the
+hottest derated one. A count chosen without those currents is a declaration, not
+evidence: only the native rows against their original limits decide. Measured on
+a 7 mm SKY130 RISC-V core with one north pair: VPWR 198.14 % and VGND 205.65 % of
+Jmax at -40 C and 1.95 V. Four distributed pairs, each with a local bridge cell,
+cleared that corner (82.25 % and 72.15 %), yet the 100 C, 1.95 V corner still
+failed at its derated limit (VPWR 198.33 %), so the corner that sets the count is
+the hottest derated one.
