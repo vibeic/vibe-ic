@@ -280,3 +280,21 @@ def test_a_rail_the_folding_left_is_held_at_the_cells_own_liberty_level(tmp_path
     ports = {"inv": ["A", "Y", "VDD", "VSS", "VIO"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
     deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
     assert any(r.startswith("VR_vdrv_VIO vdrv_VIO 0 5.5") for r in deck.splitlines())
+
+
+def test_a_pin_the_liberty_reader_skips_is_held_at_its_netlist_tie(tmp_path, monkeypatch):
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:A 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:A I *D INV")
+    path = tmp_path / "bus.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    monkeypatch.setattr(glitch, "tied_value", lambda spef, libs, inst, port: 1 if port == "DM[0]" else None)
+    ports = {"inv": ["A", "Y", "VDD", "VSS", "DM[0]"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    rows = deck.splitlines()
+    held = {r.split()[1]: r.split()[3] for r in rows if r.split()[0].startswith("VS") and r.split()[1].endswith("_DM[0]")}
+    assert held["adrv0_DM[0]"] == "5.0"  # the instance that carries an extracted name: its tie (1) x VDD

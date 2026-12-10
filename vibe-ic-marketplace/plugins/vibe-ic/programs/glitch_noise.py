@@ -1520,6 +1520,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                     # VDDIO, VDDA, VSSIO...): its declared level, constant.
                     lines.append(f"VR_{name}_{port} {name}_{port} 0 {lib['supplies'][port]}")
                     continue
+                if port not in cell["pins"] and inst and (held := tied_value(spef, libs, inst, port)) is not None:
+                    # A pin the Liberty reader does not parse (a bus such as an IO cell's DM[2:0]) that the
+                    # routed netlist ties: held at its tie, not left to float.
+                    lines.append(source(f"{name}_{port}", 0, held, None))
+                    continue
                 if plan is None:
                     if cell["pins"].get(port, {}).get("direction") == "input":
                         value = disabled[port] if port in disabled else (
