@@ -1487,3 +1487,64 @@ def test_port_loads_come_from_the_written_back_constraints():
     sdc = ("set_load -pin_load 0.0334 [get_ports {pwm_out[0]}]\n"
            "set_load -min 0.01 [get_ports {a b}]\nset_load 0.02 [get_ports a]\n")
     assert glitch.resolved_sdc_loads(sdc) == {"pwm_out[0]": 0.0334, "a": 0.02, "b": 0.01}
+
+
+# ---------------------------------------------- an IO-cell aggressor that never converges
+def _io_aggressor_fixture(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    driver = parsed["nets"][case["aggressors"][0]["net"]]["driver"]
+    cell = libs[0]["cells"][driver["cell"]]
+    table = {"slew": [0.0], "load": [0.0, 1.0], "values": [[0.1, 0.3]]}
+    cell["pins"][driver["pin"]]["arcs"] = [{"related": "A", "type": "combinational", "cell_rise": table,
+                                            "cell_fall": table, "rise_transition": table, "fall_transition": table}]
+    for pin in cell["pins"].values():
+        pin["related_power"] = "VIO" if pin.get("direction") == "input" else None
+    libs[0].update(time_s=1e-9, cap_f=1e-12, slew={"lower": 0.2, "upper": 0.8, "derate": 1.0})
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    return case, (parsed, libs, "cells.sp", "models.sp", "VDD", "VSS", ports), driver
+
+
+def _transistor_never_converges(tmp_path):
+    good = _fake_ngspice()
+    failing = _fake_ngspice(aborted=True)
+
+    def run(argv, cwd):
+        return failing(argv, cwd) if "Xadrv" in Path(argv[-1]).read_text() else good(argv, cwd)
+    return run
+
+
+def test_an_io_aggressor_that_never_converges_is_modelled_by_its_liberty_and_says_so(tmp_path):
+    case, args, driver = _io_aggressor_fixture(tmp_path)
+    result = glitch.simulate_case(case, *args, tmp_path / "eq", _transistor_never_converges(tmp_path), tmp_path)
+    assert result["receiver_max_v"] == pytest.approx(0.3)
+    assert result["aggressor_model"]["model"] == "liberty_equivalent pad driver"
+    assert result["aggressor_model"]["nets"] == [case["aggressors"][0]["net"]]
+    assert "did not complete" in result["aggressor_model"]["transistor_deck"]
+    deck_text = next((tmp_path / "eq" / "liberty_equivalent").glob("probe.sp")).read_text()
+    assert "liberty_equivalent pad driver" in deck_text and "Xadrv" not in deck_text
+    assert re.search(r"(?m)^RAE0 aeq0 \S+ ", deck_text) and re.search(r"(?m)^VAE0 aeq0 0 PWL\(", deck_text)
+    glitch._decide(case, result)
+    assert "aggressor_model" in glitch._brief({**case, "simulation": result})
+
+
+def test_the_transistor_deck_is_kept_when_it_completes_and_a_cell_without_io_rail_is_not_replaced(tmp_path):
+    case, args, driver = _io_aggressor_fixture(tmp_path)
+    ok = glitch.simulate_case(case, *args, tmp_path / "ok", _fake_ngspice(), tmp_path)
+    assert "aggressor_model" not in ok and ok["receiver_max_v"] == pytest.approx(0.3)
+    for pin in args[1][0]["cells"][driver["cell"]]["pins"].values():
+        pin["related_power"] = None  # an ordinary core cell
+    failed = glitch.simulate_case(case, *args, tmp_path / "core", _fake_ngspice(aborted=True), tmp_path)
+    assert failed["reason"] == "deck_incomplete" and "aggressor_model" not in failed
+
+
+def test_a_deck_with_io_rails_gets_ngspices_extra_convergence_aids_before_the_model_changes(tmp_path):
+    case, args, driver = _io_aggressor_fixture(tmp_path)
+    args[1][0].setdefault("supplies", {})["VIO"] = 5.5
+    args[-1]["inv"].append("VIO")
+    result = glitch.simulate_case(case, *args, tmp_path / "aids", _transistor_never_converges(tmp_path), tmp_path)
+    aids = (tmp_path / "aids" / "probe_aids.sp").read_text()
+    assert "rshunt=1e12" in aids and "gminsteps=100" in aids and "srcsteps=100" in aids
+    assert "VR_adrv0_VIO" in aids and result["aggressor_model"]["model"] == "liberty_equivalent pad driver"
