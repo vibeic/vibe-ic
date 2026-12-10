@@ -2041,6 +2041,10 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         if refresh_author and status != "PASS" and not registered_failure:
             print(native.detail, flush=True)
             return write_summary()
+        if row["name"] == glitch_loop.CHECK and not repair_rows and not registered_failure:
+            # A window without the producer (re-entry at the check, sharded merge) cannot repair in place:
+            # leave the request a run from the producer applies.
+            glitch_loop.request_for_reentry(project, results, names)
         if row["name"] == glitch_loop.CHECK and repair_rows and not registered_failure:
             # The check named victims to repair (or an adopted design to regenerate): re-run
             # the producer from its own routed input and every selected row up to the check.

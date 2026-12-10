@@ -444,3 +444,35 @@ def test_a_victim_that_only_improves_at_a_later_rank_is_still_repaired_as_main_d
     assert adopted["excess_v"] == {}
     assert recorded["passes"][-1] is not None and recorded["passes"][-1]["excess_v"] == {}
     assert any(item["main_order"] for item in recorded["passes"])
+
+
+# ------------------------------------------------ a window that starts at the check
+def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_from_the_producer(tmp_path):
+    # Re-entry at the check (or the sharded merge): the loop cannot re-run the producer, so the failed victims
+    # must still reach Vibeic.GlitchVictimRepair through the request a run starting at the producer keeps.
+    row = results(tmp_path, [("net967", 0.495536), ("_core_port_3\\[4\\]", 0.394668)])
+    assert loop.request_for_reentry(tmp_path, {loop.CHECK: row[loop.CHECK]}, [loop.CHECK]) is True
+    assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
+    loop.begin(tmp_path, ROWS)
+    assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
+
+
+def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
+    clean = results(tmp_path, [])
+    assert loop.request_for_reentry(tmp_path, {loop.CHECK: clean[loop.CHECK]}, [loop.CHECK]) is False
+    failing = results(tmp_path, [("n1", 1.455)])
+    assert loop.request_for_reentry(tmp_path, failing, ROWS) is False
+    other = results(tmp_path, [("n1", 1.455)], basis="a margin judge() does not decide on")
+    assert loop.request_for_reentry(tmp_path, {loop.CHECK: other[loop.CHECK]}, [loop.CHECK]) is False
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+
+
+def test_engine_run_of_the_check_alone_writes_the_request_and_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    check = script_row(tmp_path, loop.CHECK, CHECK_SCRIPT)
+    rows = [{**check, "tool": {**check["tool"], "report": "glitch_noise.json"}}]
+    route = {"entry_step": loop.CHECK, "verify_through": loop.CHECK, "delivery_target": "rtl", "input_contract": "original"}
+    summary = engine.run(tmp_path, table={"steps": rows}, route=route)
+    assert request(tmp_path) == {"victims": {"_0903_": 1}}
+    detail = json.loads((tmp_path / "steps" / loop.CHECK / "result.json").read_text())["detail"]
+    assert "re-enter from post_route_timing_repair" in detail and summary["run"] == 1

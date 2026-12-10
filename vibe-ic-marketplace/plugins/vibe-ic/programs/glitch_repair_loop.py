@@ -49,6 +49,9 @@ victim has at most six edit trials; and every fresh check either ends the
 loop, becomes the adopted measurement (no cached deck, so it needs no further
 check), or goes back one adopted design (each roll-back removes one entry of
 the adoption history).
+A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
+merge) cannot loop: request_for_reentry writes the same rank-1 request the baseline would make, and the next run
+that starts at the producer applies it.
 No acceptance limit changes. Each pass is recorded in
 ``reports/glitch_repair/ledger.json`` with its native report beside it.
 """
@@ -339,6 +342,26 @@ def _explain(project: Path, results: dict, text: str) -> None:
     from flow_engine import write_json  # the engine's own result writer
     row["detail"] = (row.get("detail") or "") + f" Glitch repair: {text}."
     write_json(path, row)
+
+
+def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
+    """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
+    sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
+    failed are written as the same rank-1 request its baseline would make; a later run that starts at the
+    producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
+    a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
+    project = Path(project)
+    if CHECK not in rows or PRODUCER in rows:
+        return False
+    now = measure(project, results, [CHECK], {})
+    if now is None or not now["excess_v"] or now["unrepairable"]:
+        return False
+    request = {"victims": {net: 1 for net in sorted(now["excess_v"])}}
+    _write(project / REQUEST_REL, request)
+    _write(project / LEDGER_DIR_REL / "reentry_request.json", request)
+    _explain(project, results, f"request for {len(request['victims'])} failing victim(s) written to {REQUEST_REL}; "
+                               f"re-enter from {PRODUCER} to repair them")
+    return True
 
 
 def after_check(project: Path, results: dict, rows: list[str]) -> bool:
