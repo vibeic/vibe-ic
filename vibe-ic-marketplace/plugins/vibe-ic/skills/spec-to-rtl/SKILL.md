@@ -662,12 +662,14 @@ so two in series is a miss that no amount of buffering recovers. It will not
 show up at the typical corner, and it will not show up until post-route STA on a
 design whose route converged, whose DRC was 0 and whose LVS matched.
 
-**Three rewrites recover it, all equivalence-preserving, none touching the
+**Four rewrites recover it, all equivalence-preserving, none touching the
 spec.** The first two reduce the number of carry-propagate adds on the path;
 the third is about the one that is left, and a run that applied only the first
 two was measured through the front door still VIOLATING its sign-off corner,
 with a single full-width ripple carry as the dominant term of its worst path
-(vibe-ic#2228). Stopping after two is the failure mode this list now names.
+(vibe-ic#2228). Stopping after two is the failure mode this list now names. The
+fourth is about the control: once the adds are fast the worst path moves to the
+step-counter decode that feeds the datapath.
 
 1. **CARRY-SAVE the multi-operand sum.** `a + b + c + d + e` is not four adds.
    Reduce with 3:2 compressors -- `s = a^b^c`, `c_out = maj(a,b,c) << 1`, whose
@@ -726,6 +728,40 @@ with a single full-width ripple carry as the dominant term of its worst path
    negative slack and slew violations got WORSE. Author the structure; do not
    expect a map to author it for you.
 
+   **WRITE THE STRUCTURE EXPLICITLY, AS BIT-LEVEL LOGIC -- IT ALSO KEEPS THE
+   EQUIVALENCE ROW FROM STALLING.** A compressor tree and a prefix adder written
+   as a function of bitwise operations and shifts (no `+` inside them) is what
+   the synthesiser keeps. A flat multi-operand `+` handed to the tool is
+   restructured by it, and the RTL-to-netlist equivalence proof then has to
+   compare two unrelated adder structures in one partition: measured on one
+   design, the flat form left one SAT partition of eight million variables
+   running for more than five hours with no verdict, and the explicit form of
+   the same function proved every partition in 13 to 24 minutes. Keep the
+   functions loop-free (vector expressions with shifts): a loop-bodied function
+   made the simulation row about fifty times slower, again measured.
+   A bare `+` is rebuilt as a ripple by the area mapping even when written as a
+   prefix tree with no redundancy (a Brent-Kung tree was rebuilt as a
+   majority-gate chain, a Kogge-Stone tree was kept); use a prefix tree with
+   redundancy for every 32-bit add on the path.
+
+4. **TAKE THE STEP-COUNTER-INDEXED READS OFF THE PATH.** Once the adds are
+   fast, the worst path moves to the control. A storage window read through an
+   index that changes every cycle (`w[(i+k)&15]`, a register file addressed by
+   the step counter) and a constant table addressed by the step counter are
+   wide multiplexers whose select lines each fan out to hundreds of loads. At
+   the slow corner the buffer ladders that distribute those selects can be most
+   of the worst path's delay (a measured path, after the adders were fixed, was
+   more than three quarters buffers), and a resizer cannot shorten a ladder the
+   netlist asks for. Two retiming rewrites remove it and, like rewrite 2, add
+   registers and not cycles: (a) hold the window as a SHIFT REGISTER -- every
+   word moves one place per cycle, the taps are fixed bit positions and the
+   next word enters at one end -- so no read has an index; (b) look the table
+   value up ONE STEP AHEAD and register it already summed with the word it will
+   meet (`next_word + next_constant`), so the step-counter decode sits behind a
+   register instead of in series with the round arithmetic. In the worst-path
+   listing this shows as a path that starts at the step counter and runs a long
+   line of `buf_*` cells before its first logic gate.
+
 For a high-fanout serial input, also apply `agents/ic-expert-agent.md`'s
 "registering a high-fanout serial input is a latency trade — declare it":
 an input register is allowed with latency free, or as a fixed latency retiming
@@ -733,7 +769,7 @@ that moves an existing stage while preserving the measured edge-to-output
 offset and function. In both cases the measured offset must equal the declared
 `latency_cycles`; a fixed latency must also equal the input's required offset.
 
-**The cycle count is the thing you must not quietly move.** All three rewrites
+**The cycle count is the thing you must not quietly move.** All four rewrites
 above keep it exactly. Before considering any rewrite that does move it, read what the
 input actually constrains -- and read the whole document, because the layer that
 NARRATES a cycle count is often the same layer that declines to constrain it.
@@ -758,4 +794,7 @@ to stand here were removed deliberately (vibe-ic#2178): a blind author quoted
 one of them back, which makes the text a hint sheet for one design rather than
 craft that transfers. `arith_ss_corner_risk_check` names the chains in YOUR
 RTL, and `gate_directed_rtl_repair` routes them here as
-`slow-corner-wide-arithmetic`.
+`slow-corner-wide-arithmetic`. After a routed run has missed the corner,
+`arith_ss_corner_risk_check --timing-report <worst-path report>` names what the
+worst path is actually made of (a majority-gate chain, or a buffer ladder) and
+sends you to rewrite 3 or 4; its row is MEASURED and is advice, not a verdict.

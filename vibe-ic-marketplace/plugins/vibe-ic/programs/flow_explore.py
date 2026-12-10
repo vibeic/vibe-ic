@@ -238,7 +238,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
               "knob_families": ["minimum drive exclusion", "recover_power", "resizer max utilization",
                                 "candidate cell sizing area/leakage limits"],
               "native_activity": activity}
-    if any(name in ("synthesis_area_2", "synthesis_delay") for name, _ in candidates):
+    if any(name in ("synthesis_area_2", "synthesis_delay", "synthesis_delay_4") for name, _ in candidates):
         report["knob_families"].append("synthesis strategy")
     if any(name.startswith("compact") for name, _ in candidates):
         report["knob_families"].append("compact mapping and floorplan")
