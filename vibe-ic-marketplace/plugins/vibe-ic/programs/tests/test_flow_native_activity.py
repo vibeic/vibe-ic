@@ -816,3 +816,59 @@ def test_native_power_row_writes_the_per_block_table(activity_case):
     assert "POWER_BLOCKS_NOT_WRITTEN" not in (project / "result/power.rpt").read_text()
     assert sum(row["cells"] for row in table["blocks"]) == 2  # buffer0 and the unconnected spare
     assert any(str(path).endswith("power-blocks.md") for path in result["reports"])
+
+
+def declare_functional_values(project, values):
+    docs = project / "phase1" / "generated_docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps(
+        {"doc_id": "L20", "fields": {"test_mode": {"functional_values": values}}}))
+
+
+SCAN_NETLIST = ("module unit(a, se, si, y); input a, se, si; output y;\n"
+                "assign y = se ? si : a; endmodule\n")
+
+
+def test_declared_functional_inputs_are_held_on_a_scan_inserted_core(tmp_path):
+    declare_functional_values(tmp_path, {"se": 0})
+    bench = tmp_path / "workload.v"
+    bench.write_text("module workload; reg a; wire y;\nunit dut(.a(a), .y(y));\nendmodule\n")
+    staged, held = flow_activity._hold_declared_functional_inputs(
+        tmp_path, [bench], "unit", SCAN_NETLIST, tmp_path)
+    text = Path(staged[0]).read_text()
+    assert held == staged != [str(bench)]
+    assert re.search(r"assign flow_functional_0 = 1'b0;", text)
+    assert ".se(flow_functional_0)" in text and ".a(a)" in text and ".y(y)" in text
+    assert ".si(" not in text
+    assert bench.read_text().count("se") == 0
+
+
+def test_authored_connection_and_undeclared_inputs_are_left_alone(tmp_path):
+    declare_functional_values(tmp_path, {"se": 0})
+    authored = tmp_path / "authored.v"
+    authored.write_text("module workload; reg a, s; wire y;\nunit dut(.a(a), .se(s), .y(y));\nendmodule\n")
+    assert flow_activity._hold_declared_functional_inputs(
+        tmp_path, [authored], "unit", SCAN_NETLIST, tmp_path) == ([str(authored)], [])
+    declare_functional_values(tmp_path, {})
+    bare = tmp_path / "bare.v"
+    bare.write_text("module workload; reg a; wire y;\nunit dut(.a(a), .y(y));\nendmodule\n")
+    assert flow_activity._hold_declared_functional_inputs(
+        tmp_path, [bare], "unit", SCAN_NETLIST, tmp_path) == ([str(bare)], [])
+
+
+def test_native_activity_holds_scan_enable_at_its_declared_functional_value(activity_case):
+    native_tools()
+    project, state, config, tool = activity_case
+    Path(state["nl"]).write_text(
+        "module unit(a, se, si, y); input a, se, si; output y;\n"
+        "scanmux mux0(.A(a), .S(se), .B(si), .Y(y)); endmodule\n")
+    Path(config["CELL_VERILOG_MODELS"][0]).write_text(
+        "module scanmux(input A, input S, input B, output Y); assign Y = S ? B : A; endmodule\n")
+    Path(tool["testbenches"][0]).write_text(
+        "`timescale 1ns/1ps\nmodule workload; reg a=0; wire y;\n"
+        "unit dut(.a(a), .y(y)); initial begin #1 a=1; #1;\n"
+        "if(y !== 1) $fatal(1, \"wrong output\"); #1 a=0; #1 $finish; end endmodule\n")
+    assert evaluate(ToolResult(**run_case(activity_case)), []) == "FAIL"
+    declare_functional_values(project, {"se": 0})
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "PASS", result
