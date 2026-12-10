@@ -276,6 +276,9 @@ def run(project, directory, *, state, config, route=None) -> dict:
         try:
             text_bench = replay_bench(header, events, top, ports)
             text_bench, floating = tie_non_column_inputs(text_bench, top, text, functional_values)
+            # An output that is no pattern column (scan_out) still needs its net: without it the SDF
+            # INTERCONNECT that ends at the port has nothing to annotate and the deck cannot be qualified.
+            text_bench, _ = native.connect_unobserved_outputs(text_bench, top, "dut", text)
         except ValueError as exc:
             rows.append({"case": case, "status": "NOT_MEASURED", "detail": str(exc)})
             continue
