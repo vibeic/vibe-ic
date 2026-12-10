@@ -2702,6 +2702,55 @@ def test_supply_pads_fill_an_empty_side_in_group_order():
     assert ordered["E"] == ["p", "g"]
 
 
+def test_declared_core_pads_share_grid_rails_and_have_separate_bonds(tmp_path):
+    pair = [{"port": bond, "terminal": bond, "grid_net": rail,
+             "supply_connections": {bond: bond, pin: rail}}
+            for bond, pin, rail in (("VCCD_PAD", "VCCD", "VPWR"),
+                                    ("VSSD_PAD", "VSSD", "VGND"))]
+    assert chip._core_supply_pairs(tmp_path, pair, set()) == ((), [pair])
+    answers = tmp_path / "input/step_0_5ic_answers.json"
+    answers.parent.mkdir()
+    answers.write_text(json.dumps({"core_supply_pad_sides": ["N", "E", "S", "W"]}))
+    sides, pairs = chip._core_supply_pairs(tmp_path, pair, {pad["port"] for pad in pair})
+    groups = [[pad["port"] for pad in group] for group in pairs]
+    assert groups == [["VCCD_PAD", "VSSD_PAD"],
+                      *[[f"VCCD_PAD_{side}", f"VSSD_PAD_{side}"] for side in ("E", "S", "W")]]
+    for group in pairs:
+        for pad, original in zip(group, pair):
+            assert pad["grid_net"] == original["grid_net"]
+            assert pad["supply_connections"] == {
+                **original["supply_connections"], pad["terminal"]: pad["port"]}
+    ordered = {side: [f"signal_{side}"] for side in sides}
+    chip._spread_supply_pads(ordered, groups, lambda _: 1, core_sides=sides)
+    for side, group in zip(sides, groups):
+        assert ordered[side] == [*group, f"signal_{side}"]
+    with pytest.raises(ValueError, match="already in use"):
+        chip._core_supply_pairs(tmp_path, pair, {"VCCD_PAD_E"})
+
+    answers.write_text(json.dumps({"core_supply_pad_sides": ["N", "E", "N", "E", "N"]}))
+    sides, pairs = chip._core_supply_pairs(tmp_path, pair, {pad["port"] for pad in pair})
+    groups = [[pad["port"] for pad in group] for group in pairs]
+    assert groups == [["VCCD_PAD", "VSSD_PAD"],
+                      *[[f"VCCD_PAD_{suffix}", f"VSSD_PAD_{suffix}"]
+                        for suffix in ("E", "N2", "E2", "N3")]]
+    ordered = {side: [f"{side}{i}" for i in range(5)] for side in ("N", "E")}
+    chip._spread_supply_pads(ordered, groups, lambda _: 1, core_sides=sides)
+    assert ordered["N"] == ["N0", *groups[0], "N1", *groups[2], "N2",
+                            "N3", *groups[4], "N4"]
+    assert ordered["E"] == ["E0", "E1", *groups[1], "E2", *groups[3], "E3", "E4"]
+
+
+def test_declared_core_pairs_each_feed_a_bridged_core_rail():
+    pairs = [[{"port": "VCCD_PAD"}, {"port": "VSSD_PAD"}],
+             [{"port": "VCCD_PAD_E"}, {"port": "VSSD_PAD_E"}]]
+    core = {"supply_connections": {"VCCD": "VPWR", "VCCHIB": "VPWR",
+                                   "VDDIO": "VDDIO", "VSWITCH": "VDDIO"}}
+    auxiliary = {"supply_connections": {"VDDA": "VDDIO", "VDDIO": "VDDIO"}}
+    groups, remaining = chip._core_supply_groups(pairs, [auxiliary, core], "VPWR")
+    assert groups == [[core, *pair] for pair in pairs]
+    assert remaining == [auxiliary]
+
+
 # Recorded main pad orders (preparation config of the main IC whole runs: spm-ic-whole-v14663-i057-cla,
 # pwm4-ic-whole-v14661-i053-cla, subservient-ic-whole-v14650-i053-cla), as signals per side, supply groups and widths.
 def _ring_case(signals, supplies, widths):

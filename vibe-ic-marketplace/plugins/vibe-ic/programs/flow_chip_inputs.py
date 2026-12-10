@@ -547,7 +547,7 @@ def _place_supply_pads(ordered: dict, groups: list[list[str]], width, *, spread:
     ordered[side].extend(instance for group in groups for instance in group)
 
 
-def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
+def _spread_supply_pads(ordered: dict, groups: list[list[str]], width, *, core_sides=()) -> None:
     """Spread the supply pads around the ring, interleaved with the signal pads.
 
     Each group (the core power/ground pair, the IO supply pads, each ring connector) goes,
@@ -570,7 +570,9 @@ def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
     - OpenROAD pad placement (`place_pads -mode uniform`) spreads the pads of a row evenly
       (The-OpenROAD-Project/OpenROAD pad README)."""
     added = {side: [] for side in ordered}
-    for group in groups:
+    for side, group in zip(core_sides, groups):
+        added[side].append(group)
+    for group in groups[len(core_sides):]:
         side = min(ordered, key=lambda item: sum(map(width, [*ordered[item], *(
             instance for placed in added[item] for instance in placed)])))
         added[side].append(group)
@@ -584,6 +586,44 @@ def _spread_supply_pads(ordered: dict, groups: list[list[str]], width) -> None:
             if signal is not None:
                 merged.append(signal)
         ordered[side] = merged
+
+
+def _core_supply_pairs(project: Path, pair: list[dict], used_ports: set[str]) -> tuple:
+    """Keep the PDK's ring-rail wiring and give each extra bond its own port."""
+    from _submission_template import DESIGN_ANSWERS_REL
+    from flow_config import _load
+
+    sides = _load(project / DESIGN_ANSWERS_REL).get("core_supply_pad_sides")
+    if sides is None:
+        return (), [pair]
+    if (not isinstance(sides, list) or not sides
+            or any(not isinstance(side, str) or side not in SIDES for side in sides)):
+        raise ValueError("core_supply_pad_sides must list a side from N, E, S, W for each pair")
+    if len(sides) > 1 and any(pad.get("grid_net") in (None, pad["port"]) for pad in pair):
+        raise ValueError("Multiple core supply pairs require separate bond and grid terminals")
+    pairs = [pair]
+    counts = {sides[0]: 1}
+    for side in sides[1:]:
+        count = counts.get(side, 0) + 1
+        counts[side] = count
+        suffix = side if count == 1 else f"{side}{count}"
+        replicas = []
+        for pad in pair:
+            port = f"{pad['port']}_{suffix}"
+            if port in used_ports:
+                raise ValueError(f"Core supply bond port {port!r} is already in use")
+            connections = {**pad["supply_connections"], pad["terminal"]: port}
+            replicas.append({**pad, "port": port, "supply_connections": connections})
+            used_ports.add(port)
+        pairs.append(replicas)
+    return sides, pairs
+
+
+def _core_supply_groups(pairs: list[list[dict]], connectors: list[dict], power: str) -> tuple:
+    """Feed a bridged core rail locally at every bonded supply pair."""
+    bridges = [entry for entry in connectors if power in entry["supply_connections"].values()]
+    independent = [entry for entry in connectors if entry not in bridges]
+    return [[*bridges, *pair] for pair in pairs], independent
 
 
 def ring_track_status(plan: dict, gap: str | None) -> dict:
@@ -734,16 +774,26 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     supply = pair + supplemental + connectors
     electrical.connect_bonded_ring_rails(supply, plan, library["roles"], power, ground,
                                         signal_pads=list(chosen.values()))
+    core_sides, pairs = _core_supply_pairs(project, pair, set(directions) | {
+        str(entry["port"]) for entry in supply if entry.get("is_supply_pad")})
+    if core_sides:
+        pairs, connectors = _core_supply_groups(pairs, connectors, power)
     groups, index = [], 0
-    for group in (pair, supplemental, *([entry] for entry in connectors)):
+    for group in (*pairs, supplemental, *([entry] for entry in connectors)):
         if group:
             groups.append([f"u_pad_supply_{index + offset}" for offset in range(len(group))])
             for offset, entry in enumerate(group):
                 chosen[f"u_pad_supply_{index + offset}"] = {key: value for key, value in entry.items()
                                                             if key != "source_lefs"}
             index += len(group)
-    _place_supply_pads(ordered, groups, lambda instance: library["sizes"][chosen[instance]["master"]][0],
-                       spread=_librelane_knows("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS"))
+    width = lambda instance: library["sizes"][chosen[instance]["master"]][0]
+    spread = _librelane_knows("PDN_CORE_RING_CONNECT_TO_PAD_LAYERS")
+    if core_sides:
+        if not spread or not native.get("PDN_CORE_RING_CONNECT_TO_PADS"):
+            raise ValueError("Declared core supply pad sides require native core-ring-to-pad connections")
+        _spread_supply_pads(ordered, groups, width, core_sides=core_sides)
+    else:
+        _place_supply_pads(ordered, groups, width, spread=spread)
     declared = electrical.declared_aux_levels([project / path for path in scanned])
     for instance, entry in chosen.items():
         if entry.get("supply_connections"):
@@ -774,7 +824,8 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 and "enable_connections" not in entry):
             # The one Liberty three_state literal and the level that drives the terminal.
             entry["output_enable"] = {"pin": tri[0][1], "level": 1 if tri[0][0] else 0}
-    supplies = list(dict.fromkeys(str(entry["port"]) for entry in supply if entry.get("is_supply_pad")))
+    supplies = list(dict.fromkeys(str(entry["port"]) for entry in chosen.values()
+                                  if entry.get("is_supply_pad")))
     return chosen, ordered, supplies, power, ground, placement
 
 
