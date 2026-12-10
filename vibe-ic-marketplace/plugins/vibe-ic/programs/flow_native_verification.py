@@ -2207,12 +2207,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     row["memory_files"] = memory_files
                 instance = native._tb_dut_instance(tb_text, top)
                 if instance:
-                    from l_doc_consumer_contract import load_l_doc, l_doc_fields
-                    _, document = load_l_doc(project, "L20")
-                    fields = l_doc_fields(document) if isinstance(document, dict) else {}
-                    mode = fields.get("test_mode")
-                    values = mode.get("functional_values") if isinstance(mode, dict) else None
-                    if isinstance(values, dict) and values:
+                    values = native.declared_functional_values(project)
+                    if values:
                         tb_text = native.connect_missing_functional_inputs(
                             tb_text, top, instance, signal_text, values)
                     tb_text, row["undriven_input_connections"] = native.connect_undriven_inputs(

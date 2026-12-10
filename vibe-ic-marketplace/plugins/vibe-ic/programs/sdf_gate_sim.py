@@ -2034,15 +2034,8 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         _, chip_ports = parse_rtl_ports(netlist_text, chip)
         binding["input_ports"] = {port.name: port.width for port in chip_ports
                                   if port.direction == "input"}
-    from l_doc_consumer_contract import load_l_doc, l_doc_fields
-    _, document = load_l_doc(project, "L20")
-    fields = l_doc_fields(document) if isinstance(document, dict) else {}
-    mode = fields.get("test_mode")
-    values = mode.get("functional_values") if isinstance(mode, dict) else None
     binding["functional_values"] = {
-        port_map.get(port, port): value for port, value in
-        (values.items() if isinstance(values, dict) else [])
-        if type(value) is int and value in (0, 1)}
+        port_map.get(port, port): value for port, value in declared_functional_values(project).items()}
     return binding
 
 
@@ -2109,6 +2102,20 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
                   "from": dut_module, "source": declared.get("source"),
                   "ports": {p: port_map[p] for p in sorted(connected)},
                   "undriven_inputs": undriven}
+
+
+def declared_functional_values(project) -> Dict[str, int]:
+    """The 0/1 level L20 test_mode.functional_values declares for each input in functional mode.
+
+    The one reader of that declaration for every consumer that stages an authored functional
+    bench on a scan-inserted netlist (gate-level replay, functional activity)."""
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    _, document = load_l_doc(Path(project), "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    mode = fields.get("test_mode")
+    values = mode.get("functional_values") if isinstance(mode, dict) else None
+    return {str(port): value for port, value in (values.items() if isinstance(values, dict) else [])
+            if type(value) is int and value in (0, 1)}
 
 
 def connect_missing_functional_inputs(tb_text: str, dut_module: str, dut_instance: str,

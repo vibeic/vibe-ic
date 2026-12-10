@@ -283,14 +283,10 @@ def _hold_declared_functional_inputs(project, benches, top, netlist_text, direct
     L20 test_mode.functional_values declares the level that selects functional mode;
     the same declared binding the gate-level replay applies. Authored connections are kept."""
     import sim_activity_dump
-    from l_doc_consumer_contract import load_l_doc, l_doc_fields
-    from sdf_gate_sim import connect_missing_functional_inputs
+    from sdf_gate_sim import connect_missing_functional_inputs, declared_functional_values
 
-    _, document = load_l_doc(project, "L20")
-    fields = l_doc_fields(document) if isinstance(document, dict) else {}
-    mode = fields.get("test_mode")
-    values = mode.get("functional_values") if isinstance(mode, dict) else None
-    if not (isinstance(values, dict) and values):
+    values = declared_functional_values(project)
+    if not values:
         return [str(bench) for bench in benches], []
     staged, held = [], []
     for index, bench in enumerate(benches):
