@@ -201,3 +201,82 @@ def test_an_input_that_can_tri_state_the_held_output_is_split():
     assert glitch.holding_independent(cell, "Z", 0, ["EN"], {"A": 0, "EN": 1}) == []
     plain = {"state": {}, "pins": {**cell["pins"], "Z": {"direction": "output", "function": "A"}}}
     assert glitch.holding_independent(plain, "Z", 0, ["EN"], {"A": 0, "EN": 1}) == ["EN"]
+
+
+# ---------------------------------------- IO cells with many tied control pins (sky130 gpiov2 pad)
+PAD_PINS = {**{name: {"direction": "input", "function": "", "capacitance_f": 0} for name in
+               ("PAD", "INP_DIS", *[f"CTL{i}" for i in range(12)])},
+            "IN": {"direction": "output", "function": "(PAD&!INP_DIS)", "capacitance_f": 0}}
+PAD_CELL = {"pins": PAD_PINS, "state": {}}
+PAD_TIES = {**{f"CTL{i}": i % 2 for i in range(12)}, "INP_DIS": 0}
+
+
+def test_a_cell_with_many_tied_inputs_is_planned_over_its_free_inputs_only():
+    assert glitch.drive_plan(PAD_CELL, "IN", 1, toggle=True) is None  # 14 free inputs: not enumerable
+    plan = glitch.drive_plan(PAD_CELL, "IN", 1, toggle=True, fixed=PAD_TIES)
+    assert plan["after"]["PAD"] == 1 and plan["before"]["PAD"] == 0
+    assert all(plan["before"][p] == v == plan["after"][p] for p, v in PAD_TIES.items())  # ties are in the plan
+    assert glitch.drive_plan(PAD_CELL, "IN", 0, toggle=False, fixed=PAD_TIES)["static"]["PAD"] == 0
+
+
+def test_the_plan_with_few_inputs_is_unchanged_by_ties():
+    inv = {"pins": {"A": {"direction": "input", "function": ""}, "Y": {"direction": "output", "function": "!A"}},
+           "state": {}}
+    assert glitch.drive_plan(inv, "Y", 1, toggle=True) == glitch.drive_plan(inv, "Y", 1, toggle=True, fixed={})
+    assert glitch.drive_plan(inv, "Y", 1, toggle=False, fixed={"A": 1}) is None
+
+
+def test_a_driver_with_tied_controls_is_modelled_only_through_its_ties():
+    libs = [{"cells": {"pad": PAD_CELL}}]
+    driver = {"cell": "pad", "pin": "IN"}
+    assert glitch._cell(libs, "pad")[1] is PAD_CELL
+    assert not glitch._modelled(driver, libs, None, 1, toggle=True)
+    assert glitch._modelled(driver, libs, None, 1, toggle=True, ties=PAD_TIES)
+
+
+CDL = """* header
+.SUBCKT pad_wrap PAD IN
+Xbase PAD IN
++ top_cell
+.ENDS
+
+.SUBCKT unused_pad A B
+Xu A B top_cell
+.ENDS
+
+.SUBCKT cdl_helper A
+R1 A 0 1
+.ENDS
+
+.SUBCKT pad_with_helper A
+Xh A cdl_helper
+.ENDS
+"""
+
+
+def test_only_cdl_only_cells_the_netlist_places_reach_the_deck_cells(tmp_path):
+    (tmp_path / "pads.cdl").write_text(CDL)
+    (tmp_path / "pads.spice").write_text(".subckt top_cell a b\nR1 a b 1\n.ends\n.subckt unused_pad a b\n.ends\n")
+    text = glitch.pad_cdl_cells([tmp_path / "pads.cdl"], [tmp_path / "pads.spice"],
+                                "module t; pad_wrap u1 (.IN(x)); pad_with_helper u2 (.A(y)); endmodule")
+    names = [line.split()[1] for line in text.splitlines() if line.upper().startswith(".SUBCKT")]
+    assert names == ["cdl_helper", "pad_with_helper", "pad_wrap"]  # unused_pad: not placed, and SPICE defines it
+    assert "top_cell" not in text.replace("Xbase PAD IN\n+ top_cell", "")  # no SPICE-defined cell is copied
+    assert glitch.pad_cdl_cells([tmp_path / "pads.cdl"], [], "module t; endmodule") == ""
+    assert glitch.pad_cdl_cells([tmp_path / "missing.cdl"], [], "pad_wrap") == ""
+
+
+def test_a_rail_the_folding_left_is_held_at_the_cells_own_liberty_level(tmp_path):
+    text = SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *2:2 0.002")
+    text = text.replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *2:2 *1:1 0.002")
+    text = text.replace("1 *5:Y *2:1 10", "1 *5:Y *2:1 10\n2 *2:1 *2:2 1000\n3 *2:2 *3:A 1")
+    text = text.replace("*I *5:Y O *D INV", "*I *5:Y O *D INV\n*I *3:A I *D INV")
+    path = tmp_path / "rail.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    libs[0]["supplies"] = {**libs[0].get("supplies", {}), "VIO": 5.5}
+    ports = {"inv": ["A", "Y", "VDD", "VSS", "VIO"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    assert any(r.startswith("VR_vdrv_VIO vdrv_VIO 0 5.5") for r in deck.splitlines())

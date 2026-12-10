@@ -1226,15 +1226,16 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     """Input levels so that `pin_name` reaches `target` (and, for a toggle, starts at the
     opposite value).  Returns {"static": {pin: v}, "before": {pin: v}, "after": {pin: v},
     "clock": (pin, inactive, active) or None} or None when the cell is not modelled.
-    `fixed` {pin: 0/1}: inputs the netlist ties to a constant; a plan never sets them otherwise."""
+    `fixed` {pin: 0/1}: inputs the netlist ties to a constant; a plan never sets them otherwise. A tied
+    input is a constant, not a degree of freedom: only the free inputs are enumerated (at most 8), and
+    the plan carries every tied input at its tie, so a cell with many tied control pins (an IO pad) is planned."""
     fixed = fixed or {}
-
-    def agrees(values):
-        return all(values.get(p, v) == v for p, v in fixed.items())
     pin = cell["pins"][pin_name]
     inputs = sorted(p for p, a in cell["pins"].items() if a["direction"] in ("input", "inout")
                     and p != pin_name)
-    if cell["state"].get("_unsupported") or len(inputs) > 8 or not pin.get("function"):
+    tied = {p: v for p, v in fixed.items() if p in inputs}
+    free_inputs = [p for p in inputs if p not in tied]
+    if cell["state"].get("_unsupported") or len(free_inputs) > 8 or not pin.get("function"):
         return None
     flops = [s for k, s in cell["state"].items() if k != "_names" and isinstance(s, dict)
              and s.get("kind") == "ff"]
@@ -1242,13 +1243,13 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
         return None
     names = cell["state"].get("_names", [[]])
     if not flops:
-        for vector in itertools.product((0, 1), repeat=len(inputs)):
-            values = dict(zip(inputs, vector))
-            if not agrees(values) or evaluate(pin["function"], values) != target:
+        for vector in itertools.product((0, 1), repeat=len(free_inputs)):
+            values = {**tied, **dict(zip(free_inputs, vector))}
+            if evaluate(pin["function"], values) != target:
                 continue
             if not toggle:
                 return {"static": values, "clock": None}
-            for flip in (p for p in inputs if p not in fixed):
+            for flip in free_inputs:
                 other = {**values, flip: 1 - values[flip]}
                 if evaluate(pin["function"], other) == 1 - target:
                     return {"before": other, "after": values, "clock": None}
@@ -1259,7 +1260,7 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     if len(clock_pins) != 1:
         return None
     clock = clock_pins[0]
-    others = [p for p in inputs if p != clock]
+    others = [p for p in free_inputs if p != clock]
     levels = {}
     for state in (0, 1):
         variables = {state_names[0]: state, **({state_names[1]: 1 - state} if len(state_names) > 1 else {})}
@@ -1267,9 +1268,7 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
         # (sky130 edfxtp: "(D&DE) | (IQ&!DE)").
         held = {state_names[0]: 1 - state, **({state_names[1]: state} if len(state_names) > 1 else {})}
         for vector in itertools.product((0, 1), repeat=len(others)):
-            values = dict(zip(others, vector))
-            if not agrees(values):
-                continue
+            values = {**{p: v for p, v in tied.items() if p != clock}, **dict(zip(others, vector))}
             if any(flop.get(k) and evaluate(flop[k], {**held, **values, clock: 0}) for k in ("clear", "preset")):
                 continue
             if evaluate(flop["next_state"], {**held, **values, clock: 0}) == state:
@@ -1516,6 +1515,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 nodes.append(connections[port])
             else:
                 nodes.append(f"{name}_{port}")
+                if port not in cell["pins"] and port in lib.get("supplies", {}):
+                    # A rail of the cell's own Liberty voltage map that the folding left (an IO cell's
+                    # VDDIO, VDDA, VSSIO...): its declared level, constant.
+                    lines.append(f"VR_{name}_{port} {name}_{port} 0 {lib['supplies'][port]}")
+                    continue
                 if plan is None:
                     if cell["pins"].get(port, {}).get("direction") == "input":
                         value = disabled[port] if port in disabled else (
@@ -1650,6 +1654,30 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     return on_stimulus_grid("\n".join(lines)), watch, drivers
 
 
+def pad_cdl_cells(cdls, spice_sources, netlist_text):
+    """SPICE text of the IO cells a netlist places whose only transistor view is a PDK CDL.
+
+    sky130's `sky130_ef_io__gpiov2_pad` subcircuit exists in sky130_ef_io.cdl and in no .spice file. Only the
+    `.SUBCKT` blocks of cells the netlist instantiates and no SPICE source defines are copied (plus the CDL-only
+    cells they instantiate), so nothing else of the CDL reaches ngspice. '' when there is none."""
+    defined = subckt_names([p for p in spice_sources if Path(p).is_file()])
+    blocks = {}
+    for path in cdls:
+        if not Path(path).is_file():
+            continue
+        text = Path(path).read_text(errors="replace")
+        for match in re.finditer(r"(?ims)^\.SUBCKT[ \t]+(\S+).*?^\.ENDS\b[^\n]*\n?", text):
+            blocks.setdefault(match.group(1).lower(), match.group(0))
+    only = {name: block for name, block in blocks.items() if name not in defined}
+
+    def uses(name, text):
+        return re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text, re.I) is not None
+    wanted = [name for name in only if uses(name, netlist_text)]
+    for name in wanted:
+        wanted += [other for other in only if other not in wanted and uses(other, only[name])]
+    return "\n".join(only[name].rstrip("\n") for name in sorted(wanted)) + ("\n" if wanted else "")
+
+
 def subckt_names(paths):
     """Lower-case subcircuit names defined in the given SPICE files."""
     names = set()
@@ -1659,8 +1687,10 @@ def subckt_names(paths):
     return names
 
 
-def _modelled(driver, libs, ports, target, *, toggle):
-    """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit."""
+def _modelled(driver, libs, ports, target, *, toggle, ties=None):
+    """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit.
+    `ties`: the netlist's constant inputs of the driver instance; the plan is looked for with them fixed, then
+    without (the deck does the same and notes a tie conflict)."""
     if not driver or not driver.get("cell"):
         return False
     _, cell = _cell(libs, driver["cell"])
@@ -1668,7 +1698,13 @@ def _modelled(driver, libs, ports, target, *, toggle):
         return False
     if ports is not None and driver["cell"].lower() not in ports:
         return False
-    return drive_plan(cell, driver["pin"], target, toggle=toggle) is not None
+    return (drive_plan(cell, driver["pin"], target, toggle=toggle, fixed=ties) is not None
+            or drive_plan(cell, driver["pin"], target, toggle=toggle) is not None)
+
+
+def _ties_of(spef, libs, driver):
+    """The netlist ties of a driver instance ({} for a port driver or an unknown cell)."""
+    return netlist_ties(spef, libs, driver) if (driver or {}).get("cell") and driver.get("inst") else {}
 
 
 def _switching(driver):
@@ -1680,7 +1716,8 @@ def stepped_aggressors(case, spef, libs, ports):
     """The aggressors deck() cannot drive by their PDK cell: it switches them as a near step."""
     target = 1 if case["state"] == "low" else 0
     return {a["net"] for a in case.get("aggressors", ())
-            if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True)}
+            if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True,
+                             ties=_ties_of(spef, libs, _switching(spef["nets"][a["net"]]["driver"])))}
 
 
 def _instance(pin):
@@ -1698,7 +1735,8 @@ def deck_gap(case, spef, libs, ports=None):
     nets = spef["nets"]
     victim = nets[case["net"]]
     if not (victim["driver"] or {}).get("declared_ohm") and not _modelled(
-            victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False):
+            victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False,
+            ties=_ties_of(spef, libs, victim["driver"])):
         drv = victim["driver"] or {}
         return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
     for sink in victim["sinks"]:
@@ -1717,7 +1755,8 @@ def deck_gap(case, spef, libs, ports=None):
             driver = _switching(entry["driver"]) if switching else entry["driver"]
             if not entry.get("complete"):
                 return f"{net} has no complete extracted SPEF block"
-            if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True):
+            if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True,
+                                           ties=_ties_of(spef, libs, driver)):
                 return f"aggressor {net} has no transistor driver or drive plan"
             pins = [*entry["sinks"]]
             if not driver.get("declared_ohm"):

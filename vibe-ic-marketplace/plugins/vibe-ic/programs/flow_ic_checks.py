@@ -359,6 +359,13 @@ class GlitchNoise(Step):
                                           Path(str(netlist)).read_text(errors="replace")):
             cells += [p for p in dict.fromkeys(map(str, self.config.get("PAD_SPICE_MODELS") or []))
                       if p.endswith((".spice", ".sp")) and p not in cells]
+            # A pad cell whose only transistor view is a PDK CDL (sky130's gpiov2 pad) joins as its own block.
+            cdls = [p for p in dict.fromkeys(map(str, self.config.get("PAD_SPICE_MODELS") or []))
+                    if p.endswith(".cdl")]
+            pad_cdl = glitch.pad_cdl_cells(cdls, cells, Path(str(netlist)).read_text(errors="replace")) if cdls else ""
+            if pad_cdl:
+                (Path(root) / "pad_cdl_cells.spice").write_text(pad_cdl)
+                cells.append(str(Path(root) / "pad_cdl_cells.spice"))
         design, design_note = design_margin(self.config.get("DESIGN_DIR"))
         report["design_margin"] = {"value": design, "note": design_note}
 
