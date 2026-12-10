@@ -3161,6 +3161,17 @@ GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
 #: Grid of the screen's responses: samples over its window (the calibration's own grid).
 SCREEN_STEPS = 3000
+#: The screen's N copies (one per aggressor) are independent circuits. One deck with all of them costs far more than
+#: its copies one by one: ngspice CPU on Step 70 SHA256 cases with 12 to 41 copies fell 6x to 13x (14 cases: 1,650 s
+#: to 136 s), every U and offset equal to 1e-14 relative; on SPM IC and Subservient cases with 10 or more copies
+#: 1.3x to 9x. Below SCREEN_SPLIT_COPIES copies the process start costs as much as it saves.
+SCREEN_DECK_COPIES = 1
+SCREEN_SPLIT_COPIES = 10
+#: A split screen stands in for the one-deck screen only where it clears every receiver with this relative distance to
+#: spare (every U raised by it still clears the declared guards): the two integrate the same circuit, and ngspice
+#: chooses its steps per deck, so their values differ in the last digits to a few parts per thousand (parity
+#: record). Everything else, and every case with an error, takes the one-deck screen exactly as before.
+SCREEN_SPLIT_BAND = 0.05
 
 
 def declared_guards(path=_CONVENTIONS):
@@ -3215,34 +3226,19 @@ def _pin_capacitance(libs, sink):
     return pin["capacitance_f"] if pin else 0.0
 
 
-def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None):
+def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, *, split=False):
     """The screen tier's linear worst case (see _full_network_screen). Missing or malformed network data is a screen
-    error (the case then takes the decision tier), never an exception that stops the step."""
+    error (the case then takes the decision tier), never an exception that stops the step. `split` runs the copies
+    one per ngspice deck (see SCREEN_DECK_COPIES) instead of all in one deck."""
     try:
-        return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing)
+        return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split)
     except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
         return {"error": f"screen: {type(exc).__name__}: {exc}"}
 
 
-def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None):
-    """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
-
-    One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
-    aggressor net with its full SPEF resistance and ground capacitance, the couplings among these
-    nets kept, every other coupling grounded, Liberty pin capacitance at every sink of these nets;
-    the victim driver node to ground through its holding chord (holding_ohm - wire_ohm, as
-    linear_deck); aggressor j an ideal EXP edge of its swing (tau = its OpenSTA ramp) at its driver
-    node; a quiet aggressor's driver node to ground through the larger of its two held-state chords
-    (its own cases; else the Liberty holding slope; else stiff); a stepped aggressor (no PDK cell
-    in the native deck) an ideal EXP edge, tau = stimulus edge / 10, on its coupling capacitors.
-    The copies are sampled on a uniform grid; by superposition, U_all at a node is the sum of each
-    aggressor's own positive peak there (every alignment) and U_win is window_bound()'s
-    construction over OpenSTA's arrival windows (circular period, an older switch counted at the
-    period's end), both without allowance. Returns per node U_all / U_win and the linear model's
-    worst offsets (all-alignment and window versions), or {"error"}."""
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    began = time.monotonic()
+def _screen_setup(case, spef, libs, ports, chords):
+    """The screen's network and edge data, shared by the ngspice deck and the linear solver (see
+    _full_network_screen for the definition), or {"error"}."""
     nets = spef["nets"]
     victim = nets[case["net"]]
     stepped = stepped_aggressors(case, spef, libs, ports)
@@ -3289,110 +3285,202 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     window = max(30 * max(tau.values()), 15 * (hold * total(case["net"]) + max(
         [(nets[n]["wire_ohm"] + quiet[n][0]) * total(n) for n in wired[1:]] + [0.0])), 2e-9)
     start, dt = 1e-9, window / SCREEN_STEPS
-    end = start + window + dt
-    lines, columns = ["* standard B full-network linear screen"], []
-    for k, agg in enumerate(aggs):
-        prefix = f"a{k}_"
+    return {"nets": nets, "libs": libs, "case": case, "stepped": stepped, "aggs": aggs, "wired": wired, "root": root,
+            "watch": watch, "tau": tau, "swing": swing, "quiet": quiet, "hold": hold, "io_nets": io_nets,
+            "kept": kept, "start": start, "dt": dt, "end": start + window + dt}
 
-        def n(net, node):
-            e = nets[net]
-            return prefix + _node(e["driver"]["node"] if not e["res"] else node)
-        for w, net in enumerate(wired):
-            e = nets[net]
-            for i, (a, b, ohm) in enumerate(e["res"]):
-                lines.append(f"R{prefix}{w}_{i} {n(net, a)} {n(net, b)} {max(ohm, 1e-3):.9g}")
-            for i, (node, cap) in enumerate(e["caps"]):
-                if cap > 0:
-                    lines.append(f"C{prefix}{w}_{i} {n(net, node)} 0 {cap:.9g}")
-            for j, sink in enumerate(e["sinks"]):
-                cap = _pin_capacitance(libs, sink)
-                if cap > 0:
-                    lines.append(f"CP{prefix}{w}_{j} {n(net, sink['node'])} 0 {cap:.9g}")
-        seen = set()
-        for net in wired:
-            for own, other, other_net, cap in nets[net]["pairs"]:
-                pair = tuple(sorted((own, other)))
-                if pair in seen or cap <= 0:
-                    continue
-                seen.add(pair)
-                if other_net in wired:
-                    far = n(other_net, other)
-                elif other_net == agg["net"] and other_net in stepped:
-                    far = prefix + "src"
-                else:
-                    far = "0"
-                lines.append(f"CC{prefix}{len(seen)} {n(net, own)} {far} {cap:.9g}")
-        lines.append(f"RH{prefix} {n(case['net'], root)} 0 {hold:.9g}")
-        for q, (knet, knode, kcap) in enumerate(kept):
-            lines.append(f"CK{prefix}{q} {n(knet, knode)} {n(case['net'], root)} {kcap:.9g}")
-        source = (f"0 {swing[agg['net']]:.9g} {start:.9g} {tau[agg['net']]:.9g} 1 {tau[agg['net']]:.9g}")
-        for w, net in enumerate(wired[1:], 1):
-            node = n(net, nets[net]["driver"]["node"])
-            lines.append(f"V{prefix} {node} 0 EXP({source})" if net == agg["net"]
-                         else f"RQ{prefix}{w} {node} 0 {quiet[net][0]:.9g}")
+
+def _screen_elements(setup):
+    """The screen network of ONE copy, node names unprefixed and in deck order: per wired net (index w) its
+    resistors, ground capacitors and Liberty pin capacitors; then the coupling capacitors (net, other net,
+    other node of a wired net, else None); the holding resistor, the kept-input capacitors, and the node of each
+    wired aggressor's driver."""
+    nets, wired, libs = setup["nets"], setup["wired"], setup["libs"]
+
+    def node(net, name):
+        e = nets[net]
+        return _node(e["driver"]["node"] if not e["res"] else name)
+    nodes_by_net = []
+    for w, net in enumerate(wired):
+        e = nets[net]
+        nodes_by_net.append((
+            [(i, node(net, a), node(net, b), max(ohm, 1e-3)) for i, (a, b, ohm) in enumerate(e["res"])],
+            [(i, node(net, nd), cap) for i, (nd, cap) in enumerate(e["caps"]) if cap > 0],
+            [(j, node(net, sink["node"]), cap) for j, sink in enumerate(e["sinks"])
+             for cap in (_pin_capacitance(libs, sink),) if cap > 0]))
+    pairs, seen = [], set()
+    for net in wired:
+        for own, other, other_net, cap in nets[net]["pairs"]:
+            pair = tuple(sorted((own, other)))
+            if pair in seen or cap <= 0:
+                continue
+            seen.add(pair)
+            pairs.append((len(seen), node(net, own), other_net, node(other_net, other) if other_net in wired else None,
+                          cap))
+    root = _node(setup["root"])
+    return {"nets": nodes_by_net, "pairs": pairs, "root": root,
+            "kept": [(q, node(knet, knode), kcap) for q, (knet, knode, kcap) in enumerate(setup["kept"])],
+            "drivers": [node(net, nets[net]["driver"]["node"]) for net in wired[1:]],
+            "watch": [node(setup["case"]["net"], w) for w in setup["watch"]]}
+
+
+def _screen_element_count(setup, elements):
+    """Lines of the deck without its header: the elements of every copy."""
+    per_copy = (sum(len(r) + len(c) + len(p) for r, c, p in elements["nets"]) + len(elements["pairs"]) + 1
+                + len(elements["kept"]) + len(elements["drivers"]))
+    return sum(per_copy + (1 if a["net"] in setup["stepped"] else 0) for a in setup["aggs"])
+
+
+def _screen_deck_lines(setup, elements, copies=None):
+    """The ngspice deck's element lines and its watched columns (aggressor net, raw node, deck node), for the
+    given copies (indices into the aggressors; default all)."""
+    lines, columns = ["* standard B full-network linear screen"], []
+    wired, stepped, quiet = setup["wired"], setup["stepped"], setup["quiet"]
+    tau, swing, start = setup["tau"], setup["swing"], setup["start"]
+    for k, agg in enumerate(setup["aggs"]):
+        if copies is not None and k not in copies:
+            continue
+        prefix = f"a{k}_"
+        for w, (res, caps, pins) in enumerate(elements["nets"]):
+            for i, a, b, ohm in res:
+                lines.append(f"R{prefix}{w}_{i} {prefix}{a} {prefix}{b} {ohm:.9g}")
+            for i, nd, cap in caps:
+                lines.append(f"C{prefix}{w}_{i} {prefix}{nd} 0 {cap:.9g}")
+            for j, nd, cap in pins:
+                lines.append(f"CP{prefix}{w}_{j} {prefix}{nd} 0 {cap:.9g}")
+        for index, own, other_net, other, cap in elements["pairs"]:
+            if other is not None:
+                far = prefix + other
+            elif other_net == agg["net"] and other_net in stepped:
+                far = prefix + "src"
+            else:
+                far = "0"
+            lines.append(f"CC{prefix}{index} {prefix}{own} {far} {cap:.9g}")
+        lines.append(f"RH{prefix} {prefix}{elements['root']} 0 {setup['hold']:.9g}")
+        for q, nd, kcap in elements["kept"]:
+            lines.append(f"CK{prefix}{q} {prefix}{nd} {prefix}{elements['root']} {kcap:.9g}")
+        source = f"0 {swing[agg['net']]:.9g} {start:.9g} {tau[agg['net']]:.9g} 1 {tau[agg['net']]:.9g}"
+        for w, (net, nd) in enumerate(zip(wired[1:], elements["drivers"]), 1):
+            lines.append(f"V{prefix} {prefix}{nd} 0 EXP({source})" if net == agg["net"]
+                         else f"RQ{prefix}{w} {prefix}{nd} 0 {quiet[net][0]:.9g}")
         if agg["net"] in stepped:
             lines.append(f"V{prefix} {prefix}src 0 EXP({source})")
-        columns += [(agg["net"], node, n(case["net"], node)) for node in watch]
-    wave, deck_path = folder / "screen.txt", folder / "screen.sp"
-    wave.unlink(missing_ok=True)
-    deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
-                         # Only the columns read back are kept: ngspice otherwise holds every node of the N-copy
-                         # network for the whole transient (gigabytes on a large net), with no effect on the values.
-                         "save " + " ".join(dict.fromkeys(f"v({c})" for _, _, c in columns)) + "\n"
-                         f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
-                         f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
-    if timing is not None:
-        timing["deck_generation"] += time.monotonic() - began
+        columns += [(agg["net"], raw, f"{prefix}{nd}") for raw, nd in zip(setup["watch"], elements["watch"])]
+    return lines, columns
+
+
+def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, split=False):
+    """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
+
+    One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
+    aggressor net with its full SPEF resistance and ground capacitance, the couplings among these
+    nets kept, every other coupling grounded, Liberty pin capacitance at every sink of these nets;
+    the victim driver node to ground through its holding chord (holding_ohm - wire_ohm, as
+    linear_deck); aggressor j an ideal EXP edge of its swing (tau = its OpenSTA ramp) at its driver
+    node; a quiet aggressor's driver node to ground through the larger of its two held-state chords
+    (its own cases; else the Liberty holding slope; else stiff); a stepped aggressor (no PDK cell
+    in the native deck) an ideal EXP edge, tau = stimulus edge / 10, on its coupling capacitors.
+    The copies are sampled on a uniform grid; by superposition, U_all at a node is the sum of each
+    aggressor's own positive peak there (every alignment) and U_win is window_bound()'s
+    construction over OpenSTA's arrival windows (circular period, an older switch counted at the
+    period's end), both without allowance. Returns per node U_all / U_win and the linear model's
+    worst offsets (all-alignment and window versions), or {"error"}."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
     began = time.monotonic()
-    try:
-        process = run(["ngspice", "-b", deck_path], folder)
-    finally:
-        if timing is not None:
-            timing["screen_ngspice"] = time.monotonic() - began
-    rows = []
-    try:
-        if process is None or process.returncode or _stopped(process):
-            raise ValueError("the screen deck did not complete")
-        with wave.open() as data:
-            for line in data:
-                numbers = [float(x) for x in line.split()]
-                if len(numbers) != len(columns) + 1 or not all(map(math.isfinite, numbers)):
-                    raise ValueError("wrong width or non-finite sample")
-                rows.append(numbers)
-        if len(rows) < 2 or rows[-1][0] < end * (1 - 1e-6):
-            raise ValueError("the screen deck ended early")
-    except (OSError, ValueError) as exc:
-        return {"error": f"screen: {exc}"}
+    setup = _screen_setup(case, spef, libs, ports, chords)
+    if "error" in setup:
+        return setup
+    elements = _screen_elements(setup)
+    start, dt, end = setup["start"], setup["dt"], setup["end"]
     count = int(round((end - start) / dt))
-    h, j = {}, 0
-    times = [start + i * dt for i in range(count)]
-    series = [[] for _ in columns]
-    for t in times:  # numpy.interp onto u = i * dt (the calibration's grid)
-        while j + 1 < len(rows) - 1 and rows[j + 1][0] <= t:
-            j += 1
-        (t0, *v0), (t1, *v1) = rows[j], rows[j + 1]
-        x = 0.0 if t <= t0 or t1 <= t0 else min(1.0, (t - t0) / (t1 - t0))
-        for c in range(len(columns)):
-            series[c].append(v0[c] + (v1[c] - v0[c]) * x)
-    for c, (net, node, _) in enumerate(columns):
-        h.setdefault(net, {})[node] = series[c]
-    if timing is not None:
-        timing["screen_read"] = time.monotonic() - began
-    return _screen_values(case, spef, slews, h, dt, {net: tau[net] * math.log(2) for net in tau}, root,
-                          {"stepped": sorted(stepped), "quiet_basis": {k: v[1] for k, v in quiet.items()},
-                           "elements": len(lines) - 1, "columns": len(columns),
-                           **({"io_sink_nets": io_nets} if io_nets else {}),
-                           **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})})
+    copies = len(setup["aggs"])
+    size = SCREEN_DECK_COPIES if split and copies >= SCREEN_SPLIT_COPIES else copies
+    tables = []
+    for first in range(0, copies, size):
+        lines, columns = _screen_deck_lines(setup, elements, None if size >= copies else range(first, first + size))
+        name = "screen" if size >= copies else f"screen_{first}"
+        wave, deck_path = folder / f"{name}.txt", folder / f"{name}.sp"
+        wave.unlink(missing_ok=True)
+        deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
+                             # Only the columns read back are kept: ngspice otherwise holds every node of the N-copy
+                             # network for the whole transient (gigabytes on a large net), with no effect on the values.
+                             "save " + " ".join(dict.fromkeys(f"v({c})" for _, _, c in columns)) + "\n"
+                             f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
+                             f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+        if timing is not None:
+            timing["deck_generation"] += time.monotonic() - began
+        began = time.monotonic()
+        try:
+            process = run(["ngspice", "-b", deck_path], folder)
+        finally:
+            if timing is not None:
+                timing["screen_ngspice"] = timing.get("screen_ngspice", 0.0) * (first > 0) + time.monotonic() - began
+        began = time.monotonic()
+        try:
+            if process is None or process.returncode or _stopped(process):
+                raise ValueError("the screen deck did not complete")
+            tables.append(_read_screen_wave(wave, len(columns), start, dt, count, end))
+        except (OSError, ValueError) as exc:
+            return {"error": f"screen: {exc}"}
+        if size < copies:
+            wave.unlink(missing_ok=True)
+        if timing is not None:
+            timing["screen_read"] = timing.get("screen_read", 0.0) * (first > 0) + time.monotonic() - began
+        began = time.monotonic()
+    import numpy as np
+    table = np.concatenate(tables)
+    h, nodes = {}, len(setup["watch"])
+    for k, agg in enumerate(setup["aggs"]):
+        h[agg["net"]] = {node: table[k * nodes + w] for w, node in enumerate(setup["watch"])}
+    return _screen_values(case, spef, slews, h, dt, {net: setup["tau"][net] * math.log(2) for net in setup["tau"]},
+                          setup["root"], _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes))
+
+
+def _read_screen_wave(path, columns, start, dt, count, end):
+    """The deck's wrdata file onto the screen's grid u = i * dt: array (columns, count). The linear interpolation
+    of the screen's definition, between the two rows that bracket each grid time."""
+    import numpy as np
+    rows = np.loadtxt(path, ndmin=2)
+    if rows.shape[1] != columns + 1 or not np.isfinite(rows).all():
+        raise ValueError("wrong width or non-finite sample")
+    if len(rows) < 2 or rows[-1, 0] < end * (1 - 1e-6):
+        raise ValueError("the screen deck ended early")
+    grid = np.array([start + i * dt for i in range(count)])
+    j = np.clip(np.searchsorted(rows[:, 0], grid, side="right") - 1, 0, len(rows) - 2)
+    t0, t1 = rows[j, 0], rows[j + 1, 0]
+    live = (grid > t0) & (t1 > t0)
+    x = np.where(live, np.minimum(1.0, (grid - t0) / np.where(live, t1 - t0, 1.0)), 0.0)
+    return rows[j, 1:].T + (rows[j + 1, 1:].T - rows[j, 1:].T) * x
+
+
+def _screen_facts(setup, elements, columns):
+    kept = setup["kept"]
+    return {"stepped": sorted(setup["stepped"]), "quiet_basis": {k: v[1] for k, v in setup["quiet"].items()},
+            "elements": elements, "columns": columns,
+            **({"io_sink_nets": setup["io_nets"]} if setup["io_nets"] else {}),
+            **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})}
+
+
+def _sliding_window_max(values, high):
+    """out[i] = max(values[(i - high) .. i] circularly): _circular_window_max(values, 0, high) on an array."""
+    import numpy as np
+    out, span = values, 1
+    while span * 2 <= high + 1:
+        out, span = np.maximum(out, np.roll(out, span)), span * 2
+    return out if span == high + 1 else np.maximum(out, np.roll(out, high + 1 - span))
 
 
 def _screen_values(case, spef, slews, h, dt, lag, root, facts):
+    import numpy as np
     aggs = [a["net"] for a in case["aggressors"]]
     receivers = [r for r in case["receivers"] if r.get("margin_v")]
     nodes = list(dict.fromkeys([root] + [r["node"] for r in case["receivers"]]))
-    u_all = {node: sum(max(max(h[a][node]), 0.0) for a in aggs) for node in nodes}
+    h = {a: {node: np.asarray(h[a][node], dtype=float) for node in nodes} for a in aggs}
+    u_all = {node: sum(max(float(h[a][node].max()), 0.0) for a in aggs) for node in nodes}
     out = {**facts, "dt_s": dt, "U_all_v": u_all, "U_win_v": None}
     worst = max(receivers, key=lambda r: u_all[r["node"]] / r["margin_v"])
-    peak = {a: max(range(len(h[a][worst["node"]])), key=h[a][worst["node"]].__getitem__) * dt for a in aggs}
+    peak = {a: int(np.argmax(h[a][worst["node"]])) * dt for a in aggs}
     offsets = {a: lag[a] - peak[a] for a in aggs}
     base = min(offsets.values())
     out["offsets_all_s"] = {a: offsets[a] - base for a in aggs}
@@ -3403,38 +3491,41 @@ def _screen_values(case, spef, slews, h, dt, lag, root, facts):
         return out
     spans, period = found
     n = int(round(period / dt))
+
+    def positive(series):
+        series = np.maximum(series, 0.0)
+        return series[:n] if len(series) >= n else np.concatenate([series, np.full(n - len(series), series[-1])])
     totals, out["U_win_v"] = {}, {}
     for node in nodes:
-        total, older = [0.0] * n, 0.0
+        total, older = np.zeros(n), 0.0
         for a in aggs:
-            positive = [max(v, 0.0) for v in h[a][node]]
-            positive = positive[:n] if len(positive) >= n else positive + [positive[-1]] * (n - len(positive))
-            older += abs(h[a][node][min(n, len(h[a][node])) - 1])
-            span = spans[a]
+            series = h[a][node]
+            older += abs(float(series[min(n, len(series)) - 1]))
+            cut, span = positive(series), spans[a]
             if span is None:
-                term = [max(positive)] * n
+                term = np.full(n, cut.max())
             else:
                 low = int(math.floor(((span[0] - lag[a]) % period) / dt))
                 width = int(math.ceil((span[1] - span[0]) / dt)) + 1
-                best = _circular_window_max(positive, 0, min(width, n - 1))
-                term = [best[(i - low) % n] for i in range(n)]
-            total = [x + y for x, y in zip(total, term)]
+                term = np.roll(_sliding_window_max(cut, min(width, n - 1)), low)
+            total = total + term
         totals[node] = total
-        out["U_win_v"][node] = max(total) + older
+        out["U_win_v"][node] = float(total.max()) + older
     worst = max(receivers, key=lambda r: out["U_win_v"][r["node"]] / r["margin_v"])
     total = totals[worst["node"]]
-    index = total.index(max(total))
+    index = int(np.argmax(total))
     offsets = {}
     for a in aggs:
-        positive = [max(v, 0.0) for v in h[a][worst["node"]]][:n]
+        cut = np.maximum(h[a][worst["node"]], 0.0)[:n]
         span = spans[a]
         if span is None:
-            age = positive.index(max(positive))
+            age = int(np.argmax(cut))
         else:
             first = int(math.floor(((span[0] - lag[a]) % period) / dt))
             width = int(math.ceil((span[1] - span[0]) / dt)) + 1
-            allowed = [x for x in ((index - first - k) % n for k in range(width + 1)) if x < len(positive)] or [0]
-            age = max(allowed, key=lambda x: positive[x])
+            allowed = (index - first - np.arange(width + 1)) % n
+            allowed = allowed[allowed < len(cut)]
+            age = int(allowed[int(np.argmax(cut[allowed]))]) if len(allowed) else 0
         offsets[a] = lag[a] - age * dt
     base = min(offsets.values())
     out["offsets_win_s"] = {a: offsets[a] - base for a in aggs}
@@ -3461,6 +3552,21 @@ def screen_clears(case, screen, guards, reach):
     return all(r.get("margin_v") is not None
                and screen_value(screen, r["node"]) * scale + _screen_offset(guards, r["margin_v"]) <= r["margin_v"]
                for r in case["receivers"])
+
+
+def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
+    """(screen, cleared) of the screen tier: a case with many aggressors first runs its copies one per ngspice deck
+    (SCREEN_DECK_COPIES), which costs a fraction of the one-deck screen; where that clears the guarded limit by
+    SCREEN_SPLIT_BAND it is the screen. Otherwise the one-deck screen decides and feeds the decision tier, as before."""
+    if len(case["aggressors"]) >= SCREEN_SPLIT_COPIES:
+        quick = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split=True)
+        if not quick.get("error"):
+            widened = {key: {node: value * (1 + SCREEN_SPLIT_BAND) for node, value in quick[key].items()}
+                       for key in ("U_all_v", "U_win_v") if quick.get(key)}
+            if screen_clears(case, {**quick, **widened}, guards, reach):
+                return {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}, True
+    screen = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing)
+    return screen, screen_clears(case, screen, guards, reach)
 
 
 def _legality(case, spef, slews):
@@ -3986,9 +4092,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
         screen = None
         if guards is not None and distributed and len(case["aggressors"]) > 1:
-            screen = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
-                                         deck_dir / "screen", run, slews, timing)
-            if screen_clears(case, screen, guards, reach):
+            screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
+                                          deck_dir / "screen", run, slews, timing, guards, reach)
+            if cleared:
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
                                                     for r in case["receivers"]},
