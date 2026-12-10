@@ -1766,9 +1766,15 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             and any(tool.get("adapter") == "gls" for tool in tools.values())
             and any(row["name"] == CDC_ROW for row in complete_selection)):
         retained_cdc = qualified_first_stages(project)
-        if retained_cdc["records"] and retained_cdc.get("legacy_functional_mode"):
+        if ((retained_cdc["records"] and retained_cdc.get("legacy_functional_mode"))
+                or retained_cdc.get("report_missing")):
             # Replay the producer from its own input. The requested GLS window
             # still restores its original State and uses the normal binder.
+            # A retained PASS whose cdc.json is gone (a State taken while its
+            # run was still going, so the file only lived in that run's
+            # temporary folder) would otherwise silently withdraw the
+            # first-stage synchroniser convention and fail GLS on setup checks
+            # of flops it relieves in a whole run.
             run(project, table=table, route=route, from_name=CDC_ROW, to_name=CDC_ROW, pdk=pdk)
     replayed_aggregates = [row for row in complete_selection if from_name and to_name
         and positions[row["name"]] > positions[to_name]

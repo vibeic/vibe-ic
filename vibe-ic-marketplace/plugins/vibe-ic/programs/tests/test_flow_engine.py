@@ -471,6 +471,44 @@ def test_resume_gls_refreshes_legacy_scan_cdc_from_its_own_state(tmp_path, monke
     assert (steps / "extraction/state_out.json").read_bytes() == b"{}"
 
 
+def test_resume_gls_replays_cdc_whose_retained_report_is_gone(tmp_path, monkeypatch):
+    import flow_native_adapters
+    from gls_synchronizer_convention import CDC_ROW, qualified_first_stages
+
+    producer, cdc, extraction, gls = [command_row(name) for name in
+                                     ("routed", CDC_ROW, "extraction", "gls")]
+    rows = [producer, cdc, extraction, gls]
+    execute(tmp_path, rows)
+    steps = tmp_path / "steps"
+    for row in (producer, extraction):
+        (steps / row["name"] / "state_out.json").write_text("{}")
+    # The State was taken while its run was going: the result names a cdc.json
+    # that only lived in that run's temporary folder.
+    cdc_report = tmp_path / "native" / "cdc.json"
+    engine.write_json(steps / CDC_ROW / "result.json", {"status": "PASS", "reports": [str(cdc_report)]})
+    assert qualified_first_stages(tmp_path)["report_missing"] is True
+
+    cdc["tool"] = {"kind": "adapter", "adapter": "implemented_cdc"}
+    gls["tool"] = {"kind": "adapter", "adapter": "gls"}
+    calls = []
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: setattr(self, "state", path.name))
+
+    def adapter(project, directory, tool, route, *, state, config):
+        calls.append((tool["adapter"], state))
+        if tool["adapter"] == "implemented_cdc":
+            engine.write_json(cdc_report, {"async_input_synchronisers": {
+                "traversal_complete": True, "synchronisers": [{
+                    "stage1_cell": "first", "stage2_cells": ["second"], "declaration_sources": ["design"]}]}})
+        else:
+            assert len(qualified_first_stages(project)["records"]) == 1
+        return {"ran": True, "exit_code": 0, "metrics": {"errors": 0}, "reports": [str(cdc_report)]}
+
+    monkeypatch.setattr(flow_native_adapters, "execute", adapter)
+    assert execute(tmp_path, rows, from_name="gls", to_name="gls")["pass"] == 1
+    assert calls == [("implemented_cdc", "routed"), ("gls", "extraction")]
+
+
 def test_added_table_entry_runs_without_runner_change(tmp_path):
     report = execute(tmp_path, [command_row("existing"), command_row("new_step")])
     assert report["pass"] == 2
