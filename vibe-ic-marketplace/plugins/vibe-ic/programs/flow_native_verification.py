@@ -2215,6 +2215,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     if isinstance(values, dict) and values:
                         tb_text = native.connect_missing_functional_inputs(
                             tb_text, top, instance, signal_text, values)
+                    tb_text, row["undriven_input_connections"] = native.connect_undriven_inputs(
+                        tb_text, top, instance, signal_text)
                 if instance and (plan or generated):
                     tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
                         tb_text, top, instance, signal_text)
