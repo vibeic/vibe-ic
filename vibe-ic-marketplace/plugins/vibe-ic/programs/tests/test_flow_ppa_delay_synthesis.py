@@ -20,8 +20,9 @@ def _activity(**extra):
 def test_the_two_delay_scripts_are_both_proposed_because_neither_wins_everywhere():
     """Measured: DELAY 1 closed one datapath and was worse than the area mapping on
     another (pre-layout slow-corner setup -80.8 ns against -70.7 ns for the area
-    mapping), where DELAY 4 left -2.0 ns. Proposing only one would send half the
-    designs to the wrong script."""
+    mapping), where DELAY 4 left -2.0 ns; on a second design the area mapping
+    left -1.46 ns, DELAY 1 -1.18 ns and DELAY 4 +2.54 ns. Proposing only one
+    would send half the designs to the wrong script, and DELAY 4 goes first."""
     from flow_ppa_variants import native_candidates
     import tempfile, pathlib
     with tempfile.TemporaryDirectory() as tmp:
@@ -53,7 +54,7 @@ def test_a_setup_failure_proposes_one_delay_synthesis_trial(tmp_path):
         assert named["synthesis_delay_4"] == {"SYNTH_STRATEGY": "DELAY 4"}, level
         assert sum(name == "synthesis_delay_4" for name, _ in candidates) == 1
         names = [name for name, _ in candidates]
-        assert names.index("synthesis_delay") < names.index("synthesis_delay_4"), level
+        assert names.index("synthesis_delay_4") < names.index("synthesis_delay"), level
         assert len(candidates) <= budget
     level1 = dict(native_candidates(tmp_path, {}, resolved, level=1,
                                     activity=_activity(setup_violated=True)))
