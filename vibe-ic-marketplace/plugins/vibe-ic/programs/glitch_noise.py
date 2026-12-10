@@ -306,7 +306,8 @@ def read_liberty(path):
                    "capacitance_f": float(attrs.get("capacitance", 0)) * cap,
                    "clock": attrs.get("clock") == "true",
                    "input_voltage": attrs.get("input_voltage"),
-                   "output_voltage": attrs.get("output_voltage"), "arcs": []}
+                   "output_voltage": attrs.get("output_voltage"),
+                   "related_power": (attrs.get("related_power_pin") or "").strip('" ') or None, "arcs": []}
             for timing in (t for t in child.children if t.id == "timing"):
                 arc = {"related": _attrs(timing).get("related_pin"),
                        "type": _attrs(timing).get("timing_type", "combinational")}
@@ -1436,11 +1437,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     edge = stimulus_edge_s(libs)
     sources = 0
 
-    def source(node, value_before, value_after, at, ramp=None):
+    def source(node, value_before, value_after, at, ramp=None, rail=vdd):
         nonlocal sources
         sources += 1
         ramp = ramp or edge
-        v0, v1 = value_before * vdd, value_after * vdd
+        v0, v1 = value_before * rail, value_after * rail
         if v0 == v1 or at is None:
             return f"VS{sources} {node} 0 {v1}"
         return f"VS{sources} {node} 0 PWL(0 {v0} {at:.9g} {v0} {at + ramp:.9g} {v1})"
@@ -1457,6 +1458,15 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     def instance(name, cell_name, connections, plan, at, inst=None):
         lib, cell = _cell(libs, cell_name)
         port_order = ports[cell_name.lower()]
+
+        def rail(port):
+            """Logic-high level of an input pin: the voltage of the supply its Liberty pin is related to (an IO
+            cell's VDDIO-domain pins and PAD swing to VDDIO, not to the core supply), else the core supply."""
+            related = (cell["pins"].get(port) or {}).get("related_power")
+            if related in (None, power, ground):
+                return vdd
+            level = lib.get("supplies", {}).get(related)
+            return level if level and level > 0 else vdd
         nodes = []
         # An unconnected output of this instance that drives a top-level port (an IO pad's PAD) carries the load
         # the constraints declare on that port (set_load); without one, the netlist's ties are not applied to the
@@ -1532,7 +1542,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                     if cell["pins"].get(port, {}).get("direction") == "input":
                         value = disabled[port] if port in disabled else (
                             tied_value(spef, libs, inst, port) if tie_ok else None) or 0
-                        lines.append(source(f"{name}_{port}", 0, value, None))
+                        lines.append(source(f"{name}_{port}", 0, value, None, rail=rail(port)))
                     continue
                 if plan.get("clock") and port == plan["clock"][0]:
                     _, inactive, active = plan["clock"]
@@ -1542,11 +1552,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                                  f"VS_{name}_{port} {name}_{port} 0 PWL(0 {inactive * vdd} 0.5n {inactive * vdd} "
                                  f"{0.5e-9 + edge:.9g} {active * vdd})")
                 elif "static" in plan:
-                    lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None))
+                    lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None, rail=rail(port)))
                 elif port in plan.get("before", {}):
                     switch = 1.8e-9 if plan.get("sequential") else at
                     lines.append(source(f"{name}_{port}", plan["before"][port], plan["after"][port], switch,
-                                        None if plan.get("sequential") else ramp))
+                                        None if plan.get("sequential") else ramp, rail=rail(port)))
         lines.append(f"X{name} {' '.join(nodes)} {cell_name}")
 
     for net in wired:
