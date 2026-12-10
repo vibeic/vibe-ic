@@ -395,6 +395,14 @@ def _mode_sdc(base: str, name: str, mode: dict, source: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def signoff_sdc(config: dict):
+    """The constraints the signoff STA itself read: LibreLane's own order, signoff, then PNR, then its fallback.
+
+    An IP run sets neither explicit SDC and is timed on the fallback `base.sdc`, which
+    builds its constraints from the same config values the test-mode scenes receive."""
+    return config.get("SIGNOFF_SDC_FILE") or config.get("PNR_SDC_FILE") or config.get("FALLBACK_SDC")
+
+
 def test_mode_scenes(directory: Path, config: dict, *, project: Path | None = None) -> dict:
     """Time each documented test mode as its own scene set with LibreLane's native STA.
 
@@ -420,7 +428,7 @@ def test_mode_scenes(directory: Path, config: dict, *, project: Path | None = No
         state_in, reported = {}, {}
     corners = sorted(key.split("__corner:", 1)[1] for key in reported
                      if key.startswith("timing__setup__ws__corner:"))
-    base_path = resolved.get("SIGNOFF_SDC_FILE") or resolved.get("PNR_SDC_FILE")
+    base_path = signoff_sdc(resolved)
     if not problem and (not corners or not base_path or not Path(base_path).is_file()):
         problem = "The signoff STA left no corner population or SDC to derive the test modes from."
     names = ("functional", "scan_shift", "scan_capture")
