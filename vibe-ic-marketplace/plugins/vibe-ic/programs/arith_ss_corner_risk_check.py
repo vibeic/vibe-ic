@@ -472,6 +472,82 @@ def analyse_text(raw: str, path: str = '<rtl>',
     return out
 
 
+#: A worst-path report line that closes a cell output: fanout, cap, slew, delay,
+#: arrival, edge, pin, (library cell). Input-pin lines carry no fanout column.
+_PATH_CELL = re.compile(
+    r'^\s+\d+\s+[\d.]+\s+[\d.]+\s+(?P<delay>[\d.]+)\s+[\d.]+\s+[\^v]\s+'
+    r'(?P<pin>\S+)\s+\((?P<cell>[A-Za-z0-9_]*__(?P<kind>[a-z0-9]+)(?:_\d+)?)\)', re.M)
+_SEQUENTIAL = ('df', 'dlx', 'edf', 'sdf')
+_BUFFERS = ('buf', 'clkbuf', 'dly', 'clkdly')
+_MAJORITY = ('maj',)
+
+
+def analyse_worst_path(report: str, path: str = '<report>') -> List[Finding]:
+    """MEASURE the structure of the first (worst) path in an OpenSTA report.
+
+    This is the measuring half of the advisory above: the same defect the RTL
+    scan predicts, read off the path that actually missed the corner. The data
+    path is the part after the launching flop's clock-to-Q and before
+    `data arrival time`; the clock path is not counted. Delay is attributed to
+    three kinds of cell: majority gates (a carry chain), buffers (a fanout or
+    wire ladder) and other logic, and a row is written for the kind that holds
+    the largest share. It adds no threshold, passes nothing and fails nothing:
+    the row is MED, measured, and `strict_failing_rows` only counts HIGH.
+    """
+    start = report.find('Startpoint')
+    if start < 0:
+        return []
+    end = report.find('data arrival time', start)
+    seg = report[start:end if end > 0 else len(report)]
+    cells = [(m.group('pin'), m.group('kind'), float(m.group('delay')))
+             for m in _PATH_CELL.finditer(seg)]
+    launch = next((i for i, (pin, kind, _) in enumerate(cells)
+                   if kind.startswith(_SEQUENTIAL) and pin.endswith('/Q')), None)
+    if launch is None:
+        return []
+    data = cells[launch + 1:]
+    if not data:
+        return []
+    total = sum(d for _, _, d in data)
+    if total <= 0:
+        return []
+    share = {'majority': 0.0, 'buffer': 0.0, 'logic': 0.0}
+    longest = run = 0
+    for _, kind, delay in data:
+        if kind.startswith(_MAJORITY):
+            share['majority'] += delay
+            run += 1
+            longest = max(longest, run)
+            continue
+        run = 0
+        share['buffer' if kind.startswith(_BUFFERS) else 'logic'] += delay
+    share = {k: v / total for k, v in share.items()}
+    dominant = max(share, key=share.get)
+    startpoint = re.match(r'Startpoint:\s*(\S+)', seg)
+    basis = 'worst-path report (measured by static timing analysis)'
+    common = (f'{share["majority"]:.0%} majority-gate, {share["buffer"]:.0%} buffer, '
+              f'{share["logic"]:.0%} other logic of {total:.2f} ns of data-path cell delay; '
+              f'longest majority run {longest}')
+    if dominant == 'majority':
+        return [Finding(path, 0, 'INFO', 'worst-path-majority-chain',
+                        startpoint.group(1) if startpoint else '?', 'MED', longest, longest,
+                        'MEASURED on the worst path: a word-long majority-gate chain, i.e. a '
+                        f'ripple carry, dominates ({common}). Author that add as a prefix or '
+                        'carry-select add (spec-to-rtl, slow-corner rewrite 3); a bare `+` is '
+                        'rebuilt as a ripple by the area mapping.',
+                        measured=True, basis=basis)]
+    if dominant == 'buffer':
+        return [Finding(path, 0, 'INFO', 'worst-path-buffer-ladder',
+                        startpoint.group(1) if startpoint else '?', 'MED', 0, 0,
+                        'MEASURED on the worst path: buffers dominate, a fanout or wire ladder '
+                        f'({common}). Look for a step-counter-indexed read or table feeding '
+                        'the datapath (spec-to-rtl, slow-corner rewrite 4): hold the window as '
+                        'a shift register with fixed taps and look the table up one step ahead.',
+                        measured=True, basis=basis)]
+    return []
+
+
+
 def lint_file(path: Path, warn_w: int, high_w: int,
               suppressed: List['Suppression'] | None = None) -> List[Finding]:
     return analyse_text(path.read_text(errors='replace'), str(path),
@@ -522,10 +598,13 @@ def main(argv: List[str] | None = None) -> int:
                          'PREDICTED row never sets rc=1 — see '
                          'strict_failing_rows; default: advisory, exit 0)')
     ap.add_argument('--json', help='Write findings as JSON')
+    ap.add_argument('--timing-report', action='append', default=[],
+                    help='OpenSTA max-path report (e.g. a failing corner\'s max.rpt): add a '
+                         'MEASURED row naming what the worst path is made of')
     args = ap.parse_args(argv)
 
     files = collect_rtl_files(args.paths, args.rtl_dir)
-    if not files:
+    if not files and not args.timing_report:
         print('arith_ss_corner_risk_check: no RTL files found', file=sys.stderr)
         return 2
 
@@ -539,6 +618,9 @@ def main(argv: List[str] | None = None) -> int:
             print(f'arith_ss_corner_risk_check: parse error in {f}: {e}',
                   file=sys.stderr)
             return 2
+
+    for report in args.timing_report:
+        findings += analyse_worst_path(Path(report).read_text(errors='replace'), report)
 
     high = [f for f in findings if f.risk == 'HIGH']
     med = [f for f in findings if f.risk == 'MED']

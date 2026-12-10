@@ -3471,6 +3471,22 @@ the worst path moves to the step-counter decode that feeds the datapath:
    ripple and the sign-off corner still did not close, while total negative
    slack and slew violations got worse.
 
+   **WRITE THE STRUCTURE EXPLICITLY, AS BIT-LEVEL LOGIC -- IT ALSO KEEPS THE
+   EQUIVALENCE ROW FROM STALLING.** A compressor tree and a prefix adder written
+   as a function of bitwise operations and shifts (no `+` inside them) is what
+   the synthesiser keeps. A flat multi-operand `+` handed to the tool is
+   restructured by it, and the RTL-to-netlist equivalence proof then has to
+   compare two unrelated adder structures in one partition: measured on one
+   design, the flat form left one SAT partition of eight million variables
+   running for more than five hours with no verdict, and the explicit form of
+   the same function proved every partition in 13 to 24 minutes. Keep the
+   functions loop-free (vector expressions with shifts): a loop-bodied function
+   made the simulation row about fifty times slower, again measured.
+   A bare `+` is rebuilt as a ripple by the area mapping even when written as a
+   prefix tree with no redundancy (a Brent-Kung tree was rebuilt as a
+   majority-gate chain, a Kogge-Stone tree was kept); use a prefix tree with
+   redundancy for every 32-bit add on the path.
+
 4. **TAKE THE STEP-COUNTER-INDEXED READS OFF THE PATH.** Once the adds are
    fast, the worst path moves to the control. A storage window read through an
    index that changes every cycle (`w[(i+k)&15]`, a register file addressed by
@@ -3506,6 +3522,11 @@ authored version and the rewrite from IDENTICAL stimulus and compare every
 observable output EVERY CYCLE, and count the command-to-done latency in BOTH —
 then break one deliberately and confirm the comparison goes red. A comparison
 that has never failed has not been shown to be a comparison.
+
+**After a routed run has missed the corner**, `arith_ss_corner_risk_check
+--timing-report <worst-path report>` names what the worst path is made of (a
+majority-gate chain, or a buffer ladder) and sends you to rewrite 3 or 4; its
+row is MEASURED and is advice, not a verdict.
 
 **The flow already tells you where to look.** `arith_ss_corner_risk_check` names
 every full-width single-cycle chain it can see, with the symbol the sum feeds,

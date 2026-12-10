@@ -237,9 +237,14 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
             and activity.get("setup_violated") is True
             and not str(resolved.get("SYNTH_STRATEGY") or "").startswith("DELAY")):
         # An area mapping may rebuild a wide authored prefix adder as a
-        # word-long majority-gate ripple. Trial the delay mapping once; the
-        # original setup limit and native adoption still decide.
+        # word-long majority-gate ripple. Trial the delay mappings; the
+        # original setup limit and native adoption still decide. Measured on
+        # two datapaths, no one delay script wins: DELAY 1 closed the first
+        # and was worse than the area mapping on the second, where DELAY 4
+        # (the buffered, &nf-based script) removed almost all of its pre-layout
+        # violation. So both are proposed, DELAY 1 first.
         proposals.insert(1, ("synthesis_delay", {"SYNTH_STRATEGY": "DELAY 1"}))
+        proposals.insert(2, ("synthesis_delay_4", {"SYNTH_STRATEGY": "DELAY 4"}))
     if level == 2:
         # Port the old proposer without Candidate identities, digests or receipts.
         # The axes are bounded native settings, so the complete grid is small.

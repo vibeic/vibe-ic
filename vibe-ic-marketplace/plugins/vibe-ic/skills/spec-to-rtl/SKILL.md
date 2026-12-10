@@ -728,6 +728,22 @@ step-counter decode that feeds the datapath.
    negative slack and slew violations got WORSE. Author the structure; do not
    expect a map to author it for you.
 
+   **WRITE THE STRUCTURE EXPLICITLY, AS BIT-LEVEL LOGIC -- IT ALSO KEEPS THE
+   EQUIVALENCE ROW FROM STALLING.** A compressor tree and a prefix adder written
+   as a function of bitwise operations and shifts (no `+` inside them) is what
+   the synthesiser keeps. A flat multi-operand `+` handed to the tool is
+   restructured by it, and the RTL-to-netlist equivalence proof then has to
+   compare two unrelated adder structures in one partition: measured on one
+   design, the flat form left one SAT partition of eight million variables
+   running for more than five hours with no verdict, and the explicit form of
+   the same function proved every partition in 13 to 24 minutes. Keep the
+   functions loop-free (vector expressions with shifts): a loop-bodied function
+   made the simulation row about fifty times slower, again measured.
+   A bare `+` is rebuilt as a ripple by the area mapping even when written as a
+   prefix tree with no redundancy (a Brent-Kung tree was rebuilt as a
+   majority-gate chain, a Kogge-Stone tree was kept); use a prefix tree with
+   redundancy for every 32-bit add on the path.
+
 4. **TAKE THE STEP-COUNTER-INDEXED READS OFF THE PATH.** Once the adds are
    fast, the worst path moves to the control. A storage window read through an
    index that changes every cycle (`w[(i+k)&15]`, a register file addressed by
@@ -778,4 +794,7 @@ to stand here were removed deliberately (vibe-ic#2178): a blind author quoted
 one of them back, which makes the text a hint sheet for one design rather than
 craft that transfers. `arith_ss_corner_risk_check` names the chains in YOUR
 RTL, and `gate_directed_rtl_repair` routes them here as
-`slow-corner-wide-arithmetic`.
+`slow-corner-wide-arithmetic`. After a routed run has missed the corner,
+`arith_ss_corner_risk_check --timing-report <worst-path report>` names what the
+worst path is actually made of (a majority-gate chain, or a buffer ladder) and
+sends you to rewrite 3 or 4; its row is MEASURED and is advice, not a verdict.

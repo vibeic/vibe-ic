@@ -103,3 +103,18 @@ def test_the_section_stays_chip_agnostic_and_number_free():
         for token in FORBIDDEN_DESIGN_TOKENS:
             assert token not in low, f"{name}: names {token!r} (vibe-ic#2178)"
         assert not re.search(r"-\d+\.\d+ ns", low), name
+
+
+def test_explicit_structure_and_the_equivalence_cost_are_taught():
+    for name, (path, heading) in SITES.items():
+        low = " ".join(_section(path, heading).lower().split())
+        assert "write the structure explicitly, as bit-level logic" in low, name
+        assert "equivalence" in low and "more than five hours" in low, name
+        assert "loop-free" in low, name
+        assert "redundancy" in low, name
+
+
+def test_the_measuring_program_is_named():
+    for name, (path, heading) in SITES.items():
+        body = " ".join(_section(path, heading).split())
+        assert "--timing-report" in body, name
