@@ -1517,8 +1517,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 nodes.append(f"{name}_{port}")
                 if port not in cell["pins"] and port in lib.get("supplies", {}):
                     # A rail of the cell's own Liberty voltage map that the folding left (an IO cell's
-                    # VDDIO, VDDA, VSSIO...): its declared level, constant.
-                    lines.append(f"VR_{name}_{port} {name}_{port} 0 {lib['supplies'][port]}")
+                    # VDDIO, VDDA, VSSIO...): its declared level, reached by a 1 ns power-up ramp from 0. A
+                    # DC start at full rail leaves the cell's level shifters without an operating point:
+                    # ngspice failed DC and source stepping and the transient ran for tens of minutes.
+                    level = lib["supplies"][port]
+                    lines.append(f"VR_{name}_{port} {name}_{port} 0 " + (f"PWL(0 0 1n {level})" if level else "0"))
                     continue
                 if port not in cell["pins"] and inst and (held := tied_value(spef, libs, inst, port)) is not None:
                     # A pin the Liberty reader does not parse (a bus such as an IO cell's DM[2:0]) that the

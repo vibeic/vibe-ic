@@ -279,7 +279,7 @@ def test_a_rail_the_folding_left_is_held_at_the_cells_own_liberty_level(tmp_path
     libs[0]["supplies"] = {**libs[0].get("supplies", {}), "VIO": 5.5}
     ports = {"inv": ["A", "Y", "VDD", "VSS", "VIO"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
     deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
-    assert any(r.startswith("VR_vdrv_VIO vdrv_VIO 0 5.5") for r in deck.splitlines())
+    assert any(r.startswith("VR_vdrv_VIO vdrv_VIO 0 PWL(0 0 1n 5.5)") for r in deck.splitlines())
 
 
 def test_a_pin_the_liberty_reader_skips_is_held_at_its_netlist_tie(tmp_path, monkeypatch):
