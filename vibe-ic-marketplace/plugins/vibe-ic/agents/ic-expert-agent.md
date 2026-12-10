@@ -3422,12 +3422,13 @@ slow corner, so two in series is a miss that no amount of buffering recovers. It
 will not show up at the typical corner, and it will not show up until post-route
 STA on a design whose route converged, whose DRC was 0 and whose LVS matched.
 
-**What to do** — three rewrites recover it, all equivalence-preserving, none
+**What to do** — four rewrites recover it, all equivalence-preserving, none
 touching the spec. The first two reduce the NUMBER of carry-propagate adds on
 the path; the third is about the one that is left, and a front-door run that
 applied only the first two was measured still VIOLATING its sign-off corner,
 with a single full-width ripple carry as the dominant term of its worst path
-(vibe-ic#2228):
+(vibe-ic#2228); the fourth is about the control, because once the adds are fast
+the worst path moves to the step-counter decode that feeds the datapath:
 
 1. **CARRY-SAVE the multi-operand sum.** `a + b + c + d + e` is not four adds.
    Reduce with 3:2 compressors (a full-adder row) — `s = a^b^c`,
@@ -3470,7 +3471,25 @@ with a single full-width ripple carry as the dominant term of its worst path
    ripple and the sign-off corner still did not close, while total negative
    slack and slew violations got worse.
 
-**The cycle count is the thing you must not quietly move.** All three rewrites
+4. **TAKE THE STEP-COUNTER-INDEXED READS OFF THE PATH.** Once the adds are
+   fast, the worst path moves to the control. A storage window read through an
+   index that changes every cycle (`w[(i+k)&15]`, a register file addressed by
+   the step counter) and a constant table addressed by the step counter are
+   wide multiplexers whose select lines each fan out to hundreds of loads. At
+   the slow corner the buffer ladders that distribute those selects can be most
+   of the worst path's delay (a measured path, after the adders were fixed, was
+   more than three quarters buffers), and a resizer cannot shorten a ladder the
+   netlist asks for. Two retiming rewrites remove it and, like rewrite 2, add
+   registers and not cycles: (a) hold the window as a SHIFT REGISTER -- every
+   word moves one place per cycle, the taps are fixed bit positions and the
+   next word enters at one end -- so no read has an index; (b) look the table
+   value up ONE STEP AHEAD and register it already summed with the word it will
+   meet (`next_word + next_constant`), so the step-counter decode sits behind a
+   register instead of in series with the round arithmetic. In the worst-path
+   listing this shows as a path that starts at the step counter and runs a long
+   line of `buf_*` cells before its first logic gate.
+
+**The cycle count is the thing you must not quietly move.** All four rewrites
 above keep it exactly. Before considering any rewrite that does move it, read what the
 input actually constrains — and read the whole document, because the layer that
 NARRATES a cycle count is often the same layer that declines to constrain it.
