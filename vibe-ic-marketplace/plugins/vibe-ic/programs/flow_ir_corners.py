@@ -158,8 +158,79 @@ def droop_timing_coverage(rows, lowest_characterized, slow_corners, pad, scaling
     return findings
 
 
-def every_corner(step, report_class, state_in, kwargs, pad_supply=None):
-    """Run one native step at every supply-analysis corner (see supply_analysis_corners) on the same State."""
+#: PSM takes the supply voltage of a ground net from the power nets of its domain, and a
+#: multi-net process has already set those by analysing them first. A ground net solved
+#: alone gets the same voltages here, from the library voltage the native script uses,
+#: before its own `analyze_power_grid` runs (otherwise PSM-0079).
+POWER_NET_VOLTAGES_TCL = """\
+if {[info exists ::env(VIBEIC_PSM_POWER_NETS)] && $::env(VIBEIC_PSM_POWER_NETS) ne ""} {
+    rename analyze_power_grid vibeic_native_analyze_power_grid
+    proc analyze_power_grid {args} {
+        foreach net $::env(VIBEIC_PSM_POWER_NETS) {
+            set_pdnsim_net_voltage -net $net -voltage $::env(LIB_VOLTAGE)
+        }
+        uplevel 1 [list vibeic_native_analyze_power_grid {*}$args]
+    }
+}
+"""
+
+
+class NetIRDropReport(IRDropReport):
+    """The native IR script, with the power-net voltages set before a ground net is solved alone."""
+
+    def get_script_path(self):
+        wrapper = Path(self.step_dir) / "irdrop_net.tcl"
+        wrapper.write_text("source $::env(_TCL_ENV_IN)\n" + POWER_NET_VOLTAGES_TCL
+                           + f"source {IRDropReport.get_script_path(self)}\n")
+        return str(wrapper)
+
+
+def analysis_nets(config):
+    """The power and ground nets a native PSM step analyses, in the order its script runs them."""
+    nets = []
+    for supply in ("VDD", "GND"):
+        configured = config.get(f"{supply}_NETS")
+        configured = [config.get(f"{supply}_PIN")] if configured is None else configured
+        nets.append([net for net in configured if net])
+    return nets
+
+
+def merge_net_metrics(parts):
+    """One corner's metrics from its per-net native runs, as one multi-net run reports them.
+
+    Per-net OpenROAD metrics never collide. A net-less ``design_powergrid__*``
+    aggregate is whatever the last analysed net wrote, as in one process. The
+    LibreLane ``ir__*`` summary follows ``IRDropReport.metrics_from_report``:
+    the first net's worst voltage, the worst drop over the nets, the net count.
+    Warning and error counts add up."""
+    merged = {}
+    for metrics in parts:
+        for key, value in metrics.items():
+            if key not in merged or key.startswith("design_powergrid__"):
+                merged[key] = value
+            elif key in ("ir__drop__avg", "ir__drop__worst"):
+                merged[key] = max(merged[key], value)
+            elif key == "ir__analysed_net__count" or key.startswith(("flow__warnings__", "flow__errors__")):
+                merged[key] = merged[key] + value
+            elif key != "ir__voltage__worst":
+                merged[key] = value
+    return merged
+
+
+def merge_ir_nets(parts, destination, corner, nets):
+    reports = [directory / "irdrop.rpt" for _, directory, _ in parts]
+    if all(report.is_file() for report in reports):
+        (destination / "irdrop.rpt").write_text("".join(report.read_text() for report in reports))
+    return merge_net_metrics([metrics for metrics, _, _ in parts])
+
+
+def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_nets=None):
+    """Run one native step at every supply-analysis corner (see supply_analysis_corners) on the same State.
+
+    With ``merge_nets``, each power and ground net is solved in its own native
+    process (``<corner>/net_<net>``) and ``merge_nets`` combines them. PSM keeps
+    every solved grid until the process ends, so one process per net bounds the
+    peak memory to the largest single net instead of the sum."""
     from timing_corner_coverage import supply_analysis_corners
     corners = supply_analysis_corners(step.config)
     if not corners:
@@ -192,23 +263,46 @@ def every_corner(step, report_class, state_in, kwargs, pad_supply=None):
                 source.write_text("".join(f"{x},{y},{size},{potential}\n" for x, y, size in boxes))
                 sources[net] = str(source)
             config = config.copy(VSRC_LOC_FILES=sources)
-        emitted = {}
-
-        class Observed(report_class):
-            def run(self, *args, **kwargs):
-                views, updates = super().run(*args, **kwargs)
-                emitted.update(updates)
-                return views, updates
-
-        native = Observed(config, state_in)
-        working_directory = Path.cwd()
-        try:
-            os.chdir(destination)
-            native.start(toolbox=step.toolbox, step_dir=str(destination), **kwargs)
-        finally:
-            os.chdir(working_directory)
+        powers, grounds_analysed = analysis_nets(config)
+        nets = powers + grounds_analysed
+        if merge_nets is not None and len(nets) > 1:
+            parts = []
+            for net in nets:
+                directory = destination / f"net_{net}"
+                directory.mkdir(parents=True, exist_ok=True)
+                sources = config.get("VSRC_LOC_FILES") or {}
+                single = config.copy(VDD_NETS=[net] if net in powers else [],
+                                     GND_NETS=[net] if net in grounds_analysed else [],
+                                     VSRC_LOC_FILES={net: sources[net]} if net in sources else None)
+                alone = kwargs
+                if net in grounds_analysed and powers:
+                    alone = {**kwargs, "env": {**kwargs.get("env", {}), "VIBEIC_PSM_POWER_NETS": " ".join(powers)}}
+                parts.append(_run_native(step, report_class, single, state_in, alone, directory))
+            emitted = merge_nets(parts, destination, corner, nets)
+        else:
+            emitted = _run_native(step, report_class, config, state_in, kwargs, destination)[0]
         rows[corner] = {"voltage": voltage, "metrics": emitted, "directory": destination}
     return rows
+
+
+def _run_native(step, report_class, config, state_in, kwargs, destination):
+    emitted, extras = {}, {}
+
+    class Observed(report_class):
+        def run(self, *args, **kwargs):
+            views, updates = super().run(*args, **kwargs)
+            emitted.update(updates)
+            extras.update(getattr(self, "net_merge_inputs", {}))
+            return views, updates
+
+    native = Observed(config, state_in)
+    working_directory = Path.cwd()
+    try:
+        os.chdir(destination)
+        native.start(toolbox=step.toolbox, step_dir=str(destination), **kwargs)
+    finally:
+        os.chdir(working_directory)
+    return emitted, destination, extras
 
 
 @Step.factory.register()
@@ -216,11 +310,13 @@ class IRDropCorners(IRDropReport):
     id = "VibeIC.IRDropCorners"
     name = "IR drop at every STA corner"
     long_name = name
-    report_class = IRDropReport
+    report_class = NetIRDropReport
+    merge_nets = staticmethod(merge_ir_nets)
 
     def run(self, state_in, **kwargs):
         summaries, metrics = {}, {}
-        for corner, row in every_corner(self, self.report_class, state_in, kwargs).items():
+        for corner, row in every_corner(self, self.report_class, state_in, kwargs,
+                                        merge_nets=self.merge_nets).items():
             emitted = row["metrics"]
             if "ir__drop__worst" not in emitted:
                 raise StepException(f"NOT_MEASURED: native IR report has no worst drop for {corner}")
