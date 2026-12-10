@@ -106,7 +106,7 @@ def qualified_first_stages(project: Path) -> Dict[str, object]:
     report = next((p for p in reports if p.is_file()), None)
     if report is None:
         return {"records": [], "reason": f"{CDC_ROW} cdc.json is not available",
-                "cdc_result": str(result_path)}
+                "cdc_result": str(result_path), "report_missing": True}
     try:
         document = json.loads(report.read_text(), object_pairs_hook=_unique_members)
         section = document.get("async_input_synchronisers") if isinstance(document, dict) else None
