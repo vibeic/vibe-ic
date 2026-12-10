@@ -52,6 +52,10 @@ the adoption history).
 A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
 merge) cannot loop: request_for_reentry writes the same rank-1 request the baseline would make, and the next run
 that starts at the producer applies it.
+A victim standard B leaves inside its guard band (reason distributed_guard_band; not a FAIL, no PASS
+either) is repaired the same way: upsizing a holder only adds margin, and the next measurement decides it. It is
+listed at zero excess; it counts as improved when it leaves the guard-band list and every other case of it is
+no worse. No margin, guard band or row verdict changes.
 No acceptance limit changes. Each pass is recorded in
 ``reports/glitch_repair/ledger.json`` with its native report beside it.
 """
@@ -108,9 +112,17 @@ def begin(project: Path, window: list[str]) -> None:
         (project / glitch_deck_cache.CACHE_REL).mkdir(parents=True, exist_ok=True)
 
 
+def guard_band(report: dict) -> dict:
+    """{net: margin basis} of the cases standard B left inside its guard band: not a FAIL, but no PASS either."""
+    return {case["net"]: case.get("margin_basis")
+            for corner in (report.get("corners") or {}).values()
+            for case in corner.get("guard_band_list") or []}
+
+
 def excess(report: dict) -> dict:
-    """{victim net: worst simulated level minus its margin (V)} over every corner's FAIL."""
-    out: dict = {}
+    """{victim net: worst simulated level minus its margin (V)} over every corner's FAIL. A guard-band
+    victim is listed at 0.0 so the loop upsizes it like a failing one; a FAIL keeps its own excess."""
+    out: dict = {net: 0.0 for net in guard_band(report)}
     for corner in (report.get("corners") or {}).values():
         for case in corner.get("violation_list") or []:
             simulated, margin = case.get("simulated_v"), case.get("margin_v")
@@ -144,7 +156,7 @@ def unrepairable(report: dict) -> dict:
     """{net: margin basis} of failing victims whose margin is not one the repair may chase."""
     return {case["net"]: case.get("margin_basis")
             for corner in (report.get("corners") or {}).values()
-            for case in corner.get("violation_list") or []
+            for case in [*(corner.get("violation_list") or []), *(corner.get("guard_band_list") or [])]
             if case.get("margin_basis") not in REPAIRABLE_MARGINS}
 
 
@@ -176,6 +188,7 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
             "excess_v": excess(report),
+            "guard_band": sorted(guard_band(report)),
             "unproven": sorted(unproven(report)[0]),
             "unproven_complete": unproven(report)[1],
             "unrepairable": unrepairable(report),
@@ -216,7 +229,7 @@ def _aggressors(report):
     coupling = {}
     parsed = {}
     for corner in _read(report)["corners"].values():
-        failing = {case["net"] for case in corner.get("violation_list", [])}
+        failing = {case["net"] for case in [*corner.get("violation_list", []), *corner.get("guard_band_list", [])]}
         if not failing or not corner.get("spef"):
             continue
         path = corner["spef"]
@@ -239,8 +252,8 @@ def _improved(base: dict, now: dict) -> list[str]:
     # gave it a verdict (not unresolved): leaving FAIL for "unresolved" proves nothing.
     return sorted(net for net, value in base["excess_v"].items()
                   if now["excess_v"].get(net, value) < value
-                  or (net not in now["excess_v"] and now["unproven_complete"]
-                      and net not in now["unproven"]))
+                  or (net not in now["excess_v"] and net not in now["unproven"]
+                      and (now["unproven_complete"] or net in base.get("guard_band", ()))))
 
 
 def _main_order(ledger):
@@ -347,7 +360,7 @@ def _explain(project: Path, results: dict, text: str) -> None:
 def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
     sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
-    failed are written as the same rank-1 request its baseline would make; a later run that starts at the
+    failed (or left in its guard band) are written as the same rank-1 request its baseline would make; a later run that starts at the
     producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
     a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
     project = Path(project)

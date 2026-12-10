@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
 import glitch_repair_loop as loop
+import glitch_noise as glitch
 
 PLUGIN = Path(__file__).resolve().parents[1] / "librelane_plugins" / "librelane_plugin_vibeic"
 ROWS = [loop.PRODUCER, "routed_candidate_physical_checks", loop.CHECK]
@@ -476,3 +477,74 @@ def test_engine_run_of_the_check_alone_writes_the_request_and_says_so(tmp_path, 
     assert request(tmp_path) == {"victims": {"_0903_": 1}}
     detail = json.loads((tmp_path / "steps" / loop.CHECK / "result.json").read_text())["detail"]
     assert "re-enter from post_route_timing_repair" in detail and summary["run"] == 1
+
+
+# ------------------------------------------------------- guard-band victims
+def with_guard_band(project, nets, *, unresolved_count=0, basis="liberty"):
+    path = project / "native_tmp" / loop.CHECK / "vibeic_glitchnoise" / "glitch_noise.json"
+    data = json.loads(path.read_text())
+    corner = data["corners"]["c"]
+    corner["guard_band_list"] = [{"net": net, "state": "high", "margin_v": 0.39, "margin_basis": basis} for net in nets]
+    corner["not_measured"] = unresolved_count
+    path.write_text(json.dumps(data))
+
+
+def test_summary_lists_every_guard_band_case_beyond_the_capped_unresolved_list():
+    def case(net, reason):
+        return {"net": net, "state": "high", "scope": "core", "driver": "d", "peak_v": 0.5, "bound_v": 1.9,
+                "margin_v": 0.39, "margin_basis": "liberty", "verdict": "NOT_MEASURED", "reason": reason,
+                "verdict_basis": "", "holding_ohm": 1.0, "holding_basis": "", "wire_ohm": 1.0, "total_f": 1.0,
+                "aggressors": [], "receivers": []}
+    cases = [case(f"n{i}", "no_deck") for i in range(60)] + [case("g1", "distributed_guard_band"),
+                                                              case("g2", "distributed_guard_band")]
+    report = glitch.summary(cases, 1.95)
+    assert len(report["unresolved_list"]) == 50
+    assert [c["net"] for c in report["guard_band_list"]] == ["g1", "g2"]
+
+
+def test_a_guard_band_victim_is_listed_at_zero_excess_and_a_fail_keeps_its_own():
+    value = loop.excess({"corners": {"a": {"violation_list": [{"net": "f", "simulated_v": 0.5, "margin_v": 0.39}],
+                                           "guard_band_list": [{"net": "g"}, {"net": "f"}]}}})
+    assert value["g"] == 0.0 and value["f"] == pytest.approx(0.11)
+
+
+def test_baseline_requests_guard_band_victims_one_rank_up_without_any_fail(tmp_path):
+    row = results(tmp_path, [])
+    with_guard_band(tmp_path, ["g1", "g2"])
+    assert loop.after_check(tmp_path, row, ROWS) is True
+    assert request(tmp_path) == {"victims": {"g1": 1, "g2": 1}}
+    assert ledger(tmp_path)["passes"][0]["decision"] == "baseline; repair the failing victims"
+
+
+def test_a_guard_band_victim_that_leaves_the_list_is_adopted_although_other_cases_stay_unresolved(tmp_path):
+    first = results(tmp_path, [])
+    with_guard_band(tmp_path, ["g1", "g2"], unresolved_count=2088)
+    loop.after_check(tmp_path, first, ROWS)
+    second = results(tmp_path, [])
+    with_guard_band(tmp_path, ["g2"], unresolved_count=2088)
+    assert loop.after_check(tmp_path, second, ROWS) is True
+    assert ledger(tmp_path)["adopted"] == 1 and "improved ['g1']" in ledger(tmp_path)["passes"][1]["decision"]
+    assert request(tmp_path) == {"victims": {"g1": 1, "g2": 2}}
+
+
+def test_a_guard_band_victim_that_becomes_a_fail_is_a_regression(tmp_path):
+    first = results(tmp_path, [])
+    with_guard_band(tmp_path, ["g1"])
+    loop.after_check(tmp_path, first, ROWS)
+    loop.after_check(tmp_path, results(tmp_path, [("g1", 1.45)]), ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert ledger(tmp_path)["passes"][1]["decision"].startswith("not adopted: victim g1")
+
+
+def test_guard_band_victims_on_an_unknown_margin_are_not_repaired(tmp_path):
+    row = results(tmp_path, [])
+    with_guard_band(tmp_path, ["g1"], basis="a margin judge() does not decide on")
+    assert loop.after_check(tmp_path, row, ROWS) is False
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+
+
+def test_the_reentry_request_includes_guard_band_victims(tmp_path):
+    row = results(tmp_path, [("f", 0.5)])
+    with_guard_band(tmp_path, ["g1"])
+    assert loop.request_for_reentry(tmp_path, {loop.CHECK: row[loop.CHECK]}, [loop.CHECK]) is True
+    assert request(tmp_path) == {"victims": {"f": 1, "g1": 1}}

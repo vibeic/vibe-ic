@@ -1093,6 +1093,10 @@ def summary(cases, voltage):
             "passed_by_simulation": sum(c["verdict"] == "PASS" and c["reason"] == "simulated" for c in core),
             "not_measured": len(unresolved), "unresolved_by_reason": reasons,
             "unresolved_list": [_brief(c) for c in unresolved[:50]],
+            # Every case standard B left inside its guard band (the unresolved list above is capped): the
+            # near-margin victims the repair loop upsizes although they did not FAIL.
+            "guard_band_list": [{k: c.get(k) for k in ("net", "state", "driver", "margin_v", "margin_basis")}
+                                for c in unresolved if c["reason"] == "distributed_guard_band"],
             "worst_simulated": None if worst is None else {
                 "net": worst["net"], "state": worst["state"], "bound_v": worst["bound_v"],
                 "simulated_receiver_v": worst["simulation"]["receiver_max_v"],
