@@ -213,3 +213,10 @@ if __name__ == "__main__":
     result = reader.read_sta_reports(args.directory, {})
     assert result["metrics"] == args.expected, result
     print(json.dumps(result, indent=2))
+
+
+def test_signoff_sdc_follows_the_order_the_native_sta_reads():
+    assert reader.signoff_sdc({"SIGNOFF_SDC_FILE": "s", "PNR_SDC_FILE": "p", "FALLBACK_SDC": "f"}) == "s"
+    assert reader.signoff_sdc({"SIGNOFF_SDC_FILE": None, "PNR_SDC_FILE": "p", "FALLBACK_SDC": "f"}) == "p"
+    assert reader.signoff_sdc({"SIGNOFF_SDC_FILE": None, "PNR_SDC_FILE": None, "FALLBACK_SDC": "f"}) == "f"
+    assert reader.signoff_sdc({}) is None
