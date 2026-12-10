@@ -275,6 +275,38 @@ def observe_clocks(trace, scope, clocks, simulation_end_s):
     return observations, window
 
 
+def _hold_declared_functional_inputs(project, benches, top, netlist_text, directory):
+    """Hold the declared functional-mode inputs the authored bench leaves unconnected.
+
+    A scan-inserted core carries scan-enable / scan-in ports the functional bench never
+    names; left floating, the scan muxes read X and the replay runs in no defined mode.
+    L20 test_mode.functional_values declares the level that selects functional mode;
+    the same declared binding the gate-level replay applies. Authored connections are kept."""
+    import sim_activity_dump
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    from sdf_gate_sim import connect_missing_functional_inputs
+
+    _, document = load_l_doc(project, "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    mode = fields.get("test_mode")
+    values = mode.get("functional_values") if isinstance(mode, dict) else None
+    if not (isinstance(values, dict) and values):
+        return [str(bench) for bench in benches], []
+    staged, held = [], []
+    for index, bench in enumerate(benches):
+        text = Path(bench).read_text()
+        instance = sim_activity_dump.dut_instance(text, top)
+        tied = connect_missing_functional_inputs(text, top, instance[1], netlist_text, values) if instance else text
+        if tied == text:
+            staged.append(str(bench))
+            continue
+        path = directory / f"activity_functional_{index}.v"
+        path.write_text(tied)
+        staged.append(str(path))
+        held.append(str(path))
+    return staged, held
+
+
 def execute(project, directory, tool, route, *, state=None, config=None):
     from flow_native_adapters import Commands, simulation_sources, testbenches
     from sdf_gate_sim import library_cell_ports, netlist_used_cells, verilog_model_closure
@@ -423,6 +455,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 files.extend(str(path) for path in emitted if path != lowered)
                 activity_benches = [str(lowered)]
                 model_reports.extend(emitted)
+        if not python_scenario:
+            activity_benches, functional_inputs = _hold_declared_functional_inputs(
+                project, activity_benches, simulation_top, simulated.read_text(), directory)
+            model_reports.extend(Path(path) for path in functional_inputs)
         clock_bindings, clocks, before_activity = [], [], None
         original_benches = list(activity_benches)
         clock_sdc, clock_rows = directory / "activity.sdc", directory / "clocks.tsv"
