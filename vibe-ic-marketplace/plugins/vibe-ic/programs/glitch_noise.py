@@ -3336,6 +3336,9 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     wave, deck_path = folder / "screen.txt", folder / "screen.sp"
     wave.unlink(missing_ok=True)
     deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
+                         # Only the columns read back are kept: ngspice otherwise holds every node of the N-copy
+                         # network for the whole transient (gigabytes on a large net), with no effect on the values.
+                         "save " + " ".join(dict.fromkeys(f"v({c})" for _, _, c in columns)) + "\n"
                          f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
                          f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
     if timing is not None:
