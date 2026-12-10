@@ -99,6 +99,26 @@ def test_unused_output_connections_do_not_mix_named_and_positional_syntax():
     assert connect_unobserved_outputs(tb, 'chip', 'dut', chip) == (tb, {})
 
 
+def test_unnamed_native_inputs_keep_a_net_for_their_sdf_interconnects():
+    from sdf_gate_sim import connect_undriven_inputs
+    tb = "module bench;\n chip dut (.data(data), .result(result)); endmodule"
+    chip = "module chip(input data, input scan_in, input [2:0] mode, output result); endmodule"
+    text, nets = connect_undriven_inputs(tb, 'chip', 'dut', chip)
+    assert nets == {'scan_in': 'flow_undriven_0', 'mode': 'flow_undriven_1'}
+    assert '.data(data)' in text and '.scan_in(flow_undriven_0)' in text
+    assert 'wire [2:0] flow_undriven_1;' in text
+    assert 'assign' not in text
+    assert connect_undriven_inputs(text, 'chip', 'dut', chip) == (text, {})
+
+
+def test_undriven_input_connections_leave_positional_and_complete_instances_alone():
+    from sdf_gate_sim import connect_undriven_inputs
+    chip = "module chip(input data, output result); endmodule"
+    for tb in ("module bench;\n chip dut (data, result); endmodule",
+               "module bench;\n chip dut (.data(data), .result(result)); endmodule"):
+        assert connect_undriven_inputs(tb, 'chip', 'dut', chip) == (tb, {})
+
+
 def test_boundary_adapters_preserve_escaped_native_port_connections():
     from sdf_gate_sim import bridge_bench_inputs, connect_unobserved_outputs
     tb = r"module bench;" + "\n" + r" chip dut (.\data (data), .\result (result)); endmodule"

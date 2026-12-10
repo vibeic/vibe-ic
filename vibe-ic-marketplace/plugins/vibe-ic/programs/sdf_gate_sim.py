@@ -2185,6 +2185,45 @@ def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
             + tb_text[instance.end(3):]), bridges
 
 
+def connect_undriven_inputs(tb_text: str, dut_module: str, dut_instance: str,
+                            netlist_text: str) -> Tuple[str, Dict[str, str]]:
+    """Keep native input nets the bench never names present for complete SDF INTERCONNECTs.
+
+    A native input the authored bench does not connect (a scan-in the functional bench
+    never drives) has no net to annotate, so Icarus cannot find the SDF INTERCONNECT
+    that starts at it. The wire is left electrically undriven, exactly as before: no
+    value is invented and no SDF record or annotation diagnostic is removed.
+    """
+    from _specrtl_common import parse_rtl_ports
+    _, ports = parse_rtl_ports(netlist_text, dut_module)
+    instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
+                     if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
+    if instance is None:
+        raise ValueError(f"No native DUT instance {dut_instance!r} for input connections.")
+    connections = instance[3]
+    if (connections.strip() and not connections.lstrip().startswith(".")) or ".*" in connections:
+        return tb_text, {}
+    declarations, nets = [], {}
+    for port in ports:
+        if port.direction != "input" or re.search(r"\.\s*\\?" + re.escape(port.name) + r"\s*\(", connections):
+            continue
+        if type(port.width) is not int or port.width < 1:
+            raise ValueError(f"The native input width is unresolved for {port.name!r}.")
+        index = len(nets)
+        wire = f"flow_undriven_{index}"
+        while re.search(r"\b" + wire + r"\b", tb_text) or wire in nets.values():
+            index += 1
+            wire = f"flow_undriven_{index}"
+        declarations.append(f"wire {f'[{port.width - 1}:0] ' if port.width > 1 else ''}{wire};")
+        connections = connections.rstrip() + (", " if connections.strip() else "") + f".{port.name}({wire})"
+        nets[port.name] = wire
+    if not nets:
+        return tb_text, nets
+    return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
+            + tb_text[instance.start():instance.start(3)] + connections
+            + tb_text[instance.end(3):]), nets
+
+
 def connect_unobserved_outputs(tb_text: str, dut_module: str, dut_instance: str,
                                netlist_text: str) -> Tuple[str, Dict[str, str]]:
     """Keep unused native output nets present for complete SDF INTERCONNECTs.
