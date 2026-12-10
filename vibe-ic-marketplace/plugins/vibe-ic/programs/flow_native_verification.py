@@ -1602,6 +1602,26 @@ def canonical_gls_sdc(directory, state, config, sdc, commands=None):
     return Path(str(output[DesignFormat.SDC]))
 
 
+def cocotb_shim_wrapper(top, ports, driver_inputs, interface, functional_values):
+    """The Verilog shell a cocotb bench drives the gate-level netlist through.
+
+    Each input the bench may drive is a reg. One the python bench never touches would stay x, so an
+    input L20 declares a functional-mode level for starts at that level; the bench may still drive it.
+    Inputs with no declared level start undriven, as they always did."""
+    declarations = []
+    for port in ports:
+        kind = ("reg" if port.name in driver_inputs else
+                {"input": "wire", "output": "wire", "inout": "tri"}[port.direction])
+        width = f"[{port.width - 1}:0] " if port.width > 1 else ""
+        visible = " /* verilator public_flat_rw */" if interface else ""
+        level = functional_values.get(port.name) if kind == "reg" and port.direction == "input" else None
+        initial = f" = {port.width}'b{level:0{port.width}b}" if level is not None else ""
+        declarations.append(f"{kind} {width}{port.name}{visible}{initial};")
+    connections = ",".join(f".{port.name}({port.name})" for port in ports)
+    return ("module flow_sdf_tb;\n" + "\n".join(declarations)
+            + f"\n{top} dut({connections});\nendmodule\n")
+
+
 def gls(project, directory, tool, commands, *, state, config, first_stage_selection=None):
     if tool.get("functional_simulator") == "verilator":
         from gls_workload import run
@@ -1880,21 +1900,13 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 return lambda: (row, reports, commands)
             shim = work / "annotation.v"
             clock_trace = work / "flow_clocks.vcd"
-            declarations = []
             from gls_workload import interface_only
             interface = compiled_simulator and interface_only(bench, {port.name for port in ports})
             supplies = set(power_up["ground_ports"] + power_up["core_supply_ports"]
                            + power_up["io_supply_ports"]) if power_up is not None else set()
             ports = [port for port in ports if port.name not in supplies]
-            for port in ports:
-                kind = ("reg" if port.name in driver_inputs else
-                        {"input": "wire", "output": "wire", "inout": "tri"}[port.direction])
-                width = f"[{port.width - 1}:0] " if port.width > 1 else ""
-                visible = " /* verilator public_flat_rw */" if interface else ""
-                declarations.append(f"{kind} {width}{port.name}{visible};")
-            connections = ",".join(f".{port.name}({port.name})" for port in ports)
-            wrapper = ("module flow_sdf_tb;\n" + "\n".join(declarations)
-                       + f"\n{top} dut({connections});\nendmodule\n")
+            wrapper = cocotb_shim_wrapper(top, ports, driver_inputs, interface,
+                                          native.declared_functional_values(project))
             try:
                 wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
                     wrapper, top, "dut", driver_inputs, signal_text)
@@ -2207,12 +2219,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     row["memory_files"] = memory_files
                 instance = native._tb_dut_instance(tb_text, top)
                 if instance:
-                    from l_doc_consumer_contract import load_l_doc, l_doc_fields
-                    _, document = load_l_doc(project, "L20")
-                    fields = l_doc_fields(document) if isinstance(document, dict) else {}
-                    mode = fields.get("test_mode")
-                    values = mode.get("functional_values") if isinstance(mode, dict) else None
-                    if isinstance(values, dict) and values:
+                    values = native.declared_functional_values(project)
+                    if values:
                         tb_text = native.connect_missing_functional_inputs(
                             tb_text, top, instance, signal_text, values)
                     tb_text, row["undriven_input_connections"] = native.connect_undriven_inputs(
