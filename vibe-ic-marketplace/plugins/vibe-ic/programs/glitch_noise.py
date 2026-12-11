@@ -2268,6 +2268,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
             text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                         t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
                                         offsets=offsets if attempt == "aligned" else None, equivalent=equivalent)
+            text = deck_includes(text, directory / "include")
         columns = watch + drivers
         if (text, end) in simulated:
             # The aligned deck is the probe deck itself (one aggressor, or no aggressor shifted):
@@ -2331,6 +2332,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                             trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                               t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal,
                                               equivalent=equivalent)
+                            trial_deck = (deck_includes(trial_deck[0], directory / "include"), *trial_deck[1:])
                             if trial_deck[0] != text:
                                 aligned_deck, shifts = trial_deck, trial_shifts
                                 continue
@@ -3953,6 +3955,125 @@ def trimmed_models(models_path, cells_text, out):
     return str(out)
 
 
+_INCLUDED = {}
+_INCLUDED_LOCK = threading.Lock()
+_NAME = re.compile(r"[A-Za-z_][\w.]*")
+_NAME_ASSIGNED = re.compile(r"([A-Za-z_][\w.]*)\s*=")
+
+
+def _included_blocks(path):
+    """The statements of a SPICE file the decks include, as (kind, name, lines, names, assigned) blocks in file order:
+    a `.subckt` with everything up to its `.ends`, a `.model`, a `.param`, or any other statement. Comments and blank
+    lines are dropped; a '+' line continues the statement before it, across comments. Parsed once per process.
+    None when the file holds a form this does not model (`.include`, `.lib`, a nested `.subckt`, a conditional)."""
+    path = Path(path)
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _INCLUDED_LOCK:
+        if key not in _INCLUDED:
+            _INCLUDED[key] = _parse_included(path.read_text(errors="replace"))
+        return _INCLUDED[key]
+
+
+def _parse_included(text):
+    statements = []
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("*"):
+            continue
+        if raw.startswith("+"):
+            if not statements:
+                return None
+            statements[-1].append(raw)
+        else:
+            statements.append([raw])
+    blocks, current = [], None
+    for statement in statements:
+        words = statement[0].split()
+        head = words[0].lower()
+        if head in (".include", ".inc", ".lib", ".endl", ".if", ".elseif", ".else", ".endif"):
+            return None
+        if current is not None:
+            if head == ".subckt":
+                return None
+            current[2].append(statement)
+            if head == ".ends":
+                blocks.append(current)
+                current = None
+        elif head == ".subckt" and len(words) > 1:
+            current = ["subckt", words[1].lower(), [statement]]
+        elif head == ".model" and len(words) > 1:
+            blocks.append(["model", words[1].lower(), [statement]])
+        elif head == ".param":
+            blocks.append(["param", None, [statement]])
+        else:
+            blocks.append(["other", None, [statement]])
+    if current is not None:
+        return None
+    out = []
+    for kind, name, body in blocks:
+        lines = [line for statement in body for line in statement]
+        out.append((kind, name, lines, {n.lower() for line in lines for n in _NAME.findall(line)},
+                    {n.lower() for line in lines for n in _NAME_ASSIGNED.findall(line)}))
+    return out
+
+
+def _reachable_text(blocks, names):
+    """The text of the `blocks` that `names` reach: a `.subckt`/`.model` the deck (or a kept block) names, a bin
+    `<model>.<n>` of a named model, a `.param` that assigns a name a kept block uses, and every other statement.
+    An unreached definition takes no part in the circuit, so every deck gives the same waveform."""
+    need, keep = set(names), set()
+    while True:
+        grew = False
+        for index, (kind, name, lines, used, assigned) in enumerate(blocks):
+            if index in keep:
+                continue
+            if kind == "param":
+                reached = bool(assigned & need)
+            elif kind == "other":
+                reached = True
+            else:
+                reached = name in need or name.split(".")[0] in need
+            if reached:
+                keep.add(index)
+                need |= used
+                grew = True
+        if not grew:
+            break
+    return "\n".join(line for index, block in enumerate(blocks) if index in keep for line in block[2]) + "\n", need
+
+
+_DECK_INCLUDES = re.compile(r"\A(\*[^\n]*\n)\.include (\S+)\n\.include (\S+)\n")
+
+
+def deck_includes(text, directory):
+    """`text` (a deck from deck(): title, the model file, the cell file) with the two `.include` files cut to what
+    this deck's cells reach, written under `directory`. ngspice parses every definition in an included file for
+    every process: the folded PDK cell library and the device models cost seconds per deck, the deck's few cells
+    a fraction. Same circuit, same waveform. The deck is returned as it is when a file is not one this models."""
+    found = _DECK_INCLUDES.match(text)
+    if found is None:
+        return text
+    try:
+        models, cells = _included_blocks(found[2]), _included_blocks(found[3])
+        if models is None or cells is None:
+            return text
+        rest = text[found.end():]
+        deck_names = {n.lower() for line in rest.splitlines() if not line.startswith("*") for n in _NAME.findall(line)}
+        cells_text, need = _reachable_text(cells, deck_names)
+        models_text, _ = _reachable_text(models, need)
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        files = []
+        for name, body in (("models_deck.sp", models_text), ("cells_deck.sp", cells_text)):
+            path = directory / name
+            if not path.is_file() or path.read_text() != body:
+                path.write_text(body)
+            files.append(path)
+    except OSError:
+        return text
+    return f"{found[1]}.include {files[0]}\n.include {files[1]}\n{rest}"
+
+
 def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     """Folded PDK cell subcircuits and the corner's device models (the step-30 helpers)."""
     from path_spice_tool import device_names, fold_subckts, model_file, subckt_ports
@@ -4154,6 +4275,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             finally:
                 timing["ngspice"] += time.monotonic() - began
         place_w = deck_dir / "window"
+        # The corner's reduced model file keeps the MOS bins ngspice binds to its cells (prepare_candidate_models): the
+        # same circuit in every numerics, a fraction of the parse. Where one deck does not complete on it, that case
+        # runs on the corner's full model file, as the candidate numerics always did.
+        reduced_models = Path(place) / "candidate_models.sp"
+        has_reduced_models = reduced_models.is_file()
+        deck_models = reduced_models if has_reduced_models else models_path
 
         def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None,
                    model_path=models_path):
@@ -4248,9 +4375,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                      deck_dir / "candidate", candidate_run, place, slews,
                                      timing=timing, numerics=two_stage)
 
-            reduced_models = Path(place) / "candidate_models.sp"
-            has_reduced_models = reduced_models.is_file()
-            candidate_models = reduced_models if has_reduced_models else models_path
+            candidate_models = deck_models
             if (batch_candidates and seconds is None
                     and (has_reduced_models or Path(tech_dir).parent.parent.name == "gf180mcuD")):
                 with _CandidateBatch(execute) as batch:
@@ -4275,13 +4400,18 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if judgement_shadow is not None:
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        aligned = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                deck_dir, run, place, slews, timing=timing, numerics=precision,
-                                **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
+        def original_aligned():
+            return simulate_case(case, spef, libs, cells_path, deck_models, power, ground, ports,
+                                 deck_dir, run, place, slews, timing=timing, numerics=precision,
+                                 **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
+        aligned = original_aligned()
+        if has_reduced_models and deck_models != models_path and aligned.get("error"):
+            deck_models = models_path
+            aligned = original_aligned()
         stepped = stepped_aggressors(case, spef, libs, ports)
         result = window_resolve(case, aligned,
                                 lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
-                                                               numerics=precision),
+                                                               numerics=precision, model_path=deck_models),
                                 spef, slews, waveforms=lambda period: linear_waveforms(
                                     case, spef, place_w, run, period, timing=timing),
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
@@ -4289,7 +4419,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
             result = standard_b_decision(case, aligned, result,
                                          lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
-                                                                        numerics=precision),
+                                                                        numerics=precision, model_path=deck_models),
                                          spef, slews, screen, guards)
         if distributed or not two_stage:
             if judgement_shadow is not None:
@@ -4306,7 +4436,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             return {**result, "passes": passes, "numerics": "original", "stage_seconds": timing}
         offsets = (result.get("alignment") or {}).get("offsets_s") if (
             result.get("alignment") or {}).get("mode") == "timing_window" else None
-        reference = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+        reference = simulate_case(case, spef, libs, cells_path, deck_models, power, ground, ports,
                                   deck_dir / "reference", run, place, slews,
                                   offsets=offsets, shifts=result.get("shifts"), timing=timing,
                                   numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})

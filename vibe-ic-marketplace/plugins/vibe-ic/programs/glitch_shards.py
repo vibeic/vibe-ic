@@ -14,6 +14,7 @@ uses valid range records and runs any outstanding cases in its own process.
 from __future__ import annotations
 
 import argparse
+import gc
 import gzip
 import json
 from pathlib import Path
@@ -61,8 +62,16 @@ class GlitchShards:
         _publish(self.prepared, write)
 
     def load(self):
-        with gzip.open(self.prepared, "rb") as stream:
-            return _PreparedData(stream).load()
+        # The round is millions of long-lived objects: collecting garbage while they load costs as much as
+        # reading them, and nothing here makes a cycle.
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            with gzip.open(self.prepared, "rb") as stream:
+                return _PreparedData(stream).load()
+        finally:
+            if enabled:
+                gc.enable()
 
     def _prepare_views(self, analysed, selected, settings):
         directory = self.root / "views"
@@ -180,6 +189,7 @@ class GlitchShards:
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
             raise ValueError(f"Unknown Tier 2 round: {name}")
         prepared = self.load()
+        gc.freeze()  # a range's own decks are short-lived; a full collection must not walk the whole round again
         analysed = prepared["analysed"]
         selected = json.loads((self.root / name / "cases.json").read_text())
         if not 0 <= corner < len(selected) or not 0 <= start < stop <= len(selected[corner]):
