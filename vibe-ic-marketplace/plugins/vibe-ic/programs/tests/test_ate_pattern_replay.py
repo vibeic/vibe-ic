@@ -293,3 +293,13 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
                                                    "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
                 config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
     return _json.loads(Path(out["reports"][0]).read_text())["rows"], out
+
+
+def test_replay_bench_keeps_a_net_for_an_output_that_is_no_pattern_column():
+    import sdf_gate_sim as native
+    netlist = NETLIST.replace("output y;", "output y; output scan_out;")
+    bench = R.replay_bench(HEADER, Path("events.txt"), "chip", {"clk", "a", "y", "scan_en", "scan_in"})
+    assert ".scan_out(" not in bench
+    text, sinks = native.connect_unobserved_outputs(bench, "chip", "dut", netlist)
+    assert sinks == {"scan_out": "flow_unobserved_0"}
+    assert ".scan_out(flow_unobserved_0)" in text and ".y(" in text
