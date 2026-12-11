@@ -306,7 +306,8 @@ def read_liberty(path):
                    "capacitance_f": float(attrs.get("capacitance", 0)) * cap,
                    "clock": attrs.get("clock") == "true",
                    "input_voltage": attrs.get("input_voltage"),
-                   "output_voltage": attrs.get("output_voltage"), "arcs": []}
+                   "output_voltage": attrs.get("output_voltage"),
+                   "related_power": (attrs.get("related_power_pin") or "").strip('" ') or None, "arcs": []}
             for timing in (t for t in child.children if t.id == "timing"):
                 arc = {"related": _attrs(timing).get("related_pin"),
                        "type": _attrs(timing).get("timing_type", "combinational")}
@@ -371,6 +372,25 @@ def edge_tau_s(lib, pin, direction, load_f):
     slew = lib["slew"]
     measured = max(min(fastest), 0.0) * slew["derate"] * lib["time_s"]
     return measured / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
+
+
+def liberty_ramp_s(lib, pin, direction, load_f):
+    """Full-swing ramp time of the output edge the library states at this load (the fastest arc, smallest input
+    transition), from the library's slew thresholds: what a PWL source needs to show the stated slew."""
+    key = "rise_transition" if direction == "rise" else "fall_transition"
+    fastest = [_interpolate(table["load"], table["values"][0], load_f / lib["cap_f"])
+               for arc in pin["arcs"] for table in (arc.get(key),) if table]
+    if not fastest:
+        return None
+    slew = lib["slew"]
+    return max(min(fastest), 0.0) * slew["derate"] * lib["time_s"] / (slew["upper"] - slew["lower"])
+
+
+def io_rail_cell(cell, power, ground):
+    """The cell has an input in another supply domain than the core's (an IO cell): its Liberty pins are
+    related to a rail that is neither the power nor the ground name."""
+    return any(pin.get("related_power") not in (None, power, ground)
+               for pin in cell["pins"].values() if pin.get("direction") == "input")
 
 
 def library_margin(lib, receiver_pin, state):
@@ -1142,6 +1162,8 @@ def _brief(case):
         "aggressors": len(case["aggressors"]),
         "coupling_f": sum(a["cc_f"] for a in case["aggressors"]),
         "simulated_v": (case.get("simulation") or {}).get("receiver_max_v"),
+        **({"aggressor_model": case["simulation"]["aggressor_model"]}
+           if (case.get("simulation") or {}).get("aggressor_model") else {}),
         **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {}),
         **({"standard_b": _standard_b_brief(case["standard_b"])} if case.get("standard_b") else {})}
 
@@ -1226,15 +1248,16 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     """Input levels so that `pin_name` reaches `target` (and, for a toggle, starts at the
     opposite value).  Returns {"static": {pin: v}, "before": {pin: v}, "after": {pin: v},
     "clock": (pin, inactive, active) or None} or None when the cell is not modelled.
-    `fixed` {pin: 0/1}: inputs the netlist ties to a constant; a plan never sets them otherwise."""
+    `fixed` {pin: 0/1}: inputs the netlist ties to a constant; a plan never sets them otherwise. A tied
+    input is a constant, not a degree of freedom: only the free inputs are enumerated (at most 8), and
+    the plan carries every tied input at its tie, so a cell with many tied control pins (an IO pad) is planned."""
     fixed = fixed or {}
-
-    def agrees(values):
-        return all(values.get(p, v) == v for p, v in fixed.items())
     pin = cell["pins"][pin_name]
     inputs = sorted(p for p, a in cell["pins"].items() if a["direction"] in ("input", "inout")
                     and p != pin_name)
-    if cell["state"].get("_unsupported") or len(inputs) > 8 or not pin.get("function"):
+    tied = {p: v for p, v in fixed.items() if p in inputs}
+    free_inputs = [p for p in inputs if p not in tied]
+    if cell["state"].get("_unsupported") or len(free_inputs) > 8 or not pin.get("function"):
         return None
     flops = [s for k, s in cell["state"].items() if k != "_names" and isinstance(s, dict)
              and s.get("kind") == "ff"]
@@ -1242,13 +1265,13 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
         return None
     names = cell["state"].get("_names", [[]])
     if not flops:
-        for vector in itertools.product((0, 1), repeat=len(inputs)):
-            values = dict(zip(inputs, vector))
-            if not agrees(values) or evaluate(pin["function"], values) != target:
+        for vector in itertools.product((0, 1), repeat=len(free_inputs)):
+            values = {**tied, **dict(zip(free_inputs, vector))}
+            if evaluate(pin["function"], values) != target:
                 continue
             if not toggle:
                 return {"static": values, "clock": None}
-            for flip in (p for p in inputs if p not in fixed):
+            for flip in free_inputs:
                 other = {**values, flip: 1 - values[flip]}
                 if evaluate(pin["function"], other) == 1 - target:
                     return {"before": other, "after": values, "clock": None}
@@ -1259,7 +1282,7 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     if len(clock_pins) != 1:
         return None
     clock = clock_pins[0]
-    others = [p for p in inputs if p != clock]
+    others = [p for p in free_inputs if p != clock]
     levels = {}
     for state in (0, 1):
         variables = {state_names[0]: state, **({state_names[1]: 1 - state} if len(state_names) > 1 else {})}
@@ -1267,9 +1290,7 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
         # (sky130 edfxtp: "(D&DE) | (IQ&!DE)").
         held = {state_names[0]: 1 - state, **({state_names[1]: state} if len(state_names) > 1 else {})}
         for vector in itertools.product((0, 1), repeat=len(others)):
-            values = dict(zip(others, vector))
-            if not agrees(values):
-                continue
+            values = {**{p: v for p, v in tied.items() if p != clock}, **dict(zip(others, vector))}
             if any(flop.get(k) and evaluate(flop[k], {**held, **values, clock: 0}) for k in ("clear", "preset")):
                 continue
             if evaluate(flop["next_state"], {**held, **values, clock: 0}) == state:
@@ -1415,7 +1436,7 @@ def tied_value(spef, libs, inst, port):
 
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
-         slews=None, ideal=False, offsets=None):
+         slews=None, ideal=False, offsets=None, equivalent=frozenset()):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
     of the victim and its coupling; every aggressor as its real driver cell with its wire RC
     when the cell has a PDK subcircuit and a drive plan (and not `ideal`), else as an ideal
@@ -1423,7 +1444,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     straight to the coupling capacitors, its wire left out. Measured against real drivers, an
     ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
     the construction of the linear bound, it was never below the real driver. `offsets`
-    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound)."""
+    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound). `equivalent`: aggressor
+    nets whose IO-cell driver is not instantiated but modelled at its output pin by the cell's Liberty (a PWL edge
+    at the library's output slew through its drive resistance); the net's wire RC and the victim stay as they are."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -1437,11 +1460,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     edge = stimulus_edge_s(libs)
     sources = 0
 
-    def source(node, value_before, value_after, at, ramp=None):
+    def source(node, value_before, value_after, at, ramp=None, rail=vdd):
         nonlocal sources
         sources += 1
         ramp = ramp or edge
-        v0, v1 = value_before * vdd, value_after * vdd
+        v0, v1 = value_before * rail, value_after * rail
         if v0 == v1 or at is None:
             return f"VS{sources} {node} 0 {v1}"
         return f"VS{sources} {node} 0 PWL(0 {v0} {at:.9g} {v0} {at + ramp:.9g} {v1})"
@@ -1458,6 +1481,15 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     def instance(name, cell_name, connections, plan, at, inst=None):
         lib, cell = _cell(libs, cell_name)
         port_order = ports[cell_name.lower()]
+
+        def rail(port):
+            """Logic-high level of an input pin: the voltage of the supply its Liberty pin is related to (an IO
+            cell's VDDIO-domain pins and PAD swing to VDDIO, not to the core supply), else the core supply."""
+            related = (cell["pins"].get(port) or {}).get("related_power")
+            if related in (None, power, ground):
+                return vdd
+            level = lib.get("supplies", {}).get(related)
+            return level if level and level > 0 else vdd
         nodes = []
         # An unconnected output of this instance that drives a top-level port (an IO pad's PAD) carries the load
         # the constraints declare on that port (set_load); without one, the netlist's ties are not applied to the
@@ -1516,11 +1548,24 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 nodes.append(connections[port])
             else:
                 nodes.append(f"{name}_{port}")
+                if port not in cell["pins"] and port in lib.get("supplies", {}):
+                    # A rail of the cell's own Liberty voltage map that the folding left (an IO cell's
+                    # VDDIO, VDDA, VSSIO...): its declared level, reached by a 1 ns power-up ramp from 0. A
+                    # DC start at full rail leaves the cell's level shifters without an operating point:
+                    # ngspice failed DC and source stepping and the transient ran for tens of minutes.
+                    level = lib["supplies"][port]
+                    lines.append(f"VR_{name}_{port} {name}_{port} 0 " + (f"PWL(0 0 1n {level})" if level else "0"))
+                    continue
+                if port not in cell["pins"] and inst and (held := tied_value(spef, libs, inst, port)) is not None:
+                    # A pin the Liberty reader does not parse (a bus such as an IO cell's DM[2:0]) that the
+                    # routed netlist ties: held at its tie, not left to float.
+                    lines.append(source(f"{name}_{port}", 0, held, None))
+                    continue
                 if plan is None:
                     if cell["pins"].get(port, {}).get("direction") == "input":
                         value = disabled[port] if port in disabled else (
                             tied_value(spef, libs, inst, port) if tie_ok else None) or 0
-                        lines.append(source(f"{name}_{port}", 0, value, None))
+                        lines.append(source(f"{name}_{port}", 0, value, None, rail=rail(port)))
                     continue
                 if plan.get("clock") and port == plan["clock"][0]:
                     _, inactive, active = plan["clock"]
@@ -1530,11 +1575,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                                  f"VS_{name}_{port} {name}_{port} 0 PWL(0 {inactive * vdd} 0.5n {inactive * vdd} "
                                  f"{0.5e-9 + edge:.9g} {active * vdd})")
                 elif "static" in plan:
-                    lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None))
+                    lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None, rail=rail(port)))
                 elif port in plan.get("before", {}):
                     switch = 1.8e-9 if plan.get("sequential") else at
                     lines.append(source(f"{name}_{port}", plan["before"][port], plan["after"][port], switch,
-                                        None if plan.get("sequential") else ramp))
+                                        None if plan.get("sequential") else ramp, rail=rail(port)))
         lines.append(f"X{name} {' '.join(nodes)} {cell_name}")
 
     for net in wired:
@@ -1607,7 +1652,21 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         entry = nets[agg["net"]]
         adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
-        if agg["net"] not in sourced:
+        if agg["net"] in equivalent:
+            alib, acell = _cell(libs, adrv["cell"])
+            rising = target_low  # a held-low victim is pushed by a rising aggressor
+            apin = acell["pins"][adrv["pin"]]
+            load_f = sum(cap for _, cap in entry["caps"])
+            ohm = holding_ohm(alib, apin, "high" if rising else "low")
+            ramp = liberty_ramp_s(alib, apin, "rise" if rising else "fall", load_f)
+            if ohm is None or ramp is None:
+                raise ValueError(f"{adrv['cell']}/{adrv['pin']} has no Liberty drive for a liberty_equivalent aggressor")
+            v0, v1 = (0.0, vdd) if rising else (vdd, 0.0)
+            lines.append(f"* aggressor {agg['net']}: liberty_equivalent pad driver {adrv['cell']}/{adrv['pin']}: "
+                         f"PWL edge {ramp:.6g} s through {ohm:.6g} ohm (Liberty)")
+            lines.append(f"VAE{k} aeq{k} 0 PWL(0 {v0} {at:.9g} {v0} {at + ramp:.9g} {v1})")
+            lines.append(f"RAE{k} aeq{k} {_node(adrv['node'])} {ohm:.9g}")
+        elif agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True, fixed=ties(adrv))
             if aplan is None:
@@ -1650,6 +1709,30 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     return on_stimulus_grid("\n".join(lines)), watch, drivers
 
 
+def pad_cdl_cells(cdls, spice_sources, netlist_text):
+    """SPICE text of the IO cells a netlist places whose only transistor view is a PDK CDL.
+
+    sky130's `sky130_ef_io__gpiov2_pad` subcircuit exists in sky130_ef_io.cdl and in no .spice file. Only the
+    `.SUBCKT` blocks of cells the netlist instantiates and no SPICE source defines are copied (plus the CDL-only
+    cells they instantiate), so nothing else of the CDL reaches ngspice. '' when there is none."""
+    defined = subckt_names([p for p in spice_sources if Path(p).is_file()])
+    blocks = {}
+    for path in cdls:
+        if not Path(path).is_file():
+            continue
+        text = Path(path).read_text(errors="replace")
+        for match in re.finditer(r"(?ims)^\.SUBCKT[ \t]+(\S+).*?^\.ENDS\b[^\n]*\n?", text):
+            blocks.setdefault(match.group(1).lower(), match.group(0))
+    only = {name: block for name, block in blocks.items() if name not in defined}
+
+    def uses(name, text):
+        return re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text, re.I) is not None
+    wanted = [name for name in only if uses(name, netlist_text)]
+    for name in wanted:
+        wanted += [other for other in only if other not in wanted and uses(other, only[name])]
+    return "\n".join(only[name].rstrip("\n") for name in sorted(wanted)) + ("\n" if wanted else "")
+
+
 def subckt_names(paths):
     """Lower-case subcircuit names defined in the given SPICE files."""
     names = set()
@@ -1659,8 +1742,10 @@ def subckt_names(paths):
     return names
 
 
-def _modelled(driver, libs, ports, target, *, toggle):
-    """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit."""
+def _modelled(driver, libs, ports, target, *, toggle, ties=None):
+    """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit.
+    `ties`: the netlist's constant inputs of the driver instance; the plan is looked for with them fixed, then
+    without (the deck does the same and notes a tie conflict)."""
     if not driver or not driver.get("cell"):
         return False
     _, cell = _cell(libs, driver["cell"])
@@ -1668,7 +1753,13 @@ def _modelled(driver, libs, ports, target, *, toggle):
         return False
     if ports is not None and driver["cell"].lower() not in ports:
         return False
-    return drive_plan(cell, driver["pin"], target, toggle=toggle) is not None
+    return (drive_plan(cell, driver["pin"], target, toggle=toggle, fixed=ties) is not None
+            or drive_plan(cell, driver["pin"], target, toggle=toggle) is not None)
+
+
+def _ties_of(spef, libs, driver):
+    """The netlist ties of a driver instance ({} for a port driver or an unknown cell)."""
+    return netlist_ties(spef, libs, driver) if (driver or {}).get("cell") and driver.get("inst") else {}
 
 
 def _switching(driver):
@@ -1680,7 +1771,8 @@ def stepped_aggressors(case, spef, libs, ports):
     """The aggressors deck() cannot drive by their PDK cell: it switches them as a near step."""
     target = 1 if case["state"] == "low" else 0
     return {a["net"] for a in case.get("aggressors", ())
-            if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True)}
+            if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True,
+                             ties=_ties_of(spef, libs, _switching(spef["nets"][a["net"]]["driver"])))}
 
 
 def _instance(pin):
@@ -1698,7 +1790,8 @@ def deck_gap(case, spef, libs, ports=None):
     nets = spef["nets"]
     victim = nets[case["net"]]
     if not (victim["driver"] or {}).get("declared_ohm") and not _modelled(
-            victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False):
+            victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False,
+            ties=_ties_of(spef, libs, victim["driver"])):
         drv = victim["driver"] or {}
         return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
     for sink in victim["sinks"]:
@@ -1717,7 +1810,8 @@ def deck_gap(case, spef, libs, ports=None):
             driver = _switching(entry["driver"]) if switching else entry["driver"]
             if not entry.get("complete"):
                 return f"{net} has no complete extracted SPEF block"
-            if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True):
+            if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True,
+                                           ties=_ties_of(spef, libs, driver)):
                 return f"aggressor {net} has no transistor driver or drive plan"
             pins = [*entry["sinks"]]
             if not driver.get("declared_ohm"):
@@ -2098,9 +2192,37 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate):
 
 
 
-def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
-                  stop_probe=False):
+def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd, *args,
+                  **options):
+    """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
+    convergence aids are used first, inside it), the same case once more with each such aggressor modelled at its
+    output pin by the cell's Liberty: a PWL edge at the library's output slew through its drive resistance, the
+    victim and the wire unchanged. The model choice is recorded on the result ("aggressor_model") and in the deck."""
+    result = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
+                            *args, **options)
+    if result.get("reason") != "deck_incomplete" or options.get("equivalent"):
+        return result
+    pads = frozenset(a["net"] for a in case["aggressors"]
+                     if ((spef["nets"].get(a["net"]) or {}).get("driver") or {}).get("cell")
+                     and io_rail_cell((_cell(libs, spef["nets"][a["net"]]["driver"]["cell"])[1] or {"pins": {}}),
+                                      power, ground))
+    if not pads:
+        return result
+    try:
+        second = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                Path(directory) / "liberty_equivalent", run, cwd, *args,
+                                **{**options, "equivalent": pads})
+    except ValueError as exc:  # the library states no drive for the cell: the first outcome stands
+        return {**result, "liberty_equivalent": str(exc)}
+    second["aggressor_model"] = {"model": "liberty_equivalent pad driver", "nets": sorted(pads),
+                                 "transistor_deck": result.get("error")}
+    second["passes"] = [*result.get("passes", []), *second.get("passes", [])]
+    return second
+
+
+def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
+                   slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
+                   stop_probe=False, equivalent=frozenset()):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -2145,7 +2267,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         else:
             text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                         t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
-                                        offsets=offsets if attempt == "aligned" else None)
+                                        offsets=offsets if attempt == "aligned" else None, equivalent=equivalent)
         columns = watch + drivers
         if (text, end) in simulated:
             # The aligned deck is the probe deck itself (one aggressor, or no aggressor shifted):
@@ -2207,7 +2329,8 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                             target = max(crossing.values())
                             trial_shifts = {net: hit - target for net, hit in crossing.items()}
                             trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                              t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal)
+                                              t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal,
+                                              equivalent=equivalent)
                             if trial_deck[0] != text:
                                 aligned_deck, shifts = trial_deck, trial_shifts
                                 continue
@@ -2229,6 +2352,20 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
                     began = time.monotonic()
                     deck_path.write_text(body.replace(".option method=gear",
                                                       ".option method=gear reltol=0.003 itl4=500 gminsteps=20"))
+                    if timing is not None:
+                        timing["deck_generation"] += time.monotonic() - began
+                    process = run_pass(deck_path, wave, attempt, True)
+                    if _stopped(process):
+                        return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                if not _transient_complete(process, wave) and re.search(r"(?m)^VR_", text):
+                    # A deck with an IO cell's own rails: more of ngspice's convergence aids (node shunts, gmin and
+                    # source stepping), decision tier only; no wall-clock limit is added.
+                    wave.unlink(missing_ok=True)
+                    deck_path = directory / f"{attempt}_aids.sp"
+                    began = time.monotonic()
+                    deck_path.write_text(body.replace(
+                        ".option method=gear", ".option method=gear rshunt=1e12 gmin=1e-10 gminsteps=100 srcsteps=100 "
+                                               "itl1=1000 itl4=1000"))
                     if timing is not None:
                         timing["deck_generation"] += time.monotonic() - began
                     process = run_pass(deck_path, wave, attempt, True)
