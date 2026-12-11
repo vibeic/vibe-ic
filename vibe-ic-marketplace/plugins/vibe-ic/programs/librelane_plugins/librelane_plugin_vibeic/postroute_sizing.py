@@ -37,6 +37,16 @@ class PostRouteSizing(ResizerStep):
         var for var in PostRouteRepair.config_vars if var.name in _SIZING_VARS
     ] + [
         Variable(
+            "GRT_DESIGN_REPAIR_MAX_CAP_PCT",
+            Decimal,
+            "Share of the capacitance limit the closing design-rule pass keeps "
+            "in reserve. It measures the final route before the dummy metal "
+            "fill, which adds capacitance after it; the stock post-global-route "
+            "repair keeps the same share on every net.",
+            default=10,
+            units="%",
+        ),
+        Variable(
             "VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH", bool,
             "When the routed SPEF still shows max slew after repair_design, try "
             "the smallest legal functionally-equivalent linked-Liberty master "

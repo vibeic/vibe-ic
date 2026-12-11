@@ -43,6 +43,11 @@ set rules_only [expr {[info exists ::env(VIBEIC_PRR_DESIGN_RULES_ONLY)]
     && $::env(VIBEIC_PRR_DESIGN_RULES_ONLY)}]
 if {$rules_only} {
     unset -nocomplain ::env(VIBEIC_PRR_SLEW_MARGIN_PCT) ::env(VIBEIC_PRR_CAP_MARGIN_PCT)
+    # The routed capacitance is measured before the dummy metal fill, which adds
+    # its own coupling to ground after this row: keep the share of the limit
+    # the stock post-global-route repair keeps on every net, so a net the final
+    # route leaves just under the limit does not cross it with the fill.
+    set ::env(VIBEIC_PRR_CAP_MARGIN_PCT) $::env(GRT_DESIGN_REPAIR_MAX_CAP_PCT)
 }
 
 set rd_args [list -verbose]
