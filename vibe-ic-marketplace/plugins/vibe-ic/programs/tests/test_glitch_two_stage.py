@@ -279,3 +279,66 @@ def test_a_candidate_bump_within_its_own_error_of_a_bound_goes_to_the_original_d
     clear = {**_deck(0.5), "receivers_v": {"u_r/A": 4.985}}  # 4.985 + 0.010 < 5.0: the candidate may decide
     case, stats, calls = _settle(monkeypatch, tmp_path / "b", {"candidate": clear}, ts)
     assert case["simulation"]["numerics"] == "C1"
+
+
+# ------------- the corner's reduced model file serves every numerics, not the candidate alone
+def _settle_models(monkeypatch, tmp_path, outcomes, *, reduced, two_stage=None):
+    """settle() over a prepared view: records the model file of each simulate_case call."""
+    monkeypatch.setattr(glitch, "deck_gap", lambda *a, **k: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *a, **k: set())
+    place = tmp_path / "view"
+    place.mkdir()
+    full = place / "models_used.sp"
+    full.touch()
+    if reduced:
+        (place / "candidate_models.sp").touch()
+    calls = []
+
+    def simulate_case(case, spef, libs, cells, models, power, ground, ports, directory, *args, numerics=None,
+                      offsets=None, shifts=None, timing=None, start_delay=0.0):
+        calls.append((directory.name, Path(models).name))
+        return dict(outcomes[len(calls) - 1] if isinstance(outcomes, list) else outcomes[directory.name])
+    monkeypatch.setattr(glitch, "simulate_case", simulate_case)
+    case = {"net": "v", "state": "low", "bound_v": 5.0, "margin_v": 1.0, "verdict": "NOT_MEASURED",
+            "reason": "pending", "aggressors": [],
+            "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "u_r:A", "margin_v": 1.0,
+                           "bound_v": 5.0, "state_changing_input": False}]}
+    glitch.settle([(case, ("corner", {"nets": {}}, [{"voltage": 5.0}], {}))], cell_sources=[], tech_dir="t",
+                  power="VDD", ground="VSS", folder=tmp_path / "decks", run=None, seconds=None, workers=1,
+                  two_stage=two_stage, prepared_views={"corner": (place, "c.sp", str(full), {})})
+    return case, calls
+
+
+def test_original_and_reference_decks_use_the_reduced_model_file(monkeypatch, tmp_path):
+    case, calls = _settle_models(monkeypatch, tmp_path, {"candidate": _deck(0.995), "deck_0000": _deck(0.98),
+                                                         "reference": _deck(1.002)}, reduced=True, two_stage=TS)
+    assert calls == [("candidate", "candidate_models.sp"), ("deck_0000", "candidate_models.sp"),
+                     ("reference", "candidate_models.sp")]
+    assert case["verdict"] == "FAIL" and case["simulation"]["numerics"] == "REF-B"
+
+
+def test_without_a_reduced_model_file_the_full_one_is_used(monkeypatch, tmp_path):
+    _, calls = _settle_models(monkeypatch, tmp_path, {"deck_0000": _deck(0.98)}, reduced=False)
+    assert calls == [("deck_0000", "models_used.sp")]
+
+
+def test_an_original_deck_that_fails_on_the_reduced_file_runs_once_on_the_full_one(monkeypatch, tmp_path):
+    failed = {"error": "x", "reason": "deck_incomplete", "passes": []}
+    case, calls = _settle_models(monkeypatch, tmp_path, [failed, _deck(0.98)], reduced=True)
+    assert calls == [("deck_0000", "candidate_models.sp"), ("deck_0000", "models_used.sp")]
+    assert case["verdict"] == "PASS" and case["simulation"]["receivers_level_v"] == {"u_r/A": 0.98}
+
+
+def test_the_window_deck_and_its_fallback_follow_the_model_file_of_the_aligned_deck(monkeypatch, tmp_path):
+    def window_resolve(case, aligned, replay, spef, slews, **options):
+        return replay({"a": 1e-9}, aligned["shifts"])
+    monkeypatch.setattr(glitch, "window_resolve", window_resolve)
+    failed = {"error": "x", "reason": "deck_incomplete", "passes": []}
+    outcomes = [_deck(0.98), _deck(0.9)]
+    _, calls = _settle_models(monkeypatch, tmp_path, outcomes, reduced=True)
+    assert calls == [("deck_0000", "candidate_models.sp"), ("window", "candidate_models.sp")]
+    # the aligned deck fell back to the full file: the window deck that follows stays on it
+    (tmp_path / "second").mkdir()
+    _, calls = _settle_models(monkeypatch, tmp_path / "second", [failed, _deck(0.98), _deck(0.9)], reduced=True)
+    assert calls == [("deck_0000", "candidate_models.sp"), ("deck_0000", "models_used.sp"),
+                     ("window", "models_used.sp")]
