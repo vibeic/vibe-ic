@@ -27,8 +27,12 @@ load counts before and after that routing.
 clock-net and design-rule repair plus the existing bounded drive-strength
 pass, and legalizes its edits. It reopens only nets whose cells or connectivity
 changed. Native routing, fill and extraction follow only when it edits the
-design. This closing pass applies no slew or capacitance repair margin and
-runs no timing repair. Repeat while it changes the design, for at most three
+design. This closing pass applies no slew repair margin and runs no timing
+repair. It keeps the stock capacitance share (10 %) in reserve, because the
+final extraction it reads has no dummy metal fill and the fill adds
+capacitance after it (SPM scan IC: a wire buffer at 0.197503 of a 0.2 pF limit
+read 0.201154 pF with the fill, so the row 94 fill bound failed in every
+mode). Repeat while it changes the design, for at most three
 rounds. That cap is a run budget. Final native STA and physical checks still
 judge the result against the original limits, including after the cap or a
 refused legalization.
