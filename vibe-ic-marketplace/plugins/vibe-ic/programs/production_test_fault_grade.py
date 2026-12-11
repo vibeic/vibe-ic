@@ -2298,6 +2298,49 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     return report
 
 
+def serial_whole_regrade(report, netlist, top, models, expanded, directory, **options):
+    """Grade on the whole serial program the faults serial_prefix_regrade left in the shift cone
+    (`not_graded_faults`): each is simulated on the same expanded program from time zero, stopping
+    at its first hard mismatch, with main's serial bench. A mismatch of a program replayed from
+    time zero is a mismatch of the whole tester program, so its detections are added; the fault
+    list and its denominator stay the same and no fault is counted twice. What the whole program
+    does not detect stays undetected and is now graded: `not_graded_on_serial_program` becomes 0.
+    A re-grade that does not complete leaves the report as it was."""
+    left = list(report.get("not_graded_faults") or [])
+    if not left:
+        return report
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    _, sites = fault_sites(Path(netlist).read_text(), top)
+    suffix = ("str", "stf") if report["model"] == "transition" else ("sa0", "sa1")
+    ids = {f"{sites[fault // 2]} {suffix[fault % 2]}": fault for fault in range(2 * len(sites))}
+    record = {"faults": len(left), "detected": 0}
+    try:
+        sub = grade(netlist, top, models, expanded, directory, fault_subset=sorted(ids[name] for name in left),
+                    **options)
+    except (OSError, ValueError, KeyError) as exc:
+        sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+    record["status"] = sub.get("status")
+    if sub.get("status") != "PASS":
+        record["detail"] = sub.get("detail") or "no reason recorded"
+        report["serial_whole_regrade"] = record
+        return report
+    gained = set(sub["classes"]["detected"]) & set(left)
+    record["detected"] = len(gained)
+    classes = report["classes"]
+    for name in ("undetected", "possibly_detected"):
+        classes[name] = [fault for fault in classes[name] if fault not in gained]
+    classes["detected"] = classes["detected"] + sorted(gained)
+    report.setdefault("first_detection_time_ps", {}).update(
+        {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in gained})
+    report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
+                  undetected=len(classes["undetected"]), serial_whole_regrade=record,
+                  not_graded_on_serial_program=0, not_graded_faults=[])
+    if report.get("fault_coverage_pct") is not None:
+        report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
+    return report
+
+
 def _unscreened_spans(first, last, skipped):
     for fault in range(first, last + 1):
         if fault in skipped:

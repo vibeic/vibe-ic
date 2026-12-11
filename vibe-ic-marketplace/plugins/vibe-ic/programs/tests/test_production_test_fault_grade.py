@@ -1688,6 +1688,89 @@ def test_parallel_grade_plus_serial_prefix_detects_what_the_serial_program_detec
     assert combined["not_graded_on_serial_program"] == len(combined["not_graded_faults"])
 
 
+def test_the_whole_serial_program_grades_what_the_opening_part_left_in_the_shift_cone(tmp_path):
+    serial = _grade_par(tmp_path, "serial", PAR_NETLIST, False)
+    parallel = _grade_par(tmp_path, "parallel", PAR_NETLIST, True)
+    logic = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True}}
+    missed = set(serial["classes"]["detected"]) - set(parallel["classes"]["detected"])
+    assert missed                                    # the shift path the parallel bench does not see
+    # every fault the parallel grade did not detect is left to the whole serial program
+    left = sorted(parallel["classes"]["undetected"] + parallel["classes"]["possibly_detected"])
+    parallel["not_graded_faults"], parallel["not_graded_on_serial_program"] = list(left), len(left)
+    out = grader.serial_whole_regrade(parallel, tmp_path / "parallel.v", "chip", [tmp_path / "cells.v"],
+                                      tmp_path / "parallel.json", tmp_path / "whole", jobs=4, logic=logic,
+                                      model="stuck_at")
+    assert out["serial_whole_regrade"]["status"] == "PASS" and out["serial_whole_regrade"]["faults"] == len(left)
+    assert out["serial_whole_regrade"]["detected"] == len(missed)
+    assert out["not_graded_faults"] == [] and out["not_graded_on_serial_program"] == 0
+    # the whole program detects exactly what the serial grade detects
+    assert set(out["classes"]["detected"]) == set(serial["classes"]["detected"])
+    assert out["detected"] == serial["detected"] and out["faults"] == serial["faults"]
+    graded = [fault for name in ("detected", "possibly_detected", "undetected") for fault in out["classes"][name]]
+    assert len(graded) == len(set(graded)) == serial["faults"]
+
+
+@pytest.mark.parametrize("status", ["PASS", "NOT_MEASURED", "raises"])
+def test_the_whole_program_regrade_adds_only_its_detections_and_leaves_a_failed_one_alone(tmp_path, monkeypatch, status):
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    _, sites = grader.fault_sites(PAR_NETLIST, "chip")
+    names = [f"{site} {end}" for site in sites for end in ("sa0", "sa1")]
+    ids = {name: index for index, name in enumerate(names)}
+    left = [names[3], names[5], names[8]]
+    report = {"model": "stuck_at", "faults": len(names), "fault_coverage_pct": 0.0, "detected": 1,
+              "possibly_detected": 0, "undetected": len(names) - 1,
+              "classes": {"detected": [names[0]], "possibly_detected": [],
+                          "undetected": [name for name in names if name != names[0]]},
+              "not_graded_faults": list(left), "not_graded_on_serial_program": len(left)}
+    asked = []
+
+    def grade(*args, **kwargs):
+        asked.append((args[3], kwargs["fault_subset"]))
+        if status == "raises":
+            raise ValueError("no bench")
+        if status != "PASS":
+            return {"status": status, "detail": "did not finish"}
+        return {"status": "PASS", "classes": {"detected": [left[1], names[9]]},
+                "first_detection_time_ps": {left[1]: 4000, names[9]: 5000}}
+    monkeypatch.setattr(grader, "grade", grade)
+    out = grader.serial_whole_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "program.json",
+                                      tmp_path / "w", model="stuck_at")
+    assert asked == [(tmp_path / "program.json", sorted(ids[name] for name in left))]    # the whole program, only these
+    if status == "PASS":
+        assert out["serial_whole_regrade"] == {"faults": 3, "detected": 1, "status": "PASS"}
+        assert out["classes"]["detected"] == [names[0], left[1]]              # names[9] was not asked for
+        assert left[1] not in out["classes"]["undetected"] and names[9] in out["classes"]["undetected"]
+        assert out["detected"] == 2 and out["undetected"] == len(names) - 2
+        assert out["not_graded_faults"] == [] and out["not_graded_on_serial_program"] == 0
+        assert out["first_detection_time_ps"] == {left[1]: 4000}
+    else:
+        assert out["serial_whole_regrade"]["status"] != "PASS" and out["serial_whole_regrade"]["detail"]
+        assert out["not_graded_faults"] == left and out["not_graded_on_serial_program"] == 3
+        assert out["classes"]["detected"] == [names[0]] and out["detected"] == 1
+
+
+def test_the_row_says_what_the_whole_program_regrade_added():
+    prefix = {"faults": 9, "detected": 2, "cycles": 517, "status": "PASS", "regraded": 5, "not_graded_why": "shift cone"}
+    report = {"serial_prefix_regrade": prefix, "not_graded_on_serial_program": 0,
+              "serial_whole_regrade": {"faults": 3, "detected": 1, "status": "PASS"}}
+    metrics = {}
+    text = flow_atpg._serial_prefix_note(report, "production_test_transition_", metrics)
+    assert "The 3 faults left in the shift cone were graded on the whole serial program" in text
+    assert "1 detected and added." in text and "not graded on the whole serial program" not in text
+    assert metrics["production_test_transition_serial_whole_detected"] == 1
+    assert metrics["production_test_transition_not_graded_on_serial_program"] == 0
+    report["serial_whole_regrade"] = {"faults": 3, "detected": 0, "status": "NOT_MEASURED", "detail": "no bench"}
+    report["not_graded_on_serial_program"] = 3
+    text = flow_atpg._serial_prefix_note(report, "production_test_transition_", {})
+    assert "(re-grade NOT_MEASURED: no bench)" in text and "3 undetected faults can change" in text
+
+
+def test_a_report_with_nothing_left_to_the_whole_program_is_untouched(tmp_path):
+    report = {"model": "transition", "not_graded_faults": [], "classes": {"detected": []}}
+    assert grader.serial_whole_regrade(dict(report), tmp_path / "x.v", "chip", [], tmp_path / "p.json",
+                                       tmp_path / "w") == report
+
+
 CONE_LOGIC = {"SDFF": {"outputs": {"Q"}, "sequential": True, "clock_inputs": {"CLK"}, "asynchronous_inputs": set(),
                        "reads": {"Q": {"D", "SI", "SE", "CLK"}}, "inouts": set()},
               "AND2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set(), "constant_outputs": {},

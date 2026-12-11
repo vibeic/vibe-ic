@@ -1773,6 +1773,13 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
             work / "serial_prefix", parallel_scan, jobs=jobs, logic=logic, model=model,
             delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
             project=_pad_binding_project(simulated, config))
+        # What the opening part could not decide (the shift-cone faults it left undetected) is graded on
+        # the whole serial program: the coverage bounds then no longer wait on faults nobody simulated.
+        report = grader.serial_whole_regrade(
+            report, simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
+            work / "serial_whole", jobs=jobs, logic=logic, model=model,
+            delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
+            project=_pad_binding_project(simulated, config))
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
@@ -2059,6 +2066,13 @@ def _serial_prefix_note(report, prefix, metrics):
               f"{record['detected']} detected "
             "and added" + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS"
                            else "") + ".")
+    whole = report.get("serial_whole_regrade")
+    if whole:
+        metrics[prefix + "serial_whole_detected"] = whole["detected"]
+        text += (f" The {whole['faults']} faults left in the shift cone were graded on the whole serial program, each "
+                 f"to its first hard mismatch: {whole['detected']} detected and added"
+                 + (f" (re-grade {whole['status']}: {whole.get('detail')})" if whole.get("status") != "PASS" else "")
+                 + ".")
     if left:
         text += (f" {left} undetected faults can change what the program loads or observes while shifting "
                  f"({record.get('not_graded_why')}) and were not graded on the whole serial program: the lower bound "
