@@ -198,6 +198,21 @@ def test_row_requires_a_direction_for_a_named_signal_pin(tmp_path, port, expecte
         assert "p.y" in native.detail
 
 
+@pytest.mark.parametrize("net, expected, count", [
+    ("", "NOT_MEASURED", None), ("   ", "NOT_MEASURED", None),
+    ("n", "FAIL", 1),
+])
+def test_row_requires_a_net_name_for_a_connected_output(tmp_path, net, expected, count):
+    l9 = {"instances": [_blk("p", "s1", [{"name": "y", "direction": "output"}], {"y": net}),
+                        _blk("q", "s2", [{"name": "a", "direction": "input"}], {"a": "n"})]}
+    l21 = {**DOMAINS, "power_sequence": {"power_up_order": ["s1", "s2"], "power_down_order": ["s2", "s1"]}}
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
+    if count is None:
+        assert "p.y" in native.detail
+
+
 def test_row_fails_on_unprotected_crossings(tmp_path):
     native, status = _row_result(tmp_path, *adc_like())
     assert native.metrics["illegal_power_states"] == 2
