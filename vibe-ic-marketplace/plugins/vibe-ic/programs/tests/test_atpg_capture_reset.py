@@ -357,7 +357,8 @@ def test_paths_that_disagree_or_reach_no_scan_cell_derive_nothing(tmp_path):
     assert flow_atpg._derived_capture_level(netlist, libraries, "other")[0] is None
 
 
-def test_stuck_at_holds_the_derived_level(tmp_path, monkeypatch):
+@pytest.mark.parametrize("report", [None, '{"coverage_measured":'])
+def test_stuck_at_holds_the_derived_level(tmp_path, monkeypatch, report):
     import flow_native_adapters
     netlist, libraries = _scan_netlist(tmp_path, ["INV"])
     model = tmp_path / "cells.v"
@@ -367,12 +368,21 @@ def test_stuck_at_holds_the_derived_level(tmp_path, monkeypatch):
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: libraries)
     monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks", lambda project: [])
     calls = []
-    monkeypatch.setattr(flow_native_adapters.Commands, "run",
-                        lambda self, argv, **kwargs: calls.append(list(map(str, argv))) or subprocess.CompletedProcess(argv, 2))
+    def run(self, argv, **kwargs):
+        calls.append(list(map(str, argv)))
+        if report is not None:
+            report_path = argv[argv.index("--json") + 1]
+            report_path.write_text(report)
+        return subprocess.CompletedProcess(argv, 0 if report else 2)
+
+    monkeypatch.setattr(flow_native_adapters.Commands, "run", run)
     directory = tmp_path / "row"
     directory.mkdir()
-    flow_atpg.stuck_at(tmp_path, directory, state={"nl": str(netlist)},
-                       config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(model)]})
+    result = flow_atpg.stuck_at(tmp_path, directory, state={"nl": str(netlist)},
+                               config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(model)]})
+    from flow_engine import ToolResult, evaluate
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
+    assert not (tmp_path / "reports/phase2/dft/coverage.json").exists()
     argv = calls[0]
     assert [argv[i + 1] for i, word in enumerate(argv) if word == "--bypassing"] == ["se=1", "si=0"]
 
