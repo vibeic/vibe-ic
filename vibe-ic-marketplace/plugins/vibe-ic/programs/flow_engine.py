@@ -593,6 +593,90 @@ class NativeChain:
     def accept_chip_l9(self, interface: dict):
         self.chip_l9 = interface
 
+    def _flow_kind(self):
+        target = self.route["delivery_target"]
+        if self.fixed_pinout_template or target not in {"gds", "shippable_gds", "foundry_handoff"}:
+            return "Classic"
+        if target == "foundry_handoff" or not any(
+                row.get("name") == self.pdk and row.get("tapeout_capable") is False
+                for row in read_json(HERE / "pdk_registry.json")["pdks"]):
+            return "Chip"
+
+        # A simulation platform may implement an explicitly pin-only die.
+        # Require one unambiguous native input before reading its flow choice.
+        import _submission_template as submission
+        from _l_doc_pad_placement import read_project_placement
+        from _tapeout_declaration import requests_pad_ring
+        from floorplan_contract import _iter_input_files
+        from flow_config import _settings, resolve_rtl_inputs
+        from flow_chip_inputs import _interface_pad_sides, _interface_source_documents
+        from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+        project = self.project
+        inputs = [path for _, path, _ in _iter_input_files(project)
+                  if path.suffix.lower() in {".json", ".yaml", ".yml", ".tcl"}]
+        if len(inputs) != 1 or inputs[0] not in (project / "input/config.json", project / "input/librelane.json"):
+            return "Chip"
+
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("Duplicate configuration key")
+            return result
+
+        try:
+            raw = json.loads(inputs[0].read_text(), object_pairs_hook=unique)
+            overrides = project / "work/flow/native_overrides.json"
+            native = json.loads(overrides.read_text(), object_pairs_hook=unique) if overrides.is_file() else {}
+        except (OSError, ValueError):
+            return "Chip"
+        if not isinstance(raw, dict) or not isinstance(native, dict) or not isinstance(raw.get("meta"), dict):
+            return "Chip"
+        if raw["meta"].get("flow") != "Classic" or raw.get("PDK", self.pdk) != self.pdk:
+            return "Chip"
+        top = resolve_rtl_inputs(project).top
+        if raw.get("DESIGN_NAME") != top or self.route.get("top_name", top) != top:
+            return "Chip"
+        if set(native) - {"DIE_AREA", "FP_SIZING", "MACROS", "SYNTH_PARAMETERS"}:
+            return "Chip"
+
+        placement, params, unreadable, scanned = read_project_placement(project)
+        template = read_json(project / submission.REPORT_REL)
+        if (placement or unreadable or requests_pad_ring(project) or (project / submission.SLOTS_DIR_REL).exists()
+                or template.get("ingest", {}).get("declared_slot")):
+            return "Chip"
+        # A flow name alone says nothing about bonding. Require a tool-placed
+        # pin interface, with no competing pad or scan endpoint assignments.
+        _, scan = load_l_doc(project, "L20")
+        if any(l_doc_fields(scan).get(key) for key in ("scan_chains", "jtag_tap")):
+            return "Chip"
+        sources = _interface_source_documents(project, scanned)
+        if any(_interface_pad_sides(project, [], params, sources).values()):
+            return "Chip"
+        unbonded = r"(?:\bno|\bwithout|\u7121)\s*(?:i/o\s+)?pad[ -]ring\b"
+        automatic = (r"(?:(?: required)?\.\s+(?:the )?tool places boundary pins\.?|"
+                     r"\s*\u9700\u6c42\([^;]*;\s*pin placement\s*\u7531\u5de5\u5177\u81ea\u9078\)\u3002?)")
+        declared = False
+        for path in sources:
+            for line in (project / path).read_text(errors="replace").splitlines():
+                rest = re.sub(unbonded, "", line, flags=re.I)
+                if re.search(r"pad[ -]ring\b|bonded\s+(?:i/o\s+)?pads?\b", rest, re.I):
+                    return "Chip"
+                if re.fullmatch(unbonded + automatic, line.strip().lstrip("- "), re.I):
+                    declared = True
+        if not declared:
+            return "Chip"
+        docs = project / "phase1/generated_docs"
+        l9 = read_json(docs / "L9_INTEGRATION_SPEC.json")
+        l19 = read_json(docs / "L19_CONSTRAINTS_PDK.json")
+        implementation = read_json(project / "plugin_output/declaration.json")
+        settings = _settings(l19.get("fields", {}), self.pdk)
+        if (l9.get("fields", l9).get("pad_instances") or any(
+                key.startswith(("PAD_", "PDN_", "FP_PDN_", "pdk::", "scl::"))
+                for source in (raw, implementation, settings) for key in source)):
+            return "Chip"
+        return "Classic"
+
     def initialize(self):
         if self.initialization_error is not None:
             raise self.initialization_error
@@ -601,8 +685,7 @@ class NativeChain:
         from flow_config import build_native_config as build_config, create_native_flow, native_defaults
         from librelane.state import State
         from librelane.common import Toolbox
-        kind = "Chip" if (self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"}
-                          and not self.fixed_pinout_template) else "Classic"
+        kind = self._flow_kind()
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
                               **({"on_tool_run": self.observe_preparation,

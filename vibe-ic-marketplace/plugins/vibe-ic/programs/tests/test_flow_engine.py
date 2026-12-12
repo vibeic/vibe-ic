@@ -1708,6 +1708,54 @@ def test_routed_activity_accepts_resumed_window_preparation(tmp_path, prefix):
     assert engine.routed_activity_input(tmp_path, digest, tool) == (prefix == "preparation")
 
 
+@pytest.mark.parametrize("case", [
+    "boundary", "silent", "interface", "scan", "tcl", "placement", "pdn", "operator", "catalog", "broken", "competing",
+    "conflict", "stale", "duplicate", "override", "wrong_top", "wrong_pdk", "handoff",
+])
+def test_classic_die_requires_a_single_unbonded_native_input(tmp_path, case):
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "unit.v").write_text("module unit(input clk, output q); assign q=clk; endmodule\n")
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {"top_module": "unit"})
+    config = {"meta": {"flow": "Classic"}, "DESIGN_NAME": "unit", "PDK": "nangate45"}
+    source = tmp_path / "input/librelane.json"
+    engine.write_json(source, config)
+    path = source.parent / "docs/L3_external_interface.md"
+    path.parent.mkdir()
+    pins = "No I/O pad ring. The tool places boundary pins.\n"
+    if case != "silent":
+        path.write_text(pins)
+    if case == "interface":
+        path.write_text(pins + "| Signal | Direction | Pad side |\n| --- | --- | --- |\n| clk | output | West |\n")
+    if case == "scan":
+        engine.write_json(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json",
+                          {"fields": {"scan_chains": [{"scan_enable": "q"}]}})
+    if case == "tcl":
+        (source.parent / "Config.tcl").write_text("set ::env(PAD_WEST) clk\n")
+    if case == "placement":
+        path.write_text("## Physical Pad Placement\nUse an I/O pad ring with one bonded pad per signal.\n"
+                        "| Side | Signals |\n| --- | --- |\n| South | `clk` |\n| North | `q` |\n")
+    if case == "operator":
+        engine.write_json(source.parent / "step_0_5ic_answers.json", {"operator_template": {"slot": "A"}})
+    if case == "catalog":
+        engine.write_json(source.parent / "submission_template/slots/A.yml", {"SLOT": "A"})
+    if case in ("broken", "competing", "conflict"):
+        other = source if case == "broken" else source.parent / "config.json"
+        competing = json.dumps(dict(config, meta={"flow": "Chip"}))
+        other.write_text(competing if case == "conflict" else competing[:-1])
+    if case == "duplicate":
+        source.write_text('{"meta":{"flow":"Chip","flow":"Classic"},"DESIGN_NAME":"unit"}')
+    if case == "stale":
+        engine.write_json(source, dict(config, DESIGN_NAME="previous"))
+    overrides = {"pdn": {"PDN_CORE_RING_CONNECT_TO_PADS": True}, "override": {"meta": {"flow": "Chip"}},
+                 "wrong_top": {"DESIGN_NAME": "alternate"}, "wrong_pdk": {"PDK": "sky130A"}}
+    if case in overrides:
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", overrides[case])
+    target = "foundry_handoff" if case == "handoff" else "shippable_gds"
+    chain = engine.NativeChain(tmp_path, {"delivery_target": target, "top_name": "unit"}, pdk="nangate45")
+    assert chain._flow_kind() == ("Classic" if case == "boundary" else "Chip")
+
+
 _PLACED_PIN = ("- io + NET io + DIRECTION OUTPUT + USE SIGNAL\n"
                "  + LAYER met2 ( 0 0 ) ( 300 300 ) + FIXED ( 0 1000 ) N ;\n")
 
