@@ -23,6 +23,14 @@ STEPS = (
     "Odb.AddPDNObstructions", "OpenROAD.AnalogMacroPDN", "Odb.RemovePDNObstructions",
     "OpenROAD.GlobalRouting", "OpenROAD.DetailedRouting", "Odb.ReportDisconnectedPins", "KLayout.StreamOut",
 )
+# A hard IP macro has no pad ring: its ports become boundary pins, placed
+# after the supply grid has made the rails special nets with their own pins.
+MACRO_STEPS = (
+    "OpenROAD.Floorplan", "Odb.ManualMacroPlacement", "OpenROAD.CutRows",
+    "Odb.AddPDNObstructions", "OpenROAD.AnalogMacroPDN", "Odb.RemovePDNObstructions",
+    "OpenROAD.IOPlacement",
+    "OpenROAD.GlobalRouting", "OpenROAD.DetailedRouting", "Odb.ReportDisconnectedPins", "KLayout.StreamOut",
+)
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 CONNECTIVITY_METRICS = (
     "design__power_grid_violation__count", "route__drc_errors", "design__disconnected_pin__count",
@@ -45,12 +53,15 @@ def sensitive_route_nets(declaration):
             for net in entries}
 
 
-def _route_measurements(project, odb_path, directory):
+def _route_measurements(project, odb_path, directory, names=None):
+    """Native routed length of each declared net; ``names`` maps a declared
+    die-wrapper net to the routed net of a hard IP macro."""
     path = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
     declaration = json.loads(path.read_text()) if path.is_file() else {}
     nets = sensitive_route_nets(declaration) if isinstance(declaration, dict) else set()
     if not nets or not Path(odb_path).is_file():
         return []
+    routed = {(names or {}).get(net, net): net for net in nets}
     import odb
     db = odb.dbDatabase.create()
     odb.read_db(db, str(odb_path))
@@ -58,9 +69,12 @@ def _route_measurements(project, odb_path, directory):
     rows = []
     for net in block.getNets():
         wire = net.getWire()
-        if (net.getName() in nets and wire is not None and not net.isSpecial()
+        if (net.getName() in routed and wire is not None and not net.isSpecial()
                 and net.getSigType() not in ("POWER", "GROUND")):
-            rows.append({"net": net.getName(), "length_um": block.dbuToMicrons(wire.getLength())})
+            row = {"net": routed[net.getName()], "length_um": block.dbuToMicrons(wire.getLength())}
+            if row["net"] != net.getName():
+                row["routed_net"] = net.getName()
+            rows.append(row)
     write_json(directory / "native-route-lengths.json", rows)
     return rows
 
@@ -75,7 +89,8 @@ def execute(project, state_dir=None):
     project = Path(project).resolve()
     generated = json.loads((project / RECORD).read_text())
     selection = generated["execution"]
-    for key in ("pdk", "scl", "pad"):
+    hardmacro = generated.get("deliverable") == "HARDMACRO"
+    for key in (("pdk", "scl") if hardmacro else ("pdk", "scl", "pad")):
         if not isinstance(selection.get(key), str) or not selection[key]:
             raise Refusal("A18_TOOL_SELECTION_ABSENT", key)
 
@@ -108,11 +123,13 @@ def execute(project, state_dir=None):
             metrics.update({"design__power_grid_violation__count__net:" + rail: 0 for rail in intent["rails"]})
             return views, metrics
 
+    steps = MACRO_STEPS if hardmacro else STEPS
+
     class AnalogMacroTop(SequentialFlow):
-        Steps = [Step.factory.get(name) for name in STEPS]
+        Steps = [Step.factory.get(name) for name in steps]
 
     if any(step is None for step in AnalogMacroTop.Steps):
-        raise Refusal("A18_LIBRELANE_STEP_ABSENT", repr(STEPS))
+        raise Refusal("A18_LIBRELANE_STEP_ABSENT", repr(steps))
     tools = {}
     for name, executable in (("python3", sys.executable), ("openroad", AnalogMacroPDN.get_openroad_path())):
         path = Path(shutil.which(executable)).resolve()
@@ -123,7 +140,9 @@ def execute(project, state_dir=None):
                        _force_run_dir=run_dir)
     # Routing can alter contacts; verify the actual final database as well.
     final_pdn = pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path()) or {}
-    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
+    route_names = ({wrapper: net for net, wrapper in generated.get("die_net_names", {}).items()}
+                   if hardmacro else {})
+    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir), route_names)
               if generated.get("stand_in", False) is False else [])
     electrical = {}
     declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
@@ -134,9 +153,14 @@ def execute(project, state_dir=None):
             from librelane.config import InvalidConfig
 
             try:
+                wanted = {row["net"] for row in routes} & derived.keys()
                 electrical = extract(state[DesignFormat.ODB], Path(run_dir),
                                      AnalogMacroPDN.get_openroad_path(), flow.config, selection,
-                                     {row["net"] for row in routes} & derived.keys())
+                                     {route_names.get(net, net) for net in wanted})
+                if route_names and isinstance(electrical.get("nets"), dict):
+                    declared = {route_names.get(net, net): net for net in wanted}
+                    electrical["nets"] = {declared.get(net, net): value
+                                          for net, value in electrical["nets"].items()}
             except (InvalidConfig, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
                 electrical = {"reason": str(exc)}
     pnr = project / "phase3/stage3/pnr"
@@ -180,7 +204,7 @@ def execute(project, state_dir=None):
             "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
             "supply_pin_ties": final_pdn.get("supply_pin_ties", []),
             "route_measurements": routes, "route_electrical": electrical,
-            "steps": list(STEPS),
+            "steps": list(steps), "deliverable": generated.get("deliverable", "DIE"),
             "native_tools": tools,
             "core_inputs": [path for path in generated["inputs"] if Path(path).suffix == ".gds"],
             "run_dir": run_dir,

@@ -316,6 +316,11 @@ def _a18_io_supply(project):
 
     project = Path(project)
     try:
+        import _tapeout_declaration as td
+        from librelane_contract import DECLARATION_REL
+        declaration = _read(project / DECLARATION_REL, {}) or {}
+        if td.answer(declaration, "deliverable") == td.DELIVERABLE_HARDMACRO:
+            return {"status": "NOT_APPLICABLE", "reason": "the delivered core has no pad cells"}
         l9 = _read(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {}) or {}
         pads = [row for row in l9.get("pad_instances") or [] if isinstance(row, dict)]
         settings = (_read(project / "input/analog_flow.json", {}) or {}).get("analog_top", {})
