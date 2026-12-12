@@ -586,8 +586,8 @@ def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatc
         return Done(-11, "")
     finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0], "pin_names": [],
-                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {
+        "rows": 1, "checks": 2, "times_ps": [0], "pin_names": [], "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
     (tmp_path / "w").mkdir()
@@ -620,8 +620,8 @@ def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypa
         return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n" + finish)
     finish = f"{tmp_path}/w/production_fault_grade_tb.v:1: $finish called at 0 (1ps)\n"
     monkeypatch.setattr(grader.subprocess, "run", fake_run)
-    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
-                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("$finish;\n", {
+        "rows": 1, "checks": 2, "times_ps": [0, 1], "pin_names": [], "preload_cycles": 0, "readback_strobes": 0}))
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
     (tmp_path / "w").mkdir()
@@ -1977,6 +1977,8 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
     if final_unload:
         assert local["fault_simulation"]["mode"] == "parallel_scan_load"
         assert local["serial_prefix_regrade"]["status"] == "PASS"
+        assert local["not_graded_faults"] == external["not_graded_faults"] == []
+        assert local.get("serial_whole_regrade") == external.get("serial_whole_regrade")
     assert serial["fault_simulation"]["mode"] == "serial"
     assert external["faults"] == local["faults"] == serial["faults"]
 
@@ -2483,3 +2485,171 @@ def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
     assert metrics["production_test_transition_fault_free_mismatches"] == 0
     assert metrics["final_pattern_good_machine_errors"] == 0
     assert "Not replayed with timing" in result["detail"]
+
+
+@pytest.mark.parametrize("stage,damage,count,gain,expected,timing", [
+    ("serial_whole", "error", 82, False, "FAIL", "split"),
+    ("serial_whole", "short", 82, False, "NOT_MEASURED", "split"),
+    ("serial_whole", "short", 79, False, "NOT_MEASURED", "split"),
+    ("serial_prefix", "error", 82, False, "FAIL", "split"),
+    ("serial_prefix", "error", 81, True, "FAIL", "split"),
+    ("serial_prefix", "error", 81, False, "FAIL", "split"),
+    ("serial_prefix", "short", 81, True, "NOT_MEASURED", "split"),
+    (None, None, 81, True, "PASS", "split"),
+    (None, None, 81, False, "NOT_MEASURED", "split"),
+    (None, None, 102, False, "PASS", "split"),
+    ("serial_prefix", "summary-short", 81, True, "NOT_MEASURED", "split"),
+    ("serial_whole", "short-retry", 81, True, "NOT_MEASURED", "split"),
+    ("serial_prefix", "flag-retry", 81, True, "FAIL", "whole"),
+    ("serial_whole", "detail", 81, True, "FAIL", "split"),
+    ("serial_prefix", "summary", 81, True, "FAIL", "whole"),
+    ("serial_whole", "count-retry", 81, True, "FAIL", "whole"),
+    ("serial_prefix", "missing-retry", 81, True, "FAIL", "split"),
+    *((stage, damage, 81, True, "FAIL", timing)
+      for stage in ("serial_prefix", "serial_whole")
+      for damage in ("corrupt-count", "retry", "cut-retry") for timing in ("split", "whole")),
+    *((stage, damage, 81, True, expected, timing)
+      for stage in ("serial_prefix", "serial_whole") for timing in ("split", "whole")
+      for damage, expected in (("short-walk", "NOT_MEASURED"), ("clean-retry", "PASS"),
+                               ("less", "NOT_MEASURED"), ("short-end-retry", "NOT_MEASURED"),
+                               ("short-count-retry", "NOT_MEASURED"))),
+])
+def test_final_replay_keeps_each_serial_control(tmp_path, monkeypatch, stage, damage, count, gain, expected, timing):
+    """A later detection can cross 80% only after a clean prefix and full replay."""
+    from types import SimpleNamespace
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    net = tmp_path / "chip.v"
+    net.write_text(PAR_NETLIST.replace("input a;", "input [30:0] a;"))
+    calls = []
+    mode = "whole_serial" if timing == "whole" else "opening_serial_plus_parallel_capture"
+
+    assert 2 * len(grader.fault_sites(net.read_text(), "chip")[1]) == 102
+
+    def simulate(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        assert cmd[0] == "vvp"
+        work = Path(cmd[2]).parent
+        fault = int(cmd[3].split("=")[1])
+        assert cmd[4] == f"+LAST={fault}"
+        hit = int(0 <= fault < count if work.name == "production_test_grade" else
+                  gain and work.name == "serial_whole" and fault == count)
+        # The last whole-program strobe is beyond the 23-row prefix.
+        rows, compares = (23, 8) if work.name == "serial_prefix" else (35, 12)
+        first, compared = (rows - 2, compares) if hit and work.name == "serial_whole" else (rows, compares)
+        line = f"FAULT_GRADE {fault} {hit} {hit} 0 {first} {compared} {hit}\n"
+        tb = work / "production_fault_grade_tb.v"
+        finish = tb.read_text().splitlines().index("$finish;") + 1
+        end = f"{tb}:{finish}: $finish called at 100 (1ps)\n"
+        if fault == -1:
+            calls.append(work.name)
+            checks = compares + 4  # two readbacks of two cells
+            table = (work / "events.hex").read_text()
+            assert sum(c in "34" for c in table) == checks
+            if work.name == stage and damage == "less":
+                checks -= 1
+            line = (f"FAULT_GRADE -1 0 0 0 {rows} {checks} 0\n"
+                    f"STIL_TIMED_REPLAY rows={len(table.splitlines())} checks={checks} errors=0\n")
+            if work.name == stage and damage == "missing-retry" and calls.count(stage) == 2:
+                raise FileNotFoundError("retry unavailable")
+        if fault == -1 and work.name == stage and calls.count(stage) == 1:
+            detail = "STIL_REPLAY_MISMATCH row=8 pin=4 expected=1 actual=0 time=22000\n"
+            bad = f"FAULT_GRADE -1 1 1 0 {rows} {checks} 1\n"
+            summary = f"STIL_TIMED_REPLAY rows={len(table.splitlines())} checks={checks} errors=1\n"
+            short = f"FAULT_GRADE -1 0 0 0 {rows - 1} {checks} 0\n"
+            if damage.endswith("retry"):
+                out = {"retry": detail + bad, "count-retry": f"FAULT_GRADE -1 0 0 0 {rows} {checks} 1\n",
+                       "missing-retry": detail, "clean-retry": "", "short-retry": short,
+                       "short-end-retry": short[:-2], "short-count-retry": f"FAULT_GRADE -1 0 0 0 {rows} {checks - 1} ",
+                       "cut-retry": detail.split("time=")[0] + "time=", "flag-retry": "FAULT_GRADE -1 1"}[damage]
+                return SimpleNamespace(returncode=-11, stdout=out, stderr="")
+            if damage == "short":
+                end = ""
+            elif damage == "short-walk":
+                line = short
+            elif damage == "summary-short":
+                line += f"STIL_TIMED_REPLAY rows={len(table.splitlines()) - 1} checks={checks} errors=0\n"
+            elif damage == "error":
+                line = bad
+            elif damage == "corrupt-count":
+                line = detail + f"FAULT_GRADE -1 1 1 0 {rows} {checks} 0\n" + summary
+            elif damage == "detail":
+                line = detail + line
+            elif damage == "summary":
+                line += summary
+        return SimpleNamespace(returncode=0, stdout=line + end, stderr="")
+
+    def manifest(project, directory, **kwargs):
+        folder = directory / "transition/serial/readback"
+        folder.mkdir(parents=True)
+        program = _par_program()
+        program["cycles"][0]["pins"][-2] = _pin("so", "X", ("X", "'2ns'"))  # compared only on readback
+        program["cycles"][-1]["period"] = "'24ns'"  # 36 ns delay spans the load-to-capture gap
+        (folder / "native_stil_expanded.json").write_text(json.dumps(program))
+        (folder / "stil_roundtrip.json").write_text('{"model":"transition","form":"serial_scan_protocol"}')
+        path = directory / "pattern_replay.json"
+        path.write_text("{}")
+        return path, [], ""
+
+    def replay(step, state):
+        (Path(step.step_dir) / "pattern_replay_results.json").write_text('{"good_machine_errors":0}')
+        return None, {}
+
+    for name, module in {
+        "librelane.state": SimpleNamespace(DesignFormat=SimpleNamespace(NETLIST="nl")),
+        "librelane.steps": SimpleNamespace(StepException=ValueError, StepError=RuntimeError),
+        "librelane_plugins.librelane_plugin_vibeic": SimpleNamespace(
+            TestPatternReplay=SimpleNamespace(id="TestPatternReplay", _run=None, run=replay)),
+        "ate_pattern_replay": SimpleNamespace(run=lambda *a, **kw: {"status": "NONE"}),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(flow_atpg, "_native_pattern_manifest", manifest)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda *a: {"controls": PAR_CONTROLS, "shift_value": 1})
+    monkeypatch.setattr(flow_atpg, "_serial_timed_replay", lambda *a, **kw: (
+        {"stil_timed_replay_transition_mode": mode}, [], ""))
+    monkeypatch.setattr(flow_atpg, "_scan_mode_power", lambda *a, **kw: "")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *a: ())
+    monkeypatch.setattr(adapters, "container_cpus", lambda **kw: 1)
+    monkeypatch.setattr(grader, "transition_netlist", lambda text, *a: (text, []))
+    monkeypatch.setattr(grader, "_parallel_scan_bench", lambda *a, **kw: dict(mode="parallel_scan_load", why="test"))
+    monkeypatch.setattr(grader.subprocess, "run", simulate)
+    monkeypatch.setattr(grader, "liberty_logic", lambda *a: CONE_LOGIC)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, names, *a: dict.fromkeys(names, "unclassified"))
+    path = tmp_path / "phase1/generated_docs/L24_SIGNOFF.json"
+    path.parent.mkdir(parents=True)
+    (path.parent / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
+        "fields": {"dft_intent_status": "REQUIRED", "scan_required": True}}))
+    targets = {model: {"declaration": "EXPLICIT_NONE"} for model in ("stuck_at", "path_delay", "small_delay")}
+    targets["transition"] = {"declaration": "STATED", "value": 80}
+    path.write_text(json.dumps({"fields": {"fault_coverage_targets": targets}}))
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "final_test_pattern_replay")
+    config, state = {"DESIGN_NAME": "chip"}, {"nl": net}
+    features = dict(ic=True, requires_dft=True, production_coverage_declared=True, production_coverage_unresolved=False)
+    out = adapters.execute(tmp_path, tmp_path / "steps" / row["name"], row["tool"],
+                           {"delivery_target": "shippable_gds"}, state=state, config=config)
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(**out), config, features,
+                                elapsed=0, state=state)
+    assert result["status"] == expected
+    failed_at = stage if damage != "clean-retry" else None
+    status = expected if failed_at else "PASS"
+    expected_calls = 1 if count == 102 else 2 if failed_at == "serial_prefix" else 3
+    assert list(dict.fromkeys(calls)) == ["production_test_grade", "serial_prefix", "serial_whole"][:expected_calls]
+    if damage and damage.endswith("retry"):
+        assert calls.count(stage) == 2
+        report = json.loads(next(tmp_path.rglob("production_test_grade.json")).read_text())
+        assert report[stage + "_regrade"]["vvp_crashes"] == [{"faults": [-1, -1], "attempt": 1, "exit": -11}]
+    grade_step, = [step for step in result["native_steps"] if step["name"].startswith("Icarus.ProductionTestFaultGrade")]
+    assert grade_step["status"] == status
+    metrics = out["metrics"]
+    if failed_at:
+        assert "production_test_transition_coverage_lower" not in metrics
+        rec = json.loads(next(tmp_path.rglob("production_test_grade.json")).read_text())
+        assert rec["detected"] == count and rec["not_graded_on_serial_program"] == 102 - count
+        assert rec[stage + "_regrade"]["detected"] == 0
+        assert rec["fault_coverage_pct"] is None
+        assert metrics.get("final_pattern_good_machine_errors") == (1 if status == "FAIL" else None)
+    else:
+        assert metrics["production_test_transition_coverage_lower"] == pytest.approx(100 * (count + gain) / 102)
+        assert metrics["production_test_transition_not_graded_on_serial_program"] == 0

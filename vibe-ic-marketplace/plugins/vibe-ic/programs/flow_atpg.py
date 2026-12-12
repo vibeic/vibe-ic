@@ -1723,7 +1723,7 @@ def _production_test_grading(project, directory, *, state, config):
         # The grade's fault-free control is the zero-delay serial replay of the whole program at the pins.
         record = expanded[0].parent.parent / "production_test_grade" / "production_test_grade.json"
         fault_free = (json.loads(record.read_text()).get("fault_free") or {}) if record.is_file() else {}
-        if type(fault_free.get("mismatches")) is int and fault_free.get("checks"):
+        if type(fault_free.get("mismatches")) is int and (fault_free["mismatches"] or fault_free.get("checks")):
             metrics[f"production_test_{'' if model == 'stuck_at' else model + '_'}fault_free_mismatches"] = \
                 fault_free["mismatches"]
         steps += graded[1]
@@ -1739,7 +1739,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     the final netlist, then classify what it leaves undetected by the netlist rule.
 
     `serial_prefix`: when the grader took the parallel scan load, re-grade what it left without a
-    hard detection on the opening part of the serial program (grader.serial_prefix_regrade)."""
+    hard detection on the opening part, then finish unresolved shift faults on the full serial program."""
     import production_test_fault_grade as grader
     import sdf_gate_sim as native
     from flow_native_adapters import container_cpus
@@ -1783,7 +1783,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
             and (report.get("fault_simulation") or {}).get("mode") == "parallel_scan_load"):
         report = grader.serial_prefix_regrade(
             report, simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded,
-            work / "serial_prefix", parallel_scan, jobs=jobs, logic=logic, model=model,
+            work / "serial_prefix", parallel_scan, whole_directory=work / "serial_whole",
+            jobs=jobs, logic=logic, model=model,
             delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
             project=_pad_binding_project(simulated, config))
     if report.get("status") != "PASS":
@@ -2062,6 +2063,8 @@ def _serial_prefix_note(report, prefix, metrics):
     metrics[prefix + "serial_prefix_detected"] = record["detected"]
     metrics[prefix + "not_graded_on_serial_program"] = left
     metrics[prefix + "serial_prefix_regraded"] = record.get("regraded", record["faults"])
+    if not record["faults"]:
+        return ""
     part = ("the whole serial program, which has one capture" if record.get("whole_program") else
             "the opening part of the serial program (chain test, first load, capture and unload)")
     regraded = record.get("regraded", record["faults"])
@@ -2072,7 +2075,11 @@ def _serial_prefix_note(report, prefix, metrics):
               f"{record['detected']} detected "
             "and added" + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS"
                            else "") + ".")
-    if left:
+    whole = report.get("serial_whole_regrade")
+    if whole:
+        metrics[prefix + "serial_whole_detected"] = whole["detected"]
+        text += f" The whole serial program detected {whole['detected']} of the {whole['faults']} remaining shift faults."
+    elif left:
         text += (f" {left} undetected faults can change what the program loads or observes while shifting "
                  f"({record.get('not_graded_why')}) and were not graded on the whole serial program: the lower bound "
                  "counts them undetected, the upper bound detected.")
@@ -2190,18 +2197,19 @@ def _good_machine_errors(metrics, timed, timed_steps):
     """Add the timed replay's errors to final_pattern_good_machine_errors. With the split timed
     replay, the zero-delay serial replay of each whole program (the grade's fault-free control) is
     part of the good-machine replay: its mismatches count, and without it no clean zero is reported."""
-    split = [model for model in ("stuck_at", "transition")
-             if timed.get(f"stil_timed_replay_{model}_mode") == "opening_serial_plus_parallel_capture"]
-    whole_program = [metrics.get(f"production_test_{'' if model == 'stuck_at' else model + '_'}fault_free_mismatches")
-                     for model in split]
-    whole_errors = sum(count for count in whole_program if type(count) is int)
+    controls = {"stuck_at": metrics.get("production_test_fault_free_mismatches"),
+                "transition": metrics.get("production_test_transition_fault_free_mismatches")}
+    # Falling back to whole-program timing cannot erase a serial control error.
+    whole_errors = sum(count for count in controls.values() if type(count) is int)
     if timed.get("stil_timed_replay_errors") or whole_errors:
         # An observed STIL failure stands when another good-machine replay is incomplete.
         metrics["final_pattern_good_machine_errors"] = (
             (metrics.get("final_pattern_good_machine_errors") or 0) + (timed.get("stil_timed_replay_errors") or 0)
             + whole_errors)
     elif ((timed_steps and any(item["status"] == "NOT_MEASURED" for item in timed_steps))
-          or any(type(count) is not int for count in whole_program)):
+          or metrics.get("production_test_grading_failed") or metrics.get("production_test_transition_grading_failed")
+          or any(type(count) is not int for model, count in controls.items()
+                 if timed.get(f"stil_timed_replay_{model}_mode") == "opening_serial_plus_parallel_capture")):
         if metrics.get("final_pattern_good_machine_errors") == 0:
             metrics.pop("final_pattern_good_machine_errors")
 

@@ -483,7 +483,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
-    return "\n".join(lines), {"rows": r0, "times_ps": times, "pin_names": pin_names,
+    return "\n".join(lines), {"rows": r0, "checks": facts["checks"], "times_ps": times, "pin_names": pin_names,
                                **({"fresh_replay": True} if fresh else {}),
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
@@ -644,13 +644,13 @@ def _merge_serial_controls(parts, ranges):
     return ("-1", "0", "0", "0", str(ranges[-1][3]), str(checks), "0"), ""
 
 
-def _chunked_serial_control(source, facts, ranges, directory, flags, netlist, models, iverilog, vvp, plusargs):
+def _chunked_serial_control(source, facts, ranges, directory, flags, netlist, models, iverilog, vvp, plusargs, errors):
     with tempfile.TemporaryDirectory(prefix="serial_control_", dir=directory) as tables:
         return _run_serial_controls(source, facts, ranges, directory, Path(tables), flags, netlist, models,
-                                    iverilog, vvp, plusargs)
+                                    iverilog, vvp, plusargs, errors)
 
 
-def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlist, models, iverilog, vvp, plusargs):
+def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlist, models, iverilog, vvp, plusargs, errors):
     rows, table_rows = facts["rows"], len(facts["times_ps"])
     capacity = max((table_rows if end == rows else stop) - start for start, _, _, end, stop in ranges)
     source = _serial_chunk_bench(source, rows, table_rows, capacity, directory, tables)
@@ -678,6 +678,7 @@ def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlis
         process = subprocess.run(command, capture_output=True, text=True)
         transcript = process.stdout + process.stderr
         (directory / f"serial_control_{index}.log").write_text(transcript)
+        errors.append(_control_errors(transcript))  # owned compares survive a whole-program fallback
         records = _completed_vvp_records(process, (-1, -1), finish)
         if not records or any(line.startswith("Timing violation:") for line in transcript.splitlines()):
             return None
@@ -1528,6 +1529,23 @@ def _fault_range_header(transcript, span):
     return headers[0][2:]
 
 
+def _control_errors(log):
+    """A compare is already wrong when the bench starts printing its diagnostic.
+
+    The flags, totals and diagnostics are observations of the same compares.
+    A torn timestamp or a contradictory zero cannot undo one of them.
+    """
+    errors = len(re.findall(r"^STIL_REPLAY_MISMATCH\b", log, re.M))
+    if re.search(r"^FAULT_GRADE -1 (?:0 ){0,2}1\b", log, re.M):
+        errors = max(errors, 1)
+    for fault, _, _, _, _, _, count in _GRADE_RE.findall(log):
+        if fault == "-1":
+            errors = max(errors, int(count))
+    for count in re.findall(r"^STIL_TIMED_REPLAY rows=\d+ checks=\d+ errors=(\d+)", log, re.M):
+        errors = max(errors, int(count))
+    return errors
+
+
 def _completed_vvp_records(process, span, finish):
     """Admit only a complete native transcript of this exact Icarus span."""
     if process.returncode or any(_VVP_ERROR_RE.search(text) for text in (process.stdout, process.stderr)):
@@ -1918,11 +1936,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         except (ValueError, KeyError) as exc:
             report["serial_control_fallback"] = str(exc)
 
+    chunk_errors = []
+
     def run_serial_control():
         if len(serial_ranges) > 1:
             try:
                 record, issue = _chunked_serial_control(
-                    serial_source, facts, serial_ranges, directory, flags, netlist, models, iverilog, vvp, plusargs)
+                    serial_source, facts, serial_ranges, directory, flags, netlist, models, iverilog, vvp, plusargs,
+                    chunk_errors)
             except (OSError, ValueError) as exc:
                 record, issue = None, str(exc)
             if record:
@@ -1980,23 +2001,37 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
-            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", log, re.M)
+            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz])(?: time=(\d+))?", log, re.M)
         if int(m[1]) < facts["rows"] and int(m[2]) < len(facts["pin_names"]) and m[3] != m[4]][:200]
-    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
-                            if golden else {"exit": golden_exit})
-    if split_checks and report["fault_free_mismatches"]:
-        report.update(status="FAIL", detail="Native functional mismatch in fault-free SDF replay; no fault is graded.")
+    control = report["fault_free"] = {"exit": golden_exit}
+    errors = max(_control_errors(log), sum(chunk_errors))
+    if golden:
+        control["checks"] = int(golden[0][5])
+        errors = max(errors, int(golden[0][6]))
+    if errors:
+        control["mismatches"] = errors
+        report.update(status="FAIL", detail="The fault-free replay does not match every compare; no fault is graded.",
+                      vvp_crashes=crashes)
         return report
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
-    if split_checks and not int(golden[0][5]) and not int(golden[0][6]):
-        report.update(status="NOT_MEASURED", detail="The fault-free SDF replay reported zero functional compares.")
+    if not control["checks"]:
+        report.update(status="NOT_MEASURED" if split_checks else "FAIL",
+                      detail="The fault-free replay reported zero functional compares.")
         return report
-    if int(golden[0][6]) or not int(golden[0][5]):
-        report["status"] = "FAIL"
-        report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+    # 'first' precedes readback (fresh replays use it only for hits). The STIL
+    # table counts all compares including readback. Keep either count already
+    # printed by a failed attempt, even if its trailing error count was cut off.
+    walks = re.findall(r"^FAULT_GRADE -1 0 0 0 (\d+)(?: (\d+))?", log, re.M)
+    summaries = re.findall(r"^STIL_TIMED_REPLAY\b.*", log, re.M)
+    expected = f'STIL_TIMED_REPLAY rows={len(facts["times_ps"])} checks={facts["checks"]} errors=0'
+    if (any((not fresh and int(end) != facts["rows"]) or (checks and int(checks) != facts["checks"])
+            for end, checks in walks) or any(summary != expected for summary in summaries)):
+        report.update(status="NOT_MEASURED", detail="Incomplete fault-free serial walk; no fault is graded.",
+                      vvp_crashes=crashes)
         return report
+    control["mismatches"] = 0
     if annotation_issue:
         report.update(status="NOT_MEASURED", detail=annotation_issue)
         return report
@@ -2207,7 +2242,8 @@ def shift_cone(netlist_text, top, logic, native, controls, shift_value):
     return inside
 
 
-def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, **options):
+def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, *,
+                          whole_directory=None, **options):
     """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
@@ -2222,7 +2258,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     is graded. That needs the prefix re-grade to have run, and for a transition fault a delay
     shorter than every load's last shift edge to its capture (else a late shift transition could
     still be seen at the capture); otherwise every fault left counts. When the prefix is the whole
-    program, everything is graded."""
+    program, everything is graded. With whole_directory, finish the remaining shift faults on the
+    original program. A failed or incomplete serial run stops grading before any credit from it."""
     from native_stil_readback import read_expanded
 
     directory = Path(directory)
@@ -2235,6 +2272,26 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     left = sorted(ids[name] for name in remaining)
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
+
+    def regrade(program, work, subset, result):
+        try:
+            sub = grade(netlist, top, models, program, work, fault_subset=subset, **options)
+        except (OSError, ValueError, KeyError) as exc:
+            sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+        result.update(status=sub["status"], fault_free=sub.get("fault_free"))
+        if sub.get("vvp_crashes"):
+            result["vvp_crashes"] = sub["vvp_crashes"]
+        if sub["status"] != "PASS":
+            result["detail"] = sub.get("detail") or "no reason recorded"
+            report.update(status=sub["status"], detail=result["detail"], fault_free=result["fault_free"],
+                          fault_free_mismatches=sub.get("fault_free_mismatches", []))
+            return
+        hits = {names[i] for i in subset}.intersection(sub["classes"]["detected"])
+        result["detected"] = len(hits)
+        gained.update(hits)
+        report.setdefault("first_detection_time_ps", {}).update(
+            {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in hits})
+
     if left:
         try:
             if parallel_scan is None:
@@ -2265,21 +2322,14 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
             targets = left if cone is None or whole else [
                 fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
             record["regraded"] = len(targets)
-            sub = (grade(netlist, top, models, prefix, directory, fault_subset=targets, **options) if targets else
-                   {"status": "PASS", "classes": {"detected": []}})
         except (OSError, ValueError, KeyError) as exc:
-            sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
-        record["status"] = sub.get("status")
-        if sub.get("status") == "PASS":
-            gained = set(sub["classes"]["detected"]) & remaining
-            record.update(detected=len(gained), fault_free=sub.get("fault_free"))
-            report.setdefault("first_detection_time_ps", {}).update(
-                {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in gained})
+            record.update(status="NOT_MEASURED", detail=f"{type(exc).__name__}: {exc}")
+            report.update(status=record["status"], detail=record["detail"], fault_free=None)
         else:
-            record["detail"] = sub.get("detail") or "no reason recorded"
-    for name in ("undetected", "possibly_detected"):
-        classes[name] = [fault for fault in classes[name] if fault not in gained]
-    classes["detected"] = classes["detected"] + sorted(gained)
+            if targets:
+                regrade(prefix, directory, targets, record)
+            else:
+                record["status"] = "PASS"
     rest = sorted(remaining - gained)
     if not rest:
         not_graded = []
@@ -2289,11 +2339,21 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
         not_graded, why = [], "the prefix is the whole serial program (one capture)"
     else:
         not_graded = [fault for fault in rest if cone is None or cone(fault.rsplit(" ", 1)[0])]
+        if not_graded and whole_directory is not None:
+            extra = report["serial_whole_regrade"] = {"faults": len(not_graded), "detected": 0}
+            regrade(expanded, whole_directory, sorted(ids[name] for name in not_graded), extra)
+            if extra["status"] == "PASS":
+                not_graded = []
+    for name in ("undetected", "possibly_detected"):
+        classes[name] = [fault for fault in classes[name] if fault not in gained]
+    classes["detected"] = classes["detected"] + sorted(gained)
     record.update(whole_program=whole, not_graded_why=why)
     report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
                   undetected=len(classes["undetected"]), serial_prefix_regrade=record,
                   not_graded_on_serial_program=len(not_graded), not_graded_faults=not_graded)
-    if report.get("fault_coverage_pct") is not None:
+    if report.get("status") in ("FAIL", "NOT_MEASURED"):
+        report["fault_coverage_pct"] = None
+    elif report.get("fault_coverage_pct") is not None:
         report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     return report
 
@@ -2310,10 +2370,19 @@ def _unscreened_spans(first, last, skipped):
 
 def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
     first, last = span
+    log = directory / f"{bench['prefix']}_{first}_{last}.log"
     for attempt in (1, 2):
-        process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
-                                  f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        try:
+            process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
+                                      f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
+        except OSError:
+            if attempt == 2 and first == -1:
+                return process  # the failed control may already have reported a mismatch
+            raise
+        # Parse completion on the last process alone, but retain both control attempts.
+        retry = first == -1 and attempt == 2
+        with log.open("a" if retry else "w") as stream:
+            stream.write(("\n" if retry else "") + process.stdout + process.stderr)
         if process.returncode >= 0:
             break
         # Retry the same span once after a signal.
