@@ -2011,7 +2011,7 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
         return implemented(project, work, state=state, config=config)
     if tool.get("adapter") == "transition_atpg":
         from flow_atpg import transition
-        return transition(project, work, state=state, config=config)
+        return transition(project, work, state=state, config=config, require_full_population=True)
     if tool.get("adapter") == "final_atpg":
         from flow_atpg import stuck_at
         return stuck_at(project, work, state=state, config=config)
