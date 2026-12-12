@@ -2788,3 +2788,72 @@ def test_with_the_pad_layer_setting_the_supplies_are_spread():
     ordered, groups, width = _ring_case(signals, supplies, widths)
     chip._place_supply_pads(ordered, groups, width, spread=True)
     assert ordered["S"] == ["s6", "sup0", "sup1", "s7"]
+
+
+def test_declared_output_reset_keeps_receiver_and_other_outputs_tied(tmp_path, monkeypatch):
+    from _submission_template import DESIGN_ANSWERS_REL
+
+    master = "sky130_ef_io__gpiov2_pad"
+    ports = [{"name": name, "direction": direction, "width": 1, "indexed": False}
+             for name, direction in (("tick", "input"), ("run_n", "input"), ("flag", "output"))]
+    ports.append({"name": "data", "direction": "output", "width": 2, "indexed": True,
+                  "msb": 1, "lsb": 0})
+    chosen = {}
+    for p in ports:
+        for bit in chip._bits(p):
+            chosen[f"u{len(chosen)}"] = {
+                "master": master, "port": bit, "direction": p["direction"], "terminal": "PAD",
+                "core_pin": "IN" if p["direction"] == "input" else "OUT",
+                "ties": {"ENABLE_H": 1, "ENABLE_VDDIO": 1, "HLD_H_N": 1, "INP_DIS": 0},
+                "tie_reasons": {"ENABLE_H": "profile", "ENABLE_VDDIO": "profile"},
+                "local_tie_sources": {"ENABLE_H": "TIE_HI_ESD", "HLD_H_N": "TIE_HI_ESD"}}
+    chosen["u1"]["ties"].update({"DM[2]": 0, "DM[1]": 0, "DM[0]": 1})
+    monkeypatch.setattr(chip.electrical, "io_bus_ports", lambda *a, **kw: {master: {"DM": (2, 0)}})
+    cells = {master: {"PAD": {"direction": "inout"}, "IN_H": {"direction": "output"}}}
+    sides = {"N": list(chosen)}
+    library = {"cells": cells, "pg_pins": {}, "verilog": []}
+    native = {"SYNTH_TIEHI_CELL": "high/Y", "SYNTH_TIELO_CELL": "low/Y",
+              "SYNTH_BUFFER_CELL": "core_buf/A/X"}
+    chip._bind_output_reset(tmp_path, ports, chosen, cells, {})
+    assert all(p["ties"]["ENABLE_H"] == 1 for p in chosen.values())
+    before = json.loads(json.dumps(chosen))
+    path = tmp_path / DESIGN_ANSWERS_REL
+    spec = {"reset_n": "run_n", "outputs": ["data"]}
+    for invalid in ({"clock": "tick"}, {"buffer_stages": 0}, {"buffer_stages": True},
+                    {"buffer_stages": 1, "outputs": []}, {"buffer_stages": 1, "outputs": ["data[1]"]}):
+        _write(path, json.dumps({"gpiov2_output_reset": {**spec, **invalid}}))
+        with pytest.raises(ValueError, match="gpiov2_output_reset"):
+            chip._bind_output_reset(tmp_path, ports, chosen, cells, {})
+    _write(path, json.dumps({"gpiov2_output_reset": {**spec, "buffer_stages": 2}}))
+    for port in ("data[0]", "data"):
+        for pin in ("ENABLE_H", "ENABLE_VDDIO"):
+            with pytest.raises(ValueError, match="conflicts"):
+                chip._bind_output_reset(tmp_path, ports, json.loads(json.dumps(chosen)), cells,
+                                        {port: {pin: 1}})
+    for pin in ("INP_DIS", "ENABLE_H", "ENABLE_VDDIO", "HLD_H_N", "DM[0]"):
+        disabled = json.loads(json.dumps(chosen))
+        disabled["u1"]["ties"][pin] = int(pin == "INP_DIS")
+        with pytest.raises(ValueError, match="enabled gpiov2 reset receiver"):
+            chip._bind_output_reset(tmp_path, ports, disabled, cells, {})
+    # Liberty fixes INP_DIS to zero for IN even if the design disabled it.
+    with pytest.raises(ValueError, match="enabled gpiov2 reset receiver"):
+        chip._bind_output_reset(tmp_path, ports, chosen, cells, {"run_n": {"INP_DIS": 1}})
+    chip._bind_output_reset(tmp_path, ports, chosen, cells, {})
+    with pytest.raises(ValueError, match="Output reset wiring changed"):
+        chip.keep_built_ring({"ports": ports, "pads": before, "pad_sides": sides},
+                             ports, chosen, sides, [], library)
+    changed = json.loads(json.dumps(chosen))
+    changed["u1"]["output_reset_stages"] += 1
+    with pytest.raises(ValueError, match="Output reset wiring changed"):
+        chip.keep_built_ring({"ports": ports, "pads": changed, "pad_sides": sides},
+                             ports, chosen, sides, [], library)
+    wrapper = chip._wrapper("unit", "top", ports, chosen, sides, [], native, library)
+    assert "always" not in wrapper
+    assert wrapper.count("core_buf ") == 2
+    assert "core_buf u_pad_reset_buf_0 (.A(_core_port_1), .X(_pad_reset_n_lv_0));" in wrapper
+    assert "core_buf u_pad_reset_buf_1 (.A(_pad_reset_n_lv_0), .X(_pad_reset_n_lv));" in wrapper
+    assert wrapper.count(".IN_H(_pad_reset_n_h)") == 1
+    assert wrapper.count(".ENABLE_H(_pad_reset_n_h)") == 2
+    assert wrapper.count(".ENABLE_VDDIO(_pad_reset_n_lv)") == 2
+    assert wrapper.count(".HLD_H_N(") == 5
+    assert all(chosen[name]["ties"]["ENABLE_H"] == 1 for name in ("u0", "u1", "u2"))

@@ -640,6 +640,51 @@ def ring_track_status(plan: dict, gap: str | None) -> dict:
             or "ring tracks not measured"}
 
 
+def _bind_output_reset(project, ports, chosen, cells, declared):
+    """Only a design with an explicit two-domain GPIO reset uses this topology."""
+    from _submission_template import DESIGN_ANSWERS_REL
+    from flow_config import _load
+
+    key = "gpiov2_output_reset"
+    answers = _load(project / DESIGN_ANSWERS_REL)
+    if key not in answers:
+        return
+    spec = answers[key]
+    if not isinstance(spec, dict) or set(spec) != {"reset_n", "buffer_stages", "outputs"}:
+        raise ValueError(f"{key} needs reset_n, buffer_stages and outputs")
+    reset, stages, outputs = spec["reset_n"], spec["buffer_stages"], spec["outputs"]
+    inputs = {p["name"] for p in ports if p["direction"] == "input" and not p["indexed"]}
+    available = {p["name"]: _bits(p) for p in ports if p["direction"] == "output"}
+    if (not isinstance(reset, str) or reset not in inputs
+            or type(stages) is not int or stages < 1
+            or not isinstance(outputs, list) or not outputs
+            or not all(isinstance(o, str) and o in available for o in outputs)):
+        raise ValueError(f"{key} requires a scalar reset, positive buffer count and named output ports")
+    master = "sky130_ef_io__gpiov2_pad"
+    by_port = {pad["port"]: pad for pad in chosen.values() if pad.get("direction")}
+    source = by_port[reset]
+    ties = source["ties"]
+    # The digital receiver is off in DM=000 (GPIO guide, Table 102).
+    # The Liberty input function can mask an explicit INP_DIS declaration.
+    if (source["master"] != master or source["core_pin"] != "IN"
+            or cells[master].get("IN_H", {}).get("direction") != "output"
+            or declared.get(reset, {}).get("INP_DIS") == 1 or ties.get("INP_DIS") != 0
+            or not any(ties.get(f"DM[{i}]") for i in range(3))
+            or ties.get("HLD_H_N") != 1 or ties.get("ENABLE_H") != 1 or ties.get("ENABLE_VDDIO") != 1):
+        raise ValueError(f"{key} needs an enabled gpiov2 reset receiver with IN and IN_H")
+    source["output_reset_stages"] = stages
+    for bit in {bit for name in outputs for bit in available[name]}:
+        pad = by_port[bit]
+        for pin in ("ENABLE_H", "ENABLE_VDDIO"):
+            if (pad["master"] != master or pin in declared.get(bit, {})
+                    or pin in declared.get(bit.split("[")[0], {})
+                    or pad["ties"].get(pin) != 1 or "enable_connections" in pad):
+                raise ValueError(f"{key} conflicts with the pad controls for {bit}")
+            del pad["ties"][pin], pad["tie_reasons"][pin]
+            pad["local_tie_sources"].pop(pin, None)
+        pad["output_reset_n"] = reset
+
+
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -824,6 +869,7 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 and "enable_connections" not in entry):
             # The one Liberty three_state literal and the level that drives the terminal.
             entry["output_enable"] = {"pin": tri[0][1], "level": 1 if tri[0][0] else 0}
+    _bind_output_reset(project, ports, chosen, library["cells"], declared)
     supplies = list(dict.fromkeys(str(entry["port"]) for entry in chosen.values()
                                   if entry.get("is_supply_pad")))
     return chosen, ordered, supplies, power, ground, placement
@@ -1187,6 +1233,20 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
         for bit in _bits(port):
             suffix = bit[len(port["name"]):]
             net_for_bit[bit] = net + suffix
+    for pad in chosen.values():
+        if "output_reset_stages" in pad:
+            # IN_H stays in the IO domain. Delay only IN, including when the
+            # clock is stopped. The design sizes the chain for the GPIO hold.
+            master, inp, out = str(_required(native, "SYNTH_BUFFER_CELL")).rsplit("/", 2)
+            prev = net_for_bit[pad["port"]]
+            lines.append("    wire _pad_reset_n_h;")
+            stages = pad["output_reset_stages"]
+            for index in range(stages):
+                net = "_pad_reset_n_lv" if index == stages - 1 else f"_pad_reset_n_lv_{index}"
+                lines.extend([f"    wire {net};",
+                              f"    (* keep = 1 *) {master} u_pad_reset_buf_{index} "
+                              f"(.{inp}({prev}), .{out}({net}));"])
+                prev = net
     internal = {str(net) for entry in chosen.values() for key in ("supply_connections", "power_connections")
                 for net in entry.get(key, {}).values()} - set(supplies)
     internal |= {str(tie["net"]) for tie in used.values()}
@@ -1208,6 +1268,10 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
                 pairs[entry["core_pin"]] = net_for_bit.get(port, "")
             pairs.update({pin: ("~" if invert else "") + net_for_bit[net]
                           for pin, (net, invert) in entry.get("enable_connections", {}).items()})
+            if "output_reset_stages" in entry:
+                pairs["IN_H"] = "_pad_reset_n_h"
+            if "output_reset_n" in entry:
+                pairs.update(ENABLE_H="_pad_reset_n_h", ENABLE_VDDIO="_pad_reset_n_lv")
             pairs.update(aux.get(instance, {}))
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
@@ -1546,6 +1610,12 @@ def keep_built_ring(record, ports, chosen, ordered, supplies, library):
         changed = sorted({*before, *after} - {name for name in before if before[name] == after.get(name)})
         raise ValueError("The chip ports changed since the layout was built (" + ", ".join(map(str, changed))
                          + "); rebuild the chip from the die floorplan.")
+    def reset_wiring(mapping):
+        return {name: (entry.get("output_reset_n"), entry.get("output_reset_stages"))
+                for name, entry in mapping.items() if "output_reset_n" in entry or "output_reset_stages" in entry}
+
+    if reset_wiring(record["pads"]) != reset_wiring(chosen):
+        raise ValueError("Output reset wiring changed since the layout was built. Rebuild the chip from synthesis.")
     built, current = _pad_identity(record["pads"]), _pad_identity(chosen)
     if built == current and record["pad_sides"] == ordered:
         return chosen, ordered, supplies
