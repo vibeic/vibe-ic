@@ -845,6 +845,7 @@ def ihp_lu_rules(step, state):
     if any(not deck.is_file() for _, deck, _, _, _ in decks):
         raise StepException("NOT_MEASURED: the installed IHP latch-up decks are unavailable")
     commands, count = Commands(root), 0
+    unassigned = False
     for name, deck, rules, options, completion in decks:
         report = root / f"{name}.lyrdb"
         report.unlink(missing_ok=True)
@@ -859,6 +860,9 @@ def ihp_lu_rules(step, state):
         if completion not in process.stdout or not set(rules).issubset(measured["graded"]):
             raise StepException(f"NOT_MEASURED: IHP latch-up did not complete all native rules: {rules}")
         count += sum(measured["violations"].get(rule, 0) for rule in rules)
+        unassigned |= "" in measured["violations"]
+    if unassigned and not count:
+        raise StepException("NOT_MEASURED: IHP latch-up marker has no category")
     return {}, {"final_perc_latchup_errors": count}
 
 
