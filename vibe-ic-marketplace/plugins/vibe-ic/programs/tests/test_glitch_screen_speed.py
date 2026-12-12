@@ -208,6 +208,24 @@ def test_the_split_screen_is_the_screen_only_where_it_clears_with_the_band(monke
     assert cleared == quick_decides and (got.get("screen_decks") is not None) == quick_decides
 
 
+@pytest.mark.parametrize("pad_net, expected", [("aggr", ["screen.sp"]), ("padnet", ["screen_0.sp", "screen.sp"])])
+def test_only_a_wired_pad_sink_skips_the_split_screen(tmp_path, pad_net, expected):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    case["pad_sink_nets"] = [pad_net]
+    for i in range(len(case["aggressors"]), glitch.SCREEN_SPLIT_COPIES):
+        net = f"extra{i}"
+        spef["nets"][net] = spef["nets"]["aggr"]
+        case["aggressors"].append({**case["aggressors"][0], "net": net})
+    calls = []
+
+    def missing_wave(argv, cwd):
+        calls.append(Path(argv[-1]).name)
+
+    screen, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, missing_wave, {}, None, GUARDS, 3.0)
+    assert calls == expected
+    assert screen.get("error") and not cleared
+
+
 def test_a_split_screen_error_takes_the_one_deck_screen(monkeypatch, tmp_path):
     calls = []
 

@@ -3705,7 +3705,12 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     """(screen, cleared) of the screen tier: a case with many aggressors first runs its copies one per ngspice deck
     (SCREEN_DECK_COPIES), which costs a fraction of the one-deck screen; where that clears the guarded limit by
     SCREEN_SPLIT_BAND it is the screen. Otherwise the one-deck screen decides and feeds the decision tier, as before."""
-    if len(case["aggressors"]) >= SCREEN_SPLIT_COPIES:
+    split = len(case["aggressors"]) >= SCREEN_SPLIT_COPIES
+    if split and case.get("pad_sink_nets"):
+        # Only a wired pad sink rules out the split screen. Keep the full screen for its offsets.
+        with suppress(KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+            split = not _screen_setup(case, spef, libs, ports, chords).get("io_nets")
+    if split:
         quick = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split=True)
         if not quick.get("error"):
             widened = {key: {node: value * (1 + SCREEN_SPLIT_BAND) for node, value in quick[key].items()}
