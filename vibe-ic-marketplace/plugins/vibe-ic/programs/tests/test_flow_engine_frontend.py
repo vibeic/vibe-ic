@@ -808,3 +808,19 @@ def test_unparsable_invocation_does_not_collect_old_reports(
     assert result["status"] == "NOT_MEASURED"
     assert "native_verdict" not in result
     assert "fresh_reports" not in result
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+@pytest.mark.parametrize("route,target", [
+    ("ic", "ip_hardmacro"), ("ip", "shippable_gds"), ("ip", "foundry_handoff"),
+])
+def test_reject_conflicting_physical_delivery_flags(tmp_path, route, target, bounded):
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input/phase1_prompt.md").write_text("Build a synchronous counter.")
+    args = SimpleNamespace(project=tmp_path, entry_step="submission_and_implementation_interface" if bounded else None,
+                           exit_step="submission_and_implementation_interface" if bounded else None,
+                           rtl_input="structured", delivery_target=target, route=route, ppa_level=0)
+    with patch("flow_engine.run", return_value={}) as run:
+        with pytest.raises(ValueError, match="--route.*--delivery-target"):
+            frontend.run_public(args)
+        run.assert_not_called()
