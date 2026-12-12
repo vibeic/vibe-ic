@@ -779,6 +779,38 @@ def test_step_30_runs_the_tool_deck_and_the_spef_mutation_and_records_every_arm(
     assert json.loads((project / 'reports/phase3/spice_path_tool.json').read_text())['step'] == '30'
 
 
+@pytest.mark.parametrize("truncated,period,expected", [
+    (True, 1.0, "NOT_MEASURED"), (False, 1.0, "PASS"), (False, 0.4, "FAIL"),
+])
+def test_case_spice_correlation_requires_complete_native_arrival(
+        tmp_path, monkeypatch, truncated, period, expected):
+    project = tmp_path / "design"
+    folder, _ = _stapostpnr(project)
+    corner = "max_ss_125C_4v50"
+    config = json.loads((folder / "config.json").read_text())
+    config["CELL_SPICE_MODELS"] = ["/pdk/x/libs.ref/cells/spice/cells.spice"]
+    put(folder / "config.json", config)
+    monkeypatch.setattr(pst, "setup_slack_by_corner", lambda _: {corner: 0.0})
+    put(project / "phase1/generated_docs/L8.json", {"fields": {"clock_period_ns": period}})
+    root = tmp_path / "pdkroot"
+    write(root / "x/libs.ref/cells/lib/cells__ss_125C_4v50.lib", LIBERTY)
+    write(root / "x/libs.ref/cells/spice/cells.spice",
+          ".subckt cells__dffq_1 D CLK Q VDD VNW VPW VSS\n"
+          "X0 Q D VSS VPW nfet_05v0 W=8.2e-07 L=6e-07\n.ends\n")
+    write(root / "x/libs.tech/ngspice/m.ngspice", MODELS)
+    if truncated:
+        monkeypatch.setattr(sys.modules[__name__], "STA_PATH",
+                            STA_PATH.rsplit("\n", 2)[0] + "\n")
+    calls = []
+    monkeypatch.setattr(pst, "_docker", _wps_edge(calls))
+
+    result = pst.run_case_correlation(project, "img", root, "x", sta_step_dir=folder)
+
+    assert result["verdict"] == expected
+    assert result["setup_period_ns"] == period
+    assert any(call[0] == "ngspice" for call in calls) is not truncated
+
+
 def _declared_observation_gls_project(tmp_path, mode):
     """Public INPUT-defined 24 ns multiplier, delayed pads and renamed pins.
 
