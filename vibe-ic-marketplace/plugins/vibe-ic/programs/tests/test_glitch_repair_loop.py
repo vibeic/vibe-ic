@@ -516,6 +516,37 @@ def test_baseline_requests_guard_band_victims_one_rank_up_without_any_fail(tmp_p
     assert ledger(tmp_path)["passes"][0]["decision"] == "baseline; repair the failing victims"
 
 
+def test_guard_band_without_a_stronger_master_tries_buffer_on_the_adopted_route(tmp_path):
+    row = results(tmp_path, [], unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+    row[loop.CHECK]["status"] = row[loop.CHECK]["metrics"][-1]["status"] = "NOT_MEASURED"
+    row[loop.PRODUCER]["native_metrics"][loop.CHANGED] = 0
+    with_guard_band(tmp_path, ["g"], unresolved_count=1)
+    assert loop.after_check(tmp_path, row, ROWS)
+    assert request(tmp_path) == {"victims": {"g": 1}}
+    assert loop.after_check(tmp_path, row, ROWS)
+    trial = {"victim": "g", "method": "buffer", "target": "g", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+    assert ledger(tmp_path)["adopted"] == 0
+    assert not loop.after_check(tmp_path, results(tmp_path, [], netlist="buffered"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 2
+
+
+def test_rejected_mixed_batch_tries_the_guard_only_subset_before_a_buffer(tmp_path):
+    violation = [("f", 1.50)]
+    mixed = results(tmp_path, violation, unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+    with_guard_band(tmp_path, ["g"], unresolved_count=1)
+    assert loop.after_check(tmp_path, mixed, ROWS)
+    assert request(tmp_path) == {"victims": {"f": 1, "g": 1}}
+    assert loop.after_check(tmp_path, mixed, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert request(tmp_path) == {"victims": {"g": 1}}
+    # Only the subset clears the guard band. The original violation remains.
+    assert loop.after_check(tmp_path, results(tmp_path, violation, netlist="subset"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 2
+    assert request(tmp_path)["victims"] == {"g": 1}
+    assert request(tmp_path)["trial"]["victim"] == "f"
+
+
 def test_a_guard_band_victim_that_leaves_the_list_is_adopted_although_other_cases_stay_unresolved(tmp_path):
     first = results(tmp_path, [])
     with_guard_band(tmp_path, ["g1", "g2"], unresolved_count=2088)

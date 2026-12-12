@@ -325,20 +325,24 @@ def _next_request(ledger, now):
     at most two each); once those are used up it is upsized again. Before the loop would end with
     a victim still failing, main's own search order is tried from the baseline (_main_order)."""
     adopted = ledger["passes"][ledger["adopted"]]
-    tried = {_request_key(item["victims_requested"], item["edits"]) for item in ledger["passes"]}
+    tried = {_request_key(item["victims_requested"], item["edits"]): item for item in ledger["passes"]}
     victims = dict(adopted["victims_requested"])
     edits = list(adopted["edits"])
     stopped = ledger.get("upsizing_stopped", {})
     failing = sorted(adopted["excess_v"])
     upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
               if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}
+    fallback = [net for net in failing if net in stopped]
     if upsize:
         request = {**victims, **upsize}
-        if _request_key(request, edits) not in tried:
+        measured = tried.get(_request_key(request, edits))
+        if measured is None:
             return {"victims": request, **({"edits": edits} if edits else {})}
-    for net in failing:
-        if net not in stopped:
-            continue
+        # A guard-only victim stays at zero excess. Try edits only after this
+        # exact upsize stalled: a rejected larger batch leaves subsets untried.
+        fallback.extend(net for net in upsize if net not in stopped
+                        and adopted["excess_v"][net] == measured["excess_v"].get(net) == 0.0)
+    for net in fallback:
         while (trial := _fallback(ledger, adopted, net, record=True)) is not None:
             if _request_key(victims, [*edits, trial]) not in tried:
                 return {"victims": victims, "edits": [*edits, trial], "trial": trial}
