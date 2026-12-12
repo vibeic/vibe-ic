@@ -191,6 +191,30 @@ def test_layout_environment_gap_is_not_clean(project):
     assert "magic" in result["detail"]
 
 
+def test_layout_without_a_native_source_netlist_is_unmeasured(project):
+    import analog_a5_layout_emit as emitter
+
+    def run(program, argv, **kwargs):
+        assert program == "analog_a5_layout_emit.py"
+        rc, record = emitter.emit_block(project, "missing", None, "", None, None)
+        assert record["result"] == "NO_NETLIST"
+        put(Path(argv[argv.index("--json") + 1]), {"blocks": {"missing": record}})
+        return {"returncode": rc}
+
+    result = physical.run_step("A11", project, {"name": "missing"}, {}, run)
+    assert result["status"] == "NOT_MEASURED"
+    assert "has not produced" in result["detail"]
+
+
+def test_layout_preserves_a_native_geometry_refusal(project):
+    def run(program, argv, **kwargs):
+        put(Path(argv[argv.index("--json") + 1]), {"blocks": {"unit": {"result": "FORBIDDEN"}}})
+        return {"returncode": 1}
+
+    result = physical.run_step("A11", project, {"name": "unit"}, {}, run)
+    assert result["status"] == "FAIL"
+
+
 @pytest.mark.parametrize("declared_root", [None, "/explicit pdk"])
 def test_layout_forwards_native_pdk_root_without_overriding_the_declared_root(project,
                                                                           declared_root):
