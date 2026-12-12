@@ -2405,7 +2405,7 @@
             }
           },
           {
-            "when": "ic",
+            "when": "ic and not fixed_pinout_wrapper",
             "tool": {
               "kind": "librelane",
               "steps": [

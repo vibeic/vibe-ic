@@ -1680,8 +1680,19 @@ def test_routed_activity_accepts_resumed_window_preparation(tmp_path, prefix):
     assert engine.routed_activity_input(tmp_path, digest, tool) == (prefix == "preparation")
 
 
-@pytest.mark.parametrize("override", [None, {"*_tt": ["custom-pad.lib"]}, {}])
-def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, override):
+_PLACED_PIN = ("- io + NET io + DIRECTION OUTPUT + USE SIGNAL\n"
+               "  + LAYER met2 ( 0 0 ) ( 300 300 ) + FIXED ( 0 1000 ) N ;\n")
+
+
+@pytest.mark.parametrize("override,fixed_boundary", [
+    pytest.param(None, False, id="None"),
+    pytest.param({"*_tt": ["custom-pad.lib"]}, False, id="override1"),
+    pytest.param({}, False, id="override2"),
+    pytest.param(None, True, id="wrapper-inherited"),
+    pytest.param({"*_tt": ["custom-pad.lib"]}, True, id="wrapper-override"),
+    pytest.param({}, True, id="wrapper-empty"),
+])
+def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, override, fixed_boundary):
     from types import ModuleType, SimpleNamespace
     import flow_config
 
@@ -1703,12 +1714,117 @@ def test_padless_ip_drops_only_inherited_pad_liberty(tmp_path, monkeypatch, over
     sys.modules["librelane.common"].Toolbox = lambda _: None
     monkeypatch.setattr(engine.vibeic_temp, "current_run", lambda: tmp_path)
     monkeypatch.setattr(flow_config, "build_native_config", lambda *a, **kw: defaults)
-    monkeypatch.setattr(flow_config, "create_native_flow", lambda kind, config, **kw: SimpleNamespace(config=config))
-    chain = engine.NativeChain(tmp_path, {"delivery_target": "ip_hardmacro"}, pdk="sky130A")
+    monkeypatch.setattr(flow_config, "create_native_flow",
+                        lambda kind, config, **kw: SimpleNamespace(config=config, kind=kind))
+    route = "shippable_gds" if fixed_boundary else "ip_hardmacro"
+    chain = engine.NativeChain(tmp_path, {"delivery_target": route}, pdk="sky130A")
+    if fixed_boundary:
+        template = tmp_path / "fixed.def"
+        template.write_text(f"DESIGN core ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+        chain.fixed_pinout_template = str(template)
     chain.initialize()
+    assert chain.owner.kind == "Classic"
+    assert chain.config.get("FP_DEF_TEMPLATE") == chain.fixed_pinout_template
     assert chain.config["PAD_LIBS"] == ({} if override is None else override)
     assert chain.config["STA_CORNERS"] == defaults["STA_CORNERS"]
     assert chain.config["MACROS"] == defaults["MACROS"]
+
+
+@pytest.mark.parametrize("design_name,def_top,own_ring,uses_parent_pins,unusable", [
+    ("top", "top", False, True, False),
+    (None, "top", False, True, False),
+    ("top", "top", True, False, False),
+    ("child", "child", False, False, False),
+    (None, "child", False, False, False),
+    ("top", "child", False, False, True),
+    ("top", None, False, False, True),
+    ("top", "", False, False, True),
+    ("top", "truncated", False, False, True),
+])
+def test_floorplan_uses_the_chip_ring_unless_the_parent_fixes_the_top_pins(
+        tmp_path, design_name, def_top, own_ring, uses_parent_pins, unusable):
+    from _tapeout_declaration import SELF_TAPEOUT_REL
+
+    inputs = tmp_path / "input/design_src"
+    config = {"FP_DEF_TEMPLATE": "dir::fixed.def"}
+    if design_name:
+        config["DESIGN_NAME"] = design_name
+    engine.write_json(inputs / "config.json", config)
+    template = inputs / "fixed.def"
+    if def_top is not None:
+        pin = _PLACED_PIN if design_name else _PLACED_PIN.replace("FIXED", "PLACED")
+        template.write_text(
+            "DESIGN top ;\n" if def_top == "truncated" else
+            f"VERSION 5.8 ;\nDESIGN {def_top} ;\nPINS 1 ;\n{pin}END PINS\nEND DESIGN\n"
+            if def_top else "")
+    if own_ring:
+        declaration = tmp_path / SELF_TAPEOUT_REL
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text("Self tapeout\n")
+    table = engine.read_json(engine.TABLE)
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    features = engine.design_features(tmp_path, route, table)
+    tool = next(row["tool"] for row in table["steps"] if row["name"] == "die_floorplan_and_macros")
+    assert features["ic"]
+    assert features["fixed_pinout_wrapper"] == uses_parent_pins
+    assert features.get("fixed_pinout_template") == (str(template) if uses_parent_pins else None)
+    assert bool(features.get("fixed_pinout_template_error")) == unusable
+    assert ("OpenROAD.PadRing" in engine.choose_tool(tool, features)["steps"]) == (not uses_parent_pins)
+
+
+def test_fixed_wrapper_floorplan_does_not_measure_die_pad_placement(tmp_path, monkeypatch):
+    declare_signoff_inputs(tmp_path)
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def"})
+    (inputs / "fixed.def").write_text(f"DESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    package = "package_load_and_test_interface_feasibility"
+    producer = "die_floorplan_and_macros"
+    select = engine.select_steps
+    monkeypatch.setattr(engine, "select_steps",
+                        lambda *args: [row for row in select(*args) if row["name"] in (package, producer)])
+
+    def floorplan(self, directory, tool):
+        assert "OpenROAD.Floorplan" in tool["steps"] and "OpenROAD.PadRing" not in tool["steps"]
+        report = directory / "floorplan.log"
+        report.write_text("Floorplan complete.\n")
+        return engine.ToolResult(True, 0, {}, [str(report)])
+
+    monkeypatch.setattr(engine.NativeChain, "execute", floorplan)
+    route = {"delivery_target": "shippable_gds", "top_name": "top",
+             "entry_step": package, "verify_through": producer}
+    rows = engine.run(tmp_path, route=route, from_name=package, to_name=producer)["steps"]
+    assert rows[1]["status"] == "PASS"
+    assert rows[0]["status"] == "NOT_MEASURED"
+    assert not rows[0]["tool_ran"]
+
+
+@pytest.mark.parametrize("pins", [
+    pytest.param("", id="no-pins-section"),
+    pytest.param("PINS 0 ;\nEND PINS\n", id="zero-pins"),
+    pytest.param("PINS 1 ;\n- io + NET io + DIRECTION OUTPUT + USE SIGNAL ;\nEND PINS\n",
+                 id="unplaced"),
+    pytest.param("PINS 1 ;\n- io + NET io + LAYER met2 ( 0 0 ) ( 300 300 ) ;\n"
+                 "# + FIXED ( 0 1000 ) N\nEND PINS\n", id="commented-placement"),
+    pytest.param(f"PINS 2 ;\n{_PLACED_PIN}- aux + NET aux ;\nEND PINS\n", id="partly-placed"),
+    pytest.param(f"PINS 2 ;\n{_PLACED_PIN}{_PLACED_PIN}END PINS\n", id="duplicate-pin"),
+    pytest.param(f"PINS 2 ;\n{_PLACED_PIN}END PINS\n", id="short"),
+    pytest.param(f"PINS 1 ;\n{_PLACED_PIN}", id="unterminated"),
+])
+def test_unusable_top_pinout_keeps_pad_ring_and_stays_unmeasured(tmp_path, pins):
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def"})
+    (inputs / "fixed.def").write_text(f"DESIGN top ;\n{pins}END DESIGN\n")
+    table = engine.read_json(engine.TABLE)
+    row = next(r for r in table["steps"] if r["name"] == "die_floorplan_and_macros")
+    route = {"delivery_target": "shippable_gds", "top_name": "top",
+             "entry_step": row["name"], "verify_through": row["name"]}
+    features = engine.design_features(tmp_path, route, table)
+    assert not features["fixed_pinout_wrapper"]
+    assert "OpenROAD.PadRing" in engine.choose_tool(row["tool"], features)["steps"]
+    result = engine.run(tmp_path, table=table, route=route,
+                        from_name=row["name"], to_name=row["name"])["steps"][0]
+    assert result["status"] == "NOT_MEASURED"
+    assert "FP_DEF_TEMPLATE" in result["detail"]
 
 
 @pytest.mark.parametrize("remove", [None, 2, 4, "metric"])

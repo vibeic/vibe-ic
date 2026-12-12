@@ -948,6 +948,51 @@ def extract_floorplan_contract(project: Path,
 # specific, sound marker of "ports are not chip pads". ``FP_PIN_ORDER_CFG`` /
 # ``pin_order*.cfg`` alone is weaker (any design may order its own pins) and is
 # reported as CORROBORATION, never as the sole trigger.
+def native_top_def_template(project: Path, top: str) -> tuple[Path, str] | None:
+    """Only a staged DEF placing the top's pins can replace the chip pad ring."""
+    from def_gds_port_power_restore import def_declared_pin_count, def_design_name, parse_pins
+
+    project = project.resolve()
+    templates = {}
+    for hint in extract_floorplan_contract(project, top)["floorplan_hints"]:
+        if hint["kind"] != "def_template" or hint.get("design_name") not in (top, None):
+            continue
+        source = hint["source"]
+        path = (project / source).parent / hint["value"]
+        owner = None
+        try:
+            resolved = path.resolve()
+            if (not resolved.is_relative_to(project)
+                    or _OFF_LIMITS_SEGMENTS.intersection(
+                        part.lower() for part in resolved.relative_to(project).parts)
+                    or _rfb.design_input_denial(project, path)
+                    or _rfb.design_input_denial(project, resolved)):
+                raise ValueError("template is outside the permitted design inputs")
+            text = re.sub(r"#.*", "", resolved.read_text())
+            owner = def_design_name(text)
+            if not owner or not re.search(r"(?m)^\s*END DESIGN\s*\Z", text):
+                raise ValueError("template DEF has no complete DESIGN block")
+            if owner != top:
+                raise ValueError(f"template DEF belongs to {owner}, expected {top}")
+            # The shared DEF reader returns only pins with a layer and placement.
+            section = re.search(r"(?ms)^\s*PINS\b.*?^\s*END PINS\s*$", text)
+            pins = section[0] if section else ""
+            count = def_declared_pin_count(pins)
+            if (not count or pins.count(";") != count + 1
+                    or len({pin[0] for pin in parse_pins(pins)}) != count):
+                raise ValueError("template DEF needs placement for every declared boundary pin")
+        except (OSError, ValueError, RuntimeError) as exc:
+            if top in (hint.get("design_name"), owner):
+                raise ValueError(f"{source}: unusable FP_DEF_TEMPLATE: {exc}") from exc
+            # An unnamed declaration needs the DEF itself to establish ownership.
+            continue
+        templates[resolved] = source
+    if len(templates) > 1:
+        raise ValueError(f"Multiple FP_DEF_TEMPLATE declarations for {top}: "
+                         + ", ".join(templates.values()))
+    return next(iter(templates.items()), None)
+
+
 def is_fixed_pinout_wrapper(project: Path,
                             top_module: Optional[str] = None
                             ) -> Tuple[bool, Dict[str, Any]]:
