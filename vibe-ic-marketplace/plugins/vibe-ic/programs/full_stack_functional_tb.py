@@ -409,7 +409,8 @@ _TB_VERDICT_RE = re.compile(
 # nonzero-return controls below still dominate.
 _AUTHORED_VERDICT_RE = re.compile(
     r"(?m)^\s*(PASS|FAIL)\s+([A-Za-z_][A-Za-z0-9_$]*)\b")
-_ORACLE_DONE_RE = re.compile(r"(?m)^\s*ORACLE_TB_DONE\s+pass=(\d+)/(\d+)")
+_ORACLE_DONE_LINE_RE = re.compile(r"(?m)^[ \t]*ORACLE_TB_DONE\b[^\r\n]*")
+_ORACLE_DONE_RE = re.compile(r"ORACLE_TB_DONE[ \t]+pass=(\d+)/(\d+)")
 _FAIL_LINE_RE = re.compile(r"(?m)^\s*(?:\[[^\]]*\]\s*)?FAIL\b")
 _MISMATCH_RE = re.compile(r"(?m)^\s*ORACLE_MISMATCH\b")
 #: R-0929-X-QUALIFIED — a cycle on which an output was X/Z and the oracle let
@@ -463,7 +464,9 @@ def score_transcript(case: str, rc: Optional[int], text: str
 
 def _score_transcript(case: str, rc: Optional[int], text: str
                       ) -> Dict[str, Any]:
-    done = list(_ORACLE_DONE_RE.finditer(text))
+    done = _ORACLE_DONE_LINE_RE.findall(text)
+    counts = [tuple(map(int, match.groups())) for line in done
+              if (match := _ORACLE_DONE_RE.fullmatch(line.strip()))]
     words = [m.group(2) for m in _TB_VERDICT_RE.finditer(text)
              if m.group(1) == case]
     words += [m.group(1) for m in _AUTHORED_VERDICT_RE.finditer(text)
@@ -489,18 +492,22 @@ def _score_transcript(case: str, rc: Optional[int], text: str
         return {'state': ERRORED, 'checks': checks,
                 'message': f'ARITH_SCENARIO_DONE has no case verdict for `{case}` (rc={rc})'}
     if done:
-        a, b = int(done[-1].group(1)), int(done[-1].group(2))
+        failed_count = next(((a, b) for a, b in counts if b > 0 and a != b), None)
+        if failed_count or fail_line or "FAIL" in words or rc not in (0, None):
+            failed = failed_count or (counts[0] if len(counts) == 1 else None)
+            checks = {"passed": failed[0], "total": failed[1]} if failed else None
+            return {"state": FAILED, "checks": checks,
+                    "message": f"Scenario reported a failure (counts={failed}; rc={rc})"}
+        if len(done) != 1 or len(counts) != 1 or counts[0][1] == 0:
+            return {"state": ERRORED, "checks": None,
+                    "message": "ORACLE_TB_DONE population is missing, empty or ambiguous"}
+        a, b = counts[0]
         checks = {"passed": a, "total": b}
-        if b == 0:
-            return {"state": ERRORED, "checks": checks,
-                    "message": "ORACLE_TB_DONE over an empty population"}
-        if a == b and not fail_line and rc == 0 and "FAIL" not in words:
+        if rc == 0:
             return {"state": PASSED, "checks": checks,
                     "message": f"{a}/{b} golden-scored vectors matched"}
-        return {"state": FAILED, "checks": checks,
-                "message": f"{a}/{b} golden-scored vectors matched"
-                           + ("; ORACLE_MISMATCH" if fail_line else "")
-                           + (f"; rc={rc}" if rc not in (0, None) else "")}
+        return {"state": ERRORED, "checks": checks,
+                "message": "ORACLE_TB_DONE has no simulator exit status"}
     if "FAIL" in words or fail_line:
         return {"state": FAILED, "checks": checks,
                 "message": "the case's oracle reported FAIL"}
