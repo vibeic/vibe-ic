@@ -39,3 +39,30 @@ def test_clock_planning_reads_the_later_native_tree(tmp_path, monkeypatch, statu
     assert planned['reports'] == ['native-cts.log']
     if ran:
         assert planned['review_from'] == 'clock_tree_synthesis'
+
+
+def test_clock_planning_without_current_cts_does_not_reuse_old_tree(tmp_path, monkeypatch):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps({"clock_domains": [
+        {"domain_kind": "primary", "source_pin": "clk", "period_ns": 20}]}))
+    tree = tmp_path / "steps/clock_tree_synthesis"
+    tree.mkdir(parents=True)
+    native = tree / "openroad-cts.log"
+    native.write_text("Total number of sinks: 4.\n")
+    (tree / "result.json").write_text(json.dumps({
+        "status": "PASS", "tool_ran": True,
+        "native_metrics": {"Total number of sinks": 4}, "reports": [str(native)],
+    }))
+    select = engine.select_steps
+    monkeypatch.setattr(engine, "select_steps", lambda *args: [
+        row for row in select(*args) if row["name"] in {"clock_planning", "clock_tree_synthesis"}])
+    route = {"entry_step": "clock_planning", "verify_through": "clock_tree_synthesis",
+             "delivery_target": "gds", "input_contract": "structured"}
+    result = engine.run(tmp_path, route=route, from_name="clock_planning", to_name="clock_planning")
+
+    [planned] = result["steps"]
+    assert planned["status"] == "NOT_MEASURED"
+    assert not planned["tool_ran"]
+    assert planned["native_metrics"] == {}
+    assert planned["reports"] == []
