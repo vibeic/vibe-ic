@@ -679,6 +679,10 @@ def run_public(args):
     complete = scope == "all" and not any(getattr(args, flag, False) for flag in (
         "skip_phase1", "skip_phase2", "skip_phase3", "entry_step", "exit_step", "from_name", "to_name"))
     physical = route["delivery_target"] in {"ip_hardmacro", "gds", "shippable_gds", "foundry_handoff"}
+    if physical and getattr(args, "route", None):
+        from task_nature_route import delivery_route_for_target
+        if args.route != delivery_route_for_target(route["delivery_target"]):
+            raise ValueError(f"--route {args.route} conflicts with --delivery-target {route['delivery_target']}")
     registry = getattr(args, "known_fails", None)
     if registry:
         if not complete or level:
