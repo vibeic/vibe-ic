@@ -634,12 +634,15 @@ def read_native_views(project, directory, commands, result, packages=None, *, co
             work = Path(directory) / ('view_read_' + str(reads))
             work.mkdir(parents=True, exist_ok=True)
             script = work / 'read_views.tcl'
-            script.write_text('set exit_on_error 1\n' +
-                '\n'.join('read_lef ' + quote(Path(p).resolve()) for p in [*tech_lefs, *lefs]) + '\n' +
-                'read_liberty ' + quote(library.resolve()) + '\n' +
-                'set masters 0\nforeach lib [[ord::get_db] getLibs] {\n'
-                '  incr masters [llength [$lib getMasters]]\n}\n'
-                'puts "NATIVE_VIEW_MASTERS=$masters"\n'
+            script.write_text('set exit_on_error 1\n'
+                'proc count_masters {} {\n'
+                '  set masters 0\n  foreach lib [[ord::get_db] getLibs] {\n'
+                '    incr masters [llength [$lib getMasters]]\n  }\n  return $masters\n}\n' +
+                '\n'.join('read_lef ' + quote(Path(p).resolve()) for p in tech_lefs) + '\n'
+                'set technology_masters [count_masters]\n' +
+                '\n'.join('read_lef ' + quote(path.resolve()) for path in lefs) + '\n' +
+                'read_liberty ' + quote(library.resolve()) + '\n'
+                'puts "NATIVE_VIEW_MASTERS=[expr {[count_masters] - $technology_masters}]"\n'
                 'puts "NATIVE_VIEW_CELLS=[llength [get_lib_cells */*]]"\nexit\n')
             completed = commands.run(['openroad', '-no_init', '-exit', script], cwd=work)
             code = completed.returncode if completed is not None else None
