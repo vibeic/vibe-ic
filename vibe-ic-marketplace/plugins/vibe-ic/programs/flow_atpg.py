@@ -577,11 +577,21 @@ def stuck_at(project, directory, *, state, config):
     except _LibrarySelectionError:
         pass
     process = commands.run(argv)
-    data = json.loads(report.read_text()) if report.is_file() else {}
+    data = {}
+    unreadable = False
     if report.is_file():
-        canonical = project / "reports/phase2/dft/coverage.json"
-        canonical.parent.mkdir(parents=True, exist_ok=True)
-        canonical.write_text(report.read_text())
+        try:
+            raw_report = report.read_text()
+            data = json.loads(raw_report)
+        except (OSError, ValueError):
+            unreadable = True
+        if not isinstance(data, dict):
+            unreadable = True
+            data = {}
+        if not unreadable:
+            canonical = project / "reports/phase2/dft/coverage.json"
+            canonical.parent.mkdir(parents=True, exist_ok=True)
+            canonical.write_text(raw_report)
     metrics = {key: data[key] for key in ("coverage_pct", "test_coverage_pct", "faults_total", "faults_detected")
                if data.get(key) is not None}
     valid = (data.get("coverage_measured") is True and data.get("atpg_exit") == 0
@@ -591,6 +601,8 @@ def stuck_at(project, directory, *, state, config):
     result = commands.result(metrics, [report] if report.is_file() else [],
         "Raw stuck-at fault coverage on the cut model is observed; the declared test-coverage target is "
         "judged on the production test set by the final test-pattern replay row.")
+    if unreadable:
+        result["detail"] += " The current fault coverage report is unreadable."
     status, code = _stuck_at_status(process.returncode if process else None, data, valid)
     if process is not None and code != process.returncode:
         result["exit_code"] = code
