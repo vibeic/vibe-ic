@@ -1798,7 +1798,13 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     if route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff", "ip_hardmacro"}:
         import _tapeout_declaration as declaration
         from _submission_template import DESIGN_ANSWERS_REL
-        declared = declaration.answer(read_json(project / DESIGN_ANSWERS_REL), "deliverable")
+        source = project / DESIGN_ANSWERS_REL
+        # A bounded run can inherit just the declaration. Leave fresh document intake unchanged.
+        initial = table["steps"][0]
+        if not source.is_file() and (from_name or to_name or
+                str(route["entry_step"]) not in (initial["name"], *aliases(initial))):
+            source = project / declaration.DECLARATION_REL
+        declared = declaration.answer(read_json(source), "deliverable")
         requested = "HARDMACRO" if route["delivery_target"] == "ip_hardmacro" else "DIE"
         if declared in declaration.DELIVERABLES and declared != requested:
             raise ValueError(f"Requested {requested} conflicts with owner deliverable {declared}.")
