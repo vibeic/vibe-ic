@@ -313,7 +313,8 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
             counts.append(found)
         findings = (_sdc_findings(texts["sta.log"], configured)
                     if "sta.log" in texts and metadata_complete else None)
-        if findings is None or found is None:
+        # A later incomplete check_setup cannot erase an earlier read_sdc violation.
+        if findings is None or (not findings and found is None):
             details.append(f"{corner.name}: complete diagnostics for the native SDC source are missing.")
         else:
             diagnostics.append(findings)
