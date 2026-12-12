@@ -5,6 +5,10 @@ collect the job's result file under the coordinator's round results directory.
 Case ranges are zero-based, half-open, within the corner occurrence (also
 zero-based in STA_CORNERS). Empty corners need no job.
 
+Use `pack <prepared> <output> <corner> [<corner> ...]` once before dispatch to
+give each worker just its corner's input. Pass <output>/<corner> to `run`
+and keep the full prepared directory on the coordinator for `merge`.
+
 Run merge again after each round. It uses the existing spot check and global
 bound-contradiction loop, which write the next round's case list when needed.
 To finish through Flow109, set VIBEIC_GLITCH_SHARDS to this prepared directory
@@ -19,6 +23,7 @@ import gzip
 import json
 from pathlib import Path
 import pickle
+import shutil
 import tempfile
 from types import SimpleNamespace
 
@@ -72,6 +77,35 @@ class GlitchShards:
         finally:
             if enabled:
                 gc.enable()
+
+    def pack(self, output, corners):
+        prepared = self.load()
+        analysed = prepared["analysed"]
+        if any(not 0 <= corner < len(analysed) for corner in corners):
+            raise ValueError("Corner outside the prepared round")
+        plans = {path.parent.name: json.loads(path.read_text())
+                 for path in self.root.glob("tier2*/cases.json")}
+        keys = [entry[4] for entry in analysed]
+        # Keep the original occurrence numbers and the first occurrence of
+        # each shared view key. The worker uses all cases of its own corner
+        # for holding chords, even when it runs only one range.
+        empty = [(None, None, (), None, key, None, None) for key in keys]
+        for corner in corners:
+            target = GlitchShards(Path(output) / str(corner))
+            target.root.mkdir(parents=True, exist_ok=False)
+            entries = empty.copy()
+            entries[corner] = analysed[corner]
+            for name, plan in plans.items():
+                if not plan[corner]:
+                    continue
+                round_dir = target.root / name
+                round_dir.mkdir()
+                selected = [[] for _ in plan]
+                selected[corner] = plan[corner]
+                _publish(round_dir / "cases.json", lambda stream: stream.write(json.dumps(selected).encode()))
+            view = Path("views") / str(keys.index(keys[corner]))
+            shutil.copytree(self.root / view, target.root / view)
+            target.save({"analysed": entries, "settings": prepared["settings"]})
 
     def _prepare_views(self, analysed, selected, settings):
         directory = self.root / "views"
@@ -230,6 +264,10 @@ def main():
     for name in ("corner", "start", "stop"):
         worker.add_argument(name, type=int)
     worker.add_argument("output", type=Path)
+    pack = commands.add_parser("pack", help="Copy only the requested corners for range workers")
+    pack.add_argument("directory", type=Path)
+    pack.add_argument("output", type=Path)
+    pack.add_argument("corners", type=int, nargs="+")
     merge = commands.add_parser("merge", help="Use Step 70's reducer once the round is complete")
     merge.add_argument("directory", type=Path)
     merge.add_argument("output", type=Path)
@@ -237,6 +275,9 @@ def main():
     shards = GlitchShards(args.directory)
     if args.action == "run":
         shards.run_range(args.round, args.corner, args.start, args.stop, args.output)
+        return
+    if args.action == "pack":
+        shards.pack(args.output, args.corners)
         return
 
     from flow_ic_checks import GlitchNoise
