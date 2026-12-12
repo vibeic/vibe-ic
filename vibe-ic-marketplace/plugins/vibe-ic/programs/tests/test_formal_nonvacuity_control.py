@@ -507,3 +507,23 @@ def test_native_covers_of_an_implication_shape_find_its_antecedent(tmp_path, exp
     record = N.antecedent(Commands(tmp_path), tmp_path, model, src, "[options]\nmode prove\ndepth 4\n")
     assert len(record.get("covers") or []) == 2, record
     assert record["reached"] is reached, record
+
+
+def test_cycle_replacement_keeps_the_requested_population(monkeypatch, tmp_path):
+    import formal_nonvacuity as formal
+
+    address = " -module dut -cell cell -port A -portbit 0"
+    inv = "mutate -mode inv" + address
+    cnot = "mutate -mode cnot0" + address + " -ctrlbit 1"
+    const0 = "mutate -mode const0" + address
+
+    def native_scc(commands, work, design, config, top, groups, label):
+        assert groups == ([[], [inv], [cnot]] if label == "original_scc" else [[inv, const0]])
+        return [int(cnot in group) for group in groups]
+
+    monkeypatch.setattr(formal, "cycle_counts", native_scc)
+    report = {}
+    assert formal.repair_cycles(None, tmp_path, None, "", "dut", [inv, cnot], report) == [inv, const0]
+    assert report["requested_mutations"] == report["legal_unique_mutations"] == 2
+    assert report["unique_mutation_addresses"] == 1
+    assert report["mutation_invalid_reasons"]["conditional_inversion_cycle"] == 1

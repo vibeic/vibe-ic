@@ -205,6 +205,62 @@ def top_module(design_il_text: str) -> str | None:
     return None
 
 
+def mutation_args(line: str) -> dict[str, str]:
+    words = line.split()
+    return {flag: words[i + 1].removeprefix("\\") for i, flag in enumerate(words[:-1])
+            if flag in ("-module", "-cell", "-port", "-portbit", "-mode", "-ctrlbit")}
+
+
+def mutation_key(line: str) -> tuple:
+    args = mutation_args(line)
+    address = tuple(args.get(flag) for flag in ("-module", "-cell", "-port", "-portbit"))
+    mode = args.get("-mode")
+    return (*address, mode, args.get("-ctrlbit") if mode in ("cnot0", "cnot1") else None)
+
+
+def mutation_commands(mutations: list[str], top: str | None) -> list[str]:
+    width = max(1, len(mutations).bit_length())
+    lines = [f"{mutation} -ctrl {SELECTOR} {width} {index}"
+             for index, mutation in enumerate(mutations, 1)]
+    # One mutant per trace: the selector is chosen once and held (an $anyconst), so a
+    # counterexample cannot switch between mutants from one step to the next.
+    if top and mutations:
+        # `mutate -ctrl` carries the selector up to the top as an input port; there it becomes one
+        # value held for the whole trace.
+        wire = f"{top.lstrip(chr(92))}/{SELECTOR}"
+        lines += [f"delete -port {wire}", f"setundef -undriven -anyconst {wire}"]
+    return lines
+
+
+def cycle_counts(commands, work: Path, design: Path, config: str, top: str,
+                 groups: list[list[str]], label: str) -> list[int] | None:
+    """Count native SCCs after SBY clock preparation and bit-level lowering."""
+    lowering = "clk2fflogic" if re.search(r"(?m)^multiclock[ \t]+on", config) else "async2sync"
+    script = work / f"{label}.ys"
+    reports = [work / f"{label}_{index}.log" for index in range(len(groups))]
+    if any(report.exists() for report in reports):
+        return None
+    lines = [f"read_rtlil {design}", "design -save original"]
+    for mutations, report in zip(groups, reports):
+        lines += ["design -load original", *mutation_commands(mutations, top),
+                  "scc -select; simplemap; select -clear", "memory_nordff", lowering,
+                  "techmap", "flatten", f"tee -o {report.name} scc"]
+    script.write_text("\n".join(lines) + "\n")
+    ran = commands.run(["yosys", "-Q", "-T", "-s", script], cwd=work)
+    if ran is None or ran.returncode:
+        return None
+    counts = []
+    for report in reports:
+        try:
+            totals = re.findall(r"(?m)^Found ([0-9]+) SCCs\.$", report.read_text())
+        except (OSError, UnicodeError):
+            return None
+        if len(totals) != 1:
+            return None
+        counts.append(int(totals[0]))
+    return counts
+
+
 def control_deck(design_il: Path, src: str, mutations: list[str], config: str, top: str | None = None) -> str:
     """The SymbiYosys BMC deck of one control (pure)."""
     options = sby_options(config)
@@ -212,24 +268,86 @@ def control_deck(design_il: Path, src: str, mutations: list[str], config: str, t
     timeout = re.search(r"(?m)^timeout[ \t]+(\d+)", config)
     engine = next((line.strip() for line in config.partition("[engines]")[2].splitlines()
                    if line.strip().startswith("smtbmc")), "smtbmc yices")
-    width = max(1, len(mutations).bit_length())
     lines = ["[options]", "mode bmc", f"depth {depth}",
              *([f"timeout {timeout[1]}"] if timeout else [])]
     if re.search(r"(?m)^multiclock[ \t]+on", config):
         lines.append("multiclock on")
     lines += ["", "[engines]", engine, "", "[script]", f"read_rtlil {design_il.name}"]
-    lines += [f"{mutation} -ctrl {SELECTOR} {width} {index}"
-              for index, mutation in enumerate(mutations, 1)]
-    # One mutant per trace: the selector is chosen once and held (an $anyconst), so a
-    # counterexample cannot switch between mutants from one step to the next.
-    if top:
-        # `mutate -ctrl` carries the selector up to the top as an input port; there it becomes one
-        # value held for the whole trace.
-        wire = f"{top.lstrip(chr(92))}/{SELECTOR}"
-        lines += [f"delete -port {wire}", f"setundef -undriven -anyconst {wire}"]
+    lines += mutation_commands(mutations, top)
     lines += [f"chformal -assert -remove a:src={src} %n", "chformal -cover -remove",
               "", "[files]", str(design_il), ""]
     return "\n".join(lines)
+
+
+def repair_cycles(commands, work, design, config, top, candidates, result):
+    """Replace conditional inversions that create cycles and refill duplicates."""
+    selected = candidates[:MUTATIONS]
+    requested = len(selected)
+    conditional = [(index, line) for index, line in enumerate(selected)
+                   if mutation_key(line)[4] in ("cnot0", "cnot1")]
+    if not top or not conditional:
+        return []
+    counts = cycle_counts(commands, work, design, config, top,
+                          [[], *([line] for line in selected)], "original_scc")
+    if counts is None or counts[0]:
+        return []
+    looping = {index for index, count in enumerate(counts[1:]) if count}
+    conditional_indexes = {index for index, _ in conditional}
+    defects = [selected[index] for index in sorted(looping - conditional_indexes)]
+    rewrites = []
+    result.update(requested_mutations=requested, legal_unique_mutations=0,
+                  unique_mutation_addresses=0,
+                  mutation_invalid_reasons={"conditional_inversion_cycle": len(looping & conditional_indexes),
+                                            "nonconditional_tool_defect": len(defects)},
+                  mutation_rewrites=rewrites)
+    if defects:
+        result["mutation_tool_defects"] = defects
+        return []
+
+    used = {mutation_key(line) for index, line in enumerate(selected) if index not in looping}
+    blocked = {mutation_key(selected[index]) for index in looping}
+    reserve = iter(candidates[requested:])
+    for index in sorted(looping):
+        original = selected[index]
+        replacement = re.sub(r" -ctrlbit [0-9]+", "",
+                             re.sub(r" -mode cnot[01] ", " -mode inv ", original))
+        rewrite = {"original": original, "same_address_inv": replacement, "selector": index + 1,
+                   "scc_report": f"original_scc_{index + 1}.log"}
+        same_address = [replacement, replacement.replace(" -mode inv ", " -mode const0 "),
+                        replacement.replace(" -mode inv ", " -mode const1 ")]
+        replacement = next((item for item in same_address if mutation_key(item) not in used), None)
+        if replacement is None:
+            for item in reserve:
+                key = mutation_key(item)
+                if key in used or key in blocked:
+                    continue
+                check = cycle_counts(commands, work, design, config, top, [[item]], f"refill_scc_{index}")
+                if check is None:
+                    return []
+                if check[0]:
+                    if key[4] not in ("cnot0", "cnot1"):
+                        result["mutation_invalid_reasons"]["nonconditional_tool_defect"] += 1
+                        result.setdefault("mutation_tool_defects", []).append(item)
+                        return []
+                    continue
+                replacement = item
+                rewrite["refill"] = item
+                break
+            else:
+                return []
+        rewrite["replacement"] = replacement
+        rewrites.append(rewrite)
+        selected[index] = replacement
+        used.add(mutation_key(replacement))
+
+    if not rewrites or len(used) != requested:
+        return []
+    final = cycle_counts(commands, work, design, config, top, [selected], "repaired_scc")
+    if final != [0]:
+        return []
+    result["legal_unique_mutations"] = len(used)
+    result["unique_mutation_addresses"] = len({key[:4] for key in used})
+    return selected
 
 
 _SIG = re.compile(r"^(?P<name>\S+)(?:\s+\[(?P<hi>\d+)(?::(?P<lo>\d+))?\])?$")
@@ -494,15 +612,28 @@ def control(commands, directory: Path, task: dict, name: str, rtl_files, label: 
                             if dropped else "Yosys listed no mutation of the design cells.")
         return result
     deck = work / "control.sby"
-    deck.write_text(control_deck(design_il, src, mutations, task.get("config") or "",
-                                 top_module(design_il.read_text(errors="replace"))))
+    config = task.get("config") or ""
+    top = top_module(design_il.read_text(errors="replace"))
+    deck.write_text(control_deck(design_il, src, mutations, config, top))
     native = work / "control"
     ran = commands.run(["sby", "-f", "-d", native, deck], cwd=work)
+    smt_log = native / "model/design_smt2.log"
+    if (ran is not None and ran.returncode and smt_log.is_file()
+            and "ERROR: Found logic loop in module " in smt_log.read_text(errors="replace")):
+        repaired = repair_cycles(commands, work, design_il, config, top, kept, result)
+        if repaired:
+            (work / "mutations_repaired.txt").write_text("".join(line + "\n" for line in repaired))
+            result["mutations_in_assertion_cone"] = sum(line in cone for line in repaired)
+            native = work / "control_repaired"
+            deck = work / "control_repaired.sby"
+            deck.write_text(control_deck(design_il, src, repaired, config, top))
+            ran = commands.run(["sby", "-f", "-d", native, deck], cwd=work)
     result["records"] = list(range(first, len(commands.records)))
     word = (native / "status").read_text().split() if (native / "status").is_file() else []
     result["native_status"] = word[0] if word else None
     rows = [row for row in native_properties(native) if row["kind"] == "ASSERT"]
     kept = [row for row in rows if row["src"] == src]
+    result["control_output"] = str(native)
     result["falsified"] = bool(ran is not None and word and word[0] == "FAIL" and len(rows) == len(kept) == 1
                                and kept[0]["status"] == "FAIL")
     if result["falsified"]:
