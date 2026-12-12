@@ -1,6 +1,7 @@
 """Standard B for distributed multi-aggressor victims: inert without the owner's declaration."""
 import json
 import math
+import threading
 
 import pytest
 
@@ -118,6 +119,89 @@ def test_a_legal_sample_above_the_margin_fails_and_an_illegal_one_does_not():
 def test_main_failures_are_untouched():
     case = _decide([1.20, 0.5, 0.5, 0.5])  # legal all-aligned failure: main's FAIL
     assert (case["verdict"], case["reason"]) == ("FAIL", "simulated") and "standard_b" not in case
+
+
+def test_only_finished_victims_lend_their_slot(monkeypatch):
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    busy = threading.Barrier(2)
+    tail = threading.Event()
+
+    def simulate(case, i, submit_idle):
+        extra = submit_idle(lambda: None)
+        busy.wait()
+        if i == 1:
+            tail.wait()
+            return extra is None and submit_idle(threading.get_ident).result() != threading.get_ident()
+        return extra
+
+    pending = [({"bound_v": 1, "margin_v": 1}, i) for i in range(2)]
+    records = glitch.simulation_records(pending, simulate, 2, share_pool=True)
+    first = next(records)
+    tail.set()
+    assert first[:2] == (0, None)
+    assert [(i, result) for i, result, *_ in records] == [(1, True)]
+
+
+@pytest.mark.parametrize("mode", ["parallel", "one_worker", "low_memory", "same", "incomplete", "illegal", "error"])
+def test_shard_final_offsets_keep_native_order_and_failures(tmp_path, monkeypatch, mode):
+    spef, slews = _windows()
+    screen = dict(SCREEN)
+    if mode == "same":
+        screen["offsets_win_s"] = {"a": 0., "b": 1e-10 + 1e-17}
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: mode != "low_memory")
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    calls = {}
+
+    def sample(*args, offsets=None, shifts=None, timing, **kwargs):
+        directory = args[8]
+        if offsets is None:
+            return _level(0.1, LEGAL)
+        assert shifts == {}
+        b = offsets["b"]
+        assert b not in calls
+        calls[b] = (directory.name, threading.get_ident(), id(timing))
+        timing["waveform_read"] += 1
+        if b == 1e-10:
+            if mode == "incomplete":
+                return {"error": "missing waveform", "reason": "deck_incomplete"}
+            result = _level(1.1, ILLEGAL if mode == "illegal" else LEGAL)
+            result["passes"].append({**result["passes"][0], "retry": True})
+            return result
+        if b == 2.5e-9 and mode == "error":
+            raise OSError("window error")
+        return _level(0.1, LEGAL)
+
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    pending = [({**_case(), "bound_v": 1, "margin_v": 1}, ("key", spef, [{"voltage": 1.8}], slews))]
+
+    def run():
+        return glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                             folder=tmp_path, run=None, seconds=None, workers=1 if mode == "one_worker" else 2,
+                             prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+
+    if mode == "error":
+        with pytest.raises(OSError, match="window error"):
+            run()
+        assert len(calls) == 3 and not list(tmp_path.iterdir())
+        return
+    (_, result, _, _), = run()
+    record = result["standard_b"]
+    assert record["verdict"] == ("NOT_MEASURED" if mode in ("incomplete", "illegal") else "FAIL")
+    expected = ["all_aligned", "window_centres", "linear_worst_all", "linear_worst_window"]
+    assert [s["sample"] for s in record["samples"]] == (expected[:-1] if mode == "same" else expected)
+    assert result["stage_seconds"]["waveform_read"] == len(calls) == (2 if mode == "same" else 3)
+    if mode == "incomplete":
+        assert record["samples"][2]["error"] == "missing waveform"
+    else:
+        assert [p["retry"] for p in result["passes"]] == [False, False, False, True] + [False] * (mode != "same")
+    if mode in ("one_worker", "low_memory", "same"):
+        assert len(set(calls.values())) == 1
+    else:
+        assert calls[2.5e-9][0] == "window"
+        assert all(a != b for a, b in zip(calls[1e-10], calls[2.5e-9]))
 
 
 @pytest.mark.parametrize("g_screen", [0.0, 0.5])
