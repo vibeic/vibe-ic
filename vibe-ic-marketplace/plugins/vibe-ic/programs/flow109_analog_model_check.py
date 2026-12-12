@@ -73,7 +73,7 @@ def consume(project, requirements, report):
             return {'verdict': 'FAIL', 'reason': 'A02_NATIVE_MODEL_LOAD_FAILED', 'smokes': checked}
         values = {}
         for name in need['required_measurements']:
-            hits = re.findall(r'(?im)^\s*' + re.escape(name) + r'\s*=\s*(' + NUMBER + r')\b', text)
+            hits = re.findall(r'(?im)^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*(' + NUMBER + r')(?=[ \t]|$)', text)
             if len(hits) != 1:
                 return {'verdict': 'FAIL', 'reason': 'A02_NATIVE_MEASUREMENT_ABSENT', 'smokes': checked}
             value = float(hits[0])
