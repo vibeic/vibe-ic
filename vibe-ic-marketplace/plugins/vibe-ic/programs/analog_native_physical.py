@@ -230,17 +230,20 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         measured = (doc.get("blocks") or {}).get(name, {})
         rc = execution.get("returncode")
         state = measured.get("result", doc.get("result"))
-        produced = all(p.is_file() and p.stat().st_size for p in
-                       (bdir / "layout.mag", bdir / f"{name}.gds"))
+        views = {"layout_mag": bdir / "layout.mag", "layout_gds": bdir / f"{name}.gds"}
+        produced = all(measured.get(key) == str(path) and path.is_file() and path.stat().st_size
+                       for key, path in views.items())
         measured_failure = (state in ("FAIL", "BLOCKING")
                             or bool(measured.get("violations")))
         if measured_failure:
             status = "FAIL"
         elif _interrupted(rc):
             status = "NOT_MEASURED"
-        elif rc == 0 and state == "OK" and produced:
-            status = "PASS"
-        elif state in ("ENV_UNAVAILABLE", "NO_BLOCKS") or rc in (69, 127):
+        elif rc == 0 and state == "OK":
+            status = "PASS" if produced else "NOT_MEASURED"
+            if not produced:
+                measured.setdefault("reason", "Native layout did not return both current MAG and GDS views.")
+        elif state in ("ENV_UNAVAILABLE", "NO_BLOCKS", "NO_ARTEFACT") or rc in (69, 127):
             status = "NOT_MEASURED"
         else:
             status = "FAIL"

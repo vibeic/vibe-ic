@@ -159,20 +159,27 @@ def test_a14_requested_container_never_falls_back_to_local(project, monkeypatch,
 
 def test_layout_executes_producer_and_requires_actual_outputs(project):
     calls = []
+    bdir, _ = physical._paths(project, "unit")
+    mag, gds = bdir / "layout.mag", bdir / "unit.gds"
+    paths = {"layout_mag": str(mag), "layout_gds": str(gds)}
+
     def run(program, argv, **kwargs):
         calls.append((program, argv, kwargs))
-        put(Path(argv[argv.index("--json") + 1]), {"blocks": {"unit": {"result": "OK"}}})
+        put(Path(argv[argv.index("--json") + 1]), {"blocks": {"unit": {"result": "OK", **paths}}})
         return {"returncode": 0}
-    # A clean return and an OK string alone are not a physical layout.
+
     result = physical.run_step("A11", project, {"name": "unit"}, {"pdk": "process"}, run)
-    assert result["status"] == "FAIL"
-    bdir, _ = physical._paths(project, "unit")
-    put(bdir / "layout.mag", "magic\ntech process\n<< end >>\n")
-    put(bdir / "unit.gds", "native gds fixture")
+    assert result["status"] == "NOT_MEASURED"
+    put(mag, "magic\ntech process\n<< end >>\n")
+    put(gds, "native gds fixture")
     result = physical.run_step("A11", project, {"name": "unit"}, {"pdk": "process"}, run)
     assert result["status"] == "PASS"
     assert calls[-1][0] == "analog_a5_layout_emit.py"
     assert calls[-1][1][calls[-1][1].index("--family") + 1] == "process"
+
+    paths["layout_gds"] = None
+    result = physical.run_step("A11", project, {"name": "unit"}, {"pdk": "process"}, run)
+    assert result["status"] == "NOT_MEASURED"
 
 
 def test_layout_environment_gap_is_not_clean(project):
