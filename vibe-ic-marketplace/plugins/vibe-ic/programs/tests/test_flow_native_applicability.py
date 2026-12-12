@@ -280,16 +280,34 @@ def test_analog_die_macro_views_are_the_analog_characterized_views(digital, kind
     assert tool.get('adapter', 'macro_views') == 'macro_views'
 
 
-@pytest.mark.parametrize('status', ['PASS', 'FAIL'])
-def test_analog_die_macro_views_report_the_later_native_views_row(tmp_path, status):
+@pytest.mark.parametrize('prior,reported,status', [
+    pytest.param('PASS', True, 'PASS', id='PASS'),
+    pytest.param('FAIL', False, 'FAIL', id='FAIL'),
+    pytest.param('PASS', False, 'NOT_MEASURED', id='empty-reports'),
+])
+def test_analog_die_macro_views_report_the_later_native_views_row(tmp_path, prior, reported, status):
+    from _path_layout import hardmacro_dir
+    from test_two_gates_over_one_artefact_cannot_disagree import _gds_bytes, _LEF, _LIB, _VLOG
+
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
     (docs / 'L1_DATASHEET.json').write_text(json.dumps(
         {'uses_macros': True, 'has_analog': True, 'has_digital': False}))
+    reports = []
+    if prior == 'PASS':
+        block = 'amp'
+        (docs / 'L5_ADI_SPEC.json').write_text(json.dumps({'analog_blocks': [{'name': block}]}))
+        package = hardmacro_dir(tmp_path) / block
+        package.mkdir(parents=True)
+        (package / f'{block}.gds').write_bytes(_gds_bytes(block))
+        for suffix, template in [('lef', _LEF), ('lib', _LIB), ('v', _VLOG)]:
+            (package / f'{block}.{suffix}').write_text(template.format(b=block))
+        if reported:
+            reports.append(str(package))
     views = tmp_path / 'steps/analog_characterized_views'
     views.mkdir(parents=True)
     (views / 'result.json').write_text(json.dumps(
-        {'status': status, 'tool_ran': True, 'native_metrics': {}, 'reports': []}))
+        {'status': prior, 'tool_ran': True, 'native_metrics': {}, 'reports': reports}))
     name = 'macro_logical_and_timing_views'
     route = {'entry_step': name, 'verify_through': name, 'delivery_target': 'ip_hardmacro'}
     step = engine.run(tmp_path, table=engine.read_json(engine.TABLE), route=route,
