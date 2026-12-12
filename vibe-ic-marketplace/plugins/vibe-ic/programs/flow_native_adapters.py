@@ -1434,6 +1434,9 @@ def formal(project, directory, tool, commands):
                "status_file": str(output / "status"),
                "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
         evidence.native_steps.append(row)
+        if status == "PASS" and not mode:
+            status = row["status"] = "NOT_MEASURED"
+            row["detail"] = "The native task configuration does not specify its proof mode."
         if mode in {"prove", "bmc"}:
             options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)
             assertions = cover_model(output, key, options[1] if options else "mode cover\n",

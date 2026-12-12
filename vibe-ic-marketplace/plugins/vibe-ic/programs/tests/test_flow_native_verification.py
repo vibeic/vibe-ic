@@ -135,22 +135,28 @@ def test_formal_requires_a_native_assertion_in_the_prove_task(tmp_path, assertio
         assert "unproved_required_properties" not in native.metrics
 
 
-@pytest.mark.parametrize("first_status, expected", [("FAIL", "FAIL"), ("PASS", "NOT_MEASURED")])
+@pytest.mark.parametrize("fault, first_status, expected", [
+    pytest.param("unreadable-deck", "FAIL", "FAIL", id="FAIL-FAIL"),
+    pytest.param("unreadable-deck", "PASS", "NOT_MEASURED", id="PASS-NOT_MEASURED"),
+    ("missing-task-config", "PASS", "NOT_MEASURED"),
+    ("missing-task-config", "FAIL", "FAIL"),
+    ("complete", "PASS", "PASS"),
+])
 def test_formal_keeps_completed_failure_when_a_later_deck_cannot_be_read(
-        tmp_path, monkeypatch, first_status, expected):
+        tmp_path, monkeypatch, fault, first_status, expected):
     import flow_engine
 
     first, later = [tmp_path / name for name in ("first.sby", "later.sby")]
     config = "[options]\nmode prove\n[engines]\nabc pdr\n"
     first.write_text(config)
-    later.write_text("[unrecognised section]\n")
+    later.write_text("[unrecognised section]\n" if fault == "unreadable-deck" else config)
     directory = tmp_path / "native"
     directory.mkdir()
 
     def run(self, argv, cwd=None):
         rc, stdout = 0, ""
         if argv[1] == "--dumptasks":
-            rc = 1 if argv[-1] == later else 0
+            rc = int(argv[-1] == later and fault == "unreadable-deck")
         elif argv[1] == "--dumpcfg":
             stdout = config
         elif argv[0] == "yosys":
@@ -162,9 +168,12 @@ def test_formal_keeps_completed_failure_when_a_later_deck_cannot_be_read(
             work = argv[3]
             (work / "model").mkdir(parents=True)
             (work / "model/design.il").touch()
-            (work / "config.sby").write_text(config)
-            rc = 2 if first_status == "FAIL" else 0
-            (work / "status").write_text(f"{first_status} {rc} 0\n")
+            first_task = work.name == "proof_1_1"
+            if first_task or fault != "missing-task-config":
+                (work / "config.sby").write_text(config)
+            status = first_status if first_task else "PASS"
+            rc = 2 if status == "FAIL" else 0
+            (work / "status").write_text(f"{status} {rc} 0\n")
         log = self.directory / f"command_{len(self.records)}.log"
         log.touch()
         self.records.append({"exit_code": rc, "log": str(log)})
