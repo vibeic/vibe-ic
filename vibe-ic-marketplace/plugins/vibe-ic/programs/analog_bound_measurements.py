@@ -130,11 +130,11 @@ def _split_gate_template(text: str, netlist: Path, view_path: Path, declaration:
     return "\n".join(lines) + "\n"
 
 
-def consumed_input_views(project: Path, deck: Path) -> dict:
-    """Hash the native deck's selected .lib and transitive include inputs."""
+def consumed_input_views(project: Path, deck: Path, *, cwd=None) -> dict:
+    """List the native deck's selected .lib and transitive include inputs."""
     from analog_mc_yield_run import _statistical_closure
     deck = Path(deck).resolve()
-    _text, files = _statistical_closure(Path(project).resolve(), deck, None)
+    _text, files = _statistical_closure(Path(project).resolve(), deck, None, cwd=cwd)
     return {"include:" + row["path"]: {'path': row['path']}
             for row in files if Path(row["path"]) != deck}
 
@@ -145,11 +145,14 @@ def contextual_template(text: str, directory: Path, *, relocate=None) -> str:
     def replace(match):
         name = next(value for value in match.group(3, 4, 5) if value is not None)
         # An inline `.lib section` is a section declaration, not a filename.
-        if match.group(2).casefold() == "lib" and not match.group(6).strip():
+        library = match.group(2).casefold() == "lib"
+        if library and not match.group(6).strip():
             return match.group(0)
         path = Path(name)
         if relocate is not None:
-            path = relocate(directory, name)
+            path = relocate(directory, name, library)
+            if path is None:
+                return match.group(0)
         elif path.is_absolute() or "$" in name:
             return match.group(0)
         else:

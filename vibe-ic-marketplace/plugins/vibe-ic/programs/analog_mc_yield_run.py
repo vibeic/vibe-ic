@@ -291,13 +291,14 @@ def _assert_single_model_family(wrap_text: str, mc_include_line: str) -> None:
         "native MC deck must not overlay an open-PDK (sky130/gf180) model lib")
 
 
-def _source_path(project: Path, parent: Path, token: str) -> Path:
+def _source_path(project: Path, parent: Path, token: str, *, cwd=None) -> Path:
     """Resolve delivered include paths, including the canonical project mount."""
     path = Path(token)
     if str(path).startswith('/project/'):
         path = project / path.relative_to('/project')
     elif not path.is_absolute():
-        path = parent / path
+        # ngspice inp_pathresolve_at tries the launch directory first.
+        path = cwd / path if cwd is not None and (cwd / path).is_file() else parent / path
     return path.resolve()
 
 
@@ -314,7 +315,7 @@ def _cards(text: str):
 
 
 def _statistical_closure(project: Path, path: Path, section: str | None,
-                         seen=None) -> tuple[str, list[dict]]:
+                         seen=None, *, cwd=None) -> tuple[str, list[dict]]:
     """Inspect the selected foundry section and its actual include closure."""
     seen = set() if seen is None else seen
     key = (path, section)
@@ -324,6 +325,8 @@ def _statistical_closure(project: Path, path: Path, section: str | None,
     if not path.is_file():
         raise ValueError('native statistical model dependency missing: ' + str(path))
     text = path.read_text(errors='replace')
+    if cwd is not None:
+        text = text.removeprefix('\ufeff')  # ngspice strips the BOM before reading directives.
     selected, active, found = [], section is None, section is None
     for line, tokens in _cards(text):
         directive = tokens[0].casefold()
@@ -348,8 +351,8 @@ def _statistical_closure(project: Path, path: Path, section: str | None,
             child_section = tokens[2]
         else:
             continue
-        child = _source_path(project, path.parent, tokens[1])
-        child_text, child_files = _statistical_closure(project, child, child_section, seen)
+        child = _source_path(project, path.parent, tokens[1], cwd=cwd)
+        child_text, child_files = _statistical_closure(project, child, child_section, seen, cwd=cwd)
         result += '\n' + child_text
         files.extend(child_files)
     return result, files

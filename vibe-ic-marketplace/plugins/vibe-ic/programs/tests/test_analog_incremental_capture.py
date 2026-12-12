@@ -537,6 +537,7 @@ def _method_record(tmp_path):
 
 
 def test_series_runs_one_retained_dut_and_selected_nested_models(tmp_path, monkeypatch):
+    import shlex
     from analog_mc_yield_run import _statistical_closure
 
     project, common, example, _ = _method_record(tmp_path)
@@ -546,17 +547,29 @@ def test_series_runs_one_retained_dut_and_selected_nested_models(tmp_path, monke
     models = project / "models"
     (models / "parts").mkdir(parents=True)
     (models / "entry.lib").write_text('.lib tt\n.inc "parts/values.inc"\n.endl tt\n'
-                                     '.lib ff\n.inc "unused.inc"\n.endl ff\n')
-    leaf = models / "parts/values.inc"
-    leaf.write_text(".param load=2k\n")
+                                     '.lib ff\n  .include "parts/fast.inc"\n.lib "unused.lib" fast\n.endl ff\n')
+    fast = models / "parts/fast.inc"
+    fast.write_text('.inc "other.inc"\n', encoding="utf-8-sig")
+    other = fast.with_name("other.inc")
+    other.write_text(".param load=4k\n")
+    (models / "parts/values.inc").write_text(".param load=2k\n")
     (block / "parts").mkdir()
-    (block / "parts/values.inc").write_text(".param load=3k\n")
+    leaf = block / "parts/values.inc"
+    leaf.write_text(".param load=3k\n")
     series = project / "series"
     consumed = []
 
     def execute(deck, directory):
         text, files = _statistical_closure(project, deck, None)
-        assert ".param load=2k" in text and "r1 ain dout {load}" in text
+        # ngspice opens the includes in both sections before expanding tt.
+        lib = Path(files[2]["path"])
+        inactive = Path(next(shlex.split(s)[1] for s in lib.read_text().splitlines() if "fast.inc" in s))
+        assert inactive.is_relative_to(series) and inactive.is_file()
+        nested = Path(shlex.split(inactive.read_text())[1])
+        assert nested.is_relative_to(series) and nested.read_bytes() == other.read_bytes()
+        # The launch directory takes precedence over the library directory.
+        assert ".param load=3k" in text and "r1 ain dout {load}" in text
+        assert "load=2k" not in text and "load=4k" not in text
         assert [f["section"] for f in files if f["section"]] == ["tt"]
         consumed.append([Path(f["path"]) for f in files[1:]])
         assert all(path.is_relative_to(series) for path in consumed[-1])
@@ -587,6 +600,37 @@ def test_series_runs_one_retained_dut_and_selected_nested_models(tmp_path, monke
     net.write_text("* replaced\n")
     assert point(1)["status"] == "NOT_MEASURED"  # No second waveform.
     assert consumed[0] == consumed[1]
+
+
+def test_source_change_does_not_mask_later_native_failure(tmp_path):
+    project, common, example, _ = _method_record(tmp_path)
+    block = project / "phase3/analog/converter"
+    net = block / "converter.sp"
+    library = project / "models.lib"
+    library.write_text(".lib tt\n.param r=1k\n.endl tt\n.lib ff\n.param r=2k\n.endl ff\n")
+    net.write_text(f'.lib "{library}" tt\n' + net.read_text())
+    series = project / "series"
+
+    def execute(deck, directory):
+        log = directory / "ngspice.log"
+        if directory.name == "point-000":
+            log.write_bytes((example / log.name).read_bytes())
+            (directory / "conversion.dat").write_bytes((example / "conversion.dat").read_bytes())
+        else:
+            log.write_text("fatal error: native analysis\n")
+        return {"log": str(log), "returncode": 0}
+
+    for i, status in enumerate(("PASS", "FAIL")):
+        directory = series / f"point-{i:03d}"
+        record = capture.run_point(project, net, block / "tb_converter.sp", block / "spec.json",
+            block / "topology.json", capture.phase_settings(json.loads(common.read_text()), i),
+            directory, execute)
+        assert record["status"] == status
+        (directory / "result.json").write_text(json.dumps(record))
+    library.write_text(library.read_text().replace("2k", "3k"))
+    args = [str(project), "--block", "converter", "--settings", str(common),
+            "--out", str(series), "--container", "", "--image", "fixture"]
+    assert capture.series_main(args, lambda _: pytest.fail("relaunched")) == 1
 
 
 def test_raw_and_lossless_gzip_points_remain_valid_but_bad_crc_refuses(tmp_path):

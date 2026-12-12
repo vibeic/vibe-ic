@@ -71,19 +71,33 @@ def _source_name(deck, path):
 
 
 def _series_sources(project, template, root, *, create=False):
-    """Stage the selected SPICE files once before phase zero, or compare them on reuse."""
+    """Stage ngspice's input files once before phase zero, or compare them on reuse."""
     from analog_mc_yield_run import _source_path
 
-    def relocate(directory, name):
-        return root / _source_path(project, directory, name).relative_to("/")
+    cwd = template.parent
+    includes = bound.consumed_input_views(project, template, cwd=cwd)
+    selected = {Path(v["path"]) for v in includes.values()}
+    pending = selected | {template.resolve()}
+    seen = set()
 
-    includes = bound.consumed_input_views(project, template)
+    def relocate(directory, name, library):
+        source = _source_path(project, directory, name, cwd=cwd)
+        # inp_read opens every .include before find_section_definition.
+        # Only nested .lib references in the selected section are expanded.
+        if library and source not in selected:
+            return None
+        if source not in seen:
+            pending.add(source)
+        return root / source.relative_to("/")
+
     if create:
         root.mkdir()
-    for source in [template, *(Path(v["path"]) for v in includes.values())]:
-        target = root / source.resolve().relative_to("/")
-        text = bound.contextual_template(os.fsdecode(source.read_bytes()), source.parent, relocate=relocate)
-        data = os.fsencode(text)
+    while pending:
+        source = pending.pop()
+        seen.add(source)
+        target = root / source.relative_to("/")
+        raw = os.fsdecode(source.read_bytes()).removeprefix("\ufeff")
+        data = os.fsencode(bound.contextual_template(raw, source.parent, relocate=relocate))
         if create:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -1719,6 +1733,22 @@ def active_point(directory: Path) -> bool:
         return False
 
 
+def _series_failure(directory, length, matches):
+    # A failed conversion can stop the producer before it writes the score.
+    for index in range(length):
+        point_path = directory / f"point-{index:03d}" / "result.json"
+        if not point_path.is_file() or point_path.resolve() != point_path:
+            continue
+        try:
+            record = json.loads(point_path.read_text())
+            if isinstance(record, dict) and matches(record, index) and native_execution_failure(record):
+                return {"status": "FAIL", "detail": "native conversion execution failed",
+                        "phase_index": index, "outputs": [str(point_path)]}
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def series_main(argv, launch=None):
     parser = argparse.ArgumentParser(description="Run reset-validated held-input native conversions with a bounded CPU budget")
     parser.add_argument("project", type=Path)
@@ -1776,6 +1806,10 @@ def series_main(argv, launch=None):
                 try:
                     _series_sources(project, template, output / "spice-sources")
                 except (OSError, ValueError) as exc:
+                    failure = _series_failure(output, limit,
+                        lambda point, i: point.get("settings") == phase_settings(common, i))
+                    if failure:
+                        return failure
                     current, why = False, str(exc)
             if not current or not matched:
                 if not matched:
@@ -1857,7 +1891,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         topology = json.loads((bdir / "topology.json").read_text())
         phase = phase_settings(common, 0)
         prepare_deck(template, spec, topology, phase, score_path.parent / "point-000")
-        closure = bound.consumed_input_views(project, template)
+        closure = bound.consumed_input_views(project, template, cwd=template.parent)
         if not declared_dut_consumed({"netlist": expected["netlist"], **closure}):
             raise ValueError("configured method template does not consume the current declared DUT")
         source_enob_min(spec)
@@ -1904,20 +1938,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         def native_failure(record):
             return native_execution_failure(record)
         def series_failure():
-            # A failed conversion can stop the producer before it writes the score.
-            series_directory = score_path.parent.resolve()
-            for index in range(common["series_length"]):
-                point_path = series_directory / f"point-{index:03d}" / "result.json"
-                if not point_path.is_file() or point_path.resolve() != point_path:
-                    continue
-                try:
-                    record = json.loads(point_path.read_text())
-                    if isinstance(record, dict) and bindings_current(record, index)[0] and native_failure(record):
-                        return {"status": "FAIL", "detail": "native conversion execution failed",
-                                "phase_index": index, "outputs": [str(point_path)]}
-                except (OSError, ValueError):
-                    continue
-            return None
+            return _series_failure(score_path.parent.resolve(), common["series_length"],
+                                   lambda record, index: bindings_current(record, index)[0])
         def read_control():
             if not control_path.is_file():
                 return None, "first native reset conversion has not completed"
