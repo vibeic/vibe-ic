@@ -344,3 +344,17 @@ def test_top_lvs_mismatch_fails(tmp_path, monkeypatch):
 def test_top_lvs_skips_honestly_without_inputs(tmp_path):
     rep = TL.run(tmp_path, "chip_top", "x", "sky130A")
     assert rep["rc"] == 2 and "inputs missing" in rep["reason"]
+
+
+def test_incomplete_top_lvs_stays_unmeasured_in_native_adapter(tmp_path, monkeypatch):
+    from flow_engine import ToolResult, evaluate
+    from flow_native_mixed import _lvs
+
+    project = _ms_project(tmp_path)
+    monkeypatch.setattr(TL, "_docker_exec",
+                        _fake_ms_docker("Subcircuits match uniquely.\nFinal result:\n"))
+    result = _lvs(project, "chip_top", "sky130A", "x")
+    assert result["ran"]
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
+    assert Path(result["reports"][0]).read_text().endswith("Final result:\n")
+    assert not (project / "reports/analog/mixed_signal/merge.json").exists()
