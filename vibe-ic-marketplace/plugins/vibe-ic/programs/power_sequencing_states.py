@@ -158,11 +158,11 @@ def _netlist_pins(path, master):
         if head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
             ports, inside = [word.lower() for word in words[2:] if "=" not in word], True
         elif inside and head == ".ends":
-            break
+            return ports, used & set(ports), elements
         elif inside and not head.startswith("."):
             elements += 1
             used.update(word.lower().removesuffix("!") for word in words[1:] if "=" not in word)
-    return (ports, used & set(ports), elements) if ports is not None else None
+    return None
 
 
 def analyse(l9, l21, tables=None, project=None):

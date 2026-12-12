@@ -3,6 +3,8 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 import flow_engine as engine
 import flow_native_adapters as adapters
 import power_sequencing_states as seq
@@ -212,6 +214,25 @@ def test_a_pad_supply_pin_its_netlist_never_connects_is_not_a_supply(tmp_path):
     assert not [row for row in io_only["unprotected_crossings"] if row["into"].startswith("pad_")]
     # the core-off block is still back-powered by the board
     assert "mod1.vin" in {row["into"] for row in io_only["unprotected_crossings"]}
+
+
+@pytest.mark.parametrize("tail, expected, count", [
+    ("", "NOT_MEASURED", None),
+    (".ends\n", "PASS", 0),
+    ("RI pad iovdd 1k\n.ends PADA\n", "FAIL", 1),
+])
+def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
+    l9, l21 = adc_like()
+    l9["instances"][0]["connections"].pop("vin")
+    l9["pad_instances"] = l9["pad_instances"][:1]
+    l9["macros"]["PADA"]["spice"] = "pads.spice"
+    l21["power_sequence"] = {"power_up_order": ["core", "iovdd"],
+                             "power_down_order": ["iovdd", "core"]}
+    (tmp_path / "pads.spice").write_text(
+        ".subckt PADA pad padres vdd vss iovdd iovss\nRC pad vdd 1k\n" + tail)
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
 
 
 def test_a_declared_netlist_that_cannot_be_read_is_not_measured(tmp_path):
