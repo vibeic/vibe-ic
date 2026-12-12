@@ -164,7 +164,8 @@ def test_step_89_keeps_native_failure_and_waives_only_complete_drc(tmp_path, cha
         native_steps=[{'name': 'Checker.KLayoutDRC', 'ran': True,
                        'exit_code': 0 if change == 'clean' else 1, 'status': 'PASS' if change == 'clean' else 'FAIL'}])
     row = next(item for item in engine.read_json(engine.TABLE)['steps'] if item['name'] == 'final_physical_verification')
-    result = engine.finish_step(tmp_path, row, row['tool'], native, {}, {'physical': True}, elapsed=0)
+    features = {'physical': True, 'hard_ip': False, 'package_interface': True}
+    result = engine.finish_step(tmp_path, row, row['tool'], native, {}, features, elapsed=0)
     assert result['status'] == expected
     assert result['native_result']['status'] == ('PASS' if change == 'clean' else 'FAIL')
     if expected == 'PASS_WITH_WAIVERS':

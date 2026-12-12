@@ -83,3 +83,27 @@ def test_declared_native_profiles_keep_current_zero_defect_checks(tmp_path):
         active = {c['metric']: (c['operator'], c['limit']) for c in row['checks']
                   if engine.predicate(c.get('when', 'always'), f)}
         assert {metric: active[metric] for metric in metrics} == {metric: ('==', 0) for metric in metrics}
+
+
+@pytest.mark.parametrize('route,fields,expected', [
+    ('ip_hardmacro', {}, False),
+    ('ip_hardmacro', {'package_interface': True}, True),
+    ('shippable_gds', {}, True),
+])
+def test_bond_pad_observations_need_a_bond_interface(tmp_path, route, fields, expected):
+    row = next(r for r in engine.read_json(engine.TABLE)['steps']
+               if r['name'] == 'final_physical_verification')
+    f = features(tmp_path, fields, route)
+    tool = engine.choose_tool(row['tool'], f)
+    assert ('VibeIC.BondPadGuidelines' in tool['steps']) is expected
+    observations, _ = engine.report_observations(row, tmp_path, engine.ToolResult(), {}, f, tmp_path)
+    names = {item['metric'] for item in observations}
+    bond = {'bond_pad_wedge', 'bond_pad_ball', 'bond_pad_bump'}
+    assert names == ({'floating_wells'} | bond if expected else {'floating_wells'})
+    assert {'Checker.MagicDRC', 'Checker.KLayoutDRC', 'VibeIC.WellSoftConnections',
+            'Checker.IllegalOverlap', 'Checker.LVS'} <= set(tool['steps'])
+    checks = engine.profile_checks(row, tool, f)
+    assert len(checks) == 6
+    metrics = {check['metric']: check['limit'] for check in checks}
+    metrics['design__lvs_error__count'] += 1
+    assert any(item['status'] == 'FAIL' for item in engine.measure(checks, metrics, {}, f, tmp_path))

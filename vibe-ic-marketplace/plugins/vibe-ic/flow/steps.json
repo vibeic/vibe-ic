@@ -5148,6 +5148,26 @@
             }
           },
           {
+            "when": "hard_ip and not package_interface",
+            "tool": {
+              "kind": "librelane",
+              "steps": [
+                "Magic.DRC",
+                "KLayout.DRC",
+                "Checker.MagicDRC",
+                "Checker.KLayoutDRC",
+                "VibeIC.WellSoftConnections",
+                "Magic.SpiceExtraction",
+                "Checker.IllegalOverlap",
+                "Netgen.LVS",
+                "Checker.LVS"
+              ],
+              "imports": [
+                "flow_ic_checks"
+              ]
+            }
+          },
+          {
             "when": "otherwise",
             "tool": {
               "kind": "librelane",
@@ -5282,6 +5302,7 @@
         },
         {
           "metric": "bond_pad_wedge",
+          "when": "not hard_ip or package_interface",
           "native_metrics": [
             "klayout__manual__bond_pad_wedge__*"
           ],
@@ -5294,6 +5315,7 @@
         },
         {
           "metric": "bond_pad_ball",
+          "when": "not hard_ip or package_interface",
           "native_metrics": [
             "klayout__manual__bond_pad_ball__*"
           ],
@@ -5306,6 +5328,7 @@
         },
         {
           "metric": "bond_pad_bump",
+          "when": "not hard_ip or package_interface",
           "native_metrics": [
             "klayout__manual__bond_pad_bump__*"
           ],
