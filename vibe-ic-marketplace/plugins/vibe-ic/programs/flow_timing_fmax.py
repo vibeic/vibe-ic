@@ -53,11 +53,12 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
         corner = report.parent.name
         text = report.read_text(errors="replace")
         clocks = CLOCK.findall(text)
-        for clock, period_min, fmax in MIN_PERIOD.findall(text):
-            if fmax == "INF" or _number(period_min) in (None, 0):
+        for clock, raw_period, raw_fmax in MIN_PERIOD.findall(text):
+            period_min, fmax = _number(raw_period), _number(raw_fmax)
+            if period_min in (None, 0) or fmax is None:
                 continue
-            metrics[f"timing__fmax__clock:{clock}__corner:{corner}"] = float(Decimal(fmax) * 10**6)
-            metrics[f"timing__period_min__clock:{clock}__corner:{corner}"] = float(Decimal(period_min))
+            metrics[f"timing__fmax__clock:{clock}__corner:{corner}"] = float(fmax * 10**6)
+            metrics[f"timing__period_min__clock:{clock}__corner:{corner}"] = float(period_min)
             reports.append(str(report))
         slack = _number(state.get(f"timing__setup__ws__corner:{corner}"))
         if len(clocks) == 1 and period is not None and slack is not None:

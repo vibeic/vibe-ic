@@ -150,3 +150,14 @@ def test_without_a_probe_the_candidates_are_unchanged(tmp_path):
     project.mkdir()
     level_one = dict(proposer.native_candidates(project, {}, {}, level=1, activity={}))
     assert "resizer_util_80" in level_one
+
+
+@pytest.mark.parametrize("missing_rate", ["unavailable", "NaN", "inf"])
+def test_invalid_fmax_leaves_other_native_timing_available(tmp_path, missing_rate):
+    step, config = _sta(tmp_path, {"max_ss": ("6.95", missing_rate, 13.0),
+                                   "nom_tt": ("3.85", "259.89", 15.0)})
+    metrics = fmax.corner_report(step, config)["metrics"]
+    assert "timing__fmax__clock:clk__corner:max_ss" not in metrics
+    assert "timing__period_min__clock:clk__corner:max_ss" not in metrics
+    assert metrics["timing__fmax__clock:clk__corner:nom_tt"] == pytest.approx(259.89e6)
+    assert metrics["timing__effective_period__corner:max_ss"] == 11.0
