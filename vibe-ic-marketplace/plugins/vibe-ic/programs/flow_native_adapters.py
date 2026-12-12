@@ -901,7 +901,7 @@ def simulation(project, directory, tool, commands):
                 reports.append(report)
             if (run / "coverage/results.xml").is_file():
                 reports.append(run / "coverage/results.xml")
-            if data.is_file():
+            if data.is_file() and data.stat().st_size:
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
@@ -945,6 +945,7 @@ def simulation(project, directory, tool, commands):
         if failures is not None:
             assertions.append(failures)
         execution_only = measured_verilator and simulator == "Icarus"
+        coverage_complete = data is not None and Path(data).is_file() and Path(data).stat().st_size
         native_steps.extend([
             {"name": simulator + (".Execution" if execution_only else ".Functional"), "ran": functional is not None,
              "exit_code": functional.returncode if functional is not None else None,
@@ -952,7 +953,7 @@ def simulation(project, directory, tool, commands):
                         else "PASS" if execution_only or functional_failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
             {"name": "Verilator.Coverage", "ran": completed is not None,
              "exit_code": (getattr(completed, "returncode", 0) if completed is not None else None),
-             "status": "PASS" if completed is not None and not getattr(completed, "returncode", 0)
+             "status": "PASS" if coverage_complete and completed is not None and not getattr(completed, "returncode", 0)
                        else "NOT_MEASURED"}])
         if measured_verilator and simulator != "Verilator":
             native_steps.append({"name": "Verilator.Functional", "ran": True,
@@ -966,7 +967,7 @@ def simulation(project, directory, tool, commands):
         metrics["simulation_exit_code"] = 0
     if len(assertions) == len(benches):
         metrics["assertion_failures"] = sum(assertions)
-    if dats:
+    if len(dats) == len(benches):
         merged = directory / "coverage.dat"
         completed = commands.run(["verilator_coverage", "--write", merged, *dats])
         if completed is not None and not completed.returncode and merged.is_file():
@@ -985,7 +986,9 @@ def simulation(project, directory, tool, commands):
                         if counts["total"] > 0:
                             metrics[f"coverage_{category}_pct"] = 100.0 * counts["covered"] / counts["total"]
             reports.append(merged)
-    result = commands.result(metrics, reports)
+    detail = (f"Verilator produced coverage data for {len(dats)} of {len(benches)} testbenches."
+              if len(dats) != len(benches) else "")
+    result = commands.result(metrics, reports, detail)
     result["exit_code"] = next((r["exit_code"] for i, r in enumerate(commands.records)
                                 if i not in frontend_failures and r["exit_code"]),
                                0 if commands.records else None)
