@@ -308,6 +308,23 @@ def test_only_chip_timing_reads_pad_preparation(tmp_path, ic, damaged):
     assert result["status"] == "FAIL"
 
 
+@pytest.mark.parametrize("bad_sdc,expected", [(True, "FAIL"), (False, "PASS")])
+def test_fixed_pinout_wrapper_ignores_stale_die_pad_preparation(tmp_path, bad_sdc, expected):
+    import flow_engine as engine
+
+    prep = tmp_path / "work/flow/chip/preparation.json"
+    prep.parent.mkdir(parents=True)
+    prep.write_text("{")
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "pre_layout_timing")
+    directory = corner(tmp_path / "steps" / row["name"] / "openroad_staprepnr", positive=bad_sdc)
+    source = reader._SDC_READ.search((directory / "sta.log").read_text())[1]
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(True, 0),
+                                {"PNR_SDC_FILE": source}, {"digital_netlist": True, "ic": True,
+                                "fixed_pinout_wrapper": True}, elapsed=0)
+    assert str(prep) not in result["reports"]
+    assert result["status"] == expected
+
+
 def test_sdc_filename_with_spaces_keeps_native_warning(tmp_path):
     directory = corner(tmp_path, positive=True)
     log = directory / "sta.log"
