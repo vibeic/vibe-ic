@@ -143,16 +143,19 @@ def findings(gds, report, context_um=2.0, layout=None):
     result = []
     for item in database.each_item():
         category = database.category_by_id(item.category_id())
-        names = [category.name()]
-        while category.parent() is not None:
-            category = category.parent()
+        names = []
+        while category is not None:
             names.insert(0, category.name())
-        rule = '/'.join(names)
-        name = database.cell_by_id(item.cell_id()).name()
-        cell = layout.cell(name)
+            category = category.parent()
+        rule = '/'.join(names) or None
+        report_cell = database.cell_by_id(item.cell_id())
+        name = report_cell.name() if report_cell is not None else None
         finding = {'rule': rule, 'report': str(report), 'cell': name,
                    'context_um': context_um, 'location_hash': None}
         try:
+            if not rule or not name:
+                raise ValueError('Report item lacks a category or cell')
+            cell = layout.cell(name)
             if cell is None:
                 raise ValueError('Report cell is absent from checked GDS')
             finding['location_hash'] = location_hash(layout, cell, rule, _markers(item, layout.dbu), context_um)
