@@ -1573,3 +1573,23 @@ def test_a16_supplied_unbounded_thermal_report_is_observed(project):
 def test_post_layout_statistics_needs_at_least_two_samples(tmp_path, samples):
     result = physical._statistics(tmp_path, "unit", "", "", "", {"samples": samples})
     assert result["status"] == "NOT_MEASURED" and "at least two" in result["detail"]
+
+
+@pytest.mark.parametrize(("body", "rc", "expected"), [
+    (None, 0, "NOT_MEASURED"),
+    ('{"status":', 0, "NOT_MEASURED"),
+    (None, 1, "NOT_MEASURED"),
+    ('{"status":"FAIL","detail":"native layout mismatch"}', 1, "FAIL"),
+    ('{"status":"PASS","detail":"native extraction completed"}', 0, "PASS"),
+])
+@pytest.mark.parametrize("step", ["A13", "A14", "A15", "A16"])
+def test_physical_analog_reader_requires_terminal_result(project, step, body, rc, expected):
+    def native(*_args, outputs):
+        if body is not None:
+            put(Path(outputs[0]), body)
+        return {"returncode": rc}
+
+    result = physical.run_step(step, project, {"name": "unit"}, {}, native)
+    assert result["status"] == expected
+    if expected == "NOT_MEASURED":
+        assert "without a terminal result" in result["detail"]
