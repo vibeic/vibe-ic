@@ -1478,6 +1478,12 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                 native.detail += " The producer's native output is missing."
             elif observed:
                 status = "NOT_MEASURED"
+            elif tool["from"] == "analog_characterized_views":
+                from analog_native_flow import missing_characterized_views
+
+                if missing_characterized_views(project, reports):
+                    status = "NOT_MEASURED"
+                    native.detail += " A retained analog macro view is missing or empty."
     stopped = memory_budget_stop()
     if stopped and status != "PASS":
         # A tool the kernel killed at our memory limit measured nothing.
