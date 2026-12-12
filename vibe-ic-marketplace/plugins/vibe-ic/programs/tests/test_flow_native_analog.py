@@ -675,6 +675,38 @@ def test_block_pv_refuses_layout_from_failed_block_and_keeps_other_native_failur
     assert evaluate(ToolResult(**result), []) == 'FAIL'
 
 
+@pytest.mark.parametrize("layout_status, expected", [
+    ("FAIL", "NOT_MEASURED"),
+    ("NOT_MEASURED", "NOT_MEASURED"),
+    ("PASS", "PASS"),
+])
+def test_public_pex_uses_completed_block_layout(tmp_path, monkeypatch, layout_status, expected):
+    from flow_engine import ToolResult, evaluate
+
+    project = project_at(tmp_path)
+    source = project / "phase3/analog/unit/unit.gds"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"layout left on disk")
+    publication = project / "steps/analog_layout/result.json"
+    publication.parent.mkdir(parents=True)
+    publication.write_text(json.dumps({"status": layout_status, "native_steps": [{
+        "name": "A11.unit", "status": layout_status, "ran": True,
+        "reused": False, "exit_code": 0 if layout_status == "PASS" else 1,
+    }]}))
+    seen = []
+
+    def extract(step, project, block, options, run):
+        seen.append(block["name"])
+        return {"status": "PASS", "native_ran": True, "exit_code": 0}
+
+    monkeypatch.setattr(analog_native_flow, "_dispatch", extract)
+    output = tmp_path / "output"
+    output.mkdir()
+    result = analog.execute(project, output, {"step": "analog_parasitic_extraction"}, CapturedCommands(output))
+    assert evaluate(ToolResult(**result), []) == expected
+    assert seen == (["unit"] if expected == "PASS" else [])
+
+
 def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monkeypatch):
     project = project_at(tmp_path)
     (project / 'input').mkdir()
