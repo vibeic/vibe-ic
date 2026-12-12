@@ -392,8 +392,10 @@ def run(project: Path, block: str, image: str,
     auth = _auth.authority(klayout, m["violations"],
                            native_device_cell_rules(attribution),
                            capability, roundtrip)
-    if not auth["blocking"] and m["judge"] != "PASS":
-        return graded_nothing("Magic.DRC did not produce its required metric and report", engines)
+    if not auth["blocking"] and (m["judge"] != "PASS" or
+                                 type(m["metric"].get("value")) is not int or
+                                 m.get("report_disagrees_with_metric")):
+        return graded_nothing("Magic.DRC needs its native count and corresponding markers", engines)
     if roundtrip is not None:
         auth["roundtrip"] = roundtrip
     record.update({"engines": {s: {kk: vv for kk, vv in e.items()
