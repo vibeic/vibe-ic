@@ -2061,6 +2061,12 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
             "functional_evidence": functional_evidence,
             "functional_evidence_source": functional_source,
             "functional_confirmation_required": True,
+            "native_review_reading": (
+                "When runner_invocation binds the native window, read its "
+                "reports/flow_engine.json for the selected rows. For each row "
+                "read its review_skills files and listed captured rules from "
+                "the supplied plugin, then review its native reports within "
+                "the existing public-input and candidate evidence boundary."),
         },
         "program_review_obligations": program_review_obligations,
         "review_path": str((run_p / "ai_reviews" / safe /

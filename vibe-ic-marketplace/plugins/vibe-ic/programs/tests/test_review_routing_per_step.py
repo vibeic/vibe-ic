@@ -182,3 +182,13 @@ def test_gls_review_receives_settled_reference_sampling_craft(tmp_path, name):
                  if entry["skill"] == "skills/testbench-gen/SKILL.md")
     assert any(rule["heading"] == "Skill: Reuse the reference model with physical propagation delays"
                for rule in skill["captured_rules"])
+
+
+def test_benchmark_review_task_directs_the_agent_to_native_row_skills(tmp_path):
+    from test_benchmark_program_first_ai_review import _task
+
+    _, task, _ = _task(tmp_path)
+    reading = task["program_verification"]["native_review_reading"]
+    assert "reports/flow_engine.json" in reading
+    assert "review_skills" in reading
+    assert "captured rules" in reading

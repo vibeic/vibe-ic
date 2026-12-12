@@ -482,12 +482,19 @@ def test_the_emitted_handoff_contains_input_contract_and_dispatch_instruction(
     assert status["status"] == "HANDOFF_EMITTED"
     assert handoff["subagent_type"] == "vibe-ic:ic-expert-agent"
     assert handoff["read_design_input_from"] == "design_input.txt"
+    from flow_engine import review_skills
+
+    assert handoff["expert_skills"] == [
+        entry["skill"] for entry in review_skills("requirements_and_delivery_route")]
+    assert handoff["expert_skills"]
     assert (out / "design_input.txt").read_text() == T.input_text(p)
     assert handoff["answer_contract"]["minimum_expectations"] == 1
     assert handoff["answer_contract"]["shape"]["expectations"]
 
     command = (_PROGRAMS.parent / "commands" / "vibe-ic-phase1.md").read_text()
     assert "dispatch the exact `subagent_type`" in command
+    assert "steps/requirements_and_delivery_route/result.json" in command
+    assert "`review_skills`" in command and "`expert_skills`" in command
     assert "Re-run the same `phase1_one_shot_runner.py`" in command
     assert "ai_convergence.consumed >= 1" in command
 

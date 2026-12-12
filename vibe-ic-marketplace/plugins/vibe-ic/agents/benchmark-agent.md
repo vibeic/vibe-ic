@@ -137,7 +137,9 @@ Before any run, follow **`vibe-ic:open-benchmark-methodology`**:
 
 ## Record native benchmark evidence
 
-Read reports/flow_engine.json and the selected native tool reports. Use programs/flow_engine.py report --project <project> for the current report entry.
+Read `reports/flow_engine.json`. For each selected row, read its `review_skills`
+files and listed captured rules from the plugin, then its native tool reports.
+Use `programs/flow_engine.py report --project <project>` for the current report.
 
 ## Keep run evidence separate from product code
 

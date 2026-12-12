@@ -3598,6 +3598,7 @@ def ai_subtrack(project: Path, prompt: str, out_dir: Path,
 
     try:
         import ic_expert_backup_pack as _pack
+        from flow_engine import review_skills
         # CLASS-FIRST (#2094). The design's REGISTERED class goes in, so the
         # pack's db_classes are selected by the class and only ranked by the
         # phrase — and so the pack can say whether it is assembled at all.
@@ -3616,7 +3617,8 @@ def ai_subtrack(project: Path, prompt: str, out_dir: Path,
         status["authoring_schema_layer_count"] = len(schema.get("layers") or {})
         handoff = _pack.assemble(
             prompt=prompt, iface=None, target=None,
-            expert_skills=[], verify_gates=[PROGRAM],
+            expert_skills=[entry["skill"] for entry in review_skills("requirements_and_delivery_route")],
+            verify_gates=[PROGRAM],
             out_dir=out_dir, k=5,
             output_target="l_doc_expectations.json",
             ic_class=ic_class, authoring_schema=schema, source_frame=source_frame)
