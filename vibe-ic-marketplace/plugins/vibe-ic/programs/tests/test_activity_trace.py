@@ -359,6 +359,31 @@ def test_generated_arithmetic_cocotb_reports_executed_comparisons(tmp_path, monk
     assert json.loads(report.read_text()) == {"completed_checks": 4}
 
 
+def test_full_cocotb_suite_keeps_cases_hidden_by_an_inherited_filter(tmp_path, monkeypatch):
+    import shutil
+
+    from _sim_results_bridge import parse_junit
+    from flow_native_adapters import Commands, cocotb_run
+
+    if not all(shutil.which(tool) for tool in ("cocotb-config", "iverilog", "vvp")):
+        pytest.skip("Native Cocotb and Icarus are required")
+    rtl = tmp_path / "unit.v"
+    rtl.write_text("module unit(output wire y); assign y = 1'b1; endmodule\n")
+    bench = tmp_path / "checks.py"
+    bench.write_text(
+        "import cocotb\nfrom cocotb.triggers import ReadOnly\n"
+        "@cocotb.test()\nasync def selected(dut):\n"
+        "    await ReadOnly()\n    assert int(dut.y.value) == 1\n"
+        "@cocotb.test()\nasync def missed(dut):\n"
+        "    await ReadOnly()\n    assert int(dut.y.value) == 0\n"
+    )
+    monkeypatch.setenv("COCOTB_TEST_FILTER", "selected")
+    run = tmp_path / "simulation"
+    cocotb_run(run, bench, [rtl], "unit", Commands(tmp_path), "icarus", [tmp_path], full_suite=True)
+    summary = parse_junit(run / "results.xml")
+    assert (summary["tests"], summary["failures"], summary["skipped"]) == (2, 1, 0)
+
+
 def test_pass_counter_bench_reports_its_checks():
     """A bench that counts passed checks and prints FAIL on the else branch of the
     summary observes each counted check, not the summary."""

@@ -757,7 +757,7 @@ def run_hdl_command(commands, argv, parameters, frontend_failures, cwd=None):
 
 
 def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
-               waves=False, parameters=None, comparison_report=None):
+               waves=False, parameters=None, comparison_report=None, full_suite=False):
     import verilator_coverage_measure as coverage
     directory.mkdir()
     makefile = directory / "simulation.mk"
@@ -779,6 +779,8 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
         f"export PYTHONPATH := {tb.parent.resolve()}:$(PYTHONPATH)\n"
         "include $(shell cocotb-config --makefiles)/Makefile.sim\n")
     return commands.run(["make", "-f", makefile, "-j8",
+                         *(["COCOTB_TEST_FILTER=", "COCOTB_TESTCASE=", "TESTCASE="]
+                           if full_suite else []),
                          *([f"VIBEIC_COCOTB_COMPARISON_REPORT={comparison_report}"]
                            if comparison_report is not None else []),
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
@@ -879,13 +881,15 @@ def simulation(project, directory, tool, commands):
         if tb.suffix == ".py":
             if not top or not shutil.which("cocotb-config"):
                 return commands.result(reports=reports, detail="Cocotb and the declared top are required.")
-            functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs, parameters=parameters)
+            functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs,
+                                    parameters=parameters, full_suite=True)
             report = run / "functional/results.xml"
             summary = parse_junit(report)
             elaborated = (run / "functional/build/sim.vvp").is_file()
             if summary and summary["tests"] > 0 and not summary["skipped"]:
                 failures = summary["failures"] + summary["errors"]
-            completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs, parameters=parameters)
+            completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs,
+                                   parameters=parameters, full_suite=True)
             fallback = parse_junit(run / "coverage/results.xml")
             if not elaborated and fallback and fallback["tests"] > 0:
                 simulator, functional = "Verilator", completed
