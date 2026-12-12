@@ -106,6 +106,26 @@ _ROUTE_CLEAN = {
 }
 
 
+@pytest.mark.parametrize("prior", [None, 0])
+def test_routed_rule_repair_needs_its_own_edit_flag(monkeypatch, prior):
+    from librelane.steps import StepException
+    from librelane.steps.openroad import ResizerStep
+    from librelane_plugin_vibeic.postroute_sizing import RoutedDesignRuleRepair
+
+    repair = object.__new__(RoutedDesignRuleRepair)
+    key = repair.change_metric
+    state = State({"spef": {"*": LLPath("route.spef")}}, metrics={} if prior is None else {key: prior})
+    views = {DesignFormat.ODB: LLPath("repaired.odb"), DesignFormat.NETLIST: LLPath("repaired.v")}
+    metrics = {}
+    monkeypatch.setattr(ResizerStep, "run", lambda self, state_in, **kw: (views, metrics))
+    with pytest.raises(StepException, match=key):
+        repair.run(state)
+    metrics[key] = 0
+    assert repair.run(state) == ({}, {key: 0})
+    metrics[key] = 1
+    assert repair.run(state) == (views, {key: 1})
+
+
 def test_postroute_improving_candidate_is_adopted():
     decision, _ = PostRouteRepairAdoption._adoption_decision(
         _measurement(), _measurement(setup=0.1, slew=0), _ROUTE_CLEAN,
