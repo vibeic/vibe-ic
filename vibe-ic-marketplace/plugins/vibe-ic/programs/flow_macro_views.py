@@ -32,7 +32,7 @@ def supplied_configs(project):
             value = json.loads(text)
         except ValueError:
             continue
-        if isinstance(value, dict) and value.get("DESIGN_NAME"):
+        if isinstance(value, dict) and isinstance(value.get("DESIGN_NAME"), str) and value["DESIGN_NAME"]:
             configs[value["DESIGN_NAME"]] = (path, value)
     return configs
 

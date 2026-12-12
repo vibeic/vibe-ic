@@ -248,6 +248,80 @@ def test_plain_native_overrides_reach_native_configuration(project):
     assert build_config(project)["EXTRA_EXCLUDED_CELLS"] == value["EXTRA_EXCLUDED_CELLS"]
 
 
+def test_supplied_macro_ignores_unrelated_input(project):
+    source = project / "input"
+    source.mkdir()
+    (source / "other.json").write_text(json.dumps({"DESIGN_NAME": ["other"]}))
+    (source / "unit.json").write_text(json.dumps({"DESIGN_NAME": "unit", "OTHER": "ref::$UNSET"}))
+    assert "MACROS" not in build_config(project)
+
+
+@pytest.mark.parametrize("route", ["ic", "ip"])
+def test_supplied_macro_views_follow_native_conditions_and_overrides(project, route):
+    pytest.importorskip("librelane.config.preprocessor")
+    path = project / "input/librelane.json"
+    path.parent.mkdir()
+    overrides = project / "work/flow/native_overrides.json"
+    original = {"ram": {"lib": {"old": []}}}
+    active = {"ram": {"lib": {"nom_*": []}}}
+    condition = {"pdk::sky130*": {"MACROS": active}}
+
+    def views(**values):
+        path.write_text(json.dumps(dict(DESIGN_NAME="unit", **values)))
+        return build_config(project, route=route).get("MACROS", {})
+
+    assert views(MACROS=original, **condition) == active
+    assert views(**condition) == active
+    assert views(**condition, MACROS={}) == {}
+    assert views(MACROS=original, **{"pdk::sky130A": {"MACROS": {}}}) == {}
+    assert views(MACROS=original, **{"pdk::other": {"MACROS": {}}}) == original
+    library = {"scl::selected": {"MACROS": {}}}
+    assert views(MACROS=original, STD_CELL_LIBRARY="selected", **library) == {}
+    overrides.write_text(json.dumps({"STD_CELL_LIBRARY": "selected"}))
+    assert views(MACROS=original, STD_CELL_LIBRARY="other", **library) == {}
+    overrides.write_text(json.dumps({"PDK": "other"}))
+    assert views(**condition) == {}
+    overrides.write_text(json.dumps({"DESIGN_NAME": "alternate"}))
+    assert views(MACROS=original) == {}
+    overrides.write_text(json.dumps({"MACROS": original}))
+    assert views(**condition) == original
+
+
+def test_supplied_top_macro_views_reach_native_configuration(project):
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from librelane.steps.openroad import Floorplan
+
+    source = project / "input/design_src"
+    source.mkdir(parents=True)
+    (source / "unit.json").write_text(json.dumps({
+        "DESIGN_NAME": "unit",
+        "MACROS": {"child": {"lef": ["dir::child.lef"], "gds": ["dir::child.gds"],
+                             "lib": {"nom_*": ["dir::child.lib"]}}},
+    }))
+    (source / "child.json").write_text(json.dumps({
+        "DESIGN_NAME": "child",
+        "MACROS": {"unrelated": {}},
+    }))
+    for extension in ("lef", "gds", "lib"):
+        (source / f"child.{extension}").touch()
+
+    generated = build_config(project)
+    config, _ = Config.load(
+        {key: generated[key] for key in ("DESIGN_NAME", "PDK", "MACROS")},
+        Floorplan.get_all_config_variables(), design_dir=str(project),
+    )
+    assert set(config["MACROS"]) == {"child"}
+    macro = config["MACROS"]["child"]
+    assert macro.lef == [str(source / "child.lef")]
+    assert macro.gds == [str(source / "child.gds")]
+    assert macro.lib == {"nom_*": [str(source / "child.lib")]}
+
+    overrides = project / "work/flow/native_overrides.json"
+    overrides.write_text(json.dumps({"MACROS": {}}))
+    assert build_config(project)["MACROS"] == {}
+
+
 @pytest.mark.parametrize("controls", [
     {"SYNTH_CLOCKGATE_MIN_WIDTH": 8, "SYNTH_CLOCKGATE_SYNC_RESET": False},
     {"SYNTH_CLOCKGATE_MIN_WIDTH": 16, "SYNTH_CLOCKGATE_SYNC_RESET": True},

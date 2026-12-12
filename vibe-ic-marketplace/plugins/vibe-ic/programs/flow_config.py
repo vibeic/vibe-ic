@@ -773,6 +773,22 @@ def build_config(project: Path | str, *, route: str | None = None, pdk: str | No
         if periods:
             config["CLOCK_PERIOD"] = min(periods)
     config.update(_load(project / "work/flow/native_overrides.json"))
+    if "MACROS" not in config:
+        from flow_macro_views import resolve_config, supplied_configs
+
+        supplied = supplied_configs(project).get(config["DESIGN_NAME"])
+        if supplied and any(key == "MACROS" or key.startswith(("pdk::", "scl::")) for key in supplied[1]):
+            path, declaration = supplied
+            # LibreLane applies pdk:: and scl:: sections in declaration order.
+            # Resolve before extracting MACROS, using the final native settings.
+            if "STD_CELL_LIBRARY" in config:
+                declaration = dict(declaration, STD_CELL_LIBRARY=config["STD_CELL_LIBRARY"])
+            qualified = _load(project / "steps/pdk_library_deck_and_tool_use_qualification/result.json")
+            platform = qualified.get("native_metrics", {})
+            library = platform.get("standard_cell_library") if platform.get("pdk") == config["PDK"] else None
+            resolved = resolve_config(path, declaration, config["PDK"], library)
+            if resolved.get("DESIGN_NAME") == config["DESIGN_NAME"] and "MACROS" in resolved:
+                config["MACROS"] = resolved["MACROS"]
     notes = project / "work/flow/config_sources.json"
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text(json.dumps({"sources": sources, "assumptions": assumptions}, indent=2) + "\n")
