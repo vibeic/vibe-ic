@@ -179,6 +179,13 @@ def _sdc_findings(log: str, configured: set[str]):
             for item in native.sdc_diagnostics(filtered, Path(name), calibrate=False)]
 
 
+_STA_CHECKS_REPORT = re.compile(
+    r"^%OL_CREATE_REPORT checks\.rpt\r?\n"
+    r"((?:(?!^%OL_(?:CREATE_REPORT |END_REPORT\b)).)*?)^%OL_END_REPORT[ \t]*\r?$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
 def read_sta_reports(directory: Path, config: dict, *, project: Path | None = None) -> dict:
     """Sum native corner diagnostics, omitting metrics whose reports are missing."""
     directory = Path(directory)
@@ -261,40 +268,44 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
             if path.is_file():
                 reports.append(str(path))
                 texts[filename] = path.read_text(errors="replace")
-        found = None
-        for filename in ("checks.rpt", "sta.log"):
-            if filename in texts:
-                found = native.check_setup_counts(texts[filename], native.supply_names(resolved),
-                                                  calibrate=False)
-                if found is not None:
-                    for kind, count, listed in native.check_setup_sections(texts[filename]):
-                        if kind not in {"no_input_delay", "no_output_delay", "unconstrained_endpoints"}:
-                            continue
-                        removed = []
-                        for name in listed:
-                            base = re.fullmatch(r"([A-Za-z_]\w*)(?:\[-?\d+\])*", name)
-                            port = ports.get(base[1]) if base else None
-                            if port is not None and name not in native.supply_names(resolved):
+        if "sta.log" in texts:
+            # LibreLane's stdout delimits the report after check_setup returns.
+            # A split checks.rpt alone cannot distinguish a clean section from
+            # one cut off before OpenSTA emitted its warnings.
+            sections = _STA_CHECKS_REPORT.findall(texts["sta.log"])
+            checks_report = sections[0] if len(sections) == 1 else ""
+        else:
+            checks_report = texts.get("checks.rpt", "")
+        found = native.check_setup_counts(checks_report, native.supply_names(resolved),
+                                          calibrate=False)
+        if found is not None:
+            for kind, count, listed in native.check_setup_sections(checks_report):
+                if kind not in {"no_input_delay", "no_output_delay", "unconstrained_endpoints"}:
+                    continue
+                removed = []
+                for name in listed:
+                    base = re.fullmatch(r"([A-Za-z_]\w*)(?:\[-?\d+\])*", name)
+                    port = ports.get(base[1]) if base else None
+                    if port is not None and name not in native.supply_names(resolved):
+                        removed.append(name)
+                        observations.append({"kind": "documented_port_timing", "port": name,
+                            "timing_class": port["timing_class"], "sources": port["timing_class_sources"],
+                            "corner": corner.name, "finding": kind, "status": "NOT_APPLICABLE"})
+                    elif base and base[1] in declarations:
+                        direction = declarations[base[1]]["direction"]
+                        reverse = ((kind == "no_input_delay" and direction == "output")
+                                   or (kind in {"no_output_delay", "unconstrained_endpoints"}
+                                       and direction == "input"))
+                        if reverse:
+                            if mode_facts is None:
+                                mode_facts, mode_measurement = pad_direction_facts(
+                                    directory, resolved, state, declarations)
+                            if name in mode_facts:
                                 removed.append(name)
-                                observations.append({"kind": "documented_port_timing", "port": name,
-                                    "timing_class": port["timing_class"], "sources": port["timing_class_sources"],
-                                    "corner": corner.name, "finding": kind, "status": "NOT_APPLICABLE"})
-                            elif base and base[1] in declarations:
-                                direction = declarations[base[1]]["direction"]
-                                reverse = ((kind == "no_input_delay" and direction == "output")
-                                           or (kind in {"no_output_delay", "unconstrained_endpoints"}
-                                               and direction == "input"))
-                                if reverse:
-                                    if mode_facts is None:
-                                        mode_facts, mode_measurement = pad_direction_facts(
-                                            directory, resolved, state, declarations)
-                                    if name in mode_facts:
-                                        removed.append(name)
-                                        observations.append({"kind": "inactive_pad_direction", "port": name,
-                                            **mode_facts[name], "corner": corner.name, "finding": kind,
-                                            "status": "NOT_APPLICABLE"})
-                        found[kind] -= min(count, len(removed))
-                    break
+                                observations.append({"kind": "inactive_pad_direction", "port": name,
+                                    **mode_facts[name], "corner": corner.name, "finding": kind,
+                                    "status": "NOT_APPLICABLE"})
+                found[kind] -= min(count, len(removed))
         if found is None:
             details.append(f"{corner.name}: native check_setup section is missing.")
         else:

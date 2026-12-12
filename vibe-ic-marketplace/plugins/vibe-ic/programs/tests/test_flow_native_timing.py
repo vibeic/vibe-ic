@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import shutil
 import sys
 
 import pytest
@@ -18,11 +17,11 @@ def corner(root, name="tt", *, positive=False, checks=True):
     directory = root / name
     directory.mkdir(parents=True)
     log = "sta_prepnr_sdc_bad_port_positive.log" if positive else "sta_prepnr_linked_clean_negative.log"
-    report = ("sta_prepnr_check_setup_clock_only_positive.rpt" if positive
-              else "sta_prepnr_check_setup_clean_negative.rpt")
-    shutil.copyfile(CAL / log, directory / "sta.log")
+    transcript = (CAL / log).read_text()
+    (directory / "sta.log").write_text(transcript)
     if checks:
-        shutil.copyfile(CAL / report, directory / "checks.rpt")
+        report = transcript.split("%OL_CREATE_REPORT checks.rpt\n", 1)[1].split("%OL_END_REPORT", 1)[0]
+        (directory / "checks.rpt").write_text(report)
     return directory
 
 
@@ -55,8 +54,8 @@ def test_native_warning_counts_sum_across_corners(tmp_path):
     corner(tmp_path, "tt", positive=True)
     corner(tmp_path, "ss", positive=True)
     result = reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": "/tmp/mig92/cal/cal_bad_port.sdc"})
-    assert result["metrics"] == {"unconstrained_endpoints": 4,
-                                  "unconstrained_required_paths": 6,
+    assert result["metrics"] == {"unconstrained_endpoints": 2,
+                                  "unconstrained_required_paths": 4,
                                   "invalid_timing_exceptions": 2}
 
 
@@ -64,6 +63,23 @@ def test_native_log_can_supply_the_reported_check_setup_section(tmp_path):
     corner(tmp_path, checks=False)
     result = reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": SOURCE})
     assert result["metrics"]["unconstrained_required_paths"] == 0
+
+
+def test_truncated_check_setup_log_does_not_publish_a_clean_corner(tmp_path):
+    directory = corner(tmp_path)
+    log = directory / "sta.log"
+    text = log.read_text()
+    end = text.index("%OL_END_REPORT", text.index("check_setup -verbose"))
+    log.write_text(text[:end])
+    assert reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": SOURCE})["metrics"] == {}
+
+
+def test_complete_log_preserves_findings_when_checks_file_is_short(tmp_path):
+    directory = corner(tmp_path, positive=True)
+    (directory / "checks.rpt").write_text("check_setup -verbose\n")
+    result = reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": "/tmp/mig92/cal/cal_bad_port.sdc"})
+    assert result["metrics"]["unconstrained_endpoints"] == 1
+    assert result["metrics"]["unconstrained_required_paths"] == 2
 
 
 def test_a_missing_corner_section_cannot_publish_a_partial_zero(tmp_path):
