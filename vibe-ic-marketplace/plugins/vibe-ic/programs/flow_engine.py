@@ -482,11 +482,12 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     calls, names = calls[first:], names[first:]
     repeat = tool.get("repeat_while_changed", {})
     if repeat:
+        plan = plan.copy()
         block = repeat["steps"]
         start = plan.index(block[0])
-        end = start + len(block)
         metric = repeat["metric"]
         limit = repeat.get("rounds")
+        restart = repeat.get("restart_after")
         skips = tool.get("skip_when_unchanged", [])
         zero_skips = {name for group in ([skips] if isinstance(skips, dict) else skips)
                       if group["metric"] == metric for name in group["steps"]}
@@ -518,11 +519,27 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
                         return False
             if type(changed) is not int or changed not in (0, 1):
                 return False
-            if changed == 0 or (limit is not None and round_number >= limit):
+            if limit is not None and round_number >= limit:
                 break
+            if changed == 0:
+                if not restart or restart["producer"] not in names:
+                    break
+                edit = calls[names.index(restart["producer"])]
+                # Older plans recorded no per-call edit metrics and closed once.
+                if "metrics" not in edit:
+                    break
+                flags = edit["metrics"]
+                edited = flags.get(restart["metric"]) if isinstance(flags, dict) else None
+                if type(edited) is not int or edited not in (0, 1):
+                    return False
+                if not edited:
+                    break
+                offset = plan.index(restart["step"]) + 1
+                restart = None
+            else:
+                offset += len(block)
+            plan[offset:offset] = block
             round_number += 1
-            offset += len(block)
-        plan = plan[:end] + block * (round_number - 1) + plan[end:]
     if names != plan:
         return False
     skips = tool.get("skip_when_unchanged", [])
@@ -709,15 +726,21 @@ class NativeChain:
         for module in tool.get("imports", []):
             importlib.import_module(module)
         repeat = tool.get("repeat_while_changed", {})
+        restart = repeat.get("restart_after", {})
+        edited = False
 
         def planned():
             limit = repeat.get("rounds")
+            round_number = 2
             for name in tool.get("steps", []):
                 yield name, 1
-                if repeat and name == repeat["steps"][-1]:
-                    round_number = 2
+                # Start the same scoped repair on the new SPEFs only after an
+                # actual ECO. Keep numbering its reports across both sequences.
+                reclose = (name == restart.get("step") and edited
+                           and result.native_steps[-1].get("status") == "PASS")
+                if repeat and (name == repeat["steps"][-1] or reclose):
                     while limit is None or round_number <= limit:
-                        if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                        if result.exit_code or (not reclose and result.metrics.get(repeat["metric"]) != 1):
                             break
                         if limit is None and any(
                                 (not call["ran"] or call.get("exit_code"))
@@ -726,6 +749,7 @@ class NativeChain:
                             break
                         for again in repeat["steps"]:
                             yield again, round_number
+                        reclose = False
                         round_number += 1
 
         for name, round_number in planned():
@@ -834,11 +858,23 @@ class NativeChain:
                 result.exit_code = 0
             call = {"name": name, "ran": ran, "exit_code": code, "status": status,
                     "tool_seconds": elapsed, "detail": detail, "reports": str(destination)}
+            result.native_steps.append(call)
+            result.detail += detail
             if repeat and name == repeat["steps"][0]:
                 metric = repeat["metric"]
                 call["metrics"] = {metric: emitted[metric]} if metric in emitted else {}
-            result.native_steps.append(call)
-            result.detail += detail
+            elif name == restart.get("producer"):
+                # A new view can be returned without its native edit report.
+                # Only this call's flag can authorize skipping or repeating repair.
+                trigger = restart["metric"]
+                edited = emitted.get(trigger)
+                call["metrics"] = {trigger: edited} if trigger in emitted else {}
+                if status == "PASS" and (type(edited) is not int or edited not in (0, 1)):
+                    detail = f" Missing or invalid native edit metric: {trigger}."
+                    call.update(status="NOT_MEASURED", detail=detail)
+                    result.detail += detail
+                    self.state = state_in
+                    break
         if tool.get("restore_input_on_failure") and any(
                 (not call["ran"] or call.get("exit_code"))
                 and not (call.get("native_config_disabled") or call.get("native_no_change"))

@@ -344,6 +344,107 @@ def test_uncapped_closing_repeat_uses_only_current_native_edits(tmp_path, monkey
         assert chain.state['odb'] == ('original.odb' if outcome == 'no-flag-first' else 'repaired.odb')
 
 
+@pytest.mark.parametrize("eco", ["unchanged", "changed", "already-clean", "missing-extraction",
+                                 "missing-flag", "invalid-flag"])
+def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
+    tool = next(row['tool'] for row in engine.read_json(engine.TABLE)['steps']
+                if row['name'] == 'post_route_timing_repair')
+    rules = tool['repeat_while_changed']
+    block = rules['steps']
+    seen = []
+    netlist = tmp_path / 'routed.v'
+    netlist.write_text('module routed; endmodule\n')
+    edited = tmp_path / 'edited.v'
+    edited.write_text('module routed; wire resized; endmodule\n')
+    flag = 'vibeic__glitch_repair__changed'
+
+    class State(dict):
+        metrics = {flag: int(eco != 'changed')}
+
+        def __init__(self, data, overrides=None, metrics=None):
+            super().__init__(data, **(overrides or {}))
+
+        def dumps(self):
+            return json.dumps(self)
+
+    def native_step(name):
+        class Step:
+            inputs = outputs = []
+
+            def __init__(self, config, state):
+                self.state = state
+
+            def start(self, **kwargs):
+                views, _ = self.run(self.state)
+                return State(self.state, views)
+
+            def run(self, state):
+                if name == block[0]:
+                    seen.append(state['spef'])
+                    return {}, {rules['metric']: int(state['spef'] == 'glitch' and eco == 'changed')}
+                if name == 'Vibeic.GlitchVictimRepair':
+                    if eco == 'unchanged':
+                        return {}, {flag: 0}
+                    metrics = {} if eco == 'missing-flag' else {flag: 2 if eco == 'invalid-flag' else 1}
+                    return {'nl': str(edited)}, metrics
+                if name == 'Vibeic.RCXAfterGlitchRepair':
+                    if eco == 'missing-extraction':
+                        raise FileNotFoundError('missing glitch SPEF')
+                    return {'spef': 'glitch'}, {}
+                if name == block[-1]:
+                    return {'spef': 'repaired'}, {}
+                if name == 'OpenROAD.STAPostPNR':
+                    assert state['spef'] == {'changed': 'repaired', 'already-clean': 'glitch'}.get(eco, 'initial')
+                return {}, {}
+        return Step
+
+    monkeypatch.setitem(sys.modules, 'librelane.state', SimpleNamespace(DesignFormat=SimpleNamespace()))
+    monkeypatch.setitem(sys.modules, 'librelane.steps', SimpleNamespace(
+        Step=SimpleNamespace(factory=SimpleNamespace(get=native_step)),
+        StepException=type('Refused', (Exception,), {}), StepError=type('Failed', (Exception,), {})))
+    monkeypatch.setattr(engine.importlib, 'import_module', lambda name: None)
+    chain = engine.NativeChain(tmp_path, {'delivery_target': 'ip_hardmacro'})
+    chain.owner = SimpleNamespace(config={}, gating_config_vars={})
+    chain.state = State({'nl': str(netlist), 'spef': 'initial'})
+    monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
+    producer = tmp_path / 'steps/post_route_timing_repair'
+    result = chain.execute(producer, tool)
+    if eco in ('missing-flag', 'invalid-flag'):
+        assert engine.evaluate(result, []) == 'NOT_MEASURED'
+        assert flag in result.detail
+        assert chain.state['nl'] == str(netlist)
+        assert not result.power_netlist_sha256
+        engine.write_json(producer / 'result.json', dict(tool_exit_code=result.exit_code,
+                          native_steps=result.native_steps, native_metrics=result.metrics))
+        assert not engine.routed_activity_input(tmp_path, engine.power_netlist_sha256(tmp_path, chain.state), tool)
+        return
+    assert seen == {'changed': ['initial', 'glitch', 'repaired'],
+                    'already-clean': ['initial', 'glitch']}.get(eco, ['initial'])
+    digest = result.power_netlist_sha256
+    record = dict(tool_exit_code=result.exit_code, power_netlist_sha256=digest,
+                  native_steps=result.native_steps, native_metrics=result.metrics)
+    engine.write_json(producer / 'result.json', record)
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (eco != 'missing-extraction')
+    if eco == 'changed':
+        # A complete first closure cannot stand in for a missing second one.
+        start = tool['steps'].index('Vibeic.RCXAfterGlitchRepair') + 1
+        calls = record['native_steps']
+        del calls[start:start + len(block)]
+        engine.write_json(producer / 'result.json', record)
+        assert not engine.routed_activity_input(tmp_path, digest, tool)
+        del calls[start:start + len(block)]
+        engine.write_json(producer / 'result.json', record)
+        assert not engine.routed_activity_input(tmp_path, digest, tool)
+        # Historical runs have only a row-level edit flag and the original plan.
+        trigger = next(call for call in calls if call['name'] == 'Vibeic.GlitchVictimRepair')
+        trigger['metrics'] = {}
+        engine.write_json(producer / 'result.json', record)
+        assert not engine.routed_activity_input(tmp_path, digest, tool)
+        del trigger['metrics']
+        engine.write_json(producer / 'result.json', record)
+        assert engine.routed_activity_input(tmp_path, digest, tool)
+
+
 def test_routed_sizing_sizes_weak_drivers_left_by_routed_repair_design():
     """OpenROAD repair_design does not resize drivers on detailed-routing parasitics."""
     from pathlib import Path
