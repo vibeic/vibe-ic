@@ -57,6 +57,60 @@ def test_current_views_produce_documents_without_old_records(tmp_path, monkeypat
     assert 'PIN_COUNT_DISAGREES_WITH_NETLIST' in {finding.rule for finding in findings}
 
 
+@pytest.mark.parametrize("case, expected, pins", [
+    ("only_other", "FAIL", "NOT_MEASURED"),
+    ("selected_second", "PASS", 3),
+    ("other_extra_pin", "PASS", 3),
+    ("selected_extra_pin", "FAIL", 4),
+])
+def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expected, pins):
+    import time
+
+    project, name, _, _ = native_release(tmp_path, monkeypatch)
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    tool = row["tool"]
+    source = (project / tool["destination"]).rename(tmp_path / "native")
+    paths = {key: str(source / (name + ext)) for key, ext in tool["formats"].items()}
+    library = Path(paths["lib"])
+    text = library.read_text()
+    start = text.index("  cell (")
+    selected = text[start:text.rindex("}")]
+    other = selected.replace(f"cell ({name})", f"cell ({kit_fixture.CONTROL})")
+    extra = "pin (extra) { direction : input ; }\n    pin (clk)"
+    if case == "only_other":
+        selected = ""
+    elif case == "other_extra_pin":
+        other = other.replace("pin (clk)", extra)
+        selected = selected.replace(f"cell ({name})", f'cell ("{name}")')
+    elif case == "selected_extra_pin":
+        selected = selected.replace("pin (clk)", extra)
+    library.write_text(text[:start] + other + selected + "}\n")
+
+    paths["lib"] = {"nominal": str(library)}
+    state = State.load(paths)
+    config = {"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"}
+    step = project / "steps" / row["name"]
+    started = time.perf_counter()
+    native = engine.ToolResult(**adapters.execute(project, step, tool,
+        {"delivery_target": "ip_hardmacro"}, state=state, config=config))
+    result = engine.finish_step(project, row, tool, native, config, {"ip": True, "hard_ip": True},
+                                elapsed=time.perf_counter() - started, state=state)
+    assert (project / tool["destination"] / library.name).read_bytes() == library.read_bytes()
+    assert result["metrics"][0]["status"] == "PASS"
+    assert result["status"] == expected, result
+    report = engine.read_json(step / "ip_release_docs.json")
+    if case == "only_other":
+        assert "IP_SUPPLY_IDENTITY_MISMATCH" in {f["rule"] for f in report["findings"]}
+    if case == "selected_extra_pin":
+        assert any(f["rule"] == "IP_VIEW_CONFLICT" and "extra" in f["message"]
+                   for f in report["integration"]["findings"])
+    documents = project / doc_dir("ip") / name
+    cell = "NOT_MEASURED" if case == "only_other" else name
+    for filename in ("IP_DATASHEET.md", "IP_INTEGRATION_GUIDE.md"):
+        assert f"| Liberty cell name | {cell} |" in (documents / filename).read_text()
+    assert f"| Timed signal pins | {pins} |" in (documents / "IP_DATASHEET.md").read_text()
+
+
 @pytest.mark.parametrize('supply_metadata', ['missing', 'wrong_ground'])
 def test_export_uses_existing_def_supply_writer_without_overriding_explicit_polarity(
         tmp_path, monkeypatch, supply_metadata):

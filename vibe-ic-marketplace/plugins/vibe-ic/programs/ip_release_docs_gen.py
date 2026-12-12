@@ -239,9 +239,9 @@ class Kit:
     def liberty_cell(self):
         if self.lib is None:
             return None
-        if self.lib.id == "cell":
-            return self.lib
-        return next((node for node in self.lib.children if node.id == "cell"), None)
+        cells = (self.lib,) if self.lib.id == "cell" else self.lib.children
+        return next((cell for cell in cells if cell.id == "cell" and cell.args
+                     and cell.args[0].strip('"') == self.name), None)
 
     def liberty_ports(self):
         cell = self.liberty_cell()
@@ -484,6 +484,8 @@ def name_fields(kit: Kit) -> List[Field]:
             out.append(measured(label, value, rel))
         elif not rel:
             out.append(unmeasured(label, f"no {ext} view in the delivered kit"))
+        elif ext == ".lib":
+            out.append(unmeasured(label, f"the delivered Liberty declares no cell for `{kit.name}`"))
         else:
             out.append(unmeasured(
                 label, f"the delivered {ext} view declares no {key} name"))
@@ -575,11 +577,11 @@ def timing_fields(project: Path, kit: Kit) -> List[Field]:
         pins = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
                  if pin.id != "pg_pin" for name in pin.args}
                 - {_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
-                   if pin.id == "pg_pin" for name in pin.args}) if kit.lib is not None else None
+                   if pin.id == "pg_pin" for name in pin.args}) if kit.liberty_cell() is not None else None
         out.append(measured("Timed signal pins", len(pins), lib_rel)
                    if isinstance(pins, set)
                    else unmeasured("Timed signal pins",
-                                   "the delivered Liberty declares no pin group"))
+                                   f"the delivered Liberty declares no pin group for `{kit.name}`"))
     else:
         out.append(unmeasured(
             "Timed signal pins",
@@ -613,8 +615,7 @@ def power_fields(project: Path, kit: Kit) -> List[Field]:
     elif lib_rel:
         out.append(unmeasured(
             "Declared supply rails",
-            "the delivered Liberty declares no pg_pin group, so the rails are "
-            "stated by no artefact in this run"))
+            f"the delivered Liberty declares no pg_pin group for `{kit.name}`"))
     else:
         out.append(unmeasured(
             "Declared supply rails",
