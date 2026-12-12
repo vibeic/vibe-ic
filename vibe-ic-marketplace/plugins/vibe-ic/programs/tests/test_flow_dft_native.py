@@ -75,6 +75,35 @@ def test_serial_bench_measures_the_actual_chain(tmp_path, fault):
         assert "SCAN_FLUSH checked=32 errors=0" in run.stdout
 
 
+@pytest.mark.parametrize("checked,errors,expected", [
+    (32, 0, "PASS"), (0, 0, "NOT_MEASURED"), (31, 0, "NOT_MEASURED"),
+    (31, 1, "FAIL"),
+])
+def test_serial_replay_needs_the_generated_edge_population(
+        tmp_path, monkeypatch, checked, errors, expected):
+    import flow_dft_steps as dft
+
+    chain = {"clock": "clk", "scan_in": "sin", "scan_out": "sout", "scan_enable": "shift"}
+    monkeypatch.setattr(dft, "scan_intent", lambda *a, **k: (chain, {"signal": "rst", "shift_value": 0}))
+    scan_list = SimpleNamespace(getScanInsts=lambda: [SimpleNamespace(getBits=lambda: 4)])
+    partition = SimpleNamespace(getScanLists=lambda: [scan_list])
+    native_chain = SimpleNamespace(getScanPartitions=lambda: [partition])
+    block = SimpleNamespace(getDft=lambda: SimpleNamespace(getScanChains=lambda: [native_chain]))
+    monkeypatch.setattr(dft, "_block", lambda _: (None, block))
+    ports = {"clk": "INPUT", "sin": "INPUT", "sout": "OUTPUT", "shift": "INPUT", "rst": "INPUT"}
+    monkeypatch.setattr(dft, "_interface", lambda *a: (ports, {}))
+    monkeypatch.setattr(dft, "shift_level", lambda *a: 1)
+    monkeypatch.setattr(dft, "simulate", lambda *a: f"SCAN_FLUSH checked={checked} errors={errors}\n")
+    step = SimpleNamespace(step_dir=str(tmp_path), config={
+        "DESIGN_DIR": str(tmp_path), "DESIGN_NAME": "core", "CLOCK_PERIOD": 10})
+    state = {dft.DesignFormat.ODB: tmp_path / "core.odb"}
+    if expected == "NOT_MEASURED":
+        with pytest.raises(dft.StepException, match="NOT_MEASURED"):
+            dft.replay(step, state, "scan_preservation_errors")
+    else:
+        assert dft.replay(step, state, "scan_preservation_errors")["scan_preservation_errors"] == errors
+
+
 @pytest.mark.parametrize("signal_inout", [False, True])
 @pytest.mark.parametrize("supply_ports", [False, True])
 @pytest.mark.parametrize("supply_kinds,configured_supplies", [
