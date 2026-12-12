@@ -1502,6 +1502,8 @@ def test_layout_remains_unselected_without_analog_macros(tmp_path):
     # Expected limitation: the engine assumes a step's inputs stay fixed throughout its run.
     pytest.param("symlink_aba", {"nom_tt": .004}, {"nom_tt": .008},
                  ("PASS", "PASS"), id="symlink_aba"),
+    pytest.param("missing_edit_flag", {"nom_tt": .004}, {"nom_tt": .008},
+                 ("NOT_MEASURED", "FAIL"), id="missing_edit_flag"),
     pytest.param("prepared_refusal", {"nom_tt": .004}, {"nom_tt": .008},
                  ("NOT_MEASURED", "FAIL"), id="prepared_refusal"),
 ])
@@ -1547,6 +1549,10 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     controller = next(call for call in producer_result["native_steps"] if call["name"] == repeat["steps"][0])
     controller.update(reports=str(producer_dir / controller["name"].lower().replace(".", "_")),
                       metrics={repeat["metric"]: 0})
+    if case != "missing_edit_flag":
+        restart = repeat["restart_after"]
+        edit = next(call for call in producer_result["native_steps"] if call["name"] == restart["producer"])
+        edit["metrics"] = {restart["metric"]: 0}
     if case != "producer_digest_unavailable":
         producer_result["power_netlist_sha256"] = hashlib.sha256(measured_netlist.read_bytes()).hexdigest()
     if case == "missing_calls":
@@ -1630,7 +1636,8 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     first = stale if start == candidate else rows[activity["name"]]
     second = rows[candidate["name"]]
     assert (first["status"], second["status"]) == expected
-    if case in {"different_producer_state", "producer_overwritten", "producer_digest_unavailable", "missing_calls"}:
+    if case in {"different_producer_state", "producer_overwritten", "producer_digest_unavailable",
+                "missing_calls", "missing_edit_flag"}:
         assert not first["tool_ran"] and first["native_metrics"] == {}
         assert "refusing activity power" in first["detail"]
     if case == "prepared_refusal":
@@ -1900,6 +1907,7 @@ def test_routed_activity_requires_every_native_repeat(tmp_path, remove):
     calls.extend(call(name) for name in tool["steps"][end:])
     engine.write_json(producer / "state_out.json", state)
     engine.write_json(producer / "result.json", {"tool_exit_code": 0, "status": "FAIL",
+        "native_metrics": {repeat["restart_after"]["metric"]: 1},
         "power_netlist_sha256": digest, "native_steps": calls})
     assert engine.routed_activity_input(tmp_path, digest, tool) == (remove is None)
 
