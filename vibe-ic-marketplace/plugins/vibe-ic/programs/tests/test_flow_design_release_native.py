@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +13,8 @@ from test_flow_ip_docs_native import native_release
 
 @pytest.mark.parametrize('change,expected', [
     ('none', 'PASS'), ('wrong_top', 'FAIL'), ('hollow', 'FAIL'),
-    ('missing_gds', 'NOT_MEASURED'), ('missing_netlist', 'NOT_MEASURED')])
+    ('missing_gds', 'NOT_MEASURED'), ('missing_netlist', 'NOT_MEASURED'),
+    ('empty_netlist', 'NOT_MEASURED'), ('empty_lef', 'NOT_MEASURED')])
 def test_design_release_runs_actual_programs_without_approval_or_seals(
         tmp_path, monkeypatch, change, expected):
     project, name, state, _ = native_release(tmp_path, monkeypatch)
@@ -28,6 +30,8 @@ def test_design_release_runs_actual_programs_without_approval_or_seals(
         state = State(state, overrides={DesignFormat.GDS: None})
     elif change == 'missing_netlist':
         state = State(state, overrides={DesignFormat.NETLIST: None})
+    elif change in {'empty_netlist', 'empty_lef'}:
+        Path(state.get('nl' if change == 'empty_netlist' else 'lef')).write_bytes(b'')
     result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
         {'delivery_target': 'foundry_handoff'}, state=state, config=config))
     measurements = engine.measure(row['checks'], result.metrics, config, {'always': True}, project)

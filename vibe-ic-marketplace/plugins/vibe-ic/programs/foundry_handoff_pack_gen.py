@@ -53,13 +53,13 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     project, directory = Path(project), Path(directory)
     if state is None:
         return ToolResult(detail="Design release needs native State").__dict__
-    missing = []
+    views = {}
     for name in tool.get('formats', {}):
         view = state.get(name)
         if isinstance(view, dict):
             view = view.get((config or {}).get('DEFAULT_CORNER'))
-        if view is None:
-            missing.append(name)
+        views[name] = view
+    missing = [name for name, view in views.items() if view is None]
     chain = NativeChain(project, route)
     chain.state, chain.config = state, config or {}
     exported = None
@@ -76,9 +76,11 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             tool_seconds=time.perf_counter() - started,
             reports=[str(path) for path in output.rglob('*') if path.is_file()],
             native_steps=[{'name': 'Magic.WriteLEF', 'ran': True, 'exit_code': 0, 'status': 'PASS'}])
-        missing = []
+        views['lef'] = state.get('lef')
+    missing = [name for name, view in views.items()
+               if not view or not Path(view).is_file() or not Path(view).stat().st_size]
     if missing:
-        return ToolResult(detail="Missing native release inputs: " + ', '.join(missing)).__dict__
+        return ToolResult(detail="Missing or empty native release inputs: " + ', '.join(missing)).__dict__
     result = chain.snapshot(directory, tool)
     if exported is not None:
         result.native_steps[:0] = exported.native_steps
