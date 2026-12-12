@@ -1977,6 +1977,8 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
     if final_unload:
         assert local["fault_simulation"]["mode"] == "parallel_scan_load"
         assert local["serial_prefix_regrade"]["status"] == "PASS"
+        assert local["not_graded_faults"] == external["not_graded_faults"] == []
+        assert local.get("serial_whole_regrade") == external.get("serial_whole_regrade")
     assert serial["fault_simulation"]["mode"] == "serial"
     assert external["faults"] == local["faults"] == serial["faults"]
 
@@ -2483,3 +2485,146 @@ def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
     assert metrics["production_test_transition_fault_free_mismatches"] == 0
     assert metrics["final_pattern_good_machine_errors"] == 0
     assert "Not replayed with timing" in result["detail"]
+
+
+@pytest.mark.parametrize("stage,damage,count,gain,expected,timing", [
+    ("serial_whole", "error", 82, False, "FAIL", "split"),
+    ("serial_whole", "short", 82, False, "NOT_MEASURED", "split"),
+    ("serial_whole", "short", 79, False, "NOT_MEASURED", "split"),
+    ("serial_prefix", "error", 82, False, "FAIL", "split"),
+    ("serial_prefix", "error", 81, True, "FAIL", "split"),
+    ("serial_prefix", "error", 81, False, "FAIL", "split"),
+    ("serial_prefix", "short", 81, True, "NOT_MEASURED", "split"),
+    (None, None, 81, True, "PASS", "split"),
+    (None, None, 81, False, "NOT_MEASURED", "split"),
+    (None, None, 102, False, "PASS", "split"),
+    ("serial_prefix", "clean-retry", 81, True, "PASS", "whole"),
+    ("serial_whole", "detail", 81, True, "FAIL", "split"),
+    ("serial_prefix", "summary", 81, True, "FAIL", "whole"),
+    ("serial_whole", "count-retry", 81, True, "FAIL", "whole"),
+    ("serial_prefix", "missing-retry", 81, True, "FAIL", "split"),
+    *((stage, damage, 81, True, "FAIL", timing)
+      for stage in ("serial_prefix", "serial_whole")
+      for damage in ("corrupt-count", "retry") for timing in ("split", "whole")),
+])
+def test_final_replay_keeps_each_serial_control(tmp_path, monkeypatch, stage, damage, count, gain, expected, timing):
+    """A later detection can cross 80% only after a clean prefix and full replay."""
+    from types import SimpleNamespace
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    net = tmp_path / "chip.v"
+    net.write_text(PAR_NETLIST.replace("input a;", "input [30:0] a;"))
+    calls = []
+    mode = "whole_serial" if timing == "whole" else "opening_serial_plus_parallel_capture"
+
+    def bench(native, top, ports, sites, table, *args, **kwargs):
+        assert 2 * len(sites) == 102
+        for path in (table, table.with_suffix(".waits")):
+            path.write_text("0\n" * 3)
+        return "$finish;\n", dict(rows=3, times_ps=[1000, 2000, 3000], pin_names=["so"],
+                                  preload_cycles=0, readback_strobes=0)
+
+    def simulate(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        assert cmd[0] == "vvp"
+        work = Path(cmd[2]).parent
+        fault = int(cmd[3].split("=")[1])
+        assert cmd[4] == f"+LAST={fault}"
+        hit = int(0 <= fault < count if work.name == "production_test_grade" else
+                  gain and work.name == "serial_whole" and fault == count)
+        line = f"FAULT_GRADE {fault} {hit} {hit} 0 3 3 {hit}\n"
+        end = f"{work}/production_fault_grade_tb.v:1: $finish called at 100 (1ps)\n"
+        if fault == -1:
+            calls.append(work.name)
+            if work.name == stage and damage == "missing-retry" and calls.count(stage) == 2:
+                raise FileNotFoundError("retry unavailable")
+        if fault == -1 and work.name == stage and calls.count(stage) == 1:
+            detail = "STIL_REPLAY_MISMATCH row=2 pin=0 expected=0 actual=1 time=3000\n"
+            bad = "FAULT_GRADE -1 1 1 0 3 3 1\n"
+            summary = "STIL_TIMED_REPLAY rows=3 checks=3 errors=1\n"
+            if damage.endswith("retry"):
+                out = {"retry": detail + bad, "count-retry": "FAULT_GRADE -1 0 0 0 3 3 1\n",
+                       "missing-retry": detail, "clean-retry": ""}[damage]
+                return SimpleNamespace(returncode=-11, stdout=out, stderr="")
+            if damage == "short":
+                end = ""
+            elif damage == "error":
+                line = bad
+            elif damage == "corrupt-count":
+                line = detail + "FAULT_GRADE -1 1 1 0 3 3 0\n" + summary
+            elif damage == "detail":
+                line = detail + line
+            elif damage == "summary":
+                line += summary
+        return SimpleNamespace(returncode=0, stdout=line + end, stderr="")
+
+    def manifest(project, directory, **kwargs):
+        folder = directory / "transition/serial/readback"
+        folder.mkdir(parents=True)
+        program = _par_program()
+        program["cycles"][-1]["period"] = "'24ns'"  # 36 ns delay spans the load-to-capture gap
+        (folder / "native_stil_expanded.json").write_text(json.dumps(program))
+        (folder / "stil_roundtrip.json").write_text('{"model":"transition","form":"serial_scan_protocol"}')
+        path = directory / "pattern_replay.json"
+        path.write_text("{}")
+        return path, [], ""
+
+    def replay(step, state):
+        (Path(step.step_dir) / "pattern_replay_results.json").write_text('{"good_machine_errors":0}')
+        return None, {}
+
+    for name, module in {
+        "librelane.state": SimpleNamespace(DesignFormat=SimpleNamespace(NETLIST="nl")),
+        "librelane.steps": SimpleNamespace(StepException=ValueError, StepError=RuntimeError),
+        "librelane_plugins.librelane_plugin_vibeic": SimpleNamespace(
+            TestPatternReplay=SimpleNamespace(id="TestPatternReplay", _run=None, run=replay)),
+        "ate_pattern_replay": SimpleNamespace(run=lambda *a, **kw: {"status": "NONE"}),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(flow_atpg, "_native_pattern_manifest", manifest)
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda *a: {"controls": PAR_CONTROLS, "shift_value": 1})
+    monkeypatch.setattr(flow_atpg, "_serial_timed_replay", lambda *a, **kw: (
+        {"stil_timed_replay_transition_mode": mode}, [], ""))
+    monkeypatch.setattr(flow_atpg, "_scan_mode_power", lambda *a, **kw: "")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *a: ())
+    monkeypatch.setattr(adapters, "container_cpus", lambda **kw: 1)
+    monkeypatch.setattr(grader, "bench", bench)
+    monkeypatch.setattr(grader, "transition_netlist", lambda text, *a: (text, []))
+    monkeypatch.setattr(grader, "_parallel_scan_bench", lambda *a, **kw: dict(mode="parallel_scan_load", why="test"))
+    monkeypatch.setattr(grader.subprocess, "run", simulate)
+    monkeypatch.setattr(grader, "liberty_logic", lambda *a: CONE_LOGIC)
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, names, *a: dict.fromkeys(names, "unclassified"))
+    path = tmp_path / "phase1/generated_docs/L24_SIGNOFF.json"
+    path.parent.mkdir(parents=True)
+    (path.parent / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
+        "fields": {"dft_intent_status": "REQUIRED", "scan_required": True}}))
+    targets = {model: {"declaration": "EXPLICIT_NONE"} for model in ("stuck_at", "path_delay", "small_delay")}
+    targets["transition"] = {"declaration": "STATED", "value": 80}
+    path.write_text(json.dumps({"fields": {"fault_coverage_targets": targets}}))
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "final_test_pattern_replay")
+    config, state = {"DESIGN_NAME": "chip"}, {"nl": net}
+    features = dict(ic=True, requires_dft=True, production_coverage_declared=True, production_coverage_unresolved=False)
+    out = adapters.execute(tmp_path, tmp_path / "steps" / row["name"], row["tool"],
+                           {"delivery_target": "shippable_gds"}, state=state, config=config)
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(**out), config, features,
+                                elapsed=0, state=state)
+    assert result["status"] == expected
+    failed_at = stage if damage != "clean-retry" else None
+    status = ("NOT_MEASURED" if damage == "short" else "FAIL") if failed_at else "PASS"
+    expected_calls = 1 if count == 102 else 2 if failed_at == "serial_prefix" else 3
+    assert list(dict.fromkeys(calls)) == ["production_test_grade", "serial_prefix", "serial_whole"][:expected_calls]
+    if damage and damage.endswith("retry"):
+        assert calls.count(stage) == 2
+        report = json.loads(next(tmp_path.rglob("production_test_grade.json")).read_text())
+        assert report[stage + "_regrade"]["vvp_crashes"] == [{"faults": [-1, -1], "attempt": 1, "exit": -11}]
+    grade_step, = [step for step in result["native_steps"] if step["name"].startswith("Icarus.ProductionTestFaultGrade")]
+    assert grade_step["status"] == status
+    metrics = out["metrics"]
+    if failed_at:
+        assert "production_test_transition_coverage_lower" not in metrics
+        assert metrics.get("final_pattern_good_machine_errors") == (1 if status == "FAIL" else None)
+    else:
+        assert metrics["production_test_transition_coverage_lower"] == pytest.approx(100 * (count + gain) / 102)
+        assert metrics["production_test_transition_not_graded_on_serial_program"] == 0

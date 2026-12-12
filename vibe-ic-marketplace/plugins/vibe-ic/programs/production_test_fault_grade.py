@@ -1409,6 +1409,7 @@ def functional_parametric_frames(traces, ports, sdc_text, clocks_s, plan):
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
+_MISMATCH_RE = re.compile(r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", re.M)
 _RANGE_RE = re.compile(r"^FAULT_RANGE (-?\d+) (-?\d+) ([1-9]\d*) ([1-9]\d*)$", re.M)
 _VVP_ERROR_RE = re.compile(r"^[ \t]*(?:\*\*[ \t]*)?(?:(?:\$?error|fatal|sdf error)\b|warning\b[^\n]*\$readmem[hb]\b)",
                            re.I | re.M)
@@ -1526,6 +1527,17 @@ def _fault_range_header(transcript, span):
     if len(headers) != 1 or tuple(map(int, headers[0][:2])) != tuple(span):
         raise ValueError("Missing or invalid native Icarus fault range.")
     return headers[0][2:]
+
+
+def _control_errors(log):
+    """The detail and both summaries describe the same fault-free compares."""
+    errors = sum(m[3] != m[4] for m in _MISMATCH_RE.finditer(log))
+    for fault, hard0, hard1, soft, _, _, count in _GRADE_RE.findall(log):
+        if fault == "-1":
+            errors = max(errors, int(count), int(hard0), int(hard1), int(soft))
+    for count in re.findall(r"^STIL_TIMED_REPLAY rows=\d+ checks=\d+ errors=(\d+)$", log, re.M):
+        errors = max(errors, int(count))
+    return errors
 
 
 def _completed_vvp_records(process, span, finish):
@@ -1979,23 +1991,26 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             return report
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
-         "time_ns": m[5]} for m in re.finditer(
-            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", log, re.M)
+         "time_ns": m[5]} for m in _MISMATCH_RE.finditer(log)
         if int(m[1]) < facts["rows"] and int(m[2]) < len(facts["pin_names"]) and m[3] != m[4]][:200]
-    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
-                            if golden else {"exit": golden_exit})
-    if split_checks and report["fault_free_mismatches"]:
-        report.update(status="FAIL", detail="Native functional mismatch in fault-free SDF replay; no fault is graded.")
+    control = report["fault_free"] = {"exit": golden_exit}
+    errors = _control_errors(log)
+    if golden:
+        errors = max(errors, int(golden[0][6]))
+        control.update(checks=int(golden[0][5]), mismatches=errors)
+    if errors:
+        control["mismatches"] = errors
+        report.update(status="FAIL", detail="The fault-free replay does not match every compare; no fault is graded.",
+                      vvp_crashes=crashes)
         return report
     if not golden:
         report.update(status="NOT_MEASURED", detail="The fault-free Icarus transcript is invalid or incomplete; no fault is graded.")
         return report
-    if split_checks and not int(golden[0][5]) and not int(golden[0][6]):
+    if split_checks and not control["checks"]:
         report.update(status="NOT_MEASURED", detail="The fault-free SDF replay reported zero functional compares.")
         return report
-    if int(golden[0][6]) or not int(golden[0][5]):
-        report["status"] = "FAIL"
-        report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+    if not control["checks"]:
+        report.update(status="FAIL", detail="The fault-free replay reported zero compares; no fault is graded.")
         return report
     if annotation_issue:
         report.update(status="NOT_MEASURED", detail=annotation_issue)
@@ -2207,7 +2222,8 @@ def shift_cone(netlist_text, top, logic, native, controls, shift_value):
     return inside
 
 
-def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, **options):
+def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, *,
+                          whole_directory=None, **options):
     """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
@@ -2222,7 +2238,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     is graded. That needs the prefix re-grade to have run, and for a transition fault a delay
     shorter than every load's last shift edge to its capture (else a late shift transition could
     still be seen at the capture); otherwise every fault left counts. When the prefix is the whole
-    program, everything is graded."""
+    program, everything is graded. With whole_directory, finish just the remaining shift faults
+    from time zero on the original program. Both serial controls must succeed."""
     from native_stil_readback import read_expanded
 
     directory = Path(directory)
@@ -2235,6 +2252,22 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     left = sorted(ids[name] for name in remaining)
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
+
+    def credit(sub, note, candidates):
+        note.update(status=sub.get("status") or "NOT_MEASURED", fault_free=sub.get("fault_free"))
+        if sub.get("vvp_crashes"):
+            note["vvp_crashes"] = sub["vvp_crashes"]
+        if note["status"] != "PASS":
+            note["detail"] = sub.get("detail") or "no reason recorded"
+            report.update(status=note["status"], detail=note["detail"], fault_free=note["fault_free"],
+                          fault_free_mismatches=sub.get("fault_free_mismatches", []))
+            return
+        hits = set(sub["classes"]["detected"]).intersection(candidates)
+        gained.update(hits)
+        note["detected"] = len(hits)
+        report.setdefault("first_detection_time_ps", {}).update(
+            {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in hits})
+
     if left:
         try:
             if parallel_scan is None:
@@ -2269,17 +2302,7 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
                    {"status": "PASS", "classes": {"detected": []}})
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
-        record["status"] = sub.get("status")
-        if sub.get("status") == "PASS":
-            gained = set(sub["classes"]["detected"]) & remaining
-            record.update(detected=len(gained), fault_free=sub.get("fault_free"))
-            report.setdefault("first_detection_time_ps", {}).update(
-                {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in gained})
-        else:
-            record["detail"] = sub.get("detail") or "no reason recorded"
-    for name in ("undetected", "possibly_detected"):
-        classes[name] = [fault for fault in classes[name] if fault not in gained]
-    classes["detected"] = classes["detected"] + sorted(gained)
+        credit(sub, record, remaining)
     rest = sorted(remaining - gained)
     if not rest:
         not_graded = []
@@ -2289,6 +2312,19 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
         not_graded, why = [], "the prefix is the whole serial program (one capture)"
     else:
         not_graded = [fault for fault in rest if cone is None or cone(fault.rsplit(" ", 1)[0])]
+        if not_graded and whole_directory is not None:
+            replay = report["serial_whole_regrade"] = {"faults": len(not_graded), "detected": 0}
+            try:
+                sub = grade(netlist, top, models, expanded, whole_directory,
+                            fault_subset=sorted(ids[name] for name in not_graded), **options)
+            except (OSError, ValueError, KeyError) as exc:
+                sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+            credit(sub, replay, not_graded)
+            if replay["status"] == "PASS":
+                not_graded = []
+    for name in ("undetected", "possibly_detected"):
+        classes[name] = [fault for fault in classes[name] if fault not in gained]
+    classes["detected"] = classes["detected"] + sorted(gained)
     record.update(whole_program=whole, not_graded_why=why)
     report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
                   undetected=len(classes["undetected"]), serial_prefix_regrade=record,
@@ -2310,14 +2346,24 @@ def _unscreened_spans(first, last, skipped):
 
 def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
     first, last = span
+    prior = ""
     for attempt in (1, 2):
-        process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
-                                  f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        try:
+            process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
+                                      f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
+        except OSError:
+            if prior:  # the first attempt already established a mismatch
+                break
+            raise
+        transcript = process.stdout + process.stderr
+        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(prior + transcript)
         if process.returncode >= 0:
             break
         # Retry the same span once after a signal.
         crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
+        # A retry can complete the span, but cannot erase a fault-free mismatch.
+        if span == (-1, -1) and _control_errors(transcript):
+            prior = transcript + "\n"
     return process
 
 
