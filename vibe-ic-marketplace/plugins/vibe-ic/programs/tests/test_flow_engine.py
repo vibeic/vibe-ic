@@ -842,6 +842,23 @@ def test_from_refuses_unpublished_state_before_running_consumer(tmp_path, monkey
     assert restored == []
 
 
+@pytest.mark.parametrize("name,ran,expected", [
+    ("early_fpga_verification", False, "NOT_MEASURED"),
+    ("final_fpga_verification", False, "NOT_MEASURED"),
+    ("early_fpga_verification", True, "PASS"),
+])
+def test_chip_preparation_cannot_pass_an_unrun_row(tmp_path, name, ran, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == name)
+    preparation = engine.ToolResult(True, 0, native_steps=[{
+        "name": "Chip sizing", "ran": True, "exit_code": 0, "status": "PASS",
+    }])
+    native = engine.ToolResult(ran, 0 if ran else None)
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {},
+                                elapsed=0, preparation=preparation)
+    assert result["status"] == expected
+    assert result["native_steps"] == preparation.native_steps
+
+
 def test_resume_accounts_preparation_before_a_non_native_interval(tmp_path, monkeypatch):
     import subprocess
     import time

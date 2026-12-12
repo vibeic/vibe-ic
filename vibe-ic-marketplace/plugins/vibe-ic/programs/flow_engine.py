@@ -1312,6 +1312,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     kind = tool["kind"]
     previous = previous or {}
     preparation = preparation or ToolResult()
+    row_ran = native.ran
     if preparation.native_steps:
         native.ran = native.ran or preparation.ran
         native.tool_seconds += preparation.tool_seconds
@@ -1441,6 +1442,8 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         native.detail = (native.detail + " " + fill_disclosure).strip()
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
+    if status == "PASS" and not row_ran:
+        status = "NOT_MEASURED"
     own = [item for item in observed if not item["metric"].startswith("signoff_input:")]
     if (kind == "native_report" and not own
             and (not preparation.native_steps or evaluate(preparation, []) == "PASS")):
