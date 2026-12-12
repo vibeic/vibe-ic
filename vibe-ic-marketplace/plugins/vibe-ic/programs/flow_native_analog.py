@@ -271,9 +271,15 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                 or reports is not None and report.resolve() not in reports and alternate.resolve() in reports):
             report = alternate
         current = (metrics or {}).get(name)
-        declared_pvt = (isinstance(current, dict) and current.get("native_step") == "A08"
+        declared_pvt = (analysis != "POST_LAYOUT" and isinstance(current, dict)
+                        and current.get("native_step") == "A08"
                         and current.get("kind") == "declared_testbench")
-        if declared_pvt:
+        if analysis == "POST_LAYOUT":
+            report = project / "steps/analog_post_layout_performance/result.json"
+            measured = {}
+            if not isinstance(current, dict) or current.get("native_step") != "A14":
+                current = None
+        elif declared_pvt:
             measured = {}
         elif reports is None:
             measured = _read(report, {}) or {}
