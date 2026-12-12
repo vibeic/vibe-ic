@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,21 +123,23 @@ def test_host_only_file_cannot_stand_in_for_container_executable(
 
 def test_mc_forwards_selected_binary_for_every_sample_and_retains_argv(
         tmp_path, monkeypatch):
-    _case(tmp_path, monkeypatch)
     binary = "/runtime-only/tools/ngspice"
+    _case(tmp_path, monkeypatch, binary=binary)
     seen = []
-    monkeypatch.setattr(
-        mc._ars, "_selected_ngspice_binary",
-        lambda container, selected: {"path": selected})
+    probe = mc._ars._docker
+    monkeypatch.setattr(mc._ars, "_JSON_MEASURE_SUPPORT", {})
 
-    def execute(container, deck, cwd=None, ngspice_bin=None):
-        seen.append(ngspice_bin)
+    def execute(container, command, timeout=None):
+        if command.startswith("test "):
+            return probe(container, command)
+        if "--json-measure=/dev/null" in command:
+            return SimpleNamespace(returncode=0, stdout="unrecognized option --json-measure\n")
+        argv = shlex.split(command)
+        seen.append(argv[argv.index("-b") - 1])
         value = 1.17 + 0.01 * len(seen)
-        return True, {"vout": value}, f"MEAS vout={value}\n", {
-            "partial": False, "warnings": [], "rc": 0,
-            "argv": [ngspice_bin, "-b", deck], "cwd": cwd}
+        return SimpleNamespace(returncode=0, stdout=f"MEAS vout={value}\n")
 
-    monkeypatch.setattr(mc._ars, "_run_ngspice", execute)
+    monkeypatch.setattr(mc._ars, "_docker", execute)
     result = mc.run_block(
         tmp_path, "cell_alpha", "container", "process_alpha", 2,
         ngspice_bin=binary)
@@ -150,11 +153,8 @@ def test_mc_forwards_selected_binary_for_every_sample_and_retains_argv(
 @pytest.mark.parametrize("native_failure", [False, True])
 def test_consumed_input_drift_is_incomplete_and_preserves_native_failure(
         tmp_path, monkeypatch, native_failure):
-    _case(tmp_path, monkeypatch)
     binary = "/runtime-only/tools/ngspice"
-    monkeypatch.setattr(
-        mc._ars, "_selected_ngspice_binary",
-        lambda container, selected: {"path": selected})
+    _case(tmp_path, monkeypatch, binary=binary)
 
     def execute(container, deck, cwd=None, ngspice_bin=None):
         return False, {"vout": None}, (
@@ -173,7 +173,7 @@ def test_consumed_input_drift_is_incomplete_and_preserves_native_failure(
     assert result["mc_yield_pct"] is None
 
 
-def _case(tmp_path, monkeypatch):
+def _case(tmp_path, monkeypatch, *, binary=None):
     directory = tmp_path / 'phase3/analog/cell_alpha'
     directory.mkdir(parents=True)
     (directory / 'cell_alpha.sp').write_text(
@@ -189,11 +189,17 @@ def _case(tmp_path, monkeypatch):
     monkeypatch.setitem(mc._MC_SECTION, 'process_alpha', 'statistical')
     monkeypatch.setitem(mc._ars.PDK_LIB, 'process_alpha', '/models/process_alpha.lib')
     monkeypatch.setattr(mc._ars, '_ngspice_available', lambda container: True)
-    monkeypatch.setattr(mc._dr, 'resolve_host_root', lambda project, container: tmp_path)
-    # A nonidentity container mapping distinguishes a host cwd from the cwd
-    # the actual simulator can resolve. No directory-name guess is accepted.
-    monkeypatch.setattr(mc._ars, '_container_path',
-                        lambda container, root, path: '/mounted/' + str(Path(path).relative_to(root)))
+    # Neither host path is visible verbatim. Let the producer translate both mounts.
+    monkeypatch.delenv(mc._dr.CONT_ROOT_ENV, raising=False)
+    monkeypatch.setattr(mc._dr, 'container_mounts', lambda container: [
+        (tmp_path.resolve(), '/mounted'),
+        (mc.tempfile.current_run('analog', 'statistics').resolve(), '/attempts')])
+
+    def probe(container, command):
+        executable = binary and command == f'test -x {binary}'
+        return SimpleNamespace(returncode=0 if executable else 1)
+
+    monkeypatch.setattr(mc._ars, '_docker', probe)
     return directory
 
 
@@ -297,9 +303,10 @@ def test_native_mc_uses_real_statistical_entry_sections_in_copied_dut(tmp_path, 
     assert {item['section'] for item in bindings} == {'fet_typ_stat', 'passive_stat'}
     assert {item['variation_scope'] for item in bindings} == {'foundry_process_statistics'}
     assert all(item['model_inputs'] for item in bindings)
-    wrapper = (directory / 'mc_runs/mc_0001.sp').read_text()
+    attempt = Path(report['mc_log_dir'])
+    wrapper = (attempt / 'mc_0001.sp').read_text()
     assert 'device_mod_mismatch.lib' not in wrapper
-    copied = '\n'.join(path.read_text() for path in (directory / 'mc_runs/inputs').glob('*'))
+    copied = '\n'.join(path.read_text() for path in (attempt / 'inputs').glob('*'))
     assert 'device_corners.lib" fet_typ_stat' in copied
     assert 'passive_corners.lib" passive_stat' in copied
     assert 'device_corners.lib" fet_typ\n' not in copied
@@ -329,12 +336,19 @@ def test_statistical_section_name_without_actual_distribution_is_not_a_model(tmp
 
 
 def test_repeated_mc_attempt_preserves_original_samples_and_native_logs(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    _case(tmp_path, monkeypatch)
     values = iter((1.17, 1.18, 1.19, 1.20))
-    monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
-                        (True, {'vout': next(values)}, 'MEAS vout=1.17\n'))
+
+    def simulate(container, deck, cwd=None):
+        value = next(values)
+        return True, {'vout': value}, f'MEAS vout={value}\n'
+
+    monkeypatch.setattr(mc._ars, '_run_ngspice', simulate)
     original = mc.run_block(tmp_path, 'cell_alpha', 'native_container', 'process_alpha', 2)
-    kept = {path: path.read_bytes() for path in (directory / 'mc_runs').glob('mc_*.*')}
+    attempt = Path(original['mc_log_dir'])
+    kept = {path: path.read_bytes() for path in (
+        attempt / 'mc_0001.sp', attempt / 'mc_0001.log',
+        attempt / 'mc_0002.sp', attempt / 'mc_0002.log')}
     repeated = mc.run_block(tmp_path, 'cell_alpha', 'native_container', 'process_alpha', 2)
     assert original['verdict'] == repeated['verdict'] == 'PASS'
     assert repeated['mc_log_dir'] != original['mc_log_dir']
