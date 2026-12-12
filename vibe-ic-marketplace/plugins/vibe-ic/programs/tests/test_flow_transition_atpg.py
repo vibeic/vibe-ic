@@ -89,6 +89,31 @@ def test_transition_row_requires_complete_native_fault_population(
     assert ("early_fault_coverage" in native.metrics) == (expected == "PASS")
 
 
+@pytest.mark.parametrize("body,expected", [
+    ('{"verdict":"PASS","tdf_test_coverage_pct":100,"tdf_faults_total":10,"tdf_faults_graded":10}', "PASS"),
+    ('{"verdict":"PASS","tdf_test_coverage_pct":100,', "NOT_MEASURED"),
+    ('[]', "NOT_MEASURED"),
+])
+def test_early_transition_requires_a_readable_native_report(tmp_path, monkeypatch, body, expected):
+    import flow_atpg
+
+    monkeypatch.setattr(flow_atpg, "_capture_controls", lambda *args: {})
+
+    def run(self, argv, **kwargs):
+        report = Path(argv[argv.index("--json") + 1])
+        report.write_text(body)
+        self.records.append({"exit_code": 0, "log": str(self.directory / "native.log")})
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "early_transition_atpg")
+    native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "step", row["tool"], {},
+        state={"nl": str(tmp_path / "native.v")}, config={"CLOCK_PORT": "clk", "CLOCK_PERIOD": 20,
+        "DESIGN_NAME": "core", "DEFAULT_CORNER": "nom", "LIB": {"*": [str(tmp_path / "native.lib")]}}))
+    assert engine.evaluate(native, []) == expected
+    assert (tmp_path / "reports/phase2/dft/transition_coverage.json").exists() == (expected == "PASS")
+
+
 @pytest.mark.parametrize("maximum,stop_after,floor,grade,native_code,expected", [
     (0, None, 90, "DET", 0, "PASS"), (2, None, 90, "DET", 0, "PASS"),
     (0, 1, 90, "DET", 0, "NOT_MEASURED"),

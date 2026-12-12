@@ -459,11 +459,24 @@ def transition(project, directory, *, state, config, canonical_report=True, faul
     for name, level in controls.items():
         argv += ["--capture-control", f"{name}={level}"]
     process = commands.run(argv)
-    data = json.loads(report.read_text()) if report.is_file() else {}
-    if report.is_file() and canonical_report:
+    data, raw_report = {}, None
+    if report.is_file():
+        try:
+            raw_report = report.read_text()
+            data = json.loads(raw_report)
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+        except (OSError, ValueError) as exc:
+            result = commands.result(reports=[report],
+                detail=f"The current transition ATPG report is unreadable: {exc}")
+            result["native_steps"] = [{"name": "transition_fault_atpg_run", "ran": process is not None,
+                                       "exit_code": process.returncode if process else None,
+                                       "status": "NOT_MEASURED"}]
+            return result
+    if raw_report is not None and canonical_report:
         canonical = project / "reports/phase2/dft/transition_coverage.json"
         canonical.parent.mkdir(parents=True, exist_ok=True)
-        canonical.write_text(report.read_text())
+        canonical.write_text(raw_report)
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
                if data.get(key) is not None}
