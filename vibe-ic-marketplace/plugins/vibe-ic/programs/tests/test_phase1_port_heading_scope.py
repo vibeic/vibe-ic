@@ -52,3 +52,25 @@ def test_analog_pin_lists_preserve_role_directions():
             "- Analog output `sense_o`.\n")
     assert pin_modes(text) == {
         "sample_clk": "input", "reference_bias": "inout", "sense_o": "output"}
+
+
+@pytest.mark.parametrize("declaration", [
+    "Reference pins HIGH/LOW", "Reference pins: HIGH/`LOW`",
+    "Reference pins `HIGH`/LOW (DC)", "Reference pins: HIGH / LOW (DC)",
+    "Reference pins HIGH/LOW for the converter", "Reference pins `HIGH/LOW`",
+])
+def test_declared_references_do_not_depend_on_markdown_or_notes(declaration):
+    text = ("## External interface\n"
+            f"- {declaration}; output `result`.\n"
+            "- Reference pins input/output. See reference pins in docs/pins.txt.\n"
+            "- Reference pins: I/O.\n"
+            "- Output pins unrelated/word.\n"
+            "## Internal signals\n- Reference pins LOCAL_P/LOCAL_N.\n")
+    assert pin_modes(text) == {"HIGH": "inout", "LOW": "inout", "result": "output"}
+
+
+def test_reference_list_preserves_the_alias_on_its_quoted_member():
+    text = "## Analog pin interface\n- Reference pins: HIGH / `LOW_REF` (or `return_pin`).\n"
+    pins = runner._v455_interface_pins({"interface.md": text})
+    assert [(p["name"], p["aliases"]) for p in pins] == [
+        ("HIGH", []), ("LOW_REF", ["return_pin"])]

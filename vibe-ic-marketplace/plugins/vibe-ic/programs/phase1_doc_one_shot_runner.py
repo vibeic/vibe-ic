@@ -3349,6 +3349,13 @@ _RE_L1_BULLET_NAME_BACKTICKED = re.compile(
     r"`(?P<name>[a-zA-Z_][a-zA-Z0-9_]{0,40})"
     r"(?P<bracket>\[[^\]\n]{1,40}\])?`"
 )
+# A reference label owns the following names, regardless of Markdown
+# quoting or a description after the list. Keep filenames out of it.
+_REFERENCE_PIN = r"(?:`[a-z]\w*`|[a-z]\w*)"
+_RE_REFERENCE_PINS = re.compile(
+    r"\breference\s+pins?\b[\s:：*]*"
+    rf"({_REFERENCE_PIN}(?:\s*/\s*{_REFERENCE_PIN})+)(?![\w`/]|\.\w)", re.I)
+_RE_BARE_REFERENCE = re.compile(r"(?<![`\w])([a-z]\w*)(?![`\w])", re.I)
 _RE_L1_BULLET_NAME_BARE = re.compile(
     r"^(?P<name>[a-zA-Z_][a-zA-Z0-9_]{0,40})"
     r"(?P<bracket>\[[^\]\n]{1,40}\])?"
@@ -3498,6 +3505,9 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
             id_hits = list(
                 _RE_L1_BULLET_NAME_BACKTICKED.finditer(name_region))
             if not id_hits:
+                if _RE_REFERENCE_PINS.match(name_region):
+                    # The role is not a port. The interface walker reads the names.
+                    continue
                 bm = _RE_L1_BULLET_NAME_BARE.match(name_region)
                 if not bm:
                     continue
@@ -11488,7 +11498,7 @@ def _v455_dir_for_span_ex(line: str, pos: int, line_dir: str) -> tuple:
 
 
 def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
-    """Backticked pin tokens (ranges expanded) found inside port-context
+    """Quoted pins and declared reference pins found inside port-context
     heading ranges — the bullet-list interface shape analog datasheets
     use instead of a pipe table (#455)."""
     out: List[dict] = []
@@ -11593,7 +11603,19 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                         first = _RE_BACKTICK_TOKEN.search(_cell)
                         if first and clean == _strip_name_bracket(first.group(1))[0]:
                             _leading_cell_toks = {first.group(1)}
-                for _tm in _RE_BACKTICK_TOKEN.finditer(line):
+                tokens = _RE_BACKTICK_TOKEN.finditer(line)
+                if not _is_pipe_row and "/" in line:
+                    tokens = list(tokens)
+                    for refs in _RE_REFERENCE_PINS.finditer(line):
+                        # I/O and input/output are directions, not two pins.
+                        names = refs[1].replace("`", "").lower().split("/")
+                        if all(_PIN_DIR_CODES.get(n.strip()) in ("input", "output", "inout")
+                               for n in names):
+                            continue
+                        # Preserve the original offsets and aliases of any quoted members.
+                        tokens.extend(_RE_BARE_REFERENCE.finditer(line, *refs.span(1)))
+                    tokens.sort(key=lambda token: token.start())
+                for _tm in tokens:
                     tok = _tm.group(1)
                     # #627 — in ANY pipe-table row, ONLY the leading name-cell
                     # token is a port (a later-cell width / parameter / mapped
