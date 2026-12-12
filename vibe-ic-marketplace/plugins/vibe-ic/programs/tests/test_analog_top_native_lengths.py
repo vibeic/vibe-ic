@@ -155,3 +155,13 @@ def test_declared_sensitive_net_survives_loss_of_both_length_fields(tmp_path, na
     assert screen['length_status'] == 'NOT_MEASURED'
     assert screen['routes'][0]['net'] == 'sense'
     assert 'bound' in screen['routes'][0]['missing'] and 'unit' in screen['routes'][0]['missing']
+
+
+def test_hardmacro_routes_keep_each_constraint_on_a_shared_wire(tmp_path, native_route):
+    _, odb, directory = native_route
+    declare(tmp_path, {"core__a": {"max": 150}, "b": {"max": 50}})
+    routes = producer._route_measurements(tmp_path, odb, directory, hardmacro=True)
+    assert {r["net"]: (r["routed_net"], r["length_um"]) for r in routes} == {
+        "core__a": ("sense", 100.0), "b": ("sense", 100.0)}
+    measured = _a18_metrics(tmp_path, {"route_measurements": routes})
+    assert measured["metrics"]["analog_sensitive_route_constraints"]["status"] == "FAIL"

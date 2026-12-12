@@ -73,7 +73,7 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     for axis, layer in (("V", vertical), ("H", horizontal)):
         args = " ".join(f"-{key.lower()} {config['PDN_'+axis+key]}" for key in ("WIDTH", "PITCH", "OFFSET", "SPACING"))
         lines.append(f"add_pdn_stripe -grid a18_grid -layer {{{layer}}} {args} -starts_with POWER "
-                     + "-nets {" + " ".join(intent["rails"]) + "} -extend_to_core_ring")
+                     + "-nets {" + " ".join(intent["rails"]) + "}" + (" -extend_to_core_ring" if external else ""))
     width_v, width_h = float(config["PDN_CORE_RING_VWIDTH"]), float(config["PDN_CORE_RING_HWIDTH"])
     if external:
         lines.append(f"add_pdn_ring -grid a18_grid -layers {{{ring_vertical} {horizontal}}} "
