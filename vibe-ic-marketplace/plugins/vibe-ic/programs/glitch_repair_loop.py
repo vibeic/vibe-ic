@@ -123,6 +123,9 @@ def _consumed(project: Path, work: dict) -> dict:
                     return {}
                 adopted = ledger["passes"][index]
                 victims, edits = adopted["victims_requested"], adopted["edits"]
+            elif "applied_victims" in work or "applied_edits" in work:
+                # begin() may have separated the commands before the check published its summary.
+                victims, edits = work["applied_victims"], work["applied_edits"]
             else:
                 victims, edits = work["victims"], work.get("edits", [])
         elif selected and ROUTING not in selected and previous["steps"]:
