@@ -39,29 +39,31 @@ def test_converter_class_and_power_domains_select_actual_analog_and_mixed_rows(t
     assert {'analog_specifications', 'mixed_signal_signoff', 'power_intent_and_domain_rules'} <= selected
 
 
-@pytest.mark.parametrize('case,expected', [
-    ('macro_pin_bindings', False),
-    ('independent_supply', True),
-    ('declared_domain', True),
-    ('declared_sequence', True),
-    ('explicit_intent', True),
-    ('short', True),
-    ('damaged', True),
-    ('explicit_domain', True),
-    ('switchable', True),
-    ('damaged_mode', True),
-    ('single_voltage', False),
-    ('bound_pair', False),
-    ('extra_rail', True),
-    ('missing_ground_binding', True),
-    ('wrong_polarity', True),
+@pytest.fixture
+def macro_power():
+    source = 'l21_macro_supply_rail_synth'
+    common = dict(power_net='VPWR', ground_net='VGND', derived_by=source)
+    pins = [('VPWR', 'POWER'), ('VGND', 'GROUND')]
+    domains = [dict(common, name=rail, voltage_v=None,
+                    derived_from=dict(declared_by_macros=['ram'], macro_lef_pin_use=use))
+               for rail, use in pins]
+    domains[1].update(is_power_domain=False, voltage_v=0)
+    return dict(power_domains=domains, hard_macro_supplies=[
+        dict(master='ram', pin=rail, rail=rail, use=use, derived_by=source) for rail, use in pins])
+
+
+@pytest.mark.parametrize('case', [
+    'macro_pin_bindings', 'independent_supply', 'declared_domain', 'declared_sequence',
+    'explicit_intent', 'short', 'damaged', 'explicit_domain', 'switchable', 'damaged_mode',
+    'single_voltage', 'bound_pair', 'extra_rail', 'missing_ground_binding', 'wrong_polarity',
+    'power_rails', 'conflicting_polarity', 'unresolved', 'gap', 'gap_first', 'gap_last',
+    'untyped', 'mode_conflict', 'no_source', 'short_source', 'duplicate_pin', 'unknown_strategy',
 ])
-def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, expected):
-    common = {'power_net': 'VPWR', 'ground_net': 'VGND', 'derived_by': 'l21_macro_supply_rail_synth'}
-    domains = [dict(common, name='VPWR'), dict(common, name='VGND', is_power_domain=False)]
-    fields = {'power_domains': domains}
+def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, macro_power, case):
+    fields = macro_power
+    domains, pins = fields['power_domains'], fields['hard_macro_supplies']
     if case == 'independent_supply':
-        domains.append(dict(common, name='VIO', power_net='VIO'))
+        domains.append(dict(domains[0], name='VIO', power_net='VIO'))
     elif case == 'declared_domain':
         domains[0].pop('derived_by')
     elif case == 'declared_sequence':
@@ -78,39 +80,74 @@ def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, 
         domains[0]['switchable'] = True
     elif case == 'damaged_mode':
         domains[0]['voltage_by_mode'] = [None]
-    elif case == 'single_voltage':
-        domains[0]['voltage_by_mode'] = [{'voltage_v': 1.2}]
+    elif case in ('single_voltage', 'mode_conflict'):
+        domains[0].update(voltage_v=1.2, voltage_by_mode=[{'voltage_v': 1.2 if case == 'single_voltage' else 0.8}])
     elif case == 'wrong_polarity':
-        domains[1]['derived_from'] = {'macro_lef_pin_use': 'POWER'}
-    elif case in ('bound_pair', 'extra_rail', 'missing_ground_binding'):
-        pins = fields['hard_macro_supplies'] = [
-            {'rail': 'VPWR', 'use': 'POWER'}, {'rail': 'VGND', 'use': 'GROUND'}]
-        if case == 'extra_rail':
-            pins.append({'rail': 'VIO', 'use': 'POWER'})
-        elif case == 'missing_ground_binding':
-            pins.pop()
+        domains[1]['derived_from']['macro_lef_pin_use'] = 'POWER'
+    elif case == 'bound_pair':
+        pins.reverse()
+    elif case == 'extra_rail':
+        pins.append(dict(pins[0], pin='VIO', rail='VIO'))
+    elif case == 'missing_ground_binding':
+        pins.pop()
+    elif case in ('power_rails', 'conflicting_polarity'):
+        fields['power_rails'] = [dict(name='VIO' if case == 'power_rails' else 'VGND', kind='POWER')]
+    elif case == 'unresolved':
+        fields['declared_field_refusals'] = [dict(field='power_sequence', reason='DECLARED_FIELD_UNRESOLVED')]
+    elif case == 'gap':
+        pins[1]['integration_gap'] = True
+    elif case in ('gap_first', 'gap_last'):
+        pins.insert(0 if case == 'gap_first' else 2, dict(pins[1], integration_gap=True))
+    elif case in ('untyped', 'no_source'):
+        for row in domains:
+            row.pop('derived_from')
+        if case == 'untyped':
+            fields.pop('hard_macro_supplies')
+    elif case == 'short_source':
+        domains[1]['derived_from'].pop('macro_lef_pin_use')
+    elif case == 'duplicate_pin':
+        pins.append(dict(pins[1]))
+    elif case == 'unknown_strategy':
+        fields['retention_cells'] = ['retain']
     layer(tmp_path, 'L21', fields)
-    assert features(tmp_path, table)['has_power_intent'] is expected
+    route = {'delivery_target': 'shippable_gds', 'entry_step': 'D1', 'verify_through': '38'}
+    actual = engine.design_features(tmp_path, route, table)
+    expected = case not in ('macro_pin_bindings', 'single_voltage', 'bound_pair')
+    assert actual['has_power_intent'] is expected
+    selected = engine.select_steps(table, route, actual, None, None)
+    for name in ('power_intent_and_domain_rules', 'power_aware_state_transitions',
+                 'implemented_power_intent_consistency'):
+        assert (name in {row['name'] for row in selected}) is expected
 
 
-@pytest.mark.parametrize('case', ['complete', 'no_map', 'shorted', 'wrong_master', 'missing_pin', 'ground_mode'])
-def test_macro_supply_bindings_cover_the_declaring_masters(tmp_path, table, case):
-    common = {'power_net': 'VDD', 'ground_net': 'VSS', 'derived_by': 'l21_macro_supply_rail_synth',
-              'derived_from': {'declared_by_macros': ['ram', 'rom']}}
-    domains = [dict(common, name='VDD'), dict(common, name='VSS', is_power_domain=False, voltage_v=0)]
-    pins = [dict(master=master, pin=rail, rail=rail, use=use) for master in ('ram', 'rom')
-            for rail, use in [('VDD', 'POWER'), ('VSS', 'GROUND')]]
-    fields = {'power_domains': domains, 'hard_macro_supplies': pins}
+@pytest.mark.parametrize('case', ['complete', 'no_map', 'shorted', 'wrong_master', 'missing_pin',
+                                  'ground_mode', 'split_master', 'partial_master', 'split_missing'])
+def test_macro_supply_bindings_cover_the_declaring_masters(tmp_path, table, macro_power, case):
+    fields = macro_power
+    domains, pins = fields['power_domains'], fields['hard_macro_supplies']
+    for row in domains:
+        row['derived_from']['declared_by_macros'].append('rom')
+    pins.extend([dict(pin, master='rom') for pin in pins])
     if case == 'no_map':
         fields.pop('hard_macro_supplies')
     elif case == 'shorted':
-        pins[1]['pin'] = 'VDD'
+        pins[1]['pin'] = 'VPWR'
     elif case == 'wrong_master':
         pins[1]['master'] = 'other'
     elif case == 'missing_pin':
         pins.pop()
     elif case == 'ground_mode':
         domains[1]['voltage_by_mode'] = [{'voltage_v': 1.1}]
+    elif case == 'partial_master':
+        domains[1]['derived_from']['declared_by_macros'].pop()
+        pins.pop()
+    elif case in ('split_master', 'split_missing'):
+        pins[1:3] = []
+        for row, master in zip(domains, ('ram', 'rom')):
+            if case == 'split_master':
+                row['derived_from']['declared_by_macros'] = [master]
+            else:
+                row['derived_from'].pop('declared_by_macros')
     layer(tmp_path, 'L21', fields)
     assert features(tmp_path, table)['has_power_intent'] is (case != 'complete')
 

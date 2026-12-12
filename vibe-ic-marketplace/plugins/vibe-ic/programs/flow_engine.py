@@ -151,62 +151,59 @@ def select_route(project: Path) -> dict:
 
 
 def _single_macro_supply(power):
-    """Only the primary rail and ground emitted by the macro pin extractor."""
-    domains = power.get("power_domains")
-    if not isinstance(domains, list) or len(domains) != 2 or not all(
-            isinstance(d, dict) and isinstance(d.get("name"), str) for d in domains):
+    """A generated LEF pin pair alone does not declare a power strategy."""
+    if power.keys() - {"power_domains", "hard_macro_supplies", "upf_path",
+                       "isolation_cells", "level_shifters"}:
+        return False
+    domains, pins = power.get("power_domains"), power.get("hard_macro_supplies")
+    if (not isinstance(domains, list) or len(domains) != 2 or not isinstance(pins, list)
+            or not all(isinstance(row, dict) for row in domains)):
         return False
     supply, ground = domains[0].get("power_net"), domains[0].get("ground_net")
-    if supply == ground or not all(isinstance(net, str) and net.strip() for net in (supply, ground)):
+    if supply == ground or not all(isinstance(s, str) and s and s == s.strip() for s in (supply, ground)):
         return False
     uses = {supply: "POWER", ground: "GROUND"}
-    if {d["name"] for d in domains} != uses.keys():
-        return False
-    declared = set()
+    generator = "l21_macro_supply_rail_synth"
+    declared = {}
     for row in domains:
-        # A domain strategy added to a generated binding still selects the power checks.
-        if (row.get("derived_by") != "l21_macro_supply_rail_synth"
+        name, source = row.get("name"), row.get("derived_from")
+        if (row.get("derived_by") != generator or not isinstance(name, str) or name not in uses
                 or row.get("power_net") != supply or row.get("ground_net") != ground
                 or row.keys() - {"name", "power_net", "ground_net", "derived_by", "derived_from",
                                  "voltage_v", "voltage_status", "voltage_evidence", "voltage_by_mode",
-                                 "is_power_domain"}):
+                                 "is_power_domain"}
+                or not isinstance(source, dict) or source.get("macro_lef_pin_use") != uses[name]):
             return False
-        source = row.get("derived_from", {})
-        if not isinstance(source, dict) or source.get("macro_lef_pin_use") not in (None, uses[row["name"]]):
+        masters = source.get("declared_by_macros")
+        if not isinstance(masters, list) or not masters or not all(
+                isinstance(m, str) and m and m == m.strip() for m in masters):
             return False
-        if "declared_by_macros" in source:
-            masters = source["declared_by_macros"]
-            if not isinstance(masters, list) or not masters or not all(isinstance(m, str) and m for m in masters):
-                return False
-            declared.update((m, row["name"]) for m in masters)
-        if row["name"] == ground:
-            if (row.get("is_power_domain") is not False or row.get("voltage_v", 0) != 0
+        declared[name] = set(masters)
+        if len(declared[name]) != len(masters):
+            return False
+        if name == ground:
+            if (row.get("is_power_domain") is not False or row.get("voltage_v") != 0
                     or "voltage_by_mode" in row):
                 return False
         elif row.get("is_power_domain", False) is not False:
             return False
-        if "voltage_by_mode" in row:
-            modes = row["voltage_by_mode"]
+        elif "voltage_by_mode" in row or row.get("voltage_v") is not None:
+            modes, voltage = row.get("voltage_by_mode"), row.get("voltage_v")
             if (not isinstance(modes, list) or len(modes) != 1 or not isinstance(modes[0], dict)
-                    or type(modes[0].get("voltage_v")) not in (float, int)
-                    or not math.isfinite(modes[0]["voltage_v"])):
+                    or type(voltage) not in (float, int) or not math.isfinite(voltage)
+                    or type(modes[0].get("voltage_v")) not in (float, int) or modes[0]["voltage_v"] != voltage):
                 return False
-    if "hard_macro_supplies" not in power:
-        return not declared
-    pins = power["hard_macro_supplies"]
-    if not isinstance(pins, list):
+    # Both rails must cover the same masters, each with one actual binding per pin.
+    if declared.get(supply) != declared.get(ground):
         return False
-    bound = set()
     for pin in pins:
-        if not isinstance(pin, dict) or not isinstance(pin.get("rail"), str):
+        if (not isinstance(pin, dict) or pin.get("derived_by") != generator
+                or pin.get("integration_gap") or not isinstance(pin.get("master"), str)
+                or not isinstance(pin.get("rail"), str) or pin.get("pin") != pin["rail"]
+                or pin["master"] not in declared.get(pin["rail"], ()) or pin.get("use") != uses[pin["rail"]]):
             return False
-        rail = pin["rail"]
-        if rail not in uses or pin.get("use") != uses[rail] or pin.get("pin", rail) != rail:
-            return False
-        if declared and ("pin" not in pin or not isinstance(pin.get("master"), str)):
-            return False
-        bound.add((pin.get("master") if declared else None, rail))
-    return bound == (declared or {(None, supply), (None, ground)})
+        declared[pin["rail"]].remove(pin["master"])
+    return not any(declared.values())
 
 
 def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
@@ -263,6 +260,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             sources[name] = "No positive declaration in " + path + "#/" + prefix + ",".join(fields)
         for field in fields:
             value = payload.get(field)
+            if field == "power_domains" and name not in explicit and _single_macro_supply(payload):
+                sources[name] = f"{path}#/{prefix}power_domains binds only macro pins."
+                continue
             if name == "requires_spares" and field == "eco_readiness" and isinstance(value, dict):
                 from _ppa.feasibility import eco_requirement_state, ECO_NOT_REQUIRED, ECO_NOT_DECLARED
                 state, _, _ = eco_requirement_state(value)
@@ -287,17 +287,8 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if absent:
             features["has_digital"] = False
             sources["has_digital"] = reason
-    observe("has_power_intent", "L21", "power_intent_present", "upf_path",
-            "isolation_cells", "level_shifters", "power_sequence", "retention_cells",
-            "power_switches", "power_states")
-    power, power_path, power_prefix = layers.get("L21", ({}, "", ""))
-    if not _single_macro_supply(power):
-        observe("has_power_intent", "L21", "power_domains")
-    elif "has_power_intent" not in explicit and not features["has_power_intent"]:
-        sources["has_power_intent"] = (
-            f"{power_path}#/{power_prefix}power_domains binds one macro supply and ground; "
-            "no power strategy is declared."
-        )
+    observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
+            "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
     for layer in layers:
         observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")
