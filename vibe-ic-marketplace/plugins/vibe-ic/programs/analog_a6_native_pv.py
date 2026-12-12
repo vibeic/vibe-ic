@@ -295,14 +295,16 @@ def _klayout_run(binc: str, deck: str, gds: str, block: str, container: str,
     block). A second failure stands and the run is no evidence."""
     deck_c = _to_container_path(container, deck)
     gds_c = _to_container_path(container, gds)
-    rpt_c = _to_container_path(container, str(report_host))
-    cmd = (f"{shlex.quote(binc)} -b -r {shlex.quote(deck_c)} "
-           f"-rd input={shlex.quote(gds_c)} "
-           f"-rd report={shlex.quote(rpt_c)} "
-           f"-rd topcell={shlex.quote(block)}{extra_rd}")
     tail = ""
     rcs = []
     for _attempt in range(2):
+        # A previous run or a crashed first attempt may have left a complete database.
+        report_host.unlink(missing_ok=True)
+        rpt_c = _to_container_path(container, str(report_host))
+        cmd = (f"{shlex.quote(binc)} -b -r {shlex.quote(deck_c)} "
+               f"-rd input={shlex.quote(gds_c)} "
+               f"-rd report={shlex.quote(rpt_c)} "
+               f"-rd topcell={shlex.quote(block)}{extra_rd}")
         # SUPERVISED BY PROGRESS. The marker is the deck path, which is
         # already in the argv, so the watchdog can find this job's process
         # tree in the container and read its CPU. No ceiling: a DRC that is
