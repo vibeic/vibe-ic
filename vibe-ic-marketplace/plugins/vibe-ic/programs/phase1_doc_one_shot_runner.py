@@ -3520,9 +3520,17 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                 # > heading-anchored default `input`.
                 mode = None
                 md = _RE_BULLET_DIR_PAREN.search(rest)
+                mode_declared = False
                 if md:
                     raw = md.group("dir").lower()
                     mode = _DIR_ABBR_TO_FULL.get(raw, raw)
+                    # A direction annotation can include a width. Require a
+                    # separate tag for abbreviations like "in" in prose.
+                    annotation = sep_m.group().endswith("(")
+                    mode_declared = (
+                        md.group() in map(str.strip, rest.split(","))
+                        or (raw == mode and (annotation or md.start() == 0))
+                    )
                 if mode is None:
                     if _RE_DIR_SUFFIX_OUTPUT.search(name):
                         mode = "output"
@@ -3552,6 +3560,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                     "mode": mode,
                     "width": width,
                     "bracket": bracket if bracket else None,
+                    "mode_declared": mode_declared,
                     "description": rest[:160] if rest else None,
                 })
     return out
@@ -5510,7 +5519,10 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                 # v0.3.4 — #491 R4: an optionality word as the ENTIRE
                 # width cell ('optional' / '可選' / 'reserved' …) marks
                 # the row optional; it is not a width.
-                if wraw.lower() in _V0_3_4_OPTIONALITY_TOKENS:
+                if len(cells) == ncols and cells[width_i] == "":
+                    # Only an intact row can document a blank width cell.
+                    width_arg = ""
+                elif wraw.lower() in _V0_3_4_OPTIONALITY_TOKENS:
                     row_optional = True
                 else:
                     try:
@@ -22700,6 +22712,8 @@ def gen_l1_datasheet(project: Path,
     # silently dropping. `pin_seen` retained as a compatibility view
     # over `pin_index.keys()` for the legacy line-scan path.
     pin_index: Dict[str, int] = {}
+    scalar_types = {"logic", "bit", "wire", "reg"}
+    declarations: Dict[str, Tuple[set, set, set]] = {}
 
     class _PinSeenView(set):
         def __contains__(self, x):  # type: ignore[override]
@@ -22716,6 +22730,7 @@ def gen_l1_datasheet(project: Path,
                  optional: Optional[bool] = None,
                  interface_metadata: Optional[Dict[str, Any]] = None,
                  type_ref: Optional[str] = None,
+                 mode_declared: bool = True,
                  ) -> None:
         """v1.6.248 — shared pin-emit helper. Used by the legacy
         `input|output|inout` keyword scan AND the new RST grid /
@@ -22822,14 +22837,23 @@ def gen_l1_datasheet(project: Path,
                 entry["width_symbolic"] = w_sym
         if description:
             entry["description"] = description
+        # Keep source constraints before scoring. Two untyped widths can
+        # arrive before the row supplying the type.
+        widths, modes, types = declarations.setdefault(name, (set(), set(), set()))
+        if mode_declared:
+            modes.add(mode)
+        if width:
+            widths.add(entry.get("width_symbolic", entry["width"]))
         if type_ref:
+            types.add(type_ref)
             entry["type_ref"] = type_ref
-            if not width:
-                if type_ref in {"logic", "bit", "wire", "reg"}:
-                    entry.update(width=1, msb=0, lsb=0)
-                else:
-                    entry["width"] = None
-                    entry["width_symbolic"] = type_ref
+            if not width and type_ref not in scalar_types:
+                entry["width"] = None
+                entry["width_symbolic"] = type_ref
+            elif width is None:
+                # Without a Width column, logic may declare a real scalar.
+                # Constrain the merge without scoring an inferred number.
+                widths.add(1)
         # v0.3.4 — ORGANIC #491 R4. Doc-declared optionality survives
         # to L1.pin_table (and from there to L9.top_ports) so the
         # L9↔RTL consistency gate can treat a doc-optional pin absent
@@ -22857,9 +22881,18 @@ def gen_l1_datasheet(project: Path,
             winner, loser = ((entry, prev) if _is_req_rsp_interface(entry)
                              else (prev, entry))
         else:
-            if entry.get("type_ref") and not prev.get("type_ref"):
-                new_score = max(new_score, prev_score + 1)
-            winner, loser = (entry, prev) if new_score > prev_score else (prev, entry)
+            prefer_new = new_score > prev_score
+            if type_ref in scalar_types or prev.get("type_ref") in scalar_types:
+                if len(widths) > 1:
+                    raise ValueError(f"conflicting widths for {name}")
+                if len(modes) > 1 or len(types) > 1:
+                    raise ValueError(f"conflicting declarations for {name}")
+                # A guessed mode must not displace a declared direction.
+                if mode != prev["mode"]:
+                    prefer_new = mode in modes
+            elif type_ref and not prev.get("type_ref"):
+                prefer_new = True
+            winner, loser = (entry, prev) if prefer_new else (prev, entry)
         for k in ("width", "msb", "lsb", "width_symbolic",
                   "description", "io_standard", "type_ref"):
             if _is_req_rsp_interface(winner) and k != "description":
@@ -23056,6 +23089,7 @@ def gen_l1_datasheet(project: Path,
                 fname=fname,
                 width=parsed_width_v1_6_396,
                 description=desc_to_emit,
+                mode_declared=False,
                 extraction_strategy="rst_grid_interface_table_2col",
             )
             if len(ev) < 24:
@@ -23171,6 +23205,7 @@ def gen_l1_datasheet(project: Path,
                 fname=fname,
                 width=parsed_width_v1_6_396,
                 description=desc or None,
+                mode_declared=False,
                 extraction_strategy="rst_grid_interface_table_ncol",
             )
             if len(ev) < 24:
@@ -23216,6 +23251,7 @@ def gen_l1_datasheet(project: Path,
                 fname=fname,
                 width=_row_v638.get("width"),
                 description=_row_v638.get("description"),
+                mode_declared=_row_v638["extraction_strategy"] != "comportable_iface_bullet_v638",
                 extraction_strategy=_row_v638.get("extraction_strategy"),
                 source_row=_row_v638.get("source_row") or "",
                 interface_metadata=_row_v638,
@@ -23380,6 +23416,7 @@ def gen_l1_datasheet(project: Path,
                     name=name,
                     mode=direction,
                     fname=fname,
+                    mode_declared=False,
                     extraction_strategy="verilog_port_bind",
                 )
                 if len(ev) < 24:
@@ -23399,6 +23436,7 @@ def gen_l1_datasheet(project: Path,
                 fname=fname,
                 width=entry.get("width"),
                 description=entry.get("description"),
+                mode_declared=entry["mode_declared"],
                 extraction_strategy="markdown_bullet_under_heading",
             )
             if len(ev) < 24:
@@ -23671,6 +23709,11 @@ def gen_l1_datasheet(project: Path,
                     if len(ev) < 12:
                         ev.append({"literal": _v1_6_363_emit_name,
                                    "label": f"pin name ({mode_token})"})
+
+    # Scalar defaults are output values, never evidence for scoring a row.
+    for pin in pins:
+        if pin.get("type_ref") in scalar_types and "width" not in pin:
+            pin.update(width=1, msb=0, lsb=0)
 
     # Electrical specs.
     e_seen: Set[Tuple[str, str, str]] = set()
