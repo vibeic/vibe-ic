@@ -4,6 +4,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+import shutil
 import threading
 import time
 
@@ -360,6 +361,35 @@ def test_run_bounds_outer_corner_concurrency_and_leaves_collect_separate(method,
     assert result["status"] == "NOT_MEASURED"
     assert peak == 2 and len(seen) == 9
     assert all(argv[argv.index("--workers") + 1] == "1" and argv[argv.index("--cpus") + 1] == "1" for argv in seen)
+
+
+@pytest.mark.parametrize("change", ["shared_library", "relocated", "netlist", "testbench", "model"])
+def test_nominal_reuse_follows_dut_inputs_across_projects(method, tmp_path, change):
+    project, settings, model = method
+    other = shutil.copytree(project, tmp_path / "other")
+    block = other / "phase3/analog/converter"
+    net, bench = block / "converter.sp", block / "tb_converter.sp"
+    library = model if change == "shared_library" else other / model.name
+    net.write_text(net.read_text().replace(str(model), str(library)))
+    if change == "netlist":
+        net.write_text(net.read_text().replace("r1 ain dout 1k", "r1 ain dout 2k"))
+    elif change == "testbench":
+        bench.write_text(bench.read_text().replace("v_vdd vdd 0 1.8", "v_vdd vdd 0 1.7"))
+    elif change == "model":
+        library.write_text(library.read_text().replace("selected_corner=1", "selected_corner=2"))
+
+    score = tmp_path / "retained/score.json"
+    original = prepared(method, tmp_path / "original", nominal_score=score)
+    _native_fixture_series(next(c for c in original["contexts"] if c["reuse_only"]))
+    current = prepared((other, other / settings.name, library), tmp_path / "current", nominal_score=score)
+    rows = pvt.collect(current)["metrics"]["contexts"]
+    nominal = next(r for r in rows if r["process"] == "device_tt" and r["temperature_c"] == 27)
+    if change in ("netlist", "testbench", "model"):
+        assert nominal["status"] == "NOT_MEASURED"
+        assert not nominal["reference_observations"] and not nominal.get("measured_outputs")
+    else:
+        assert nominal["measurements"]["vref"] == 1
+        assert len(nominal["reference_observations"]) == 64
 
 
 def test_missing_nominal_reuse_never_launches_duplicate_a07(method, tmp_path):

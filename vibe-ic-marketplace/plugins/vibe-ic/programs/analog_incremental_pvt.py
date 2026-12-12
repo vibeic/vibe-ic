@@ -382,6 +382,7 @@ def collect(manifest):
         try:
             reference_rows, reference_gaps, phases = [], [], set()
             point_gaps, native_failed = [], False
+            compared = {}
             score_path = Path(context["score"])
             score = json.loads(score_path.read_text()) if score_path.is_file() else {}
             expected_settings = json.loads(Path(context["settings"]["path"]).read_text())
@@ -408,6 +409,26 @@ def collect(manifest):
                         raise ValueError("native point does not belong to the exact prepared corner/method")
                     if not capture.declared_dut_consumed(views):
                         raise ValueError("corner native input closure lacks the declared DUT")
+                    if context.get("reuse_only"):
+                        # A nominal series can move with its project. Compare the
+                        # actual DUT, bench and included models before using any point.
+                        old, new = point["project"] + "/", context["project"] + "/"
+                        for role, expected in manifest["native_inputs"].items():
+                            if role.startswith("source:include:"):
+                                role = role.removeprefix("source:")
+                                if role not in views:
+                                    role = role.replace(new, old)
+                            elif role not in context["native_inputs"]:
+                                continue
+                            src, dst = Path(views[role]["path"]), Path(expected["path"])
+                            if (src, dst) not in compared:
+                                if src.samefile(dst):
+                                    compared[src, dst] = True
+                                else:
+                                    used, current = src.read_bytes(), dst.read_bytes()
+                                    compared[src, dst] = used == current or used.replace(old.encode(), new.encode()) == current
+                            if not compared[src, dst]:
+                                raise ValueError("nominal point inputs differ from the prepared DUT")
                     inputs.update({prefix + f"point:{phase}:" + role: view for role, view in views.items()})
                     if capture.native_execution_failure(point):
                         failed, native_failed = True, True
