@@ -305,6 +305,37 @@ def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
     assert native.metrics.get("illegal_power_states") == count
 
 
+@pytest.mark.parametrize("card, expected, count", [
+    ("D1 PAD VSS clip", "NOT_MEASURED", None),
+    ("D1 PAD VSS VDD", "NOT_MEASURED", None),
+    ("D1 PAD VSS IOVDD", "NOT_MEASURED", None),
+    ("D1 PAD VSS\n+ VDD area=2", "NOT_MEASURED", None),
+    ("d1 vdd! PAD IOVDD", "PASS", 0),
+    ("D1 PAD IOVDD VDD", "FAIL", 1),
+    ("D1 PAD $ clamp\n+ IOVDD clip", "FAIL", 1),
+    ("D1 ( PAD IOVDD ) clip", "FAIL", 1),
+    ("D1 PAD VDD", "NOT_MEASURED", None),
+    ("D1 PAD VDD\n+ area = 2", "NOT_MEASURED", None),
+])
+def test_pad_diode_supply_comes_from_its_terminals(tmp_path, card, expected, count):
+    l9 = {"pad_instances": [{"name": "p", "master": "PADX", "terminal": "PAD",
+                             "connections": {"PAD": "in1", "VDD": "CORE", "IOVDD": "IO", "VSS": "VSS"}}],
+          "macros": {"PADX": {"spice": "pad.spi"}}}
+    l21 = {"power_domains": [{"name": n, "power_net": n, "ground_net": "VSS"} for n in ("CORE", "IO")],
+           "power_sequence": {"power_up_order": ["CORE", "IO"], "power_down_order": ["IO", "CORE"]}}
+    (tmp_path / "pad.spi").write_text(
+        ".subckt PADX PAD VDD IOVDD VSS\n.model clip D\n.model VDD D\n.model IOVDD D\n"
+        + card + "\n.ends PADX\n")
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
+    if count is not None:
+        report = next(Path(p) for p in native.reports if Path(p).name == "power_sequencing_states.json")
+        states = json.loads(report.read_text())
+        assert states["states_analysed"] == 1
+        assert states["supply_pins_not_connected_in_netlist"] == {"PADX": ["VDD" if count else "IOVDD"]}
+
+
 def test_a_declared_netlist_that_cannot_be_read_is_not_measured(tmp_path):
     l9, l21 = adc_like()
     l9["macros"] = {"PADA": {"spice": "missing.spice"}}
