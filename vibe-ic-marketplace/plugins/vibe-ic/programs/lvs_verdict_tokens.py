@@ -182,7 +182,7 @@ def _join_wrapped_final_result(blob: str) -> str:
 # (Credit: the sibling synth-frontend fix hit the same class — a pass ARGUMENT
 # path containing "frontend" impersonating the pass-CLASS token.)
 _TERMINAL_MATCH_RE = re.compile(
-    r"^\s*(?:Circuits?|Netlists?)\s+match\s+uniquely", re.I)
+    r"^\s*(?:Circuits?|Netlists?)\s+match\s+uniquely\.\s*$", re.I)
 
 # Unambiguous negative wording for phrasings MISMATCHED_RE does not enumerate.
 # Deliberately COUNT-FREE: every phrase here is one no clean netgen report can

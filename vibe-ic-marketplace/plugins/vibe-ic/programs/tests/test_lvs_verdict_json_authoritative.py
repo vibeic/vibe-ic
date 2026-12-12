@@ -276,3 +276,10 @@ def test_analog_a6_generic_parser_cannot_match_a_refused_netgen_report():
     assert a6._parse_lvs_match(REWORDED_MISMATCH) is False
     assert a6._parse_lvs_match(GARBAGE) is None
     assert a6._parse_lvs_match(CLEAN) is True
+
+
+def test_text_match_needs_the_complete_netgen_terminal_phrase():
+    prefix = CLEAN.rstrip().removesuffix(".")
+    assert T.classify(prefix) == "INCOMPLETE"
+    assert T.classify(prefix + " with port errors.\n") == "MISMATCH"
+    assert T.classify(CLEAN) == "MATCH"
