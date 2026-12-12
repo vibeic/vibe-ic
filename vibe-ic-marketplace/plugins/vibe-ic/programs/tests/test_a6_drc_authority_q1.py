@@ -749,3 +749,13 @@ def test_a12_fails_on_a_blocking_antenna_record(tmp_path, monkeypatch):
     assert result["status"] == "FAIL"
     assert (result["metrics"]["drc"]["native"]["authority"]["blocking"]
             == {"Ant.b_TopMetal1": 2})
+
+
+def test_report_with_no_marker_list_or_an_unassigned_item_is_not_clean():
+    from _a6_drc_authority import lyrdb_text_rules
+
+    clean = _lyrdb(["M2.d"], [])
+    assert lyrdb_text_rules(clean) == {"graded": ["M2.d"], "violations": {}}
+    assert lyrdb_text_rules(clean.replace("<items></items>", ""))["graded"] == []
+    unassigned = clean.replace("</items>", "<item><cell>top</cell></item></items>")
+    assert lyrdb_text_rules(unassigned)["violations"] == {"": 1}

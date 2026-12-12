@@ -14,7 +14,7 @@ RULES = ("LU.a", "LU.b", "LU.c", "LU.c1", "LU.d", "LU.d1")
 
 
 def ihp_case(tmp_path, monkeypatch, *, errors=None, omitted=None,
-             completion=True, returncode=0, write_report=True):
+             completion=True, returncode=0, write_report=True, unassigned=False):
     from flow_native_adapters import Commands
 
     errors = errors or {}
@@ -38,6 +38,8 @@ def ihp_case(tmp_path, monkeypatch, *, errors=None, omitted=None,
         items = "".join(f"<item><category>'{rule}'</category></item>"
                         for rule, count in errors.items() if rule in names or rule == "Other.rule"
                         for _ in range(count))
+        if unassigned:
+            items += "<item><cell>top</cell></item>"
         if write_report:
             Path(options["report"]).write_text(
                 f"<report-database><categories>{categories}</categories><items>{items}</items></report-database>")
@@ -117,3 +119,11 @@ def test_ihp_declared_scope_is_six_lu_rules_and_excludes_io_guidance():
     assert "outside" in row["applicability_reason"]
     assert {c["metric"]: c["limit"] for c in row["checks"]} == {
         "final_perc_latchup_errors": 0, "cvc_electrical_errors": 0}
+
+
+def test_unassigned_item_cannot_hide_or_clear_a_latchup_hit(tmp_path, monkeypatch):
+    step, state, _ = ihp_case(tmp_path, monkeypatch, errors={"Other.rule": 1}, unassigned=True)
+    with pytest.raises(StepException, match="NOT_MEASURED"):
+        checks.LatchupRules.run(step, state)
+    step, state, _ = ihp_case(tmp_path, monkeypatch, errors={"LU.b": 1}, unassigned=True)
+    assert checks.LatchupRules.run(step, state)[1]["final_perc_latchup_errors"] == 1

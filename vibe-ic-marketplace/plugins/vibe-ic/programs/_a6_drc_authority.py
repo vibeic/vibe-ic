@@ -117,6 +117,8 @@ def lyrdb_text_rules(text: str) -> Dict[str, object]:
         root = ET.fromstring(text or "")
     except ET.ParseError:
         return {"graded": [], "violations": {}}
+    if root.find("items") is None:
+        return {"graded": [], "violations": {}}
     graded: Set[str] = set()
     for cats in root.iter("categories"):
         for c in cats.iter("category"):
@@ -125,9 +127,9 @@ def lyrdb_text_rules(text: str) -> Dict[str, object]:
     hits: Dict[str, int] = {}
     for items in root.iter("items"):
         for i in items.iter("item"):
+            # An empty category is still a marker in the native database.
             r = _name(i.findtext("category"))
-            if r:
-                hits[r] = hits.get(r, 0) + 1
+            hits[r] = hits.get(r, 0) + 1
     return {"graded": sorted(graded), "violations": dict(sorted(hits.items()))}
 
 
