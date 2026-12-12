@@ -119,9 +119,13 @@ def _previous_results(project, *, current_nominal=False):
 
 
 def _current_extractions(project):
+    return _current_physical_results(project, "analog_parasitic_extraction", "A13")
+
+
+def _current_physical_results(project, producer, step):
     from analog_native_physical import _read as read_record
 
-    current = read_record(project / "steps/analog_parasitic_extraction/result.json")
+    current = read_record(project / "steps" / producer / "result.json")
     reports = current.get("reports")
     if not isinstance(reports, list):
         return {}
@@ -139,7 +143,7 @@ def _current_extractions(project):
     published = {project / path for path in reports if isinstance(path, str)}
     results = {}
     for row in blocks:
-        if not isinstance(row, dict) or row.get("step") != "A13":
+        if not isinstance(row, dict) or row.get("step") != step:
             continue
         name = row.get("block")
         if not isinstance(name, str):
@@ -491,6 +495,9 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                "state": state, "native_config": config or {}, "route": route or {}}
     if step == "A14":
         options["current_extractions"] = _current_extractions(project)
+    if step == "A15":
+        options["current_postlayout"] = _current_physical_results(
+            project, "analog_post_layout_performance", "A14")
     run = command_bridge(commands, project)
     rows, reports, metrics, native_steps = [], [], {}, []
     try:
