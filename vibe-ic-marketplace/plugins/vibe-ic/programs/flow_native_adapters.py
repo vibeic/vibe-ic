@@ -1836,8 +1836,17 @@ def physical_declarations(project, directory, tool, commands, route):
     if completed is None or completed.returncode:
         return commands.result(detail="Operator template ingestion did not complete.")
     report = project / submission.REPORT_REL
+    if template:
+        try:
+            document = read_json(report)
+        except (OSError, ValueError):
+            document = None
+        ingest_result = document.get("ingest") if isinstance(document, dict) else None
+        if not isinstance(ingest_result, dict) or ingest_result.get("status") != submission.STATUS_INGESTED:
+            result = commands.result(reports=[report] if report.is_file() else [],
+                                      detail="The declared operator template was not ingested.")
+            return {**result, "ran": False, "exit_code": None}
     if recommendation is not None:
-        document = json.loads(report.read_text())
         document["recommendation"] = recommendation
         report.write_text(json.dumps(document, indent=2) + "\n")
         if recommendation["status"] != "RECOMMENDED":

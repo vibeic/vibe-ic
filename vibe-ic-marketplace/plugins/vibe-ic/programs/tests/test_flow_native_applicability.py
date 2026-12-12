@@ -113,6 +113,17 @@ def test_document_operator_template_runs_both_existing_producers(tmp_path):
     assert (tmp_path / 'input/submission_template/tapeout_declaration.json').is_file()
 
 
+def test_declared_missing_operator_template_is_not_measured(tmp_path):
+    answers = tmp_path / 'input/step_0_5ic_answers.json'
+    answers.parent.mkdir()
+    answers.write_text(json.dumps({'operator_template': {
+        'path': 'missing_operator_template', 'slot': 'neutral_slot'}}))
+    result = adapters.execute(tmp_path, tmp_path / 'step',
+        {'adapter': 'physical_declarations'}, {'delivery_target': 'shippable_gds'})
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED', result
+    assert 'template' in result['detail'].lower()
+
+
 def test_document_bought_slot_conflicts_with_hard_ip(tmp_path):
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
