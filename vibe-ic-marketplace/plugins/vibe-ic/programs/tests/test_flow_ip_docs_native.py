@@ -98,12 +98,14 @@ def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expe
     assert (project / tool["destination"] / library.name).read_bytes() == library.read_bytes()
     assert result["metrics"][0]["status"] == "PASS"
     assert result["status"] == expected, result
-    report = engine.read_json(step / "ip_release_docs.json")
-    if case == "only_other":
-        assert "IP_SUPPLY_IDENTITY_MISMATCH" in {f["rule"] for f in report["findings"]}
-    if case == "selected_extra_pin":
-        assert any(f["rule"] == "IP_VIEW_CONFLICT" and "extra" in f["message"]
-                   for f in report["integration"]["findings"])
+    if expected == "FAIL":
+        path = next(Path(p) for p in native.reports if Path(p).name == "ip_release_docs.json")
+        report = engine.read_json(path)
+        if case == "only_other":
+            assert "IP_SUPPLY_IDENTITY_MISMATCH" in {f["rule"] for f in report["findings"]}
+        else:
+            assert any(f["rule"] == "IP_VIEW_CONFLICT" and "extra" in f["message"]
+                       for f in report["integration"]["findings"])
     documents = project / doc_dir("ip") / name
     cell = "NOT_MEASURED" if case == "only_other" else name
     for filename in ("IP_DATASHEET.md", "IP_INTEGRATION_GUIDE.md"):
