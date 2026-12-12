@@ -1927,6 +1927,13 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             # has no clock tree of its own, even if a previous run left one.
             return {}
         item = retained_step_result(step_root / tool["from"] / "result.json")
+        # A hard macro also publishes a floorplan, but it never placed the die pads.
+        if (tool["from"] == "die_floorplan_and_macros" and tool["from"] not in results
+                and features["ic"] and features["digital_physical"] and item.get("status") == "PASS"
+                and not any(isinstance(call, dict) and call.get("name") == "OpenROAD.PadRing"
+                            and call.get("ran") is True and call.get("status") == "PASS"
+                            for call in item.get("native_steps") or [])):
+            return {}
         if diagnostic and tool["from"] in results:
             return {**item, "status": item["native_result"]["status"]}
         return item
