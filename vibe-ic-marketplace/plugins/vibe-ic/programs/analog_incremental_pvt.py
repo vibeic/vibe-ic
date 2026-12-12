@@ -421,8 +421,9 @@ def collect(manifest):
                             Path(str(deck.parent).replace(old, new)), netlist=Path(inputs["netlist"]["path"]))
                         if deck.read_text().replace(old, new) != expected:
                             raise ValueError("nominal conversion differs from the current stimulus")
-                        # The deck includes the DUT and models by reference. A
-                        # relocated copy can use the same or copied source files.
+                        # The deck names the DUT and models by path. Check the
+                        # original includes before comparing a relocated copy.
+                        prepared_ns = deck.stat().st_mtime_ns
                         for role, current in manifest["native_inputs"].items():
                             if role.startswith("source:include:"):
                                 role = role.removeprefix("source:")
@@ -431,6 +432,10 @@ def collect(manifest):
                             elif role not in ("spec", "topology"):
                                 continue
                             src, dst = Path(views[role]["path"]), Path(current["path"])
+                            # Restoring an older file can preserve mtime, but
+                            # changes its ctime even at the same include path.
+                            if role.startswith("include:") and src.stat().st_ctime_ns >= prepared_ns:
+                                raise ValueError("original nominal include does not predate the conversion deck")
                             if src == dst and src.is_file():
                                 continue
                             if (src, dst) not in compared:

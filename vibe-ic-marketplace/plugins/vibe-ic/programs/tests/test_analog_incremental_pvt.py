@@ -411,6 +411,28 @@ def test_nominal_reuse_reads_the_retained_conversion_after_a_bench_edit(method, 
     assert not nominal["reference_observations"] and not nominal.get("measured_outputs")
 
 
+@pytest.mark.parametrize("role,original,changed", [
+    ("netlist", "r1 ain dout 1k", "r1 ain dout 2k"),
+    ("model_lib", "selected_corner=1", "selected_corner=2"),
+])
+def test_nominal_reuse_after_restoring_an_older_include(method, tmp_path, role, original, changed):
+    project, _, model = method
+    path = model if role == "model_lib" else project / "phase3/analog/converter/converter.sp"
+    saved = shutil.copy2(path, tmp_path / "saved-input")
+    assert original in path.read_text()
+    path.write_text(path.read_text().replace(original, changed))
+    score = project / "prior/score.json"
+    prior = prepared(method, tmp_path / "before", nominal_score=score)
+    _native_fixture_series(next(c for c in prior["contexts"] if c["reuse_only"]))
+
+    shutil.copy2(saved, path)  # Restore the input and its original modification time.
+    current = prepared(method, tmp_path / "after", nominal_score=score)
+    rows = pvt.collect(current)["metrics"]["contexts"]
+    nominal = next(r for r in rows if r["process"] == "device_tt" and r["temperature_c"] == 27)
+    assert nominal["status"] == "NOT_MEASURED"
+    assert not nominal["reference_observations"] and not nominal.get("measured_outputs")
+
+
 def test_missing_nominal_reuse_never_launches_duplicate_a07(method, tmp_path):
     manifest = prepared(method, tmp_path / "pvt", nominal_score=tmp_path / "original-a07/score.json")
     result = pvt.run(manifest, "container", "fixture-image", launch=lambda *args: pytest.fail("nominal A07 is unavailable"))
