@@ -171,6 +171,13 @@ def _row_result(tmp_path, l9, l21):
     return native, engine.evaluate(native, engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True}))
 
 
+def test_row_refuses_supply_states_without_connected_instances(tmp_path):
+    native, status = _row_result(tmp_path, {}, DOMAINS)
+    assert status == "NOT_MEASURED", native
+    assert "illegal_power_states" not in native.metrics
+    assert "no connected instances or pads" in native.detail
+
+
 def test_row_fails_on_unprotected_crossings(tmp_path):
     native, status = _row_result(tmp_path, *adc_like())
     assert native.metrics["illegal_power_states"] == 2

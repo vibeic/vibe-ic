@@ -173,6 +173,8 @@ def analyse(l9, l21, tables=None, project=None):
     if len(supplies) < 2:
         return {"status": "NOT_MEASURED", "reason": "fewer than two declared supplies; no supply sequencing state"}
     cells = _cells(l9)
+    if not cells:
+        return {"status": "NOT_MEASURED", "reason": "no connected instances or pads to analyse"}
     unusable = sorted(f"{cell['name']}.{pin}" for cell in cells for pin, net in cell["connections"].items()
                       if not isinstance(net, str))
     if unusable:
