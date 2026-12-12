@@ -1385,7 +1385,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             try:
                 options = {}
                 if reader["reader"] == "flow_native_timing.read_sta_reports":
-                    options["chip_ports"] = features.get("ic", True)
+                    options["chip_ports"] = features.get("ic", True) and not features.get("fixed_pinout_wrapper")
                 report = getattr(importlib.import_module(module), function)(
                     source, read_json(source / "config.json") or config, project=project, **options)
             except Stalled as exc:
