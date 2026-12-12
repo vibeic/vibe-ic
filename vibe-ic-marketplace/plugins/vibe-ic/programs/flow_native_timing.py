@@ -186,7 +186,8 @@ _STA_CHECKS_REPORT = re.compile(
 )
 
 
-def read_sta_reports(directory: Path, config: dict, *, project: Path | None = None) -> dict:
+def read_sta_reports(directory: Path, config: dict, *, project: Path | None = None,
+                     chip_ports: bool = True) -> dict:
     """Sum native corner diagnostics, omitting metrics whose reports are missing."""
     directory = Path(directory)
     reports, details = [], []
@@ -222,7 +223,7 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
             declarations = {port.name: {"direction": port.direction, "sources": sources[port.name]}
                             for port in selected}
         path = Path(project) / "work/flow/chip/preparation.json"
-        if path.is_file():
+        if chip_ports and path.is_file():
             reports.append(str(path))
             for index, port in enumerate(json.loads(path.read_text())["ports"]):
                 if port["direction"] in {"input", "output"}:

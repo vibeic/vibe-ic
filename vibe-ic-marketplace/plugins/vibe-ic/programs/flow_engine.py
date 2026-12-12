@@ -1353,8 +1353,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             module, function = reader["reader"].rsplit(".", 1)
             source = folder / reader["native_step"].lower().replace(".", "_")
             try:
+                options = {}
+                if reader["reader"] == "flow_native_timing.read_sta_reports":
+                    options["chip_ports"] = features.get("ic", True)
                 report = getattr(importlib.import_module(module), function)(
-                    source, read_json(source / "config.json") or config, project=project)
+                    source, read_json(source / "config.json") or config, project=project, **options)
             except Stalled as exc:
                 stalled = stalled_result(exc)
                 report = {"detail": stalled.detail, "native_steps": stalled.native_steps}

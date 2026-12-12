@@ -271,3 +271,21 @@ def test_signoff_does_not_lose_a_corners_missing_violation_count(slow_hold, expe
     observed = measure(checks, metrics, {"HOLD_VIOLATION_CORNERS": ["*"]}, {})
     assert evaluate(result, observed) == expected
     assert evaluate(result, measure(checks, metrics, {"HOLD_VIOLATION_CORNERS": ["tt"]}, {})) == "PASS"
+
+
+@pytest.mark.parametrize("ic,damaged", [(False, False), (False, True), (True, False)])
+def test_only_chip_timing_reads_pad_preparation(tmp_path, ic, damaged):
+    import flow_engine as engine
+
+    prep = tmp_path / "work/flow/chip/preparation.json"
+    prep.parent.mkdir(parents=True)
+    prep.write_text("{" if damaged else json.dumps({"ports": [{"name": "tx", "direction": "output"}]}))
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "pre_layout_timing")
+    native_corner = corner(tmp_path / "steps" / row["name"] / "openroad_staprepnr", positive=True)
+    source = reader._SDC_READ.search((native_corner / "sta.log").read_text())[1]
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(True, 0),
+                                {"PNR_SDC_FILE": source},
+                                {"digital_netlist": True, "ic": ic, "hard_ip": not ic}, elapsed=0)
+    assert (str(prep) in result["reports"]) is ic
+    assert result["native_metrics"]["invalid_timing_exceptions"] > 0
+    assert result["status"] == "FAIL"
