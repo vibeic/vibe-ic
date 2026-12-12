@@ -332,3 +332,16 @@ cell geometry-identical before marking it `DRC_PREVERIFIED`, and Magic still
 reports every error that needs our geometry or another cell. Review: the identity
 count (`magic__drc_preverified_cell__count`, mismatch must be 0), the suppressed
 count, and every remaining marker; never edit the report or the deck.
+
+## Captured rule — compare pad routing abstracts with the streamed mask
+
+When detailed routing reports zero errors but final DRC flags a route at a pad
+edge, overlay the placed LEF obstructions and pin shapes on the GDS metal at
+the marker. Use the instance transform from the routed database. A pin may
+expose a short external access shape while its metal continues inside the pad.
+If that continuation is missing from the routing abstract, another net can
+approach it from the neighboring pad gap without triggering a router marker.
+
+Expose the actual internal metal in the PDK routing abstract and preserve the
+external access port. Verify with fresh native routing and final DRC and LVS on
+the streamed layout. The router's own error count cannot establish this fix.
