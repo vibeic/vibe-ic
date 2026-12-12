@@ -124,6 +124,32 @@ def test_power_simulation_reads_native_assertions(tmp_path, monkeypatch, code, o
         assert "isolation_retention_behavior_errors" not in native.metrics
 
 
+def test_power_stimulus_is_local_to_its_bench(tmp_path, monkeypatch):
+    import flow_power
+
+    benches = [tmp_path / "tb_core.sv", tmp_path / "tb_core.v"]
+    for bench in benches:
+        bench.write_text("module tb_core; endmodule\n")
+    stimulus = tmp_path / "tb_core.sv.upf.svh"
+    stimulus.write_text("bind tb_core supplies rails();\n")
+    upf = tmp_path / "phase2/stage2/constraints/core.upf"
+    upf.parent.mkdir(parents=True)
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    monkeypatch.setattr(adapters, "inputs", lambda *args: ([], "core", {}))
+    monkeypatch.setattr(adapters, "simulation_sources", lambda *args: ([], []))
+    calls = []
+
+    def run(self, argv, **kwargs):
+        calls.append(argv)
+        return None
+
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    flow_power.simulation(tmp_path, tmp_path / "step", {"testbenches": benches})
+    assert len(calls) == 2
+    assert calls[0][-2:] == [benches[0], stimulus]
+    assert calls[1][-1] == benches[1] and stimulus not in calls[1]
+
+
 @pytest.mark.parametrize("first,expected", [
     ("ORACLE_TB_DONE pass=4/4", "NOT_MEASURED"),
     ("ORACLE_TB_DONE pass=3/4", "FAIL"),

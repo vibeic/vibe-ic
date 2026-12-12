@@ -61,10 +61,13 @@ def simulation(project, directory, tool):
     failures, steps = [], []
     for bench in benches:
         from flow_config import parameter_args
+        # Only the UPF simulation provides the IEEE 1801 supply tasks.
+        stimulus = bench.with_name(bench.name + ".upf.svh")
+        sources = [bench, stimulus] if stimulus.is_file() else [bench]
         process = commands.run(["xezim", "--simulate", "--no-cache", "--error-exit",
             *parameter_args(parameters, "xezim", top),
             "-s", _tb_top_module(bench), "--upf", upf,
-            *[arg for path in includes for arg in ("-I", path)], *files, bench], cwd=bench.parent)
+            *[arg for path in includes for arg in ("-I", path)], *files, *sources], cwd=bench.parent)
         parsed = parse_l10_case_stdout(process.stdout + process.stderr) if process else {}
         measured = parsed.get("verdict") is not None and parsed.get("total", 0) > 0
         if measured:
