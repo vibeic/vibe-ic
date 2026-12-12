@@ -210,3 +210,24 @@ def _retained_catalogue(project: Path, tmp_path: Path) -> Path:
     assert ING.main([str(project), "--template", str(catalogue),
                      "--no-template-reason", reason]) == 0
     return source
+
+
+@pytest.mark.parametrize("connected, expected", [
+    (True, "NOT_MEASURED"),
+    (False, "FAIL"),
+])
+def test_missing_gds_cannot_skip_applicable_bond_checks(tmp_path, monkeypatch, connected, expected):
+    monkeypatch.setattr(D75.pad_side_constraint_check, "check",
+                        lambda *args: {"verdict": "PASS"})
+    monkeypatch.setattr(D75.pad_bterm_coincidence_check, "run",
+                        lambda *args, **kwargs: (0, {
+                            "connected_nets": ["clk"] if connected else [],
+                            "not_connected_nets": [] if connected else ["clk"],
+                        }))
+    inputs = dict(def_path=tmp_path / "chip.def", tech_lef=tmp_path / "tech.lef",
+                  io_lefs=[tmp_path / "io.lef"])
+    result = D75.execute(tmp_path, **inputs, config={"PDK": "gf180mcuD"})
+    assert result["component_status"] == expected
+    assert _by_name(result, "bond_pad_rules")["status"] == "NOT_MEASURED"
+    if connected:
+        assert D75.execute(tmp_path, **inputs, config={})["component_status"] == "PASS"
