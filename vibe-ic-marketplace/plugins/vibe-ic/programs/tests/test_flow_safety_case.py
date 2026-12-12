@@ -33,3 +33,25 @@ def test_safety_case_missing_native_report_is_unmeasured(tmp_path):
     assert not result['ran'] and not result['metrics']
     checks = engine.measure(row['checks'], result['metrics'], {}, {'requires_functional_safety': True}, tmp_path)
     assert engine.evaluate(engine.ToolResult(**result), checks) == 'NOT_MEASURED'
+
+
+@pytest.mark.parametrize("payload", ['{"injected_faults":', '[]'])
+def test_safety_case_unreadable_native_report_is_unmeasured(tmp_path, payload):
+    source = producer._report_path(tmp_path, None)
+    source.parent.mkdir(parents=True)
+    source.write_text(payload)
+    row = engine.read_json(engine.TABLE)["steps"][103]
+    result = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "step", row["tool"], {}))
+    checks = engine.measure(row["checks"], result.metrics, {}, {"requires_functional_safety": True}, tmp_path)
+    assert engine.evaluate(result, checks) == "NOT_MEASURED"
+    assert "FMEDA injection report" in result.detail
+
+
+def test_safety_case_preserves_native_baseline_failure(tmp_path):
+    source = producer._report_path(tmp_path, None)
+    source.parent.mkdir(parents=True)
+    source.write_text(json.dumps({"measured": True, "injected_faults": 4,
+                                  "detected_faults": 4, "baseline_valid": False}))
+    tool = engine.read_json(engine.TABLE)["steps"][103]["tool"]
+    result = adapters.execute(tmp_path, tmp_path / "step", tool, {})
+    assert engine.evaluate(engine.ToolResult(**result), []) == "FAIL"

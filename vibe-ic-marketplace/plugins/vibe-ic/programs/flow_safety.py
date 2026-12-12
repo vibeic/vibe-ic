@@ -91,7 +91,13 @@ def safety_case(project, directory, tool):
     source = producer._report_path(project, None)
     if not source.is_file():
         return Commands(directory).result(detail="No native FMEDA injection report; diagnostic coverage and DFA are unmeasured.")
-    report = reader.check(json.loads(source.read_text()), tool.get("asil"), tool.get("min_dc"), project)
+    try:
+        native = json.loads(source.read_text())
+        if not isinstance(native, dict):
+            raise ValueError("expected a JSON object")
+    except (OSError, ValueError) as exc:
+        return Commands(directory).result(reports=[source], detail=f"Unreadable FMEDA injection report: {exc}")
+    report = reader.check(native, tool.get("asil"), tool.get("min_dc"), project)
     output = directory / "fmeda_coverage_check.json"
     output.write_text(json.dumps(report, indent=2) + "\n")
     metrics = {key: report[key] for key in ("injected_faults", "detected_faults", "dc_floor_pct",
