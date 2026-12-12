@@ -280,6 +280,16 @@ def run(project, directory, tool, commands, *, state, config):
                  'status': 'NOT_MEASURED',
                  'detail': 'Left out by the named case subset VIBEIC_GLS_CASES; not simulated.'}
                 for bench in subset_left_out)
+    missing_corners = []
+    if tool.get('corners') == 'all':
+        from timing_corner_coverage import timeable_corners
+        sdf = state['sdf']
+        exported = sdf if isinstance(sdf, dict) else {'default': sdf}
+        missing_corners = [corner for corner in timeable_corners(config, state['nl'], state.get('json_h'))
+                           if not exported.get(corner)]
+    rows.extend({'name': 'Icarus.GLS', 'corner': corner, 'ran': False, 'exit_code': None,
+                 'status': 'NOT_MEASURED', 'detail': 'No native SDF export for this STA corner.'}
+                for corner in missing_corners)
     summary = directory / 'workload.json'
     summary.write_text(json.dumps({'functional_testbenches': list(map(str, benches)),
         'discovery_left_out': list(map(str, left_out)),
@@ -310,7 +320,8 @@ def run(project, directory, tool, commands, *, state, config):
                if key in {'sdf_delays_applied', 'sdf_annotation_errors', 'power_up_supply_tied_enable_pads',
                            'power_up_supply_only_instances_not_simulated'}}
     counts = [result['metrics'].get('gls_failures') for result in measured]
-    if all(count is not None for count in counts) or any(count for count in counts if count is not None):
+    if ((not missing_corners and all(count is not None for count in counts))
+            or any(count for count in counts if count is not None)):
         metrics.update(dict.fromkeys({'gls_failures', 'final_gls_function_timing_errors',
                                      tool.get('metric', 'gls_failures')}, sum(count or 0 for count in counts)))
     corners = list(dict.fromkeys(row['corner'] for row in timing_result.get('native_steps', []) if row.get('corner')))
@@ -333,6 +344,7 @@ def run(project, directory, tool, commands, *, state, config):
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
         + ' Failure counts cover completed runs only.' + left_out_detail(left_out)
+        + (' Native SDF exports missing for: ' + ', '.join(missing_corners) + '.' if missing_corners else '')
         + (f' Named case subset (VIBEIC_GLS_CASES): {len(subset_left_out)} case(s) left out and NOT_MEASURED: '
            + ', '.join(bench.name for bench in subset_left_out) + '.' if subset_left_out else ''))
     import gls_synchronizer_convention as first_stage

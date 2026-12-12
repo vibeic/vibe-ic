@@ -362,3 +362,34 @@ def test_clean_timed_replay_uses_native_execution_counts_when_available(tmp_path
     assert timed["dynamic_timing_checks"]["reason"] == reason
     assert reason in timed["detail"]
     assert result["metrics"].get("gls_failures") == (0 if expected == "PASS" else None)
+
+
+@pytest.mark.parametrize('complete,failed,expected', [
+    (False, False, 'NOT_MEASURED'), (True, False, 'PASS'), (False, True, 'FAIL'),
+])
+def test_split_gls_does_not_pass_with_missing_sdf_corner(tmp_path, monkeypatch, complete, failed, expected):
+    import flow_engine
+    import flow_native_verification
+
+    state, config = gls_fixture(tmp_path)
+    config['STA_CORNERS'] = ['nom_tt', 'max_tt']
+    if complete:
+        state['sdf']['max_tt'] = state['sdf']['nom_tt']
+
+    def replay(project, directory, tool, commands, *, state, config, first_stage_selection=None):
+        timed = tool.get('simulator') != 'verilator'
+        bad = failed and timed
+        return {'metrics': {'gls_failures': int(bad)}, 'reports': [], 'tool_seconds': 0,
+                'exit_code': 0, 'native_steps': [
+                    {'name': 'Icarus.GLS' if timed else 'Verilator.GLS', 'corner': corner,
+                     'ran': True, 'exit_code': 0, 'status': 'FAIL' if bad else 'PASS'}
+                    for corner in (state['sdf'] if timed else ['nom_tt'])]}
+
+    tool = next(row['tool'] for row in flow_engine.read_json(flow_engine.TABLE)['steps']
+                if row['name'] == 'candidate_gate_level_simulation')
+    monkeypatch.setattr(flow_native_verification, 'gls', replay)
+    result = gls(tmp_path, tmp_path, tool, Commands(tmp_path), state=state, config=config)
+    assert flow_engine.evaluate(flow_engine.ToolResult(**result), []) == expected
+    if not complete:
+        assert any(row.get('corner') == 'max_tt' and not row['ran']
+                   for row in result['native_steps'])
