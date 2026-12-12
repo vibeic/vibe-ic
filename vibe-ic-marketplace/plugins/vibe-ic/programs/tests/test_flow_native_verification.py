@@ -135,6 +135,50 @@ def test_formal_requires_a_native_assertion_in_the_prove_task(tmp_path, assertio
         assert "unproved_required_properties" not in native.metrics
 
 
+@pytest.mark.parametrize("first_status, expected", [("FAIL", "FAIL"), ("PASS", "NOT_MEASURED")])
+def test_formal_keeps_completed_failure_when_a_later_deck_cannot_be_read(
+        tmp_path, monkeypatch, first_status, expected):
+    import flow_engine
+
+    first, later = [tmp_path / name for name in ("first.sby", "later.sby")]
+    config = "[options]\nmode prove\n[engines]\nabc pdr\n"
+    first.write_text(config)
+    later.write_text("[unrecognised section]\n")
+    directory = tmp_path / "native"
+    directory.mkdir()
+
+    def run(self, argv, cwd=None):
+        rc, stdout = 0, ""
+        if argv[1] == "--dumptasks":
+            rc = 1 if argv[-1] == later else 0
+        elif argv[1] == "--dumpcfg":
+            stdout = config
+        elif argv[0] == "yosys":
+            model = {"modules": {"unit": {"cells": {
+                "checked": {"type": "$assert", "connections": {"EN": ["1"]}},
+            }}}}
+            Path(argv[-1].rsplit('"', 2)[1]).write_text(json.dumps(model))
+        else:
+            work = argv[3]
+            (work / "model").mkdir(parents=True)
+            (work / "model/design.il").touch()
+            (work / "config.sby").write_text(config)
+            rc = 2 if first_status == "FAIL" else 0
+            (work / "status").write_text(f"{first_status} {rc} 0\n")
+        log = self.directory / f"command_{len(self.records)}.log"
+        log.touch()
+        self.records.append({"exit_code": rc, "log": str(log)})
+        return subprocess.CompletedProcess(argv, rc, stdout, "")
+
+    monkeypatch.setattr(Commands, "run", run)
+    result = formal(tmp_path, directory, {"properties": [first, later], "x_after_reset": False},
+                    Commands(directory))
+    native = flow_engine.ToolResult(**result)
+    row = flow_engine.read_json(flow_engine.TABLE)["steps"][21]
+    measured = flow_engine.measure(row["checks"], native.metrics, {}, {"has_digital": True}, tmp_path)
+    assert flow_engine.evaluate(native, measured) == expected, (result, measured)
+
+
 def test_independent_formal_decks_share_slots_and_keep_native_failure(tmp_path, monkeypatch):
     decks = [tmp_path / "first.sby", tmp_path / "second.sby"]
     config = "[options]\nmode prove\ndepth 8\n[engines]\nabc pdr\n"
