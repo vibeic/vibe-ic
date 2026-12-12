@@ -25,7 +25,7 @@ import vibeic_temp
 from flow_engine_timing import timing_summary
 from _progress_run import Stalled
 from flow_engine_evidence import (
-    acceptance_status, bound_files, diagnostic_path, diagnostic_report, diagnostic_rows, evidence_summary,
+    acceptance_status, bound_files, diagnostic_path, diagnostic_report, diagnostic_row, diagnostic_rows, evidence_summary,
     milestone_readiness, rtl_inputs,
 )
 
@@ -1211,13 +1211,17 @@ def evaluate(tool: ToolResult, measurements: list) -> str:
     return "PASS"
 
 
-def retained_step_result(path: Path) -> dict:
+def retained_step_result(path: Path, *, diagnostic=False) -> dict:
     """Read a prior verdict, leaving missing or damaged result files unmeasured."""
     try:
         result = read_json(path)
     except (OSError, ValueError):
         return {}
-    return result if isinstance(result, dict) else {}
+    if not isinstance(result, dict):
+        return {}
+    if not diagnostic and diagnostic_row(result):
+        result["status"] = acceptance_status(result)
+    return result
 
 
 def release_dependency_verdict(project: Path, row: dict, selection=None) -> tuple[str | None, str]:
@@ -1949,7 +1953,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 else:
                     earlier = [item for item in complete_selection
                                if positions[item["name"]] < positions[row["name"]]]
-                    previous = {item["name"]: retained_step_result(step_root / item["name"] / "result.json")
+                    previous = {item["name"]: retained_step_result(
+                                    step_root / item["name"] / "result.json",
+                                    diagnostic=diagnostic and item["name"] in results)
                                 for item in earlier}
                     statuses = {name: (item.get("native_result", {}).get("status", "NOT_MEASURED")
                                        if item.get("status") == "PASS_WITH_WAIVERS" or diagnostic and name in results
