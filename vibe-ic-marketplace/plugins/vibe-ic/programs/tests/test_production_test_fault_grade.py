@@ -2410,21 +2410,38 @@ def test_split_guard_counts_every_compare_the_parallel_bench_does_not_check(tmp_
         assert orphans == 2
 
 
-@pytest.mark.parametrize("case", ["pass", "violation", "no delays", "refused"])
+@pytest.mark.parametrize("case", ["pass", "violation", "no delays", "refused", "refused violation"])
 def test_parallel_capture_control_row(monkeypatch, tmp_path, case):
+    refused = case.startswith("refused")
+    violations = ["Timing violation: $setup at 5 (module units), scope=tb.dut.u"] if "violation" in case else []
     control = {"mode": "parallel_scan_load", "patterns": 2, "checks": 12, "sdf_delays_applied": 4,
                "sdf_nonzero_delays": 0 if case == "no delays" else 4, "sdf_errors": 0, "fatal": 0,
-               "timing_violation_lines": ["Timing violation: $setup at 5 (module units), scope=tb.dut.u"] if case == "violation" else []}
+               "timing_violation_lines": violations}
     monkeypatch.setattr(grader, "grade", lambda *a, **k: {
-        "status": "NOT_MEASURED" if case == "refused" else "PASS", "parallel_control": control,
+        "status": "NOT_MEASURED" if refused else "PASS", "parallel_control": control,
         "detail": "does not match every compare"})
     row, report = flow_atpg._parallel_capture_control(
         (0, "c1", "a.sdf", "typ", tmp_path / "chip.v", [], tmp_path / "p.json", tmp_path / "w", {}, {}, tmp_path,
          "nl", "chip", None))
-    expected = {"pass": "PASS", "violation": "FAIL", "no delays": "NOT_MEASURED", "refused": "NOT_MEASURED"}[case]
-    assert row["status"] == expected and report["status"] == ("NOT_MEASURED" if case == "refused" else "PASS")
-    if case == "violation":
+    expected = {"pass": "PASS", "violation": "FAIL", "no delays": "NOT_MEASURED", "refused": "NOT_MEASURED",
+                "refused violation": "FAIL"}[case]
+    assert row["status"] == expected and report["status"] == ("NOT_MEASURED" if refused else "PASS")
+    if violations:
         assert row["timing_violations"] == 1
+        assert row["timing_violation_lines"] == violations
+
+
+def test_timing_diagnostic_after_interrupted_control(tmp_path, monkeypatch):
+    import subprocess
+
+    violation = "Timing violation: setup on clk"
+    replies = iter([subprocess.CompletedProcess([], -11, "FAULT_GRADE -1 0 0 0 0 3 ", violation),
+                    subprocess.CompletedProcess([], 0, "FAULT_GRADE -1 0 0 0 0 4 0\n", "")])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: next(replies))
+    bench = {"binary": "grade_parallel.vvp", "prefix": "parallel"}
+    grader._run_vvp_span("vvp", tmp_path, (-1, -1), bench, [], [])
+    assert (tmp_path / "parallel_-1_-1.log").read_text().splitlines() == [
+        "FAULT_GRADE -1 0 0 0 0 3 ", violation, "FAULT_GRADE -1 0 0 0 0 4 0"]
 
 
 def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
@@ -2483,3 +2500,171 @@ def test_step98_sequence_runs_on_with_the_split_active(tmp_path, monkeypatch):
     assert metrics["production_test_transition_fault_free_mismatches"] == 0
     assert metrics["final_pattern_good_machine_errors"] == 0
     assert "Not replayed with timing" in result["detail"]
+
+
+def test_serial_soft_error_needs_a_compare_besides_the_hard_hit():
+    facts = {"rows": 2, "row_checks": [0, 1, 2]}
+    # The soft flag covers both walks. A prior soft compare on either walk suffices.
+    for first, last, valid in [(1, 1, False), (2, 1, True), (1, 2, True)]:
+        log = (f"FAULT_GRADE 0 1 1 1 {first} {last} {last}\n"
+               f"STIL_TIMED_REPLAY rows={last} checks={last} errors={last}\n")
+        assert grader._scan_walk(grader._GRADE_RE.findall(log), log, {"prefix": "vvp"}, facts) is valid
+
+
+@pytest.mark.parametrize("stage,damage,expected", [
+    ("parallel", "clean", "PASS"), ("parallel", "blank", "PASS"),
+    ("parallel", "retry", "FAIL"), ("parallel", "cut", "FAIL"),
+    ("parallel", "less", "NOT_MEASURED"), ("parallel", "bad-hit", "NOT_MEASURED"),
+    ("serial_whole", "early", "PASS"), ("serial_whole", "different", "PASS"),
+    ("serial_whole", "one-bit", "NOT_MEASURED"), ("serial_whole", "two-bit", "PASS"),
+    ("serial_whole", "prior-soft", "PASS"),
+    ("serial_whole", "clock", "NOT_MEASURED"), ("serial_whole", "short-hit", "NOT_MEASURED"),
+    ("serial_whole", "last-clock", "NOT_MEASURED"), ("serial_whole", "missing-end", "NOT_MEASURED"),
+    ("serial_prefix", "short-walk", "NOT_MEASURED"), ("serial_prefix", "early", "PASS"),
+    *[(part, damage, status) for part in ("serial_prefix", "serial_whole")
+      for damage, status in (("retry", "FAIL"), ("cut", "FAIL"), ("corrupt-count", "FAIL"),
+                             ("blank", "PASS"), ("less", "NOT_MEASURED"), ("short-retry", "NOT_MEASURED"),
+                             ("missing", "NOT_MEASURED"), ("stale", "NOT_MEASURED"), ("short", "NOT_MEASURED"))],
+])
+def test_serial_shift_replay(tmp_path, monkeypatch, stage, damage, expected):
+    """Use both real scan benches. Only the simulator responses are scripted."""
+    import subprocess
+    import flow_native_adapters
+
+    scan = {"controls": PAR_CONTROLS, "shift_value": 1}
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda *_: scan)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: 1)
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: CONE_LOGIC)
+    monkeypatch.setattr(grader, "transition_netlist", lambda text, *_: (text, []))
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, names, *_: dict.fromkeys(names))
+    net = tmp_path / "chip.v"
+    net.write_text(PAR_NETLIST)
+    folder = tmp_path / "transition/serial/readback"
+    folder.mkdir(parents=True)
+    program = _par_program()
+    # A masked output during load supplies two readback strobes per initialization.
+    program["cycles"][0]["pins"][-2] = _pin("so", "X", ("X", "'2ns'"))
+    (folder / "native_stil_expanded.json").write_text(json.dumps(program))
+    (folder / "stil_roundtrip.json").write_text(json.dumps(dict(model="transition", form="serial_scan_protocol")))
+    attempts, selected = [], []
+
+    def respond(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert cmd[0] == "vvp"
+        binary = Path(cmd[2])
+        work = binary.parent
+        parallel = binary.name == "grade_parallel.vvp"
+        part = "parallel" if parallel else work.name
+        tb = work / ("parallel_fault_grade_tb.v" if parallel else "production_fault_grade_tb.v")
+        end = f"{tb}:{tb.read_text().splitlines().index('$finish;') + 1}: $finish called at 1 (1ps)\n"
+        i = int(cmd[3].split("=")[1])
+        active = stage == part
+        prefix = part == "serial_prefix"
+        rows, checks = (23, 8) if prefix else (35, 12)
+        if i == -1:
+            if active:
+                attempts.append(part)
+            count = (12 if parallel else checks + 4) - int(active and damage == "less")
+            first = 0 if parallel else rows
+            line = f"FAULT_GRADE -1 0 0 0 {first} {count} 0\n"
+            if not parallel:
+                line += f"STIL_TIMED_REPLAY rows={rows+28} checks={count} errors=0\n"
+            if active and len(attempts) == 1:
+                if damage == "missing":
+                    raise FileNotFoundError
+                if damage == "stale":
+                    (work / "vvp_-1_-1.log").write_text(line + end)
+                    line = end = ""
+                if damage in ("cut", "retry", "corrupt-count"):
+                    error = "STIL_REPLAY_MISMATCH row=8 pin=4 expected=0 actual=1 time="
+                    if damage == "corrupt-count":
+                        line = error + "12\n" + line
+                    else:
+                        return subprocess.CompletedProcess(cmd, -11, error + ("12\n" if damage == "retry" else ""), "")
+                if damage in ("blank", "short-retry"):
+                    return subprocess.CompletedProcess(cmd, -11, "" if damage == "blank" else
+                                                       f"FAULT_GRADE -1 0 0 0 {rows-1} {count} ", "")
+        elif parallel:
+            # Leave just one scan input fault for serial grading.
+            line = ("FAULT_GRADE 14 0 0 0 0 12 0\n" if i == 14 else
+                    f"FAULT_GRADE {i} 1 1 0 {8 if damage == 'bad-hit' else 9} 2 1\n")
+        else:
+            selected.append((part, i))
+            assert i == 14
+            hit = int(not prefix or (active and damage == "early"))
+            first = last = (19 if prefix else 33) if hit else rows
+            if active and damage in ("early", "different"):
+                first = 15 if prefix else 25
+                if damage == "early":
+                    last, checks = first, 5 if prefix else 10
+            if active and damage in ("clock", "short-walk"):
+                first -= 1
+            if active and damage == "last-clock":
+                last += 1
+            checks -= int(active and damage == "short-hit")
+            if active and damage == "one-bit":
+                first = 25  # Two compares on the first walk, only one at the final stop.
+            if active and damage == "two-bit":
+                last, checks = 25, 10
+            soft = int(active and damage == "prior-soft")
+            errors = 2 if active and damage in ("one-bit", "two-bit", "prior-soft") else hit
+            line = f"FAULT_GRADE {i} {hit} {hit} {soft} {first} {checks} {errors}\n"
+            if not (active and damage == "missing-end"):
+                line += f"STIL_TIMED_REPLAY rows={last} checks={checks} errors={errors}\n"
+            if active and damage == "short":
+                line = ""
+        return subprocess.CompletedProcess(cmd, 0, line + end, "")
+
+    monkeypatch.setattr(grader.subprocess, "run", respond)
+    metrics, steps, _ = flow_atpg._production_test_grading(
+        tmp_path, tmp_path, state={"nl": str(net)}, config={"DESIGN_NAME": "chip"})
+    assert steps[0]["status"] == expected, steps
+    for mode in ("whole_serial", "opening_serial_plus_parallel_capture"):
+        result = dict(metrics, final_pattern_good_machine_errors=0)
+        flow_atpg._good_machine_errors(result, {"stil_timed_replay_transition_mode": mode}, [])
+        if expected == "FAIL":
+            assert result["final_pattern_good_machine_errors"] == 1
+        elif damage in ("less", "short-retry", "missing", "stale"):
+            assert "final_pattern_good_machine_errors" not in result
+    if expected != "PASS":
+        assert "production_test_transition_coverage_lower" not in metrics
+        if stage != "serial_whole":
+            assert ("serial_whole", 14) not in selected
+    else:
+        assert metrics["production_test_transition_detected"] == metrics["production_test_transition_faults"] == 42
+        assert metrics["production_test_transition_coverage_lower"] == 100
+        assert selected == [("serial_prefix", 14)] + ([] if stage == "serial_prefix" and damage == "early"
+                                                      else [("serial_whole", 14)])
+
+
+@pytest.mark.parametrize("damage,expected", [("cut", "FAIL"), ("short", "NOT_MEASURED"), ("blank", "PASS")])
+def test_scan_control_fallback_keeps_observations(tmp_path, monkeypatch, damage, expected):
+    import subprocess
+
+    net, program = tmp_path / "chip.v", tmp_path / "program.json"
+    net.write_text(PAR_NETLIST)
+    program.write_text(json.dumps(_par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1)] * 2)))
+    work = tmp_path / "grade"
+
+    def reply(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert cmd[0] == "vvp"
+        if "+CONTROL_ID=0" in cmd:
+            out = {"cut": "STIL_REPLAY_MISMATCH row=8 pin=4 expected=0 actual=1 time=",
+                   "short": "FAULT_GRADE -1 0 0 0 63 28 ", "blank": ""}[damage]
+            return subprocess.CompletedProcess(cmd, -11, out, "")
+        chunk = "+CONTROL_ID=1" in cmd
+        tb = work / ("serial_control_tb.v" if chunk else "production_fault_grade_tb.v")
+        count = 36 if chunk else 64
+        out = (f"FAULT_GRADE -1 0 0 0 118 {count} 0\nSTIL_TIMED_REPLAY rows=142 checks={count} errors=0\n"
+               f"{tb}:{tb.read_text().splitlines().index('$finish;') + 1}: $finish called at 1 (1ps)\n")
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(grader.subprocess, "run", reply)
+    report = grader.grade(net, "chip", [], program, work, logic=CONE_LOGIC, jobs=2, golden_only=True,
+                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1})
+    assert report["serial_control_fallback"]
+    assert report["status"] == expected

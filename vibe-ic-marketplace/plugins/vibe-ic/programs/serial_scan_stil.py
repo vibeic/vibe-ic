@@ -566,7 +566,7 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
 
 
 def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_tb", *,
-                pad_inputs=None, netlist_text=None, row_times_ps=None):
+                pad_inputs=None, netlist_text=None, row_times_ps=None, row_checks=None):
     """A bench that applies the native STIL cycles at the chip pins, event by event.
 
     The native events are transcribed into a table, one row per distinct event
@@ -654,6 +654,8 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
             waits.write(f"{int(step):016x}\n")
             if row_times_ps is not None:
                 row_times_ps.append(int(time * 1000))
+            if row_checks is not None:
+                row_checks.append(checks)
             rows += 1
             previous = time
         if not rows:

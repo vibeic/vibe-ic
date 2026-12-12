@@ -383,10 +383,12 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
                             right=port["right"], ranged=port["left"] is not None) for port in ports]
     times = []
+    # Index by the bench's one-past-the-event row, including both readbacks.
+    row_checks = array("I", [0]) if native.get("scan_chains") and not fresh else None
     source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
                                                  module="production_fault_grade_tb",
                                                  pad_inputs=pad_inputs, netlist_text=netlist_text,
-                                                 row_times_ps=times)
+                                                 row_times_ps=times, row_checks=row_checks)
     fresh = fresh or bool(facts.get("bridged_pads"))
     if fresh and (load0 or load1 or verify0 or verify1):
         combined = native
@@ -484,6 +486,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
     return "\n".join(lines), {"rows": r0, "times_ps": times, "pin_names": pin_names,
+                               "row_checks": None if fresh else row_checks,
                                **({"fresh_replay": True} if fresh else {}),
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
@@ -678,6 +681,11 @@ def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlis
         process = subprocess.run(command, capture_output=True, text=True)
         transcript = process.stdout + process.stderr
         (directory / f"serial_control_{index}.log").write_text(transcript)
+        if "FAULT_GRADE" in transcript or "STIL_" in transcript:
+            last = table_rows if end == rows else end
+            checks = facts["row_checks"][last] - facts["row_checks"][owned]
+            facts.setdefault("chunk_controls", []).append(
+                _scan_control(transcript, stop, checks, table_rows if end == rows else stop))
         records = _completed_vvp_records(process, (-1, -1), finish)
         if not records or any(line.startswith("Timing violation:") for line in transcript.splitlines()):
             return None
@@ -782,8 +790,21 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
     if built.returncode:
         return {**record, "why": "the parallel scan-load bench did not compile; see compile_parallel.log"}
     previous = dict(bench_run)
+    # Only the live capture windows and the unmasked unload cells compare.
+    checks, stops = 0, set()
+    counts = facts["row_checks"]
+    for pattern in plan["patterns"]:
+        _, start, end = pattern["rows"]
+        for row in range(start + 1, end + 1):
+            if counts[row] > counts[row - 1]:
+                checks += counts[row] - counts[row - 1]
+                stops.add((row, checks))
+        unload = sum(value is not None for value in pattern["expect"])
+        if unload:
+            checks += unload
+            stops.add((end, checks))
     bench_run.update(binary=binary, finish=re.compile(re.escape(finish_site) + r": \$finish called at [0-9]+ \([^()]+\)"),
-                     prefix="parallel")
+                     prefix="parallel", stops=stops, checks=checks)
     if "skipped" in bench_run:
         from flow_native_verification import skipped_conditioned_timing_checks
 
@@ -791,14 +812,19 @@ def _parallel_scan_bench(parallel_scan, native, text, top, logic, models, source
         if bench_run["skipped"]:
             record["skipped_conditioned_timing_checks"] = bench_run["skipped"]
     code, golden = run((-1, -1))
-    if timed and not keep_timing and any(line.startswith(("Timing violation:", "SDF ERROR:")) for line in
-                                 (directory / "parallel_-1_-1.log").read_text().splitlines()):
+    log = (directory / "parallel_-1_-1.log").read_text()
+    errors, incomplete = _scan_control(log, 0, checks, None)
+    if timed and not keep_timing and any(line.startswith(("Timing violation:", "SDF ERROR:"))
+                                        for line in log.splitlines()):
         bench_run.update(previous)
         return {**record, "why": "the parallel control had a native SDF error or timing violation"}
-    if code or not golden or int(golden[0][6]) or not int(golden[0][5]):
+    if code or not golden or errors or incomplete or not checks:
         bench_run.update(previous)
+        if errors or incomplete:
+            record.update(control_errors=errors, incomplete_control=incomplete)
         return {**record, "why": "the parallel scan-load fault-free run does not match every compare it makes "
-                                 f"(exit {code}, {golden[0][5] + ' checks, ' + golden[0][6] + ' mismatches' if golden else 'no record'})"}
+                                 f"(exit {code}, {golden[0][5] if golden else 'unknown'}/{checks} checks, "
+                                 f"{errors} observed mismatches)"}
     return {**record, "mode": "parallel_scan_load", "fault_free_checks": int(golden[0][5]),
             "why": "every state element is a scan cell on a traced chain, and the parallel fault-free run "
                    "matches every compare it makes; the serial program's fault-free replay proves the tester file"}
@@ -1528,6 +1554,69 @@ def _fault_range_header(transcript, span):
     return headers[0][2:]
 
 
+_WALK_RE = re.compile(r"^STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)$", re.M)
+
+
+def _scan_control(log, first, checks, end):
+    """Keep observations from every attempt, even a signal in the middle of a line."""
+    errors = log.count("STIL_REPLAY_MISMATCH")
+    incomplete = False
+    for line in log.splitlines():
+        if line.startswith("FAULT_GRADE "):
+            fields = line.split()
+            if "1" in fields[2:5]:
+                errors = max(errors, 1)
+            if len(fields) == 8 and fields[7].isdigit():
+                errors = max(errors, int(fields[7]))
+            incomplete |= line != f"FAULT_GRADE -1 0 0 0 {first} {checks} 0"
+        elif line.startswith("STIL_TIMED_REPLAY "):
+            count = re.search(r"errors=(\d+)", line)
+            if count:
+                errors = max(errors, int(count[1]))
+            incomplete |= line != f"STIL_TIMED_REPLAY rows={end} checks={checks} errors=0"
+    return errors, incomplete or (end is not None and not _WALK_RE.search(log))
+
+
+def _scan_walk(records, transcript, bench, facts):
+    """The two serial initializations can stop at different compare events."""
+    from bisect import bisect_left
+
+    counts, rows = facts["row_checks"], facts["rows"]
+
+    def stopped(row, hard):
+        return 0 < row <= rows and (counts[row] > counts[row - 1] if hard else row == rows)
+
+    for _, h0, h1, soft, first, checks, errors in records:
+        first, checks, errors = int(first), int(checks), int(errors)
+        if (h1 == "1" and not errors) or (h1 == soft == "0" and errors):
+            return False
+        if bench["prefix"] == "parallel":
+            complete = (first, checks) == (0, bench["checks"])
+            if h0 != h1 or not ((first, checks) in bench["stops"] if h0 == "1" else complete):
+                return False
+        elif not stopped(first, h0 == "1") or (h1 == "0" and checks != counts[rows]):
+            return False
+        elif soft == "1" and counts[first] == int(h0) and errors == int(h1):
+            # Neither walk could have seen a separate X/Z mismatch.
+            return False
+        elif h1 == "1":
+            # The last walk stops after the entire first hard-hit event. Earlier
+            # errors can only be soft. Its compare count identifies that event
+            # even for faults preceding the span's single end-of-walk display.
+            stop = bisect_left(counts, checks, 1, rows + 1)
+            if stop > rows or counts[stop] != checks or (soft == "0" and errors > checks - counts[stop - 1]):
+                return False
+    if bench["prefix"] == "parallel":
+        return True
+    # FAULT_GRADE gives the first walk's stop but the last walk's totals.
+    # STIL_TIMED_REPLAY is printed once per process, after its final fault.
+    ends = _WALK_RE.findall(transcript)
+    if len(ends) != 1:
+        return False
+    last, total, misses = map(int, ends[0])
+    return stopped(last, h1 == "1") and total == checks == counts[last] and misses == errors
+
+
 def _completed_vvp_records(process, span, finish):
     """Admit only a complete native transcript of this exact Icarus span."""
     if process.returncode or any(_VVP_ERROR_RE.search(text) for text in (process.stdout, process.stderr)):
@@ -1860,6 +1949,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                     skipped=parallel_skipped["warnings"] if parallel_skipped else 0):
                 return process.returncode, []
         records = _completed_vvp_records(process, span, bench["finish"])
+        if (records and span != (-1, -1) and not all_hits and facts.get("row_checks") is not None
+                and not _scan_walk(records, process.stdout, bench, facts)):
+            records = []
         if all_hits and records and span != (-1, -1):
             try:
                 _matrix_records(_hit_lines(process.stdout), records, facts["rows"], bench["prefix"], fresh=fresh)
@@ -1980,10 +2072,24 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     report["fault_free_mismatches"] = [
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
-            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz]) time=(\d+)$", log, re.M)
+            r"^STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=([01]) actual=([01xz])(?: time=(\d+))?", log, re.M)
         if int(m[1]) < facts["rows"] and int(m[2]) < len(facts["pin_names"]) and m[3] != m[4]][:200]
     report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
+    if facts.get("row_checks") is not None:
+        errors, incomplete = _scan_control(log, facts["rows"], facts["row_checks"][-1], len(facts["times_ps"]))
+        # A serial fallback can replace a missing chunk, never a reported error or short walk.
+        chunks = facts.get("chunk_controls", ())
+        errors = max(errors, sum(count for count, _ in chunks))
+        incomplete |= any(short for _, short in chunks)
+        if errors:
+            report["fault_free"]["mismatches"] = errors
+            report.update(status="FAIL", detail="The serial fault-free replay reported a mismatch.", vvp_crashes=crashes)
+            return report
+        if incomplete and golden and int(golden[0][5]):
+            report.update(status="NOT_MEASURED", detail="Incomplete fault-free serial walk.",
+                          fault_free={"exit": golden_exit}, vvp_crashes=crashes)
+            return report
     if split_checks and report["fault_free_mismatches"]:
         report.update(status="FAIL", detail="Native functional mismatch in fault-free SDF replay; no fault is graded.")
         return report
@@ -2011,6 +2117,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         bench_run = parallel_run
         del native
     report["fault_simulation"] = mode
+    if mode.get("control_errors") or mode.get("incomplete_control"):
+        errors = mode["control_errors"]
+        report.update(status="FAIL" if errors else "NOT_MEASURED", detail=mode["why"], vvp_crashes=crashes,
+                      fault_free={"mismatches": errors} if errors else {})
+        return report
     # The mode, and a serial fallback's reason, are on disk before the first fault runs.
     (directory / "fault_simulation.json").write_text(json.dumps(report["fault_simulation"], indent=1) + "\n")
     print(f"fault simulation: {report['fault_simulation']['mode']} - {report['fault_simulation']['why']}", flush=True)
@@ -2207,7 +2318,8 @@ def shift_cone(netlist_text, top, logic, native, controls, shift_value):
     return inside
 
 
-def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, **options):
+def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, *,
+                          whole_directory=None, **options):
     """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
@@ -2222,7 +2334,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     is graded. That needs the prefix re-grade to have run, and for a transition fault a delay
     shorter than every load's last shift edge to its capture (else a late shift transition could
     still be seen at the capture); otherwise every fault left counts. When the prefix is the whole
-    program, everything is graded."""
+    program, everything is graded. With whole_directory, run the original serial
+    program from time zero on just the IDs that still need a shift replay."""
     from native_stil_readback import read_expanded
 
     directory = Path(directory)
@@ -2235,6 +2348,23 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     left = sorted(ids[name] for name in remaining)
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
+
+    def replay(program, folder, targets, result):
+        try:
+            sub = grade(netlist, top, models, program, folder, fault_subset=targets, **options)
+        except (OSError, ValueError, KeyError) as exc:
+            sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+        result.update(status=sub["status"], fault_free=sub.get("fault_free"))
+        if sub["status"] != "PASS":
+            result["detail"] = sub.get("detail") or "no reason recorded"
+            report.update(status=sub["status"], detail=result["detail"], fault_free=sub.get("fault_free"))
+            return
+        hits = set(sub["classes"]["detected"]) & remaining
+        gained.update(hits)
+        result["detected"] = len(hits)
+        report.setdefault("first_detection_time_ps", {}).update(
+            {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in hits})
+
     if left:
         try:
             if parallel_scan is None:
@@ -2265,21 +2395,13 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
             targets = left if cone is None or whole else [
                 fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
             record["regraded"] = len(targets)
-            sub = (grade(netlist, top, models, prefix, directory, fault_subset=targets, **options) if targets else
-                   {"status": "PASS", "classes": {"detected": []}})
+            if targets:
+                replay(prefix, directory, targets, record)
+            else:
+                record["status"] = "PASS"
         except (OSError, ValueError, KeyError) as exc:
-            sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
-        record["status"] = sub.get("status")
-        if sub.get("status") == "PASS":
-            gained = set(sub["classes"]["detected"]) & remaining
-            record.update(detected=len(gained), fault_free=sub.get("fault_free"))
-            report.setdefault("first_detection_time_ps", {}).update(
-                {name: time for name, time in sub.get("first_detection_time_ps", {}).items() if name in gained})
-        else:
-            record["detail"] = sub.get("detail") or "no reason recorded"
-    for name in ("undetected", "possibly_detected"):
-        classes[name] = [fault for fault in classes[name] if fault not in gained]
-    classes["detected"] = classes["detected"] + sorted(gained)
+            record.update(status="NOT_MEASURED", detail=f"{type(exc).__name__}: {exc}")
+            report.update(status=record["status"], detail=record["detail"])
     rest = sorted(remaining - gained)
     if not rest:
         not_graded = []
@@ -2289,11 +2411,21 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
         not_graded, why = [], "the prefix is the whole serial program (one capture)"
     else:
         not_graded = [fault for fault in rest if cone is None or cone(fault.rsplit(" ", 1)[0])]
+        if not_graded and whole_directory is not None:
+            full = report["serial_whole_regrade"] = {"faults": len(not_graded), "detected": 0}
+            replay(expanded, whole_directory, sorted(ids[name] for name in not_graded), full)
+            if full["status"] == "PASS":
+                not_graded = []
+    for name in ("undetected", "possibly_detected"):
+        classes[name] = [fault for fault in classes[name] if fault not in gained]
+    classes["detected"] = classes["detected"] + sorted(gained)
     record.update(whole_program=whole, not_graded_why=why)
     report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
                   undetected=len(classes["undetected"]), serial_prefix_regrade=record,
                   not_graded_on_serial_program=len(not_graded), not_graded_faults=not_graded)
-    if report.get("fault_coverage_pct") is not None:
+    if report.get("status") in ("FAIL", "NOT_MEASURED"):
+        report["fault_coverage_pct"] = None
+    elif report.get("fault_coverage_pct") is not None:
         report["fault_coverage_pct"] = 100.0 * report["detected"] / report["faults"]
     return report
 
@@ -2310,14 +2442,22 @@ def _unscreened_spans(first, last, skipped):
 
 def _run_vvp_span(vvp, directory, span, bench, plusargs, crashes):
     first, last = span
+    previous = ""
     for attempt in (1, 2):
         process = subprocess.run([vvp, "-n", str(bench["binary"]), *plusargs[:1], f"+FIRST={first}",
                                   f"+LAST={last}", *plusargs[1:]], capture_output=True, text=True)
-        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        # A signal can cut stdout mid-line before a timing diagnostic on stderr.
+        log = previous + process.stdout
+        if first == -1 and process.stderr and log and not log.endswith("\n"):
+            log += "\n"
+        log += process.stderr
+        (directory / f"{bench['prefix']}_{first}_{last}.log").write_text(log)
         if process.returncode >= 0:
             break
         # Retry the same span once after a signal.
         crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
+        if first == -1 and log:
+            previous = log.rstrip("\n") + "\n"
     return process
 
 
