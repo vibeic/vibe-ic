@@ -199,3 +199,29 @@ def test_crosscheck_classifies_with_the_sta_answers(tmp_path, monkeypatch):
     assert synchronous["explained"] == ["bad"]
     row = synchronous["report"]["synchronisers"][0]
     assert row["status"] == "NOT_MEASURED"  # no Liberty here: never a defaulted tau
+
+
+def test_crosscheck_prefers_the_current_flow_sta_folder(tmp_path, monkeypatch):
+    import subprocess
+    import librelane_contract
+    from flow_native_adapters import Commands
+
+    current = tmp_path / "steps/post_route_timing_repair/openroad_stapostpnr"
+    older = tmp_path / "runs/earlier_sta"
+    for folder, corner in ((current, "current"), (older, "earlier")):
+        corner_dir = folder / corner
+        corner_dir.mkdir(parents=True)
+        (folder / "config.json").write_text(json.dumps({
+            "meta": {"step": "OpenROAD.STAPostPNR"}, "STA_CORNERS": [corner]}))
+        (folder / "state_out.json").write_text(json.dumps({
+            "metrics": {f"timing__setup__ws__corner:{corner}": 1.0}}))
+        (corner_dir / "sta.log").write_text("native timing report\n")
+
+    monkeypatch.setattr(librelane_contract, "post_pnr_timing_inputs", lambda *a: {
+        "liberties": [], "sta_netlist": "n.v", "sdc": "s.sdc", "spef": "s.spef"})
+    monkeypatch.setattr(Commands, "run", lambda self, argv:
+                        subprocess.CompletedProcess(argv, 0, "VIBEIC_UNIT 1e-9\n", ""))
+    result = cdc_signoff.run(tmp_path, tmp_path, {}, [], {"DESIGN_NAME": "unit"},
+                             Commands(tmp_path))
+    assert result["status"] == "MEASURED"
+    assert result["report"]["corner"] == "current"
