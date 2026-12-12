@@ -5,7 +5,7 @@ from typing import Optional
 
 from librelane.config import Variable
 from librelane.state import DesignFormat
-from librelane.steps import Step
+from librelane.steps import Step, StepException
 from librelane.steps.openroad import (
     RCX, DetailedRouting, FillInsertion, GlobalRouting, ResizerStep,
 )
@@ -90,7 +90,10 @@ class PostRouteSizing(ResizerStep):
         env["VIBEIC_PRR_CHANGE_METRIC"] = self.change_metric
         env["VIBEIC_PRR_DESIGN_RULES_ONLY"] = str(int(self.design_rules_only))
         views, metrics = super().run(state_in, env=env, **kwargs)
-        if metrics.get(self.change_metric) == 0:
+        changed = metrics.get(self.change_metric)
+        if self.design_rules_only and (type(changed) is not int or changed not in (0, 1)):
+            raise StepException(f"NOT_MEASURED: {self.id} did not report a valid {self.change_metric}")
+        if changed == 0:
             # Keep the input's fillers, wires and extracted parasitics together.
             return {}, {self.change_metric: 0}
         return views, metrics
