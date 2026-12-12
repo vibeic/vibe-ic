@@ -82,6 +82,7 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("shape", ["pdk_blackbox_only", "empty_pad"])
 def test_final_atpg_refuses_blackboxed_pad_models(tmp_path, monkeypatch, shape):
+    import os
     import shutil
     import flow_atpg
 
@@ -89,8 +90,9 @@ def test_final_atpg_refuses_blackboxed_pad_models(tmp_path, monkeypatch, shape):
     model_dir.mkdir()
     pad = model_dir / "pad.v"
     if shape == "pdk_blackbox_only":
-        candidates = list(Path("/nix/store").glob(
-            "*-vibeic-pdks-*/gf180mcuD/libs.ref/gf180mcu_fd_io/verilog/gf180mcu_fd_io__blackbox_pp.v"))
+        root = os.environ.get("PDK_ROOT")
+        candidates = list(Path(root).glob(
+            "gf180mcuD/libs.ref/gf180mcu_fd_io/verilog/gf180mcu_fd_io__blackbox_pp.v")) if root else []
         assert candidates, "native stock GF180 PDK required"
         shutil.copyfile(candidates[0], pad)
     else:
