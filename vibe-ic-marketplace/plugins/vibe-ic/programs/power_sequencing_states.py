@@ -190,7 +190,8 @@ def analyse(l9, l21, tables=None, project=None):
                 + ", ".join([*undeclared, *(name + " (no declared supply pin)" for name in unpowered)])}
     undirected = sorted(f"{cell['name']}.{pin}" for cell in cells if cell["kind"] == "instance"
                         for pin, net in cell["connections"].items()
-                        if net not in supplies and net not in grounds and pin not in cell["directions"])
+                        if net not in supplies and net not in grounds
+                        and cell["directions"].get(pin) not in {"input", "output", "inout"})
     if undirected:
         return {"status": "NOT_MEASURED", "reason": "signal pin without a declared L9 direction: " + ", ".join(undirected)}
     derived = _derived(cells, supplies)

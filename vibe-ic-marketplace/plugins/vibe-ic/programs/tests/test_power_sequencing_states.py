@@ -180,6 +180,24 @@ def test_row_refuses_supply_states_without_connected_instances(tmp_path):
     assert "no connected instances or pads" in native.detail
 
 
+@pytest.mark.parametrize("port, expected, count", [
+    pytest.param({}, "NOT_MEASURED", None, id="missing"),
+    pytest.param({"direction": None}, "NOT_MEASURED", None, id="null"),
+    pytest.param({"direction": ""}, "NOT_MEASURED", None, id="empty"),
+    pytest.param({"direction": "outp"}, "NOT_MEASURED", None, id="truncated"),
+    pytest.param({"direction": "output"}, "FAIL", 1, id="drives-off-domain"),
+])
+def test_row_requires_a_direction_for_a_named_signal_pin(tmp_path, port, expected, count):
+    l9 = {"instances": [_blk("p", "s1", [{"name": "y", **port}], {"y": "n"}),
+                        _blk("q", "s2", [{"name": "a", "direction": "input"}], {"a": "n"})]}
+    l21 = {**DOMAINS, "power_sequence": {"power_up_order": ["s1", "s2"], "power_down_order": ["s2", "s1"]}}
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
+    if count is None:
+        assert "p.y" in native.detail
+
+
 def test_row_fails_on_unprotected_crossings(tmp_path):
     native, status = _row_result(tmp_path, *adc_like())
     assert native.metrics["illegal_power_states"] == 2
