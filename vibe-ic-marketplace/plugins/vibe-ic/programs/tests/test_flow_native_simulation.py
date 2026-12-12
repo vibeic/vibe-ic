@@ -399,14 +399,17 @@ def test_cocotb_gls_drives_declared_inputs_through_native_interconnect(tmp_path,
         chip_top = "retained_chip" if chip == "retained" else top
         (preparation / "config.json").write_text(json.dumps({
             "DESIGN_NAME": chip_top, "VERILOG_FILES": [str(rtl)]}))
-        (preparation / "preparation.json").write_text(json.dumps({
+        prepared = {
             "pads": {
                 "clock_input": {"core_pin": "Y", "terminal": "PAD"},
                 "data_input": {"core_pin": "Y", "terminal": "PAD"},
                 "result_output": {"core_pin": "A", "terminal": "PAD"}},
             "ports": [{"name": name, "width": 1, "direction": direction}
                       for name, direction in [("clk", "input"), ("data", "input"),
-                                              ("io", "inout"), ("result", "output")]]}))
+                                              ("io", "inout"), ("result", "output")]]}
+        if chip is True:
+            prepared["port_map"] = {"clk": "pad_clk", "data": "pad_data", "io": "pad_io", "result": "pad_result"}
+        (preparation / "preparation.json").write_text(json.dumps(prepared))
         (preparation / "wrapper.v").write_text(f"module {chip_top}({header});\n" + directions + body
             + "core_unit u_core(.clk(clock_net),.data(data_net),.io(pad_io),.result(result_net));\n"
             "endmodule\n")
