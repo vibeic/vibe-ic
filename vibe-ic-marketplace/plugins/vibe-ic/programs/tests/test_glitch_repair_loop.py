@@ -458,6 +458,89 @@ def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
 
 
+@pytest.fixture
+def sharded_repair(tmp_path, monkeypatch):
+    pytest.importorskip("librelane")
+    from librelane.common import TclUtils
+    from librelane_plugins.librelane_plugin_vibeic import glitch_repair
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path / "shards"))
+    ranks = {"z": 2, r"a\[1\]": 1}
+    edits = [{"method": "buffer", "victim": n, "target": n, "attempt": 1} for n in ranks]
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": ranks, "edits": edits})
+    producer = tmp_path / "steps" / loop.PRODUCER
+    route = {"odb": "route.odb"}
+    loop._write(tmp_path / "steps/routing_and_cell_filler/state_out.json", route)
+    loop._write(producer / "vibeic_rcxbeforerepair/state_in.json", route)
+    loop._write(producer / "result.json", {"name": loop.PRODUCER, "status": "PASS", "tool_exit_code": 0})
+    loop._write(producer / "state_out.json", {"odb": "repaired.odb", "metrics": {
+        loop.CHANGED: 1, loop.EDIT_ERRORS: 0, "vibeic__glitch_repair__fallback_edits": 2}})
+    env = producer / "vibeic_glitchvictimrepair/_env.tcl"
+    env.parent.mkdir()
+    env.write_text("".join(f"set ::env({k}) {TclUtils.escape(v)}\n"
+                           for k, v in glitch_repair.tcl_inputs(ranks, edits).items()))
+    return ranks, edits
+
+
+def recheck(project, rows):
+    loop.begin(project, [loop.CHECK])
+    return loop.request_for_reentry(project, rows, [loop.CHECK])
+
+
+def test_sharded_repair_retries_from_the_native_input_even_after_incomplete_cases(tmp_path, sharded_repair):
+    ranks, edits = sharded_repair
+    expected = {"victims": {**ranks, "b": 1}, "edits": edits}
+    for _ in range(2):
+        rows = results(tmp_path, [])
+        with_guard_band(tmp_path, ["b", "b"])
+        assert recheck(tmp_path, rows) and request(tmp_path) == expected
+        assert not recheck(tmp_path, results(tmp_path, [], unresolved={"deck_incomplete": 2}))
+        assert not (tmp_path / loop.REQUEST_REL).exists()
+    for _ in range(2):
+        assert recheck(tmp_path, results(tmp_path, [("b", 1.5)])) and request(tmp_path) == expected
+    assert recheck(tmp_path, results(tmp_path, [("z", 1.5)]))
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {"victims": {**ranks, "z": 3}, "edits": edits}
+
+
+def test_sharded_repair_does_not_advance_unexecuted_work(tmp_path, sharded_repair):
+    ranks, edits = sharded_repair
+    rows = results(tmp_path, [("b", 1.5)])
+    assert loop.after_check(tmp_path, rows, ROWS)
+    assert recheck(tmp_path, rows)
+    Path(rows[loop.CHECK]["reports"][-1]).write_text('{"corners":')
+    assert not recheck(tmp_path, rows)
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {"victims": {**ranks, "b": 1}, "edits": edits}
+
+
+def test_routing_alone_ends_the_repair_even_if_it_publishes_identical_state(tmp_path, sharded_repair):
+    prior = {p: p.read_bytes() for p in (tmp_path / "steps").rglob("*") if p.is_file()}
+    assert not recheck(tmp_path, results(tmp_path, [], unresolved={"deck_incomplete": 1}))
+    loop.begin(tmp_path, ["routing_and_cell_filler"])
+    for _ in range(2):
+        assert recheck(tmp_path, results(tmp_path, [("b", 1.5)]))
+        assert request(tmp_path) == {"victims": {"b": 1}}
+    assert all(path.read_bytes() == original for path, original in prior.items())
+
+
+@pytest.mark.parametrize("change", ["pending", "missing", "other", "damaged"])
+def test_sharded_repair_needs_the_consumed_lists_on_the_same_route(tmp_path, sharded_repair, change):
+    producer = tmp_path / "steps" / loop.PRODUCER
+    if change == "pending":
+        saved = request(tmp_path)
+        saved["edits"][0]["attempt"] = 2
+        loop._write(tmp_path / loop.REQUEST_REL, saved)
+    elif change == "missing":
+        (producer / "vibeic_glitchvictimrepair/_env.tcl").unlink()
+    elif change == "other":
+        loop._write(tmp_path / "steps/routing_and_cell_filler/state_out.json", {"odb": "other.odb"})
+    else:
+        loop._write(producer / "state_out.json", {"metrics": None})
+    for _ in range(2):
+        assert recheck(tmp_path, results(tmp_path, [("b", 1.5)]))
+        assert request(tmp_path) == {"victims": {"b": 1}}
+
+
 def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
     clean = results(tmp_path, [])
     assert loop.request_for_reentry(tmp_path, {loop.CHECK: clean[loop.CHECK]}, [loop.CHECK]) is False
