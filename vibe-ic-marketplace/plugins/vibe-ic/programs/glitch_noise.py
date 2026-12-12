@@ -4575,11 +4575,14 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     directory = Path(directory)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
     if prepared_view is None:
-        prepared_view = (directory, *spice_views(libs, cell_sources, tech_dir, power, ground, directory))
-    if prepared_view[0] is None:
+        cwd = directory
+        cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
+    elif prepared_view[0] is None:
         raise RuntimeError(prepared_view[1])
-    cwd, cells_path, models_path, ports = prepared_view
-    samples = choose_samples(cases, spef, libs, count, ports)
+    else:
+        cwd, cells_path, models_path, ports = prepared_view
+    # An incomplete shard view must not drop or replace a required sample.
+    samples = choose_samples(cases, spef, libs, count, ports if prepared_view is None else None)
     chosen = {id(c) for c, _ in samples}
     for net in extra:
         for case in cases:
@@ -4589,6 +4592,10 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
 
     def deck(indexed):
         index, (case, _) = indexed
+        if prepared_view is not None:
+            gap = deck_gap(case, spef, libs, ports or {})
+            if gap:
+                return {"error": gap, "reason": "no_deck"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              directory / f"deck_{index:02d}", run, cwd, slews)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:

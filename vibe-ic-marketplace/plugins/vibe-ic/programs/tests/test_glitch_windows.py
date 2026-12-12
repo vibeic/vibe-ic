@@ -843,22 +843,36 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
     assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
 
 
-def test_shard_spot_check_uses_full_prepared_view_after_source_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ports", [{"inv": ["A", "Y"], "buf": ["A", "Y"]}, {}, {"other": ["A", "Y"]},
+                                   {"buf": ["A", "Y"]}], ids=["full", "empty", "unrelated", "partial"])
+def test_shard_spot_check_uses_full_prepared_view_after_source_cleanup(tmp_path, monkeypatch, ports):
     place = tmp_path / "prepared"
     place.mkdir()
-    view = place, place / "cells.sp", place / "models.sp", {"inv": ["A", "Y"]}
-    case = dict(_case(["a"]), driver="inv", peak_v=0.1, bound_v=0.2, wire_ohm=20)
+    view = place, place / "cells.sp", place / "models.sp", ports
+    spef = _spef("a")
+    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000.0}, "sinks": [{"cell": "INV"}]}
+    spef["nets"]["w"] = {"driver": {"declared_ohm": 500.0}, "sinks": [{"cell": "BUF"}]}
+    libs = [{"cells": {"INV": {}, "BUF": {}}}]
+    case = dict(_case(["a"]), reason="bound", driver="inv", peak_v=0.1, bound_v=0.2, margin_v=1.0, wire_ohm=20)
     case["receivers"][0]["bound_v"] = 0.2
-    monkeypatch.setattr(glitch, "choose_samples", lambda cases, *args: [(cases[0], "bound")])
+    # A missing INV must not replace the worst victim with the next available one.
+    other = dict(case, net="w", bound_v=0.1, wire_ohm=10, holding_ohm=500,
+                 receivers=[dict(case["receivers"][0], cell="BUF", bound_v=0.1)])
 
     def simulate(victim, spef, libs, cells, models, power, ground, ports, folder, run, cwd, slews):
+        assert "inv" in ports
         assert (cwd, cells, models, ports) == view
         assert folder.parent == tmp_path / "spot"
         return {"receivers_v": {"u_r/A": 0.3}}
 
     monkeypatch.setattr(glitch, "simulate_case", simulate)
-    report = glitch.correlate({}, [case], [], ["gone.sp"], tmp_path, "VDD", "VSS", tmp_path / "spot",
-                              None, prepared_view=view)
+    report = glitch.correlate(spef, [case, other], libs, ["gone.sp"], tmp_path, "VDD", "VSS", tmp_path / "spot",
+                              None, count=1, prepared_view=view)
+    assert [row["net"] for row in report["rows"]] == ["v"]
+    if "inv" not in ports:
+        assert (report["decks"], report["simulated"], report["not_measured"]) == (1, 0, 1)
+        assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 1})
+        return
     assert report["simulated"] == report["bound_violations"] == 1
     assert glitch.contradicted_nets([], report) == {"v"}
 
