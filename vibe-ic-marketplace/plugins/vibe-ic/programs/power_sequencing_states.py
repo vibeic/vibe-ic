@@ -147,19 +147,39 @@ def _netlist_pins(path, master):
         text = Path(path).read_text(errors="ignore")
     except OSError:
         return None
-    ports, used, inside, elements = None, set(), False, 0
-    for line in re.split(r"\n(?![ \t]*\+)", text):
-        if inside and re.match(r"\s*[dD]", line):
-            # Dname anode cathode model ... Only the two terminals conduct.
-            # Drop comments before joining a terminal on a continuation line.
-            line = re.sub(r"(?<!\S)\$.*|;.*|//.*", "", line)
-            line = re.sub(r"\n[ \t]*\+|[(),]", " ", line)
-            fields = re.sub(r"\s+=", "=", line).split()
-            if len(fields) < 4 or any("=" in field for field in fields[1:4]):
-                return None
-            words = fields[:3]
+    cards = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if cards and cards[-1].startswith(("D", "d")):
+            # ngspice treats a trailing double backslash as a leading + on
+            # the next line. A + can also follow blank or comment lines.
+            if cards[-1].endswith("\\\\"):
+                cards[-1] = cards[-1][:-2] + "\n+" + raw.rstrip()
+                continue
+            if not line or line.startswith(("*", "$", "#", "//")):
+                continue
+        if cards and line.startswith("+"):
+            cards[-1] += "\n" + line
         else:
-            words = re.sub(r"\n[ \t]*\+", " ", line).split()
+            cards.append(line)
+    ports, used, inside, elements = None, set(), False, 0
+    for line in cards:
+        if inside and line.startswith(("D", "d")):
+            # Strip physical-line comments before joining the diode terminals.
+            line = re.sub(r"(?<=[ \t,])\$.*|;.*|//.*", "", line)
+            line = re.sub(r"\n\+|[()]|(?<=\s),(?=\s)", " ", line)
+            # Dname anode cathode model. A comma can separate the nodes,
+            # but the model must start a new word and is never a node.
+            words = re.split(r"[\s,]+", re.sub(r"\s+=", "=", line), maxsplit=2)
+            tail = words.pop().split()
+            if len(words) != 2 or len(tail) < 2 or line.rstrip().endswith("\\"):
+                return None
+            words.append(tail[0].rstrip(","))
+            model = tail[1]
+            if model == "+" or any("=" in f or "," in f or f in ("*", "#", "$") for f in (*words[1:], model)):
+                return None
+        else:
+            words = line.replace("\n+", " ").split()
         if not words or words[0].startswith("*"):
             continue
         head = words[0].lower()
