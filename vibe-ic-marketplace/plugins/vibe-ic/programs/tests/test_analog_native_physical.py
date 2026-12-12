@@ -1199,6 +1199,56 @@ def test_a15_scores_source_outputs_not_supply_load_conditions(
         assert "psrr" in result["metrics"]["corners"][0]["source_coverage"]["missing"]
 
 
+@pytest.mark.parametrize("published", [False, True])
+def test_post_layout_statistics_uses_only_the_published_performance_deck(
+        project, monkeypatch, published):
+    import analog_mc_yield_run as mc
+    import flow_native_analog as adapter
+    from flow_engine import write_json
+    from flow_native_adapters import Commands
+
+    _post_statistics_inputs(project)
+    _, work = physical._paths(project, "unit")
+    prior = json.loads((work / "A14.json").read_text())
+    corner = prior["metrics"]["corners"][0]
+    corner["style"] = "published"
+    prior["status"] = "PASS"
+    reports = [project / "reports/native/measurement/analog_results.json",
+               Path(corner["post_testbench"]), Path(corner["post_netlist"])]
+    if published:
+        write_json(reports[0], {"blocks": [{"step": "A14", "block": "unit",
+                    **prior, "outputs": [str(path) for path in reports[1:]]}]})
+        write_json(project / "steps/analog_post_layout_performance/result.json",
+                   {"status": "PASS", "reports": [str(path) for path in reports]})
+    write_json(project / "phase1/generated_docs/L5_ADI_SPEC.json",
+               {"analog_blocks": [{"name": "unit"}]})
+    write_json(project / "input/analog_flow.json",
+               {"steps": {"A15": {"samples": 2}}})
+    calls = []
+
+    def mc_run(study, name, container, pdk, n):
+        calls.append(study.name)
+        return {"verdict": "FAIL" if study.name != "published" else "PASS", "mc_runs": n,
+                "spec_yield": {"vout": {"runs_scored": n, "yield_pct": 100.0}}}
+
+    monkeypatch.setattr(mc, "run_block", mc_run)
+
+    def run_step(step, project, block, options, _run):
+        def native(_program, argv, *, outputs):
+            code = physical.main(argv)
+            commands.records.append({"exit_code": code, "log": outputs[0]})
+            return {"returncode": code}
+        return original_run_step(step, project, block, options, native)
+
+    original_run_step = physical.run_step
+    monkeypatch.setattr(physical, "run_step", run_step)
+    directory = project / "steps/analog_post_layout_statistics"
+    commands = Commands(directory)
+    result = adapter.execute(project, directory, {"step": "analog_post_layout_statistics"},
+                             commands, config={"PDK": "sky130A"})
+    assert result["native_steps"][-1]["status"] == ("PASS" if published else "NOT_MEASURED")
+    assert calls == (["published"] if published else [])
+
 def test_a16_mission_without_declared_limits_does_not_launch(project, monkeypatch):
     import analog_real_corner_sweep as ars
     import _designs_root as dr

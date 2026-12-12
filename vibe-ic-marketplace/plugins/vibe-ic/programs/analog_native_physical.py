@@ -133,9 +133,8 @@ def _native_call(operation: str, step: str, project: Path, name: str,
             "--container", str(options.get("container") or ""),
             "--pdk", str(options.get("pdk") or ""),
             "--image", str(options.get("image") or "")]
-    if operation == "resim":
-        # The retained PRE record includes native metrics and executions and can
-        # exceed the operating system's limit for a single command argument.
+    if operation == "resim" or "_current_postlayout" in settings:
+        # Upstream measurement records can exceed the single-argument limit.
         settings_path = report.with_suffix(".settings.json")
         _write(settings_path, settings)
         try:
@@ -180,6 +179,8 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         # required. Keep unknown flags conservative, and still evaluate any
         # supplied evidence even when its analysis was not requested.
         cfg["_features"] = dict(options.get("features") or {})
+    if step_id == "A15" and "current_postlayout" in options:
+        cfg["_current_postlayout"] = options["current_postlayout"].get(name, {}).get("metrics", {})
     if step_id == "A15" and options.get("post_mc_samples") is not None:
         samples = options["post_mc_samples"]
         # A spread or yield over one sample is not a statistic.
@@ -1097,8 +1098,11 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
     import shutil
 
     bdir, work = _paths(project, name)
-    prior = _read(work / "A14.json")
-    corners = (prior.get("metrics") or {}).get("corners") or []
+    if "_current_postlayout" in cfg:
+        prior = cfg["_current_postlayout"]
+    else:
+        prior = _read(work / "A14.json").get("metrics")
+    corners = (prior or {}).get("corners") or []
     n = cfg.get("samples")
     if not isinstance(n, int) or isinstance(n, bool) or n < 2:
         return _result("NOT_MEASURED", "post-layout statistics requires a declared sample count of at least two "
