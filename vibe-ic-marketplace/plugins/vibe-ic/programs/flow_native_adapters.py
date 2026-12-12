@@ -1454,10 +1454,10 @@ def formal(project, directory, tool, commands):
                 status = row["status"] = "NOT_MEASURED"
                 row["detail"] = "The native proof model does not retain the selected parameter values."
                 evidence.scope.append(row["detail"])
+            if status == "PASS" and assertions == 0:
+                status = row["status"] = "NOT_MEASURED"
+                row["detail"] = "The native proof model contains no assertions."
             if mode == "prove":
-                if status == "PASS" and assertions == 0:
-                    status = row["status"] = "NOT_MEASURED"
-                    row["detail"] = "The native proof model contains no assertions."
                 evidence.statuses.append(status)
         elif mode == "cover":
             if status == "FAIL":
