@@ -87,11 +87,8 @@ def _sha(path: Path) -> str:
 def _yosys_check_errors(report, resolved: dict) -> int:
     """Use the native warning-block rules, including configured exclusions.
 
-    Source: vibeic/librelane 50567b0576db59ebfe26e5a22bec56f2486f8292,
-    librelane/steps/pyosys.py::_parse_yosys_check (source SHA256
-    e125208701d12371f54879cb350f480cd7dd3acfcc077375700a93b3190dae73).
-    Only native debug/verbose logging is omitted; parsing needs no installed
-    LibreLane package or a container launch in a retained-evidence reader.
+    Match LibreLane's driver cell types in retained CHECK output, including
+    configured tri-state cells. Signal and source names do not identify types.
     """
     errors, current_warning = 0, None
     for line in report:
@@ -103,7 +100,7 @@ def _yosys_check_errors(report, resolved: dict) -> int:
             if resolved["SYNTH_ELABORATE_ONLY"] and "but has no driver" in last_warning:
                 continue
             if resolved["SYNTH_CHECKS_ALLOW_TRISTATE"] and (
-                    "tribuf" in last_warning or any(
+                    "$tribuf" in cells or any(
                         fnmatch.fnmatch(cell, pattern) for cell in cells
                         for pattern in (resolved["TRISTATE_CELLS"] or []))):
                 continue
