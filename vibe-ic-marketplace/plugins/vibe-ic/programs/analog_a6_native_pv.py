@@ -368,6 +368,7 @@ def _klayout_drc_runner(deck: str, gds: str, block: str, container: str,
     violations = _count_lyrdb_items(text)
     passes = {str(deck): _auth.lyrdb_text_rules(text)}
     extra_meta: List[Dict[str, Any]] = []
+    incomplete = None
     threads = max(1, min(8, os.cpu_count() or 1))
     antenna_decks = _auth.antenna_decks(Path(deck).parent) if antenna else []
     for ex in [*_auth.extra_runsets(Path(deck).parent),
@@ -380,12 +381,14 @@ def _klayout_drc_runner(deck: str, gds: str, block: str, container: str,
         etext = rpt.read_text(errors="replace") if rpt.is_file() else ""
         erules = _auth.lyrdb_text_rules(etext)
         if erc != 0 or not erules["graded"]:
-            return None, {"reason": (
-                f"{_auth.EXTRA_RUNSET_GRADED_NOTHING}: the extra runset "
-                f"{ex.name} graded {len(erules['graded'])} rule(s) at "
-                f"rc={erc} — present but silent is NOT_MEASURED, never "
-                f"clean"), "method": "klayout_runset", "rc": erc,
-                "tail": etail}
+            incomplete = (f"{_auth.EXTRA_RUNSET_GRADED_NOTHING}: {ex.name} graded "
+                          f"{len(erules['graded'])} rule(s) at rc={erc}")
+            if not violations:
+                return None, {"reason": incomplete, "method": "klayout_runset",
+                              "rc": erc, "tail": etail}
+            # The extra runset is unmeasured. A completed deck has already
+            # established a violation against the unchanged zero limit.
+            break
         rec: Dict[str, Any] = {"runset": ex.name,
                                "report": rpt.name,
                                "rules_graded": len(erules["graded"]),
@@ -414,6 +417,8 @@ def _klayout_drc_runner(deck: str, gds: str, block: str, container: str,
                             or graded}
     if extra_meta:
         meta["extra_runsets"] = extra_meta
+    if incomplete:
+        meta["reason"] = incomplete
     meta["authoritative"] = authoritative
     if antenna:
         meta["antenna_deck"] = _auth.antenna_record(antenna_decks)
@@ -779,6 +784,8 @@ def _write_drc_report(bdir: Path, block: str, violations: int,
           if meta.get("layout_path") else []),
         "",
     ]
+    if meta.get("reason"):
+        lines[-1:] = [f"runset_detail: {meta['reason']}", ""]
     # WHICH ENGINE GRADED WHICH RULE. The count above is now two engines'
     # and a reader must be able to take it apart: the sign-off deck's own
     # number, and the rules it does not grade at all, graded by the engine
