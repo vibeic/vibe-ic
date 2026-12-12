@@ -1731,3 +1731,25 @@ def test_release_dependency_with_unreadable_prior_step_is_unmeasured(tmp_path):
     status, detail = engine.release_dependency_verdict(tmp_path, release, {aggregation["name"]})
     assert status == "NOT_MEASURED"
     assert aggregation["title"] in detail
+
+
+@pytest.mark.parametrize("status, diagnostic, expected", [
+    ("PASS", True, "NOT_MEASURED"),
+    ("PASS_WITH_WAIVERS", True, "NOT_MEASURED"),
+    ("FAIL", True, "FAIL"),
+    ("PASS", False, "PASS"),
+])
+def test_late_signoff_does_not_accept_retained_diagnostics(tmp_path, status, diagnostic, expected):
+    table = engine.read_json(engine.TABLE)["steps"]
+    aggregate, adoption, release = table[104], table[105], table[108]
+    path = tmp_path / "steps/physical/result.json"
+    engine.write_json(path, {"status": status, **({"evidence_class": "diagnostic"} if diagnostic else {})})
+    result = execute(tmp_path, [command_row("physical"), aggregate, adoption], from_name=aggregate["name"])
+    assert [row["status"] for row in result["steps"]] == [
+        "PASS" if expected == "PASS" else "FAIL"
+    ] * 2
+    assert engine.read_json(path.parent.parent / aggregate["name"] / "aggregate.json") == {"physical": expected}
+
+    engine.write_json(tmp_path / "steps" / adoption["name"] / "result.json", engine.read_json(path))
+    verdict, _ = engine.release_dependency_verdict(tmp_path, release, {adoption["name"]})
+    assert verdict == (None if expected == "PASS" else expected)
