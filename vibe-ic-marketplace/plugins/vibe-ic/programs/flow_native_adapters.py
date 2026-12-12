@@ -1159,7 +1159,7 @@ def _single_slot_sby(config):
 
 def formal(project, directory, tool, commands):
     from formal_property_run import (
-        _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read, resolve_include_headers,
+        _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read,
     )
     from formal_harness_gen import _resolve_top
 
@@ -1344,7 +1344,8 @@ def formal(project, directory, tool, commands):
         if completed is None:
             return None
         config = output / "config.sby"
-        if frontend_aborted_the_read(completed.stdout + completed.stderr) and config.is_file():
+        if config.is_file() and frontend_aborted_the_read(
+                completed.stdout + completed.stderr, can_stage_includes=True):
             body = config.read_text()
             original_body = body
             reads = list(re.finditer(r"(?m)^read_verilog[ \t]+-formal[ \t]+-sv[ \t]+([^\n]+)", body))
@@ -1352,18 +1353,28 @@ def formal(project, directory, tool, commands):
             read_error = ""
             if len(reads) == 1:
                 arguments = shlex.split(reads[0][1])
-                sources = [output / "src" / path for path in arguments
-                           if (output / "src" / path).is_file()]
-                supplied = staged_rtl_sources(project)
-                for header in resolve_include_headers(sources, [output / "src", source.parent,
-                        *(path.parent for path in sources), *(path.parent for path in supplied)]):
-                    destination = output / "src" / header.name
-                    if not destination.exists():
-                        shutil.copyfile(header, destination)
-                        evidence.reports.append(destination)
                 argv = ["sv2v", "--exclude=Assert", "--exclude=SeverityTask",
                         "-DFORMAL", "-DYOSYS", "-I.", *arguments]
                 converted = commands.run(argv, cwd=output / "src")
+                # Let sv2v select the active branch. Only a direct miss from a
+                # compilation unit can locate a supplied tree. Never promote a
+                # nested header's directory or flatten files into SBY's src/.
+                if converted is not None and converted.returncode:
+                    miss = re.search(r'Could not find file "([^"]+)", included from "([^"]+)"',
+                                     converted.stderr or converted.stdout)
+                    header = Path(miss[1]) if miss and miss[2] in arguments else None
+                    if header and not header.is_absolute() and ".." not in header.parts:
+                        # Only the requested file can supply its root, never a sibling.
+                        depth = len(header.parts)
+                        matches = set()
+                        for path in staged_rtl_sources(project):
+                            relative = path.relative_to(project / "input").parts[1:]
+                            if relative[-depth:] == header.parts and path.is_file():
+                                matches.add(path.parents[depth - 1])
+                        if (source.parent / header).is_file():
+                            matches.add(source.parent)
+                        if len(matches) == 1:
+                            converted = commands.run([*argv, f"-I{matches.pop()}"], cwd=output / "src")
                 if converted is not None and converted.returncode:
                     read_error = next(iter((converted.stderr or converted.stdout).strip().splitlines()), "")
             if converted is not None and converted.returncode == 0:
@@ -1374,9 +1385,10 @@ def formal(project, directory, tool, commands):
                 retry = output / "sv_frontend.sby"
                 retry.write_text(body)
                 destination = output / "sv_frontend"
+                retry_index = len(commands.records)
                 alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
                 if alternate is not None:
-                    evidence.frontend_failures.add(0)
+                    evidence.frontend_failures.update(range(retry_index - first_read))
                     evidence.reports.extend([lowered, retry, output / "status"])
                     output, completed = destination, alternate
             missing_include = converted is not None and "Could not find file" in converted.stdout + converted.stderr

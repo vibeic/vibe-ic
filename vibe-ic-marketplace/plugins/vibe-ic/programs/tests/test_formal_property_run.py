@@ -743,6 +743,16 @@ def test_frontend_retry_detects_assignment_pattern_parse_error_before_engine():
     assert FPR.frontend_aborted_the_read(log)
 
 
+def test_only_the_native_adapter_can_retry_a_missing_include_before_proof():
+    log = ("base: ERROR: Can't open include file `checks.svh'!\n"
+           "summary: engine_0 (abc pdr) did not return a status\n")
+    assert not FPR.frontend_aborted_the_read(log)
+    assert FPR.frontend_aborted_the_read(log, can_stage_includes=True)
+    for status in ("pass", "FAIL", "UNKNOWN", "ERROR", "TIMEOUT"):
+        assert not FPR.frontend_aborted_the_read(
+            log + f"summary: engine_1 returned {status}\n", can_stage_includes=True)
+
+
 def test_frontend_retry_does_not_mask_solver_inconclusive():
     log = ("SBY 00:00:01 [formal_aes_safety] engine_0: abc pdr\n"
            "SBY 00:00:02 [formal_aes_safety] DONE (UNKNOWN, rc=4)\n")
