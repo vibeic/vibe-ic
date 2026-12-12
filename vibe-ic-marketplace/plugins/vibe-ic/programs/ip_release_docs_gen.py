@@ -1196,6 +1196,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     gds = state.get("gds")
     if not gds or not Path(gds).is_file() or Path(gds).stat().st_size == 0:
         return ToolResult(detail="IP documentation needs a nonempty GDS from native State.").__dict__
+    try:
+        from klayout.db import Layout
+
+        Layout().read(str(gds))
+    except (ImportError, OSError, RuntimeError) as exc:
+        return ToolResult(detail=f"KLayout could not read the native IP GDS: {exc}").__dict__
     project, directory = Path(project), Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()

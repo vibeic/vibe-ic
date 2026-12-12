@@ -122,3 +122,16 @@ def test_zero_byte_gds_does_not_release_an_ip_kit(tmp_path, monkeypatch):
     checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
     assert engine.evaluate(engine.ToolResult(**result), checks) == "NOT_MEASURED"
     assert not (project / doc_dir("ip") / name).exists()
+
+
+def test_truncated_gds_does_not_release_an_ip_kit(tmp_path, monkeypatch):
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    gds = Path(state.get("gds"))
+    gds.write_bytes(gds.read_bytes()[:23])
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    assert engine.evaluate(engine.ToolResult(**result), checks) == "NOT_MEASURED"
+    assert not (project / doc_dir("ip") / name).exists()
