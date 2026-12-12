@@ -127,7 +127,7 @@ def _cocotb_activity(files, bench, top, directory, commands):
     comparison_report = sim_activity_dump.new_comparison_report(directory)
     completed = cocotb_run(run, bench, files, top, commands, simulator,
                            sorted({Path(f).parent for f in files}), waves=True,
-                           comparison_report=comparison_report)
+                           comparison_report=comparison_report, full_suite=True)
     junit = run / "results.xml"
     summary = parse_junit(junit)
     activity = {"status": "NOT_MEASURED", "tb": str(bench), "dut_module": top}

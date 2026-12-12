@@ -872,3 +872,29 @@ def test_native_activity_holds_scan_enable_at_its_declared_functional_value(acti
     declare_functional_values(project, {"se": 0})
     result = run_case(activity_case)
     assert evaluate(ToolResult(**result), []) == "PASS", result
+
+
+@pytest.mark.parametrize("failing_second_case", [False, True])
+def test_activity_cocotb_does_not_inherit_a_test_filter(tmp_path, monkeypatch, failing_second_case):
+    import subprocess
+
+    monkeypatch.setenv("COCOTB_TEST_FILTER", "workload$")
+    bench = tmp_path / "tb_activity.py"
+    bench.write_text("import cocotb\n"
+                     "@cocotb.test()\nasync def workload(dut):\n    assert True\n"
+                     "@cocotb.test()\nasync def additional_case(dut):\n"
+                     f"    assert {not failing_second_case}\n")
+
+    class Make:
+        def run(self, argv, *, cwd):
+            selected = "" if "COCOTB_TEST_FILTER=" in argv else os.environ["COCOTB_TEST_FILTER"]
+            cases = '<testcase name="workload"/>'
+            if not selected:
+                failure = "<failure/>" if failing_second_case else ""
+                cases += f'<testcase name="additional_case">{failure}</testcase>'
+            (cwd / "results.xml").write_text(f"<testsuite>{cases}</testsuite>")
+            (cwd / "native.vcd").write_text("$scope module unit $end\n$enddefinitions $end\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+    result = flow_activity._cocotb_activity([], bench, "unit", tmp_path / "activity", Make())
+    assert result["status"] == ("FAIL" if failing_second_case else "PASS")
