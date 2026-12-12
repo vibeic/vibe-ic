@@ -93,44 +93,26 @@ def _write(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
-def _sharded_input(project: Path, saved: dict) -> dict:
-    """The request that produced this check's design, on the route the producer will restore."""
+def _same_repaired_route(project: Path) -> bool:
+    """The producer applied edits to the route that it will restore on re-entry."""
     producer = project / "steps" / PRODUCER
     routed = _read(project / "steps/routing_and_cell_filler/state_out.json")
     metrics = _read(producer / "state_out.json").get("metrics") or {}
-    if (not routed.get("odb") or routed != _read(producer / "vibeic_rcxbeforerepair/state_in.json")
-            or metrics.get(CHANGED) != 1 or metrics.get(EDIT_ERRORS) != 0):
-        return {}
-    if saved and saved == _read(project / LEDGER_DIR_REL / "reentry_request.json"):
-        # The producer clears this copy on entry. Until then the last check's one-rank
-        # increments are pending. Undo only those before planning from the same design.
-        rows = _read(project / "reports/flow_engine.json").get("steps", [])
-        previous = measure(project, {row["name"]: row for row in rows}, [CHECK], saved)
-        ranks = saved.get("victims") or {}
-        if not previous or not previous["excess_v"] or not previous["excess_v"].keys() <= ranks.keys():
-            return {}
-        for net in previous["excess_v"]:
-            if ranks[net] == 1:
-                del ranks[net]
-            else:
-                ranks[net] -= 1
-    return saved
+    return (bool(routed.get("odb")) and routed == _read(producer / "vibeic_rcxbeforerepair/state_in.json")
+            and metrics.get(CHANGED) == 1 and metrics.get(EDIT_ERRORS) == 0)
 
 
 def begin(project: Path, window: list[str]) -> None:
-    """A sharded check plans from the producer's saved input. Only the producer applies it.
-    Any window re-deriving the route drops it even if it stops before the producer."""
+    """Only the producer consumes a request. A sharded recheck of its output must leave
+    pending work intact until it has measured a replacement on the same route."""
     request = project / REQUEST_REL
-    saved = None
     if window and window[0] == PRODUCER and request.is_file():
         saved = _read(request)
-    elif window and window[0] == CHECK and os.environ.get("VIBEIC_GLITCH_SHARDS") and request.is_file():
-        saved = _sharded_input(project, _read(request)) or None
-    if saved is not None:
         _write(request, {key: saved[key] for key in ("victims", "edits") if key in saved})
-    else:
+    elif not (window and window[0] == CHECK and os.environ.get("VIBEIC_GLITCH_SHARDS")
+              and request.is_file() and _same_repaired_route(project)):
         request.unlink(missing_ok=True)
-    if PRODUCER in window:
+    if PRODUCER in window or "routing_and_cell_filler" in window:
         shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
     # The deck cache (glitch_deck_cache) lives only while this run's loop can use it.
     shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
@@ -397,15 +379,30 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     project = Path(project)
     if CHECK not in rows or PRODUCER in rows:
         return False
-    now = measure(project, results, [CHECK], _read(project / REQUEST_REL))
+    folder = project / LEDGER_DIR_REL
+    saved = _read(project / REQUEST_REL)
+    # Both after_check and a previous merge can have queued the *next* request.
+    # Advance the adopted input, never a pending rank or rejected trial edit.
+    ledger = _read(folder / "ledger.json") if saved else {}
+    if ledger.get("adopted") is not None:
+        adopted = ledger["passes"][ledger["adopted"]]
+        saved = {"victims": adopted["victims_requested"], "edits": adopted["edits"]}
+    elif saved and saved == _read(folder / "reentry_request.json"):
+        saved = {}  # A pending request alone does not establish an applied rank.
+    now = measure(project, results, [CHECK], saved)
     if now is None:
         return False
     if not now["excess_v"] or now["unrepairable"]:
         (project / REQUEST_REL).unlink(missing_ok=True)
         return False
-    request = _next_request({"passes": [now], "adopted": 0}, now)
+    baseline = {"passes": [now], "adopted": 0}
+    request = _next_request(baseline, now)
+    if saved and not ledger:
+        # A producer-only run has no check pass yet. Keep its first measured
+        # input in the loop's ledger before replacing the working request.
+        _write(folder / "ledger.json", baseline)
     _write(project / REQUEST_REL, request)
-    _write(project / LEDGER_DIR_REL / "reentry_request.json", request)
+    _write(folder / "reentry_request.json", request)
     _explain(project, results, f"request for {len(now['excess_v'])} failing victim(s) written to {REQUEST_REL}; "
                                f"re-enter from {PRODUCER} to repair them")
     return True

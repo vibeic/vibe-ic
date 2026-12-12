@@ -458,7 +458,8 @@ def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
 
 
-def test_sharded_reentry_advances_the_same_repair_once_and_forgets_it_on_reroute(tmp_path, monkeypatch):
+@pytest.fixture
+def repaired_route(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path / "shards"))
     edits = [{"method": "buffer", "target": net, "victim": net, "attempt": 1} for net in ("z", "a")]
     loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"a": 1, "z": 2}, "edits": edits})
@@ -468,7 +469,11 @@ def test_sharded_reentry_advances_the_same_repair_once_and_forgets_it_on_reroute
     loop._write(route, {"odb": "route.odb"})
     loop._write(producer / "vibeic_rcxbeforerepair/state_in.json", {"odb": "route.odb"})
     loop._write(producer / "state_out.json", {"metrics": {loop.CHANGED: 1, loop.EDIT_ERRORS: 0}})
+    return route, edits
 
+
+def test_sharded_reentry_advances_the_same_repair_once_and_forgets_it_on_reroute(tmp_path, monkeypatch, repaired_route):
+    route, edits = repaired_route
     monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
     check = script_row(tmp_path, loop.CHECK, CHECK_SCRIPT)
     window = {"entry_step": loop.CHECK, "verify_through": loop.CHECK,
@@ -495,6 +500,61 @@ def test_sharded_reentry_advances_the_same_repair_once_and_forgets_it_on_reroute
     assert request(tmp_path) == {"victims": {"a": 2, "z": 2, "g": 1}, "edits": edits}
     loop._write(route, {"odb": "other.odb"})
     assert merge("z") == {"victims": {"g": 1, "z": 1}}
+
+
+@pytest.mark.parametrize("interruption", ["ordinary", "absent", "truncated"])
+def test_sharded_recheck_keeps_the_pending_producer_input(tmp_path, repaired_route, interruption):
+    _, edits = repaired_route
+    check = [loop.CHECK]
+    rows = results(tmp_path, [("a", 1.5)])
+    with_guard_band(tmp_path, ["g", "g"])
+    expected = {"victims": {"a": 2, "z": 2, "g": 1}, "edits": edits}
+    if interruption == "ordinary":
+        # Stop after the loop plans the next pass, before the producer consumes it.
+        assert loop.after_check(tmp_path, rows, ROWS)
+        assert request(tmp_path) == expected
+        loop.begin(tmp_path, check)
+        assert loop.request_for_reentry(tmp_path, rows, check)
+    else:
+        loop.begin(tmp_path, check)
+        assert loop.request_for_reentry(tmp_path, rows, check)
+        assert request(tmp_path) == expected
+        loop.begin(tmp_path, check)
+        if interruption == "absent":
+            rows[loop.CHECK]["reports"] = []
+        else:
+            Path(rows[loop.CHECK]["reports"][-1]).write_text('{"corners":')
+        assert not loop.request_for_reentry(tmp_path, rows, check)
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == expected
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic import glitch_repair
+    assert glitch_repair.requested_victims(tmp_path) == expected["victims"]
+    assert glitch_repair._request(tmp_path)["edits"] == edits
+
+
+def test_sharded_recheck_does_not_carry_a_rejected_or_pending_buffer(tmp_path, repaired_route):
+    _, edits = repaired_route
+    rows = results(tmp_path, [("b", 1.5)])
+    for _ in range(3):  # baseline, unsuccessful upsize, unsuccessful first buffer
+        assert loop.after_check(tmp_path, rows, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert request(tmp_path)["trial"]["attempt"] == 2
+    loop.begin(tmp_path, [loop.CHECK])
+    assert loop.request_for_reentry(tmp_path, results(tmp_path, [("c", 1.5)]), [loop.CHECK])
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {"victims": {"a": 1, "z": 2, "c": 1}, "edits": edits}
+
+
+def test_a_routing_window_invalidates_the_repair_even_if_the_odb_path_is_reused(tmp_path, repaired_route):
+    check = [loop.CHECK]
+    rows = results(tmp_path, [("b", 1.5)])
+    assert loop.after_check(tmp_path, rows, ROWS)
+    loop.begin(tmp_path, ["routing_and_cell_filler"])
+    for _ in range(2):
+        loop.begin(tmp_path, check)
+        assert loop.request_for_reentry(tmp_path, rows, check)
+        assert request(tmp_path) == {"victims": {"b": 1}}
 
 
 def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
