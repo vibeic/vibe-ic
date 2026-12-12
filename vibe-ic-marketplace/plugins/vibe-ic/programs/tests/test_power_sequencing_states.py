@@ -305,19 +305,33 @@ def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
     assert native.metrics.get("illegal_power_states") == count
 
 
-@pytest.mark.parametrize("card, expected, count", [
-    ("D1 PAD VSS clip", "NOT_MEASURED", None),
-    ("D1 PAD VSS VDD", "NOT_MEASURED", None),
-    ("D1 PAD VSS IOVDD", "NOT_MEASURED", None),
-    ("D1 PAD VSS\n+ VDD area=2", "NOT_MEASURED", None),
-    ("d1 vdd! PAD IOVDD", "PASS", 0),
-    ("D1 PAD IOVDD VDD", "FAIL", 1),
-    ("D1 PAD $ clamp\n+ IOVDD clip", "FAIL", 1),
-    ("D1 ( PAD IOVDD ) clip", "FAIL", 1),
-    ("D1 PAD VDD", "NOT_MEASURED", None),
-    ("D1 PAD VDD\n+ area = 2", "NOT_MEASURED", None),
+@pytest.mark.parametrize("card, expected, count, disconnected", [
+    ("D1 PAD VSS clip", "NOT_MEASURED", None, None),
+    ("D1 PAD VSS VDD", "NOT_MEASURED", None, None),
+    ("D1 PAD VSS IOVDD", "NOT_MEASURED", None, None),
+    ("D1 PAD VSS\n+ VDD area=2", "NOT_MEASURED", None, None),
+    ("d1 vdd! PAD IOVDD", "PASS", 0, "IOVDD"),
+    ("D1 PAD IOVDD VDD", "FAIL", 1, "VDD"),
+    ("D1 PAD $ clamp\n+ IOVDD clip", "FAIL", 1, "VDD"),
+    ("D1 ( PAD IOVDD ) clip", "FAIL", 1, "VDD"),
+    ("D1 PAD VDD", "NOT_MEASURED", None, None),
+    ("D1 PAD VDD\n+ area = 2", "NOT_MEASURED", None, None),
+    ("R1 PAD VDD 1k\nD1 PAD, $ clamp\n+ IOVDD clip", "FAIL", 1, None),
+    ("R1 PAD VDD 1k\nD1 PAD,$ clamp\n+ IOVDD clip", "FAIL", 1, None),
+    ("D1 PAD VDD,$ missing model", "NOT_MEASURED", None, None),
+    ("D1 PAD IOVDD\n* clamp\n+ clip", "FAIL", 1, "VDD"),
+    ("D1 \\\\\n PAD IOVDD clip", "FAIL", 1, "VDD"),
+    ("D1 PAD,$ clamp\n+ VDD clip", "PASS", 0, "IOVDD"),
+    ("D1 PAD VSS\n$ VDD\n\n+ IOVDD", "NOT_MEASURED", None, None),
+    ("D1 PAD,$ VDD\n+ IOVDD,$ VDD\n+ clip", "FAIL", 1, "VDD"),
+    ("D1 PAD VDD \\\\", "NOT_MEASURED", None, None),
+    ("D1 PAD VDD \\", "NOT_MEASURED", None, None),
+    ("D1 PAD,IOVDD clip", "FAIL", 1, "VDD"),
+    ("D1 PAD VDD,clip", "NOT_MEASURED", None, None),
+    ("D1 PAD VDD\n+ * missing", "NOT_MEASURED", None, None),
+    ("D1 PAD$local IOVDD clip", "FAIL", 1, "VDD"),
 ])
-def test_pad_diode_supply_comes_from_its_terminals(tmp_path, card, expected, count):
+def test_pad_diode_supply_comes_from_its_terminals(tmp_path, card, expected, count, disconnected):
     l9 = {"pad_instances": [{"name": "p", "master": "PADX", "terminal": "PAD",
                              "connections": {"PAD": "in1", "VDD": "CORE", "IOVDD": "IO", "VSS": "VSS"}}],
           "macros": {"PADX": {"spice": "pad.spi"}}}
@@ -333,7 +347,7 @@ def test_pad_diode_supply_comes_from_its_terminals(tmp_path, card, expected, cou
         report = next(Path(p) for p in native.reports if Path(p).name == "power_sequencing_states.json")
         states = json.loads(report.read_text())
         assert states["states_analysed"] == 1
-        assert states["supply_pins_not_connected_in_netlist"] == {"PADX": ["VDD" if count else "IOVDD"]}
+        assert states["supply_pins_not_connected_in_netlist"] == ({"PADX": [disconnected]} if disconnected else {})
 
 
 def test_a_declared_netlist_that_cannot_be_read_is_not_measured(tmp_path):
