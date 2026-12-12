@@ -1141,6 +1141,8 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
     "design__max_fanout_violation__count__corner:slow"])
 def test_final_electrical_enforces_only_document_declared_fanout(
         tmp_path, physical_step_table, declared, value, status, fanout_metric):
+    from test_timing_corner_coverage import _sta_log
+
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
     declare_signoff_inputs(tmp_path)
@@ -1156,10 +1158,17 @@ def test_final_electrical_enforces_only_document_declared_fanout(
         "design__max_slew_violation__count", "design__max_cap_violation__count")}
     if value is not None:
         metrics[fanout_metric] = value
-    (tmp_path / "steps/final_electrical_analysis").mkdir(parents=True)
+    # Use the clean link and setup slack from the timing corner coverage fixture.
+    sta = tmp_path / "steps/final_electrical_analysis/openroad_stapostpnr"
+    (sta / "slow").mkdir(parents=True)
+    netlist = str(Path(__file__).parent / "fixtures/cdc_netlist/clean_sync.v")
+    engine.write_json(sta / "state_in.json", {"nl": netlist})
+    (sta / "slow/sta.log").write_text(_sta_log(netlist, corner="slow"))
+    metrics["timing__setup__ws__corner:slow"] = 1.0
+    config = {"PDK": "fixture", "MAX_FANOUT_CONSTRAINT": 4, "DESIGN_NAME": "top", "STA_CORNERS": ["slow"]}
 
     result = engine.finish_step(tmp_path, row, tool, engine.ToolResult(True, 0, metrics),
-        {"PDK": "fixture", "MAX_FANOUT_CONSTRAINT": 4}, features, elapsed=0)
+        config, features, elapsed=0)
 
     assert result["status"] == status
     fanout = [check for check in result["metrics"] if "fanout" in check["metric"]]
