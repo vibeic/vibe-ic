@@ -140,6 +140,8 @@ def test_formal_requires_a_native_assertion_in_the_prove_task(tmp_path, assertio
     pytest.param("unreadable-deck", "PASS", "NOT_MEASURED", id="PASS-NOT_MEASURED"),
     ("missing-task-config", "PASS", "NOT_MEASURED"),
     ("missing-task-config", "FAIL", "FAIL"),
+    ("truncated-task-mode", "PASS", "NOT_MEASURED"),
+    ("truncated-task-mode", "FAIL", "FAIL"),
     ("complete", "PASS", "PASS"),
 ])
 def test_formal_keeps_completed_failure_when_a_later_deck_cannot_be_read(
@@ -169,7 +171,9 @@ def test_formal_keeps_completed_failure_when_a_later_deck_cannot_be_read(
             (work / "model").mkdir(parents=True)
             (work / "model/design.il").touch()
             first_task = work.name == "proof_1_1"
-            if first_task or fault != "missing-task-config":
+            if not first_task and fault == "truncated-task-mode":
+                (work / "config.sby").write_text("[options]\nmode pr")
+            elif first_task or fault != "missing-task-config":
                 (work / "config.sby").write_text(config)
             status = first_status if first_task else "PASS"
             rc = 2 if status == "FAIL" else 0
