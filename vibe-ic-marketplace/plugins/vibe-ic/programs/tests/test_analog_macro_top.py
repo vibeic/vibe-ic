@@ -920,6 +920,8 @@ def test_hardmacro_place_one_complete_stripe_group_in_a_clear_column():
 @pytest.mark.parametrize("declaration", [
     "Reference pins VHI/`VLO`", "Reference pins: VHI/`VLO`",
     "Reference pins `VHI`/VLO (DC)", "Reference pins: VHI/VLO (DC)",
+    "Reference pins: VHI, `VLO`", "Reference pins: VHI and `VLO`",
+    "Reference pins (DC): VHI/VLO", "Reference pins (DC): VHI/`VLO`",
 ])
 def test_reference_terminals_from_source_to_macro(tmp_path, root, extension, declaration):
     import analog_macro_top_gen as top
@@ -974,4 +976,17 @@ def test_reference_terminals_from_source_to_macro(tmp_path, root, extension, dec
     assert partial["ports"] == partial["top_module_pins"] == partial["top_ports"]
     assert {p["name"] for p in partial["ports"]} == set(ports) - {missing}
     with pytest.raises(top.Refusal, match="A18_PORT_INVALID"):
+        top.generate(tmp_path)
+
+
+@pytest.mark.parametrize("references", ["VHI or `VLO`", "VHI、`VLO`", "VHI/VLO (DC) and BIAS"])
+def test_unresolved_reference_list_cannot_authorize_an_internal_wire(tmp_path, references):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "input/docs/L1_DATASHEET.md",
+        f"## External interface\n- Analog input `sample`.\n- Reference pins: {references}.\n")
+    with pytest.raises(top.Refusal, match="A18_PORT_INVALID.*unresolved"):
         top.generate(tmp_path)

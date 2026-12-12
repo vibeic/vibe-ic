@@ -2007,6 +2007,11 @@ def _labelled_pin_table_rows(text: str) -> List[Tuple[str, str, str]]:
     return rows
 
 
+_L1_PIN_IDENTIFIER = r"[A-Za-z_][\w$]*"
+_L1_PIN_SEPARATOR = r"\s*(?:[,/&]|\band\b)\s*"
+_L1_PIN_NAMES = rf"{_L1_PIN_IDENTIFIER}(?:{_L1_PIN_SEPARATOR}{_L1_PIN_IDENTIFIER})*"
+
+
 def _l1_bare_pin_declaration(line: str) -> Optional[Tuple[Set[str], str]]:
     """Read a complete name/direction row, never a prose prefix (#3289).
 
@@ -2015,9 +2020,7 @@ def _l1_bare_pin_declaration(line: str) -> Optional[Tuple[Set[str], str]]:
     ordinary parenthesis/colon/dash separators used in interface documents.
     """
     line = re.sub(r"`([A-Za-z_][\w$]*)`", r"\1", line)
-    identifier = r"[A-Za-z_][\w$]*"
-    separator = r"\s*(?:[,/&]|\band\b)\s*"
-    names = rf"{identifier}(?:{separator}{identifier})*"
+    names = _L1_PIN_NAMES
     width = r"(?:\[\s*\d+\s*:\s*\d+\s*\]|\(\d+\))"
     prefix = r"\s*(?:(?:[-*+]|\d+[.)])\s+)?"
     direction = r"input|output|inout"
@@ -2038,7 +2041,7 @@ def _l1_bare_pin_declaration(line: str) -> Optional[Tuple[Set[str], str]]:
         match = re.fullmatch(pattern, line, re.IGNORECASE)
         if match:
             fields = match.groupdict()
-            return (set(re.findall(identifier, fields["names"])),
+            return (set(re.findall(_L1_PIN_IDENTIFIER, fields["names"])),
                     (fields.get("direction") or fields["bare_direction"]).lower())
     return None
 
@@ -3349,13 +3352,6 @@ _RE_L1_BULLET_NAME_BACKTICKED = re.compile(
     r"`(?P<name>[a-zA-Z_][a-zA-Z0-9_]{0,40})"
     r"(?P<bracket>\[[^\]\n]{1,40}\])?`"
 )
-# A reference label owns the following names, regardless of Markdown
-# quoting or a description after the list. Keep filenames out of it.
-_REFERENCE_PIN = r"(?:`[a-z]\w*`|[a-z]\w*)"
-_RE_REFERENCE_PINS = re.compile(
-    r"\breference\s+pins?\b[\s:：*]*"
-    rf"({_REFERENCE_PIN}(?:\s*/\s*{_REFERENCE_PIN})+)(?![\w`/]|\.\w)", re.I)
-_RE_BARE_REFERENCE = re.compile(r"(?<![`\w])([a-z]\w*)(?![`\w])", re.I)
 _RE_L1_BULLET_NAME_BARE = re.compile(
     r"^(?P<name>[a-zA-Z_][a-zA-Z0-9_]{0,40})"
     r"(?P<bracket>\[[^\]\n]{1,40}\])?"
@@ -3505,7 +3501,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
             id_hits = list(
                 _RE_L1_BULLET_NAME_BACKTICKED.finditer(name_region))
             if not id_hits:
-                if _RE_REFERENCE_PINS.match(name_region):
+                if _RE_REFERENCE_LABEL.match(name_region):
                     # The role is not a port. The interface walker reads the names.
                     continue
                 bm = _RE_L1_BULLET_NAME_BARE.match(name_region)
@@ -11404,6 +11400,16 @@ def _v455_dir_from_line(line: str) -> str:
 #: without inventing any new vocabulary. chip-AGNOSTIC: punctuation only.
 _RE_V455_SENTENCE_SPLIT = re.compile(r"[.!?](?=\s|$)")
 _RE_V455_CLAUSE_SPLIT = re.compile(r"[,;]|，|；|[.!?](?=\s|$)")
+# Only a label at the start of a clause declares references. A description
+# of a block's reference pins does not expose its internal nets.
+_RE_REFERENCE_LABEL = re.compile(
+    rf"(?:^|{_RE_V455_CLAUSE_SPLIT.pattern})\s*(?:(?:[-*+]|\d+[.)])\s+)?"
+    r"\**(?:external\s+)?reference\s+pins?\b", re.I)
+_RE_REFERENCE_PINS = re.compile(
+    r"[\s*]*(?:\([^()]*\)\s*)?[:：*]*\s*"
+    rf"({_L1_PIN_NAMES})"
+    r"\s*(?:\([^()]*\)\s*)?(?=$|[;；]|[.!?](?:\s|$)|for\b)", re.I)
+_RE_BARE_REFERENCE = re.compile(r"(?<![`\w])(?!and\b)([a-z_]\w*)(?![`\w])", re.I)
 
 
 def _v455_sentence_for_span(line: str, pos: int) -> str:
@@ -11497,12 +11503,13 @@ def _v455_dir_for_span_ex(line: str, pos: int, line_dir: str) -> tuple:
     }
 
 
-def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
+def _v455_interface_pins(extracted: Dict[str, str], *, unresolved_references=None) -> List[dict]:
     """Quoted pins and declared reference pins found inside port-context
     heading ranges — the bullet-list interface shape analog datasheets
     use instead of a pipe table (#455)."""
     out: List[dict] = []
     seen: set = set()
+    references: set = set()
     for body in (extracted or {}).values():
         if not body:
             continue
@@ -11525,6 +11532,21 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                 elif not _v0_3_2_is_pipe_row(line):
                     table_roles = None
                 direction = _v455_dir_from_line(line)
+                _is_pipe_row = _is_pipe_table_row(line) or _line_i in _gfm_rows
+                tokens = list(_RE_BACKTICK_TOKEN.finditer(line))
+                for label in (() if _is_pipe_row else _RE_REFERENCE_LABEL.finditer(line)):
+                    # Mask quotes in place. Resolve aliases and directions on
+                    # the original line, including bare members of the list.
+                    refs = _RE_REFERENCE_PINS.match(line.replace("`", " "), label.end())
+                    if refs:
+                        names = re.split(_L1_PIN_SEPARATOR, refs[1], flags=re.I)
+                        if not all(_PIN_DIR_CODES.get(n.lower()) in ("input", "output", "inout")
+                                   for n in names):
+                            references.update(names)
+                            tokens.extend(_RE_BARE_REFERENCE.finditer(line, *refs.span(1)))
+                            tokens.sort(key=lambda token: token.start())
+                    elif unresolved_references is not None:
+                        unresolved_references.append(line.strip())
                 # ORGANIC #610 — a port cell may annotate ONE canonical port
                 # with an inline alternate-spelling: ``\`name\` (or \`alt\`)`` /
                 # ``\`name\` (或 \`alt\`)`` (a generic vendor-doc convention).
@@ -11541,9 +11563,7 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                 alias_for: Dict[str, List[str]] = {}
                 for am in _RE_V610_ALIAS_GROUP.finditer(line):
                     alias_id = am.group(1)
-                    prev = None
-                    for tm in _RE_BACKTICK_TOKEN.finditer(line[:am.start()]):
-                        prev = tm.group(1)
+                    prev = next((tm[1] for tm in reversed(tokens) if tm.end() <= am.start()), None)
                     alias_idents.add(alias_id)
                     if prev:
                         alias_for.setdefault(prev, []).append(alias_id)
@@ -11587,8 +11607,6 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                 # note), never admit a new one.
                 #
                 # chip-AGNOSTIC: pure table-row structure, no IC-class literal.
-                _is_pipe_row = (_is_pipe_table_row(line)
-                                or _line_i in _gfm_rows)
                 _is_port_table_row = (
                     _is_pipe_row
                     and direction in ("input", "output", "inout"))
@@ -11603,18 +11621,6 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                         first = _RE_BACKTICK_TOKEN.search(_cell)
                         if first and clean == _strip_name_bracket(first.group(1))[0]:
                             _leading_cell_toks = {first.group(1)}
-                tokens = _RE_BACKTICK_TOKEN.finditer(line)
-                if not _is_pipe_row and "/" in line:
-                    tokens = list(tokens)
-                    for refs in _RE_REFERENCE_PINS.finditer(line):
-                        # I/O and input/output are directions, not two pins.
-                        names = refs[1].replace("`", "").lower().split("/")
-                        if all(_PIN_DIR_CODES.get(n.strip()) in ("input", "output", "inout")
-                               for n in names):
-                            continue
-                        # Preserve the original offsets and aliases of any quoted members.
-                        tokens.extend(_RE_BARE_REFERENCE.finditer(line, *refs.span(1)))
-                    tokens.sort(key=lambda token: token.start())
                 for _tm in tokens:
                     tok = _tm.group(1)
                     # #627 — in ANY pipe-table row, ONLY the leading name-cell
@@ -11718,6 +11724,8 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                             _entry["low_confidence"] = True
                             _entry["direction_conflict"] = dict(tok_conflict)
                         out.append(_entry)
+    if unresolved_references is not None:
+        unresolved_references.extend(sorted(references - seen))
     return out
 
 

@@ -74,3 +74,23 @@ def test_reference_list_preserves_the_alias_on_its_quoted_member():
     pins = runner._v455_interface_pins({"interface.md": text})
     assert [(p["name"], p["aliases"]) for p in pins] == [
         ("HIGH", []), ("LOW_REF", ["return_pin"])]
+
+
+def test_reference_description_does_not_declare_block_pins():
+    text = ("## External interface\n"
+            "- Reference pins: `REF_P`/`REF_N`; the block reference pins "
+            "biasp/biasn are internal only; supplies `VDD`, `VSS`.\n"
+            "The modulator reference pins HIGH/LOW are internal only.\n")
+    assert set(pin_modes(text)) == {"REF_P", "REF_N", "VDD", "VSS"}
+
+
+def test_reference_alias_follows_the_last_name_even_when_bare():
+    text = "## External interface\n- Reference pins (DC): `HIGH` and LOW (or `return_pin`).\n"
+    pins = runner._v455_interface_pins({"interface.md": text})
+    assert [(p["name"], p["aliases"]) for p in pins] == [
+        ("HIGH", []), ("LOW", ["return_pin"])]
+
+
+def test_reference_label_can_start_its_own_clause_after_supplies():
+    text = "## External interface\n- Supplies `CORE`; reference pins (DC): HIGH and LOW.\n"
+    assert set(pin_modes(text)) == {"CORE", "HIGH", "LOW"}

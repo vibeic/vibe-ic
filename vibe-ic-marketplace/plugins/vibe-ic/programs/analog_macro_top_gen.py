@@ -89,7 +89,9 @@ def _ip_terminals(project, names):
     from phase1_doc_one_shot_runner import _v455_interface_pins, _v0_3_2_emit_pins_from_gfm_tables
 
     docs = dict(input_doc_texts(project))
-    declared = _v455_interface_pins(docs)
+    unresolved = []
+    declared = _v455_interface_pins(docs, unresolved_references=unresolved)
+    require(not unresolved, "A18_PORT_INVALID", f"unresolved external reference pins: {unresolved}")
     for text in docs.values():
         declared.extend(_v0_3_2_emit_pins_from_gfm_tables(text))
     require(declared, "A18_PORTS_ABSENT", "no external pins in the design input")
