@@ -885,3 +885,50 @@ def test_analog_signoff_cannot_reuse_an_unpublished_corner_report(tmp_path):
         "corners": [{"name": "nominal", "simulator_run": True, "enob": 13.9}],
     }))
     assert verdict() == "FAIL"
+
+
+@pytest.mark.parametrize("layout_status, expected", [
+    ("FAIL", "NOT_MEASURED"),
+    ("NOT_MEASURED", "NOT_MEASURED"),
+    ("PASS", "PASS"),
+])
+def test_characterized_views_use_current_block_layout(tmp_path, monkeypatch, layout_status, expected):
+    from types import SimpleNamespace
+    import analog_liberty_nonzero_delay_check as liberty
+    from flow_engine import ToolResult, evaluate
+
+    project = project_at(tmp_path)
+    root = project / "phase3/analog"
+    layout = root / "unit/layout.mag"
+    layout.parent.mkdir(parents=True)
+    layout.write_text("magic\n")
+    package = root / "hardmacro/unit/unit.gds"
+    package.parent.mkdir(parents=True)
+    package.write_text("retained delivery")
+    publication = project / "steps/analog_layout/result.json"
+    publication.parent.mkdir(parents=True)
+    publication.write_text(json.dumps({"status": layout_status, "native_steps": [{
+        "name": "A11.unit", "status": layout_status, "ran": True, "reused": False,
+        "exit_code": 0 if layout_status == "PASS" else 1,
+    }]}))
+
+    def bridge(commands, project):
+        def run(program, argv):
+            commands.run([program, *argv])
+            if program == "analog_hardmacro_gds_emit.py":
+                package.write_text("current delivery")
+            return {"returncode": 0}
+        return run
+
+    monkeypatch.setattr(analog, "command_bridge", bridge)
+    monkeypatch.setattr(liberty, "run_audit", lambda project: SimpleNamespace(
+        findings=[], summary={"design_bound_blocks": ["unit"]}))
+    output = tmp_path / "output"
+    commands = CapturedCommands(output)
+    result = analog.execute(project, output, {"step": "analog_characterized_views"}, commands)
+    assert evaluate(ToolResult(**result), []) == expected
+    if expected == "PASS":
+        assert package.read_text() == "current delivery"
+    else:
+        assert not commands.calls
+        assert not package.exists()

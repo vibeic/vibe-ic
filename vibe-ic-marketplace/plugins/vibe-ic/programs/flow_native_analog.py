@@ -560,7 +560,7 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             if step == "A18":
                 population = population[:1]
             layout_result = (_read(project / "steps/analog_layout/result.json", {}) or {}
-                             if step in ("A12", "A13") else {})
+                             if step in ("A12", "A13", "A17") else {})
             layout_incomplete = layout_result.get("status") in ("FAIL", "NOT_MEASURED")
             for block in population:
                 before = len(commands.records)
@@ -571,8 +571,12 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                            and matches[0].get("ran") is True and matches[0].get("reused") is False
                            and type(matches[0].get("exit_code")) is int and matches[0]["exit_code"] == 0)
                 if layout_incomplete and not current:
-                    result = {"status": "NOT_MEASURED",
-                              "detail": f"{block_name}: the current analog layout result has no completed block layout"}
+                    if step == "A17":
+                        result = native._dispatch(step, project, block,
+                                                  {**options, "block_layout_incomplete": True}, run)
+                    else:
+                        result = {"status": "NOT_MEASURED",
+                                  "detail": f"{block_name}: the current analog layout result has no completed block layout"}
                 else:
                     result = (native._dispatch(step, project, block, options, run) if block is not None
                               else _branch(name, project, directory, options, run))
