@@ -344,3 +344,12 @@ def test_top_lvs_mismatch_fails(tmp_path, monkeypatch):
 def test_top_lvs_skips_honestly_without_inputs(tmp_path):
     rep = TL.run(tmp_path, "chip_top", "x", "sky130A")
     assert rep["rc"] == 2 and "inputs missing" in rep["reason"]
+
+
+def test_top_lvs_truncated_report_is_unmeasured(tmp_path, monkeypatch):
+    project = _ms_project(tmp_path)
+    monkeypatch.setattr(TL, "_docker_exec", _fake_ms_docker("Final result:\n"))
+    result = TL.run(project, "chip_top", "x", "sky130A")
+    assert result["verdict"] == "NOT_MEASURED"
+    assert result["compared"] is False
+    assert (project / result["lvs_report"]).is_file()

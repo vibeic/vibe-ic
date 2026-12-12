@@ -914,11 +914,13 @@ def run(project: Path, top: str, container: str, pdk: str,
     # property-error terminal FAIL, 失配 and the Final-result truncation guard,
     # all missing from the old inline copy) so this site can never drift from
     # the Step-31 gate again.
-    lvs_pass = rc == 0 and _lvt.classify(blob) == "MATCH"
+    native_verdict = _lvt.classify(blob)
+    lvs_pass = rc == 0 and native_verdict == "MATCH"
+    verdict = ("PASS" if lvs_pass else "NOT_MEASURED" if native_verdict == "INCOMPLETE" else "FAIL")
     # 4) emit M1/M4 artifacts ----------------------------------------------
     top_lvs = {
         "program": "mixed_signal_top_lvs_run", "version": "1.0.0",
-        "verdict": "PASS" if lvs_pass else "FAIL",
+        "verdict": verdict,
         "layout": str(merged.relative_to(project)),
         "layout_top": lay_top,
         "schematic": [str(netlist.relative_to(project))]
@@ -932,7 +934,7 @@ def run(project: Path, top: str, container: str, pdk: str,
         json.dumps(top_lvs, indent=2) + "\n")
     _aa.write_text(rpt_dir / "merge.json", json.dumps({
         "gate": "mixed_signal_merge",
-        "verdict": "PASS" if lvs_pass else "FAIL",
+        "verdict": verdict,
         "merged_gds": str(merged.relative_to(project)),
         "macros_merged": [str(g.relative_to(project)) for g in macro_gds],
         "top_lvs": top_lvs["verdict"],
@@ -943,6 +945,9 @@ def run(project: Path, top: str, container: str, pdk: str,
 
     if lvs_pass:
         return {"verdict": "PASS", "rc": 0, **top_lvs}
+    if native_verdict == "INCOMPLETE":
+        return {**top_lvs, "rc": 2, "ran": True, "compared": False,
+                "reason": "Netgen left a report without a conclusive comparison result."}
     return {**lvs_failure_verdict(
         report_written=lvs_rpt.is_file() and lvs_rpt.stat().st_size > 0,
         rc=rc, transcript=(out or "") + (err or "")), **top_lvs}
