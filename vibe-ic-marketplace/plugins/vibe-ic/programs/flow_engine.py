@@ -482,11 +482,12 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     calls, names = calls[first:], names[first:]
     repeat = tool.get("repeat_while_changed", {})
     if repeat:
+        plan = plan.copy()
         block = repeat["steps"]
         start = plan.index(block[0])
-        end = start + len(block)
         metric = repeat["metric"]
         limit = repeat.get("rounds")
+        restart = repeat.get("restart_after")
         skips = tool.get("skip_when_unchanged", [])
         zero_skips = {name for group in ([skips] if isinstance(skips, dict) else skips)
                       if group["metric"] == metric for name in group["steps"]}
@@ -518,11 +519,21 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
                         return False
             if type(changed) is not int or changed not in (0, 1):
                 return False
-            if changed == 0 or (limit is not None and round_number >= limit):
+            if limit is not None and round_number >= limit:
                 break
+            if changed == 0:
+                # Older producers had only the first closure. Only a change
+                # recorded by this invocation schedules another one.
+                if not restart or not any(
+                        isinstance(call.get("metrics"), dict) and call["metrics"].get(restart["metric"]) == 1
+                        for call in calls):
+                    break
+                offset = plan.index(restart["step"]) + 1
+                restart = None
+            else:
+                offset += len(block)
+            plan[offset:offset] = block
             round_number += 1
-            offset += len(block)
-        plan = plan[:end] + block * (round_number - 1) + plan[end:]
     if names != plan:
         return False
     skips = tool.get("skip_when_unchanged", [])
@@ -709,15 +720,20 @@ class NativeChain:
         for module in tool.get("imports", []):
             importlib.import_module(module)
         repeat = tool.get("repeat_while_changed", {})
+        restart = repeat.get("restart_after", {})
 
         def planned():
             limit = repeat.get("rounds")
+            round_number = 2
             for name in tool.get("steps", []):
                 yield name, 1
-                if repeat and name == repeat["steps"][-1]:
-                    round_number = 2
+                # Start the same scoped repair on the new SPEFs only after an
+                # actual ECO. Keep numbering its reports across both sequences.
+                reclose = (name == restart.get("step") and result.metrics.get(restart["metric"]) == 1
+                           and result.native_steps[-1].get("status") == "PASS")
+                if repeat and (name == repeat["steps"][-1] or reclose):
                     while limit is None or round_number <= limit:
-                        if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                        if result.exit_code or (not reclose and result.metrics.get(repeat["metric"]) != 1):
                             break
                         if limit is None and any(
                                 (not call["ran"] or call.get("exit_code"))
@@ -726,6 +742,7 @@ class NativeChain:
                             break
                         for again in repeat["steps"]:
                             yield again, round_number
+                        reclose = False
                         round_number += 1
 
         for name, round_number in planned():
@@ -837,6 +854,8 @@ class NativeChain:
             if repeat and name == repeat["steps"][0]:
                 metric = repeat["metric"]
                 call["metrics"] = {metric: emitted[metric]} if metric in emitted else {}
+            elif (trigger := restart.get("metric")) and trigger in emitted:
+                call["metrics"] = {trigger: emitted[trigger]}
             result.native_steps.append(call)
             result.detail += detail
         if tool.get("restore_input_on_failure") and any(

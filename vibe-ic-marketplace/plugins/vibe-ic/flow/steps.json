@@ -3275,6 +3275,10 @@
         ],
         "repeat_while_changed": {
           "metric": "vibeic__postroute__design_rules_changed",
+          "restart_after": {
+            "step": "Vibeic.RCXAfterGlitchRepair",
+            "metric": "vibeic__glitch_repair__changed"
+          },
           "steps": [
             "Vibeic.RoutedDesignRuleRepair",
             "Vibeic.GlobalRoutingAfterRuleRepair",
