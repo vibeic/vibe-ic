@@ -830,6 +830,16 @@ class TestDRCRealDiscovery:
         assert r.verdict == "FAIL"
         assert r.details["violations"] == 87
 
+    def test_klayout_truncated_before_first_marker_is_unmeasured(self, tmp_path):
+        report = _drc_klayout_with(1).split("<item>")[0]
+        _write(tmp_path / "reports/phase3/drc_signoff.rpt", report)
+        assert mod.check_tier_1_drc(tmp_path).verdict == "NOT_RUN"
+
+    def test_klayout_truncated_after_marker_still_fails(self, tmp_path):
+        report = _drc_klayout_with(1).split("</items>")[0]
+        _write(tmp_path / "reports/phase3/drc_signoff.rpt", report)
+        assert mod.check_tier_1_drc(tmp_path).verdict == "FAIL"
+
     def test_phase3_text_report_count_fail(self, tmp_path):
         # A router-level violation is still a real defect and keeps its FAIL.
         # FAIL is not waivable; downgrading it would have made it deferrable.

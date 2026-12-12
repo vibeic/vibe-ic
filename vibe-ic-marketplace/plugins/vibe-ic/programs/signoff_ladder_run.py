@@ -75,6 +75,7 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -242,7 +243,15 @@ def _parse_drc_violations(art: Path) -> Tuple[Optional[int], str]:
     # (2) KLayout XML report — count <item> elements (violations), NOT the
     # <category> rule descriptions. An empty <items></items> = 0 = clean.
     if "<report-database" in text or "<items>" in text or "</item>" in text:
-        return len(re.findall(r"<item>", text)), "klayout_items"
+        try:
+            root = ET.fromstring(_sdf.strip_alias_header(text).lstrip())
+        except ET.ParseError:
+            # A visible violation still rules out a clean result.
+            return len(re.findall(r"<item>", text)) or None, "incomplete KLayout XML"
+        count = len(root.findall(".//item"))
+        if not count and (root.tag != "report-database" or root.find("items") is None):
+            return None, "missing KLayout items"
+        return count, "klayout_items"
     # (2b) SVRF-native sign-off — a per-rule FAIL/PASS tally and NO summary
     # line. MEASURED before this branch existed: a clean 4533-PASS foundry-deck
     # sign-off returned (None, "no count pattern"), i.e. the HIGHEST-authority
