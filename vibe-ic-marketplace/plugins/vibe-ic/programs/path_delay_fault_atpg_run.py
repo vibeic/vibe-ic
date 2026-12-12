@@ -226,13 +226,15 @@ def parse_sta_paths(rpt_text: str) -> list[dict]:
         end_edge = next((e for (p, _c, e, _t) in reversed(hops)
                          if _pin_inst(p) == end_name), hops[-1][2])
         am = _ARRIVAL_RE.search(blk)
+        if not am:
+            continue
         rm = _REQUIRED_RE.search(blk)
         km = _SLACK_RE.search(blk)
         paths.append({
             "startpoint": start_name, "start_kind": start_kind,
             "start_edge": start_edge,
             "endpoint": end_name, "end_kind": end_kind, "end_edge": end_edge,
-            "arrival": (float(am.group(1)) if am else hops[-1][3]),
+            "arrival": float(am.group(1)),
             "required": (float(rm.group(1)) if rm else None),
             "slack": (float(km.group(1)) if km else None),
             "slack_met": (km.group(2) == "MET") if km else None,
@@ -673,6 +675,12 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         return 1, base
 
     all_paths = parse_sta_paths(rpt_text)
+    requested_paths = len(re.findall(r"^Startpoint:", rpt_text, re.M))
+    if len(all_paths) < requested_paths:
+        base.update({"verdict": "NOT_MEASURED", "status": "NOT_MEASURED",
+                     "reasons": [f"OpenSTA reported {requested_paths} path headers and "
+                                 f"{len(all_paths)} complete data arrival records"]})
+        return 2, base
     selected, sel_meta = select_topk_paths(all_paths, k)
     period_ns = _parse_period_ns(project, sdc)
     base.update(sel_meta)
