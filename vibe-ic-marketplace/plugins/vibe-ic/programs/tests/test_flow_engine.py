@@ -623,6 +623,28 @@ def test_native_report_resume_requires_the_producer_output_for_pass(tmp_path, co
     assert report["steps"][0]["status"] == status
 
 
+@pytest.mark.parametrize("name", ["candidate_parasitic_extraction", "candidate_timing_closure"])
+@pytest.mark.parametrize("prior,expected", [
+    ("truncated", "NOT_MEASURED"), ("non-object", "NOT_MEASURED"),
+    ("complete", "PASS"), ("violation", "FAIL"),
+])
+def test_retained_candidate_report_requires_readable_producer_result(tmp_path, name, prior, expected):
+    producer = command_row("post_route_timing_repair", value=int(prior == "violation"))
+    table = engine.read_json(engine.TABLE)
+    consumer = next(row for row in table["steps"] if row["name"] == name)
+    features = engine.design_features(tmp_path, {"delivery_target": "ip_hardmacro"}, table)
+    consumer = {**consumer, "when": "always", "tool": engine.choose_tool(consumer["tool"], features)}
+    rows = [producer, consumer]
+    execute(tmp_path, rows, to_name=producer["name"])
+    result = tmp_path / "steps" / producer["name"] / "result.json"
+    if prior in {"truncated", "non-object"}:
+        result.write_text('{"tool_ran":' if prior == "truncated" else "[]")
+
+    report = execute(tmp_path, rows, from_name=name)
+
+    assert report["steps"][0]["status"] == expected
+
+
 @pytest.mark.parametrize("damage,producer_code,status", [
     ("empty-directory", 0, "NOT_MEASURED"), ("missing-lib", 0, "NOT_MEASURED"),
     ("empty-lib", 0, "NOT_MEASURED"), ("complete", 0, "PASS"), ("missing-lib", 1, "FAIL"),
