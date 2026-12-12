@@ -101,6 +101,8 @@ def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
      "Captured rule — confirm the SDF actually delayed the gates"),
     ("candidate_electromigration", "skills/ir-drop-triage/SKILL.md",
      "Captured rule — EM limits carry their temperature"),
+    ("candidate_signal_integrity", "skills/sta-review/SKILL.md",
+     "Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases"),
     ("candidate_ir_drop", "skills/ir-drop-triage/SKILL.md",
      "Captured rule — a tool refusing its input is NOT_MEASURED"),
     ("candidate_signal_integrity", "skills/sta-review/SKILL.md",
