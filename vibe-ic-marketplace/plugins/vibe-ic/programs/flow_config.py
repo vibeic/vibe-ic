@@ -175,6 +175,34 @@ def native_wire_rc(config):
                                 for layer, rc in SKY130_LAYERS_RC.items()}}}
 
 
+def _supplied_macros(native):
+    """Resolve the top's supplied views with LibreLane's loaded platform."""
+    from librelane.config.preprocessor import preprocess_dict
+
+    if native.get("MACROS") is not None:
+        return None
+    path = Path(native["DESIGN_DIR"]) / "input/librelane.json"
+    try:
+        raw = _load(path)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict) or raw.get("DESIGN_NAME") != native["DESIGN_NAME"]:
+        return None
+    pdk, library = native["PDK"], native["STD_CELL_LIBRARY"]
+    if raw.get("PDK", pdk) != pdk or '"MACROS"' not in json.dumps(raw):
+        return None
+
+    # Process selectors belong to the loaded flow, including inside conditionals.
+    def views(section):
+        return {key: views(value) if key.startswith(("pdk::", "scl::")) and isinstance(value, dict) else value
+                for key, value in section.items() if key not in {"PDK", "STD_CELL_LIBRARY"}}
+
+    resolved = preprocess_dict(views(raw), design_dir=str(path.parent),
+                               pdk=pdk, pdkpath=str(Path(native["PDK_ROOT"]) / pdk), scl=library)
+    if resolved.get("DESIGN_NAME") == native["DESIGN_NAME"]:
+        return resolved.get("MACROS")
+
+
 def create_native_flow(kind, config, **kwargs):
     """Compile the stock flow with the variables of our routed sizing step."""
     from librelane.config import Config
@@ -190,6 +218,10 @@ def create_native_flow(kind, config, **kwargs):
             var for var in RedundantVias.config_vars if var.name not in names]
 
     flow = NativeFlow(config, **kwargs)
+    if "MACROS" not in config and (macros := _supplied_macros(flow.config)):
+        # Apply the supplied default before native overrides. A matching
+        # conditional may explicitly clear MACROS before path validation.
+        flow = NativeFlow({"MACROS": macros, **config}, **kwargs)
     meta = flow.config.meta.copy()
     meta.flow = kind
     flow.config = Config(flow.config, meta=meta)
