@@ -55,6 +55,23 @@ def test_system_row_runs_native_icarus(tmp_path, monkeypatch, code, output, expe
         assert native.metrics == {}
 
 
+@pytest.mark.parametrize("summary,expected", [
+    ("ARITH_SCENARIO_DONE transactions=2 comparisons=4 errors=0 held_edges=1", "PASS"),
+    ("ARITH_SCENARIO_DONE transactions=2 comparisons=4 errors=1 held_edges=1", "FAIL"),
+    ("ARITH_SCENARIO_DONE transactions=2 comparisons=4 errors=0 held_edges=1\n"
+     "ARITH_SCENARIO_DONE transactions=2", "NOT_MEASURED"),
+    ("ARITH_SCENARIO_DONE transactions=2\nORACLE_TB_DONE pass=1/1", "NOT_MEASURED"),
+    ("ARITH_SCENARIO_DONE transactions=2 comparisons=4 errors=0 held_edges=1\n"
+     "ORACLE_TB_DONE pass=0/1", "FAIL"),
+])
+def test_arithmetic_summary_cannot_hide_incomplete_or_failed_execution(summary, expected):
+    from full_stack_functional_tb import score_transcript
+
+    states = {"PASS": "passed", "FAIL": "failed", "NOT_MEASURED": "errored"}
+    result = score_transcript("tb_system", 0, f"{summary}\n[TB tb_system] PASS\n")
+    assert result["state"] == states[expected]
+
+
 def test_system_bench_compiles_its_included_header(tmp_path):
     if not all(shutil.which(tool) for tool in ("iverilog", "vvp")):
         pytest.skip("Native Icarus is required")
