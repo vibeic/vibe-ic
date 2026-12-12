@@ -581,9 +581,14 @@ class GlitchNoise(Step):
                     continue
                 began = time.monotonic()
                 try:
+                    # A sharded check can outlive its generated cell sources. Reuse
+                    # the same full view as the range workers for this library key.
+                    view = None
+                    if shards is not None and not all(Path(path).is_file() for path in cells):
+                        view = shards._views(analysed, key)[key]
                     report["spice_correlation"] = glitch.correlate(
                         spef, cases, libraries, cells, tech, power, ground, root / "spice",
-                        deck_run, slews=slews, workers=container_cpus(), seconds=None)
+                        deck_run, slews=slews, workers=container_cpus(), seconds=None, prepared_view=view)
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1

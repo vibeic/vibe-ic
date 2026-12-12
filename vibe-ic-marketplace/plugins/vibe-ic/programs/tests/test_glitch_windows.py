@@ -843,6 +843,26 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
     assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
 
 
+def test_shard_spot_check_uses_full_prepared_view_after_source_cleanup(tmp_path, monkeypatch):
+    place = tmp_path / "prepared"
+    place.mkdir()
+    view = place, place / "cells.sp", place / "models.sp", {"inv": ["A", "Y"]}
+    case = dict(_case(["a"]), driver="inv", peak_v=0.1, bound_v=0.2, wire_ohm=20)
+    case["receivers"][0]["bound_v"] = 0.2
+    monkeypatch.setattr(glitch, "choose_samples", lambda cases, *args: [(cases[0], "bound")])
+
+    def simulate(victim, spef, libs, cells, models, power, ground, ports, folder, run, cwd, slews):
+        assert (cwd, cells, models, ports) == view
+        assert folder.parent == tmp_path / "spot"
+        return {"receivers_v": {"u_r/A": 0.3}}
+
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    report = glitch.correlate({}, [case], [], ["gone.sp"], tmp_path, "VDD", "VSS", tmp_path / "spot",
+                              None, prepared_view=view)
+    assert report["simulated"] == report["bound_violations"] == 1
+    assert glitch.contradicted_nets([], report) == {"v"}
+
+
 @pytest.mark.parametrize("original, expected", [
     (None, None),
     ("option klu", "option klu\nset num_threads=1\n"),

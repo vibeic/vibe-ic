@@ -4565,7 +4565,7 @@ def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, w
 
 
 def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, directory, run, *,
-              count=10, extra=(), slews=None, workers=1, seconds=SIMULATION_SECONDS):
+              count=10, extra=(), slews=None, workers=1, seconds=SIMULATION_SECONDS, prepared_view=None):
     """Spot check of the bound where it passed victims: ngspice decks of the PDK cells and the
     SPEF RC, `workers` side by side, stopped at `seconds`; at every receiver the RC bound must
     be at least the simulated bump. Any deck that contradicts it is reported, and the row then
@@ -4574,7 +4574,11 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
-    cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
+    if prepared_view is None:
+        prepared_view = (directory, *spice_views(libs, cell_sources, tech_dir, power, ground, directory))
+    if prepared_view[0] is None:
+        raise RuntimeError(prepared_view[1])
+    cwd, cells_path, models_path, ports = prepared_view
     samples = choose_samples(cases, spef, libs, count, ports)
     chosen = {id(c) for c, _ in samples}
     for net in extra:
@@ -4586,7 +4590,7 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     def deck(indexed):
         index, (case, _) = indexed
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             directory / f"deck_{index:02d}", run, directory, slews)
+                             directory / f"deck_{index:02d}", run, cwd, slews)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(deck, enumerate(samples)))
     rows = []
