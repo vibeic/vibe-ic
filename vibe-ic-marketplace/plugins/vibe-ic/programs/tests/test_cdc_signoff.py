@@ -201,7 +201,7 @@ def test_crosscheck_classifies_with_the_sta_answers(tmp_path, monkeypatch):
     assert row["status"] == "NOT_MEASURED"  # no Liberty here: never a defaulted tau
 
 
-def test_crosscheck_uses_the_sta_folder_named_by_current_state(tmp_path, monkeypatch):
+def test_crosscheck_prefers_the_current_flow_sta_folder(tmp_path, monkeypatch):
     import subprocess
     import librelane_contract
     from flow_native_adapters import Commands
@@ -221,8 +221,7 @@ def test_crosscheck_uses_the_sta_folder_named_by_current_state(tmp_path, monkeyp
         "liberties": [], "sta_netlist": "n.v", "sdc": "s.sdc", "spef": "s.spef"})
     monkeypatch.setattr(Commands, "run", lambda self, argv:
                         subprocess.CompletedProcess(argv, 0, "VIBEIC_UNIT 1e-9\n", ""))
-    state = {"sdf": {"current": str(current / "current/top.sdf")}}
     result = cdc_signoff.run(tmp_path, tmp_path, {}, [], {"DESIGN_NAME": "unit"},
-                             Commands(tmp_path), state=state)
+                             Commands(tmp_path))
     assert result["status"] == "MEASURED"
     assert result["report"]["corner"] == "current"

@@ -434,15 +434,17 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
                 keys[pair] = f"x{len(queries)}"
                 queries.append((keys[pair], *pair))
     try:
-        try:
-            folder = native_sta_folder(project)
-        except Refusal as exc:
-            if exc.code != "LL_STAPOSTPNR_STATE_ABSENT":
-                raise
-            flow_sta = next((project / "steps" / name / "openroad_stapostpnr"
-                             for name in ("final_electrical_analysis", "post_route_timing_repair")
-                             if (project / "steps" / name / "openroad_stapostpnr").is_dir()), None)
-            folder = native_sta_folder(project, flow_sta)
+        routed_sta = project / "steps/post_route_timing_repair/openroad_stapostpnr"
+        if routed_sta.is_dir():
+            folder = native_sta_folder(project, routed_sta)
+        else:
+            try:
+                folder = native_sta_folder(project)
+            except Refusal as exc:
+                if exc.code != "LL_STAPOSTPNR_STATE_ABSENT":
+                    raise
+                final_sta = project / "steps/final_electrical_analysis/openroad_stapostpnr"
+                folder = native_sta_folder(project, final_sta if final_sta.is_dir() else None)
         corner = worst_setup_corner(folder)
         inputs = post_pnr_timing_inputs(project, folder / "state_out.json", corner)
     except Exception as exc:  # noqa: BLE001 - every refusal is reported by name
