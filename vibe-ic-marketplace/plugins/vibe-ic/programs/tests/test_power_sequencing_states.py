@@ -213,6 +213,29 @@ def test_row_passes_only_when_no_reachable_state_has_a_crossing(tmp_path):
     assert status == "PASS"
 
 
+@pytest.mark.parametrize("down, expected, count", [
+    (None, "FAIL", 1),
+    (["core", "iovdd"], "PASS", 0),
+    (["iovdd", "core"], "FAIL", 1),
+])
+def test_power_up_order_alone_does_not_restrict_shutdown(tmp_path, down, expected, count):
+    l9, l21 = adc_like()
+    l9["instances"][0]["connections"].pop("vin")
+    l9["pad_instances"] = l9["pad_instances"][:1]
+    sequence = l21["power_sequence"] = {"power_up_order": ["iovdd", "core"]}
+    if down is not None:
+        sequence["power_down_order"] = down
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics["illegal_power_states"] == count
+    report = next(Path(p) for p in native.reports if Path(p).name == "power_sequencing_states.json")
+    states = json.loads(report.read_text())["states"]
+    assert len(states) == 1 + count
+    if count:
+        off = next(state for state in states if state["on"] == ["core"])
+        assert off["unprotected_crossings"][0]["driven_by"] == ["mod1.bit_out"]
+
+
 PAD_NETLIST = """.subckt PADA pad padres vdd vss iovdd iovss
 XI0 iovdd iovss pad CLAMP
 XI2 pad iovdd iovss DIODE

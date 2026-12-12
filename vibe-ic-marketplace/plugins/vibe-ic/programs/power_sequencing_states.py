@@ -121,12 +121,10 @@ def _resolve(on_external, derived):
 def _states(external, sequence):
     """Reachable intermediate states of the external supplies, and the sequence that bounds them."""
     up, down = sequence.get("power_up_order"), sequence.get("power_down_order")
-    if isinstance(up, list) and sorted(up) == sorted(external):
+    # Either unrestricted ramp can reach every intermediate subset.
+    if all(isinstance(order, list) and sorted(order) == sorted(external) for order in (up, down)):
         states = [frozenset(up[:index]) for index in range(1, len(up))]
-        if isinstance(down, list) and sorted(down) == sorted(external):
-            states += [frozenset(external) - frozenset(down[:index]) for index in range(1, len(down))]
-        else:
-            states += [frozenset(external) - frozenset(up[::-1][:index]) for index in range(1, len(up))]
+        states += [frozenset(external) - frozenset(down[:index]) for index in range(1, len(down))]
         return list(dict.fromkeys(states))
     return [frozenset(subset) for size in range(1, len(external))
             for subset in itertools.combinations(external, size)]
