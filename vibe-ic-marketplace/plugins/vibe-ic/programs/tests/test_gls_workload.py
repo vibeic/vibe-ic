@@ -393,3 +393,21 @@ def test_split_gls_does_not_pass_with_missing_sdf_corner(tmp_path, monkeypatch, 
     if not complete:
         assert any(row.get('corner') == 'max_tt' and not row['ran']
                    for row in result['native_steps'])
+
+
+@pytest.mark.parametrize("failing_second_case", [False, True])
+def test_timed_gls_does_not_inherit_cocotb_filters(tmp_path, monkeypatch, failing_second_case):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config", "make")):
+        pytest.skip("Native Icarus and Cocotb are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, cocotb=True)
+    bench = project / "phase2/stage1/sim/tb_unit.py"
+    bench.write_text(bench.read_text() + "\n@cocotb.test()\nasync def additional_case(dut):\n"
+        "    dut.a.value = 0\n    await Timer(3, unit='ns')\n"
+        f"    assert int(dut.y.value) == {int(failing_second_case)}\n")
+    monkeypatch.setenv("COCOTB_TEST_FILTER", r"\.function$")
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    row, = result["native_steps"]
+    assert row["status"] == ("FAIL" if failing_second_case else "PASS"), result
+    assert row["tests"] == 2
