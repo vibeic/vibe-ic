@@ -166,3 +166,79 @@ def test_signal_pins_never_become_rails(tmp_path):
     _run(SYNTH, p, "--lef", p / "input" / "macros", "--apply")
     blob = json.dumps(_l21(p))
     assert "DOUT" not in blob
+
+
+@pytest.mark.parametrize("case", [
+    "pins", "missing_lef", "untyped", "policy", "root_policy", "conflict", "mode",
+    "gap", "short", "stale", "unbound", "shorted", "refusal", "overridden", "conditional",
+    "old_document", "another_view", "polarity", "declared_pdn", "explicit_rtl",
+])
+def test_supply_inference_uses_the_actual_macro_and_connections(tmp_path, case):
+    import flow_engine as engine
+    import l21_macro_supply_rail_synth as synth
+
+    project = _project(tmp_path)
+    docs = project / "phase1/generated_docs"
+    path = docs / "L21_POWER_INTENT.json"
+    path.write_text(json.dumps({"fields": {"power_domains": []}}))
+    lef = project / "input/macros/m.lef"
+    single = _LEF[:_LEF.index("  PIN VPPROG")] + _LEF[_LEF.index("  PIN VSSC"):]
+    lef.write_text(single)
+    if case == "untyped":
+        (lef.parent / "aux.lef").write_text(
+            "MACRO other\n  CLASS BLOCK ;\n  PIN VP\n    DIRECTION INOUT ;\n  END VP\nEND other\n")
+    assert synth.main([str(project), "--apply"]) == 0
+    doc = _l21(project)
+    f = doc["fields"]
+    assert len(f["power_domains"]) == len(f["hard_macro_supplies"]) == 2
+    l9 = {}
+    if case == "missing_lef":
+        lef.rename(lef.with_suffix(".old"))
+    if case == "policy":
+        f["power_sequence"] = {"power_up_order": ["VDDC"]}
+    if case == "root_policy":
+        doc["isolation_cells"] = [{"domain": "VDDC"}]
+    if case == "conflict":
+        f["declared_field_refusals"] = [{"reason": "DECLARED_FIELD_UNRESOLVED"}]
+    if case == "mode":
+        f["power_domains"][0].update(voltage_v=1.2, voltage_by_mode=[{"voltage_v": 0.8}])
+    if case == "gap":
+        f["hard_macro_supplies"][1]["integration_gap"] = True
+    if case == "short":
+        f["hard_macro_supplies"].pop()
+    if case == "stale":
+        lef.write_text(single.replace("VDDC", "VAUX"))
+    if case in ("unbound", "shorted"):
+        nets = {"VDDC": "VDDC"}
+        if case == "shorted":
+            nets["VSSC"] = "VDDC"
+        l9["instances"] = [{"master": "a_hard_macro", "connections": nets}]
+    if case == "refusal":
+        l9["declared_instance_refusals"] = [{"reason": "L9_DECLARED_INSTANCE_CONFLICT"}]
+    if case in ("overridden", "conditional"):
+        changes = {"GND_NETS": ["VGND"]}
+        if case == "conditional":
+            changes = {"pdk::*": changes}
+        engine.write_json(project / "work/flow/native_overrides.json", changes)
+    if case == "old_document":
+        engine.write_json(docs / "L21.json", doc)
+        doc["upf_path"] = "input/switch.upf"
+    if case == "another_view":
+        (lef.parent / "z.lef").write_text(_LEF)
+    if case == "polarity":
+        l9["instances"] = [{"master": "a_hard_macro", "connections": {"VDDC": "VDDC", "VSSC": "VSSC"},
+                            "ports": [dict(name=k, net=k, type="power", direction="inout")
+                                      for k in ("VDDC", "VSSC")]}]
+    if case == "declared_pdn":
+        engine.write_json(project / "plugin_output/declaration.json",
+                          {"PDN_MACRO_CONNECTIONS": ["bank VIO VSSC VDDC VSSC"]})
+    if case == "explicit_rtl":
+        rtl = project / "phase2/stage1/rtl"
+        rtl.mkdir(parents=True)
+        (rtl / "top.v").write_text("module top(inout VIO); a_hard_macro bank(.VDDC(VIO)); endmodule\n")
+    engine.write_json(docs / "L9_INTEGRATION_SPEC.json", l9)
+    engine.write_json(path, doc)
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(project, {"delivery_target": "shippable_gds"}, table)
+    assert features["has_power_intent"] is (case != "pins")
+    assert _l21(project) == doc

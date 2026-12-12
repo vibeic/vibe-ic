@@ -429,6 +429,126 @@ def _default_lef_roots(proj: Path) -> List[Path]:
     return roots
 
 
+def _power_rail(pin, ref_gnd, source):
+    return {
+        _NAME_KEY: pin,
+        _POWER_KEY: pin,
+        _GROUND_KEY: ref_gnd,
+        "derived_by": PROGRAM,
+        "derived_from": source,
+        "voltage_v": None,
+        "voltage_status": "not stated in the design's own documents",
+    }
+
+
+def _ground_rail(pin, power, source):
+    return {
+        _NAME_KEY: pin, _POWER_KEY: power, _GROUND_KEY: pin,
+        "derived_by": PROGRAM,
+        "derived_from": source,
+        "is_power_domain": False,
+        "voltage_v": 0.0,
+        "voltage_status": (
+            "ground reference; `power_net` names the design's primary rail "
+            "so both the completeness gate and the Phase-3 consumer "
+            "resolve this pin, and is NOT this entry's operating voltage"),
+    }
+
+
+def _binding(m, pin, use, recovered):
+    return {
+        "master": m, "pin": pin, "rail": pin, "use": use,
+        "derived_by": PROGRAM,
+        "rationale": (
+            ("the macro's OWN Liberty `pg_pin` types this pin " + use +
+             " (its abstract types no pin at all)"
+             if recovered else
+             "LEF types this pin USE " + use) +
+            "; bound to the same-named rail declared in "
+            "power_domains[] by this program"),
+    }
+
+
+def policy_domains(project: Path, document: dict):
+    """Only the bare LEF projection represents connectivity alone.
+
+    The rail and pin records stay in L21 for the binding and completeness
+    consumers. Any further declaration or unresolved input retains the domains.
+    """
+    from l_doc_consumer_contract import l_doc_fields
+
+    fields = l_doc_fields(document)
+    domains = fields.get("power_domains")
+    if not isinstance(domains, list) or len(domains) != 2 or not all(
+            isinstance(d, dict) and d.get("derived_by") == PROGRAM for d in domains):
+        return domains
+    metadata = {"doc_id", "doc_name", "applicability", "ic_class", "_generator", "emitted_by",
+                "extraction_hints", "extraction_status", "extraction_evidence", "source_documents"}
+    defaults = {"upf_path": None, "isolation_cells": [], "level_shifters": []}
+    if any(key not in metadata and key not in ("power_domains", "hard_macro_supplies")
+           and (key not in defaults or value != defaults[key]) for key, value in fields.items()):
+        return domains
+
+    # The producer takes the first copy of a master. Consumers may use
+    # another copy, so only infer connectivity from a single, typed source.
+    docs = project / "phase1/generated_docs"
+    if len(list(docs.glob("L21*.json"))) != 1:
+        return domains
+    masters, lefs = _collect_macros(_default_lef_roots(project))
+    hard = _hard_macros_with_pg(masters)
+    if len(lefs) != 1 or len(hard) != 1 or sum(_is_hard_macro(d.get("class")) for d in masters.values()) != 1:
+        return domains
+    master, pins = next(iter(hard.items()))
+    if sorted(pins.values()) != ["GROUND", "POWER"] or not all(masters[master]["pins"].values()):
+        return domains
+    ground, power = sorted(pins, key=pins.get)
+    source = {"declared_by_macros": [master]}
+    if domains != [_power_rail(power, ground, dict(source, macro_lef_pin_use="POWER")),
+                   _ground_rail(ground, power, dict(source, macro_lef_pin_use="GROUND"))]:
+        return domains
+    bindings = fields["hard_macro_supplies"]
+    if (domains[1].get("is_power_domain") is not False or not isinstance(bindings, list)
+            or len(bindings) != 2 or any(_binding(master, pin, use, False) not in bindings
+                                        for pin, use in pins.items())):
+        return domains
+
+    from phase1_declared_connectivity import port_contract
+    from power_sequencing_states import _read
+    l9_path = docs / "L9_INTEGRATION_SPEC.json"
+    l9 = _read(l9_path) if l9_path.exists() else {}
+    if not isinstance(l9, dict):
+        return domains
+    l9 = l_doc_fields(l9)
+    if any(l9.get(key) for key in ("declared_instance_refusals", "pad_instances", "power_domains",
+                                   "power_rails", "power_sequence", "power_switches")):
+        return domains
+    instances = l9.get("instances", [])
+    ports = {pin: (use.lower(), "inout", pin) for pin, use in pins.items()}
+    if not isinstance(instances, list) or any(
+            not isinstance(row, dict) or row.get("master") != master
+            or row.get("connections") != {power: power, ground: ground}
+            or port_contract(row.get("ports")) != ports for row in instances):
+        return domains
+
+    # Explicit RTL supply pins or PDN hookups need connectivity analysis.
+    # Only implicit macro power can be inferred from the LEF alone.
+    for path in (project / "phase2/stage1/rtl").rglob("*"):
+        if path.suffix in (".v", ".sv", ".vh", ".svh") and path.is_file():
+            text = path.read_text(errors="replace")
+            if any(pin in text for pin in pins):
+                return domains
+    for path in (project / "plugin_output/declaration.json", project / "work/flow/native_overrides.json"):
+        if not path.exists():
+            continue
+        native = _read(path)
+        if (not isinstance(native, dict) or any(k.startswith(("pdk::", "scl::", "PDN_")) for k in native)
+                or "MACROS" in native
+                or native.get("VDD_NETS", [power]) != [power] or native.get("VDD_PIN", power) != power
+                or native.get("GND_NETS", [ground]) != [ground] or native.get("GND_PIN", ground) != ground):
+            return domains
+    return []
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Derive power_domains[] from the design's own macro LEFs.")
@@ -577,15 +697,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         if ref_gnd is None:
             continue
-        entry: Dict[str, Any] = {
-            _NAME_KEY: pin,
-            _POWER_KEY: pin,
-            _GROUND_KEY: ref_gnd,
-            "derived_by": PROGRAM,
-            "derived_from": _provenance(pin, "POWER", power_pins[pin]),
-            "voltage_v": None,
-            "voltage_status": "not stated in the design's own documents",
-        }
+        entry = _power_rail(pin, ref_gnd, _provenance(pin, "POWER", power_pins[pin]))
         ev = _voltage_evidence(pin, doc_dir, proj)
         if ev:
             entry["voltage_v"] = ev["voltage_v"]
@@ -651,17 +763,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         # consumer reads a domain named after a GROUND pin carrying the 1.2 V
         # core rail at 0.0 V, and `power_domain_signal_crossing_check` built
         # exactly that phantom domain.
-        added.append({
-            _NAME_KEY: pin, _POWER_KEY: _primary_power, _GROUND_KEY: pin,
-            "derived_by": PROGRAM,
-            "derived_from": _provenance(pin, "GROUND", ground_pins[pin]),
-            "is_power_domain": False,
-            "voltage_v": 0.0,
-            "voltage_status": (
-                "ground reference; `power_net` names the design's primary rail "
-                "so both the completeness gate and the Phase-3 consumer "
-                "resolve this pin, and is NOT this entry's operating voltage"),
-        })
+        added.append(_ground_rail(pin, _primary_power, _provenance(pin, "GROUND", ground_pins[pin])))
 
     # An EXPLICIT (master, pin) -> rail binding map, in addition to the rails.
     #
@@ -687,17 +789,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         for pin, use in sorted(pg.items()):
             if (m, pin) in have_bind or pin not in all_rails:
                 continue
-            bind_map.append({
-                "master": m, "pin": pin, "rail": pin, "use": use,
-                "derived_by": PROGRAM,
-                "rationale": (
-                    ("the macro's OWN Liberty `pg_pin` types this pin " + use +
-                     " (its abstract types no pin at all)"
-                     if m in recovered else
-                     "LEF types this pin USE " + use) +
-                    "; bound to the same-named rail declared in "
-                    "power_domains[] by this program"),
-            })
+            bind_map.append(_binding(m, pin, use, m in recovered))
 
     if args.apply and bind_map:
         container["hard_macro_supplies"] = list(existing_map) + bind_map

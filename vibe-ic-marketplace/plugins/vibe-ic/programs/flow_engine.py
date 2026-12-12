@@ -177,10 +177,13 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     explicit, layers = set(), {}
     for path in sorted(docs.glob("L*.json")):
         document = read_json(path)
-        layers.setdefault(path.stem.split("_", 1)[0],
-                          (document["fields"] if isinstance(document.get("fields"), dict) else document,
-                           str(path.relative_to(project)),
-                           "fields/" if isinstance(document.get("fields"), dict) else ""))
+        layer = path.stem.split("_", 1)[0]
+        payload = document["fields"] if isinstance(document.get("fields"), dict) else document
+        if layer == "L21" and payload.get("power_domains") and payload.get("hard_macro_supplies"):
+            from l21_macro_supply_rail_synth import policy_domains
+            payload = dict(payload, power_domains=policy_domains(project, document))
+        layers.setdefault(layer, (payload, str(path.relative_to(project)),
+                                  "fields/" if isinstance(document.get("fields"), dict) else ""))
         for prefix, container in (("", document), ("fields/", document.get("fields", {})),
                                   ("features/", document.get("features", {}))):
             if not isinstance(container, dict):
