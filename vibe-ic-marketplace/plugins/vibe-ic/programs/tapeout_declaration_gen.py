@@ -127,9 +127,13 @@ def measure_final(project: Path, gds: Optional[Path] = None, *,
                 result["verdict"] = "FAIL"
             raise ValueError(f"KLayout measurement did not complete; see {log}")
         measurement = json.loads(native.read_text())
+        required = {"top_cell", "database_unit_um", "bbox_um", "width_um", "height_um",
+                    "polygon_count", "zero_area_polygon_count"}
+        if not isinstance(measurement, dict) or not required <= measurement.keys():
+            raise ValueError(f"KLayout geometry report is incomplete; see {native}")
+        clean = measurement["polygon_count"] > 0 and measurement["zero_area_polygon_count"] == 0
         result["measurement"] = measurement
-        result["verdict"] = ("PASS" if measurement["polygon_count"] > 0
-                             and measurement["zero_area_polygon_count"] == 0 else "FAIL")
+        result["verdict"] = "PASS" if clean else "FAIL"
         source = project / TD.DECLARATION_REL
         if source.is_file():
             result["declared_contract"] = json.loads(source.read_text())
