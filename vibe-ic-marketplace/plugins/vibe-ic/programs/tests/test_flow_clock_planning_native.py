@@ -22,6 +22,8 @@ def test_clock_planning_reads_the_later_native_tree(tmp_path, monkeypatch, statu
     def native(self, directory, tool):
         calls.append(tool['steps'][0])
         if 'OpenROAD.CTS' in tool['steps']:
+            if ran and code == 0:
+                (self.project / 'native-cts.log').write_text(json.dumps(metrics))
             return engine.ToolResult(ran, code, metrics, ['native-cts.log'])
         return engine.ToolResult(True, 0, {'timing__setup__ws': 10,
             'unconstrained_required_paths': 0, 'unconstrained_endpoints': 0, 'invalid_timing_exceptions': 0})
