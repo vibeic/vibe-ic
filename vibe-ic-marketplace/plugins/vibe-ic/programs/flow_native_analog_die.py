@@ -82,8 +82,17 @@ def earlier_state_path(project, name, rejected=None):
         owned = [path for path in stored if _current_result_owns(project, previous, path)]
         if rejected is not None:
             rejected.extend((previous, path) for path in stored if path not in owned)
-        live = (vibeic_temp.current_run() / previous).glob("**/state_out.json")
+        live = list((vibeic_temp.current_run() / previous).glob("**/state_out.json"))
         states = sorted([*live, *owned], key=lambda path: path.stat().st_mtime_ns, reverse=True)
+        if previous == "candidate_signal_integrity" and not live and len(owned) > 1:
+            # NativeChain writes its final State above the tool directories.
+            # Without that copy, GlitchNoise follows StaSi whenever both ran.
+            def si_order(path):
+                final = path.parent.parent / "state_out.json"
+                output = _read_json(final) if final in owned else {}
+                return (bool(output) and _read_json(path) == output, path.parent.name == "vibeic_glitchnoise")
+
+            states.sort(key=si_order, reverse=True)
         for path in states:
             if path.with_name("config.json").is_file():
                 return path
