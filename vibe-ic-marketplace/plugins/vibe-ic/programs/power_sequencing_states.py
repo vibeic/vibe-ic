@@ -167,7 +167,9 @@ def _netlist_pins(path, master):
         if inside and line.startswith(("D", "d")):
             # Strip physical-line comments before joining the diode terminals.
             line = re.sub(r"(?<=[ \t,])\$.*|;.*|//.*", "", line)
-            line = re.sub(r"\n\+|[()]|(?<=\s),(?=\s)", " ", line)
+            line = line.replace("\n+", " ")
+            # Only standalone grouping marks are separate from the port names.
+            line = re.sub(r"(?<=\s)[(),](?=\s)", " ", line)
             # Dname anode cathode model. A comma can separate the nodes,
             # but the model must start a new word and is never a node.
             words = re.split(r"[\s,]+", re.sub(r"\s+=", "=", line), maxsplit=2)
@@ -176,7 +178,7 @@ def _netlist_pins(path, master):
                 return None
             words.append(tail[0].rstrip(","))
             model = tail[1]
-            if model == "+" or any("=" in f or "," in f or f in ("*", "#", "$") for f in (*words[1:], model)):
+            if model == "+" or any(re.search(r"[=(),]", f) or f in ("*", "#", "$") for f in (*words[1:], model)):
                 return None
         else:
             words = line.replace("\n+", " ").split()

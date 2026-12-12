@@ -330,6 +330,8 @@ def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
     ("D1 PAD VDD,clip", "NOT_MEASURED", None, None),
     ("D1 PAD VDD\n+ * missing", "NOT_MEASURED", None, None),
     ("D1 PAD$local IOVDD clip", "FAIL", 1, "VDD"),
+    ("D1 (PAD VDD) clip", "NOT_MEASURED", None, None),
+    ("D1 ( PAD VDD) clip", "NOT_MEASURED", None, None),
 ])
 def test_pad_diode_supply_comes_from_its_terminals(tmp_path, card, expected, count, disconnected):
     l9 = {"pad_instances": [{"name": "p", "master": "PADX", "terminal": "PAD",
