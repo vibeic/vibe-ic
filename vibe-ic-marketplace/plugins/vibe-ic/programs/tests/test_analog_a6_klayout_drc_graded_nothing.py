@@ -26,6 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest
+
 import analog_a6_native_pv as PV  # noqa: E402
 
 
@@ -56,6 +58,29 @@ def _run(monkeypatch, tmp_path: Path, rdb_text: str, rc: int):
     monkeypatch.setattr(PV, "_docker_exec", fake_exec)
     monkeypatch.setattr(PV, "_to_container_path", lambda ctn, p: p)
     return PV._klayout_drc_runner("/d/x.drc", "/d/x.gds", "blk", "c", report)
+
+
+@pytest.mark.parametrize("items,expected", [(0, None), (1, 1)])
+def test_incomplete_extra_runset_preserves_main_deck_violations(monkeypatch, tmp_path, items, expected):
+    main = tmp_path / "main.drc"
+    extra = tmp_path / "extra.drc"
+    report = tmp_path / "drc.lyrdb"
+    monkeypatch.setattr(PV, "_tool_on_path", lambda *args: "klayout")
+    monkeypatch.setattr(PV._auth, "extra_runsets", lambda directory: [extra])
+
+    def run(binary, deck, gds, block, container, output, *args):
+        if deck == str(main):
+            output.write_text(_rdb(1, items))
+            return 0, ""
+        assert deck == str(extra)
+        return 1, "extra runset never produced its report"
+
+    monkeypatch.setattr(PV, "_klayout_run", run)
+    count, meta = PV._klayout_drc_runner(str(main), "block.gds", "blk", "host", report)
+    assert count == expected
+    assert PV._auth.EXTRA_RUNSET_GRADED_NOTHING in meta["reason"]
+    if count:
+        assert meta["authoritative"]["violations"] == {"R0": count}
 
 
 def test_a_deck_that_graded_nothing_is_no_evidence(monkeypatch, tmp_path):
