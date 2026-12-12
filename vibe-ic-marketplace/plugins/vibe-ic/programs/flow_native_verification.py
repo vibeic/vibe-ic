@@ -1628,7 +1628,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         return run(project, directory, tool, commands, state=state, config=config)
     import sdf_gate_sim as native
     from _sim_results_bridge import parse_junit
-    from flow_native_adapters import testbenches
+    from flow_native_adapters import COCOTB_FULL_SUITE_ARGS, testbenches
 
     project, directory = Path(project), Path(directory)
     simulator = tool.get("simulator", "icarus")
@@ -2026,7 +2026,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 results_xml = work / "results.xml"
                 # This invocation must produce the report that decides the case.
                 results_xml.unlink(missing_ok=True)
-                completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
+                completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}",
+                                           *COCOTB_FULL_SUITE_ARGS], cwd=work)
                              if built is not None and not built.returncode else built)
                 if first_stages:
                     row["synchroniser_first_stage"] = first_stage.observe(
