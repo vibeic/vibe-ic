@@ -150,7 +150,10 @@ def test_independent_formal_decks_share_slots_and_keep_native_failure(tmp_path, 
             stdout = "" if argv[1] == "--dumptasks" else config
             return subprocess.CompletedProcess(argv, 0, stdout, "")
         if argv[0] == "yosys":
-            Path(argv[-1].rsplit('"', 2)[1]).write_text('{"modules": {}}')
+            model = {"modules": {"unit": {"cells": {
+                "checked": {"type": "$assert", "connections": {"EN": ["1"]}},
+            }}}}
+            Path(argv[-1].rsplit('"', 2)[1]).write_text(json.dumps(model))
             return subprocess.CompletedProcess(argv, 0, "", "")
         assert self.sby_jobs == 1
         together.wait()
