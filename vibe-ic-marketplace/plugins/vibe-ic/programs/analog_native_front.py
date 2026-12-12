@@ -163,7 +163,7 @@ def _op_values(text: str) -> dict[str, float]:
             values[match[1]] = value
         elif line.strip() and not set(line.strip()) <= {'-', '=', ' ', '\t'}:
             table = False
-    return values
+    return {} if vectors else values
 
 
 def run_step(step_id: str, project: Path, block: dict, options: dict,
