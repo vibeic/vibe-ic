@@ -345,7 +345,8 @@ def _klayout_drc_runner(deck: str, gds: str, block: str, container: str,
         return None, {"reason": f"klayout produced no report (rc={rc})",
                       "tail": tail}
     text = report_host.read_text(errors="replace")
-    graded = _count_lyrdb_categories(text)
+    main_rules = _auth.lyrdb_text_rules(text)
+    graded = len(main_rules["graded"])
     if graded == 0 or rc != 0:
         # A REPORT THAT GRADED NOTHING IS NOT A CLEAN REPORT — the same law
         # the SVRF branch below already carries, which this branch did not.
@@ -366,7 +367,7 @@ def _klayout_drc_runner(deck: str, gds: str, block: str, container: str,
                       "method": "klayout_runset", "rc": rc,
                       "tail": tail}
     violations = _count_lyrdb_items(text)
-    passes = {str(deck): _auth.lyrdb_text_rules(text)}
+    passes = {str(deck): main_rules}
     extra_meta: List[Dict[str, Any]] = []
     threads = max(1, min(8, os.cpu_count() or 1))
     antenna_decks = _auth.antenna_decks(Path(deck).parent) if antenna else []

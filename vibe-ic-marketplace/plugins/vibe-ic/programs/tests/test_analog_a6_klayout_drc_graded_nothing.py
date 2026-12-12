@@ -83,3 +83,9 @@ def test_a_real_clean_run_still_certifies_zero(monkeypatch, tmp_path):
 def test_a_real_violating_run_is_counted(monkeypatch, tmp_path):
     violations, meta = _run(monkeypatch, tmp_path, _rdb(590, 4), 0)
     assert violations == 4
+
+def test_a_truncated_database_cannot_certify_a_clean_block(monkeypatch, tmp_path):
+    rdb = _rdb(3, 1).split("<items>", 1)[0]
+    violations, meta = _run(monkeypatch, tmp_path, rdb, 0)
+    assert violations is None
+    assert "graded 0 rule" in meta["reason"]
