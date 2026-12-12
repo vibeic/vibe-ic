@@ -246,7 +246,7 @@ def _source_unit_value(value, key, spec, native_units=None):
     return value * native / wanted, ""
 
 
-def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
+def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, current_pvt=False):
     """Compare every source spec with each real corner's native number."""
     if analysis == "TOPOLOGY":
         from analog_topology_measurements import compare
@@ -256,17 +256,32 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
 
     project = Path(project)
     source, blocks = _block_declaration(project)
+    reports = None
+    if current_pvt:
+        producer = project / "steps/analog_pre_layout_pvt_and_operating_range/result.json"
+        reports = {(project / item).resolve() for item in _result_list(producer, "reports")
+                   if isinstance(item, str)}
     checks = []
     for block in blocks:
         name = block.get("name") or block.get("block")
         kind = block.get("type") or block.get("block_type")
         report = project / "phase3/analog" / name / "corner_results.json"
-        if not report.is_file():
-            report = project / "analog" / name / "corner_results.json"
+        alternate = project / "analog" / name / "corner_results.json"
+        if (reports is None and not report.is_file()
+                or reports is not None and report.resolve() not in reports and alternate.resolve() in reports):
+            report = alternate
         current = (metrics or {}).get(name)
         declared_pvt = (isinstance(current, dict) and current.get("native_step") == "A08"
                         and current.get("kind") == "declared_testbench")
-        measured = {} if declared_pvt else _read(report, {}) or {}
+        if declared_pvt:
+            measured = {}
+        elif reports is None:
+            measured = _read(report, {}) or {}
+        elif report.resolve() in reports:
+            from flow_native_analog_die import _read_json
+            measured = _read_json(report)
+        else:
+            measured = {}
         if analysis == "OP":
             current = current if isinstance(current, dict) else {}
             corners = [{"name": "native OP", "measurements": current.get("op_measurements", {}),
@@ -531,9 +546,9 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
         options["pdk"] = _effective_analog_pdk(pdk_args, project)
         blocks = declared_blocks(project)
         if step == "A19":
-            checks = declared_spec_checks(project, config=config)
+            checks = declared_spec_checks(project, config=config, current_pvt=True)
             metrics["spec_results"] = checks
-            reports.extend(dict.fromkeys(row["report"] for row in checks if Path(row["report"]).is_file()))
+            reports.extend(dict.fromkeys(row["report"] for row in checks if row["value"] is not None))
             native_steps = [{"name": row["metric"], "ran": row["value"] is not None,
                              "exit_code": 0 if row["value"] is not None else None,
                              "reused": True, **row} for row in checks]
