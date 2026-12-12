@@ -165,6 +165,28 @@ def test_a_runset_that_graded_nothing_is_not_clean(stub, monkeypatch):
     assert A6.run(_project(stub), "blk", IMAGE, None) == 1
 
 
+@pytest.mark.parametrize("missing,hits,expected", [
+    ("report", [], "NOT_MEASURED"), ("metric", [], "NOT_MEASURED"),
+    ("report", ["A.1"], "BLOCKING"), (None, [], "CLEAN"),
+])
+def test_required_magic_result_before_clean(tmp_path, monkeypatch, missing, hits, expected):
+    project = _project(tmp_path)
+    for step, metric, report in A6.ENGINES:
+        folder = project / step
+        (folder / "reports").mkdir(parents=True)
+        magic = step == "Magic.DRC"
+        items = [] if magic else hits
+        metrics = {} if magic and missing == "metric" else {metric: len(items)}
+        (folder / "state_out.json").write_text(json.dumps({"metrics": metrics}))
+        if not (magic and missing == "report"):
+            (folder / "reports" / report).write_text(_lyrdb([] if magic else ["A.1"], items))
+    monkeypatch.setattr(A6._Arm, "config", lambda *args: {})
+    monkeypatch.setattr(A6._Arm, "run", lambda self, step, *args: project / step)
+    A6.run(project, "blk", IMAGE)
+    result = json.loads((project / "phase3/analog/blk/a6_librelane_drc.json").read_text())
+    assert result["result"] == expected
+
+
 def test_a6_image_probe_uses_shared_container_supervisor(monkeypatch):
     import librelane_contract as contract
     calls = []
