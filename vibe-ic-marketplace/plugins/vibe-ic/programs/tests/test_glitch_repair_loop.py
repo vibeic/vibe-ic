@@ -458,6 +458,45 @@ def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
 
 
+def test_sharded_reentry_advances_the_same_repair_once_and_forgets_it_on_reroute(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path / "shards"))
+    edits = [{"method": "buffer", "target": net, "victim": net, "attempt": 1} for net in ("z", "a")]
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"a": 1, "z": 2}, "edits": edits})
+    loop.begin(tmp_path, [loop.PRODUCER, "candidate_parasitic_extraction"])
+    route = tmp_path / "steps/routing_and_cell_filler/state_out.json"
+    producer = tmp_path / "steps" / loop.PRODUCER
+    loop._write(route, {"odb": "route.odb"})
+    loop._write(producer / "vibeic_rcxbeforerepair/state_in.json", {"odb": "route.odb"})
+    loop._write(producer / "state_out.json", {"metrics": {loop.CHANGED: 1, loop.EDIT_ERRORS: 0}})
+
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    check = script_row(tmp_path, loop.CHECK, CHECK_SCRIPT)
+    window = {"entry_step": loop.CHECK, "verify_through": loop.CHECK,
+              "delivery_target": "rtl", "input_contract": "original"}
+
+    def merge(victim):
+        def run_check(project, directory, tool):
+            row = results(project, [(victim, 1.5)])[loop.CHECK]
+            with_guard_band(project, ["g", "g"])
+            return engine.ToolResult(True, 0, {"errors": 1}, row["reports"])
+
+        monkeypatch.setattr(engine, "command_tool", run_check)
+        summary = engine.run(tmp_path, table={"steps": [check]}, route=window)
+        assert summary["steps"][0]["status"] == "FAIL"
+        assert request(tmp_path) == json.loads((tmp_path / loop.LEDGER_DIR_REL / "reentry_request.json").read_text())
+        return request(tmp_path)
+
+    expected = {"victims": {"a": 1, "z": 3, "g": 1}, "edits": edits}
+    assert merge("z") == expected
+    assert merge("z") == expected
+    # No producer ran between checks. Only the latest check advances the original ranks.
+    assert merge("a") == {"victims": {"a": 2, "z": 2, "g": 1}, "edits": edits}
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {"victims": {"a": 2, "z": 2, "g": 1}, "edits": edits}
+    loop._write(route, {"odb": "other.odb"})
+    assert merge("z") == {"victims": {"g": 1, "z": 1}}
+
+
 def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
     clean = results(tmp_path, [])
     assert loop.request_for_reentry(tmp_path, {loop.CHECK: clean[loop.CHECK]}, [loop.CHECK]) is False

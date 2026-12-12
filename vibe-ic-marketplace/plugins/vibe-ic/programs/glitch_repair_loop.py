@@ -50,8 +50,8 @@ loop, becomes the adopted measurement (no cached deck, so it needs no further
 check), or goes back one adopted design (each roll-back removes one entry of
 the adoption history).
 A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
-merge) cannot loop: request_for_reentry writes the same rank-1 request the baseline would make, and the next run
-that starts at the producer applies it.
+merge) cannot loop: request_for_reentry writes the request the baseline would make. A sharded check of
+a repaired design carries the producer's existing ranks and ordered edits back to the same routed input.
 A victim standard B leaves inside its guard band (reason distributed_guard_band; not a FAIL, no PASS
 either) is repaired the same way: upsizing a holder only adds margin, and the next measurement decides it. It is
 listed at zero excess; it counts as improved when it leaves the guard-band list and every other case of it is
@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 from pathlib import Path
 
@@ -92,15 +93,40 @@ def _write(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
+def _sharded_input(project: Path, saved: dict) -> dict:
+    """The request that produced this check's design, on the route the producer will restore."""
+    producer = project / "steps" / PRODUCER
+    routed = _read(project / "steps/routing_and_cell_filler/state_out.json")
+    metrics = _read(producer / "state_out.json").get("metrics") or {}
+    if (not routed.get("odb") or routed != _read(producer / "vibeic_rcxbeforerepair/state_in.json")
+            or metrics.get(CHANGED) != 1 or metrics.get(EDIT_ERRORS) != 0):
+        return {}
+    if saved and saved == _read(project / LEDGER_DIR_REL / "reentry_request.json"):
+        # The producer clears this copy on entry. Until then the last check's one-rank
+        # increments are pending. Undo only those before planning from the same design.
+        rows = _read(project / "reports/flow_engine.json").get("steps", [])
+        previous = measure(project, {row["name"]: row for row in rows}, [CHECK], saved)
+        ranks = saved.get("victims") or {}
+        if not previous or not previous["excess_v"] or not previous["excess_v"].keys() <= ranks.keys():
+            return {}
+        for net in previous["excess_v"]:
+            if ranks[net] == 1:
+                del ranks[net]
+            else:
+                ranks[net] -= 1
+    return saved
+
+
 def begin(project: Path, window: list[str]) -> None:
-    """At the start of a run. The request names nets and their drivers on one route; only a run
-    that starts AT the producer reproduces that route (the producer re-runs from its own saved
-    input), so only such a run keeps it in force. Every other run drops it: one that re-derives
-    the route (whether or not it reaches the producer) would otherwise apply it by name to
-    different wires. The ledger belongs to one run."""
+    """A sharded check plans from the producer's saved input. Only the producer applies it.
+    Any window re-deriving the route drops it even if it stops before the producer."""
     request = project / REQUEST_REL
+    saved = None
     if window and window[0] == PRODUCER and request.is_file():
         saved = _read(request)
+    elif window and window[0] == CHECK and os.environ.get("VIBEIC_GLITCH_SHARDS") and request.is_file():
+        saved = _sharded_input(project, _read(request)) or None
+    if saved is not None:
         _write(request, {key: saved[key] for key in ("victims", "edits") if key in saved})
     else:
         request.unlink(missing_ok=True)
@@ -367,21 +393,20 @@ def _explain(project: Path, results: dict, text: str) -> None:
 
 
 def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
-    """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
-    sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
-    failed (or left in its guard band) are written as the same rank-1 request its baseline would make; a later run that starts at the
-    producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
-    a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
+    """Leave the next repair for a run starting at the producer. The check verdict is unchanged."""
     project = Path(project)
     if CHECK not in rows or PRODUCER in rows:
         return False
-    now = measure(project, results, [CHECK], {})
-    if now is None or not now["excess_v"] or now["unrepairable"]:
+    now = measure(project, results, [CHECK], _read(project / REQUEST_REL))
+    if now is None:
         return False
-    request = {"victims": {net: 1 for net in sorted(now["excess_v"])}}
+    if not now["excess_v"] or now["unrepairable"]:
+        (project / REQUEST_REL).unlink(missing_ok=True)
+        return False
+    request = _next_request({"passes": [now], "adopted": 0}, now)
     _write(project / REQUEST_REL, request)
     _write(project / LEDGER_DIR_REL / "reentry_request.json", request)
-    _explain(project, results, f"request for {len(request['victims'])} failing victim(s) written to {REQUEST_REL}; "
+    _explain(project, results, f"request for {len(now['excess_v'])} failing victim(s) written to {REQUEST_REL}; "
                                f"re-enter from {PRODUCER} to repair them")
     return True
 
