@@ -69,7 +69,7 @@ def simulation(project, directory, tool):
         measured = parsed.get("verdict") is not None and parsed.get("total", 0) > 0
         if measured:
             failures.append(parsed["total"] - parsed["passed"])
-        status = ("NOT_MEASURED" if process is None else "FAIL" if process.returncode
+        status = ("NOT_MEASURED" if process is None else "FAIL" if process.returncode or parsed.get("verdict") == "FAIL"
                   else "PASS" if measured else "NOT_MEASURED")
         steps.append({"name": "xezim " + bench.name, "ran": process is not None,
                       "exit_code": process.returncode if process else None, "status": status})

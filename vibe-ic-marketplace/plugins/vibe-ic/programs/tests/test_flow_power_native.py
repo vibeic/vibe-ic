@@ -124,6 +124,36 @@ def test_power_simulation_reads_native_assertions(tmp_path, monkeypatch, code, o
         assert "isolation_retention_behavior_errors" not in native.metrics
 
 
+@pytest.mark.parametrize("first,expected", [
+    ("ORACLE_TB_DONE pass=4/4", "NOT_MEASURED"),
+    ("ORACLE_TB_DONE pass=3/4", "FAIL"),
+])
+def test_power_simulation_preserves_failure_with_an_unmeasured_bench(tmp_path, monkeypatch, first, expected):
+    from flow_power import simulation
+
+    benches = [tmp_path / "tb_first.sv", tmp_path / "tb_second.sv"]
+    for bench in benches:
+        bench.write_text(f"module {bench.stem}; endmodule\n")
+    upf = tmp_path / "phase2/stage2/constraints/core.upf"
+    upf.parent.mkdir(parents=True)
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    monkeypatch.setattr(adapters, "inputs", lambda *args: ([], "core", {}))
+    monkeypatch.setattr(adapters, "simulation_sources", lambda *args: ([], []))
+    outputs = iter((first, "Simulation finished"))
+
+    def run(self, argv, **kwargs):
+        self.records.append({"exit_code": 0, "log": str(self.directory / "xezim.log")})
+        return subprocess.CompletedProcess(argv, 0, next(outputs), "")
+
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "power_aware_state_transitions")
+    tool = {**row["tool"], "testbenches": benches}
+    native = engine.ToolResult(**simulation(tmp_path, tmp_path / "step", tool))
+    measured = engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True, "has_digital": True})
+    assert engine.evaluate(native, measured) == expected
+
+
 @pytest.mark.parametrize("code,output,expected", [
     (0, "UPF read", "NOT_MEASURED"),
     (1, 'invalid command name "set_design_top"', "NOT_MEASURED"),
