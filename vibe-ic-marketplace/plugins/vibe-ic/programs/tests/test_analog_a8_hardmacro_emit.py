@@ -784,7 +784,8 @@ def test_transient_deck_preserves_delivered_poweron_sources(tmp_path, monkeypatc
     assert "RLOAD out vn 7k\n" in text
 
 
-@pytest.mark.parametrize("setting", ["GMINSTEPS = 12", "srcsteps=0", "itl6=0", "noopiter"])
+@pytest.mark.parametrize("setting", ["GMINSTEPS = 12", "srcsteps=0", "itl6=0", "noopiter",
+                                     "gminfactor=5", "method=gear\n+ gminsteps=8"])
 def test_plateau_op_keeps_delivered_convergence_options(tmp_path, monkeypatch, setting):
     project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
     tb = b / "tb_blk.sp"
@@ -792,8 +793,38 @@ def test_plateau_op_keeps_delivered_convergence_options(tmp_path, monkeypatch, s
         "VMAIN vp vn 2.3", f"VMAIN vp vn pwl(0 0 100n 2.3 20u 2.3)\n.option {setting}"))
     text, binding = E._delivered_measurement_deck(
         project, "blk", b / "post_layout_extracted.spice", topo["ports"], "blk", topo)
-    assert f".option {setting}\n" in text
+    assert ".option " + setting.replace("\n+ ", " ") + "\n" in text
     assert ".options gminsteps=0" not in text and "gminsteps" not in binding["native_op_solver"]
+
+
+@pytest.mark.parametrize("location", ["stimulus", "model", "extraction"])
+def test_plateau_op_respects_included_stepping(tmp_path, monkeypatch, location):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    tb, extracted = b / "tb_blk.sp", b / "post_layout_extracted.spice"
+    tb.write_text(tb.read_text().replace("2.3", "pwl(0 0 100n 2.3 20u 2.3)"))
+    (b / "bias.inc").write_text(".options gminsteps=12 srcsteps=0\n")
+    path = {"stimulus": tb, "model": b / "device.lib", "extraction": extracted}[location]
+    content = path.read_text()
+    first = {"stimulus": "VMAIN", "model": "* source-owned", "extraction": ".subckt"}[location]
+    path.write_text(content.replace(first, '.include "bias.inc"\n' + first))
+    text, binding = E._delivered_measurement_deck(project, "blk", extracted, topo["ports"], "blk", topo)
+    assert "VMAIN vp vn dc 2.3\n" in text
+    assert "gminsteps=0" not in text and "gminsteps" not in binding["native_op_solver"]
+
+
+@pytest.mark.parametrize("feed", [
+    "Vdc bus vn 2.3\nRline bus vp 0.01\nVoff vp control pwl(0 0 100n 0.1 20u 0.1)",
+    "VMAIN vp vn pwl(0 0 100n 2.3 20u 2.3)\nVaux vp other 0.5",
+    "VMAIN vp vn pwl(0 0 100n 2.3 20u 2.3)\n.include aux.inc",
+])
+def test_plateau_op_requires_one_direct_rail_pair(tmp_path, monkeypatch, feed):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    tb = b / "tb_blk.sp"
+    (b / "aux.inc").write_text("Vaux vp other 0.5\n")
+    tb.write_text(tb.read_text().replace("VMAIN vp vn 2.3", feed).replace("VREF control vn 0.4\n", ""))
+    text, binding = E._delivered_measurement_deck(
+        project, "blk", b / "post_layout_extracted.spice", topo["ports"], "blk", topo)
+    assert "gminsteps" not in text and "gminsteps" not in binding["native_op_solver"]
 
 
 @pytest.mark.parametrize("source,expected", [

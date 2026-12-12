@@ -805,17 +805,10 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         raise ValueError("A8 delivered testbench has no voltage source driving its declared rails")
     precision_cards, precision = _native_op_precision(cards)
     method_cards, solver = _native_op_solver(cards)
-    # For a power-on ramp reduced to its final DC bias, let ngspice step
-    # the sources after Newton instead of stepping conductances at full bias.
-    # Keep explicit convergence choices and the original transient intact.
-    power_nodes = {node.casefold() for port, node in zip(ports, nodes)
-                   if pins[port.casefold()]["type"] == "power" and node != "0"}
-    feeds = [s for s in supplies if power_nodes.intersection((s["positive"].casefold(), s["negative"].casefold()))]
-    if (operating_point and len(feeds) == 1 and feeds[0]["dc_selection"] == "pwl_terminal_plateau"
-            and not any(re.match(r"(?i)^\s*\.opt(?:ion|ions)?\b.*\b(?:gminsteps|srcsteps|itl6|noopiter)\b", card)
-                        for card in cards)):
-        method_cards.append(".options gminsteps=0")
-        solver["gminsteps"] = 0
+    power_nodes = [node.casefold() for port, node in zip(ports, nodes)
+                   if pins[port.casefold()]["type"] == "power"]
+    ground_nodes = [node.casefold() for port, node in zip(ports, nodes)
+                    if pins[port.casefold()]["type"] == "ground"]
     used = {token.casefold() for token in re.findall(r"[^\s(),]+", " ".join([*cards, *ports, *nodes]))}
     def fresh(prefix):
         name, suffix = prefix, 0
@@ -861,6 +854,12 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         runtime_bindings.append(line if runtime == original else
                                 f"{fields[0]} {json.dumps(str(runtime))}" +
                                 (f" {fields[2]}" if len(fields) > 2 else ""))
+    # After Newton, step sources only for a single direct power-on ramp.
+    if (operating_point and has_supply and len(power_nodes) == len(ground_nodes) == 1
+            and _plain_poweron_ramp(power_nodes[0], ground_nodes[0], supplies, cards,
+                                    bdir, runtime_bindings + includes)):
+        method_cards.append(".options gminsteps=0")
+        solver["gminsteps"] = 0
     text = "\n".join(["* A8 native OP from delivered A3 stimulus and model bindings.",
                         *runtime_bindings, *includes, *cards,
                         *(precision_cards + method_cards if operating_point else []), *probes,
@@ -873,6 +872,33 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
                   "native_op_precision": precision,
                   "native_op_solver": solver,
                   "native_measurement": "unloaded native OP sum(V(DUT rail)*I(DUT rail probe))"}
+
+
+def _plain_poweron_ramp(power, ground, supplies, cards, directory, bindings):
+    """Leave ngspice defaults intact for ambiguous drives or solver settings."""
+    feeds = [s for s in supplies if power in (s["positive"].casefold(), s["negative"].casefold())]
+    if power in ("0", ground) or len(feeds) != 1:
+        return False
+    feed = feeds[0]
+    if (ground not in (feed["positive"].casefold(), feed["negative"].casefold())
+            or [s for s in supplies if s["dc_selection"] == "pwl_terminal_plateau"] != [feed]):
+        return False
+    # Only the flat stimulus is unambiguous. Extra includes, local circuits,
+    # conditionals and unfamiliar options keep the delivered solver policy.
+    for line in cards:
+        if line.lstrip().startswith((".", "+")) and not re.fullmatch(
+                r"(?i)\s*\.opt(?:ion|ions)?\s+(?:trtol|reltol|method)\s*=\s*[\w.+-]+\s*", line):
+            return False
+    # The model and extraction files can themselves include options or sources.
+    from analog_native_sim import _deck_closure
+    files = {}
+    try:
+        for line in bindings:
+            _deck_closure(directory / shlex.split(line)[1], files)
+        return all(digest and not re.search(r"(?im)^\s*(?:\.opt|\.control|v)", Path(path).read_text())
+                   for path, digest in files.items())
+    except (OSError, ValueError):
+        return False
 
 
 def _native_op_precision(cards: List[str]) -> Tuple[List[str], Dict]:
