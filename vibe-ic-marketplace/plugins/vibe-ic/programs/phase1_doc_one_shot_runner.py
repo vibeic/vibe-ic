@@ -3511,6 +3511,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
         for hm2 in _RE_L1_BULLET_LINE.finditer(body):
             line_text = hm2.group("line")
             tail_mode = tail_width = None
+            closed = ""
             # Split on first prose separator.
             sep_m = _RE_L1_BULLET_SEPARATOR.search(line_text)
             if sep_m:
@@ -3518,7 +3519,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                 rest = line_text[sep_m.end():].strip()
                 if sep_m.group().endswith("("):
                     # `(` consumed; close at matching `)`.
-                    rest, _, suffix = rest.partition(")")
+                    rest, closed, suffix = rest.partition(")")
                     if suffix:
                         tail_mode, tail_width = _bullet_port_fields(
                             re.sub(r"^\s+[-–—]\s+", "", suffix).strip())
@@ -3593,7 +3594,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                     "width": width,
                     "bracket": bracket if bracket else None,
                     "description": rest[:160] if rest else None,
-                    **({"_tail": (stated, width)} if tail_mode or tail_width else {}),
+                    **({"_tail": (tail_mode, tail_width)} if closed else {}),
                 })
     return out
 
@@ -22928,11 +22929,19 @@ def gen_l1_datasheet(project: Path,
         if winner is entry:
             pins[existing_idx] = entry
 
-    # Only a recovered tail needs corroboration. Compare source declarations
-    # before scoring, so neither a table nor the bullet can mask a conflict.
+    # Compare stated fields before scoring. A parenthesized description
+    # can otherwise hide a code declaration from the later unseen-pin pass.
     bullets = {f: _l1_bullet_port_extract(doc or "") for f, doc in extracted.items()
                if _is_port_source_allowed(f)}
-    tails = {r["name"]: [] for rows in bullets.values() for r in rows if "_tail" in r}
+    annotated = [r for rows in bullets.values() for r in rows if "_tail" in r]
+    tails = {r["name"]: [] for r in annotated if any(r["_tail"])}
+    if annotated:
+        names = {row["name"] for row in annotated}
+        for f in bullets:
+            for port in _ppx.extract_code_block_ports(extracted[f] or "", hdl_only=True):
+                if port["name"] in names:
+                    size = port.get("width_symbolic") or str(port["width"])
+                    tails.setdefault(port["name"], []).append((port["dir"], size))
     if tails:
         for f, rows in bullets.items():
             text = extracted[f] or ""
@@ -22940,7 +22949,9 @@ def gen_l1_datasheet(project: Path,
                 if row["name"] in tails:
                     fields = tails[row["name"]]
                     fields.append((None, row["bracket"]))
-                    fields.append(row.get("_tail") or _bullet_port_fields(row["description"] or ""))
+                    fields.append(_bullet_port_fields((row["description"] or "").split(",", 1)[0].strip()))
+                    if "_tail" in row:
+                        fields.append(row["_tail"])
             for row in _v0_3_2_emit_pins_from_gfm_tables(text):
                 pin, bracket = _strip_name_bracket(row["name"])
                 if pin in tails:
@@ -22951,12 +22962,8 @@ def gen_l1_datasheet(project: Path,
                         # from an empty cell in a declared Width column.
                         size = str(_ppx._stated_width(row["width"]))
                     tails[pin].append((row["direction"], size))
-            for port in _ppx.extract_code_block_ports(text, hdl_only=True):
-                if port["name"] in tails:
-                    size = port.get("width_symbolic") or str(port["width"])
-                    tails[port["name"]].append((port["dir"], size))
-        for name, fields in tails.items():
-            tails[name] = _bullet_port_declaration(name, fields)[0]
+    declared = {name: _bullet_port_declaration(name, fields)
+                for name, fields in tails.items()}
 
     for fname, text in extracted.items():
         # v1.6.248 — for #110. Filename / suffix deny-list:
@@ -23464,8 +23471,10 @@ def gen_l1_datasheet(project: Path,
         # recognises. Direction comes from parenthetical text or
         # canonical RTL suffix.
         for entry in bullets[fname]:
-            if "_tail" in entry and tails[entry["name"]]:
-                entry["mode"] = tails[entry["name"]]
+            if "_tail" in entry and entry["name"] in declared:
+                mode, width = declared[entry["name"]]
+                entry["mode"] = mode or entry["mode"]
+                entry["width"] = entry["width"] or width
             _add_pin(
                 name=entry["name"],
                 mode=entry["mode"],
