@@ -43,7 +43,7 @@ Endpoint: capture
  0.01 0.02 1.0 ^ launch/CLK (missing_launch)
  0.01 0.10 1.1 v launch/Q (missing_launch)
  0.01 0.20 1.3 v capture/D (other)
- data arrival time
+ 1.3 data arrival time
 '''
     with pytest.raises(scc.Refusal, match='LL_SPICE_LIBERTY_CELL_MISSING.*missing_launch'):
         pst.parse_path_report(report, [native_library("library(test) {" + ('cell (other) { }') + "}")])

@@ -629,7 +629,8 @@ def _reference_report(cell, inst, slew, cap, delay, *, external=False):
             + f' {slew:.9f} 0.05 0.05 v {inst}/A ({cell})\n'
             + f' {cap:.9f} 0.2 {delay:.9f} {delay + .05:.9f} v {inst}/Z ({cell})\n'
             + f' 0.2 0.05 {delay + .1:.9f} v '
-            + ('Z (out)' if external else 'capture/D (DFF)') + '\n')
+            + ('Z (out)' if external else 'capture/D (DFF)')
+            + f'\n {delay + .1:.9f} data arrival time\n')
 
 
 def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=False):
