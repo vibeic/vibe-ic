@@ -228,8 +228,35 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if absent:
             features["has_digital"] = False
             sources["has_digital"] = reason
-    observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
-            "isolation_cells", "level_shifters")
+    observe("has_power_intent", "L21", "power_intent_present", "upf_path",
+            "isolation_cells", "level_shifters", "power_sequence", "retention_cells",
+            "power_switches", "power_states")
+    power, power_path, power_prefix = layers.get("L21", ({}, "", ""))
+    domains = power.get("power_domains")
+    # The macro supply extractor stores physical rail bindings in power_domains.
+    # A single primary rail and its ground cannot establish a power domain strategy.
+    macro_rails_only = (
+        isinstance(domains, list) and len(domains) == 2
+        and all(isinstance(row, dict) and row.get("derived_by") == "l21_macro_supply_rail_synth"
+                and isinstance(row.get("name"), str)
+                and isinstance(row.get("power_net"), str) and row["power_net"].strip()
+                and isinstance(row.get("ground_net"), str) and row["ground_net"].strip()
+                and row["power_net"] != row["ground_net"]
+                and not row.get("elements") and not row.get("retention")
+                and (not row.get("voltage_by_mode") or isinstance(row["voltage_by_mode"], list)
+                     and len(row["voltage_by_mode"]) == 1) for row in domains)
+        and len({(row["power_net"], row["ground_net"]) for row in domains}) == 1
+        and {row.get("name") for row in domains} == {domains[0]["power_net"], domains[0]["ground_net"]}
+        and all(row.get("is_power_domain") is False for row in domains
+                if row["name"] == row["ground_net"])
+    )
+    if not macro_rails_only:
+        observe("has_power_intent", "L21", "power_domains")
+    elif "has_power_intent" not in explicit and not features["has_power_intent"]:
+        sources["has_power_intent"] = (
+            f"{power_path}#/{power_prefix}power_domains binds one macro supply and ground; "
+            "no power strategy is declared."
+        )
     observe("requires_scan", "L20", "scan_required", "scan_chains")
     for layer in layers:
         observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")

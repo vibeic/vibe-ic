@@ -39,6 +39,35 @@ def test_converter_class_and_power_domains_select_actual_analog_and_mixed_rows(t
     assert {'analog_specifications', 'mixed_signal_signoff', 'power_intent_and_domain_rules'} <= selected
 
 
+@pytest.mark.parametrize('case,expected', [
+    ('macro_pin_bindings', False),
+    ('independent_supply', True),
+    ('declared_domain', True),
+    ('declared_sequence', True),
+    ('explicit_intent', True),
+    ('short', True),
+    ('damaged', True),
+])
+def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, expected):
+    common = {'power_net': 'VPWR', 'ground_net': 'VGND', 'derived_by': 'l21_macro_supply_rail_synth'}
+    domains = [dict(common, name='VPWR'), dict(common, name='VGND', is_power_domain=False)]
+    fields = {'power_domains': domains}
+    if case == 'independent_supply':
+        domains.append(dict(common, name='VIO', power_net='VIO'))
+    elif case == 'declared_domain':
+        domains[0].pop('derived_by')
+    elif case == 'declared_sequence':
+        fields['power_sequence'] = {'chip_inputs_driven': 'held_low_while_any_supply_off'}
+    elif case == 'explicit_intent':
+        fields['power_intent_present'] = True
+    elif case == 'short':
+        domains.pop()
+    elif case == 'damaged':
+        domains[0]['power_net'] = ['VPWR']
+    layer(tmp_path, 'L21', fields)
+    assert features(tmp_path, table)['has_power_intent'] is expected
+
+
 @pytest.mark.parametrize('wrapped', [False, True])
 def test_layer_aliases_and_exact_source_path(tmp_path, table, wrapped):
     path = layer(tmp_path, 'L23', {'security_requirements_present': True}, wrapped=wrapped)
