@@ -756,6 +756,9 @@ def run_hdl_command(commands, argv, parameters, frontend_failures, cwd=None):
         retained = {name: value for name, value in retained.items() if name not in unsupported}
 
 
+COCOTB_FULL_SUITE_ARGS = ("COCOTB_TEST_FILTER=", "COCOTB_TESTCASE=", "TESTCASE=")
+
+
 def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
                waves=False, parameters=None, comparison_report=None, full_suite=False):
     import verilator_coverage_measure as coverage
@@ -779,8 +782,7 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
         f"export PYTHONPATH := {tb.parent.resolve()}:$(PYTHONPATH)\n"
         "include $(shell cocotb-config --makefiles)/Makefile.sim\n")
     return commands.run(["make", "-f", makefile, "-j8",
-                         *(["COCOTB_TEST_FILTER=", "COCOTB_TESTCASE=", "TESTCASE="]
-                           if full_suite else []),
+                         *(COCOTB_FULL_SUITE_ARGS if full_suite else ()),
                          *([f"VIBEIC_COCOTB_COMPARISON_REPORT={comparison_report}"]
                            if comparison_report is not None else []),
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
