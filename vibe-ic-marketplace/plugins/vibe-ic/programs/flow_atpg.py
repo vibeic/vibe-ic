@@ -424,7 +424,8 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     return selected
 
 
-def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False):
+def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False,
+               require_full_population=False):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
@@ -466,11 +467,15 @@ def transition(project, directory, *, state, config, canonical_report=True, faul
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
                if data.get(key) is not None}
-    if _coverage_number(data.get("tdf_test_coverage_pct")):
+    total, graded = data.get("tdf_faults_total"), data.get("tdf_faults_graded")
+    complete = type(total) is int and type(graded) is int and total > 0 and graded == total
+    if (complete or not require_full_population) and _coverage_number(data.get("tdf_test_coverage_pct")):
         metrics["early_fault_coverage"] = data["tdf_test_coverage_pct"]
+    detail = "LOC logic test coverage excludes redundant faults; raw fault coverage is reported separately. "
+    if require_full_population and not complete:
+        detail += f"Full transition-fault coverage is unavailable (graded {graded} of {total}). "
     result = commands.result(metrics, [report] if report.is_file() else [],
-        "LOC logic test coverage excludes redundant faults; raw fault coverage is reported separately. "
-        + "; ".join(data.get("reasons", [])))
+                             detail + "; ".join(data.get("reasons", [])))
     missing = (process is None or process.returncode == 2 or data.get("verdict") in
                {"NOT_APPLICABLE", "NOT_MEASURED", "ENGINE_LIMITED", "BLOCKED"}
                or process.returncode == 0 and "early_fault_coverage" not in metrics)
