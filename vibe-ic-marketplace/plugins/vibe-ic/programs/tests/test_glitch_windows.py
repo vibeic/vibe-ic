@@ -1000,6 +1000,17 @@ def test_wrdata_rejects_incomplete_native_output(tmp_path, damage, target):
                                "VDD", "VSS", directory, run, directory)
 
 
+@pytest.mark.parametrize("interpolate,fall", [(False, 4.0), (True, 3.0)])
+def test_first_crossing_after_repeated_boundary_time(interpolate, fall):
+    case = {"aggressors": [{"net": net} for net in ("fall", "rise", "flat")]}
+    # wrdata can print the same time twice. Keep the last boundary sample as the left endpoint.
+    rows = [(0.0, [0, 0, 2, 1]), (2.0, [0, 2, 2, 1]), (2.0, [0, 2, 0, 1]),
+            (4.0, [0, 0, 0, 1]), (4.0, [0, 2, 2, 1]), (6.0, [0, 0, 0, 1])]
+    assert glitch._aggressor_crossings(rows, case, ["v"], 2.0, 2.0, interpolate=interpolate) == {
+        "fall": fall, "rise": 4.0}
+    assert glitch._aggressor_crossings([], case, ["v"], 2.0, 2.0, interpolate=interpolate) == {}
+
+
 @pytest.mark.parametrize("same_crossing,stops", [(False, True), (True, True), (False, False)])
 def test_probe_prefix_only_supplies_shifts(tmp_path, monkeypatch, same_crossing, stops):
     case = {"net": "v", "state": "low", "aggressors": [{"net": "a"}, {"net": "b"}]}

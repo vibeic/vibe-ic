@@ -24,6 +24,7 @@ limit of ours.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from contextlib import suppress
 import gzip
 import heapq
@@ -2181,13 +2182,16 @@ class _CandidateBatch:
 def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate):
     midpoint = vdd / 2
     crossing = {}
-    for k, agg in enumerate(case["aggressors"]):
-        series = [(t, v[len(watch) + k]) for t, v in rows]
-        hit = next((t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
-                    for (t0, a), (t, b) in zip(series, series[1:])
-                    if t > earliest and (a - midpoint) * (b - midpoint) <= 0 and a != b), None)
-        if hit is not None:
-            crossing[agg["net"]] = hit
+    # _read_wrdata checked time order. Only the right endpoint must be after earliest.
+    first = max(1, bisect_right(rows, earliest, key=lambda row: row[0]))
+    for column, agg in enumerate(case["aggressors"], len(watch)):
+        for i in range(first, len(rows)):
+            t0, previous = rows[i - 1]
+            t, current = rows[i]
+            a, b = previous[column], current[column]
+            if (a - midpoint) * (b - midpoint) <= 0 and a != b:
+                crossing[agg["net"]] = t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
+                break
     return crossing
 
 
