@@ -593,6 +593,59 @@ class NativeChain:
     def accept_chip_l9(self, interface: dict):
         self.chip_l9 = interface
 
+    def _flow_kind(self):
+        target = self.route["delivery_target"]
+        if self.fixed_pinout_template or target not in {"gds", "shippable_gds", "foundry_handoff"}:
+            return "Classic"
+        # A simulation-only platform can implement a die with boundary pins.
+        # Require the top's explicit native choice, never infer it from missing pads.
+        if target == "foundry_handoff" or not any(
+                row.get("name") == self.pdk and row.get("tapeout_capable") is False
+                for row in read_json(HERE / "pdk_registry.json")["pdks"]):
+            return "Chip"
+        from _tapeout_declaration import requests_pad_ring
+        from floorplan_contract import _iter_input_files
+        from flow_chip_inputs import _selected_slot
+        from flow_config import resolve_rtl_inputs
+
+        if requests_pad_ring(self.project) or _selected_slot(self.project) is not None:
+            return "Chip"
+        top = resolve_rtl_inputs(self.project).top
+
+        # A conflicting file or duplicate JSON key cannot select a different flow
+        # simply by appearing last.
+        def unique(pairs):
+            values = dict(pairs)
+            if len(values) != len(pairs):
+                raise ValueError("Ambiguous native configuration")
+            return values
+
+        path = self.project / "work/flow/native_overrides.json"
+        overrides = json.loads(path.read_text(), object_pairs_hook=unique) if path.is_file() else {}
+        meta = overrides.get("meta", {})
+        if ((self.route.get("top_name") or top) != top or overrides.get("DESIGN_NAME", top) != top
+                or overrides.get("PDK", self.pdk) != self.pdk
+                or not isinstance(meta, dict) or meta.get("flow", "Classic") != "Classic"):
+            return "Chip"
+        kind = "Chip"
+        for _, path, text in _iter_input_files(self.project):
+            if path.suffix.lower() != ".json":
+                continue
+            try:
+                config = json.loads(text, object_pairs_hook=unique)
+            except json.JSONDecodeError:
+                continue
+            except ValueError:
+                return "Chip"
+            if not isinstance(config, dict) or config.get("DESIGN_NAME") != top:
+                continue
+            meta = config.get("meta")
+            if (config.get("PDK", self.pdk) != self.pdk or not isinstance(meta, dict)
+                    or meta.get("flow") != "Classic"):
+                return "Chip"
+            kind = "Classic"
+        return kind
+
     def initialize(self):
         if self.initialization_error is not None:
             raise self.initialization_error
@@ -601,8 +654,7 @@ class NativeChain:
         from flow_config import build_native_config as build_config, create_native_flow, native_defaults
         from librelane.state import State
         from librelane.common import Toolbox
-        kind = "Chip" if (self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"}
-                          and not self.fixed_pinout_template) else "Classic"
+        kind = self._flow_kind()
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
                               **({"on_tool_run": self.observe_preparation,

@@ -1680,6 +1680,69 @@ def test_routed_activity_accepts_resumed_window_preparation(tmp_path, prefix):
     assert engine.routed_activity_input(tmp_path, digest, tool) == (prefix == "preparation")
 
 
+@pytest.mark.parametrize("pdk,flow,top,tapeout,expected", [
+    ("nangate45", "Classic", "core", False, "Classic"),
+    ("asap7", "Classic", "core", False, "Classic"),
+    ("sky130A", "Classic", "core", False, "Chip"),
+    ("nangate45", "Classic", "other", False, "Chip"),
+    ("nangate45", "Classic", "core", True, "Chip"),
+    ("nangate45", "Chip", "core", False, "Chip"),
+    ("nangate45", None, "core", False, "Chip"),
+])
+def test_native_die_uses_only_explicit_nonfabrication_classic_flow(tmp_path, pdk, flow, top, tapeout, expected):
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {"top_module": "core"})
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "core.v").write_text("module core(input clk, output y); assign y = clk; endmodule\n")
+    engine.write_json(tmp_path / "input/librelane.json", {"DESIGN_NAME": top, "meta": {"flow": flow}})
+    if tapeout:
+        marker = tmp_path / "input/submission_template/SELF_TAPEOUT.txt"
+        marker.parent.mkdir()
+        marker.touch()
+
+    chain = engine.NativeChain(tmp_path, {"delivery_target": "shippable_gds"}, pdk=pdk)
+    assert chain._flow_kind() == expected
+    assert chain.route["delivery_target"] == "shippable_gds"
+    assert engine.NativeChain(tmp_path, {"delivery_target": "foundry_handoff"}, pdk=pdk)._flow_kind() == "Chip"
+
+
+@pytest.mark.parametrize("case", [
+    "yaml", "yml", "json", "chip_first", "chip_last", "duplicate_first", "duplicate_last",
+    "override_top", "override_pdk", "override_flow", "route_top", "bad_name", "matching",
+])
+def test_explicit_classic_never_supersedes_a_slot_or_conflicting_input(tmp_path, case):
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {"top_module": "core"})
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "core.v").write_text("module core(input clk, output y); assign y = clk; endmodule\n")
+    inputs = tmp_path / "input"
+    route = dict(delivery_target="shippable_gds", top_name="core")
+    file = inputs / "librelane.json"
+    native = dict(DESIGN_NAME="core", PDK="nangate45", meta=dict(flow="Classic"))
+    engine.write_json(file, native)
+    if case in ("yaml", "yml", "json"):
+        engine.write_json(inputs / "step_0_5ic_answers.json", {"operator_template": {"slot": "A"}})
+        engine.write_json(inputs / f"submission_template/slots/A.{case}",
+                          dict(SLOT="A", DIE_AREA=[0, 0, 1000, 1000], PAD_NORTH=["clk"], PAD_SOUTH=["y"]))
+    elif case in ("chip_first", "chip_last"):
+        other = inputs / ("config.json" if case == "chip_first" else "wrapper.json")
+        engine.write_json(other, dict(native, meta=dict(flow="Chip")))
+    elif case in ("duplicate_first", "duplicate_last"):
+        flows = ('"flow":"Chip","flow":"Classic"' if case == "duplicate_first"
+                 else '"flow":"Classic","flow":"Chip"')
+        file.write_text('{"DESIGN_NAME":"core","meta":{' + flows + '}}')
+    elif case == "bad_name":
+        engine.write_json(file, dict(native, DESIGN_NAME=["core"]))
+    elif case == "route_top":
+        route["top_name"] = "other"
+    else:
+        override = {"override_top": dict(DESIGN_NAME="other"), "override_pdk": dict(PDK="sky130A"),
+                    "override_flow": dict(meta=dict(flow="Chip")), "matching": native}[case]
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", override)
+    chain = engine.NativeChain(tmp_path, route, pdk="nangate45")
+    assert chain._flow_kind() == ("Classic" if case == "matching" else "Chip")
+
+
 _PLACED_PIN = ("- io + NET io + DIRECTION OUTPUT + USE SIGNAL\n"
                "  + LAYER met2 ( 0 0 ) ( 300 300 ) + FIXED ( 0 1000 ) N ;\n")
 
