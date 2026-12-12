@@ -842,7 +842,11 @@ def parse_path_report(text: str, libraries) -> Optional[Dict[str, Any]]:
     the launching flop's output pin or input port to the endpoint."""
     start = re.search(r"^Startpoint:\s+(\S+)", text, re.M)
     end = re.search(r"^Endpoint:\s+(\S+)", text, re.M)
-    body = text.split('data arrival time')[0]
+    arrival = re.search(r"^[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+                        r"[ \t]+data arrival time[ \t]*$", text, re.M)
+    if arrival is None:
+        return None
+    body = text[:arrival.start()]
     rows = []
     for line in body.splitlines():
         m = _PATH_ROW_RE.match(line)
