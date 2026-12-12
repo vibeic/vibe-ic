@@ -706,7 +706,9 @@
       "skills/phase1-completeness-deep-review/SKILL.md",
       "skills/spec-review/SKILL.md",
       "agents/lessons/ic_expert_L9.md",
-      "skills/gatekeeper-loop/SKILL.md"
+      "skills/gatekeeper-loop/SKILL.md",
+      "skills/benchmark-enhancement-capture/SKILL.md",
+      "skills/open-benchmark-methodology/SKILL.md"
     ],
     "submission_and_implementation_interface": [
       "skills/phase3-backend-verify/SKILL.md"
@@ -749,7 +751,8 @@
     "rtl_authoring": [
       "skills/spec-to-rtl/SKILL.md",
       "skills/catalog-glue-author/SKILL.md",
-      "agents/ic-expert-agent.md"
+      "agents/ic-expert-agent.md",
+      "skills/fork-gatekeeper-loop/SKILL.md"
     ],
     "structural_rtl_preflight": [
       "skills/rtl-review/SKILL.md"
@@ -882,7 +885,8 @@
       "skills/gatekeeper-loop/SKILL.md"
     ],
     "post_route_timing_repair": [
-      "skills/sta-review/SKILL.md"
+      "skills/sta-review/SKILL.md",
+      "skills/open-benchmark-methodology/SKILL.md"
     ],
     "routed_candidate_physical_checks": [
       "skills/drc-fix/SKILL.md",
@@ -1021,7 +1025,8 @@
       "skills/ppa-optimize/SKILL.md"
     ],
     "ip_release_views_and_documentation": [
-      "skills/phase3-backend-verify/SKILL.md"
+      "skills/phase3-backend-verify/SKILL.md",
+      "skills/open-benchmark-methodology/SKILL.md"
     ],
     "tapeout_precheck": [
       "skills/tapeout-checklist/SKILL.md"

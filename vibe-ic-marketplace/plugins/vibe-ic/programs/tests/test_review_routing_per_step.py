@@ -41,16 +41,12 @@ def test_every_step_row_has_a_review_route_to_existing_files():
             assert (PLUGIN / relative).is_file(), (name, relative)
 
 
-@pytest.mark.parametrize("name", ["candidate_electromigration", "post_route_timing_repair",
-                                  "formal_verification", "metal_density_fill", "rtl_authoring",
-                                  "functional_simulation_and_coverage", "analog_layout",
-                                  "analog_top_interconnect_pads_and_power"])
+@pytest.mark.parametrize("name", STEP_NAMES)
 def test_a_step_result_carries_its_routed_skills_and_all_their_captured_rules(tmp_path, name):
     result = finished(tmp_path, name)
 
-    expected = ROUTING["flow_steps"][name]
+    expected = ROUTING["flow_steps"][name] or [ROUTING["default_routing"]["bucket_B_skill_file"]]
     assert [entry["skill"] for entry in result["review_skills"]] == expected
-    assert any(entry["captured_rules"] for entry in result["review_skills"])
     for entry in result["review_skills"]:
         lines = rule_lines(entry["skill"])
         assert [rule["line"] for rule in entry["captured_rules"]] == lines
@@ -147,10 +143,20 @@ def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path, heading):
                             "lead": "Read the layer first."}]}]
 
 
+def test_every_captured_rule_in_a_skill_reaches_a_native_step_review():
+    delivered = {(entry["skill"], rule["line"])
+                 for name in STEP_NAMES
+                 for entry in engine.review_skills(name)
+                 for rule in entry["captured_rules"]}
+    captured = {(str(path.relative_to(PLUGIN)), number)
+                for path in PLUGIN.glob("skills/*/SKILL.md")
+                for number, line in enumerate(path.read_text().splitlines(), 1)
+                if re.match(r"#{1,6}\s+.*Captured rule", line, re.IGNORECASE)}
+    assert captured <= delivered, sorted(captured - delivered)
+
+
 def test_every_captured_rule_has_a_step_review_or_benchmark_command_route():
-    read = {relative for name in STEP_NAMES
-            for relative in (ROUTING["flow_steps"][name]
-                             or [ROUTING["default_routing"]["bucket_B_skill_file"]])}
+    read = {entry["skill"] for name in STEP_NAMES for entry in engine.review_skills(name)}
     # Benchmark review skills are invoked by their command, not by a physical row.
     command = (PLUGIN / "commands/vibe-ic-benchmark.md").read_text()
     for topic, skill, invocation in [
