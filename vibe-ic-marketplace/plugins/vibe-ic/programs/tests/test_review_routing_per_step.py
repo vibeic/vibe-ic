@@ -97,6 +97,8 @@ def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
      "Skill: without scan, the functional suite is the production pattern set"),
     ("final_test_pattern_replay", "agents/ic-expert-agent.md",
      "Skill: an all-X tester replay is first a question about the shipped vectors"),
+    ("functional_simulation_and_coverage", "skills/testbench-gen/SKILL.md",
+     "Captured rule — Model live register readback at the accepted read edge"),
     ("final_sdf_gate_level_replay", "skills/phase3-backend-verify/SKILL.md",
      "Captured rule — confirm the SDF actually delayed the gates"),
     ("candidate_electromigration", "skills/ir-drop-triage/SKILL.md",
