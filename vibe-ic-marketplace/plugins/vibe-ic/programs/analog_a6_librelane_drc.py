@@ -222,9 +222,10 @@ def run(project: Path, block: str, image: str,
         tech = None
         why = str(exc)
     if not gds.is_file() or tech is None:
-        print(f"{_pc.HONEST_GAP_TOKEN} {PRODUCER}: "
-              f"{'no ' + gds.name if not gds.is_file() else why}",
-              file=sys.stderr)
+        detail = "no " + gds.name if not gds.is_file() else why
+        record.update({"result": "NOT_MEASURED", "detail": detail})
+        write_json(out, record)
+        print(f"{_pc.HONEST_GAP_TOKEN} {PRODUCER}: {detail}", file=sys.stderr)
         return 2
     pdk, pdk_root = tech.parents[2].name, str(tech.parents[3])
     record.update({"pdk": pdk, "pdk_root": pdk_root,
