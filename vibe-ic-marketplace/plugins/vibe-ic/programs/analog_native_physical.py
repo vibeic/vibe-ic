@@ -228,7 +228,10 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                         outputs=[str(report), str(bdir / "layout.mag"),
                                  str(bdir / f"{name}.gds")])
         doc = _read(report)
-        measured = (doc.get("blocks") or {}).get(name, {})
+        blocks = doc.get("blocks")
+        measured = blocks.get(name) if isinstance(blocks, dict) else None
+        if not isinstance(measured, dict):
+            measured = {}
         rc = execution.get("returncode")
         state = measured.get("result", doc.get("result"))
         views = {"layout_mag": bdir / "layout.mag", "layout_gds": bdir / f"{name}.gds"}
@@ -238,7 +241,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                             or bool(measured.get("violations")))
         if measured_failure:
             status = "FAIL"
-        elif _interrupted(rc):
+        elif _interrupted(rc) or not state:
             status = "NOT_MEASURED"
         elif rc == 0 and state == "OK":
             status = "PASS" if produced else "NOT_MEASURED"
