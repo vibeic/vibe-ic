@@ -123,7 +123,7 @@ def measure_final(project: Path, gds: Optional[Path] = None, *,
         result["exit_code"] = completed.returncode
         result["log"] = str(log)
         if completed.returncode != 0 or not native.is_file():
-            if completed.returncode != 0:
+            if completed.returncode > 0:
                 result["verdict"] = "FAIL"
             raise ValueError(f"KLayout measurement did not complete; see {log}")
         measurement = json.loads(native.read_text())
