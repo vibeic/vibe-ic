@@ -346,10 +346,17 @@ def characterized_view_files(package):
 
 
 def missing_characterized_views(project, reports):
+    from flow_native_analog import declared_blocks
+
+    try:
+        missing = {block.get("name") or block["block"] for block in declared_blocks(project)}
+    except (OSError, ValueError):
+        return True
     root = layout.hardmacro_dir(project).resolve()
     for report in reports:
         package = project / report
         if package.parent.resolve() == root:
+            missing.discard(package.name)
             for view in characterized_view_files(package):
                 try:
                     info = view.stat()
@@ -357,7 +364,7 @@ def missing_characterized_views(project, reports):
                     return True
                 if not stat.S_ISREG(info.st_mode) or not info.st_size:
                     return True
-    return False
+    return bool(missing)
 
 
 def _views(step, project, block, options, run):

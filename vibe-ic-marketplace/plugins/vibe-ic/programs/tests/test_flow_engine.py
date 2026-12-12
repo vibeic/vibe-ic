@@ -675,6 +675,34 @@ def test_macro_view_resume_requires_the_files_inside_a_retained_package(tmp_path
     assert report["steps"][0]["status"] == status
 
 
+@pytest.mark.parametrize("reported, prior, expected", [
+    (["amp"], "PASS", "NOT_MEASURED"), (["amp", "buf"], "PASS", "PASS"),
+    (["amp"], "FAIL", "FAIL"),
+])
+def test_macro_view_resume_needs_every_current_block(tmp_path, reported, prior, expected):
+    from _path_layout import hardmacro_dir
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L1_DATASHEET.json").write_text(json.dumps(
+        {"uses_macros": True, "has_analog": True, "has_digital": False}))
+    (docs / "L5_ADI_SPEC.json").write_text(json.dumps({"analog_blocks": [{"name": "amp"}, {"name": "buf"}]}))
+    # Files left on disk for an unreported block do not qualify its views.
+    for name in ("amp", "buf"):
+        package = hardmacro_dir(tmp_path) / name
+        package.mkdir(parents=True)
+        for suffix in ("gds", "lef", "lib", "v"):
+            (package / f"{name}.{suffix}").write_text("Retained view\n")
+    views = tmp_path / "steps/analog_characterized_views"
+    views.mkdir(parents=True)
+    (views / "result.json").write_text(json.dumps({"status": prior, "tool_ran": True,
+        "reports": [str(hardmacro_dir(tmp_path) / name) for name in reported]}))
+    reader = "macro_logical_and_timing_views"
+    route = {"entry_step": reader, "verify_through": reader, "delivery_target": "ip_hardmacro"}
+    step = engine.run(tmp_path, route=route, from_name=reader, to_name=reader)["steps"][0]
+    assert step["status"] == expected
+
+
 @pytest.mark.parametrize("errors", [0, 1])
 def test_later_producer_report_is_read_before_its_aggregate(tmp_path, errors):
     reader = command_row("reader")
