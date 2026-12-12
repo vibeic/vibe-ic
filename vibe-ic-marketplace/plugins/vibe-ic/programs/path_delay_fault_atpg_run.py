@@ -433,7 +433,9 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     read_libs = [f"read_liberty {path}\n" for path in resolved]
     extra = mounts or None
     rpt_rel = "phase2/stage2/dft/pdf/sta_paths.rpt"
-    (project / rpt_rel).parent.mkdir(parents=True, exist_ok=True)
+    report = project / rpt_rel
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.unlink(missing_ok=True)
     tcl_rel = "phase2/stage2/dft/pdf/_pdf_sta.tcl"
     tcl = (
         "".join(read_libs) +
@@ -452,9 +454,9 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     ec, out, err = _tdf._run_in_docker(
         project, f"sta -no_init -exit /work/{tcl_rel}", timeout=timeout,
         pdk_dir=pdk_dir, extra_mounts=extra)
-    if not (project / rpt_rel).exists():
+    if ec or not report.is_file():
         return False, "", f"OpenSTA produced no report (exit {ec}): {(out + err)[-300:]}"
-    text = (project / rpt_rel).read_text(errors="replace")
+    text = report.read_text(errors="replace")
     if "Startpoint:" not in text:
         return False, text, (f"OpenSTA report has no timing paths (exit {ec}); "
                              f"tail: {(out + err)[-200:]}")
@@ -669,8 +671,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         sta_liberties=(timing_source or {}).get("liberties"))
     base["opensta"] = msg
     if not ok:
-        base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [msg]})
-        return 1, base
+        base.update({"verdict": "NOT_MEASURED", "status": "NOT_MEASURED", "reasons": [msg]})
+        return 2, base
 
     all_paths = parse_sta_paths(rpt_text)
     selected, sel_meta = select_topk_paths(all_paths, k)
