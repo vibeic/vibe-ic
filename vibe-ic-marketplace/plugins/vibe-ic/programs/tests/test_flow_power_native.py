@@ -127,12 +127,13 @@ def test_power_simulation_reads_native_assertions(tmp_path, monkeypatch, code, o
 def test_power_stimulus_is_local_to_its_bench(tmp_path, monkeypatch):
     import flow_power
 
+    project = tmp_path / "project"
     benches = [tmp_path / "tb_core.sv", tmp_path / "tb_core.v"]
     for bench in benches:
         bench.write_text("module tb_core; endmodule\n")
     stimulus = tmp_path / "tb_core.sv.upf.svh"
     stimulus.write_text("bind tb_core supplies rails();\n")
-    upf = tmp_path / "phase2/stage2/constraints/core.upf"
+    upf = project / "phase2/stage2/constraints/core.upf"
     upf.parent.mkdir(parents=True)
     upf.write_text("create_power_domain MAIN -elements {.}\n")
     monkeypatch.setattr(adapters, "inputs", lambda *args: ([], "core", {}))
@@ -144,10 +145,45 @@ def test_power_stimulus_is_local_to_its_bench(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(adapters.Commands, "run", run)
-    flow_power.simulation(tmp_path, tmp_path / "step", {"testbenches": benches})
+    result = flow_power.simulation(project, project / "step", {"testbenches": benches})
     assert len(calls) == 2
     assert calls[0][-2:] == [benches[0], stimulus]
     assert calls[1][-1] == benches[1] and stimulus not in calls[1]
+    assert result["reports"].count(str(stimulus)) == 1
+
+
+@pytest.mark.parametrize("external,explicit", [(False, False), (True, False), (True, True)])
+def test_discovered_power_stimulus_stays_in_project(tmp_path, monkeypatch, external, explicit):
+    from flow_engine_evidence import bound_files
+    from flow_power import simulation
+
+    project = tmp_path / "project"
+    rtl = project / "phase2/stage1/rtl/core.sv"
+    bench = project / "phase2/stage1/sim/tb/tb_core.sv"
+    upf = project / "phase2/stage2/constraints/core.upf"
+    for path in (rtl, bench, upf):
+        path.parent.mkdir(parents=True)
+    rtl.write_text("module core; endmodule\n")
+    bench.write_text("module tb_core; core dut(); endmodule\n")
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    stimulus = bench.with_name(bench.name + ".upf.svh")
+    if external:
+        stimulus.symlink_to(tmp_path / stimulus.name)
+    stimulus.write_text("bind tb_core supplies rails();\n")
+    calls = []
+    monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, **kw: calls.append(argv))
+
+    tool = {"top": "core", "rtl": [rtl]}
+    if explicit:
+        tool["testbenches"] = [bench]
+    result = simulation(project, project / "step", tool)
+    assert len(calls) == 1
+    expected = [bench] if external else [bench, stimulus]
+    assert calls[0][-len(expected):] == expected
+    assert result["reports"] == list(map(str, [upf, *expected]))
+    before = bound_files(project, result["reports"])
+    stimulus.write_text("")
+    assert (bound_files(project, result["reports"]) == before) == external
 
 
 @pytest.mark.parametrize("first,expected", [

@@ -59,11 +59,19 @@ def simulation(project, directory, tool):
         return commands.result(detail="Power simulation needs UPF and a produced HDL power testbench.")
     files, includes = simulation_sources(project, files, top, benches)
     failures, steps = [], []
+    reports = [upf]
     for bench in benches:
         from flow_config import parameter_args
         # Only the UPF simulation provides the IEEE 1801 supply tasks.
         stimulus = bench.with_name(bench.name + ".upf.svh")
-        sources = [bench, stimulus] if stimulus.is_file() else [bench]
+        sources = [bench]
+        if stimulus.is_file():
+            target = stimulus.resolve()
+            # An explicit run-directory bench can bring its own adjacent stimulus.
+            if target.is_relative_to(project.resolve()) or (
+                    tool.get("testbenches") and target.parent == bench.parent.resolve()):
+                sources.append(stimulus)
+        reports.extend(sources)
         process = commands.run(["xezim", "--simulate", "--no-cache", "--error-exit",
             *parameter_args(parameters, "xezim", top),
             "-s", _tb_top_module(bench), "--upf", upf,
@@ -77,7 +85,7 @@ def simulation(project, directory, tool):
         steps.append({"name": "xezim " + bench.name, "ran": process is not None,
                       "exit_code": process.returncode if process else None, "status": status})
     metrics = {"isolation_retention_behavior_errors": sum(failures)} if len(failures) == len(benches) else {}
-    result = commands.result(metrics, [upf, *benches],
+    result = commands.result(metrics, reports,
         "Power-aware RTL simulation covers the assertions in the supplied benches; no implemented supply or timing signoff.")
     result["native_steps"] = steps
     return result
