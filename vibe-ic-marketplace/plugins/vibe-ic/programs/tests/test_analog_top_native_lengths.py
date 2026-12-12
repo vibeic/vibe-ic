@@ -160,7 +160,8 @@ def test_declared_sensitive_net_survives_loss_of_both_length_fields(tmp_path, na
 def test_hardmacro_routes_keep_each_constraint_on_a_shared_wire(tmp_path, native_route):
     _, odb, directory = native_route
     declare(tmp_path, {"core__a": {"max": 150}, "b": {"max": 50}})
-    ports = producer._ip_route_ports({"ports": [{"name": "a"}, {"name": "b"}], "instances": []})
+    ports = producer._ip_route_ports({"ports": [{"name": "a"}, {"name": "b"}], "instances": [],
+                                      "ties": {"a": "b", "b": "sense"}})
     routes = producer._route_measurements(tmp_path, odb, directory, ports)
     assert {r["net"]: (r["routed_net"], r["length_um"]) for r in routes} == {
         "core__a": ("sense", 100.0), "b": ("sense", 100.0)}
@@ -168,11 +169,21 @@ def test_hardmacro_routes_keep_each_constraint_on_a_shared_wire(tmp_path, native
     assert measured["metrics"]["analog_sensitive_route_constraints"]["status"] == "FAIL"
 
 
+def test_redirected_terminal_cannot_borrow_a_wire_without_a_declared_tie(tmp_path, native_route):
+    _, odb, directory = native_route
+    declare(tmp_path, {"core__a": {"max": 150}, "b": {"max": 150}})
+    l9 = {"ports": [{"name": "a"}, {"name": "b"}], "instances": [], "ties": {"a": "sense"}}
+    routes = producer._route_measurements(tmp_path, odb, directory, producer._ip_route_ports(l9))
+    assert routes == [{"net": "core__a", "routed_net": "sense", "length_um": 100.0}]
+    measured = _a18_metrics(tmp_path, {"route_measurements": routes})
+    assert measured["metrics"]["analog_sensitive_route_constraints"]["status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("literal", ["port", "internal"])
 def test_absent_literal_wire_does_not_borrow_another_pins_route(tmp_path, native_route, literal):
     _, odb, directory = native_route
     declare(tmp_path, {"core__a": {"max": 150}, "a": {"max": 150}})
-    l9 = {"ports": [{"name": "a"}], "instances": []}
+    l9 = {"ports": [{"name": "a"}], "instances": [], "ties": {"a": "sense"}}
     if literal == "port":
         l9["ports"].append({"name": "core__a"})
     else:

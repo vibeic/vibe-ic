@@ -15,7 +15,7 @@ import sys
 import vibeic_temp as tempfile
 
 from _atomic_artefact import write_json
-from analog_macro_top_gen import DEST, RECORD, generate
+from analog_macro_top_gen import DEST, RECORD, generate, resolved_ties
 from librelane_contract import Refusal
 
 _PLACEMENT = (
@@ -52,11 +52,12 @@ def sensitive_route_nets(declaration):
 
 def _ip_route_ports(l9):
     """Project IP terminals into the wrapper namespace before looking at routed data."""
+    ties = resolved_ties(l9.get("ties", {}))
     pins = {p["name"] for p in l9["ports"]}
     literal = pins | {n for inst in l9["instances"] for n in inst["connections"].values()}
     # A literal name remains reserved even if its wire and terminal are missing.
-    return {**{p: p for p in pins},
-            **{"core__" + p: p for p in pins if "core__" + p not in literal}}
+    bindings = {p: (p, ties.get(p, p)) for p in pins}
+    return {**bindings, **{"core__" + p: bindings[p] for p in pins if "core__" + p not in literal}}
 
 
 def _route_measurements(project, odb_path, directory, ports=None):
@@ -72,8 +73,11 @@ def _route_measurements(project, odb_path, directory, ports=None):
     rows = []
     for name in sorted(nets):
         if ports and name in ports:
-            pin = block.findBTerm(ports[name])
+            terminal, expected = ports[name]
+            pin = block.findBTerm(terminal)
             net = pin.getNet() if pin is not None else None
+            if net is None or net.getName() != expected:
+                continue
         else:
             net = block.findNet(name)
         if net is None or net.isSpecial() or net.getSigType() in ("POWER", "GROUND"):

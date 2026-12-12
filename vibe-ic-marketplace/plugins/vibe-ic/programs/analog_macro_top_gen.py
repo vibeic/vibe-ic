@@ -50,6 +50,27 @@ def external_macro_views(project, settings):
     return catalog
 
 
+def _datasheet_ports(project):
+    """Read the independent L1 interface even when a physical handoff omits generated L1."""
+    from l_doc_consumer_contract import l_doc_fields
+
+    l1 = project / "phase1/generated_docs/L1_DATASHEET.json"
+    table = l_doc_fields(json.loads(l1.read_text())).get("pin_table", []) if l1.is_file() else []
+    require(isinstance(table, list) and all(isinstance(p, dict) for p in table),
+            "A18_PORT_INVALID", "L1.pin_table")
+    names = {p.get("name"): identifier(p.get("rtl_name") or p.get("name"), "L1.pin_table") for p in table}
+    source = project / "input/docs/L1_DATASHEET.md"
+    if source.is_file():
+        from phase1_doc_one_shot_runner import _v455_interface_pins, _v0_3_2_emit_pins_from_gfm_tables
+
+        text = source.read_text()
+        pins = _v455_interface_pins({source.name: text})
+        pins.extend(_v0_3_2_emit_pins_from_gfm_tables(text))
+        for pin in pins:
+            names.setdefault(pin["name"], pin.get("rtl_name") or pin["name"])
+    return set(names.values())
+
+
 def hardmacro_core(project, l9, settings):
     """An IP owns its declared interface, including any external pad terminals, but no pad cells."""
     if td.die_outputs_owed(project):
@@ -71,6 +92,8 @@ def hardmacro_core(project, l9, settings):
         require(isinstance(pad, dict) and isinstance(pad.get("connections"), dict)
                 and pad["connections"].get(pad.get("terminal")) in names,
                 "A18_PAD_PORT_COVERAGE", "declared external terminal missing from the IP interface")
+    missing = _datasheet_ports(project) - names
+    require(not missing, "A18_PORT_INVALID", f"missing L1 terminals: {sorted(missing)}")
 
     instances = l9.get("instances")
     require(isinstance(instances, list) and instances and all(isinstance(i, dict) for i in instances),
@@ -85,6 +108,19 @@ def hardmacro_core(project, l9, settings):
         require(lef_macro_classes((project / lef).read_text()).get(master) == "BLOCK",
                 "A18_MACRO_CLASS_INVALID", master)
     return True
+
+
+def resolved_ties(ties):
+    """Use the same physical target for generation and for routed terminal lookup."""
+    resolved = {}
+    for net, target in ties.items():
+        visited = {net}
+        while target in ties:
+            require(target not in visited, "A18_TIE_INVALID", f"cyclic output alias: {net}")
+            visited.add(target)
+            target = ties[target]
+        resolved[net] = target
+    return resolved
 
 
 def _die_pads(declaration, config):
@@ -179,15 +215,7 @@ def generate(project):
         require(port_dirs.get(net) == "output" and isinstance(target, str)
                 and (target in rails or target in port_dirs),
                 "A18_TIE_INVALID", f"{net}: {target}")
-    resolved_ties = {}
-    for net, target in ties.items():
-        visited = {net}
-        while target in ties:
-            require(target not in visited, "A18_TIE_INVALID", f"cyclic output alias: {net}")
-            visited.add(target)
-            target = ties[target]
-        resolved_ties[net] = target
-    ties = resolved_ties
+    ties = resolved_ties(ties)
 
     macro_declarations = l9.get("macros", {})
     require(isinstance(macro_declarations, dict), "A18_MACRO_VIEW_ABSENT", "L9.macros must be an object")

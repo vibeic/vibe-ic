@@ -778,6 +778,34 @@ def test_ip_external_terminal_survives_a_shared_port_list_omission(tmp_path, mis
     assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("pins", ["datasheet", "table", "pin_table"])
+@pytest.mark.parametrize("pads", ["none", "incomplete"])
+def test_ip_input_stays_external_without_its_pad(tmp_path, pins, pads):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    if pins == "datasheet":
+        put(tmp_path, "input/docs/L1_DATASHEET.md", "## External interface\n- Analog input `SAMPLE`.\n")
+    elif pins == "table":
+        put(tmp_path, "input/docs/L1_DATASHEET.md",
+            "| Name | Direction | Width | Description |\n|---|---|---|---|\n| sample | input | 1 | Analog input |\n")
+    else:
+        put(tmp_path, "phase1/generated_docs/L1_DATASHEET.json",
+            {"pin_table": [{"name": "SAMPLE_PAD", "rtl_name": "sample", "mode": "input"}]})
+    if pads == "none":
+        del l9["pad_instances"]
+    else:
+        l9["pad_instances"] = [p for p in l9["pad_instances"] if p["name"] != "bond_sample"]
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    assert "wire between;" in Path(top.generate(tmp_path)["netlist"]).read_text()
+    l9["ports"].remove(next(p for p in l9["ports"] if p["name"] == "sample"))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal, match="sample"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
 def test_ip_needs_no_pad_list_and_keeps_internal_nodes(tmp_path):
     import analog_macro_top_gen as top
 
@@ -793,7 +821,9 @@ def test_ip_wrapper_spelling_never_shadows_a_real_net():
 
     l9 = {"ports": [{"name": p} for p in ("sample", "core__sample", "result", "serial", "other")],
           "instances": [{"connections": {"internal": "core__other"}}]}
-    pins = _ip_route_ports(l9)
+    bindings = _ip_route_ports(l9)
+    assert all(pin == wire for pin, wire in bindings.values())
+    pins = {name: pin for name, (pin, wire) in bindings.items()}
     assert pins["sample"] == "sample" and pins["core__sample"] == "core__sample"
     assert pins["core__result"] == "result" and pins["core__serial"] == "serial"
     assert pins["serial"] == "serial" and pins["result"] == "result"
