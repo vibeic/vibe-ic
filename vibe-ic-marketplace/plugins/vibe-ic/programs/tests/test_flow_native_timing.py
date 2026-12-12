@@ -289,3 +289,12 @@ def test_only_chip_timing_reads_pad_preparation(tmp_path, ic, damaged):
     assert (str(prep) in result["reports"]) is ic
     assert result["native_metrics"]["invalid_timing_exceptions"] > 0
     assert result["status"] == "FAIL"
+
+
+def test_sdc_filename_with_spaces_keeps_native_warning(tmp_path):
+    directory = corner(tmp_path, positive=True)
+    log = directory / "sta.log"
+    log.write_text(log.read_text().replace("cal_bad_port.sdc", "top io.sdc"))
+    source = str(Path(SOURCE).with_name("top io.sdc"))
+    result = reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": source})
+    assert result["metrics"]["invalid_timing_exceptions"] == 1

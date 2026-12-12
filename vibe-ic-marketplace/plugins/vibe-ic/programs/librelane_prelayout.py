@@ -48,7 +48,7 @@ _BLACK_BOX_RE = re.compile(
     re.M)
 #: OpenSTA diagnostics carrying a source file and line: `Warning 366: x.sdc
 #: line 2, port 'p' not found.` / `Error 567: x.sdc line 2, ...`.
-_FILE_DIAG_RE = re.compile(r"^(Warning|Error) (\d+): (\S+) line (\d+), (.+?)\s*$", re.M)
+_FILE_DIAG_RE = re.compile(r"^(Warning|Error) (\d+): ([^\r\n]+?) line (\d+), (.+?)\s*$", re.M)
 #: `check_setup` summary lines: `Warning: There are 34 input ports missing
 #: set_input_delay.` / `Warning: There is 1 unconstrained endpoint.`
 _CHECK_SETUP_RE = re.compile(r"^Warning: There (?:are|is) (\d+) (.+?)\.\s*$", re.M)
