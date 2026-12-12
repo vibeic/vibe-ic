@@ -182,6 +182,19 @@ def test_layout_executes_producer_and_requires_actual_outputs(project):
     assert result["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("report", [None, "", '{"blocks":', "[]", "{}", '{"blocks":[1]}',
+                                    '{"blocks":{"unit":null}}'],
+                         ids=["missing", "empty", "truncated", "array", "no-result", "blocks", "block"])
+def test_layout_without_a_readable_result_is_unmeasured(project, report):
+    def run(program, argv, **kwargs):
+        if report is not None:
+            put(Path(argv[argv.index("--json") + 1]), report)
+        return {"returncode": 0}
+
+    result = physical.run_step("A11", project, {"name": "unit"}, {}, run)
+    assert result["status"] == "NOT_MEASURED"
+
+
 def test_layout_environment_gap_is_not_clean(project):
     def run(program, argv, **kwargs):
         put(Path(argv[argv.index("--json") + 1]), {"result": "ENV_UNAVAILABLE", "reason": "missing magic"})
