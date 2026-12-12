@@ -162,6 +162,7 @@ def _single_macro_supply(power):
     uses = {supply: "POWER", ground: "GROUND"}
     if {d["name"] for d in domains} != uses.keys():
         return False
+    declared = set()
     for row in domains:
         # A domain strategy added to a generated binding still selects the power checks.
         if (row.get("derived_by") != "l21_macro_supply_rail_synth"
@@ -173,8 +174,14 @@ def _single_macro_supply(power):
         source = row.get("derived_from", {})
         if not isinstance(source, dict) or source.get("macro_lef_pin_use") not in (None, uses[row["name"]]):
             return False
+        if "declared_by_macros" in source:
+            masters = source["declared_by_macros"]
+            if not isinstance(masters, list) or not masters or not all(isinstance(m, str) and m for m in masters):
+                return False
+            declared.update((m, row["name"]) for m in masters)
         if row["name"] == ground:
-            if row.get("is_power_domain") is not False or row.get("voltage_v", 0) != 0:
+            if (row.get("is_power_domain") is not False or row.get("voltage_v", 0) != 0
+                    or "voltage_by_mode" in row):
                 return False
         elif row.get("is_power_domain", False) is not False:
             return False
@@ -185,12 +192,21 @@ def _single_macro_supply(power):
                     or not math.isfinite(modes[0]["voltage_v"])):
                 return False
     if "hard_macro_supplies" not in power:
-        return True
+        return not declared
     pins = power["hard_macro_supplies"]
-    return (isinstance(pins, list)
-            and all(isinstance(pin, dict) and isinstance(pin.get("rail"), str)
-                    and pin["rail"] in uses and pin.get("use") == uses[pin["rail"]] for pin in pins)
-            and {pin["rail"] for pin in pins} == uses.keys())
+    if not isinstance(pins, list):
+        return False
+    bound = set()
+    for pin in pins:
+        if not isinstance(pin, dict) or not isinstance(pin.get("rail"), str):
+            return False
+        rail = pin["rail"]
+        if rail not in uses or pin.get("use") != uses[rail] or pin.get("pin", rail) != rail:
+            return False
+        if declared and ("pin" not in pin or not isinstance(pin.get("master"), str)):
+            return False
+        bound.add((pin.get("master") if declared else None, rail))
+    return bound == (declared or {(None, supply), (None, ground)})
 
 
 def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,

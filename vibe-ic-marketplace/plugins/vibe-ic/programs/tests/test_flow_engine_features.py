@@ -93,6 +93,28 @@ def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, 
     assert features(tmp_path, table)['has_power_intent'] is expected
 
 
+@pytest.mark.parametrize('case', ['complete', 'no_map', 'shorted', 'wrong_master', 'missing_pin', 'ground_mode'])
+def test_macro_supply_bindings_cover_the_declaring_masters(tmp_path, table, case):
+    common = {'power_net': 'VDD', 'ground_net': 'VSS', 'derived_by': 'l21_macro_supply_rail_synth',
+              'derived_from': {'declared_by_macros': ['ram', 'rom']}}
+    domains = [dict(common, name='VDD'), dict(common, name='VSS', is_power_domain=False, voltage_v=0)]
+    pins = [dict(master=master, pin=rail, rail=rail, use=use) for master in ('ram', 'rom')
+            for rail, use in [('VDD', 'POWER'), ('VSS', 'GROUND')]]
+    fields = {'power_domains': domains, 'hard_macro_supplies': pins}
+    if case == 'no_map':
+        fields.pop('hard_macro_supplies')
+    elif case == 'shorted':
+        pins[1]['pin'] = 'VDD'
+    elif case == 'wrong_master':
+        pins[1]['master'] = 'other'
+    elif case == 'missing_pin':
+        pins.pop()
+    elif case == 'ground_mode':
+        domains[1]['voltage_by_mode'] = [{'voltage_v': 1.1}]
+    layer(tmp_path, 'L21', fields)
+    assert features(tmp_path, table)['has_power_intent'] is (case != 'complete')
+
+
 @pytest.mark.parametrize('wrapped', [False, True])
 def test_layer_aliases_and_exact_source_path(tmp_path, table, wrapped):
     path = layer(tmp_path, 'L23', {'security_requirements_present': True}, wrapped=wrapped)
