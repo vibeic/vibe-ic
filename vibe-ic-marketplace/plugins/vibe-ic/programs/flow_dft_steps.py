@@ -419,12 +419,10 @@ def boundary_scan(step, state, tap):
     period = 1e9 / tap["tck_max_hz"]
     log = simulate(step, final, bsc.bench(top, ports, supplies, tap, steps, period,
                                           enable=("vibeic_jtag_tdo_enable", enable["level"])), "bscan")
-    match = re.search(r"BSCAN_REPLAY checked=(\d+) errors=(\d+)", log)
-    if not match:
-        raise StepException("NOT_MEASURED: Icarus produced no boundary-scan replay result")
-    checked, errors = map(int, match.groups())
-    counts = re.search(r"BSCAN_COUNTS (.*)", log)
-    counts = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", counts[1])} if counts else {}
+    try:
+        checked, errors, counts = bsc.replay_counts(log)
+    except ValueError as exc:
+        raise StepException(f"NOT_MEASURED: {exc}") from exc
     report = {"cells": len(register), "mapped_instances": count, "idcode": f"0x{tap['idcode']:08X}",
               "tdo_and_pad_checks": checked, "errors": errors, "checks_by_kind": counts,
               "not_measured": "masked shift samples check only that TDO is not Z; their value, drive source "
