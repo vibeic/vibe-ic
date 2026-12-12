@@ -560,7 +560,7 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             if step == "A18":
                 population = population[:1]
             layout_result = (_read(project / "steps/analog_layout/result.json", {}) or {}
-                             if step == "A12" else {})
+                             if step in ("A12", "A13") else {})
             layout_incomplete = layout_result.get("status") in ("FAIL", "NOT_MEASURED")
             for block in population:
                 before = len(commands.records)
