@@ -212,6 +212,30 @@ def test_required_magic_result_before_clean(tmp_path, monkeypatch, missing, hits
     assert result["result"] == expected
 
 
+@pytest.mark.parametrize("count,markers,expected", [
+    ("", [], "NOT_MEASURED"), (False, [], "NOT_MEASURED"),
+    (-1, [], "NOT_MEASURED"), (1, [], "NOT_MEASURED"),
+    (2, ["G.1"], "NOT_MEASURED"), (1, ["G.1"], "CLEAN"),
+    (2, ["U.2"], "BLOCKING"),
+])
+def test_magic_count_before_attribution(tmp_path, monkeypatch, count, markers, expected):
+    project = _project(tmp_path)
+    for step, metric, report in A6.ENGINES:
+        folder = project / step
+        (folder / "reports").mkdir(parents=True)
+        magic = step == "Magic.DRC"
+        (folder / "state_out.json").write_text(json.dumps({
+            "metrics": {metric: count if magic else 0}}))
+        (folder / "reports" / report).write_text(
+            _lyrdb(["G.1", "U.2"], markers) if magic else _lyrdb(["A.1"], []))
+    monkeypatch.setattr(A6._Arm, "config", lambda *args: {})
+    monkeypatch.setattr(A6._Arm, "run", lambda self, step, *args: project / step)
+    attribution = {"by_class_and_rule": {"DEVICE_CELL": {"cell rule (G.1)": 1}}}
+    A6.run(project, "blk", IMAGE, attribution)
+    result = json.loads((project / "phase3/analog/blk/a6_librelane_drc.json").read_text())
+    assert result["result"] == expected
+
+
 def test_a6_image_probe_uses_shared_container_supervisor(monkeypatch):
     import librelane_contract as contract
     calls = []
