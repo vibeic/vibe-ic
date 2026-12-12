@@ -905,8 +905,6 @@ def simulation(project, directory, tool, commands):
                 reports.append(report)
             if (run / "coverage/results.xml").is_file():
                 reports.append(run / "coverage/results.xml")
-            if data is not None and data.is_file() and data.stat().st_size:
-                dats.append(data)
         else:
             executable = run / "functional.vvp"
             from flow_config import design_parameters
@@ -924,7 +922,6 @@ def simulation(project, directory, tool, commands):
             try:
                 data = coverage.verilate_tb_and_run(list(map(str, files)), str(tb),
                     str(run / "build"), str(run), exec_fn=invoke, build_jobs=min(8, container_cpus()))
-                dats.append(Path(data))
                 completed = True
             except SystemExit:
                 completed = None
@@ -949,7 +946,14 @@ def simulation(project, directory, tool, commands):
         if failures is not None:
             assertions.append(failures)
         execution_only = measured_verilator and simulator == "Icarus"
-        coverage_complete = data is not None and Path(data).is_file() and Path(data).stat().st_size
+        coverage_complete = False
+        if data is not None and (dat := Path(data)).is_file():
+            reports.append(dat)
+            # A header alone contributes no points, even if another bench covers the design.
+            with dat.open(errors="replace") as stream:
+                coverage_complete = any(coverage.COVERAGE_LINE_RE.match(line) for line in stream)
+            if coverage_complete:
+                dats.append(dat)
         native_steps.extend([
             {"name": simulator + (".Execution" if execution_only else ".Functional"), "ran": functional is not None,
              "exit_code": functional.returncode if functional is not None else None,
@@ -964,7 +968,6 @@ def simulation(project, directory, tool, commands):
                 "exit_code": coverage_run.returncode,
                 "status": "FAIL" if coverage_run.returncode or failures else
                           "PASS" if failures == 0 else "NOT_MEASURED"})
-        reports.extend(dats[-1:])
     metrics = {}
     if commands.records and not any(r["exit_code"] for i, r in enumerate(commands.records)
                                    if i not in frontend_failures):
