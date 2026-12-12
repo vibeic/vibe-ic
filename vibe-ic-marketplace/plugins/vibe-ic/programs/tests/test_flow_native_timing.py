@@ -74,6 +74,23 @@ def test_truncated_check_setup_log_does_not_publish_a_clean_corner(tmp_path):
     assert reader.read_sta_reports(tmp_path, {"PNR_SDC_FILE": SOURCE})["metrics"] == {}
 
 
+@pytest.mark.parametrize("bad_sdc,expected", [(True, "FAIL"), (False, "NOT_MEASURED")])
+def test_incomplete_setup_keeps_only_measured_sdc_findings(tmp_path, bad_sdc, expected):
+    import flow_engine as engine
+
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "pre_layout_timing")
+    directory = corner(tmp_path / "steps" / row["name"] / "openroad_staprepnr",
+                       positive=bad_sdc, checks=False)
+    log = directory / "sta.log"
+    text = log.read_text()
+    log.write_text(text[:text.index("check_setup -verbose")])
+    source = reader._SDC_READ.search(text)[1]
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(True, 0),
+                                {"PNR_SDC_FILE": source}, {"digital_netlist": True}, elapsed=0)
+    assert result["status"] == expected
+    assert result["native_metrics"] == ({"invalid_timing_exceptions": 1} if bad_sdc else {})
+
+
 def test_complete_log_preserves_findings_when_checks_file_is_short(tmp_path):
     directory = corner(tmp_path, positive=True)
     (directory / "checks.rpt").write_text("check_setup -verbose\n")
