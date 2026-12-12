@@ -345,13 +345,15 @@ def characterized_view_files(package):
     return [package / f"{package.name}.{suffix}" for suffix in ("gds", "lef", "lib", "v")]
 
 
-def missing_characterized_views(project, reports):
+def missing_characterized_views(project, reports, *, require_blocks=True):
     from flow_native_analog import declared_blocks
 
     try:
         missing = {block.get("name") or block["block"] for block in declared_blocks(project)}
     except (OSError, ValueError):
         return True
+    if require_blocks and not missing:
+        return True  # The analog producer cannot characterize an empty declaration.
     root = layout.hardmacro_dir(project).resolve()
     for report in reports:
         package = project / report
