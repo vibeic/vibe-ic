@@ -66,6 +66,7 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
     # layer may use it. The fallback chain ends in None, not in a manufactured
     # string — see below.
     missing: List[str] = []
+    pairs = []
     for d in domains:
         name = str(d["name"])
         _s = d.get("supply") or d.get(_POWER_KEY) or d.get("rail")
@@ -75,6 +76,7 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
             # to nothing while reading exactly like a declaration that worked.
             missing.append(name)
             continue
+        pairs.append((_s, d.get("ground_net")))
         supply = str(_s)
         elements = d.get("elements")
         scope = "-elements {" + " ".join(elements) + "}" if elements else "-include_scope"
@@ -127,6 +129,14 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
               f"NAME, so emitting a manufactured one (the old `VDD_<domain>`) "
               f"binds to nothing while reading exactly like a declaration that "
               f"worked.")
+    # A macro ground repeats the power/ground pair of a real domain. A
+    # conflicting flag alone must never remove a second or unresolved supply.
+    for rail in rails:
+        power, ground = rail.get(_POWER_KEY), rail.get("ground_net")
+        if (not ground or rail.get("name") != ground or power == ground
+                or (power, ground) not in pairs
+                or any(rail.get(k) not in (None, power) for k in ("supply", "rail"))):
+            raise ValueError("A ground binding must repeat a declared power and ground pair")
     return "\n".join(lines) + "\n"
 
 

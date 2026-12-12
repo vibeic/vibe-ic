@@ -96,6 +96,28 @@ def test_ground_binding_cannot_own_a_strategy(binding, strategy):
         emitter.render_upf(fields, "core", "L21")
 
 
+@pytest.mark.parametrize("binding", [
+    {"name": "VIO", "power_net": "VIO"},
+    {"name": "VIO", "power_net": None},
+    {"name": "VIO"},
+    {"name": "VSS", "power_net": "VIO"},
+    {"name": "VSS", "power_net": "VDD", "supply": "VIO"},
+    {"name": "VSS", "rail": "VIO"},
+    {"name": "VSS", "power_net": "VDD", "ground_net": "VSSA"},
+])
+def test_inconsistent_ground_binding_cannot_hide_supply(tmp_path, binding):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    fields = {"power_domains": [
+        {"name": "CORE", "power_net": "VDD", "ground_net": "VSS"},
+        {"is_power_domain": False, "ground_net": "VSS", **binding}]}
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps(fields))
+    report = tmp_path / "emit.json"
+    assert emitter.main([str(tmp_path), "--json", str(report)]) == 2
+    assert json.loads(report.read_text())["verdict"] == "NOT_MEASURED"
+    assert not (tmp_path / "phase2/stage2/constraints/chip_top.upf").exists()
+
+
 def test_undeclared_top_uses_existing_emitter_default(tmp_path):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
