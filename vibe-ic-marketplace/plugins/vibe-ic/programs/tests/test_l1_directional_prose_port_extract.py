@@ -11,8 +11,11 @@ comes from the heading; width from the `[msb:lsb]` prefix or the heading
 parenthetical ("1-bit width each"). Emitted via _add_pin (width-aware dedup),
 so the new source never drops a port another extractor already found.
 """
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 PROGRAMS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGRAMS))
@@ -21,6 +24,66 @@ import phase1_doc_one_shot_runner as P1  # noqa: E402
 
 def _by_name(rows):
     return {r["name"]: r for r in rows}
+
+
+@pytest.mark.parametrize("route", ["ic", "ip"])
+@pytest.mark.parametrize("tail,mode,width", [
+    (" - 5-bit output", "output", 5),
+    (" - output [7:3]", "output", 5),
+    (" — input [4:0]", "input", 5),
+    (" - [0:0] output", "output", 1),
+    (" - inout", "inout", None),
+    (" - 5-bit output register copy", "input", None),
+    ("", "input", None),
+])
+def test_port_description_and_separate_declaration(tmp_path, monkeypatch, route, tail, mode, width):
+    monkeypatch.setattr(P1, "_CLI_ROUTE", route)
+    docs = {"ports.md": f"Ports:\n- state (copy of the input register){tail}\n"}
+    l1 = json.loads(Path(P1.gen_l1_datasheet(tmp_path, docs).path).read_text())
+    l9 = json.loads(Path(P1.gen_l9_integration_spec(tmp_path, docs, {}).path).read_text())
+    assert _by_name(l1["pin_table"])["state"]["description"] == "copy of the input register"
+    if tail.endswith("[7:3]"):
+        pin = _by_name(l1["pin_table"])["state"]
+        assert (pin["msb"], pin["lsb"]) == (7, 3)
+    for rows in (l1["pin_table"], l9["ports"], l9["top_ports"], l9["top_module_pins"]):
+        assert [(p["mode"], p.get("width")) for p in rows if p["name"] == "state"] == [(mode, width)]
+
+
+@pytest.mark.parametrize("bullet", [
+    "state[4:0] (output) - input",
+    "state[4:0] (copy of the input register) - 1-bit output",
+    "state[4:0] (copy of the input register) - output [0:4]",
+])
+def test_contradiction_within_one_bullet(tmp_path, bullet):
+    with pytest.raises(ValueError, match="conflicting .* for state"):
+        P1.gen_l1_datasheet(tmp_path, {"ports.md": f"Ports:\n- {bullet}\n"})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("table", [
+    "Signal | Direction | Type | Width\n---|---|---|---\nstate | output | logic | 5\n",
+    "Ports:\n- state[4:0] (output)\n",
+    "```verilog\nmodule top(output [4:0] state); endmodule\n```\n",
+], ids=["table", "list", "hdl"])
+@pytest.mark.parametrize("tail", ["", " - [4:0]", " - 5-bit output", " - 5-bit input", " - 1-bit output"])
+def test_bullet_tail_and_declared_port_in_either_order(tmp_path, reverse, table, tail):
+    bullet = f"Ports:\n- state (copy of the input register){tail}\n"
+    a, b = (bullet, table) if reverse else (table, bullet)
+    docs = {"a.md": a, "b.md": b}
+    if tail in (" - 5-bit input", " - 1-bit output"):
+        with pytest.raises(ValueError, match="conflicting .* for state"):
+            P1.gen_l1_datasheet(tmp_path, docs)
+    else:
+        l1 = json.loads(Path(P1.gen_l1_datasheet(tmp_path, docs).path).read_text())
+        pin = _by_name(l1["pin_table"])["state"]
+        assert (pin["mode"], pin["width"]) == ("output", 5)
+
+
+def test_bullet_bus_cannot_replace_a_declared_scalar(tmp_path):
+    docs = {"list.md": "Ports:\n- state (status) - 5-bit output\n",
+            "types.md": "Signal | Direction | Type\n---|---|---\nstate | output | logic\n"}
+    with pytest.raises(ValueError, match="conflicting widths for state"):
+        P1.gen_l1_datasheet(tmp_path, docs)
 
 
 def test_width_prefix_form_under_bulleted_heading():

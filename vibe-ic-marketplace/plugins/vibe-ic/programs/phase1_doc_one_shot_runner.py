@@ -3401,6 +3401,37 @@ _RE_RST_LIST_TABLE_DIRECTIVE = re.compile(
 )
 
 
+def _bullet_port_fields(field: str):
+    """Only a complete direction and/or width field can qualify a description."""
+    direction = _RE_BULLET_DIR_PAREN.search(field)
+    width = field
+    if direction:
+        if direction.start() and direction.end() != len(field):
+            return None, None
+        width = (field[:direction.start()] or field[direction.end():]).strip()
+    if width and not (_RE_PORT_WIDTH_BRACKET.fullmatch(width)
+                      or _RE_PORT_WIDTH_SYMBOLIC.fullmatch(width)
+                      or (width[0].isdigit() and _RE_PORT_WIDTH_NBIT.fullmatch(width))):
+        return None, None
+    mode = _DIR_ABBR_TO_FULL[direction[0].lower()] if direction else None
+    return mode, width or None
+
+
+def _bullet_port_declaration(name, fields):
+    """Use only stated values. A bit count does not imply a particular range."""
+    modes = {mode for mode, _ in fields if mode}
+    sizes = {size: _parse_port_width(size) for _, size in fields if size}
+    ranges = {size: parsed for size, parsed in sizes.items() if size.startswith("[")}
+    if len(modes) > 1:
+        raise ValueError(f"conflicting directions for {name}")
+    if (len({parsed[0] for parsed in sizes.values()}) > 1
+            or len(set(ranges.values())) > 1):
+        raise ValueError(f"conflicting widths for {name}")
+    if any(parsed[0] == 0 for parsed in sizes.values()):
+        raise ValueError(f"zero width for {name}")
+    return next(iter(modes), None), next(iter(ranges or sizes), None)
+
+
 def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
     """Return list of {name, mode, description} from any
     `<heading>:` + bullet-list block under recognised L1 port-
@@ -3479,6 +3510,7 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
         # width per identifier.
         for hm2 in _RE_L1_BULLET_LINE.finditer(body):
             line_text = hm2.group("line")
+            tail_mode = tail_width = None
             # Split on first prose separator.
             sep_m = _RE_L1_BULLET_SEPARATOR.search(line_text)
             if sep_m:
@@ -3486,9 +3518,10 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                 rest = line_text[sep_m.end():].strip()
                 if sep_m.group().endswith("("):
                     # `(` consumed; close at matching `)`.
-                    close = rest.find(")")
-                    if close >= 0:
-                        rest = rest[:close]
+                    rest, _, suffix = rest.partition(")")
+                    if suffix:
+                        tail_mode, tail_width = _bullet_port_fields(
+                            re.sub(r"^\s+[-–—]\s+", "", suffix).strip())
             else:
                 name_region = line_text.strip()
                 rest = ""
@@ -3547,12 +3580,20 @@ def _l1_bullet_port_extract(text: str) -> List[Dict[str, Any]]:
                             width = str(abs(msb - lsb) + 1)
                         except ValueError:
                             width = None
+                if tail_mode or tail_width:
+                    # A word inside prose ("copy of the input register") is
+                    # not a second declaration. A complete annotation is.
+                    stated, width = _bullet_port_declaration(name, [
+                        (None, bracket), _bullet_port_fields(rest.split(",", 1)[0].strip()),
+                        (tail_mode, tail_width)])
+                    mode = stated or mode
                 out.append({
                     "name": name,
                     "mode": mode,
                     "width": width,
                     "bracket": bracket if bracket else None,
                     "description": rest[:160] if rest else None,
+                    **({"_tail": (stated, width)} if tail_mode or tail_width else {}),
                 })
     return out
 
@@ -22887,6 +22928,36 @@ def gen_l1_datasheet(project: Path,
         if winner is entry:
             pins[existing_idx] = entry
 
+    # Only a recovered tail needs corroboration. Compare source declarations
+    # before scoring, so neither a table nor the bullet can mask a conflict.
+    bullets = {f: _l1_bullet_port_extract(doc or "") for f, doc in extracted.items()
+               if _is_port_source_allowed(f)}
+    tails = {r["name"]: [] for rows in bullets.values() for r in rows if "_tail" in r}
+    if tails:
+        for f, rows in bullets.items():
+            text = extracted[f] or ""
+            for row in rows:
+                if row["name"] in tails:
+                    fields = tails[row["name"]]
+                    fields.append((None, row["bracket"]))
+                    fields.append(row.get("_tail") or _bullet_port_fields(row["description"] or ""))
+            for row in _v0_3_2_emit_pins_from_gfm_tables(text):
+                pin, bracket = _strip_name_bracket(row["name"])
+                if pin in tails:
+                    size = bracket or row["width"]
+                    if (not size and not row["_width_declared"]
+                            and row["type_ref"] in {"logic", "bit", "wire", "reg"}):
+                        # A scalar type without a Width column is distinct
+                        # from an empty cell in a declared Width column.
+                        size = str(_ppx._stated_width(row["width"]))
+                    tails[pin].append((row["direction"], size))
+            for port in _ppx.extract_code_block_ports(text, hdl_only=True):
+                if port["name"] in tails:
+                    size = port.get("width_symbolic") or str(port["width"])
+                    tails[port["name"]].append((port["dir"], size))
+        for name, fields in tails.items():
+            tails[name] = _bullet_port_declaration(name, fields)[0]
+
     for fname, text in extracted.items():
         # v1.6.248 — for #110. Filename / suffix deny-list:
         # Doxyfile / Makefile / conf.py / *.yml etc. never
@@ -23392,7 +23463,9 @@ def gen_l1_datasheet(project: Path,
         # hierarchies in this shape that no other L1 extractor
         # recognises. Direction comes from parenthetical text or
         # canonical RTL suffix.
-        for entry in _l1_bullet_port_extract(text or ""):
+        for entry in bullets[fname]:
+            if "_tail" in entry and tails[entry["name"]]:
+                entry["mode"] = tails[entry["name"]]
             _add_pin(
                 name=entry["name"],
                 mode=entry["mode"],
