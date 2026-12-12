@@ -96,6 +96,33 @@ def test_native_log_is_value_authority_for_explicitly_retained_results(tmp_path)
     assert str(log) in outputs and reused
 
 
+@pytest.mark.parametrize("shape, expected", [
+    ("complete", ["PASS", "PASS"]),
+    ("missing", ["PASS", "NOT_MEASURED"]),
+    ("changed", ["PASS", "NOT_MEASURED"]),
+    ("violation", ["FAIL", "NOT_MEASURED"]),
+])
+def test_topology_retained_study_must_cover_its_current_declared_points(tmp_path, shape, expected):
+    project = project_at(tmp_path)
+    points = [{"id": "low", "temperature_c": 10}, {"id": "high", "temperature_c": 90}]
+    executed = points if shape == "complete" else points[:1]
+    if shape == "changed":
+        executed = [points[0], {**points[1], "temperature_c": 80}]
+    rows = []
+    for point in executed:
+        log = project / (point["id"] + ".log")
+        current = 0.0012 if shape == "violation" else 0.0005
+        log.write_text("OP_VECTORS_BEGIN\nv(core) = 0.5\nOP_VECTORS_END\n"
+                       f"MEAS core_current= {current}\n")
+        rows.append({"point": point, "execution": {"returncode": 0, "outputs": [str(log)]}})
+    report = project / "result.json"
+    report.write_text(json.dumps({"rows": rows}))
+    study = {**power(None), "points": points, "result": report.name, "measurement": "core_current"}
+    native, _, _ = budgets.measure(project, {"budget_studies": [study]}, project, None)
+    supply = [check for check in checks(project, native) if check["metric"].endswith(".supply_current")]
+    assert [check["status"] for check in supply] == expected
+
+
 def test_public_topology_row_uses_source_limits_and_keeps_missing_noise_visible(tmp_path):
     project = project_at(tmp_path)
     table = read_json(Path(budgets.__file__).parent.parent / 'flow/steps.json')
