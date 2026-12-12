@@ -172,6 +172,12 @@ def measure(project, topology, destination, run):
             report.write_text(json.dumps(record, indent=2, default=str) + '\n')
             outputs.append(str(report))
         rows = record.get('rows') or [{}]
+        if study.get('result') and study.get('points'):
+            retained = rows
+            rows = []
+            for point in study['points']:
+                matches = [row for row in retained if row.get('point') == point]
+                rows.extend(matches or [{'point': point}])
         for row in rows:
             execution = row.get('execution') or {}
             point = row.get('point') or {}
