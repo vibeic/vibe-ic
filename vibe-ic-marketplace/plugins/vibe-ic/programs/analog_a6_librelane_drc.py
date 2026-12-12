@@ -237,14 +237,14 @@ def run(project: Path, block: str, image: str,
     write_json(state_in, {"gds": str(gds.resolve()), "metrics": {}})
     arm = _Arm(project, image, pdk, pdk_root, work)
 
-    def refused(step: str, exc: "lc.Refusal") -> int:
+    def refused(step: str, exc: "lc.Refusal", result: str = "NOT_MEASURED") -> int:
         # A tool the contract STOPPED (no progress, or a probe past its
         # deadline) never answered: the environment tier with that reason,
         # never the `FAIL:` a finding about the layout earns.
         stopped = lc.tool_stop_reason(exc.code)
         rc = _pc.EX_ENV_REFUSED if stopped or exc.code in (
             "LL_IMAGE_INCAPABLE", "LL_CONFIG_RESOLVE_FAILED") else 1
-        record.update({"result": "NOT_MEASURED", "rule": exc.code,
+        record.update({"result": result, "rule": exc.code,
                        "detail": f"{step}: {exc}"})
         if stopped:
             record["reason_class"] = stopped
@@ -253,8 +253,8 @@ def run(project: Path, block: str, image: str,
         print(f"{tok} {PRODUCER} {step}: {exc}", file=sys.stderr)
         return rc
 
-    def graded_nothing(detail: str, engines: dict) -> int:
-        record.update({"engines": engines, "result": "NOT_MEASURED",
+    def graded_nothing(detail: str, engines: dict, result: str = "NOT_MEASURED") -> int:
+        record.update({"engines": engines, "result": result,
                        "rule": "A6_LL_SIGNOFF_GRADED_NOTHING",
                        "detail": detail})
         write_json(out, record)
@@ -334,6 +334,8 @@ def run(project: Path, block: str, image: str,
             extra_cfgs[runset] = cfg
         ns = (f"analog/{block}/a6_klayout_drc_extra" if len(extras) == 1
               else f"analog/{block}/a6_klayout_drc_extra_{stem}")
+        # A later incomplete deck cannot undo an authoritative KLayout hit.
+        partial = "BLOCKING" if any(p["violations"] for p in passes.values()) else "NOT_MEASURED"
         try:
             # ONE RETRY, RECORDED: the image's KLayout has been measured to
             # segfault in its deep-shape-store destructor AFTER a complete
@@ -342,7 +344,8 @@ def run(project: Path, block: str, image: str,
                           "drc.klayout.lyrdb", cfg, ns,
                           f"klayout_drc_extra_{stem}", retries=1)
         except lc.Refusal as exc:
-            return refused(f"KLayout.DRC extra {runset}", exc)
+            record["engines"] = engines
+            return refused(f"KLayout.DRC extra {runset}", exc, partial)
         rec["runset"] = runset
         engines[f"KLayout.DRC extra {Path(runset).name}"] = rec
         if not rec["violations"]:
@@ -356,8 +359,7 @@ def run(project: Path, block: str, image: str,
                 return 1
         if rec["judge"] != "PASS" or not rec["graded"]:
             return graded_nothing(
-                f"the extra runset {runset} graded no rule — present but "
-                f"silent is NOT_MEASURED, never clean", engines)
+                f"the extra runset {runset} graded no rule", engines, partial)
         if rec["violations"]:
             # WHAT A DEEP COUNT COUNTS. Deep mode reports one marker per
             # unique cell; the flat run counts every instance. Disclosure

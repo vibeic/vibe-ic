@@ -86,6 +86,38 @@ def test_block_drc_marker_list(tmp_path, monkeypatch, engine, case, expected):
     assert result["result"] == expected
 
 
+@pytest.mark.parametrize("late", ["missing", "truncated", "refused"])
+@pytest.mark.parametrize("hits,expected", [([], "NOT_MEASURED"), (["Ant.a"], "BLOCKING")])
+def test_completed_extra_deck_before_incomplete_deck(tmp_path, monkeypatch, late, hits, expected):
+    import librelane_contract as lc
+
+    project = _project(tmp_path)
+    monkeypatch.setattr(A6, "image_extra_runsets", lambda *_: ["antenna.drc", "tpdk_maximal.drc"])
+    monkeypatch.setattr(A6._Arm, "config", lambda *_: {"KLAYOUT_DRC_RUNSET": "main.drc"})
+
+    def run(self, step, cfg, state, namespace, cfg_name, retries=0):
+        folder = project / cfg_name
+        (folder / "reports").mkdir(parents=True)
+        _, metric, report = next(e for e in A6.ENGINES if e[0] == step)
+        items = hits if cfg["KLAYOUT_DRC_RUNSET"] == "antenna.drc" else []
+        body = _lyrdb(["Ant.a"], items)
+        (folder / "state_out.json").write_text(json.dumps({"metrics": {metric: len(items)}}))
+        if cfg["KLAYOUT_DRC_RUNSET"] == "tpdk_maximal.drc":
+            if late == "refused":
+                raise lc.Refusal("LL_STEP_FAILED", "no output")
+            if late == "missing":
+                return folder
+            body = body[:-10]
+        (folder / "reports" / report).write_text(body)
+        return folder
+
+    monkeypatch.setattr(A6._Arm, "run", run)
+    assert A6.run(project, "blk", IMAGE) == 1
+    result = json.loads((project / "phase3/analog/blk/a6_librelane_drc.json").read_text())
+    assert result["result"] == expected
+    assert result["engines"]["KLayout.DRC extra antenna.drc"]["metric"]["value"] == len(hits)
+
+
 def test_only_a_device_cell_attribution_excuses_an_ungraded_magic_rule():
     klayout = {"graded": ["A.1", "M.x"], "violations": {}}
     magic = {"graded": ["G.1", "U.2", "M.x"],
