@@ -192,6 +192,28 @@ def test_shipped_replay_refuses_unreadable_or_incomplete_pattern_files(tmp_path,
     assert out["metrics"]["shipped_pattern_replay_checks"] == 0
 
 
+@pytest.mark.parametrize("state,mismatches,errors", [
+    ("passed", 0, None),
+    ("passed", 1, 1),
+    ("excluded", 0, 0),
+])
+def test_shipped_replay_with_another_seed_missing_its_trace(tmp_path, monkeypatch, state, mismatches, errors):
+    import _step5_trace_fixture as fixture
+    import ate_pattern_gen
+
+    record = fixture.plant(tmp_path, state=state)
+    trace = tmp_path / record["cases"][0]["trace"]["vcd"]
+    trace.rename(tmp_path / "absent.vcd")
+    other = ate_pattern_gen.emit(tmp_path, tmp_path / "patterns", [fixture.CASE])
+    assert not other["patterns"]
+    _, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"],
+                                 f"REPLAY_RESULT checks=2 mismatches={mismatches}", other=other)
+    assert out["metrics"]["shipped_patterns_not_converted"] == (1 if state == "passed" else 0)
+    assert out["metrics"]["shipped_pattern_replay_checks"] == 2
+    metrics = _final(monkeypatch, out)["metrics"]
+    assert metrics.get("final_pattern_good_machine_errors") == errors
+
+
 @pytest.mark.parametrize("summary", ["", "REPLAY_RESULT checks=2 mismatches=0", "REPLAY_RESULT checks=NaN mismatches=0"])
 def test_shipped_replay_preserves_native_timing_violation(tmp_path, monkeypatch, summary):
     rows, out = _run_shipped_replay(
@@ -236,7 +258,7 @@ def test_shipped_replay_reports_missing_corner_under_the_pattern_name(tmp_path, 
 
 
 def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None,
-                        compile_stdout="", compile_stderr=""):
+                        compile_stdout="", compile_stderr="", other=None):
     import json as _json
     import types
     import flow_native_adapters
@@ -264,8 +286,8 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
               "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}}}
     header_path = tmp_path / "p.json"
     header_path.write_text(_json.dumps(header))
-    ate = {"patterns": [{"case": "t", "path": str(header_path), "vector_count": 4}],
-           "not_converted": [], "excluded": []}
+    ate = {"not_converted": [], "excluded": [], **(other or {}),
+           "patterns": [{"case": "t", "path": str(header_path), "vector_count": 4}]}
     if damaged == "missing-sdf":
         (tmp_path / "chip.sdf").rename(tmp_path / "absent.sdf")
     elif damaged == "missing-header":
