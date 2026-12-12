@@ -365,3 +365,21 @@ def test_the_power_domain_step_does_not_read_analog_records(tmp_path, monkeypatc
     monkeypatch.setattr(power, "inputs", lambda *args, **kwargs: calls.append(1) or (_ for _ in ()).throw(ValueError("stop")))
     invoke(tmp_path, "M04")
     assert calls == [1]
+
+
+@pytest.mark.parametrize("current, expected", [
+    ('{"status":', "NOT_MEASURED"),
+    ('[]', "NOT_MEASURED"),
+    ('{"status": "FAIL", "tool_ran": true, "tool_exit_code": 1}', "FAIL"),
+])
+def test_signoff_does_not_replace_damaged_result_with_unowned_worker_output(tmp_path, current, expected):
+    producer = tmp_path / "steps/complete_top_level_layout_assembly"
+    packet = producer / "native_old/mixed_results.json"
+    packet.parent.mkdir(parents=True)
+    packet.write_text(json.dumps({"step": "M07", "result": {"ran": True, "exit_code": 1,
+        "metrics": {}, "detail": "Old LVS mismatch", "native_steps": [{"status": "FAIL"}]}}))
+    (producer / "result.json").write_text(current)
+
+    result = invoke(tmp_path, "M09")
+    assert evaluate(ToolResult(**result), []) == expected
+    assert str(packet) not in result["reports"]
