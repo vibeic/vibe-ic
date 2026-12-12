@@ -110,3 +110,15 @@ def test_missing_current_view_does_not_document_retained_export(tmp_path, monkey
     assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
     assert not (project / doc_dir('ip') / name).exists()
     assert retained.read_text() == 'module retained; endmodule\n'
+
+
+def test_zero_byte_gds_does_not_release_an_ip_kit(tmp_path, monkeypatch):
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    Path(state.get("gds")).write_bytes(b"")
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    assert engine.evaluate(engine.ToolResult(**result), checks) == "NOT_MEASURED"
+    assert not (project / doc_dir("ip") / name).exists()

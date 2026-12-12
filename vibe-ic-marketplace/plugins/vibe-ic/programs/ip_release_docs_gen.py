@@ -1193,6 +1193,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
 
     if state is None or not config:
         return ToolResult(detail="IP documentation needs the exported native State and configuration.").__dict__
+    gds = state.get("gds")
+    if not gds or not Path(gds).is_file() or Path(gds).stat().st_size == 0:
+        return ToolResult(detail="IP documentation needs a nonempty GDS from native State.").__dict__
     project, directory = Path(project), Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
