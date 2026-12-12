@@ -623,6 +623,36 @@ def test_native_report_resume_requires_the_producer_output_for_pass(tmp_path, co
     assert report["steps"][0]["status"] == status
 
 
+@pytest.mark.parametrize("damage,producer_code,status", [
+    ("empty-directory", 0, "NOT_MEASURED"), ("missing-lib", 0, "NOT_MEASURED"),
+    ("empty-lib", 0, "NOT_MEASURED"), ("complete", 0, "PASS"), ("missing-lib", 1, "FAIL"),
+])
+def test_macro_view_resume_requires_the_files_inside_a_retained_package(tmp_path, damage, producer_code, status):
+    from _path_layout import hardmacro_dir
+
+    producer = command_row("analog_characterized_views", code=producer_code)
+    reader = command_row("macro_logical_and_timing_views")
+    reader.update(tool={"kind": "native_report", "from": producer["name"]}, checks=[])
+    rows = [producer, reader]
+    execute(tmp_path, rows, to_name=producer["name"])
+    package = hardmacro_dir(tmp_path) / "amplifier"
+    package.mkdir(parents=True)
+    if damage != "empty-directory":
+        for suffix in ("gds", "lef", "lib", "v"):
+            (package / f"amplifier.{suffix}").write_text("Retained view\n")
+    liberty = package / "amplifier.lib"
+    if damage == "missing-lib":
+        liberty.unlink()
+    elif damage == "empty-lib":
+        liberty.write_bytes(b"")
+    saved = tmp_path / "steps" / producer["name"] / "result.json"
+    record = json.loads(saved.read_text())
+    record["reports"].append(str(package))
+    saved.write_text(json.dumps(record))
+    report = execute(tmp_path, rows, from_name=reader["name"])
+    assert report["steps"][0]["status"] == status
+
+
 @pytest.mark.parametrize("errors", [0, 1])
 def test_later_producer_report_is_read_before_its_aggregate(tmp_path, errors):
     reader = command_row("reader")

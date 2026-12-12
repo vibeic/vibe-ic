@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import vibeic_temp as tempfile
@@ -340,6 +341,25 @@ def _this_run_floorplan(project, options):
     return this_run_implementation(project)
 
 
+def characterized_view_files(package):
+    return [package / f"{package.name}.{suffix}" for suffix in ("gds", "lef", "lib", "v")]
+
+
+def missing_characterized_views(project, reports):
+    root = layout.hardmacro_dir(project).resolve()
+    for report in reports:
+        package = project / report
+        if package.parent.resolve() == root:
+            for view in characterized_view_files(package):
+                try:
+                    info = view.stat()
+                except OSError:
+                    return True
+                if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                    return True
+    return False
+
+
 def _views(step, project, block, options, run):
     name = block.get("name") or block.get("block")
     directory = layout.analog_dir(project) / name
@@ -459,7 +479,7 @@ def _views(step, project, block, options, run):
                 "outputs": [str(record)], "steps": rows}
 
     package = layout.hardmacro_dir(project) / name
-    views = [package / f"{name}.{suffix}" for suffix in ("gds", "lef", "lib", "v")]
+    views = characterized_view_files(package)
     # This attempt owns the block's delivery files. The emitters may write a
     # partial package before a later emitter or the characterization audit fails.
     for path in views:
