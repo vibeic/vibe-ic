@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -286,6 +287,82 @@ def test_declared_spec_checks_keep_all_corners_unknown_specs_and_missing_numbers
     assert all(row["status"] == "NOT_MEASURED" for row in rows[3:])
     assert rows[2]["value"] is None
     assert rows[0]["source"] == str(project / "phase1/generated_docs/L5_ADI_SPEC.json")
+
+
+@pytest.mark.parametrize("case,value,expected", [
+    ("complete", 1.2, "PASS"), ("stale", 1.2, "PASS"),
+    ("violation", 1.4, "FAIL"), ("missing", 1.2, "NOT_MEASURED"),
+    ("damaged", None, "NOT_MEASURED"), ("zero", 1.2, "NOT_MEASURED"),
+    ("short", 1.2, "NOT_MEASURED"), ("wrong_temperature", 1.2, "NOT_MEASURED"),
+])
+def test_declared_pvt_checks_use_the_current_native_corners(tmp_path, case, value, expected):
+    import flow_engine as engine
+
+    project = project_at(tmp_path)
+    report = project / "phase3/analog/unit/corner_results.json"
+    report.parent.mkdir(parents=True)
+    if case == "stale":
+        report.write_text("{truncated prior report")
+    elif case in {"missing", "zero", "short", "damaged", "wrong_temperature"}:
+        report.write_text(json.dumps({"corners": [
+            {"name": "stale", "simulator_run": True, "vout_v": 1.2}]}))
+
+    corners = [
+        {"name": name, "status": "NOT_MEASURED" if case == "wrong_temperature" else "PASS",
+         "execution": {"returncode": 0}, "measurements": {"vout": value}}
+        for name in ("tt_27", "ss_27")]
+    if case == "short":
+        corners.pop()
+    elif case == "zero":
+        corners.clear()
+    native_report = tmp_path / "analog_results.json"
+    data = {"native_step": "A08", "native_executed": True, "kind": "declared_testbench",
+            "total_corners": 2, "native_report": str(native_report)}
+    if case != "missing":
+        data["corners"] = corners
+    metrics = {"unit": data}
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_pre_layout_pvt_and_operating_range")
+    checks = engine.measure(row["checks"], metrics, {}, {"has_analog": True}, project)
+    assert engine.evaluate(engine.ToolResult(True, 0), checks) == expected
+    assert all(check["report"] == str(native_report) for check in checks)
+
+
+@pytest.mark.parametrize("voltage,expected", [(1.2, "PASS"), (1.4, "FAIL")])
+def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, voltage, expected):
+    if not shutil.which("ngspice"):
+        pytest.skip("Native ngspice is required")
+    import analog_native_sim as sim
+    import flow_engine as engine
+
+    project = project_at(tmp_path)
+    block = project / "phase3/analog/unit"
+    block.mkdir(parents=True)
+    spec = {"specs": [{"name": "vout", "min": 1.1, "max": 1.3, "unit": "V"}]}
+    (block / "spec.json").write_text(json.dumps(spec))
+    library = block / "model.lib"
+    library.write_text("".join(f".lib {section}\n.param source_v={voltage}\n.endl {section}\n"
+                               for section in ("tt", "ss", "ff")))
+    dut = block / "unit.sp"
+    dut.write_text(f'.lib "{library}" tt\n.subckt unit out\nVout out 0 {{source_v}}\n.ends unit\n')
+    deck = (f'PVT voltage fixture\n.include "{dut}"\nXunit out unit\nVin sweep 0 0\n'
+            '.dc Vin 0 1 0.1\n.measure dc vout FIND v(out) AT=0.5\n.print dc v(out)\n.end\n')
+    monkeypatch.setattr(sim, "_declared_testbench", lambda *args: (deck, {}))
+    monkeypatch.setattr(analog, "_previous_results",
+                        lambda *args, **kwargs: {"A07": {"unit": {"status": "PASS"}}})
+    (block / "pvt_inputs.json").write_text(json.dumps({
+        "pvt": {"kind": "declared_testbench", "process_sections": ["tt", "ss", "ff"]},
+    }))
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_pre_layout_pvt_and_operating_range")
+    directory = project / "steps" / row["name"]
+    directory.mkdir(parents=True)
+    native = engine.ToolResult(**analog.execute(project, directory, row["tool"], Commands(directory)))
+    assert native.native_steps[-1]["status"] == expected, native.detail
+    result = engine.finish_step(project, row, row["tool"], native, {}, {"has_analog": True}, elapsed=0)
+    assert result["status"] == expected
+    assert len(result["metrics"]) == 9
+    assert {check["status"] for check in result["metrics"]} == {expected}
 
 
 def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_path, monkeypatch):
