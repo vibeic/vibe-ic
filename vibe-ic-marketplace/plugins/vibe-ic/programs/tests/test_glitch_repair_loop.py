@@ -471,7 +471,9 @@ def sharded_repair(tmp_path, monkeypatch):
     route = {"odb": "route.odb"}
     loop._write(tmp_path / "steps/routing_and_cell_filler/state_out.json", route)
     loop._write(producer / "vibeic_rcxbeforerepair/state_in.json", route)
-    loop._write(producer / "result.json", {"name": loop.PRODUCER, "status": "PASS", "tool_exit_code": 0})
+    published = {"name": loop.PRODUCER, "status": "PASS", "tool_ran": True, "tool_exit_code": 0}
+    loop._write(producer / "result.json", published)
+    loop._write(tmp_path / "reports/flow_engine.json", {"steps": [published]})
     loop._write(producer / "state_out.json", {"odb": "repaired.odb", "metrics": {
         loop.CHANGED: 1, loop.EDIT_ERRORS: 0, "vibeic__glitch_repair__fallback_edits": 2}})
     env = producer / "vibeic_glitchvictimrepair/_env.tcl"
@@ -500,6 +502,35 @@ def test_sharded_repair_retries_from_the_native_input_even_after_incomplete_case
     assert recheck(tmp_path, results(tmp_path, [("z", 1.5)]))
     loop.begin(tmp_path, [loop.PRODUCER])
     assert request(tmp_path) == {"victims": {**ranks, "z": 3}, "edits": edits}
+
+
+def test_sharded_repair_survives_a_report_reader_before_the_check(tmp_path, sharded_repair):
+    ranks, edits = sharded_repair
+    reader = "candidate_parasitic_extraction"
+    assert not recheck(tmp_path, {loop.CHECK: {"reports": []}})
+    loop.begin(tmp_path, [reader])
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+    for window in ([reader, loop.CHECK], [loop.CHECK]):
+        loop.begin(tmp_path, window)
+        assert loop.request_for_reentry(tmp_path, results(tmp_path, [("b", 1.5)]), window)
+        assert request(tmp_path) == {"victims": {**ranks, "b": 1}, "edits": edits}
+
+
+def test_missing_shard_report_does_not_leave_an_unrelated_work_request(tmp_path, sharded_repair):
+    assert recheck(tmp_path, results(tmp_path, [("b", 1.5)]))
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"old": 1}})
+    assert not recheck(tmp_path, {loop.CHECK: {"reports": []}})
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+
+
+def test_routing_does_not_readopt_an_orphaned_input_with_the_same_state(tmp_path, sharded_repair):
+    saved = request(tmp_path)
+    route = "routing_and_cell_filler"
+    loop.begin(tmp_path, [route])
+    loop._write(tmp_path / "reports/flow_engine.json", {"steps": [{"name": route}]})
+    loop._write(tmp_path / loop.REQUEST_REL, saved)
+    assert recheck(tmp_path, results(tmp_path, [("b", 1.5)]))
+    assert request(tmp_path) == {"victims": {"b": 1}}
 
 
 def test_sharded_repair_does_not_advance_unexecuted_work(tmp_path, sharded_repair):

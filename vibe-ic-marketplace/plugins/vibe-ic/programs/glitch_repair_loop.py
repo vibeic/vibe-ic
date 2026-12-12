@@ -93,23 +93,30 @@ def _write(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
-def _sharded_check(window):
-    return window and window[0] == CHECK and os.environ.get("VIBEIC_GLITCH_SHARDS")
-
-
 def begin(project: Path, window: list[str]) -> None:
-    """Only the producer consumes pending work. A sharded check can replace it after
-    measurement. Rerouting ends the repair loop even if the route keeps its name."""
+    """Only the producer consumes pending work. Rerouting ends the repair loop."""
     request = project / REQUEST_REL
+    folder = project / LEDGER_DIR_REL
+    ledger = folder / "ledger.json"
     if window and window[0] == PRODUCER and request.is_file():
         saved = _read(request)
         _write(request, {key: saved[key] for key in ("victims", "edits") if key in saved})
-    elif not _sharded_check(window):
+    elif PRODUCER in window or "routing_and_cell_filler" in window:
         request.unlink(missing_ok=True)
+    elif request.is_file():
+        # A report reader also replaces the previous run summary. Take the
+        # completed producer's input before that happens, even before the
+        # first sharded check has a noise report. No check is recorded here.
+        if not ledger.exists() and (base := _applied_repair(project, None)):
+            _write(ledger, {"passes": [base], "adopted": 0})
+        # Only an outstanding re-entry request can survive a missing report.
+        if (CHECK not in window or not os.environ.get("VIBEIC_GLITCH_SHARDS")
+                or _read(request) != _read(folder / "reentry_request.json")):
+            request.unlink(missing_ok=True)
     if PRODUCER in window:
-        shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
     elif "routing_and_cell_filler" in window:
-        (project / LEDGER_DIR_REL / "ledger.json").unlink(missing_ok=True)
+        ledger.unlink(missing_ok=True)
     # The deck cache (glitch_deck_cache) lives only while this run's loop can use it.
     shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
     if PRODUCER in window and CHECK in window:
@@ -384,26 +391,34 @@ def _applied_repair(project, ledger):
             return {}
         # Before its first check a producer-only run still has its input in
         # the working file. In a loop that file can name an untried edit.
-        if ledger:
+        if ledger is not None:
             index = ledger["adopted"]
             if type(index) is not int or index < 0:
                 return {}
             base = ledger["passes"][index]
             victims, edits = base["victims_requested"], base["edits"]
         else:
+            # An old step directory can survive a bounded reroute at the
+            # same path. Only the producer just published can start a loop.
+            previous = _read(project / "reports/flow_engine.json")["steps"]
+            if not any(row["name"] == PRODUCER and row["status"] in PASSING and row["tool_ran"] is True
+                       for row in previous):
+                return {}
             saved = _read(project / REQUEST_REL)
-            if not isinstance(saved, dict) or saved == _read(project / LEDGER_DIR_REL / "reentry_request.json"):
+            if not isinstance(saved, dict):
                 return {}
             victims, edits = saved.get("victims", {}), saved.get("edits", [])
-        if not isinstance(victims, dict) or metrics["vibeic__glitch_repair__fallback_edits"] != len(edits):
+        if (not isinstance(victims, dict) or not isinstance(edits, list)
+                or metrics["vibeic__glitch_repair__fallback_edits"] != len(edits)):
             return {}
         from librelane.common import TclUtils
         from librelane_plugins.librelane_plugin_vibeic.glitch_repair import tcl_inputs
         lines = (folder / "vibeic_glitchvictimrepair/_env.tcl").read_text().splitlines()
         if all(f"set ::env({key}) {TclUtils.escape(value)}" in lines
                for key, value in tcl_inputs(victims, edits).items()):
-            return {"victims": victims, "edits": edits}
-    except (OSError, ValueError, TypeError, KeyError, IndexError):
+            return {"victims_requested": victims, "edits": edits, "status": {PRODUCER: result["status"]},
+                    "report": str((folder / "result.json").relative_to(project))}
+    except (ImportError, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
         return {}
     return {}
 
@@ -414,24 +429,20 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     if CHECK not in rows or PRODUCER in rows:
         return False
     folder = project / LEDGER_DIR_REL
-    ledger, applied = {}, {}
-    if _sharded_check(rows):
-        ledger = _read(folder / "ledger.json")
-        applied = _applied_repair(project, ledger)
+    applied = {}
+    if os.environ.get("VIBEIC_GLITCH_SHARDS"):
+        base = _applied_repair(project, _read(folder / "ledger.json"))
+        if base:
+            applied = {"victims": base["victims_requested"], "edits": base["edits"]}
     now = measure(project, results, [CHECK], applied)
     if now is None:
         if not applied:
             (project / REQUEST_REL).unlink(missing_ok=True)
         return False
-    baseline = {"passes": [now], "adopted": 0}
-    if applied and not ledger:
-        # The first measurement after a producer-only run is its baseline, even
-        # if every case is unresolved and there is no next request.
-        _write(folder / "ledger.json", baseline)
     if not now["excess_v"] or now["unrepairable"]:
         (project / REQUEST_REL).unlink(missing_ok=True)
         return False
-    request = _next_request(baseline, now)
+    request = _next_request({"passes": [now], "adopted": 0}, now)
     _write(project / REQUEST_REL, request)
     _write(folder / "reentry_request.json", request)
     _explain(project, results, f"request for {len(now['excess_v'])} failing victim(s) written to {REQUEST_REL}; "
