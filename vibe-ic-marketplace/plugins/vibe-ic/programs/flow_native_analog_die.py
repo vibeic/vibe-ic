@@ -45,7 +45,7 @@ def _result(detail, *, metrics=None, reports=(), ran=False, status="NOT_MEASURED
 
 
 def _current_result_owns(project, row, path):
-    """Use the producer's report in this project's native attempt directory.
+    """Use the producer's report in this project's own attempt directory.
 
     A copied project can use the standard project relocation before a --from
     replay. A matching suffix alone cannot identify the producer's project.
@@ -56,7 +56,8 @@ def _current_result_owns(project, row, path):
     except (OSError, ValueError):
         return False
     attempt = Path(path).absolute().parent
-    if not attempt.is_relative_to(project / "reports/native") or not isinstance(result, dict):
+    if not isinstance(result, dict) or not any(attempt.is_relative_to(root) for root in (
+            project / "reports/native", project / "steps" / row)):
         return False
     for field in ("reports", "outputs"):
         items = result.get(field)
@@ -76,13 +77,13 @@ def earlier_state_path(project, name, rejected=None):
             break
         preceding.append(row["name"])
     for previous in reversed(preceding):
-        native = [path for path in (Path(project) / "reports/native").glob(f"*/{previous}/**/state_out.json")]
-        owned = [path for path in native if _current_result_owns(project, previous, path)]
+        stored = [*(Path(project) / "reports/native").glob(f"*/{previous}/**/state_out.json"),
+                  *(Path(project) / "steps" / previous).glob("**/state_out.json")]
+        owned = [path for path in stored if _current_result_owns(project, previous, path)]
         if rejected is not None:
-            rejected.extend((previous, path) for path in native if path not in owned)
-        states = sorted([*(path for parent in (Path(project) / "steps", vibeic_temp.current_run())
-                           for path in (parent / previous).glob("**/state_out.json")), *owned],
-                        key=lambda path: path.stat().st_mtime_ns, reverse=True)
+            rejected.extend((previous, path) for path in stored if path not in owned)
+        live = (vibeic_temp.current_run() / previous).glob("**/state_out.json")
+        states = sorted([*live, *owned], key=lambda path: path.stat().st_mtime_ns, reverse=True)
         for path in states:
             if path.with_name("config.json").is_file():
                 return path

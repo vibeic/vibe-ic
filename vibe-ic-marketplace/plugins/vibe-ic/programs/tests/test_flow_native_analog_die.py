@@ -48,6 +48,7 @@ def test_native_state_is_read_from_an_earlier_tool_product(tmp_path, monkeypatch
     folder.mkdir(parents=True)
     (folder / 'state_out.json').write_text(json.dumps({'spice': 'native.spice'}))
     (folder / 'config.json').write_text(json.dumps({'PDK': 'native-process'}))
+    (folder.parent / 'result.json').write_text(json.dumps({'reports': [str(folder / 'config.json')]}))
     monkeypatch.setitem(sys.modules, 'librelane.state', SimpleNamespace(State=SimpleNamespace(load=lambda data: data)))
     state, config = die._earlier_state(tmp_path, 'final_geometry_rc_and_pex')
     assert state == {'spice': 'native.spice'}
@@ -461,3 +462,27 @@ def test_the_pad_ring_row_states_supply_pins_on_a_rail_of_another_name(tmp_path,
     assert first["status"] == second["status"] == "PASS"
     assert "iovss -> vss" in second["detail"] and "not graded" in second["detail"]
     assert "iovss" not in first["detail"]
+
+
+@pytest.mark.parametrize("consumer", ["routed_candidate_physical_checks", "antenna_checks"])
+@pytest.mark.parametrize("published", [True, False])
+def test_routed_analog_checks_ignore_unpublished_nested_digital_state(
+        tmp_path, monkeypatch, consumer, published):
+    _load_plain(monkeypatch, tmp_path)
+    old = tmp_path / "steps/post_route_timing_repair/openroad_stapostpnr"
+    old.mkdir(parents=True)
+    (old / "state_out.json").write_text(json.dumps({"odb": "old_digital.odb"}))
+    report = old / "config.json"
+    report.write_text(json.dumps({"DESIGN_NAME": "digital_top"}))
+    if published:
+        (old.parent / "result.json").write_text(json.dumps({"reports": [str(report)]}))
+    candidate = _publish(tmp_path, "current_analog", "native_a")
+    _result(tmp_path, "PASS", [str(candidate / "config.json")])
+
+    def native(project, directory, tool, route, state, config):
+        return {"odb": state["odb"]}
+
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute(consumer, tmp_path, tmp_path / "work", None,
+                         route={"delivery_target": "ip_hardmacro"})
+    assert result["odb"] == ("old_digital.odb" if published else "current_analog")
