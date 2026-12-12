@@ -385,6 +385,8 @@ def test_shadow_on_step70_leaves_no_state_a_later_row_can_load(tmp_path, monkeyp
     monkeypatch.setattr(glitch, "summary", summary)
 
     owner.measure(State({DesignFormat.SPEF: {corner: "design.spef"}}), judgement_shadow=True)
+    reports = [str(path) for path in row.parent.rglob("*") if path.is_file()]
+    engine.write_json(row.parent / "result.json", {"reports": reports})
 
     assert earlier_state_path(project, "candidate_timing_closure") == native_state
     report = json.loads((row / "glitch_noise.json").read_text())["judgement_shadow"]["rcx_zero"]
