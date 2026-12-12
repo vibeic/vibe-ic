@@ -1196,13 +1196,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     gds = state.get("gds")
     if not gds or not Path(gds).is_file() or Path(gds).stat().st_size == 0:
         return ToolResult(detail="IP documentation needs a nonempty GDS from native State.").__dict__
+    name = config["DESIGN_NAME"]
     try:
         from klayout.db import Layout
 
         layout = Layout()
         layout.read(str(gds))
-        if all(cell.bbox().empty() for cell in layout.top_cells()):
-            return ToolResult(detail="The native IP GDS contains no layout geometry.").__dict__
+        if all(cell.bbox().empty() for cell in layout.top_cells() if cell.name == name):
+            return ToolResult(detail=f"The native IP GDS contains no layout geometry for {name}.").__dict__
     except (ImportError, OSError, RuntimeError) as exc:
         return ToolResult(detail=f"KLayout could not read the native IP GDS: {exc}").__dict__
     project, directory = Path(project), Path(directory)
@@ -1218,7 +1219,6 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             "exit_code": None, "status": "NOT_MEASURED", "detail": result.detail})
         return result.__dict__
     destination = project / tool["destination"]
-    name = config["DESIGN_NAME"]
     views = {extension: destination / (name + extension) for extension in tool["formats"].values()}
     kit = read_kit(project, name, views)
     if not kit.verilog:

@@ -171,3 +171,30 @@ def test_native_export_checks_view_contents(tmp_path, monkeypatch, case):
     assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
     assert checks[0]["status"] == expected
     assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
+
+
+@pytest.mark.parametrize("case", ["only_other", "empty_with_other", "hierarchy_with_other"])
+def test_native_export_uses_the_selected_gds_top(tmp_path, monkeypatch, case):
+    from klayout.db import CellInstArray, Layout, Trans
+
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    gds = Path(state.get("gds"))
+    gds.write_bytes(kit_fixture.build_gds("other"))
+    layout = Layout()
+    layout.read(str(gds))
+    if case != "only_other":
+        top = layout.create_cell(name)
+        if case == "hierarchy_with_other":
+            top.insert(CellInstArray(layout.cell("other").cell_index(), Trans()))
+            layout.create_cell("extra")
+        layout.write(str(gds))
+
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    expected = "PASS" if case == "hierarchy_with_other" else "NOT_MEASURED"
+    assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
+    assert checks[0]["status"] == expected
+    assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
