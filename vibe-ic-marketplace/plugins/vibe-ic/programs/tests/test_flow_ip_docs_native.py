@@ -198,3 +198,40 @@ def test_native_export_uses_the_selected_gds_top(tmp_path, monkeypatch, case):
     assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
     assert checks[0]["status"] == expected
     assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
+
+
+@pytest.mark.parametrize("case", ["pin", "pin_header", "other", "extra_pin"])
+@pytest.mark.parametrize("complete", [False, True])
+def test_export_needs_the_selected_macro_end(tmp_path, monkeypatch, case, complete):
+    if case in ("pin", "pin_header"):
+        monkeypatch.setattr(kit_fixture, "SUBJECT", "VGND")  # Last pin in the kit.
+    _, name, state, _ = native_release(tmp_path / "inputs", monkeypatch)
+    project = kit_fixture.build_project(tmp_path / "project", packages=())
+    lef = Path(state.get("lef"))
+    text = lef.read_text()
+    if case == "pin_header":
+        text = text.replace(f"MACRO {name}\n", f"MACRO {name} # supply block\n")
+    elif case == "other":
+        sibling = text[text.index("MACRO "):text.index("END LIBRARY")].replace(name, "sibling")
+        text = text.replace(f"MACRO {name}", sibling + f"MACRO {name}")
+    elif case == "extra_pin":
+        pin = text[text.index("  PIN dout"):text.index("  PIN VPWR")].replace("dout", name)
+        text = text.replace("  OBS", pin + "  OBS")
+    if not complete:
+        text = text.rsplit(f"END {name}", 1)[0] if case == "other" else text.split("  OBS")[0]
+    lef.write_text(text)
+
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    result = adapters.execute(project, project / "step", row["tool"],
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    # A complete macro exposes any extra signal absent from the other views.
+    expected = "NOT_MEASURED"
+    if complete:
+        expected = "FAIL" if case == "extra_pin" else "PASS"
+    assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
+    assert checks[0]["status"] == ("PASS" if complete else "NOT_MEASURED")
+    assert (project / doc_dir("ip") / name).exists() == complete
+    if complete and case == "extra_pin":
+        assert result["metrics"]["ip_integration_errors"] > 0
