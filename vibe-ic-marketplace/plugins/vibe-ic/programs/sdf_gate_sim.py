@@ -3155,8 +3155,6 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
                 or str(log) not in reports or sdfile != str(path)
                 or state["nl"] != str(netlist)):
             raise ValueError("State or native producer result does not publish this netlist and SDF")
-        # OpenSTA writes the corner SDF and its native log in the same invocation.
-        # Use the flow's existing publication-time comparison in both directions.
         from datetime import datetime
         from _path_layout import FRESHNESS_TOLERANCE_S, published_here
 
@@ -3165,8 +3163,27 @@ def _check_sdf_state_owner(project, path, netlist, corner, raw):
             raise ValueError("Native SDF has no unique OpenSTA DATE header")
         written_at = datetime.strptime(dates[0], "%a %b %d %H:%M:%S %Y").timestamp()
         native_log = log.stat()
-        if (not native_log.st_size or abs(int(native_log.st_mtime) - written_at) > FRESHNESS_TOLERANCE_S
-                or not published_here(path, native_log.st_mtime)
+
+        def written_since(start):
+            return written_at >= int(start) - FRESHNESS_TOLERANCE_S and published_here(path, start)
+
+        current = written_since(native_log.st_mtime)
+        if not current:
+            # STAPostPNR can spend time on the model after writing the SDF.
+            # Use the earlier clock report only when this log shows that sequence.
+            clock = log.with_name("clock.rpt")
+            state_in = log.parent.parent / "state_in.json"
+            if (str(clock) in reports and str(state_in) in reports and state_in.stat().st_size
+                    and published_here(clock, state_in.stat().st_mtime) and written_since(clock.stat().st_mtime)):
+                tail = log.read_text(errors="replace").rpartition("%OL_CREATE_REPORT clock.rpt\n")[2]
+                report, _, writes = tail.partition("%OL_END_REPORT\n")
+                model = f"Writing timing models for the {corner} corner to "
+                current = (bool(report) and report == clock.read_text()
+                           and writes.startswith("Writing SDF files for all corners…\n")
+                           and any(line.startswith(model) and line.endswith(f"/{path.stem}.lib…")
+                                   for line in writes.splitlines()))
+        if (not native_log.st_size or not current
+                or written_at > int(native_log.st_mtime) + FRESHNESS_TOLERANCE_S
                 or not published_here(log, path.stat().st_mtime)):
             raise ValueError("SDF does not belong to the current corner STA invocation")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
