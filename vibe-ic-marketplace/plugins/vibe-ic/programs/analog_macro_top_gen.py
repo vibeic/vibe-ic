@@ -57,6 +57,10 @@ def hardmacro_core(project, l9, settings):
         require(not doc or td.answer(doc, "deliverable") != td.DELIVERABLE_HARDMACRO,
                 "A18_DIE_DECLARATION_REQUIRED", "the current delivery still requires die outputs")
         return False
+    # A core has no pad map to catch an omitted port before it becomes a wire.
+    from _staged_top_module import selected_interface_ports
+    require(selected_interface_ports(project, l9) == l9.get("ports"),
+            "A18_PORT_INVALID", "L9.ports must match the selected interface")
     instances = l9.get("instances")
     require(isinstance(instances, list) and instances and all(isinstance(i, dict) for i in instances),
             "A18_INSTANCES_ABSENT", "L9.instances")

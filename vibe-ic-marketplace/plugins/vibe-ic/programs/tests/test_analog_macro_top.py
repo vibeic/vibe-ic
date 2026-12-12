@@ -751,6 +751,19 @@ def test_hardmacro_cannot_hide_pad_as_core_instance(tmp_path, kind):
     assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("missing", ["sample", "VHI"])
+def test_hardmacro_cannot_turn_a_declared_pin_into_an_internal_wire(tmp_path, missing):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != missing]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(ValueError, match="selected interface port rosters disagree"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
 def test_hardmacro_resolves_real_nets_and_tied_pins_before_wrapper_aliases():
     from types import SimpleNamespace
     from analog_macro_top_run import _routed_net
