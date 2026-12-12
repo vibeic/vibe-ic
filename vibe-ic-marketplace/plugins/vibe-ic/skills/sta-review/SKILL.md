@@ -5,6 +5,18 @@ description: Read Static Timing Analysis reports, triage setup/hold/recovery/rem
 
 # STA Review
 
+## Captured rule — Apply a shared SDC to the linked top
+
+When chip and hard-macro routes share an SDC, let the native flow link each
+route's top before it reads the constraints. In that deck, remove a fixed
+`current_design <top>` selection used by only one route. A query such as
+`[current_design]` can still refer to the design that the flow linked.
+OpenSTA diagnostic STA-0347 identifies an attempt to select a different top.
+Check that port and clock queries resolve in both routes. If the two interfaces
+need distinct constraints, put those commands in route-specific SDC inputs.
+Compare the native SDC diagnostics and `check_setup` results in every declared
+corner on both routes with the original timing budgets.
+
 ## Captured rule — a proven architectural setup residual goes back to RTL
 
 A Phase-3 sign-off setup violation that exceeds every physical remedy's upper
