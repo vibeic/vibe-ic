@@ -244,7 +244,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             status = "PASS" if produced else "NOT_MEASURED"
             if not produced:
                 measured.setdefault("reason", "Native layout did not return both current MAG and GDS views.")
-        elif state in ("ENV_UNAVAILABLE", "NO_BLOCKS", "NO_ARTEFACT") or rc in (69, 127):
+        elif state in ("ENV_UNAVAILABLE", "NO_BLOCKS", "NO_NETLIST", "NO_ARTEFACT") or rc in (69, 127):
             status = "NOT_MEASURED"
         else:
             status = "FAIL"
