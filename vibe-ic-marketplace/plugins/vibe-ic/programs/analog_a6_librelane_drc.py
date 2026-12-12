@@ -320,6 +320,7 @@ def run(project: Path, block: str, image: str,
     opts = dict(kcfg.get("KLAYOUT_DRC_OPTIONS") or {})
     threads = str(kcfg.get("KLAYOUT_DRC_THREADS") or os.cpu_count() or 1)
     extra_cfgs: Dict[str, dict] = {}
+    invalid_count = None
     for runset in extras:
         stem = _slug(Path(runset).stem)
         fragment = _auth.is_antenna_fragment(runset)
@@ -343,8 +344,17 @@ def run(project: Path, block: str, image: str,
         except lc.Refusal as exc:
             return refused(f"KLayout.DRC extra {runset}", exc)
         rec["runset"] = runset
+        engines[f"KLayout.DRC extra {Path(runset).name}"] = rec
+        if not rec["violations"]:
+            count = rec["metric"].get("value")
+            if type(count) is not int or count < 0:
+                invalid_count = runset
+            elif count > 0:
+                record.update(engines=engines, result="BLOCKING",
+                              detail=f"{runset} reported {count} violations without markers")
+                write_json(out, record)
+                return 1
         if rec["judge"] != "PASS" or not rec["graded"]:
-            engines[f"KLayout.DRC extra {Path(runset).name}"] = rec
             return graded_nothing(
                 f"the extra runset {runset} graded no rule — present but "
                 f"silent is NOT_MEASURED, never clean", engines)
@@ -363,7 +373,6 @@ def run(project: Path, block: str, image: str,
                 rec["flat_counts"] = flat["violations"]
             except lc.Refusal as exc:
                 rec["flat_counts"] = f"NOT_MEASURED: {exc}"
-        engines[f"KLayout.DRC extra {Path(runset).name}"] = rec
         passes[runset] = rec
     klayout = _auth.merge_passes(passes)
     u = union(klayout, m, native_device_cell_rules(attribution))
@@ -392,6 +401,8 @@ def run(project: Path, block: str, image: str,
     auth = _auth.authority(klayout, m["violations"],
                            native_device_cell_rules(attribution),
                            capability, roundtrip)
+    if not auth["blocking"] and invalid_count is not None:
+        return graded_nothing(f"invalid KLayout count for {invalid_count}", engines)
     if not auth["blocking"] and (m["judge"] != "PASS" or
                                  type(m["metric"].get("value")) is not int or
                                  m.get("report_disagrees_with_metric")):
