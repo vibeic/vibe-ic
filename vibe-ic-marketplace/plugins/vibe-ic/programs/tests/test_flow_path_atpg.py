@@ -40,21 +40,28 @@ def test_path_row_reads_native_result(tmp_path, monkeypatch, code, verdict, cove
     assert engine.evaluate(native, measured) == expected
 
 
-def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fresh", [True, False])
+def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch, fresh):
     library = tmp_path / "cells.lib"
     library.write_text("")
     monkeypatch.setattr(pdf._tdf._CE, "no_container_route", lambda: True)
+    report = tmp_path / "phase2/stage2/dft/pdf/sta_paths.rpt"
+    report.parent.mkdir(parents=True)
+    report.write_text("Startpoint: stale_ff\n")
 
     def run(project, command, **kwargs):
         text = (project / "phase2/stage2/dft/pdf/_pdf_sta.tcl").read_text()
         assert "/work/" not in text
         assert str(project / "routed.v") in text
-        (project / "phase2/stage2/dft/pdf/sta_paths.rpt").write_text("Startpoint: ff0\n")
+        if fresh:
+            report.write_text("Startpoint: ff0\n")
         return 0, "", ""
 
     monkeypatch.setattr(pdf._tdf, "_run_in_docker", run)
-    assert pdf._run_opensta_paths(tmp_path, "routed.v", "clock.sdc", "routed.spef",
-        str(library), "core", 32, None, 1800)[0]
+    ok, text, _ = pdf._run_opensta_paths(tmp_path, "routed.v", "clock.sdc", "routed.spef",
+        str(library), "core", 32, None, 1800)
+    assert ok is fresh
+    assert text == ("Startpoint: ff0\n" if fresh else "")
 
 
 @pytest.mark.parametrize("complete,code,floor,grade,expected,coverage", [
