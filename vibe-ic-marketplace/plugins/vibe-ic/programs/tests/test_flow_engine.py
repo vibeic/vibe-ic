@@ -608,6 +608,21 @@ def test_report_only_row_reuses_its_producer_verdict(tmp_path, code, inputs, sta
     assert [row["status"] for row in result["steps"]] == [status, status]
 
 
+@pytest.mark.parametrize("code, unlink_output, status", [
+    (0, True, "NOT_MEASURED"), (0, False, "PASS"), (1, True, "FAIL"),
+])
+def test_native_report_resume_requires_the_producer_output_for_pass(tmp_path, code, unlink_output, status):
+    producer = command_row("analog_characterized_views", code=code)
+    reader = command_row("macro_logical_and_timing_views")
+    reader.update(tool={"kind": "native_report", "from": producer["name"]}, checks=[])
+    rows = [producer, reader]
+    execute(tmp_path, rows, from_name=producer["name"], to_name=producer["name"])
+    if unlink_output:
+        (tmp_path / "steps" / producer["name"] / "metrics.json").unlink()
+    report = execute(tmp_path, rows, from_name=reader["name"])
+    assert report["steps"][0]["status"] == status
+
+
 @pytest.mark.parametrize("errors", [0, 1])
 def test_later_producer_report_is_read_before_its_aggregate(tmp_path, errors):
     reader = command_row("reader")

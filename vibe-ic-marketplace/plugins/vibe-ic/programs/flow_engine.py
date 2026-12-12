@@ -1467,8 +1467,14 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         # A reused producer verdict stands; a missing signoff declaration only
         # keeps a reused PASS from being reported as PASS.
         status = previous.get("status", "NOT_MEASURED")
-        if status == "PASS" and observed:
-            status = "NOT_MEASURED"
+        if status == "PASS":
+            reports = previous.get("reports", [])
+            if not previous.get("tool_ran") or not reports or any(
+                    not isinstance(path, str) or not (project / path).exists() for path in reports):
+                status = "NOT_MEASURED"
+                native.detail += " The producer's native output is missing."
+            elif observed:
+                status = "NOT_MEASURED"
     stopped = memory_budget_stop()
     if stopped and status != "PASS":
         # A tool the kernel killed at our memory limit measured nothing.
