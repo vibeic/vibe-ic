@@ -144,12 +144,22 @@ def _netlist_pins(path, master):
     SPICE names are case-insensitive, so ports and node words are lower-cased; a global
     `pin!` counts as touching `pin`."""
     try:
-        text = re.sub(r"\n[ \t]*\+", " ", Path(path).read_text(errors="ignore"))
+        text = Path(path).read_text(errors="ignore")
     except OSError:
         return None
     ports, used, inside, elements = None, set(), False, 0
-    for line in text.splitlines():
-        words = line.split()
+    for line in re.split(r"\n(?![ \t]*\+)", text):
+        if inside and re.match(r"\s*[dD]", line):
+            # Dname anode cathode model ... Only the two terminals conduct.
+            # Drop comments before joining a terminal on a continuation line.
+            line = re.sub(r"(?<!\S)\$.*|;.*|//.*", "", line)
+            line = re.sub(r"\n[ \t]*\+|[(),]", " ", line)
+            fields = re.sub(r"\s+=", "=", line).split()
+            if len(fields) < 4 or any("=" in field for field in fields[1:4]):
+                return None
+            words = fields[:3]
+        else:
+            words = re.sub(r"\n[ \t]*\+", " ", line).split()
         if not words or words[0].startswith("*"):
             continue
         head = words[0].lower()
