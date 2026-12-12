@@ -522,11 +522,17 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
             if limit is not None and round_number >= limit:
                 break
             if changed == 0:
-                # Older producers had only the first closure. Only a change
-                # recorded by this invocation schedules another one.
-                if not restart or not any(
-                        isinstance(call.get("metrics"), dict) and call["metrics"].get(restart["metric"]) == 1
-                        for call in calls):
+                if not restart or restart["producer"] not in names:
+                    break
+                edit = calls[names.index(restart["producer"])]
+                # Older plans recorded no per-call edit metrics and closed once.
+                if "metrics" not in edit:
+                    break
+                flags = edit["metrics"]
+                edited = flags.get(restart["metric"]) if isinstance(flags, dict) else None
+                if type(edited) is not int or edited not in (0, 1):
+                    return False
+                if not edited:
                     break
                 offset = plan.index(restart["step"]) + 1
                 restart = None
@@ -721,6 +727,7 @@ class NativeChain:
             importlib.import_module(module)
         repeat = tool.get("repeat_while_changed", {})
         restart = repeat.get("restart_after", {})
+        edited = False
 
         def planned():
             limit = repeat.get("rounds")
@@ -729,7 +736,7 @@ class NativeChain:
                 yield name, 1
                 # Start the same scoped repair on the new SPEFs only after an
                 # actual ECO. Keep numbering its reports across both sequences.
-                reclose = (name == restart.get("step") and result.metrics.get(restart["metric"]) == 1
+                reclose = (name == restart.get("step") and edited
                            and result.native_steps[-1].get("status") == "PASS")
                 if repeat and (name == repeat["steps"][-1] or reclose):
                     while limit is None or round_number <= limit:
@@ -851,13 +858,23 @@ class NativeChain:
                 result.exit_code = 0
             call = {"name": name, "ran": ran, "exit_code": code, "status": status,
                     "tool_seconds": elapsed, "detail": detail, "reports": str(destination)}
+            result.native_steps.append(call)
+            result.detail += detail
             if repeat and name == repeat["steps"][0]:
                 metric = repeat["metric"]
                 call["metrics"] = {metric: emitted[metric]} if metric in emitted else {}
-            elif (trigger := restart.get("metric")) and trigger in emitted:
-                call["metrics"] = {trigger: emitted[trigger]}
-            result.native_steps.append(call)
-            result.detail += detail
+            elif name == restart.get("producer"):
+                # A new view can be returned without its native edit report.
+                # Only this call's flag can authorize skipping or repeating repair.
+                trigger = restart["metric"]
+                edited = emitted.get(trigger)
+                call["metrics"] = {trigger: edited} if trigger in emitted else {}
+                if status == "PASS" and (type(edited) is not int or edited not in (0, 1)):
+                    detail = f" Missing or invalid native edit metric: {trigger}."
+                    call.update(status="NOT_MEASURED", detail=detail)
+                    result.detail += detail
+                    self.state = state_in
+                    break
         if tool.get("restore_input_on_failure") and any(
                 (not call["ran"] or call.get("exit_code"))
                 and not (call.get("native_config_disabled") or call.get("native_no_change"))

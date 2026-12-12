@@ -344,7 +344,8 @@ def test_uncapped_closing_repeat_uses_only_current_native_edits(tmp_path, monkey
         assert chain.state['odb'] == ('original.odb' if outcome == 'no-flag-first' else 'repaired.odb')
 
 
-@pytest.mark.parametrize("eco", ["unchanged", "changed", "already-clean", "missing-extraction"])
+@pytest.mark.parametrize("eco", ["unchanged", "changed", "already-clean", "missing-extraction",
+                                 "missing-flag", "invalid-flag"])
 def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
     tool = next(row['tool'] for row in engine.read_json(engine.TABLE)['steps']
                 if row['name'] == 'post_route_timing_repair')
@@ -353,9 +354,12 @@ def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
     seen = []
     netlist = tmp_path / 'routed.v'
     netlist.write_text('module routed; endmodule\n')
+    edited = tmp_path / 'edited.v'
+    edited.write_text('module routed; wire resized; endmodule\n')
+    flag = 'vibeic__glitch_repair__changed'
 
     class State(dict):
-        metrics = {}
+        metrics = {flag: int(eco != 'changed')}
 
         def __init__(self, data, overrides=None, metrics=None):
             super().__init__(data, **(overrides or {}))
@@ -379,7 +383,10 @@ def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
                     seen.append(state['spef'])
                     return {}, {rules['metric']: int(state['spef'] == 'glitch' and eco == 'changed')}
                 if name == 'Vibeic.GlitchVictimRepair':
-                    return {}, {'vibeic__glitch_repair__changed': int(eco != 'unchanged')}
+                    if eco == 'unchanged':
+                        return {}, {flag: 0}
+                    metrics = {} if eco == 'missing-flag' else {flag: 2 if eco == 'invalid-flag' else 1}
+                    return {'nl': str(edited)}, metrics
                 if name == 'Vibeic.RCXAfterGlitchRepair':
                     if eco == 'missing-extraction':
                         raise FileNotFoundError('missing glitch SPEF')
@@ -402,6 +409,15 @@ def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
     monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
     producer = tmp_path / 'steps/post_route_timing_repair'
     result = chain.execute(producer, tool)
+    if eco in ('missing-flag', 'invalid-flag'):
+        assert engine.evaluate(result, []) == 'NOT_MEASURED'
+        assert flag in result.detail
+        assert chain.state['nl'] == str(netlist)
+        assert not result.power_netlist_sha256
+        engine.write_json(producer / 'result.json', dict(tool_exit_code=result.exit_code,
+                          native_steps=result.native_steps, native_metrics=result.metrics))
+        assert not engine.routed_activity_input(tmp_path, engine.power_netlist_sha256(tmp_path, chain.state), tool)
+        return
     assert seen == {'changed': ['initial', 'glitch', 'repaired'],
                     'already-clean': ['initial', 'glitch']}.get(eco, ['initial'])
     digest = result.power_netlist_sha256
@@ -421,6 +437,9 @@ def test_glitch_reroute_closes_new_loads_before_sta(tmp_path, monkeypatch, eco):
         assert not engine.routed_activity_input(tmp_path, digest, tool)
         # Historical runs have only a row-level edit flag and the original plan.
         trigger = next(call for call in calls if call['name'] == 'Vibeic.GlitchVictimRepair')
+        trigger['metrics'] = {}
+        engine.write_json(producer / 'result.json', record)
+        assert not engine.routed_activity_input(tmp_path, digest, tool)
         del trigger['metrics']
         engine.write_json(producer / 'result.json', record)
         assert engine.routed_activity_input(tmp_path, digest, tool)

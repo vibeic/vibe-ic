@@ -3276,6 +3276,7 @@
         "repeat_while_changed": {
           "metric": "vibeic__postroute__design_rules_changed",
           "restart_after": {
+            "producer": "Vibeic.GlitchVictimRepair",
             "step": "Vibeic.RCXAfterGlitchRepair",
             "metric": "vibeic__glitch_repair__changed"
           },
