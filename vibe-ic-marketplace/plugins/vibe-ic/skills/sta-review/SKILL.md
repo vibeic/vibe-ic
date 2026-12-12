@@ -822,6 +822,20 @@ KLU and an explicit MINBREAK; coincident or 1 fs apart, the same deck completes
 with the same bump. That is the representation of the time, not a tolerance:
 never loosen reltol, abstol or the minimum step to get past it.
 
+## Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases
+
+Use native transient accounting to identify the solver work that dominates
+each decision tier before tuning its decks. If common integration orders
+dominate truncation work, specialize them in the solver fork while preserving
+the floating-point operation order and the fallback for other orders.
+
+Qualify the solver change once on identical prepared decks with the same
+build configuration, tolerances, and time-step criteria. First compare the
+rebuilt baseline to the released binary. Then compare the engineering
+measurements and decisions case by case between baseline and candidate,
+including unresolved cases and near-limit cases that reach the reference
+tier. Record CPU time by tier after establishing numerical parity.
+
 ## Captured rule — glitch margins and repairs use the receiver's own levels
 
 A slope-based RC estimate is an observation, not a bound; only the charge-sharing
