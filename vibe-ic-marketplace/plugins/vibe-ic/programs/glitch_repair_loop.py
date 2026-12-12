@@ -50,8 +50,8 @@ loop, becomes the adopted measurement (no cached deck, so it needs no further
 check), or goes back one adopted design (each roll-back removes one entry of
 the adoption history).
 A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
-merge) cannot loop: request_for_reentry writes the same rank-1 request the baseline would make, and the next run
-that starts at the producer applies it.
+merge) cannot loop. A sharded check plans from the commands the producer ran: the next
+producer rebuilds from the original routed input, not the repaired output.
 A victim standard B leaves inside its guard band (reason distributed_guard_band; not a FAIL, no PASS
 either) is repaired the same way: upsizing a holder only adds margin, and the next measurement decides it. It is
 listed at zero excess; it counts as improved when it leaves the guard-band list and every other case of it is
@@ -63,12 +63,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 from pathlib import Path
 
 import glitch_deck_cache
 import glitch_noise as glitch
 
+ROUTING = "routing_and_cell_filler"
 PRODUCER = "post_route_timing_repair"
 CHECK = "candidate_signal_integrity"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
@@ -92,18 +94,78 @@ def _write(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
+def _consumed(project: Path, work: dict) -> dict:
+    """Keep only commands the published repair executed on the route it will restore."""
+    folder = project / "steps" / PRODUCER
+    try:
+        previous = _read(project / "reports/flow_engine.json")
+        selected = previous["selected_names"]
+        result = _read(folder / "result.json")
+        route = _read(project / "steps" / ROUTING / "state_out.json")
+        output = _read(folder / "state_out.json")
+        metrics = output["metrics"]
+        if (not route["odb"] or route != _read(folder / "vibeic_rcxbeforerepair/state_in.json")
+                or result["name"] != PRODUCER or result["status"] not in PASSING or result["tool_ran"] is not True
+                or not output["odb"] or metrics[CHANGED] != 1 or metrics[EDIT_ERRORS] != 0):
+            return {}
+        if not any(step["name"] == "Vibeic.GlitchVictimRepair" and step["ran"] is True and step["status"] == "PASS"
+                   for step in result["native_steps"]):
+            return {}
+        if PRODUCER in selected:
+            # The ordinary loop may already have replaced the input with its next trial.
+            if not any(row["name"] == PRODUCER and row["tool_ran"] is True and row["status"] in PASSING
+                       for row in previous["steps"]):
+                return {}
+            ledger = _read(project / LEDGER_DIR_REL / "ledger.json")
+            if ledger:
+                index = ledger["adopted"]
+                if type(index) is not int or index < 0:
+                    return {}
+                adopted = ledger["passes"][index]
+                victims, edits = adopted["victims_requested"], adopted["edits"]
+            else:
+                victims, edits = work["victims"], work.get("edits", [])
+        elif selected and ROUTING not in selected and previous["steps"]:
+            victims, edits = work["applied_victims"], work["applied_edits"]
+        else:
+            return {}
+        if (not isinstance(victims, dict) or not all(type(rank) is int and rank > 0 for rank in victims.values())
+                or not isinstance(edits, list)
+                or metrics["vibeic__glitch_repair__fallback_edits"] != len(edits)):
+            return {}
+        from librelane.common import TclUtils
+        from librelane_plugins.librelane_plugin_vibeic.glitch_repair import tcl_inputs
+        lines = (folder / "vibeic_glitchvictimrepair/_env.tcl").read_text().splitlines()
+        for key, value in tcl_inputs(victims, edits).items():
+            prefix = f"set ::env({key}) "
+            if [line for line in lines if line.startswith(prefix)] != [prefix + TclUtils.escape(value)]:
+                return {}
+        return {"applied_victims": victims, "applied_edits": edits}
+    except (ImportError, OSError, KeyError, TypeError, ValueError, IndexError, OverflowError):
+        return {}
+
+
 def begin(project: Path, window: list[str]) -> None:
-    """At the start of a run. The request names nets and their drivers on one route; only a run
-    that starts AT the producer reproduces that route (the producer re-runs from its own saved
-    input), so only such a run keeps it in force. Every other run drops it: one that re-derives
-    the route (whether or not it reaches the producer) would otherwise apply it by name to
-    different wires. The ledger belongs to one run."""
+    """Only the producer consumes pending commands. Rerouting drops the whole request."""
     request = project / REQUEST_REL
-    if window and window[0] == PRODUCER and request.is_file():
-        saved = _read(request)
-        _write(request, {key: saved[key] for key in ("victims", "edits") if key in saved})
-    else:
+    work = _read(request)
+    keep = {}
+    if isinstance(work, dict) and work:
+        if window and window[0] == PRODUCER:
+            keep = {key: work[key] for key in ("victims", "edits") if key in work}
+        elif (ROUTING not in window and PRODUCER not in window
+              and (CHECK not in window or os.environ.get("VIBEIC_GLITCH_SHARDS"))):
+            # Keep consumed inputs in the working request, where even an older
+            # runner drops them on reroute. They are never executable on their own.
+            keep = _consumed(project, work)
+            if keep and CHECK in window:
+                pending = _read(project / LEDGER_DIR_REL / "reentry_request.json")
+                if isinstance(pending, dict) and work == {**keep, **pending}:
+                    keep = work  # No new report yet. Leave the pending request intact.
+    if not keep:
         request.unlink(missing_ok=True)
+    elif keep != work:
+        _write(request, keep)
     if PRODUCER in window:
         shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
     # The deck cache (glitch_deck_cache) lives only while this run's loop can use it.
@@ -367,21 +429,29 @@ def _explain(project: Path, results: dict, text: str) -> None:
 
 
 def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
-    """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
-    sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
-    failed (or left in its guard band) are written as the same rank-1 request its baseline would make; a later run that starts at the
-    producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
-    a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
+    """Plan the next repair for a run starting at the producer. The verdict is unchanged."""
     project = Path(project)
     if CHECK not in rows or PRODUCER in rows:
         return False
+    path = project / REQUEST_REL
+    work = _read(path) if os.environ.get("VIBEIC_GLITCH_SHARDS") else {}
+    applied = {key: work[key] for key in ("applied_victims", "applied_edits") if key in work}
     now = measure(project, results, [CHECK], {})
-    if now is None or not now["excess_v"] or now["unrepairable"]:
+    if now is None:
         return False
-    request = {"victims": {net: 1 for net in sorted(now["excess_v"])}}
-    _write(project / REQUEST_REL, request)
+    if not now["excess_v"] or now["unrepairable"]:
+        if applied:
+            _write(path, applied)
+        return False
+    victims = dict(applied.get("applied_victims", {}))
+    for net in sorted(now["excess_v"]):
+        victims[net] = int(victims.get(net, 0)) + 1
+    request = {"victims": victims}
+    if applied.get("applied_edits"):
+        request["edits"] = applied["applied_edits"]
+    _write(path, {**applied, **request})
     _write(project / LEDGER_DIR_REL / "reentry_request.json", request)
-    _explain(project, results, f"request for {len(request['victims'])} failing victim(s) written to {REQUEST_REL}; "
+    _explain(project, results, f"request for {len(now['excess_v'])} failing victim(s) written to {REQUEST_REL}; "
                                f"re-enter from {PRODUCER} to repair them")
     return True
 

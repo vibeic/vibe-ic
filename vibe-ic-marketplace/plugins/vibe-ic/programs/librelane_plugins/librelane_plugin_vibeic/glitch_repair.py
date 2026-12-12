@@ -40,6 +40,13 @@ def tcl_pairs(victims: dict) -> str:
     return " ".join(f"{{{net}}} {rank}" for net, rank in sorted(victims.items()))
 
 
+def tcl_inputs(victims, edits):
+    """The two command lists consumed by the native repair."""
+    return {"VIBEIC_GVR_VICTIMS": tcl_pairs(victims),
+            "VIBEIC_GVR_EDITS": " ".join(
+                f"{edit['method']} {{{edit['target']}}} {int(edit['attempt'])}" for edit in edits)}
+
+
 @Step.factory.register()
 class GlitchVictimRepair(ResizerStep):
     id = "Vibeic.GlitchVictimRepair"
@@ -56,10 +63,7 @@ class GlitchVictimRepair(ResizerStep):
         if not victims and not edits:
             return {}, {CHANGED: 0}
         kwargs, env = self.extract_env(kwargs)
-        env["VIBEIC_GVR_VICTIMS"] = tcl_pairs(victims)
-        env["VIBEIC_GVR_EDITS"] = " ".join(
-            f"{edit['method']} {{{edit['target']}}} {int(edit['attempt'])}" for edit in edits
-        )
+        env.update(tcl_inputs(victims, edits))
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
         if metrics.get(CHANGED) == 0:

@@ -458,6 +458,55 @@ def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
 
 
+def test_sharded_retries_plan_from_consumed_commands_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path / "shards"))
+    edit = {"method": "buffer", "target": "a", "victim": "a", "attempt": 1}
+    consumed = {"applied_victims": {"a": 1, "b": 2}, "applied_edits": [edit]}
+    # Isolate the handoff from the native producer. The ordinary loop stopped before its next trial.
+    monkeypatch.setattr(loop, "_consumed", lambda project, work: consumed.copy())
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"a": 1, "b": 3}, "edits": [edit, dict(edit, attempt=2)]})
+    reader = "candidate_parasitic_extraction"
+    loop.begin(tmp_path, [reader])
+    assert request(tmp_path) == consumed
+    for window in ([reader, loop.CHECK], [loop.CHECK]):
+        loop.begin(tmp_path, window)
+        missing = results(tmp_path, [], unresolved={"deck_incomplete": 1}, unresolved_nets=["c"])
+        assert not loop.request_for_reentry(tmp_path, missing, window)
+        assert request(tmp_path) == consumed
+        for _ in range(2):
+            loop.begin(tmp_path, window)
+            row = results(tmp_path, [("b", 1.5)])
+            with_guard_band(tmp_path, ["c"])
+            assert loop.request_for_reentry(tmp_path, row, window)
+            assert request(tmp_path)["victims"] == {"a": 1, "b": 3, "c": 1}
+            assert request(tmp_path)["edits"] == [edit]
+        loop.begin(tmp_path, window)
+        assert not loop.request_for_reentry(tmp_path, {}, window)
+        assert request(tmp_path)["victims"]["c"] == 1
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {"victims": {"a": 1, "b": 3, "c": 1}, "edits": [edit]}
+
+
+@pytest.mark.parametrize("reroute", [False, True])
+def test_a_prior_loop_cannot_supply_commands_after_routing(tmp_path, monkeypatch, reroute):
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path / "shards"))
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"a": 1}})
+    row = results(tmp_path, [("b", 1.5)])
+    assert loop.after_check(tmp_path, row, ROWS)
+    previous = ledger(tmp_path)
+    if reroute:
+        loop.begin(tmp_path, ["routing_and_cell_filler"])
+    else:
+        # An older runner cleared only the work request on a routing-only run.
+        (tmp_path / loop.REQUEST_REL).rename(tmp_path / "old-request")
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+    assert ledger(tmp_path) == previous
+    for _ in range(2):
+        loop.begin(tmp_path, [loop.CHECK])
+        assert loop.request_for_reentry(tmp_path, row, [loop.CHECK])
+        assert request(tmp_path) == {"victims": {"b": 1}}
+
+
 def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
     clean = results(tmp_path, [])
     assert loop.request_for_reentry(tmp_path, {loop.CHECK: clean[loop.CHECK]}, [loop.CHECK]) is False
