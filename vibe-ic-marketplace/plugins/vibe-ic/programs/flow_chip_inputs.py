@@ -285,7 +285,9 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
         (destination / "sizing.json").write_text(json.dumps({"runs": runs,
             "top": core_config["DESIGN_NAME"], "state_out": str(run_root / "yosys_synthesis/state_out.json"),
             "tool_seconds": sum(run["tool_seconds"] for run in runs)}, indent=2) + "\n")
-    header = json.loads(Path(str(state[DesignFormat.JSON_HEADER])).read_text())
+    header_path = Path(str(state[DesignFormat.JSON_HEADER]))
+    header = json.loads(header_path.read_text())
+    native["_json_header_dir"] = header_path.parent
     if area is None or float(area) <= 0:
         raise FileNotFoundError("Missing native OpenROAD design__instance__area")
     return native, _ports(header, core_config["DESIGN_NAME"]), float(area), runs
@@ -746,19 +748,22 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
         return without_connectors
 
     pair, plan = resolve_with_connectors()
-    # A joiner without Liberty reaches synthesis only as its PDK Verilog black
-    # box. When that box cannot be made, the joiner is dropped: main's plan
-    # stands and the ring tracks are recorded NOT_MEASURED.
+    # JsonHeader needs every joiner, including those with synthesis Liberty.
+    # Reuse its resolved models from core sizing, before the wrapper is added.
     library["joiner_blackbox"] = None
-    unlibertied = sorted({str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
-                          if entry.get("derivation", {}).get("ring_track_join")} - set(library["cells"]))
-    if unlibertied:
+    joiners = {str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
+               if entry.get("derivation", {}).get("ring_track_join")}
+    if joiners:
+        unlibertied = sorted(joiners - set(library["cells"]))
+        header = native.get("_json_header_dir")
+        models = json.loads((header / "extra.json").read_text())["blackbox_models"] if header else library["verilog"]
         try:
             library["joiner_blackbox"] = electrical.liberty_less_blackbox(
-                unlibertied, library["verilog"],
+                unlibertied, models,
                 Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
-                defines=defines, include_dirs=include_dirs)
-            if library["joiner_blackbox"] is None:
+                defines=defines, include_dirs=include_dirs, required=sorted(joiners),
+                header_config=header / "config.json" if header else None)
+            if unlibertied and library["joiner_blackbox"] is None:
                 raise RuntimeError(f"no PDK Verilog model for {', '.join(unlibertied)}")
         except Exception as exc:  # noqa: BLE001 - the joiner is optional; main's plan is the fallback
             reason = f"ring tracks not measured: joiner black box failed: {type(exc).__name__}: {exc}"

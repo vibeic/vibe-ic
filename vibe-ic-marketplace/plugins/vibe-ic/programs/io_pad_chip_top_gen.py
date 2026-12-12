@@ -2193,14 +2193,14 @@ for index, source in enumerate(json.loads(sources)):
 
 
 def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path], destination: Path,
-                           *, defines=(), include_dirs=()) -> Optional[Path]:
+                           *, defines=(), include_dirs=(), required=(), header_config=None) -> Optional[Path]:
     """Port-only Verilog of the ring masters that no pad Liberty carries.
 
     Synthesis knows a pad master only from its Liberty (LibreLane reads PAD_LIBS as
     black boxes); a master proved from the PDK netlist alone (a supply pad with no
     Liberty view) is otherwise "not part of the design". The ports come from the
-    PDK's own Verilog model, nothing is invented. A master the model does not
-    declare either is left to synthesis, which names it itself. Keep the
+    PDK's own Verilog model. Required joiners must also be visible to
+    JsonHeader even when they need no extra synthesis model. Keep the
     model like a pad Liberty cell so it survives netlist resynthesis after
     the original instance attributes have been stripped.
     """
@@ -2208,14 +2208,34 @@ def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path]
     import sys
 
     masters = sorted(set(masters))
-    if not masters or not verilog_models:
+    if not required and (not masters or not verilog_models):
         return None
     code = """import json, sys
 from pyosys import libyosys as ys
 from librelane.scripts.pyosys import ys_common
-sources, includes, defines, names, out = sys.argv[1:]
+sources, includes, defines, names, required, config, out = sys.argv[1:]
 design = ys.Design()
-design.add_blackbox_models(json.loads(sources), includes=json.loads(includes), defines=json.loads(defines))
+options = dict(includes=json.loads(includes), defines=json.loads(defines))
+design.add_blackbox_models(json.loads(sources), **options)
+missing = [name for name in json.loads(required) if design.module("\\\\" + name) is None]
+if missing and config:
+    # JsonHeader also reads the project RTL. Its Verilog frontend defers
+    # elaboration until hierarchy, so these declarations can be abstract.
+    with open(config) as stream:
+        cfg = json.load(stream)
+    slang_arguments = cfg["SLANG_ARGUMENTS"] or []
+    if cfg["USE_SLANG"]:
+        # Slang elaborates only selected tops. The wrapper alone
+        # instantiates these joiners, so select them for this lookup.
+        for name in missing:
+            slang_arguments.extend(["--top", name])
+    design.read_verilog_files(cfg["VERILOG_FILES"], top=cfg["DESIGN_NAME"],
+        synth_parameters=cfg["SYNTH_PARAMETERS"] or [], use_slang=cfg["USE_SLANG"],
+        slang_arguments=slang_arguments, **options)
+    missing = [name for name in missing if design.module("\\\\" + name) is None
+               and design.module("$abstract\\\\" + name) is None]
+if missing:
+    sys.exit("no JsonHeader model for " + ", ".join(missing))
 names = json.loads(names)
 names = [name for name in names if design.module("\\\\" + name) is not None]
 if not names:
@@ -2228,7 +2248,8 @@ ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", out])
     run = subprocess.run([sys.executable, "-c", code,
                           json.dumps([str(p) for p in verilog_models]),
                           json.dumps([str(p) for p in include_dirs]),
-                          json.dumps(list(defines)), json.dumps(masters), str(destination)],
+                          json.dumps(list(defines)), json.dumps(masters), json.dumps(required),
+                          str(header_config or ""), str(destination)],
                          capture_output=True, text=True)
     if run.returncode == 3:
         return None
