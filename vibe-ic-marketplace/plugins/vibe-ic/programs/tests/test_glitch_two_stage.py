@@ -342,3 +342,67 @@ def test_the_window_deck_and_its_fallback_follow_the_model_file_of_the_aligned_d
     _, calls = _settle_models(monkeypatch, tmp_path / "second", [failed, _deck(0.98), _deck(0.9)], reduced=True)
     assert calls == [("deck_0000", "candidate_models.sp"), ("deck_0000", "models_used.sp"),
                      ("window", "models_used.sp")]
+
+
+@pytest.mark.parametrize("source,expected", [
+    ("aligned", "reference_retry"), ("probe-reused", "reference_retry"),
+    ("discarded", "REF-B"), ("aids", "REF-B"), ("incomplete", "REF-B"),
+])
+def test_reference_retry_source(monkeypatch, tmp_path, source, expected):
+    # Candidate and original retries never supply the reference reading.
+    reference = _deck(1.002)
+    aligned, = reference["passes"]
+    failed = {**aligned, "rows": None, "columns": None, "parse_seconds": None}
+    retry = {**aligned, "retry": True}
+    if source == "aligned":
+        reference["passes"] = [failed, retry]
+    elif source == "probe-reused":
+        reference["passes"] = [{**failed, "attempt": "probe"}, {**retry, "attempt": "probe"},
+                               {**aligned, "reused_probe": True}]
+    elif source == "discarded":
+        reference["passes"] = [failed, retry, aligned]  # rejected read, then equivalent driver
+    elif source == "aids":
+        reference["passes"] = [failed, {**failed, "retry": True}, retry]
+    else:
+        reference = {"reason": "deck_incomplete", "error": "short read", "passes": [failed, retry]}
+    case, stats, calls = _settle(monkeypatch, tmp_path, {"candidate": _deck(0.5, retry=True),
+                                                        "deck_0000": _deck(0.98, retry=True),
+                                                        "reference": reference}, TS)
+    assert calls[-1][1] == {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+    assert case["verdict"] == ("NOT_MEASURED" if source == "incomplete" else "FAIL")
+    assert case["simulation"]["numerics"] == expected
+    assert stats["decided_by_numerics"] == {expected: 1}
+
+
+@pytest.mark.parametrize("peak,retried,expected", [
+    (0.90, 2, "reference_retry"), (0.90, 3, "REF-B"),
+    (1.10, 2, "reference_retry"), (1.10, 3, "REF-B"),
+])
+def test_distributed_reference_retry_source(monkeypatch, tmp_path, peak, retried, expected):
+    from test_glitch_standard_b import LEGAL, SCREEN, TEST_ONLY, _case, _windows
+
+    spef, slews = _windows()
+    case = {**_case(), "bound_v": 1.8, "margin_v": 1.0}
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (SCREEN, False))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    levels = iter(enumerate([0.1, 0.2, peak, 0.3]))
+
+    def sample(*args, numerics, **kwargs):
+        assert numerics == {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+        index, level = next(levels)
+        result = _deck(level, retry=index == retried)
+        if index == retried:
+            result["passes"].insert(0, {**result["passes"][0], "retry": False, "rows": None})
+        return {**result, "aggressor_crossings_s": LEGAL}
+
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    stats = glitch.settle([(case, ("key", spef, [{"voltage": 1.8}], slews))], cell_sources=[],
+                          tech_dir=tmp_path, power="VDD", ground="VSS", folder=tmp_path, run=None,
+                          seconds=None, workers=1, prepared_views={"key": (tmp_path, None, None, {})})
+    assert case["standard_b"]["tier"] == "decision"
+    assert case["verdict"] == ("FAIL" if peak > 1 else "PASS")
+    assert case["simulation"]["receivers_level_v"] == {"u_r/A": peak}
+    assert case["simulation"]["numerics"] == expected
+    assert stats["decided_by_numerics"] == {expected: 1}
