@@ -10,9 +10,13 @@ import io_pad_chip_top_gen
 from _signoff_declared import declare_signoff_inputs
 
 
-@pytest.mark.parametrize('status,code,ran', [('PASS', 0, True), ('FAIL', 1, True),
-                                           ('NOT_MEASURED', None, False)])
-def test_early_package_row_defers_to_native_pad_placement(tmp_path, monkeypatch, status, code, ran):
+@pytest.mark.parametrize('status,code,ran,write_log', [
+    pytest.param('PASS', 0, True, True, id='PASS-0-True'),
+    pytest.param('FAIL', 1, True, False, id='FAIL-1-True'),
+    pytest.param('NOT_MEASURED', None, False, False, id='NOT_MEASURED-None-False'),
+    pytest.param('NOT_MEASURED', 0, True, False, id='missing-report'),
+])
+def test_early_package_row_defers_to_native_pad_placement(tmp_path, monkeypatch, status, code, ran, write_log):
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
     declare_signoff_inputs(tmp_path)
@@ -37,6 +41,8 @@ def test_early_package_row_defers_to_native_pad_placement(tmp_path, monkeypatch,
         assert (tmp_path / 'phase2/stage1/rtl/core.v').is_file()
         calls.append(tool['steps'][0])
         if 'OpenROAD.PadRing' in tool['steps']:
+            if write_log:
+                (tmp_path / 'native-pad-ring.log').write_text(json.dumps({'requested_steps': tool['steps']}))
             return engine.ToolResult(ran, code, {'native_pad_count': 7}, ['native-pad-ring.log'])
         assert tool['steps'] == ['Yosys.JsonHeader']
         return engine.ToolResult(True, 0)
