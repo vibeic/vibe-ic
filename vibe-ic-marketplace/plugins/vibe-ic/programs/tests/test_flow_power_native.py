@@ -105,6 +105,7 @@ def test_power_simulation_reads_native_assertions(tmp_path, monkeypatch, code, o
     def run(self, argv, **kwargs):
         calls.append(list(map(str, argv)))
         assert "--upf" in calls[-1] and "--error-exit" in calls[-1]
+        assert calls[-1].count("-DVIBEIC_POWER_AWARE") == 1
         if code is None:
             return None
         self.records.append({"exit_code": code, "log": str(self.directory / "xezim.log")})
