@@ -59,6 +59,7 @@ def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("complete,code,floor,grade,expected,coverage", [
     (True, 0, 80, "DET", 0, 100), (False, 0, 80, "DET", 2, None),
+    (True, 0, 80, "truncated", 2, None),
     (True, 1, 80, "DET", 1, None), (True, 0, None, "ABORT", 0, 0),
     (True, 0, 80, "ABORT", 1, 0), (True, 0, None, "RED", 2, None),
 ])
@@ -74,13 +75,20 @@ def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypa
         "slack": 12, "required": 20, "hops": []}])
     monkeypatch.setattr(pdf, "build_pdf_miter", lambda *a: "module unit; endmodule\n")
     monkeypatch.setattr(pdf._tdf, "_detect_sat_solver", lambda *a, **k: "")
-    monkeypatch.setattr(pdf._tdf, "_run_in_docker", lambda *a, **k: (code, "unit SAT output", ""))
-    grades = {("0", "nr"): grade, **({("0", "r"): grade} if complete else {})}
-    monkeypatch.setattr(pdf, "_parse_pdf_batch_log", lambda *a: (grades, {}))
+    terminal = {
+        "DET": "SAT proof finished - model found: FAIL!\n",
+        "RED": "SAT proof finished - no model found: SUCCESS!\n",
+        "ABORT": "Interrupted SAT solver: TIMEOUT!\n",
+        "truncated": "",
+    }
+    transcript = "VIBEICPDF 0 nr\n" + terminal["DET" if grade == "truncated" else grade]
+    if complete:
+        transcript += "VIBEICPDF 0 r\n" + terminal[grade]
+    monkeypatch.setattr(pdf._tdf, "_run_in_docker", lambda *a, **k: (code, transcript, ""))
     rc, result = pdf.run_pdf_atpg(tmp_path, "netlist.v", "cut.v", "flat.v", "netlist.v",
         "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 16, floor, .3, None)
     assert rc == expected
-    if not complete or code:
+    if not complete or code or grade == "truncated":
         assert "pdf_sensitised_coverage_pct" not in result
     else:
         assert result["pdf_sensitised_coverage_pct"] == coverage

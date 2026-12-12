@@ -507,8 +507,8 @@ def _build_pdf_batch(flat_rel: str, miters_rel: str, specs: list,
 
 def _parse_pdf_batch_log(log: str, specs: list, prim_in_names: list[str]):
     """Map each `VIBEICPDF <idx> <variant>` marker to the sat verdict block that
-    follows it. A marker with no verdict (yosys aborted) and a spec with no
-    marker (yosys exited first) are ABORT — never a detection. Returns
+    follows it. A marker without a native result leaves that variant
+    ungraded. An explicit solver timeout remains ABORT. Returns
     {(idx,variant): verdict}, example_pattern_by_idx."""
     marker = re.compile(r'VIBEICPDF (\S+) (\S+)')
     hits = list(marker.finditer(log))
@@ -520,6 +520,8 @@ def _parse_pdf_batch_log(log: str, specs: list, prim_in_names: list[str]):
         end = hits[i + 1].start() if i + 1 < len(hits) else len(log)
         body = log[start:end]
         v = _tdf.parse_sat_verdict(body)
+        if v == "ABORT" and not re.search(r"^Interrupted SAT solver: TIMEOUT!\s*$", body, re.M):
+            continue
         verdicts[(idx, variant)] = v
         if variant == "nr" and v == "DET" and idx not in examples:
             pat = _tdf._extract_pattern(body, prim_in_names)
