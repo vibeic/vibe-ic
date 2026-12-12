@@ -190,3 +190,21 @@ def test_pdf_requires_every_opensta_path_record(tmp_path, monkeypatch, truncated
         "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 0, 80, .3, None)
     assert (rc, result["verdict"]) == ((2, "NOT_MEASURED") if truncated else (0, "PASS"))
     assert len(calls) == int(not truncated)
+
+
+def test_refused_path_delay_attempt_does_not_leave_a_grade_for_small_delay(tmp_path, monkeypatch):
+    import flow_atpg
+    import sdd_atpg_run
+
+    previous = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
+    previous.parent.mkdir(parents=True)
+    previous.write_text('{"verdict": "PASS", "pdf_sensitised_coverage_pct": 100}')
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *a: [])
+    path_result = flow_atpg.path_delay(tmp_path, tmp_path / "path_attempt", state={}, config={})
+    assert not path_result["ran"]
+
+    monkeypatch.setattr(sdd_atpg_run, "run_sdd_atpg",
+                        lambda *a: pytest.fail("Small-delay ATPG consumed the earlier path report"))
+    sdd_result = flow_atpg.small_delay(tmp_path, tmp_path / "sdd_attempt",
+                                      config={"CLOCK_PORT": "clk", "DESIGN_NAME": "core"})
+    assert not sdd_result["ran"]
