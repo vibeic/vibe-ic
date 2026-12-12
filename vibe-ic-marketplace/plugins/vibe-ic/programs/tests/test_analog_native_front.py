@@ -149,6 +149,10 @@ def test_a02_missing_smoke_does_not_require_an_export_receipt(tmp_path):
 @pytest.mark.parametrize('native,status', [
     ('Fatal error: unknown subckt device_alpha\ndrain_current = 1.25e-4\n', 'FAIL'),
     ('drain_current = nan\n', 'NOT_MEASURED'),
+    ('drain_current = 1.25e-\n', 'NOT_MEASURED'),
+    ('drain_current = 1.25.4\n', 'NOT_MEASURED'),
+    ('drain_current =\n1.25\n', 'NOT_MEASURED'),
+    ('drain_current = 1.25e-4 at=1.2\n', 'PASS'),
     ('normal simulator banner but no measured value\n', 'NOT_MEASURED'),
 ])
 def test_a02_success_exit_cannot_hide_native_error_or_absent_measurement(tmp_path, native, status):
