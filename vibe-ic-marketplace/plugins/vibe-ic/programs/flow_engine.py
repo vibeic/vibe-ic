@@ -525,14 +525,15 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
                 if not restart or restart["producer"] not in names:
                     break
                 edit = calls[names.index(restart["producer"])]
-                # Older plans recorded no per-call edit metrics and closed once.
-                if "metrics" not in edit:
+                # Older plans recorded the edit flag only on the row and closed once.
+                legacy = "metrics" not in edit
+                if legacy and edit.get("native_config_disabled") is True:
                     break
-                flags = edit["metrics"]
+                flags = result.get("native_metrics") if legacy else edit["metrics"]
                 edited = flags.get(restart["metric"]) if isinstance(flags, dict) else None
                 if type(edited) is not int or edited not in (0, 1):
                     return False
-                if not edited:
+                if legacy or not edited:
                     break
                 offset = plan.index(restart["step"]) + 1
                 restart = None
