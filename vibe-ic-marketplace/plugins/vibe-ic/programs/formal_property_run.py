@@ -229,15 +229,18 @@ _FRONTEND_ABORT_RE = re.compile(
     r"|ERROR: syntax error, unexpected")
 
 
-def frontend_aborted_the_read(transcript: str) -> bool:
-    """True when the sby transcript shows the READ failed on a construct a
-    full SV-2017 frontend accepts — never merely that a proof did not close.
+def frontend_aborted_the_read(transcript: str, *, can_stage_includes: bool = False) -> bool:
+    """Recognize a failed read before proof. Only the native adapter can
+    supply an omitted include directory on retry.
 
     Both conditions are required, so an inconclusive PROOF can never be
     re-run as if it were a parse problem: a yosys frontend error signature,
     AND no engine having returned a status."""
     if not transcript:
         return False
+    if can_stage_includes and "base: ERROR: Can't open include file" in transcript:
+        return ("did not return a status" in transcript
+                and not re.search(r"\breturned\s+\w+", transcript, re.IGNORECASE))
     if not _FRONTEND_ABORT_RE.search(transcript):
         return False
     if re.search(r"\breturned\s+(?:PASS|FAIL|UNKNOWN|TIMEOUT)\b", transcript):
