@@ -259,8 +259,10 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
         report = project / "phase3/analog" / name / "corner_results.json"
         if not report.is_file():
             report = project / "analog" / name / "corner_results.json"
-        measured = _read(report, {}) or {}
         current = (metrics or {}).get(name)
+        declared_pvt = (isinstance(current, dict) and current.get("native_step") == "A08"
+                        and current.get("kind") == "declared_testbench")
+        measured = {} if declared_pvt else _read(report, {}) or {}
         if analysis == "OP":
             current = current if isinstance(current, dict) else {}
             corners = [{"name": "native OP", "measurements": current.get("op_measurements", {}),
@@ -268,6 +270,16 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                         "executed": current.get("native_executed") is True and current.get("native_step") == "A05"}]
             measured = {}
             report = Path(current.get("native_report") or report)
+        elif declared_pvt:
+            report = Path(current.get("native_report") or report)
+            rows = current.get("corners")
+            corners = [{**row, "simulator_run": (
+                current.get("native_executed") is True and row.get("status") in ("PASS", "FAIL")
+                and isinstance(row.get("execution"), dict) and row["execution"].get("returncode") == 0)}
+                for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            if (not corners or len(corners) != current.get("total_corners")
+                    or len({row.get("name") for row in corners if row.get("name")}) != len(corners)):
+                corners.append({})  # The available corners still report individual violations.
         elif isinstance(current, dict) and current.get("native_step") != "A08":
             corners = current.get("corners")
             if corners:
