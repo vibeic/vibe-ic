@@ -60,7 +60,10 @@ def test_routed_sizing_reads_corners_then_releases_only_signal_wires(tmp_path, m
               "librelane_plugin_vibeic/postroute_sizing.tcl")
     prefix = r'''
 rename source native_source
-proc source {args} {}
+proc source {path} {
+    if {[string match "$::env(SCRIPTS_DIR)/*" $path]} {return}
+    uplevel 1 [list native_source $path]
+}
 proc read_current_odb {} {}
 proc all_clocks {} {return clk}
 proc set_propagated_clock {args} {}
@@ -106,6 +109,7 @@ foreach {net type special} {signal SIGNAL 0 power POWER 0 ground GROUND 0 specia
             getSigType {return TYPE}
             getWire {return NET-wire}
             getName {return NET}
+            getNonDefaultRule {return NULL}
             getITerms {return [expr {"NET" eq "signal" ? "pin" : ""}]}
             getBTerms {return [expr {"NET" eq "signal" ? "port" : ""}]}
         }
@@ -136,8 +140,8 @@ set ::env(VIBEIC_PRR_CHANGE_METRIC) vibeic__postroute__changed
     if missing_corner:
         prefix += "set ::env(VIBEIC_ROUTED_SPEFS) {nom_* nom.spef}\n"
     runner = tmp_path / "run.tcl"
-    runner.write_text(prefix + script.read_text())
-    result = subprocess.run([tclsh, str(runner)], text=True, capture_output=True)
+    runner.write_text(prefix + "native_source [lindex $argv 0]\n")
+    result = subprocess.run([tclsh, str(runner), str(script)], text=True, capture_output=True)
     if missing_corner:
         assert result.returncode != 0
         assert "No routed SPEF for corner min_fast" in result.stderr
