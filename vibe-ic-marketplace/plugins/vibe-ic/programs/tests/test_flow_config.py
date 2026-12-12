@@ -240,6 +240,64 @@ def declarations(project, rows):
     path.write_text(json.dumps(data))
 
 
+def test_macro_defaults_use_the_loaded_process_and_effective_overrides(project):
+    pytest.importorskip("librelane.config.preprocessor")
+    from librelane.config.preprocessor import preprocess_dict
+    from flow_config import _supplied_macros
+
+    path = project / "input/librelane.json"
+    path.parent.mkdir()
+    views = {"memory": {"lef": ["dir::memory.lef"]}}
+    pdk = "sky130A"
+    library = "selected"
+
+    def supplied(raw, **changes):
+        path.write_text(json.dumps({"DESIGN_NAME": "unit", **raw}))
+        native = preprocess_dict({"DESIGN_NAME": "unit", **changes}, design_dir=str(project),
+                                 pdk=pdk, pdkpath=str(project / pdk), scl=library)
+        return _supplied_macros(dict(native, PDK_ROOT=str(project)))
+
+    for key in ("pdk::sky*", "scl::selected"):
+        assert supplied({key: {"MACROS": views}})
+        assert not supplied({"MACROS": views, key: {"MACROS": {}}})
+        assert not supplied({key: {"MACROS": views}, "MACROS": {}})
+        assert supplied({"MACROS": views}, **{key: {"MACROS": {}}}) is None
+        assert supplied({"MACROS": {}}, **{key: {"MACROS": views}}) is None
+    scoped = {"pdk::sky*": {"STD_CELL_LIBRARY": "other"}, "scl::other": {"MACROS": views},
+              "scl::selected": {"MACROS": {}}}
+    assert not supplied(scoped)
+    assert supplied({**scoped, "scl::selected": {"MACROS": views}})
+    assert supplied({"MACROS": views}, DESIGN_NAME="other") is None
+    assert supplied({"MACROS": views}, MACROS={}) is None
+    assert supplied({"pdk::sky*": {"VERILOG_INCLUDE_DIRS": ["pdk_dir::include"]}}) is None
+
+
+def test_native_flow_loads_typed_macro_views_from_the_input_directory(project):
+    pytest.importorskip("librelane")
+    from flow_config import create_native_flow
+
+    source = project / "input"
+    source.mkdir()
+    for extension in ("lef", "gds", "lib"):
+        (source / f"memory.{extension}").touch()
+    (source / "librelane.json").write_text(json.dumps({
+        "DESIGN_NAME": "unit",
+        "MACROS": {"memory": {"lef": ["dir::memory.lef"], "gds": ["dir::memory.gds"],
+                              "lib": {"nom_*": ["dir::memory.lib"]}}},
+    }))
+    config = build_config(project, route="ip")
+    loaded = create_native_flow("Classic", config, design_dir=str(project)).config
+    memory = loaded["MACROS"]["memory"]
+    assert memory.lef == [str(source / "memory.lef")]
+    assert memory.gds == [str(source / "memory.gds")]
+    assert memory.lib == {"nom_*": [str(source / "memory.lib")]}
+    for key in ("pdk::" + loaded["PDK"], "scl::" + loaded["STD_CELL_LIBRARY"]):
+        disabled = {**config, key: {"MACROS": None}}
+        assert create_native_flow("Classic", disabled, design_dir=str(project)).config["MACROS"] is None
+    config["scl::" + loaded["STD_CELL_LIBRARY"]] = {"MACROS": {}}
+    assert create_native_flow("Classic", config, design_dir=str(project)).config["MACROS"] == {}
+
+
 def test_plain_native_overrides_reach_native_configuration(project):
     path = project / "work/flow/native_overrides.json"
     path.parent.mkdir(parents=True)
