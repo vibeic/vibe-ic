@@ -1775,3 +1775,25 @@ def test_late_signoff_does_not_accept_retained_diagnostics(tmp_path, status, dia
     engine.write_json(tmp_path / "steps" / adoption["name"] / "result.json", engine.read_json(path))
     verdict, _ = engine.release_dependency_verdict(tmp_path, release, {adoption["name"]})
     assert verdict == (None if expected == "PASS" else expected)
+
+
+@pytest.mark.parametrize("target,expected", [
+    ("ip_hardmacro", "final_physical_verification"),
+    ("shippable_gds", "final_perc_esd_and_latch_up"),
+])
+def test_resume_uses_latest_applicable_physical_state(tmp_path, monkeypatch, target, expected):
+    table = engine.read_json(engine.TABLE)
+    consumer = "final_geometry_rc_and_pex"
+    for name in ("final_physical_verification", "final_perc_esd_and_latch_up"):
+        directory = tmp_path / "steps" / name
+        directory.mkdir(parents=True)
+        engine.write_json(directory / "state_out.json", {"gds": name + ".gds"})
+        engine.write_json(directory / "result.json", {"name": name, "status": "PASS"})
+    restored = []
+    monkeypatch.setattr(engine.NativeChain, "prepare", lambda self, **kw: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: restored.append(path.name))
+    monkeypatch.setattr(engine.NativeChain, "execute", lambda *args: engine.ToolResult())
+    route = {"entry_step": "final_physical_verification", "verify_through": consumer,
+             "delivery_target": target, "input_contract": "structured"}
+    engine.run(tmp_path, table=table, route=route, from_name=consumer, to_name=consumer)
+    assert restored == [expected]

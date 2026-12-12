@@ -1774,7 +1774,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     if from_name:
         for row in reversed(table["steps"][:first - 1]):
             directory = step_root / row["name"]
-            if not (directory / "state_out.json").is_file():
+            if not (directory / "state_out.json").is_file() or not predicate(row["when"], features):
                 continue
             # A native step writes State before the engine publishes its result.
             # Resuming from an interrupted producer would consume an unadopted State.
