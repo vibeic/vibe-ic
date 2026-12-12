@@ -44,6 +44,7 @@ def intent(project, directory, tool):
 
 def simulation(project, directory, tool):
     from flow_native_adapters import Commands, inputs, simulation_sources, testbenches
+    from formal_property_run import resolve_include_headers
     from l_doc_consumer_contract import load_l_doc, l_doc_fields
     from sdf_gate_sim import parse_l10_case_stdout
     from verilator_coverage_measure import _tb_top_module
@@ -65,6 +66,7 @@ def simulation(project, directory, tool):
         from flow_config import parameter_args
         # IEEE 1801 supply tasks belong only in the power-aware simulation.
         sources = [bench]
+        reports.append(bench)
         stimulus = bench.with_name(bench.name + ".upf.svh")
         try:
             supplied = stimulus.is_file()
@@ -76,8 +78,12 @@ def simulation(project, directory, tool):
             target = stimulus.resolve()
             if target.is_relative_to(project.resolve()) or (
                     tool.get("testbenches") and target.parent == bench.parent.resolve()):
-                sources.append(stimulus)
-        reports.extend(sources)
+                reports.append(stimulus)
+                # An included header belongs in its original scope, not a second compilation unit.
+                roots = [bench, *files]
+                headers = resolve_include_headers(roots, [bench.parent, *includes])
+                if all(path.resolve() != target for path in [*roots, *headers]):
+                    sources.append(stimulus)
         process = commands.run(["xezim", "--simulate", "--no-cache", "--error-exit",
             *parameter_args(parameters, "xezim", top),
             "-s", _tb_top_module(bench), "--upf", upf,

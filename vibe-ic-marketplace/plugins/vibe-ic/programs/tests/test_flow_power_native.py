@@ -158,6 +158,40 @@ def test_power_bench_compiles_and_reports_only_its_own_stimulus(tmp_path, monkey
     assert result["reports"] == list(map(str, [upf, plain, *expected]))
 
 
+@pytest.mark.parametrize("use", ["procedural", "relative", "bind", "nested"])
+def test_power_bench_included_stimulus_is_not_a_second_source(tmp_path, monkeypatch, use):
+    from flow_power import simulation
+
+    rtl = tmp_path / "core.sv"
+    rtl.write_text("module core; endmodule\n")
+    upf = tmp_path / "phase2/stage2/constraints/core.upf"
+    upf.parent.mkdir(parents=True)
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    bench = tmp_path / "phase2/stage1/sim/tb/tb_core.sv"
+    bench.parent.mkdir(parents=True)
+    stimulus = bench.with_name(bench.name + ".upf.svh")
+    directive = f'`include "{stimulus.name}"\n'
+    if use in ("procedural", "relative"):
+        stimulus.write_text('#1 ok = supply_on("VDD", 1.1);\n')
+        if use == "relative":
+            directive = f'  `include "./{stimulus.name}"\n'
+        bench.write_text("module tb_core; import UPF::*; bit ok; core dut();\n"
+                         f"initial begin\n{directive}end\nendmodule\n")
+    else:
+        stimulus.write_text("module supplies; endmodule\nbind tb_core supplies rails();\n")
+        if use == "nested":
+            (bench.parent / "startup.svh").write_text(directive)
+            directive = '`include "startup.svh"\n'
+        bench.write_text("module tb_core; core dut(); endmodule\n" + directive)
+    calls = []
+    monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, cwd: calls.append((argv, cwd)))
+    result = simulation(tmp_path, tmp_path / "step", {"top": "core", "rtl": [rtl]})
+    (argv, cwd), = calls
+    assert cwd == bench.parent and argv[argv.index("-I") + 1] == bench.parent
+    assert argv[argv.index(rtl):] == [rtl, bench]
+    assert result["reports"] == list(map(str, [upf, bench, stimulus]))
+
+
 @pytest.mark.parametrize("length", [247, 248, 255])
 def test_plain_power_bench_at_filename_boundary(tmp_path, monkeypatch, length):
     from flow_power import simulation
