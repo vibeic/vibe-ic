@@ -166,6 +166,37 @@ def test_formal_prove_sibling_cannot_supply_a_bmc_assertion(tmp_path, assertion,
         assert "proof_partition_coverage" not in native.metrics
 
 
+@pytest.mark.parametrize("assertion, target, expected", [
+    ("y == a", "", "NOT_MEASURED"), ("y == a", "cover (a);", "PASS"),
+    ("y != a", "", "FAIL"),
+])
+def test_formal_prove_sibling_cannot_supply_a_cover_target(tmp_path, assertion, target, expected):
+    if not all(shutil.which(tool) for tool in ("sby", "yosys", "yices-smt2")):
+        pytest.skip("Native SymbiYosys, Yosys and Yices are required")
+    import flow_engine
+
+    (tmp_path / "unit.sv").write_text(
+        "module unit(input a, output y); assign y = a;\nalways @* begin\n"
+        f"assert ({assertion});\n`ifdef REACH\n{target}\n`endif\nend endmodule\n")
+    deck = tmp_path / "unit.sby"
+    deck.write_text("[tasks]\nprove\nreach\n[options]\nprove: mode prove\nreach: mode cover\ndepth 3\n"
+                    "[engines]\nsmtbmc yices\n[script]\nprove: read_verilog -formal -sv unit.sv\n"
+                    "reach: read_verilog -formal -sv -DREACH unit.sv\nprep -top unit\n[files]\nunit.sv\n")
+    output = tmp_path / "native"
+    output.mkdir()
+    native = flow_engine.ToolResult(**formal(tmp_path, output, {
+        "top": "unit", "properties": [deck], "x_after_reset": False,
+    }, Commands(output)))
+    row = flow_engine.read_json(flow_engine.TABLE)["steps"][21]
+    measured = flow_engine.measure(row["checks"], native.metrics, {}, {"has_digital": True}, tmp_path)
+    assert flow_engine.evaluate(native, measured) == expected, (native, measured)
+    if expected == "NOT_MEASURED":
+        reach = next(step for step in native.native_steps if step["name"] == "SymbiYosys.reach")
+        assert Path(reach["status_file"]).read_text().split()[0] == "PASS"
+        assert reach["status"] == "NOT_MEASURED"
+        assert "proof_partition_coverage" not in native.metrics
+
+
 @pytest.mark.parametrize("fault, first_status, expected", [
     pytest.param("unreadable-deck", "FAIL", "FAIL", id="FAIL-FAIL"),
     pytest.param("unreadable-deck", "PASS", "NOT_MEASURED", id="PASS-NOT_MEASURED"),
