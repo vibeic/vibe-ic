@@ -47,6 +47,14 @@ def test_converter_class_and_power_domains_select_actual_analog_and_mixed_rows(t
     ('explicit_intent', True),
     ('short', True),
     ('damaged', True),
+    ('explicit_domain', True),
+    ('switchable', True),
+    ('damaged_mode', True),
+    ('single_voltage', False),
+    ('bound_pair', False),
+    ('extra_rail', True),
+    ('missing_ground_binding', True),
+    ('wrong_polarity', True),
 ])
 def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, expected):
     common = {'power_net': 'VPWR', 'ground_net': 'VGND', 'derived_by': 'l21_macro_supply_rail_synth'}
@@ -64,6 +72,23 @@ def test_macro_pin_bindings_do_not_supply_power_strategy(tmp_path, table, case, 
         domains.pop()
     elif case == 'damaged':
         domains[0]['power_net'] = ['VPWR']
+    elif case == 'explicit_domain':
+        domains[0]['is_power_domain'] = True
+    elif case == 'switchable':
+        domains[0]['switchable'] = True
+    elif case == 'damaged_mode':
+        domains[0]['voltage_by_mode'] = [None]
+    elif case == 'single_voltage':
+        domains[0]['voltage_by_mode'] = [{'voltage_v': 1.2}]
+    elif case == 'wrong_polarity':
+        domains[1]['derived_from'] = {'macro_lef_pin_use': 'POWER'}
+    elif case in ('bound_pair', 'extra_rail', 'missing_ground_binding'):
+        pins = fields['hard_macro_supplies'] = [
+            {'rail': 'VPWR', 'use': 'POWER'}, {'rail': 'VGND', 'use': 'GROUND'}]
+        if case == 'extra_rail':
+            pins.append({'rail': 'VIO', 'use': 'POWER'})
+        elif case == 'missing_ground_binding':
+            pins.pop()
     layer(tmp_path, 'L21', fields)
     assert features(tmp_path, table)['has_power_intent'] is expected
 

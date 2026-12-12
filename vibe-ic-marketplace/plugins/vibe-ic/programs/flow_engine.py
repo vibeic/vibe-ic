@@ -150,6 +150,49 @@ def select_route(project: Path) -> dict:
         text, nature=proposal["entry_nature"], delivery_target=target)
 
 
+def _single_macro_supply(power):
+    """Only the primary rail and ground emitted by the macro pin extractor."""
+    domains = power.get("power_domains")
+    if not isinstance(domains, list) or len(domains) != 2 or not all(
+            isinstance(d, dict) and isinstance(d.get("name"), str) for d in domains):
+        return False
+    supply, ground = domains[0].get("power_net"), domains[0].get("ground_net")
+    if supply == ground or not all(isinstance(net, str) and net.strip() for net in (supply, ground)):
+        return False
+    uses = {supply: "POWER", ground: "GROUND"}
+    if {d["name"] for d in domains} != uses.keys():
+        return False
+    for row in domains:
+        # A domain strategy added to a generated binding still selects the power checks.
+        if (row.get("derived_by") != "l21_macro_supply_rail_synth"
+                or row.get("power_net") != supply or row.get("ground_net") != ground
+                or row.keys() - {"name", "power_net", "ground_net", "derived_by", "derived_from",
+                                 "voltage_v", "voltage_status", "voltage_evidence", "voltage_by_mode",
+                                 "is_power_domain"}):
+            return False
+        source = row.get("derived_from", {})
+        if not isinstance(source, dict) or source.get("macro_lef_pin_use") not in (None, uses[row["name"]]):
+            return False
+        if row["name"] == ground:
+            if row.get("is_power_domain") is not False or row.get("voltage_v", 0) != 0:
+                return False
+        elif row.get("is_power_domain", False) is not False:
+            return False
+        if "voltage_by_mode" in row:
+            modes = row["voltage_by_mode"]
+            if (not isinstance(modes, list) or len(modes) != 1 or not isinstance(modes[0], dict)
+                    or type(modes[0].get("voltage_v")) not in (float, int)
+                    or not math.isfinite(modes[0]["voltage_v"])):
+                return False
+    if "hard_macro_supplies" not in power:
+        return True
+    pins = power["hard_macro_supplies"]
+    return (isinstance(pins, list)
+            and all(isinstance(pin, dict) and isinstance(pin.get("rail"), str)
+                    and pin["rail"] in uses and pin.get("use") == uses[pin["rail"]] for pin in pins)
+            and {pin["rail"] for pin in pins} == uses.keys())
+
+
 def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
                     decisions: dict | None = None) -> dict:
     names = set()
@@ -232,25 +275,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             "isolation_cells", "level_shifters", "power_sequence", "retention_cells",
             "power_switches", "power_states")
     power, power_path, power_prefix = layers.get("L21", ({}, "", ""))
-    domains = power.get("power_domains")
-    # The macro supply extractor stores physical rail bindings in power_domains.
-    # A single primary rail and its ground cannot establish a power domain strategy.
-    macro_rails_only = (
-        isinstance(domains, list) and len(domains) == 2
-        and all(isinstance(row, dict) and row.get("derived_by") == "l21_macro_supply_rail_synth"
-                and isinstance(row.get("name"), str)
-                and isinstance(row.get("power_net"), str) and row["power_net"].strip()
-                and isinstance(row.get("ground_net"), str) and row["ground_net"].strip()
-                and row["power_net"] != row["ground_net"]
-                and not row.get("elements") and not row.get("retention")
-                and (not row.get("voltage_by_mode") or isinstance(row["voltage_by_mode"], list)
-                     and len(row["voltage_by_mode"]) == 1) for row in domains)
-        and len({(row["power_net"], row["ground_net"]) for row in domains}) == 1
-        and {row.get("name") for row in domains} == {domains[0]["power_net"], domains[0]["ground_net"]}
-        and all(row.get("is_power_domain") is False for row in domains
-                if row["name"] == row["ground_net"])
-    )
-    if not macro_rails_only:
+    if not _single_macro_supply(power):
         observe("has_power_intent", "L21", "power_domains")
     elif "has_power_intent" not in explicit and not features["has_power_intent"]:
         sources["has_power_intent"] = (
