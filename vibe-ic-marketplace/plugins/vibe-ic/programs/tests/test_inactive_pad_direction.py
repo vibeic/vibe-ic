@@ -90,7 +90,10 @@ def test_real_native_controls_and_document_declarations_both_required(tmp_path, 
     (corner / "checks.rpt").write_text(
         "check_setup -verbose\nWarning: There is 1 input port missing set_input_delay.\n  tx\n"
         "Warning: There is 1 unconstrained endpoint.\n  rx\n")
-    (corner / "sta.log").write_text(f"Reading design constraints file at '{source}'\n")
+    (corner / "sta.log").write_text(
+        f"Reading design constraints file at '{source}'\n"
+        "%OL_CREATE_REPORT checks.rpt\n" + (corner / "checks.rpt").read_text()
+        + "%OL_END_REPORT\n")
     (directory / "state_in.json").write_text(json.dumps({"nl": str(netlist)}))
     config = {"DESIGN_NAME": "unit_chip", "LIB": [str(liberty)], "DEFAULT_CORNER": "tt",
               "PNR_SDC_FILE": str(source)}
@@ -161,7 +164,10 @@ def test_native_chip_ports_supply_directions_missing_from_l9(tmp_path, missing, 
         + (listed or "  tx\n")
         + f"Warning: There {'are 2 unconstrained endpoints' if listed else 'is 1 unconstrained endpoint'}.\n"
         + (listed or "  payload[1]\n"))
-    (corner / "sta.log").write_text(f"Reading design constraints file at '{source}'\n")
+    (corner / "sta.log").write_text(
+        f"Reading design constraints file at '{source}'\n"
+        "%OL_CREATE_REPORT checks.rpt\n" + (corner / "checks.rpt").read_text()
+        + "%OL_END_REPORT\n")
     (directory / "state_in.json").write_text(json.dumps({"nl": str(netlist)}))
     config = {"DESIGN_NAME": "unit_chip", "LIB": [str(liberty)], "DEFAULT_CORNER": "tt",
               "PNR_SDC_FILE": str(source)}
