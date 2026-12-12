@@ -39,3 +39,17 @@ def test_measurement_writes_final_declaration_and_preserves_initial_contract(tmp
     assert record['exit_code'] == 0
     assert 'gds_sha256' not in record
     assert json.loads((tmp_path / declaration.FINAL_REL).read_text()) == record
+
+
+def test_interrupted_klayout_without_geometry_is_unmeasured(tmp_path, monkeypatch):
+    import tapeout_precheck
+    from flow_engine import ToolResult, evaluate
+
+    gds = tmp_path / "design.gds"
+    gds.write_bytes(b"layout fixture")
+    monkeypatch.setattr(declaration.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=-9))
+    result = tapeout_precheck.execute(tmp_path, gds=gds, directory=tmp_path / "precheck")
+    assert result["exit_code"] == -9
+    assert result["measurement"] is None
+    assert result["verdict"] == "NOT_MEASURED"
+    assert evaluate(ToolResult(True, result["exit_code"], native_steps=result["native_steps"]), []) == "NOT_MEASURED"
