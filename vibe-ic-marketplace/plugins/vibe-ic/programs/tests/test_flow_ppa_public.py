@@ -1,7 +1,6 @@
 import json
+import os
 from pathlib import Path
-import sys
-from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -12,49 +11,32 @@ from flow_config import create_native_flow
 
 
 @pytest.mark.parametrize("kind", ["Classic", "Chip"])
-def test_native_owner_compiles_downstream_knobs_before_running_tools(monkeypatch, kind):
-    stock_var = SimpleNamespace(name="CLOCK_PERIOD")
-    custom_var = SimpleNamespace(name="VIBEIC_PRR_RECOVER_POWER_PCT")
+def test_native_owner_compiles_downstream_knobs_before_running_tools(tmp_path, kind):
+    from librelane.config import Config, universal_flow_config_variables
+    from librelane.flows import Flow
+    from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
+    from librelane_plugins.librelane_plugin_vibeic.redundant_vias import RedundantVias
 
-    class Meta(SimpleNamespace):
-        def copy(self):
-            return Meta(**vars(self))
+    StockFlow = Flow.factory.get(kind)
+    stock_vars = StockFlow.config_vars.copy()
+    knobs = {"CLOCK_PERIOD": 10, "VIBEIC_PRR_RECOVER_POWER_PCT": 50}
+    inputs = {"DESIGN_NAME": "unit", "PDK": "sky130A", "VERILOG_FILES": [], **knobs}
+    options = {"design_dir": str(tmp_path), "pdk_root": os.environ["PDK_ROOT"]}
 
-    class Config(dict):
-        def __init__(self, values, *, meta=None):
-            super().__init__(values)
-            self.meta = meta if meta is not None else Meta(flow=None)
+    # Load the expected configuration directly from the native declarations.
+    variables = {v.name: v for v in universal_flow_config_variables + stock_vars}
+    for step in (PostRouteSizing, RedundantVias, *StockFlow.Steps):
+        variables.update((v.name, v) for v in step.config_vars)
+    config, _ = Config.load(inputs, list(variables.values()), **options)
+    config.meta.flow = kind
 
-    class StockFlow:
-        config_vars = [stock_var]
-
-        @classmethod
-        def get_all_config_variables(cls):
-            return list({var.name: var for var in cls.config_vars}.values())
-
-        def __init__(self, config, **kwargs):
-            names = {var.name for var in self.get_all_config_variables()}
-            unknown = set(config) - names
-            if unknown:
-                raise ValueError(f"Unknown native configuration: {sorted(unknown)}")
-            self.config = Config(config)
-
-    configs = ModuleType("librelane.config")
-    configs.Config = Config
-    flows = ModuleType("librelane.flows")
-    flows.Flow = SimpleNamespace(factory=SimpleNamespace(get=lambda name: StockFlow))
-    sizing = ModuleType("librelane_plugins.librelane_plugin_vibeic.postroute_sizing")
-    sizing.PostRouteSizing = SimpleNamespace(config_vars=[stock_var, custom_var])
-    monkeypatch.setitem(sys.modules, configs.__name__, configs)
-    monkeypatch.setitem(sys.modules, "librelane.flows", flows)
-    monkeypatch.setitem(sys.modules, sizing.__name__, sizing)
-    config = {"CLOCK_PERIOD": 10, "VIBEIC_PRR_RECOVER_POWER_PCT": 50}
-    owner = create_native_flow(kind, config)
+    owner = create_native_flow(kind, inputs, **options)
+    assert {key: owner.config[key] for key in knobs} == knobs
     assert owner.config == config
     assert [var.name for var in owner.get_all_config_variables()] == list(config)
-    assert StockFlow.config_vars == [stock_var]
+    assert StockFlow.config_vars == stock_vars
     with pytest.raises(ValueError, match="UNSUPPORTED_SETTING"):
-        create_native_flow(kind, {**config, "UNSUPPORTED_SETTING": 1})
+        create_native_flow(kind, {**inputs, "UNSUPPORTED_SETTING": 1}, **options)
 
 
 @pytest.mark.parametrize("arguments,expected", [([], 2), (["--ppa-level", "1"], 1), (["--ppa"], 3)])
