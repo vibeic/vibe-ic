@@ -454,7 +454,7 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     ec, out, err = _tdf._run_in_docker(
         project, f"sta -no_init -exit /work/{tcl_rel}", timeout=timeout,
         pdk_dir=pdk_dir, extra_mounts=extra)
-    if not report.is_file():
+    if ec or not report.is_file():
         return False, "", f"OpenSTA produced no report (exit {ec}): {(out + err)[-300:]}"
     text = report.read_text(errors="replace")
     if "Startpoint:" not in text:
@@ -671,8 +671,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         sta_liberties=(timing_source or {}).get("liberties"))
     base["opensta"] = msg
     if not ok:
-        base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [msg]})
-        return 1, base
+        base.update({"verdict": "NOT_MEASURED", "status": "NOT_MEASURED", "reasons": [msg]})
+        return 2, base
 
     all_paths = parse_sta_paths(rpt_text)
     selected, sel_meta = select_topk_paths(all_paths, k)
