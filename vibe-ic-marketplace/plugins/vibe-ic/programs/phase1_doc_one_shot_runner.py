@@ -11259,6 +11259,12 @@ _PIN_PROSE_DENY = frozenset({
     "ARE", "CAN", "MAY", "PER", "VIA", "SEE", "PAD",
 })
 _RE_BACKTICK_TOKEN = re.compile(r"`([A-Za-z][A-Za-z0-9_\[\]:.\/]*)`")
+# A named pin list can quote either member independently. Restrict bare
+# names to the complete list, away from paths, notes and table cells.
+_V455_PIN_MEMBER = r"(?:`[A-Za-z]\w*`|[A-Za-z]\w*)"
+_RE_V455_PIN_LIST = re.compile(
+    rf"(?i:\bpins?)\s+({_V455_PIN_MEMBER}(?:\s*/\s*{_V455_PIN_MEMBER})+)"
+    r"(?=\s*(?:[,;]|\.(?:\s|$)|$))")
 # ORGANIC #610 — an inline alternate-spelling annotation: `(or `alt`)` /
 # `(或 `alt`)` (ASCII or full-width parens). Captures the alt identifier so it
 # is attached as an alias rather than promoted as a second top-level port.
@@ -11488,7 +11494,7 @@ def _v455_dir_for_span_ex(line: str, pos: int, line_dir: str) -> tuple:
 
 
 def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
-    """Backticked pin tokens (ranges expanded) found inside port-context
+    """Quoted tokens and declared pin lists found inside port-context
     heading ranges — the bullet-list interface shape analog datasheets
     use instead of a pipe table (#455)."""
     out: List[dict] = []
@@ -11593,8 +11599,20 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                         first = _RE_BACKTICK_TOKEN.search(_cell)
                         if first and clean == _strip_name_bracket(first.group(1))[0]:
                             _leading_cell_toks = {first.group(1)}
-                for _tm in _RE_BACKTICK_TOKEN.finditer(line):
-                    tok = _tm.group(1)
+                tokens = list(_RE_BACKTICK_TOKEN.finditer(line))
+                if not _is_pipe_row and "/" in line:
+                    for group in _RE_V455_PIN_LIST.finditer(line):
+                        # Require a role before the list. Direction codes
+                        # such as I/O are not a list of physical pins.
+                        role = _v455_clause_for_span(line[:group.start()], group.start())
+                        parts = group[1].lower().split("/")
+                        if (_v455_dir_from_line(role) != "unspecified"
+                                and not all(_PIN_DIR_CODES.get(p.strip()) in ("input", "output", "inout")
+                                            for p in parts)):
+                            tokens.append(group)
+                    tokens.sort(key=lambda match: match.start())
+                for _tm in tokens:
+                    tok = _tm.group(1).replace("`", "")
                     # #627 — in ANY pipe-table row, ONLY the leading name-cell
                     # token is a port (a later-cell width / parameter / mapped
                     # submodule-port token is not promoted).

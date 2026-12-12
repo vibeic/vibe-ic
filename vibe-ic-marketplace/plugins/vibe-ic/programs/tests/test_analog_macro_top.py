@@ -848,6 +848,46 @@ def test_ip_normalized_document_owns_distinct_terminals(tmp_path, problem):
     assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("source", ["input/docs/L1_DATASHEET.md", "phase1/input_doc/L1_DATASHEET.txt"])
+@pytest.mark.parametrize("pair,missing", [("VHI/`VLO`", "VHI"), ("`VHI`/VLO", "VLO"), ("VHI/VLO", "VHI")])
+def test_ip_reference_pair_stays_external_without_markdown_quotes(tmp_path, source, pair, missing):
+    from flow_native_analog_die import physical_rows
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    path = tmp_path / "input/docs/L1_DATASHEET.md"
+    if path != tmp_path / source:
+        (tmp_path / source).parent.mkdir(parents=True, exist_ok=True)
+        path = path.rename(tmp_path / source)
+    path.write_text(f"## External interface\n- Analog input `sample`.\n- Reference pins {pair}.\n")
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    record = top.generate(tmp_path)
+    verilog = Path(record["netlist"]).read_text()
+    spice = Path(record["spice"]).read_text()
+    ports = [p["name"] for p in l9["ports"]]
+    assert verilog.split("(", 1)[1].split(")", 1)[0].split(", ") == ports
+    assert spice.split(".subckt ")[1].splitlines()[0].split()[1:] == ports
+    for side, pin in (("hi", "VHI"), ("lo", "VLO")):
+        assert f"decap_{side} (.TOP({pin})" in verilog
+        assert f"Xdecap_{side} VSS {pin} ref_decap" in spice
+    assert "wire between;" in verilog
+
+    # Keep the instance connection, but omit the pin from every derived list.
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != missing]
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L1_DATASHEET.json",
+        {"pin_table": [{"name": p["name"]} for p in l9["ports"]]})
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    attempt = tmp_path / "attempt"
+    attempt.mkdir()
+    row = physical_rows("die_floorplan_and_macros", tmp_path, attempt,
+                        {"features": {}, "config": {}, "route": {"delivery_target": "ip_hardmacro"}},
+                        lambda *a, **kw: pytest.fail("missing terminal reached the tool"))
+    assert row["status"] == "NOT_MEASURED"
+    assert json.loads((tmp_path / top.RECORD).read_text())["reason"] == "A18_PORT_INVALID"
+
+
 @pytest.mark.parametrize("rename", [{"rtl_name": "ref_high"}, {"aliases": ["ref_high"]}])
 def test_ip_explicit_rename_preserves_both_reference_connections(tmp_path, rename):
     import analog_macro_top_gen as top

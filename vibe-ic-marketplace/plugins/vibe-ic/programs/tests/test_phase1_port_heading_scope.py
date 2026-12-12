@@ -52,3 +52,13 @@ def test_analog_pin_lists_preserve_role_directions():
             "- Analog output `sense_o`.\n")
     assert pin_modes(text) == {
         "sample_clk": "input", "reference_bias": "inout", "sense_o": "output"}
+
+
+def test_declared_pin_pair_uses_its_own_role_and_keeps_non_pin_slashes_out():
+    text = ("## External interface\n"
+            "- Output pins upper_o / `lower_o`; reference pins REF_P/REF_N.\n"
+            "- Input pins I/O. See reference pins in docs/pins.txt.\n"
+            "- Reference pins input/output.\n"
+            "## Internal signals\n- Reference pins LOCAL_P/LOCAL_N.\n")
+    assert pin_modes(text) == {"upper_o": "output", "lower_o": "output",
+                               "REF_P": "inout", "REF_N": "inout"}
