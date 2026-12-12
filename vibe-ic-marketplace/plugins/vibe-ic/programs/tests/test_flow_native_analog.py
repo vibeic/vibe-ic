@@ -365,6 +365,28 @@ def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, 
     assert {check["status"] for check in result["metrics"]} == {expected}
 
 
+@pytest.mark.parametrize("last, expected", [
+    (None, "NOT_MEASURED"),
+    ({"name": "slow", "simulator_run": True, "enob": 14.1}, "PASS"),
+    ({"name": "slow", "simulator_run": True, "enob": 13.9}, "FAIL"),
+])
+def test_signoff_compares_the_full_reported_pvt_population(tmp_path, last, expected):
+    from flow_engine import ToolResult, evaluate
+
+    project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])
+    report = project / "phase3/analog/unit/corner_results.json"
+    report.parent.mkdir(parents=True)
+    corners = [{"name": "nominal", "simulator_run": True, "enob": 14.1}]
+    if last is not None:
+        corners.append(last)
+    report.write_text(json.dumps({"total_corners": 2, "corners": corners}))
+    producer = project / "steps/analog_pre_layout_pvt_and_operating_range/result.json"
+    producer.parent.mkdir(parents=True)
+    producer.write_text(json.dumps({"reports": [str(report)]}))
+    work = tmp_path / "output"
+    result = analog.execute(project, work, {"step": "analog_block_signoff"}, Commands(work))
+    assert evaluate(ToolResult(**result), []) == expected
+
 def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_path, monkeypatch):
     import analog_native_flow as native
     project = project_at(tmp_path)

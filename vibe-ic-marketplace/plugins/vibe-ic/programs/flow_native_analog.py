@@ -309,6 +309,15 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             report = Path(current.get("native_report") or report)
         else:
             corners = measured.get("corners") or measured.get("pvt_grid") or [{}]
+            total = measured.get("total_corners")
+            if type(total) is int and total > 0:
+                labels = {corner["name"] for corner in corners if isinstance(corner, dict)
+                          and isinstance(corner.get("name"), str) and corner["name"]}
+                if len(corners) != total or len(labels) != total:
+                    checks.append({"metric": f"{name}.pvt_corner_population", "block": name,
+                                   "value": None, "limit": total, "status": "NOT_MEASURED",
+                                   "source": str(report), "report": str(report),
+                                   "reason": f"Native PVT report lists {len(labels)} distinct named corners out of {total}."})
         target = resolve_spec(project, name, kind)
         for spec in _spec_rows(block):
             label = str(spec.get("name") or spec.get("spec") or "unnamed")
