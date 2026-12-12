@@ -746,19 +746,19 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
         return without_connectors
 
     pair, plan = resolve_with_connectors()
-    # A joiner without Liberty reaches synthesis only as its PDK Verilog black
-    # box. When that box cannot be made, the joiner is dropped: main's plan
-    # stands and the ring tracks are recorded NOT_MEASURED.
+    # JsonHeader needs a Verilog model for every joiner. Only the ones
+    # without pad Liberty also need a port-only black box for synthesis.
     library["joiner_blackbox"] = None
-    unlibertied = sorted({str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
-                          if entry.get("derivation", {}).get("ring_track_join")} - set(library["cells"]))
-    if unlibertied:
+    joiners = {str(entry["master"]) for entry in plan.get("supplemental_supply_pads") or []
+               if entry.get("derivation", {}).get("ring_track_join")}
+    if joiners:
+        unlibertied = sorted(joiners - set(library["cells"]))
         try:
             library["joiner_blackbox"] = electrical.liberty_less_blackbox(
-                unlibertied, library["verilog"],
+                unlibertied, [*library["verilog"], *_paths(native.get("EXTRA_VERILOG_MODELS"))],
                 Path(tempfile.mkdtemp(prefix="pad-blackbox-")) / "pad-blackbox.v",
-                defines=defines, include_dirs=include_dirs)
-            if library["joiner_blackbox"] is None:
+                defines=defines, include_dirs=include_dirs, header_masters=sorted(joiners))
+            if unlibertied and library["joiner_blackbox"] is None:
                 raise RuntimeError(f"no PDK Verilog model for {', '.join(unlibertied)}")
         except Exception as exc:  # noqa: BLE001 - the joiner is optional; main's plan is the fallback
             reason = f"ring tracks not measured: joiner black box failed: {type(exc).__name__}: {exc}"

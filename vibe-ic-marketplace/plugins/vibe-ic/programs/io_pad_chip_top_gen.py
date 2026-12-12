@@ -2193,14 +2193,14 @@ for index, source in enumerate(json.loads(sources)):
 
 
 def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path], destination: Path,
-                           *, defines=(), include_dirs=()) -> Optional[Path]:
+                           *, defines=(), include_dirs=(), header_masters=()) -> Optional[Path]:
     """Port-only Verilog of the ring masters that no pad Liberty carries.
 
     Synthesis knows a pad master only from its Liberty (LibreLane reads PAD_LIBS as
     black boxes); a master proved from the PDK netlist alone (a supply pad with no
     Liberty view) is otherwise "not part of the design". The ports come from the
-    PDK's own Verilog model, nothing is invented. A master the model does not
-    declare either is left to synthesis, which names it itself. Keep the
+    PDK's own Verilog model. A missing header master triggers the optional
+    joiner fallback even when synthesis has a Liberty view. Keep the
     model like a pad Liberty cell so it survives netlist resynthesis after
     the original instance attributes have been stripped.
     """
@@ -2208,14 +2208,17 @@ def liberty_less_blackbox(masters: Sequence[str], verilog_models: Sequence[Path]
     import sys
 
     masters = sorted(set(masters))
-    if not masters or not verilog_models:
+    if not header_masters and (not masters or not verilog_models):
         return None
     code = """import json, sys
 from pyosys import libyosys as ys
 from librelane.scripts.pyosys import ys_common
-sources, includes, defines, names, out = sys.argv[1:]
+sources, includes, defines, names, required, out = sys.argv[1:]
 design = ys.Design()
 design.add_blackbox_models(json.loads(sources), includes=json.loads(includes), defines=json.loads(defines))
+missing = [name for name in json.loads(required) if design.module("\\\\" + name) is None]
+if missing:
+    sys.exit("no PDK Verilog model for " + ", ".join(missing))
 names = json.loads(names)
 names = [name for name in names if design.module("\\\\" + name) is not None]
 if not names:
@@ -2228,7 +2231,8 @@ ys.Pass.call(design, ["write_verilog", "-selected", "-blackboxes", out])
     run = subprocess.run([sys.executable, "-c", code,
                           json.dumps([str(p) for p in verilog_models]),
                           json.dumps([str(p) for p in include_dirs]),
-                          json.dumps(list(defines)), json.dumps(masters), str(destination)],
+                          json.dumps(list(defines)), json.dumps(masters), json.dumps(header_masters),
+                          str(destination)],
                          capture_output=True, text=True)
     if run.returncode == 3:
         return None
