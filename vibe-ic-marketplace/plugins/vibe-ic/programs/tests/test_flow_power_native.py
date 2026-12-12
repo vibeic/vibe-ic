@@ -49,6 +49,53 @@ def test_emitter_preserves_domain_elements(tmp_path):
     assert "-include_scope" not in text
 
 
+def test_macro_ground_is_a_return_not_a_second_domain(tmp_path):
+    from power_domain_signal_crossing_check import _load_power_model
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    fields = {"power_domains": [
+        {"name": "VSS", "power_net": "VDD", "ground_net": "VSS", "is_power_domain": False},
+        {"name": "CORE", "power_net": "VDD", "ground_net": "VSS", "retention": True},
+        {"name": "IO", "power_net": "VDD_IO", "elements": ["u_io"]}],
+        "isolation_cells": [{"name": "guard", "supply": "VDD"}]}
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"fields": fields}))
+    report = tmp_path / "emit.json"
+    assert emitter.main([str(tmp_path), "--json", str(report)]) == 0
+    result = json.loads(report.read_text())
+    text = (tmp_path / result["upf"]).read_text()
+    assert result["domains"] == text.count("create_power_domain ") == 2
+    assert "PD_VSS" not in text and text.count("create_supply_port VDD_port ") == 1
+    assert "set_retention RET_CORE -domain PD_CORE" in text
+    assert "set_isolation ISO_guard -domain PD_CORE" in text
+    assert "create_power_domain PD_IO -elements {u_io}" in text
+    assert set(_load_power_model(tmp_path)[0]) == {"core", "io"}
+
+
+def test_ground_entry_alone_cannot_supply_a_domain(tmp_path):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"power_domains": [
+        {"name": "VSS", "power_net": "VDD", "ground_net": "VSS", "is_power_domain": False}]}))
+    report = tmp_path / "emit.json"
+    assert emitter.main([str(tmp_path), "--json", str(report)]) == 2
+    assert json.loads(report.read_text())["verdict"] == "NOT_MEASURED"
+    assert not (tmp_path / "phase2/stage2/constraints/chip_top.upf").exists()
+
+
+@pytest.mark.parametrize("binding,strategy", [
+    ({"retention": True}, {}),
+    ({"elements": ["u_io"]}, {}),
+    ({}, {"isolation_cells": [{"domain": "VSS"}]}),
+    ({}, {"level_shifters": [{"from": "VSS"}]}),
+])
+def test_ground_binding_cannot_own_a_strategy(binding, strategy):
+    fields = {"power_domains": [{"name": "CORE", "power_net": "VDD"},
+                                {"name": "VSS", "is_power_domain": False, **binding}], **strategy}
+    with pytest.raises(ValueError, match="ground binding"):
+        emitter.render_upf(fields, "core", "L21")
+
+
 def test_undeclared_top_uses_existing_emitter_default(tmp_path):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)

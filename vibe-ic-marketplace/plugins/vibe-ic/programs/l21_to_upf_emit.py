@@ -31,9 +31,20 @@ def _l21(project: Path):
     return (l_doc_fields(document), str(path.relative_to(project))) if document else (None, None)
 
 
+def _power_domains(fields):
+    # Macro ground bindings also carry the primary power_net for the PDN consumer.
+    return [d for d in (fields.get("power_domains") or [])
+            if isinstance(d, dict) and d.get("name") and d.get("is_power_domain") is not False]
+
+
 def render_upf(fields: dict, top: str, source_rel: str) -> str:
-    domains = [d for d in (fields.get("power_domains") or [])
-               if isinstance(d, dict) and d.get("name")]
+    domains = _power_domains(fields)
+    if not domains:
+        raise ValueError("No named power domain in L21")
+    rails = [d for d in fields["power_domains"] if isinstance(d, dict) and d.get("is_power_domain") is False]
+    if any(d.get("elements") or d.get("retention") for d in rails):
+        raise ValueError("A ground binding cannot own domain elements or retention")
+    rail_names = [d["name"] for d in rails if d.get("name")]
     lines = [
         "# IEEE-1801 UPF — rendered from L21_POWER_INTENT by",
         "# l21_to_upf_emit. Emission alone does not verify power behavior.",
@@ -85,9 +96,9 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
     for iso in (fields.get("isolation_cells") or []):
         if not isinstance(iso, dict):
             continue
-        dom = iso.get("domain") or (domains[0]["name"] if domains else None)
-        if not dom:
-            continue
+        dom = iso.get("domain") or domains[0]["name"]
+        if dom in rail_names:
+            raise ValueError(f"Isolation targets ground binding {dom}")
         lines.append(
             f"set_isolation ISO_{iso.get('name', dom)} -domain PD_{dom} "
             f"-isolation_power_net "
@@ -97,10 +108,9 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
     for ls in (fields.get("level_shifters") or []):
         if not isinstance(ls, dict):
             continue
-        dom = ls.get("domain") or ls.get("from") \
-            or (domains[0]["name"] if domains else None)
-        if not dom:
-            continue
+        dom = ls.get("domain") or ls.get("from") or domains[0]["name"]
+        if dom in rail_names:
+            raise ValueError(f"Level shifting targets ground binding {dom}")
         lines.append(
             f"set_level_shifter LS_{ls.get('name', dom)} "
             f"-domain PD_{dom} -applies_to both -rule both")
@@ -161,7 +171,7 @@ def main(argv=None) -> int:
         "program": "l21_to_upf_emit", "version": "1.0.0",
         "verdict": "PASS" if rc == 0 else "FAIL",
         "upf": str(upf_path.relative_to(project)),
-        "domains": len(fields.get("power_domains") or []),
+        "domains": len(_power_domains(fields)),
         "self_check": "upf_syntax_check rc=%d" % rc,
         "note": "UPF emission only; power behavior requires native simulation and implementation analysis.",
     }
