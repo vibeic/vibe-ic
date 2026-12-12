@@ -90,6 +90,9 @@ class FinishingXOR(Step):
         if "vibeic__finishing_xor__defect__count" not in metrics:
             raise StepError(f"{self.id}: NOT_MEASURED -- the XOR printed no "
                             "defect count; see its log")
+        if (metrics["vibeic__finishing_xor__defect__count"] == 0
+                and not metrics.get("vibeic__finishing_xor__design_pair__count")):
+            raise StepError(f"{self.id}: NOT_MEASURED -- the XOR checked no design layer pairs")
         return {}, metrics
 
 
