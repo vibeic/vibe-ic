@@ -138,6 +138,7 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
     cell_libraries = {cell.args[0].strip('"'): cell for library in libraries
                       for cell in library.children if cell.id == "cell"}
     high_voltages = {}
+    signal_nets = set()
     for pins in terminals.values():
         master = next(iter(pins.values()))[0]
         library = cell_libraries.get(master)
@@ -147,6 +148,7 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
         for name, (_, role, net) in pins.items():
             if role in ("POWER", "GROUND") or not net:
                 continue
+            signal_nets.add(_normal(net))
             group = signal_groups.get(name)
             related = next((child.value.strip().strip('"') for child in group.children
                             if child.id == "related_power_pin" and child.value), None) if group else None
@@ -223,6 +225,8 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
             active.append(line)
             continue
         fields = line.split()
+        # A missing signal terminal can put a connected cell in a PG group.
+        signal_nets.update(map(_normal, fields[1:-1]))
         master, instance = fields[-1], _normal(fields[0][1:])
         pins = terminals.get(instance, {})
         if master not in definitions or not pins or any(role not in ("POWER", "GROUND") for _, role, _ in pins.values()):
@@ -243,9 +247,12 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
     header = next(line.split() for line in active if line.lower().startswith(".subckt"))
     port_nodes = header[2:]
     nodes = {node for line in active if line[0].lower() == "x" for node in line.split()[1:-1]}
+    # Keep the full GLS snapshot and Xchip interface. A header-only port with
+    # no routed terminal or CDL cell connection has no device to bias.
+    unused_ports = {port for port in port_nodes if _normal(port) not in signal_nets}
     circuit = f'.include "{connected}"\n'
     circuit += "".join(f"Vinput{index} {port} 0 DC {signal_voltage(port, bias['nodes'][_normal(port)]):.17g}\n"
-                       for index, port in enumerate(inputs))
+                       for index, port in enumerate(inputs) if port not in unused_ports)
     circuit += "Xchip " + " ".join(port_nodes) + " " + header[1] + "\n"
     for node in sorted(nodes - rail_voltages.keys()):
         value = bias["nodes"].get(_normal(node))

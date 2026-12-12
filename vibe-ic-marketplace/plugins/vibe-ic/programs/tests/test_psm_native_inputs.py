@@ -12,7 +12,7 @@ from librelane.steps import StepException
 
 import dynamic_ir_vectored_emit as dynamic
 import psm_activity_current as current
-from psm_native_capacitance import _snapshot
+from psm_native_capacitance import _snapshot, measure
 from librelane_plugins.librelane_plugin_vibeic import ir_drop
 from librelane_plugins.librelane_plugin_vibeic.native_capacitance import NativeCapacitance
 
@@ -73,6 +73,68 @@ bx !
 ''')
     with pytest.raises(StepException, match='no interval with known external input biases'):
         _snapshot(vcd, 'unit/dut', ['payload[1]'])
+
+
+@pytest.mark.parametrize("connection", ["unused", "connected", "terminal", "cdl", "unknown"])
+def test_capacitance_bias_keeps_connected_inputs_and_full_port_list(tmp_path, connection):
+    lib = tmp_path / "cells.lib"
+    lib.write_text("library (cells) {\n nom_temperature : 25;\n nom_voltage : 1.5;\n}\n")
+    (tmp_path / "ports.tsv").write_text("".join(f"d[{i}]\tINPUT\tSIGNAL\n" for i in range(3)))
+    (tmp_path / "terminals.tsv").write_text(
+        "u\tgate\tA\tSIGNAL\td[1]\nu\tgate\tB\tSIGNAL\td[2]\nu\tgate\tVP\tPOWER\tVDD\n"
+        + ("v\tload\tA\tSIGNAL\td[0]\n" if connection in ("connected", "terminal") else ""))
+    (tmp_path / "routed.cdl").write_text(
+        ".SUBCKT top d[0] d[1] d[2] VDD\nXu d[1] d[2] VDD gate\n"
+        + ("Xv d[0] load\n" if connection in ("connected", "cdl") else "") + ".ENDS top\n")
+    vcd = tmp_path / "input.vcd"
+    bits = "10x" if connection == "unknown" else "101"
+    vcd.write_text("$timescale 1ps $end\n$scope module dut $end\n$var wire 3 ! d [2:0] $end\n"
+                   f"$upscope $end\n$enddefinitions $end\n#0\nb{bits} !\n#10\n")
+
+    class DeckReady(Exception):
+        pass
+
+    def inspect(cmd, *, log_to):
+        deck = Path(cmd[-1]).read_text().splitlines()
+        assert [s for s in deck if s.startswith("Vinput")] == ["Vinput1 d[1] 0 DC 0", "Vinput2 d[2] 0 DC 1.5"]
+        assert "Xchip d[0] d[1] d[2] VDD top" in deck
+        raise DeckReady
+
+    config = {"VDD_PIN": "VP", "VDD_NETS": ["VDD"], "PDK_ROOT": tmp_path, "PDK": "test"}
+    error = "no interval with known" if connection == "unknown" else r"no signal supply voltage for d\[0\]"
+    with pytest.raises(DeckReady if connection == "unused" else StepException,
+                       match=None if connection == "unused" else error):
+        measure(tmp_path, config, {"vcd": vcd, "scope": "dut"}, 10, [], [lib], inspect)
+
+
+@pytest.mark.parametrize("bit", ["1", "0"])
+def test_routed_input_bias_survives_a_missing_signal_terminal(tmp_path, bit):
+    lib = tmp_path / "cells.lib"
+    lib.write_text("library (cells) {\n nom_temperature : 25;\n nom_voltage : 1.5;\n}\n")
+    cell = tmp_path / "load.spice"
+    cell.write_text(".SUBCKT load A VP VG\n.ENDS load\n")
+    # The signal terminal alone is missing, so the cell enters a PG group.
+    (tmp_path / "terminals.tsv").write_text("v\tload\tVP\tPOWER\tVDD\nv\tload\tVG\tGROUND\tVSS\n")
+    (tmp_path / "ports.tsv").write_text("d[0]\tINPUT\tSIGNAL\n")
+    (tmp_path / "routed.cdl").write_text(
+        ".SUBCKT top d[0] VDD VSS\nXv\n+ \\d\\[0\\] VDD VSS load\n.ENDS top\n")
+    vcd = tmp_path / "input.vcd"
+    vcd.write_text("$timescale 1ps $end\n$scope module dut $end\n$var wire 2 ! d [1:0] $end\n"
+                   f"$upscope $end\n$enddefinitions $end\n#0\nb0{bit} !\n#10\n")
+
+    class DeckReady(Exception):
+        pass
+
+    def inspect(cmd, *, log_to):
+        deck = Path(cmd[-1]).read_text().splitlines()
+        assert "Vinput0 d[0] 0 DC 0" in deck
+        assert "Xchip d[0] VDD VSS top" in deck
+        raise DeckReady
+
+    config = {"VDD_PIN": "VP", "VDD_NETS": ["VDD"], "PDK_ROOT": tmp_path, "PDK": "test"}
+    with pytest.raises(StepException if bit == "1" else DeckReady,
+                       match=r"no signal supply voltage for d\[0\]" if bit == "1" else None):
+        measure(tmp_path, config, {"vcd": vcd, "scope": "dut"}, 10, [cell], [lib], inspect)
 
 
 def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=False, windowed=True):
