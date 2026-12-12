@@ -623,6 +623,27 @@ def test_native_report_resume_requires_the_producer_output_for_pass(tmp_path, co
     assert report["steps"][0]["status"] == status
 
 
+@pytest.mark.parametrize("saved_result,expected", [
+    ("truncated", "NOT_MEASURED"), ("not-an-object", "NOT_MEASURED"),
+    ("missing", "NOT_MEASURED"), ("pass", "PASS"), ("fail", "FAIL"),
+])
+def test_report_resume_handles_unreadable_producer_verdict(tmp_path, saved_result, expected):
+    producer = command_row("analog_characterized_views", code=int(saved_result == "fail"))
+    reader = command_row("macro_logical_and_timing_views")
+    reader.update(tool={"kind": "native_report", "from": producer["name"]}, checks=[])
+    rows = [producer, reader]
+    execute(tmp_path, rows, to_name=producer["name"])
+    producer_result = tmp_path / "steps" / producer["name"] / "result.json"
+    if saved_result == "truncated":
+        producer_result.write_text('{"status": "PASS",')
+    elif saved_result == "not-an-object":
+        producer_result.write_text('[]')
+    elif saved_result == "missing":
+        producer_result.unlink()
+    report = execute(tmp_path, rows, from_name=reader["name"])
+    assert report["steps"][0]["status"] == expected
+
+
 @pytest.mark.parametrize("errors", [0, 1])
 def test_later_producer_report_is_read_before_its_aggregate(tmp_path, errors):
     reader = command_row("reader")

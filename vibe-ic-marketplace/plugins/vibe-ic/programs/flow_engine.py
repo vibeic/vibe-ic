@@ -1913,8 +1913,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             # Clock planning precedes CTS. A bounded window ending before CTS
             # has no clock tree of its own, even if a previous run left one.
             return {}
-        item = read_json(step_root / tool["from"] / "result.json")
-        if diagnostic and tool["from"] in results:
+        item = retained_step_result(step_root / tool["from"] / "result.json")
+        if item and diagnostic and tool["from"] in results:
             return {**item, "status": item["native_result"]["status"]}
         return item
 
