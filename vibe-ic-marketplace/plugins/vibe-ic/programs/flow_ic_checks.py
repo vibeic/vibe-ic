@@ -495,7 +495,7 @@ class GlitchNoise(Step):
             from glitch_shards import GlitchShards
             shards = GlitchShards(shard_directory)
         if shards is not None and (complete_missing or shards.prepared.is_file()):
-            prepared = shards.load()
+            prepared = shards.load_for_merge()
         else:
             prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
             if shards is not None:

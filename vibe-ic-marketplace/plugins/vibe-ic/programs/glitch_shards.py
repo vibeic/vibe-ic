@@ -59,6 +59,15 @@ class GlitchShards:
 
     def save(self, data):
         self.root.mkdir(parents=True, exist_ok=True)
+        # The coordinator needs the original cell decks, including any generated
+        # pad CDL, after the preparation workspace goes away. Range packs use views.
+        if data.get("spice_available"):
+            sources = data["settings"]["cell_sources"]
+            try:
+                data = dict(data, cell_spice={path: Path(path).read_bytes() for path in sources})
+            except OSError:
+                # Leave an unavailable input to the existing native missing-view path.
+                pass
 
         def write(stream):
             with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1) as compressed:
@@ -77,6 +86,20 @@ class GlitchShards:
         finally:
             if enabled:
                 gc.enable()
+
+    def load_for_merge(self):
+        prepared = self.load()
+        if "cell_spice" in prepared:
+            import vibeic_temp
+
+            folder = Path(vibeic_temp.mkdtemp(prefix="glitch-cells-"))
+            sources = prepared["settings"]["cell_sources"]
+            saved = prepared.pop("cell_spice")
+            for i, source in enumerate(sources):
+                path = folder / f"{i}.spice"
+                path.write_bytes(saved[source])
+                sources[i] = str(path)
+        return prepared
 
     def pack(self, output, corners):
         prepared = self.load()
