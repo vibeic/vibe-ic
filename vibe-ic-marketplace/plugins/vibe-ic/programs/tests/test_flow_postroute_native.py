@@ -479,6 +479,11 @@ def test_closing_design_rule_pass_reopens_only_the_nets_it_edits():
               / "librelane_plugins/librelane_plugin_vibeic/postroute_sizing.tcl").read_text()
     rules = script.index("if {!$rules_only} {")
     assert script.index("log_cmd repair_design") < rules < script.index("log_cmd repair_timing")
+    setup = script.index("if {!$rules_only || [worst_slack -max] < 0} {")
+    hold = script.index("if {!$rules_only || [worst_slack -min] < 0} {")
+    assert rules < script.index("log_cmd repair_timing {*}$power_args") < setup
+    assert setup < script.index("log_cmd repair_timing {*}$setup_args") < hold
+    assert hold < script.index("log_cmd repair_timing {*}$hold_args") < script.index("set changed")
     scoped = script.index("if {$changed && $rules_only} {")
     full = script.index("if {$changed && !$rules_only} {")
     assert "vic_scoped_unroute $before_sizing" in script[scoped:full]
