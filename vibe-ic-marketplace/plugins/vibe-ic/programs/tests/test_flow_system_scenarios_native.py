@@ -12,6 +12,10 @@ import flow_native_adapters as adapters
 @pytest.mark.parametrize("code,output,expected", [
     (0, "ORACLE_TB_DONE pass=4/4", "PASS"),
     (0, "ORACLE_TB_DONE pass=3/4", "FAIL"),
+    (0, "ORACLE_TB_DONE pass=3/4\nORACLE_TB_DONE pass=4/4", "FAIL"),
+    (0, "ORACLE_TB_DONE pass=4/4\nORACLE_TB_DONE pass=4/4", "NOT_MEASURED"),
+    (0, "ORACLE_TB_DONE pass=4/4 truncated", "NOT_MEASURED"),
+    (0, "ORACLE_TB_DONE pass=0/0", "NOT_MEASURED"),
     (0, "Simulation finished", "NOT_MEASURED"),
     (1, "ERROR invalid transaction", "FAIL"),
     (None, "", "NOT_MEASURED"),
@@ -43,8 +47,8 @@ def test_system_row_runs_native_icarus(tmp_path, monkeypatch, code, output, expe
     assert calls[0][0] == "iverilog"
     measured = engine.measure(row["checks"], native.metrics, {}, {"requires_system_scenarios": True})
     assert engine.evaluate(native, measured) == expected
-    if "ORACLE_TB_DONE" in output:
-        failures = 0 if "4/4" in output else 1
+    if "ORACLE_TB_DONE" in output and expected != "NOT_MEASURED":
+        failures = int(expected == "FAIL")
         assert native.metrics["blocking_system_scenario_failures"] == failures
         assert native.metrics["boot_workload_protocol_errors"] == failures
     else:
