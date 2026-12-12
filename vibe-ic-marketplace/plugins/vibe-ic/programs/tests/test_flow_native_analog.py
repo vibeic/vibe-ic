@@ -332,6 +332,98 @@ def test_declared_pvt_checks_use_the_current_native_corners(tmp_path, case, valu
     assert all(check["report"] == str(native_report) for check in checks)
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("complete", "PASS"), ("old_file", "PASS"), ("low_enob", "FAIL"),
+    ("absent", "NOT_MEASURED"), ("empty", "NOT_MEASURED"), ("short", "NOT_MEASURED"),
+    ("duplicate", "NOT_MEASURED"), ("unmeasured", "NOT_MEASURED"), ("damaged", "NOT_MEASURED"),
+    ("not_run", "NOT_MEASURED"), ("post", "NOT_MEASURED"),
+    ("native_fail", "FAIL"), ("missing_grade", "NOT_MEASURED"),
+])
+def test_incremental_pvt_reads_only_the_executed_pre_layout_series(tmp_path, case, expected):
+    import flow_engine as engine
+
+    project = project_at(tmp_path, [{"name": "ENOB", "unit": "bit", "min": 10}])
+    old = project / "phase3/analog/unit/corner_results.json"
+    old.parent.mkdir(parents=True)
+    old.write_text("{" if case == "old_file" else json.dumps({"corners": [
+        {"name": "stale", "simulator_run": True, "enob": 11}]}))
+    rows = [dict(process=p, temperature_c=27, status="PASS", measurements={"enob": 11},
+                 measured_outputs=["enob"]) for p in ("tt", "ss")]
+    if case == "low_enob":
+        rows[1]["measurements"]["enob"] = 9
+    elif case == "short":
+        rows.pop()
+    elif case == "duplicate":
+        rows[1] = rows[0]
+    elif case == "empty":
+        rows.clear()
+    elif case == "unmeasured":
+        rows[0]["measured_outputs"] = []
+    elif case == "damaged":
+        rows[0]["measurements"] = None
+    report = str(tmp_path / "analog_results.json")
+    data = dict(native_step="A08", kind="incremental_capture", native_executed=case != "not_run",
+                native_report=report, stage="POST" if case == "post" else "PRE", total_corners=2)
+    if case != "absent":
+        data["contexts"] = rows
+    if case in ("native_fail", "missing_grade"):
+        data["spec_results"] = [dict(process="tt", temperature_c=27, name="enob", status="PASS", value=11)]
+        if case == "native_fail":
+            rows[1].update(status="FAIL", measured_outputs=[], measurements={})
+            data["spec_results"].append(dict(process="ss", temperature_c=27, name="enob", status="FAIL", value=None))
+    steps = {s["name"]: s["checks"] for s in engine.read_json(engine.TABLE)["steps"]}
+    checks = engine.measure(steps["analog_pre_layout_pvt_and_operating_range"], {"unit": data},
+                            {}, {"has_analog": True}, project)
+    assert engine.evaluate(engine.ToolResult(True, 0), checks) == expected
+    assert all(c["report"] == report for c in checks)
+    if case in ("native_fail", "missing_grade"):
+        assert [c["status"] for c in checks] == ["PASS", expected]
+        assert checks[1]["value"] is None
+    if case == "complete":
+        for step in ("analog_post_layout_performance", "analog_pre_layout_nominal_performance"):
+            other = engine.measure(steps[step], {"unit": data}, {},
+                                   {"analog_physical": True, "has_analog": True}, project)
+            assert next(c for c in other if c["metric"] == "unit.ENOB")["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("unit,values,expected,value", [
+    ("V", [1], "PASS", 1), ("mV", [1000], "PASS", 1000),
+    ("mV", [1300, 1000], "FAIL", 1300), ("V", [1, 1.3], "FAIL", 1.3),
+    ("V", [1, .7], "FAIL", .7),
+    ("V", [], "NOT_MEASURED", None), ("mV", [], "NOT_MEASURED", None),
+])
+def test_incremental_pvt_uses_the_violating_reference_observation(tmp_path, unit, values, expected, value):
+    import analog_native_sim as sim
+    import flow_engine as engine
+
+    scale = 1000 if unit == "mV" else 1
+    spec = {"name": "Vref", "unit": unit, "min": .8 * scale, "max": 1.2 * scale}
+    project = project_at(tmp_path, [spec])
+    source = project / "spec.json"
+    source.write_text(json.dumps({"specs": [spec]}))
+    bindings = {"measurements": {"vref": {"analysis": "OP", "unit": unit}}}
+    refs = [sim.attributed_study_measurements(source, bindings, {"vref": v})[0] for v in values]
+    key = "Vref" if not values and unit == "V" else "vref"
+    first = values[0] if values else scale
+    status = "FAIL" if any(r["violation"] for r in refs) else "PASS"
+    point = dict(process="ff", temperature_c=125)
+    row = dict(**point, status=status, measurements={key: first}, measured_outputs=[key],
+               reference_observations=refs)
+    if values and values[-1] < spec["min"]:  # The low reference was measured before an interruption.
+        row.update(measurements={}, measured_outputs=[], reference_gaps=[{"phase_index": 2}])
+        first = None
+    data = dict(native_step="A08", native_executed=True, stage="PRE", kind="incremental_capture",
+                total_corners=9, contexts=[row], spec_results=[dict(**point, name="vref", status=status, value=first)])
+    step = next(s for s in engine.read_json(engine.TABLE)["steps"]
+                if s["name"] == "analog_pre_layout_pvt_and_operating_range")
+    measured, missing = engine.measure(step["checks"], {"unit": data}, {}, {"has_analog": True}, project)
+    assert (measured["status"], measured["value"]) == (expected, value)
+    assert measured["native_unit"] == (unit if values else None)
+    assert missing["status"] == "NOT_MEASURED"
+    assert engine.evaluate(engine.ToolResult(True, 0), [measured, missing]) == (
+        "FAIL" if expected == "FAIL" else "NOT_MEASURED")
+
+
 @pytest.mark.parametrize("voltage,expected", [(1.2, "PASS"), (1.4, "FAIL")])
 def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, voltage, expected):
     if not shutil.which("ngspice"):

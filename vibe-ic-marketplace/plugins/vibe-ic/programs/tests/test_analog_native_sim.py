@@ -1283,6 +1283,7 @@ def test_a08_incremental_pvt_uses_real_series_driver_and_requires_both_source_ou
         return {'returncode': 1 if state == 'FAIL' or fault == 'native_rc' else 0}
     result = sim.run_step('A08', project, {'name': 'stage'}, options, run)
     assert result['status'] == expected
+    assert result['metrics']['kind'] == 'incremental_capture'
     assert 'native-series-directory' in result['outputs']
     assert 'actual-native' in result['native_inputs']
 

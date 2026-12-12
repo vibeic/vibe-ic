@@ -271,15 +271,15 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                 or reports is not None and report.resolve() not in reports and alternate.resolve() in reports):
             report = alternate
         current = (metrics or {}).get(name)
-        declared_pvt = (analysis != "POST_LAYOUT" and isinstance(current, dict)
-                        and current.get("native_step") == "A08"
-                        and current.get("kind") == "declared_testbench")
+        pvt_kind = (current.get("kind") if analysis != "POST_LAYOUT" and isinstance(current, dict)
+                    and current.get("native_step") == "A08" else None)
+        current_sweep = pvt_kind in ("declared_testbench", "incremental_capture")
         if analysis == "POST_LAYOUT":
             report = project / "steps/analog_post_layout_performance/result.json"
             measured = {}
             if not isinstance(current, dict) or current.get("native_step") != "A14":
                 current = None
-        elif declared_pvt:
+        elif current_sweep:
             measured = {}
         elif reports is None:
             measured = _read(report, {}) or {}
@@ -295,14 +295,50 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                         "executed": current.get("native_executed") is True and current.get("native_step") == "A05"}]
             measured = {}
             report = Path(current.get("native_report") or report)
-        elif declared_pvt:
+        elif current_sweep:
             report = Path(current.get("native_report") or report)
-            rows = current.get("corners")
-            corners = [{**row, "simulator_run": (
-                current.get("native_executed") is True and row.get("status") in ("PASS", "FAIL")
-                and isinstance(row.get("execution"), dict) and row["execution"].get("returncode") == 0)}
-                for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-            if (not corners or len(corners) != current.get("total_corners")
+            incremental = pvt_kind == "incremental_capture"
+            rows = current.get("contexts" if incremental else "corners")
+            results = current.get("spec_results")
+            corners = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                ran = current.get("native_executed") is True and row.get("status") in ("PASS", "FAIL")
+                if not incremental:
+                    execution = row.get("execution")
+                    corners.append({**row, "simulator_run": ran and isinstance(execution, dict)
+                                    and execution.get("returncode") == 0})
+                    continue
+                process, temp = row.get("process"), row.get("temperature_c")
+                if (analysis not in (None, "prelayout_performance") or current.get("stage") != "PRE"
+                        or not isinstance(process, str) or not process.strip() or not _number(temp)):
+                    continue
+                outputs, values = row.get("measured_outputs"), row.get("measurements")
+                grades = {s["name"]: s.get("status") for s in results if isinstance(s, dict)
+                          and s.get("name") in ("enob", "vref") and s.get("process") == process
+                          and s.get("temperature_c") == temp} if isinstance(results, list) else {}
+                numbers, units = {}, {}
+                if isinstance(outputs, list) and isinstance(values, dict):
+                    numbers = {k: values[k] for k in ("enob", "vref") if k in outputs and _number(values.get(k))
+                               and ("spec_results" not in current or grades.get(k) in ("PASS", "OBSERVED", "FAIL"))}
+                # The summary carries only the first reference. Use the actual
+                # violating observation even if the series did not finish.
+                refs = row.get("reference_observations")
+                refs = refs if isinstance(refs, list) else []
+                ref = next((r for r in refs if isinstance(r, dict) and r.get("violation") is True), None)
+                first = numbers.pop("vref", None)
+                if (not ref and first is not None and refs and isinstance(refs[0], dict)
+                        and refs[0].get("value") == first and not row.get("reference_gaps")
+                        and grades.get("vref") != "FAIL"):
+                    ref = refs[0]
+                if (isinstance(ref, dict) and ref.get("name") == "vref" and ref.get("status") == "PASS"
+                        and isinstance(ref.get("unit"), str) and ref["unit"].strip()):
+                    numbers["vref"], units["vref"] = ref.get("value"), ref["unit"]
+                corners.append({"name": f"{process}@{temp:g}", "simulator_run": ran, "measurements": numbers,
+                                "units": units, "grades": grades})
+            if (not corners or (incremental and type(current.get("total_corners")) is not int)
+                    or len(corners) != current.get("total_corners")
                     or len({row.get("name") for row in corners if row.get("name")}) != len(corners)):
                 corners.append({})  # The available corners still report individual violations.
         elif isinstance(current, dict) and current.get("native_step") != "A08":
@@ -453,7 +489,9 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                     elif _number(value):
                         reason = "corner has no executed SPICE result; derived numbers are not measurements"
                         value = None
-                    if ungraded:
+                    if pvt_kind == "incremental_capture" and executed and corner["grades"].get(key) == "FAIL":
+                        status, reason = "FAIL", "native incremental measurement failed the source specification"
+                    elif ungraded:
                         status, reason = "OBSERVED", ungraded
                     checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
                                    "value": value if _number(value) else None, "limit": limit,
