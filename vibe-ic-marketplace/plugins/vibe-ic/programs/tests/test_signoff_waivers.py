@@ -144,6 +144,29 @@ def native_project(project, extra_finding=False):
     return approved
 
 
+@pytest.mark.parametrize('missing', ['category', 'cell'])
+def test_unassigned_marker_stays_unwaived_before_an_approved_match(tmp_path, missing):
+    from copy import deepcopy
+    from xml.etree import ElementTree
+
+    approved = native_project(tmp_path)
+    waiver.write_json(tmp_path / 'input/waiver_register.json', {'waivers': [approved]})
+    report = tmp_path / 'steps/final_physical_verification/klayout_drc/reports/drc.klayout.lyrdb'
+    tree = ElementTree.parse(report)
+    items = tree.find('items')
+    items.append(deepcopy(items[0]))
+    items[0].remove(items[0].find(missing))
+    tree.write(report)
+
+    _, matches = waiver.aggregate(tmp_path, {})
+    unassigned, intact = matches['findings']
+    assert matches['unwaived_findings'] == matches['waived_findings'] == 1
+    assert unassigned['location_hash'] is None and unassigned['waiver'] is None
+    assert unassigned['rule'] == (None if missing == 'category' else 'metal.1')
+    assert unassigned['cell'] == (None if missing == 'cell' else 'unit')
+    assert intact['waiver'] == approved
+
+
 @pytest.mark.parametrize('change,expected', [('clean', 'PASS'), ('approved', 'PASS_WITH_WAIVERS'),
     ('mixed', 'FAIL'), ('missing_approval', 'FAIL'), ('location', 'FAIL'), ('deck', 'FAIL'), ('lvs', 'FAIL')])
 def test_step_89_keeps_native_failure_and_waives_only_complete_drc(tmp_path, change, expected):
