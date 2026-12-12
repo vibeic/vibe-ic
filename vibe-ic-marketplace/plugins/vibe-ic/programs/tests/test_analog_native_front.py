@@ -414,6 +414,21 @@ def test_a05_requires_completed_native_op_vector_output(tmp_path, text, expected
     assert result['status'] == expected, result
 
 
+@pytest.mark.parametrize("include_dut, expected", [(True, "PASS"), (False, "FAIL")])
+def test_a05_dedicated_op_deck_does_not_need_a_transient_testbench(tmp_path, include_dut, expected):
+    project, declared, transient = _op_project(tmp_path)
+    transient.unlink()
+    custom = _put(project, 'input/custom_op.sp',
+                  ('* dedicated OP stimulus\n'
+                   '.include ../phase3/analog/cell_alpha/cell_alpha.sp\n' if include_dut else
+                   '* dedicated OP stimulus\n') +
+                  'v_supply supply 0 1.2\nxdut supply out cell_alpha\n.op\n.end\n')
+    result = front.run_step('A05', project, declared,
+        {'config': {'blocks': {'cell_alpha': {'op_deck': str(custom)}}}},
+        Commands(native=OP_LOG, mock_checks=True))
+    assert result['status'] == expected, result
+
+
 def test_a05_custom_op_deck_does_not_adopt_another_testbenchs_methods(tmp_path):
     project, declared, testbench = _op_project(tmp_path)
     declared['spec'] = {'specs': [{'name': 'Vout', 'target': 1.2, 'unit': 'V'}]}
