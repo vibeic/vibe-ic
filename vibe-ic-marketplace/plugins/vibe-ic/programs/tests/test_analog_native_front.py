@@ -399,6 +399,17 @@ def test_a05_delivered_reference_method_preserves_transient_testbench(tmp_path):
     assert '\ntran ' not in deck and testbench.read_bytes() == before
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("OP_VECTORS_BEGIN\nv(out) = 1.2\n", "NOT_MEASURED"),
+    ("OP_VECTORS_BEGIN\nv(out) = 1.2\nOP_VECTORS_END\n", "PASS"),
+    ("OP_VECTORS_BEGIN\nv(out) = nan\nOP_VECTORS_END\n", "FAIL"),
+])
+def test_a05_requires_completed_native_op_vector_output(tmp_path, text, expected):
+    project, declared, _ = _op_project(tmp_path)
+    result = front.run_step('A05', project, declared, {}, Commands(native=text, mock_checks=True))
+    assert result['status'] == expected, result
+
+
 def test_a05_custom_op_deck_does_not_adopt_another_testbenchs_methods(tmp_path):
     project, declared, testbench = _op_project(tmp_path)
     declared['spec'] = {'specs': [{'name': 'Vout', 'target': 1.2, 'unit': 'V'}]}
