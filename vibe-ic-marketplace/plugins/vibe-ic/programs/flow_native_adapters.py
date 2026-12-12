@@ -1879,6 +1879,12 @@ def physical_declarations(project, directory, tool, commands, route):
         "Supplied operator template and declarations evaluated; unanswered declarations do not require manual answers.")
     if recommendation is not None:
         result["tool_seconds"] += recommendation.get("tool_seconds", 0)
+    if template and selected_slot and result["exit_code"] == 0:
+        # A slot file on disk can be left over from an earlier template scan.
+        shipped = ingest_result.get("slots_shipped")
+        if not isinstance(shipped, list) or str(selected_slot).strip() not in shipped:
+            return {**result, "ran": False, "exit_code": None,
+                    "detail": f"The current operator template did not supply slot {selected_slot!r}."}
     return result
 
 

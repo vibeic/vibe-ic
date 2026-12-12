@@ -124,6 +124,29 @@ def test_declared_missing_operator_template_is_not_measured(tmp_path):
     assert 'template' in result['detail'].lower()
 
 
+@pytest.mark.parametrize('replacement, shipped', [
+    ('{}', []), ('{"DIE_AREA":', []),
+    ('{"name":"other","DIE_AREA":[0,0,600,700]}', ['other']),
+])
+def test_selected_slot_must_come_from_the_current_template(tmp_path, replacement, shipped):
+    answers = tmp_path / 'input/step_0_5ic_answers.json'
+    answers.parent.mkdir()
+    answers.write_text(json.dumps({'operator_template': {'path': 'operator', 'slot': 'chosen'}}))
+    source = tmp_path / 'operator/entry.json'
+    source.parent.mkdir()
+    source.write_text(json.dumps({'name': 'chosen', 'DIE_AREA': [0, 0, 600, 700]}))
+    tool = {'adapter': 'physical_declarations'}
+    route = {'delivery_target': 'shippable_gds'}
+    first = adapters.execute(tmp_path, tmp_path / 'first', tool, route)
+    assert engine.evaluate(engine.ToolResult(**first), []) == 'PASS'
+    source.write_text(replacement)
+    current = adapters.execute(tmp_path, tmp_path / 'second', tool, route)
+    record = engine.read_json(tmp_path / 'reports/phase1/submission_template.json')['ingest']
+    assert record['declared_slot'] == 'chosen' and record['slots_shipped'] == shipped
+    assert engine.evaluate(engine.ToolResult(**current), []) == 'NOT_MEASURED', current
+    assert 'chosen' in current['detail']
+
+
 def test_document_bought_slot_conflicts_with_hard_ip(tmp_path):
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
