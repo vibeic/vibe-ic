@@ -332,6 +332,125 @@ def test_declared_pvt_checks_use_the_current_native_corners(tmp_path, case, valu
     assert all(check["report"] == str(native_report) for check in checks)
 
 
+def _incremental_checks(project, data, step="analog_pre_layout_pvt_and_operating_range"):
+    import flow_engine as engine
+
+    checks = next(s["checks"] for s in engine.read_json(engine.TABLE)["steps"] if s["name"] == step)
+    return engine.measure(checks, {"unit": data}, {}, {"has_analog": True, "analog_physical": True}, project)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("complete", "PASS"), ("short", "NOT_MEASURED"), ("duplicate", "NOT_MEASURED"),
+    ("no_outputs", "NOT_MEASURED"), ("empty", "NOT_MEASURED"), ("not_run", "NOT_MEASURED"),
+    ("post", "NOT_MEASURED"), ("low", "FAIL"), ("no_grade", "NOT_MEASURED"),
+    ("no_resolution", "NOT_MEASURED"), ("incomplete", "NOT_MEASURED"),
+    ("failed", "FAIL"), ("failed_no_grade", "FAIL"), ("failed_empty", "FAIL"),
+])
+def test_incremental_pvt_resolution(tmp_path, case, expected):
+    import flow_engine as engine
+
+    project = project_at(tmp_path, [{"name": "ENOB", "min": 10, "unit": "bit"}])
+    old = project / "phase3/analog/unit/corner_results.json"
+    old.parent.mkdir(parents=True)
+    old.write_text("{" if case == "complete" else json.dumps({"corners": [
+        {"name": "old", "simulator_run": True, "enob": 11}]}))
+    points = [dict(process=p, temperature_c=27) for p in ("tt", "ss")]
+    rows = [dict(**p, status="PASS", resolution_status="PASS", measurements={"enob": 11},
+                 measured_outputs=["enob"]) for p in points]
+    data = dict(native_step="A08", kind="incremental_capture", stage="POST" if case == "post" else "PRE",
+                total_corners=2, native_executed=case != "not_run", contexts=rows,
+                spec_results=[dict(**p, name="enob", value=11, status="PASS") for p in points])
+    if case == "short":
+        rows.pop()
+    elif case == "duplicate":
+        rows[1] = rows[0]
+    elif case == "empty":
+        rows.clear()
+    elif case == "no_outputs":
+        rows[1]["measured_outputs"] = []
+    elif case == "low":
+        rows[1]["measurements"]["enob"] = 9
+    elif case == "no_resolution":
+        del rows[1]["resolution_status"]
+    elif case == "incomplete":
+        rows[1]["resolution_status"] = "NOT_MEASURED"
+    if case.startswith("failed"):
+        rows[1].update(status="FAIL", resolution_status="FAIL")
+    if case.endswith("no_grade"):
+        del data["spec_results"]
+    elif case == "failed_empty":
+        data["spec_results"] = []
+    result = _incremental_checks(project, data)
+    assert engine.evaluate(engine.ToolResult(True, 0), result) == expected
+    if case.startswith("failed"):
+        assert result[1]["status"] == "FAIL"
+    if case == "complete":
+        for other in ("analog_pre_layout_nominal_performance", "analog_post_layout_performance"):
+            check = next(r for r in _incremental_checks(project, data, other) if r["metric"] == "unit.ENOB")
+            assert check["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("index", [0, -1], ids=["first", "last"])
+@pytest.mark.parametrize("case,expected", [
+    ("V", "PASS"), ("mV", "PASS"), ("short", "NOT_MEASURED"), ("no_length", "NOT_MEASURED"),
+    ("no_index", "NOT_MEASURED"), ("duplicate", "NOT_MEASURED"), ("unit", "NOT_MEASURED"),
+    ("damaged", "NOT_MEASURED"), ("mixed_case", "NOT_MEASURED"), ("conflict", "FAIL"),
+    ("violation", "FAIL"), ("partial_violation", "FAIL"), ("stale_grade", "FAIL"),
+])
+def test_incremental_pvt_references(tmp_path, index, case, expected):
+    import analog_native_sim as sim
+
+    unit, scale = ("mV", 1000) if case == "mV" else ("V", 1)
+    spec = {"name": "Vref", "unit": unit, "min": .8 * scale, "max": 1.2 * scale}
+    project = project_at(tmp_path, [spec])
+    source = project / "spec.json"
+    source.write_text(json.dumps({"specs": [spec]}))
+    binding = {"measurements": {"vref": {"unit": unit, "analysis": "OP"}}}
+    good, = sim.attributed_study_measurements(source, binding, {"vref": scale})
+    refs = [dict(good, phase_index=i) for i in range(56)]
+    point = dict(process="ff", temperature_c=125)
+    row = dict(**point, status="PASS", reference_observations=refs, reference_gaps=[],
+               measured_outputs=["vref"], measurements={"vref": scale})
+    grades = [dict(**point, name="vref", status="PASS", value=scale)]
+    data = dict(native_step="A08", kind="incremental_capture", stage="PRE", native_executed=True,
+                total_corners=9, series_length=56, contexts=[row], spec_results=grades)
+    if case in ("V", "mV"):
+        refs[index].update(value=.8 * scale, native_value=800, native_unit="mV")
+        if index == 0:
+            row["measurements"]["vref"] = grades[0]["value"] = .8 * scale
+    elif case == "short":
+        refs.pop(index)
+    elif case == "no_length":
+        del data["series_length"]
+    elif case == "no_index":
+        del refs[index]["phase_index"]
+    elif case == "duplicate":
+        refs[index] = refs[1]
+    elif case == "unit":
+        del refs[index]["native_unit"]
+    elif case == "damaged":
+        refs[index] = {"phase_index": refs[index]["phase_index"]}
+    elif case == "mixed_case":
+        row.update(measured_outputs=["Vref"], measurements={"Vref": scale}, reference_observations=[])
+    elif case == "conflict":
+        grades.insert(0 if index == 0 else 1, dict(grades[0], status="FAIL"))
+    elif case == "stale_grade":
+        refs[index].update(value=1.3, native_value=1.3)
+    elif case.endswith("violation"):
+        bad, = sim.attributed_study_measurements(source, binding, {"vref": 1.3})
+        refs[index].update(bad)
+        if case == "partial_violation":
+            refs.pop(1)
+            row.update(measurements={}, measured_outputs=[])
+    measured, missing = _incremental_checks(project, data)
+    assert measured["status"] == expected
+    assert missing["status"] == "NOT_MEASURED"
+    if case in ("V", "mV"):
+        assert (measured["value"], measured["native_unit"]) == (row["measurements"]["vref"], unit)
+    if case.endswith("violation") or case == "stale_grade":
+        assert measured["value"] == 1.3
+
+
 @pytest.mark.parametrize("voltage,expected", [(1.2, "PASS"), (1.4, "FAIL")])
 def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, voltage, expected):
     if not shutil.which("ngspice"):

@@ -382,6 +382,9 @@ def collect(manifest):
         try:
             reference_rows, reference_gaps, phases = [], [], set()
             point_gaps, native_failed = [], False
+            if context.get("reuse_only"):
+                topology = json.loads(Path(inputs["topology"]["path"]).read_text())
+                compared = {}
             score_path = Path(context["score"])
             score = json.loads(score_path.read_text()) if score_path.is_file() else {}
             expected_settings = json.loads(Path(context["settings"]["path"]).read_text())
@@ -408,6 +411,33 @@ def collect(manifest):
                         raise ValueError("native point does not belong to the exact prepared corner/method")
                     if not capture.declared_dut_consumed(views):
                         raise ValueError("corner native input closure lacks the declared DUT")
+                    if context.get("reuse_only"):
+                        # The bench can change in place. Recreate this phase's
+                        # stimulus at the retained output location without running it.
+                        old, new = point["project"] + "/", context["project"] + "/"
+                        deck = Path(views["deck"]["path"])
+                        expected, _, _ = capture.prepare_deck(
+                            Path(inputs["testbench"]["path"]), source_spec, topology, point["settings"],
+                            Path(str(deck.parent).replace(old, new)), netlist=Path(inputs["netlist"]["path"]))
+                        if deck.read_text().replace(old, new) != expected:
+                            raise ValueError("nominal conversion differs from the current stimulus")
+                        # The deck includes the DUT and models by reference. A
+                        # relocated copy can use the same or copied source files.
+                        for role, current in manifest["native_inputs"].items():
+                            if role.startswith("source:include:"):
+                                role = role.removeprefix("source:")
+                                if role not in views:
+                                    role = role.replace(new, old)
+                            elif role not in ("spec", "topology"):
+                                continue
+                            src, dst = Path(views[role]["path"]), Path(current["path"])
+                            if src == dst and src.is_file():
+                                continue
+                            if (src, dst) not in compared:
+                                used, wanted = src.read_bytes(), dst.read_bytes()
+                                compared[src, dst] = used == wanted or used.replace(old.encode(), new.encode()) == wanted
+                            if not compared[src, dst]:
+                                raise ValueError("nominal input differs from the current DUT")
                     inputs.update({prefix + f"point:{phase}:" + role: view for role, view in views.items()})
                     if capture.native_execution_failure(point):
                         failed, native_failed = True, True
