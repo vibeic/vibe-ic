@@ -168,6 +168,76 @@ def test_preparation_requires_routed_state_and_valid_original_mtm(tmp_path):
     assert not output.exists()
 
 
+def test_sdf_written_between_clock_report_and_timing_model(tmp_path):
+    import json
+    import os
+    from time import ctime
+
+    import sdf_gate_sim as native
+
+    step = tmp_path / "steps" / "sta"
+    corner = step / "openroad_stapostpnr" / "nom_tt"
+    corner.mkdir(parents=True)
+    sdf, log, clock = (corner / f for f in ("chip__nom_tt.sdf", "sta.log", "clock.rpt"))
+    state_in = corner.parent / "state_in.json"
+    state = {"nl": "chip.v", "sdf": {"nom_tt": str(sdf)}}
+    (step / "state_out.json").write_text(json.dumps(state))
+    reports = [str(p) for p in (sdf, log, clock, state_in)]
+    result = {"name": "sta", "tool_ran": True, "tool_exit_code": 0, "reports": reports}
+    (step / "result.json").write_text(json.dumps(result))
+    state_in.write_text('{"nl": "chip.v"}')
+    clock.write_text("clk period_min = 17.86 fmax = 55.99\n")
+    report = "%OL_CREATE_REPORT clock.rpt\n" + clock.read_text() + "%OL_END_REPORT\n"
+    write_sdf = "Writing SDF files for all corners…\n"
+    model = "Writing timing models for the nom_tt corner to ./chip__nom_tt.lib…\n"
+    log.write_text(report + write_sdf + model)
+    stamp = int(log.stat().st_mtime)
+    for p, offset in ((state_in, -10), (clock, -1.1), (log, 0.13)):
+        os.utime(p, (stamp + offset,) * 2)
+
+    def prepare(date, modified):
+        source = deck(HOLD).replace("(CELL ", f'(DATE "{ctime(stamp + date)}")\n (CELL ', 1)
+        sdf.write_text(source)
+        os.utime(sdf, (stamp + modified,) * 2)
+        native.prepare_sdf_annotation(sdf, tmp_path / "run" / sdf.name, {}, top="chip",
+            cells={FAMILY + "__dffq_1"}, corner="nom_tt", mtm="MAXIMUM", project=tmp_path, netlist="chip.v")
+
+    prepare(-1.09, -1.05)
+    for incomplete in (report, report + write_sdf, report + model + write_sdf,
+                       report + write_sdf + model.split("./")[0],
+                       report + write_sdf + model.replace("nom_tt", "min_ff", 1)):
+        log.write_text(incomplete)
+        os.utime(log, (stamp + 0.13,) * 2)
+        with pytest.raises(ValueError, match="current corner STA invocation"):
+            prepare(-1.09, -1.05)
+        prepare(0, 0)  # The original log-only interval does not need the earlier bound.
+    log.write_text(report + write_sdf + model)
+    os.utime(log, (stamp + 0.13,) * 2)
+    for damaged, size in ((clock, 1), (state_in, 0)):
+        saved, times = damaged.read_bytes(), damaged.stat()
+        os.truncate(damaged, size)
+        os.utime(damaged, ns=(times.st_atime_ns, times.st_mtime_ns))
+        with pytest.raises(ValueError, match="current corner STA invocation"):
+            prepare(-1.09, -1.05)
+        damaged.write_bytes(saved)
+        os.utime(damaged, ns=(times.st_atime_ns, times.st_mtime_ns))
+    for date, modified in ((-60, -1.05), (-1.09, -60), (60, -1.05), (-1.09, 60)):
+        with pytest.raises(ValueError, match="current corner STA invocation"):
+            prepare(date, modified)
+    for bad in ("{", json.dumps({**result, "reports": []}), json.dumps({**result, "reports": reports[:-1]})):
+        (step / "result.json").write_text(bad)
+        with pytest.raises(ValueError, match="No current producer"):
+            prepare(-1.09, -1.05)
+    (step / "result.json").write_text(json.dumps(result))
+    # A previous run's clock report and deck must not establish a new window.
+    os.utime(clock, (stamp - 61,) * 2)
+    with pytest.raises(ValueError, match="current corner STA invocation"):
+        prepare(-60, -60)
+    clock.rename(corner / "previous.rpt")
+    with pytest.raises(ValueError, match="current corner STA invocation"):
+        prepare(-1.09, -1.05)
+
+
 def test_prepared_deck_requires_actual_bindings_and_object_population(tmp_path):
     from types import SimpleNamespace
     import sdf_gate_sim as native
