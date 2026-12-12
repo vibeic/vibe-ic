@@ -479,7 +479,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                     if match:
                         supply = float(match[1])
                         break
-        rail_spec = pdk_rail_screen(netlist.read_text(), testbench.read_text())
+        rail_spec = pdk_rail_screen(netlist.read_text(), deck.read_text())
         rails = dc_op_rail_excursions(text, supply, values=values,
                                      device_limits=rail_spec['devices'])
         outputs.extend(str(p) for p in (netlist, testbench, provenance) if p.is_file())
