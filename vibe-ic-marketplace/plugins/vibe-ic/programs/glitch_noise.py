@@ -1868,7 +1868,23 @@ def choose_samples(cases, spef, libs, count, ports=None):
     return [(case, reasons[id(case)]) for case in picks]
 
 
-def simulation_records(pending, simulate, workers):
+def _offset_headroom(workers):
+    """Allow for a simultaneous deck per worker at the measured high water mark."""
+    group = Path("/sys/fs/cgroup")
+    try:
+        import resource
+        quota, period = (group / "cpu.max").read_text().split()
+        limit = int((group / "memory.max").read_text())
+        used = int((group / "memory.current").read_text())
+        child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        peak = max(child, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        return (int(quota) >= workers * int(period) > 0 and child > 0 and used > 0
+                and limit - used >= workers * peak * 1024)
+    except (ImportError, OSError, ValueError):
+        return False
+
+
+def simulation_records(pending, simulate, workers, *, share_pool=False):
     """Run each pending case once, in descending bound/margin priority."""
     from collections import deque
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -1877,10 +1893,24 @@ def simulation_records(pending, simulate, workers):
                            key=lambda entry: (entry[1][0]["bound_v"] or math.inf) / entry[1][0]["margin_v"],
                            reverse=True))
     queued = time.monotonic()
+    # Reserve a slot for every outstanding victim, including those still queued.
+    # Only a finished victim at the tail can free another slot for an offset.
+    remaining = len(pending)
+    idle = threading.Semaphore(max(0, workers - remaining))
+
+    def submit_idle(fn):
+        if not idle.acquire(blocking=False):
+            return None
+        if not _offset_headroom(workers):
+            idle.release()
+            return None
+        future = pool.submit(fn)
+        future.add_done_callback(lambda _: idle.release())
+        return future
 
     def one(index, item):
         started = time.monotonic()
-        result = simulate(*item)
+        result = simulate(*item, submit_idle=submit_idle) if share_pool else simulate(*item)
         return index, result, time.monotonic() - started, started - queued
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -1890,6 +1920,9 @@ def simulation_records(pending, simulate, workers):
                 running.add(pool.submit(one, *ordered.popleft()))
             done, running = wait(running, return_when=FIRST_COMPLETED)
             for future in done:
+                remaining -= 1
+                if share_pool and remaining < workers:
+                    idle.release()
                 yield future.result()
 
 
@@ -3752,7 +3785,7 @@ def _legality(case, spef, slews):
     return legal, "OpenSTA arrival windows"
 
 
-def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards):
+def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
     legal, legality = _legality(case, spef, slews)
     keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
@@ -3763,11 +3796,20 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         centres = {net: (lo + hi) / 2 for net, (lo, hi) in found[0].items()}
         samples.append(("window_centres", {net: c - min(centres.values()) for net, c in centres.items()}, timed))
     passes = list(unresolved.get("passes", ()))
+    seen = [{k: round(v, 15) for k, v in o.items()} for _, o, _ in samples]
+    plans = []
     for name, field in (("linear_worst_all", "offsets_all_s"), ("linear_worst_window", "offsets_win_s")):
         offsets = {k: round(v, 15) for k, v in (screen.get(field) or {}).items()}
-        if field not in screen or any(offsets == {k: round(v, 15) for k, v in o.items()} for _, o, _ in samples):
+        if field not in screen or offsets in seen:
             continue
-        result = simulate(offsets, aligned.get("shifts"))
+        seen.append(offsets)
+        plans.append((name, offsets))
+    shifts = aligned.get("shifts")
+    results = None
+    if len(plans) == 2 and simulate_pair is not None and shifts is not None:
+        results = simulate_pair(plans[0][1], plans[1][1], shifts)
+    for i, (name, offsets) in enumerate(plans):
+        result = simulate(offsets, shifts) if results is None else results[i]
         passes += [{**item, "attempt": "window"} for item in result.get("passes", ())]
         samples.append((name, offsets, result))
     record = {"tier": "decision", "guards": {k: v for k, v in guards.items()}, "legality": legality,
@@ -4259,12 +4301,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                                  libs, power, ground, unbounded_run)
             return views[key]
 
-    def simulate(case, context):
+    def simulate(case, context, submit_idle=None):
         number = next(numbers)
         with TemporaryDirectory(prefix=".tier2-", dir=folder) as scratch:
-            return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}")
+            return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}", submit_idle)
 
-    def simulate_deck(case, context, number, deck_dir):
+    def simulate_deck(case, context, number, deck_dir, submit_idle):
         key, spef, libs, slews = context
         began = time.monotonic()
         found = view(key, libs)
@@ -4278,12 +4320,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         execute = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)
         timing = {"spice_views": view_seconds, "deck_generation": 0.0, "ngspice": 0.0, "waveform_read": 0.0}
 
-        def run(argv, cwd):
+        def run(argv, cwd, account=timing):
             began = time.monotonic()
             try:
                 return execute(argv, cwd)
             finally:
-                timing["ngspice"] += time.monotonic() - began
+                account["ngspice"] += time.monotonic() - began
         place_w = deck_dir / "window"
         # The corner's reduced model file keeps the MOS bins ngspice binds to its cells (prepare_candidate_models): the
         # same circuit in every numerics, a fraction of the parse. Where one deck does not complete on it, that case
@@ -4427,10 +4469,27 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                 reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
                                 stage_seconds=timing, stepped=stepped)
         if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
-            result = standard_b_decision(case, aligned, result,
-                                         lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
-                                                                        numerics=precision, model_path=deck_models),
-                                         spef, slews, screen, guards)
+            def final(offsets, shifts):
+                return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
+
+            def pair(first, last, shifts):
+                from functools import partial
+                extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
+                future = submit_idle(partial(replay, deck_dir / "window_all", partial(run, account=extra),
+                                             first, shifts, extra, numerics=precision, model_path=deck_models))
+                if future is None:
+                    return None
+                try:
+                    last_result = final(last, shifts)
+                finally:
+                    # Join even on error before the victim's scratch is removed.
+                    first_result = future.result()
+                    for key, elapsed in extra.items():
+                        timing[key] += elapsed
+                return first_result, last_result
+
+            result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
+                                         simulate_pair=pair if submit_idle else None)
         if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)
@@ -4459,7 +4518,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
     if collect_records is not None:
-        return collect_records(simulation_records(pending, simulate, workers))
+        share = workers > 1 and prepared_views is not None and seconds is None
+        return collect_records(simulation_records(pending, simulate, workers, share_pool=share))
     return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
 
 
