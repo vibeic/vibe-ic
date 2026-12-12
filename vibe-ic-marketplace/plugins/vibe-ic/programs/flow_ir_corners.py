@@ -369,8 +369,9 @@ class TransientIRCorners(TransientIR):
             scaled |= bool(emitted.get("vibeic__ir_dynamic__scaled_static_bound"))
             metrics.update({f"{key}__corner:{corner}": value for key, value in emitted.items()})
         if percentages and not sampled:
-            # Measured only at corners with a gate-level trace (see the per-corner metrics).
-            metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
+            key = ("vibeic__ir_dynamic__drop__worst__pct" if len(percentages) == len(rows)
+                   else "vibeic__ir_dynamic__partial_corner__worst__pct")
+            metrics[key] = max(percentages)
         metrics["vibeic__ir_dynamic__corner__count"] = len(percentages)
         if sampled:
             metrics['vibeic__ir_selected__coverage_complete'] = int(complete)
@@ -413,15 +414,23 @@ class TransientIRCorners(TransientIR):
 def selected_limit_checks(project, *, config=None, metrics=None):
     """A sample can disprove an original upper limit; it cannot prove acceptance."""
     from flow_engine import document_value, measure
-    key = 'ir__drop__dynamic_selected__worst__pct'
     limit = document_value(project, {'kind': 'design_or_pdk', 'metric': 'ir__drop__dynamic__worst__pct'})
     if not isinstance(limit, dict) or limit.get('max') is None:
         return []
-    check = {'metric': key, 'operator': 'within_declared_bounds',
-             'limit': {'max': limit['max'], 'max_exclusive': limit.get('max_exclusive', False)},
-             'reason': 'A solved selected window violates the original full-trace upper limit.'}
-    return [check] if any(row['status'] == 'FAIL' for row in
-                         measure([check], metrics or {}, config or {}, {'always': True})) else []
+    checks = [
+        {'metric': key, 'operator': 'within_declared_bounds',
+         'limit': {'max': limit['max'], 'max_exclusive': limit.get('max_exclusive', False)},
+         'reason': reason}
+        for key, reason in (
+            ('ir__drop__dynamic_selected__worst__pct',
+             'A solved selected window violates the original full-trace upper limit.'),
+            ('vibeic__ir_dynamic__partial_corner__worst__pct',
+             'A measured transient corner violates the original dynamic upper limit.'))
+        if key != 'vibeic__ir_dynamic__partial_corner__worst__pct'
+        or not (metrics or {}).get('vibeic__ir_dynamic__scaled_static_bound')
+    ]
+    return [item for item in measure(checks, metrics or {}, config or {}, {'always': True})
+            if item['status'] == 'FAIL']
 
 
 def execute(project, directory, tool, route, *, state=None, config=None):

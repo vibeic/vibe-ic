@@ -318,3 +318,36 @@ def test_genuine_net_violation_is_not_masked_by_another_scaled_net(tmp_path, mon
     if hasattr(ir, 'selected_limit_checks'):
         checks += ir.selected_limit_checks(tmp_path, config={}, metrics=result['metrics'])
     assert engine.evaluate(engine.ToolResult(**result), engine.measure(checks,result['metrics'],{}, {'always':True})) == expected
+
+
+@pytest.mark.parametrize('drops,expected', [
+    ({'nom_tt': .01}, 'NOT_MEASURED'),
+    ({'nom_tt': .05}, 'FAIL'),
+    ({'nom_tt': .01, 'max_tt': .02}, 'PASS'),
+])
+def test_partial_corner_dynamic_ir_cannot_pass_declared_limit(tmp_path, monkeypatch, drops, expected):
+    import flow_power_basis
+
+    rows = {corner: {'voltage': 1., 'metrics': {
+        'vibeic__ir_dynamic__drop__worst': drops[corner]} if corner in drops else {}}
+        for corner in ('nom_tt', 'max_tt')}
+    monkeypatch.setattr(ir, 'every_corner', lambda *a, **k: rows)
+    monkeypatch.setattr(ir, 'declared_supply_minimum', lambda *a: (None, 'not declared'))
+    monkeypatch.setattr(flow_power_basis, 'corner_libraries', lambda *a: ['one.lib'])
+    step = object.__new__(ir.TransientIRCorners)
+    step.config = {'STA_CORNERS': list(rows), 'DEFAULT_CORNER': 'nom_tt'}
+    step.toolbox = SimpleNamespace(get_lib_voltage=lambda *a: 1.)
+    step.step_dir = str(tmp_path)
+    _, metrics = step.run(object())
+    native = engine.ToolResult(True, 0, metrics, native_steps=[
+        {'name': step.id, 'status': 'PASS', 'ran': True, 'exit_code': 0}])
+    monkeypatch.setattr(engine.NativeChain, 'execute', lambda *a, **k: native)
+    monkeypatch.setattr(ir.Flow, 'factory', SimpleNamespace(get=lambda _: SimpleNamespace(gating_config_vars={})))
+    monkeypatch.setattr(engine, 'document_value', lambda *a, **k: {'max': 3.})
+    result = ir.execute(tmp_path, tmp_path / 'row', {}, {'delivery_target': 'ip_hardmacro'},
+                        state=object(), config={'DESIGN_NAME': 'test'})
+    checks = [{'metric': 'ir__drop__dynamic__worst__pct',
+               'operator': 'within_declared_bounds', 'limit': {'max': 3.}}]
+    checks += ir.selected_limit_checks(tmp_path, config={}, metrics=result['metrics'])
+    measured = engine.measure(checks, result['metrics'], {}, {'always': True})
+    assert engine.evaluate(engine.ToolResult(**result), measured) == expected

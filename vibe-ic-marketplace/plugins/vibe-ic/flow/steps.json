@@ -4362,7 +4362,8 @@
             "tool": {
               "kind": "adapter",
               "adapter": "analog",
-              "step": "candidate_ir_drop"
+              "step": "candidate_ir_drop",
+              "check_readers": ["flow_ir_corners.selected_limit_checks"]
             }
           },
           {
@@ -4405,6 +4406,11 @@
           },
           "operator": "within_declared_bounds",
           "limit": null
+        },
+        {
+          "metric": "partial_corner_dynamic_ir_drop",
+          "native_metrics": ["vibeic__ir_dynamic__partial_corner__worst__pct"],
+          "reason": "Worst result at the corners with transient measurements. Missing corners remain NOT_MEASURED."
         },
         {
           "metric": "selected_window_ir_drop",
