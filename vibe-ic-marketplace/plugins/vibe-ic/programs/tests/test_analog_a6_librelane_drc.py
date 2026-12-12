@@ -61,6 +61,31 @@ def test_graded_rules_include_the_ones_that_did_not_fire(tmp_path):
                                  "violations": {"B.2": 2}}
 
 
+@pytest.mark.parametrize("engine", ["KLayout.DRC", "Magic.DRC"])
+@pytest.mark.parametrize("case,expected", [
+    ("empty", "CLEAN"), ("missing", "NOT_MEASURED"),
+    ("truncated", "NOT_MEASURED"), ("unnamed", "BLOCKING"),
+])
+def test_block_drc_marker_list(tmp_path, monkeypatch, engine, case, expected):
+    project = _project(tmp_path)
+    for step, metric, report in A6.ENGINES:
+        folder = project / step
+        (folder / "reports").mkdir(parents=True)
+        items = [""] if step == engine and case == "unnamed" else []
+        body = _lyrdb(["A.1"], items)
+        if step == engine and case == "missing":
+            body = body.replace("<items></items>", "")
+        if step == engine and case == "truncated":
+            body = body[:-10]
+        (folder / "reports" / report).write_text(body)
+        (folder / "state_out.json").write_text(json.dumps({"metrics": {metric: len(items)}}))
+    monkeypatch.setattr(A6._Arm, "config", lambda *args: {})
+    monkeypatch.setattr(A6._Arm, "run", lambda self, step, *args: project / step)
+    A6.run(project, "blk", IMAGE)
+    result = json.loads((project / "phase3/analog/blk/a6_librelane_drc.json").read_text())
+    assert result["result"] == expected
+
+
 def test_only_a_device_cell_attribution_excuses_an_ungraded_magic_rule():
     klayout = {"graded": ["A.1", "M.x"], "violations": {}}
     magic = {"graded": ["G.1", "U.2", "M.x"],

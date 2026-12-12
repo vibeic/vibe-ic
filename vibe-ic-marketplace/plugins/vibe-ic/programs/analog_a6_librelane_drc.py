@@ -83,12 +83,13 @@ def _rule_name(raw: Optional[str]) -> str:
 def lyrdb_rules(path: Path) -> Dict[str, object]:
     """`{"graded": [...], "violations": {rule: n}}` from a KLayout report
     database. Each `<category>` is a rule the engine GRADED; each `<item>`
-    one violation of the rule it names. Parsed as XML, never scraped."""
+    one violation. An absent marker list is not an empty one."""
     root = ET.parse(path).getroot()
+    if root.find("items") is None:
+        raise ET.ParseError("DRC database has no marker list")
     graded = sorted({_rule_name(c.findtext("name"))
                      for c in root.iter("category")} - {""})
     hits = Counter(_rule_name(i.findtext("category")) for i in root.iter("item"))
-    hits.pop("", None)
     return {"graded": graded, "violations": dict(sorted(hits.items()))}
 
 
@@ -269,8 +270,11 @@ def run(project: Path, block: str, image: str,
                                required_reports=[f"reports/{report}"],
                                scope={"block": block, "gds": str(gds)})
         rpt = folder / "reports" / report
-        rules = lyrdb_rules(rpt) if rpt.is_file() else {"graded": [],
-                                                        "violations": {}}
+        try:
+            rules = lyrdb_rules(rpt)
+        except (OSError, ET.ParseError):
+            judged["verdict"] = "NOT_MEASURED"
+            rules = {"graded": [], "violations": {}}
         rec = {"step_dir": str(folder.relative_to(project)),
                "judge": judged["verdict"],
                "metric": judged["metrics"][metric], **rules}
@@ -496,8 +500,11 @@ def _capability_controls(arm: "_Arm", block: str, image: str,
                     ok = False
                     break
                 rpt = folder / "reports" / "drc.klayout.lyrdb"
-                passes[runset] = (lyrdb_rules(rpt) if rpt.is_file()
-                                  else {"graded": [], "violations": {}})
+                try:
+                    passes[runset] = lyrdb_rules(rpt)
+                except (OSError, ET.ParseError):
+                    ok = False
+                    break
             results[tc] = _auth.merge_passes(passes) if ok else None
         out[rule] = _auth.capability_record(rule, tcs, results)
     return out
