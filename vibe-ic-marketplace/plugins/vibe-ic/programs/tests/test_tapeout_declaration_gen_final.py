@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import tapeout_declaration_gen as declaration
 
 
@@ -25,8 +27,8 @@ def test_measurement_writes_final_declaration_and_preserves_initial_contract(tmp
     original = source.read_bytes()
     def run(command, **kwargs):
         output = Path(next(arg[4:] for arg in command if arg.startswith('out=')))
-        output.write_text(json.dumps({'tool': 'KLayout', 'top_cell': 'actual_top',
-                                     'bbox_um': [0, 0, 100, 100], 'polygon_count': 2,
+        output.write_text(json.dumps({'tool': 'KLayout', 'top_cell': 'actual_top', 'database_unit_um': .001,
+                                     'bbox_um': [0, 0, 100, 100], 'width_um': 100, 'height_um': 100, 'polygon_count': 2,
                                      'zero_area_polygon_count': 0}))
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(declaration.subprocess, 'run', run)
@@ -53,3 +55,35 @@ def test_interrupted_klayout_without_geometry_is_unmeasured(tmp_path, monkeypatc
     assert result["measurement"] is None
     assert result["verdict"] == "NOT_MEASURED"
     assert evaluate(ToolResult(True, result["exit_code"], native_steps=result["native_steps"]), []) == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("omitted, top, expected", [
+    ("database_unit_um", "unit", "NOT_MEASURED"),
+    ("bbox_um", "unit", "NOT_MEASURED"),
+    ("top_cell", "unit", "NOT_MEASURED"),
+    ("polygon_count", "unit", "NOT_MEASURED"),
+    (None, "unit", "PASS"),
+    (None, "other", "FAIL"),
+])
+def test_precheck_uses_only_complete_native_geometry(tmp_path, monkeypatch, omitted, top, expected):
+    import tapeout_precheck
+    from flow_engine import ToolResult, evaluate
+
+    gds = tmp_path / "design.gds"
+    gds.write_bytes(b"layout fixture")
+    geometry = {"top_cell": top, "database_unit_um": .001, "bbox_um": [0, 0, 100, 100],
+                "width_um": 100, "height_um": 100, "polygon_count": 2, "zero_area_polygon_count": 0}
+    geometry.pop(omitted, None)
+
+    def run(command, **kwargs):
+        output = Path(next(arg[4:] for arg in command if arg.startswith("out=")))
+        output.write_text(json.dumps(geometry))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(declaration.subprocess, "run", run)
+    config = {"DESIGN_NAME": "unit", "DIE_AREA": [0, 0, 100, 100]}
+    result = tapeout_precheck.execute(tmp_path, gds=gds, config=config, directory=tmp_path / "precheck")
+    assert result["verdict"] == expected
+    assert evaluate(ToolResult(True, 0, native_steps=result["native_steps"]), []) == expected
+    if omitted:
+        assert result["measurement"] is None
