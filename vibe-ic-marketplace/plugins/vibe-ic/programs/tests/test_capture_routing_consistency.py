@@ -116,3 +116,18 @@ def test_default_routing_skill_exists():
 
 
 # ── 5. Bucket-T (forked-EDA-tool) emit + attribution gate ──────────────
+
+
+def test_bucket_B_section_anchors_name_existing_headings():
+    missing = []
+    for topic, route in _routing()["steps"].items():
+        anchor = route.get("bucket_B_section_anchor")
+        if not anchor:
+            continue
+        path = PLUGIN_ROOT / route["bucket_B_skill_file"]
+        headings = [line.lstrip("#").strip().removeprefix("Captured rule — ")
+                    for line in path.read_text().splitlines()
+                    if line.startswith("#")]
+        if anchor not in headings:
+            missing.append((topic, route["bucket_B_skill_file"], anchor))
+    assert not missing

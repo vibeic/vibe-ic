@@ -55,14 +55,13 @@
         "tools/phase1_engine/ingest.py",
         "tools/phase1_engine/cli.py"
       ],
-      "bucket_B_skill_file": "agents/ic-expert-agent.md",
-      "bucket_B_section_anchor": "L-doc extraction & ingester quality"
+      "bucket_B_skill_file": "skills/phase1-completeness-deep-review/SKILL.md",
+      "bucket_B_section_anchor": "Source documents — residual semantic review"
     },
     "phase1.fact_extract": {
       "description": "Phase 1 ingester pattern matching on NL prose",
       "bucket_A_program": "tools/phase1_engine/ingest.py",
-      "bucket_B_skill_file": "agents/ic-expert-agent.md",
-      "bucket_B_section_anchor": "NL spec phrase patterns"
+      "bucket_B_skill_file": "skills/phase1-output-verify/SKILL.md"
     },
     "phase1.coverage_discovery": {
       "description": "Capture subtype for INPUT-context coverage literal classification and replay authority; does not add a flow step or alter acceptance thresholds.",
@@ -295,7 +294,7 @@
         "programs/l10_tb_conformance_check.py"
       ],
       "bucket_B_skill_file": "skills/testbench-gen/SKILL.md",
-      "bucket_B_section_anchor": "L10 unit-oracle recovery"
+      "bucket_B_section_anchor": "Capture"
     },
     "phase2.full_stack_tb.cpu_datapath_program.build": {
       "description": "Capture subtype for the declared CPU data-path program and testbench producer; routing only, not a new flow step.",
