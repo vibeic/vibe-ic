@@ -783,6 +783,30 @@ def test_a13_runs_native_extraction_without_resim_and_refuses_parasitic_free(pro
         assert result["metrics"]["corners"][0]["depth"] == "RC"
 
 
+@pytest.mark.parametrize("output", ["missing-state", "damaged-state", "missing", "empty", "truncated"])
+def test_a13_keeps_incomplete_native_spice_unmeasured(project, monkeypatch, output):
+    import librelane_contract as lc
+
+    _extraction_project(project, monkeypatch)
+    folder = project / "pex_native"
+    folder.mkdir()
+    state = folder / "state_out.json"
+    extracted = folder / "unit.rcx.spice"
+    if output == "damaged-state":
+        put(state, '{"spice_rcx":')
+    elif output != "missing-state":
+        put(state, {"spice_rcx": str(extracted)})
+    if output == "empty":
+        put(extracted, "")
+    elif output == "truncated":
+        put(extracted, ".subckt unit a b vss\nX0 a b vss vss nfet w=1u l=1u\nR0 a b 12\n")
+    monkeypatch.setattr(lc, "run_chain", lambda *args, **kwargs: [folder])
+
+    result = physical._extract(project, "unit", "container", "image", "process", {})
+    assert result["status"] == "NOT_MEASURED"
+    assert not result["metrics"]["corners"]
+
+
 @pytest.mark.parametrize("post,expected", [(1.19, "PASS"), (0.8, "FAIL"), (None, "NOT_MEASURED")])
 def test_a14_consumes_extracted_deck_and_native_measurements(project, monkeypatch, post, expected):
     import analog_real_corner_sweep as ars
