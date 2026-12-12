@@ -85,6 +85,10 @@ def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
 @pytest.mark.parametrize("name, skill, heading", [
     ("candidate_signal_integrity", "skills/sta-review/SKILL.md",
      "Captured rule — Glitch noise is decided inside native timing windows"),
+    ("constraint_validation", "skills/sta-review/SKILL.md",
+     "Captured rule — Apply a shared SDC to the linked top"),
+    ("pre_layout_timing", "skills/sta-review/SKILL.md",
+     "Captured rule — Apply a shared SDC to the linked top"),
     ("analog_measurement_testbench", "skills/ams-sim/SKILL.md",
      "Captured rule — Put computed stimulus corners on a time grid"),
     ("formal_verification", "skills/formal-verify/SKILL.md",
