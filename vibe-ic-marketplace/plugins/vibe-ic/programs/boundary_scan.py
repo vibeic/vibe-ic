@@ -523,6 +523,23 @@ def vectors(text, ports):
     return steps
 
 
+REPLAY_COUNTERS = ("compared", "masked_non_z", "released", "enable", "stable", "pad")
+
+
+def replay_counts(log):
+    """Read the simulator's terminal count and its per-kind population."""
+    rows = re.findall(r"^BSCAN_REPLAY checked=(\d+) errors=(\d+)[ \t]*\r?$", log, re.M)
+    if len(rows) != 1:
+        raise ValueError("Icarus produced no unambiguous boundary-scan replay result")
+    checked, errors = map(int, rows[0])
+    fields = " ".join(f"{name}=(\\d+)" for name in REPLAY_COUNTERS)
+    buckets = re.findall(r"^BSCAN_COUNTS " + fields + r"[ \t]*\r?$", log, re.M)
+    counts = dict(zip(REPLAY_COUNTERS, map(int, buckets[0]))) if len(buckets) == 1 else {}
+    if errors == 0 and (checked == 0 or checked != sum(counts.values())):
+        raise ValueError("Icarus produced an incomplete boundary-scan replay population")
+    return checked, errors, counts
+
+
 def bench(top, ports, supplies, tap, steps, period_ns, enable=None):
     """Icarus bench that applies the SVF steps to the chip's package pins.
 
@@ -597,7 +614,7 @@ def bench(top, ports, supplies, tap, steps, period_ns, enable=None):
             body.append(f"{pins['TMS']}={tms}; {pins['TDI']}={tdi}; #{period_ns / 4};{check} held={tdo}; "
                         f"#{period_ns / 4}; {pins['TCK']}=1; #{period_ns / 4};{hold} #{period_ns / 4}; "
                         f"{pins['TCK']}=0;")
-    counters = ("compared", "masked_non_z", "released", "enable", "stable", "pad")
+    counters = REPLAY_COUNTERS
     return ("`timescale 1ns/1ps\nmodule tb;\n" + "\n".join(declarations) + "\n"
             + "\n".join(f"assign {ref(name)}=1'b{level};" for name, level in supplies.items())
             + f"\n{_identifier(top)} dut({','.join(connections)});\n"

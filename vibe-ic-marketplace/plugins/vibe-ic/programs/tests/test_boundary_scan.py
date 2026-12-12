@@ -225,10 +225,24 @@ def _replay_chip(tmp_path, register, tap, edit=lambda bench: bench):
     return counts, errors, log
 
 
+@pytest.mark.parametrize("text", [
+    "BSCAN_REPLAY checked=0 errors=0",
+    "BSCAN_REPLAY checked=2 errors=0",
+    "BSCAN_COUNTS compared=1 masked_non_z=0\nBSCAN_REPLAY checked=2 errors=0",
+    "BSCAN_COUNTS compared=1 masked_non_z=0 released=0 enable=0 stable=0 pad=0\n"
+    "BSCAN_REPLAY checked=2 errors=0",
+])
+def test_incomplete_replay_population_is_unmeasured(text):
+    with pytest.raises(ValueError, match="incomplete boundary-scan replay population"):
+        bsc.replay_counts(text)
+    assert bsc.replay_counts("BSCAN_REPLAY checked=2 errors=1")[:2] == (2, 1)
+
+
 def test_replay_counts_each_kind_and_catches_a_stuck_enable(tmp_path):
     tap, register, _, _ = described(tmp_path)
     counts, errors, log = _replay_chip(tmp_path / "clean", register, tap)
     assert errors == 0, log
+    assert bsc.replay_counts(log) == (sum(counts.values()), 0, counts)
     assert counts["masked_non_z"] > 0 and counts["released"] > 0 and counts["enable"] > 0 and counts["compared"] > 0
     counts, errors, log = _replay_chip(tmp_path / "stuck", register, tap,
                                        lambda bench: bench.replace("initial begin\n", "initial begin\ndut.stuck=1;\n", 1))
