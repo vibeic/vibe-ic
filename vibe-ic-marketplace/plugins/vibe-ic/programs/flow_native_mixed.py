@@ -276,7 +276,13 @@ def _signoff(project, state):
                 # A reports/native packet is read only when the producer row's
                 # current result owns it; an earlier run's packet is not this run's.
                 from flow_native_analog_die import _current_result_owns
-                raw = sorted([*(path for parent in (project / "steps", vibeic_temp.current_run())
+                # Legacy worker output is available before publication. If the
+                # producer already published an unreadable result, an old
+                # worker file beside it cannot stand in for that result.
+                worker_roots = [vibeic_temp.current_run()]
+                if not path.exists():
+                    worker_roots.append(project / "steps")
+                raw = sorted([*(path for parent in worker_roots
                                 for path in (parent / name).glob("**/mixed_results.json")),
                               *(path for path in (project / "reports/native").glob(f"*/{name}/**/mixed_results.json")
                                 if _current_result_owns(project, name, path))],
