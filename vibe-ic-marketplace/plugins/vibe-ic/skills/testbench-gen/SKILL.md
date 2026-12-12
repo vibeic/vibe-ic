@@ -140,6 +140,18 @@ Keep the separate in-flight update test that checks the current pulse is not
 truncated. RTL and gate-level replay must both pass; a reference-model correction
 does not change an earlier native result.
 
+## Captured rule — Drive serial stimulus outside the capture window
+
+Use the declared serial sampling edge and setup and hold requirements to
+schedule testbench data transitions. When the opposite clock edge leaves
+enough time on both sides of each capture, drive the next bit there. Check
+the waveform at the DUT interface for the minimum setup and hold intervals
+across every captured bit, including the first bit and the first capture
+after reset. Check the decoded frame against the input contract as well.
+Apply the same stimulus schedule to the functional and scan-inserted
+implementations when they share the serial interface contract. Preserve the
+transaction checks and read the SDF timing findings for every selected case.
+
 ### Skill: Software-visible field profiles for reference models
 
 **Pattern**: An instruction extension or interface selection is treated as proof of every software-readable or writable field, so a reference model confuses internal saved state with the selected software interface.
