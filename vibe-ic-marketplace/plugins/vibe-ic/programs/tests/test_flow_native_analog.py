@@ -261,6 +261,9 @@ def test_a19_preserves_original_resolution_limit(tmp_path, value, expected):
     report.parent.mkdir(parents=True)
     report.write_text(json.dumps({"spec_results": [{"name": "enob", "status": "PASS"}],
         "corners": [{"name": "nominal", "simulator_run": True, "enob": value}]}))
+    producer = project / "steps/analog_pre_layout_pvt_and_operating_range/result.json"
+    producer.parent.mkdir(parents=True)
+    producer.write_text(json.dumps({"reports": [str(report)]}))
     output = tmp_path / "output"
     output.mkdir()
     result = analog.execute(project, output, {"step": next(name for name, native in analog.NATIVE_STEPS.items() if native == "A19")}, Commands(output))
@@ -799,3 +802,32 @@ def test_public_block_lvs_counts_require_each_native_block(tmp_path, monkeypatch
     result = analog.execute(project, output, {'step': 'analog_block_physical_verification'}, CapturedCommands(output))
     assert (result['metrics'].get('magic__illegal_overlap__count'),
             result['metrics'].get('design__lvs_error__count')) == expected
+
+
+def test_analog_signoff_cannot_reuse_an_unpublished_corner_report(tmp_path):
+    from flow_engine import TABLE, ToolResult, evaluate, measure, read_json
+
+    project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])
+    report = project / "phase3/analog/unit/corner_results.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({
+        "corners": [{"name": "nominal", "simulator_run": True, "enob": 14.1}],
+    }))
+    producer = project / "steps/analog_pre_layout_pvt_and_operating_range/result.json"
+    producer.parent.mkdir(parents=True)
+    row = read_json(TABLE)["steps"][99]
+
+    def verdict():
+        work = tmp_path / "output"
+        result = ToolResult(**analog.execute(project, work, row["tool"], Commands(work)))
+        checks = measure(row["checks"], result.metrics, {}, {"has_analog": True}, project)
+        return evaluate(result, checks)
+
+    producer.write_text(json.dumps({"status": "NOT_MEASURED", "reports": []}))
+    assert verdict() == "NOT_MEASURED"
+    producer.write_text(json.dumps({"status": "PASS", "reports": [str(report.relative_to(project))]}))
+    assert verdict() == "PASS"
+    report.write_text(json.dumps({
+        "corners": [{"name": "nominal", "simulator_run": True, "enob": 13.9}],
+    }))
+    assert verdict() == "FAIL"

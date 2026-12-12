@@ -1022,8 +1022,11 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
             continue
         if check.get("limit_from", {}).get("kind") == "declared_analog_specs":
             from flow_native_analog import declared_spec_checks
-            specs = declared_spec_checks(project, config=config, metrics=metrics,
-                                         analysis=check["limit_from"].get("analysis"))
+            if check["metric"] == "spec_results":
+                specs = metrics.get("spec_results")
+            else:
+                specs = declared_spec_checks(project, config=config, metrics=metrics,
+                                             analysis=check["limit_from"].get("analysis"))
             if specs:
                 observed.extend({**check, **item} for item in specs)
                 continue
