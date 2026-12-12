@@ -124,6 +124,58 @@ def test_power_simulation_reads_native_assertions(tmp_path, monkeypatch, code, o
         assert "isolation_retention_behavior_errors" not in native.metrics
 
 
+@pytest.mark.parametrize("location,explicit", [
+    ("local", False), ("peer", False), ("peer", True), ("outside", True),
+])
+def test_power_bench_compiles_and_reports_only_its_own_stimulus(tmp_path, monkeypatch, location, explicit):
+    from flow_power import simulation
+
+    project = tmp_path / "project"
+    rtl = project / "core.sv"
+    upf = project / "phase2/stage2/constraints/core.upf"
+    upf.parent.mkdir(parents=True)
+    rtl.write_text("module core; endmodule\n")
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    folder = tmp_path / "run" if location == "outside" else project / "phase2/stage1/sim/tb"
+    folder.mkdir(parents=True)
+    plain, bench = folder / "tb_core.v", folder / "tb_core.sv"
+    for path in (plain, bench):
+        path.write_text("module tb_core; core dut(); endmodule\n")
+    stimulus = folder / "tb_core.sv.upf.svh"
+    if location == "peer":
+        stimulus.symlink_to(tmp_path / stimulus.name)
+    stimulus.write_text("bind tb_core supplies rails();\n")
+    tool = {"top": "core", "rtl": [rtl]}
+    if explicit:
+        tool["testbenches"] = [plain, bench]
+    calls = []
+    monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, **kw: calls.append(argv))
+    result = simulation(project, project / "step", tool)
+    expected = [bench] if location == "peer" else [bench, stimulus]
+    assert len(calls) == 2
+    assert calls[0][calls[0].index(rtl):] == [rtl, plain]
+    assert calls[1][calls[1].index(rtl):] == [rtl, *expected]
+    assert result["reports"] == list(map(str, [upf, plain, *expected]))
+
+
+@pytest.mark.parametrize("length", [247, 248, 255])
+def test_plain_power_bench_at_filename_boundary(tmp_path, monkeypatch, length):
+    from flow_power import simulation
+
+    upf = tmp_path / "phase2/stage2/constraints/core.upf"
+    upf.parent.mkdir(parents=True)
+    upf.write_text("create_power_domain MAIN -elements {.}\n")
+    rtl = tmp_path / "core.sv"
+    rtl.write_text("module core; endmodule\n")
+    bench = tmp_path / ("tb_" + "a" * (length - 6) + ".sv")
+    bench.write_text("module tb_core; core dut(); endmodule\n")
+    calls = []
+    monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, **kw: calls.append(argv))
+    result = simulation(tmp_path, tmp_path / "step", {"top": "core", "rtl": [rtl], "testbenches": [bench]})
+    assert len(calls) == 1 and calls[0][-2:] == [rtl, bench]
+    assert result["reports"] == [str(upf), str(bench)]
+
+
 @pytest.mark.parametrize("first,expected", [
     ("ORACLE_TB_DONE pass=4/4", "NOT_MEASURED"),
     ("ORACLE_TB_DONE pass=3/4", "FAIL"),

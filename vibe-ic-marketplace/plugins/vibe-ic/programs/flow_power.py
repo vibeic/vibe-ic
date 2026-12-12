@@ -1,4 +1,5 @@
 """Call the existing power-intent tools without initializing the physical chain."""
+import errno
 from pathlib import Path
 import sys
 
@@ -59,12 +60,28 @@ def simulation(project, directory, tool):
         return commands.result(detail="Power simulation needs UPF and a produced HDL power testbench.")
     files, includes = simulation_sources(project, files, top, benches)
     failures, steps = [], []
+    reports = [upf]
     for bench in benches:
         from flow_config import parameter_args
+        # IEEE 1801 supply tasks belong only in the power-aware simulation.
+        sources = [bench]
+        stimulus = bench.with_name(bench.name + ".upf.svh")
+        try:
+            supplied = stimulus.is_file()
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            supplied = False  # A valid bench name may leave no room for the suffix.
+        if supplied:
+            target = stimulus.resolve()
+            if target.is_relative_to(project.resolve()) or (
+                    tool.get("testbenches") and target.parent == bench.parent.resolve()):
+                sources.append(stimulus)
+        reports.extend(sources)
         process = commands.run(["xezim", "--simulate", "--no-cache", "--error-exit",
             *parameter_args(parameters, "xezim", top),
             "-s", _tb_top_module(bench), "--upf", upf,
-            *[arg for path in includes for arg in ("-I", path)], *files, bench], cwd=bench.parent)
+            *[arg for path in includes for arg in ("-I", path)], *files, *sources], cwd=bench.parent)
         parsed = parse_l10_case_stdout(process.stdout + process.stderr) if process else {}
         measured = parsed.get("verdict") is not None and parsed.get("total", 0) > 0
         if measured:
@@ -74,7 +91,7 @@ def simulation(project, directory, tool):
         steps.append({"name": "xezim " + bench.name, "ran": process is not None,
                       "exit_code": process.returncode if process else None, "status": status})
     metrics = {"isolation_retention_behavior_errors": sum(failures)} if len(failures) == len(benches) else {}
-    result = commands.result(metrics, [upf, *benches],
+    result = commands.result(metrics, reports,
         "Power-aware RTL simulation covers the assertions in the supplied benches; no implemented supply or timing signoff.")
     result["native_steps"] = steps
     return result
