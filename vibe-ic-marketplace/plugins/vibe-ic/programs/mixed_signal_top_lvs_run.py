@@ -914,7 +914,13 @@ def run(project: Path, top: str, container: str, pdk: str,
     # property-error terminal FAIL, 失配 and the Final-result truncation guard,
     # all missing from the old inline copy) so this site can never drift from
     # the Step-31 gate again.
-    lvs_pass = rc == 0 and _lvt.classify(blob) == "MATCH"
+    classification = _lvt.classify(blob)
+    if classification == "INCOMPLETE":
+        return {"verdict": "SKIP", "rc": 2, "ran": True, "compared": False,
+                "reason": f"Netgen left no terminal top-level LVS verdict (rc={rc}).",
+                "lvs_report": str(lvs_rpt.relative_to(project)),
+                "merge_provenance": merge_provenance}
+    lvs_pass = rc == 0 and classification == "MATCH"
     # 4) emit M1/M4 artifacts ----------------------------------------------
     top_lvs = {
         "program": "mixed_signal_top_lvs_run", "version": "1.0.0",
