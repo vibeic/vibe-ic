@@ -945,3 +945,34 @@ def test_characterized_views_use_current_block_layout(tmp_path, monkeypatch, lay
     else:
         assert not commands.calls
         assert not package.exists()
+
+
+@pytest.mark.parametrize("postlayout, expected", [
+    (None, "NOT_MEASURED"),
+    (1.2, "PASS"),
+    (0.8, "FAIL"),
+])
+def test_public_postlayout_does_not_grade_prelayout_corners(tmp_path, monkeypatch, postlayout, expected):
+    from flow_engine import TABLE, ToolResult, evaluate, measure, read_json
+
+    project = project_at(tmp_path)
+    old_report = project / "phase3/analog/unit/corner_results.json"
+    old_report.parent.mkdir(parents=True)
+    old_report.write_text(json.dumps({
+        "pvt_grid": [{"name": "nominal", "vout_v": 0.8, "simulator_run": True}],
+    }))
+
+    def dispatch(*args):
+        if postlayout is None:
+            return {"status": "NOT_MEASURED", "native_ran": True, "exit_code": 2}
+        return {"status": "PASS", "native_ran": True, "exit_code": 0, "metrics": {
+            "corners": [{"style": "nominal", "measurements": {"vout": postlayout}}],
+        }}
+
+    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
+    row = read_json(TABLE)["steps"][45]
+    work = tmp_path / "output"
+    result = ToolResult(**analog.execute(project, work, row["tool"], Commands(work)))
+    checks = measure(row["checks"], result.metrics, {}, {"analog_physical": True}, project)
+    assert [check["status"] for check in checks] == [expected]
+    assert evaluate(result, checks) == expected
