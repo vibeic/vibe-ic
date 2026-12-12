@@ -106,6 +106,26 @@ def test_macro_pin_and_obstruction_geometry_resolve_in_selected_pdk(tmp_path,wra
     assert 'NATIVE_VIEW_CELLS=1' in log
 
 
+@pytest.mark.skipif(not shutil.which('openroad'), reason='native OpenROAD is unavailable')
+@pytest.mark.parametrize('lef,lib,expected', [
+    (LEF, LIB, 'PASS'),
+    (LEF.split('MACRO')[0] + 'END LIBRARY\n', LIB, 'NOT_MEASURED'),
+    ('VERSION not_a_version ;', LIB, 'FAIL'),
+])
+def test_native_reader_counts_macro_lef_masters_separately(tmp_path, lef, lib, expected):
+    from flow_macro_views import read_native_views
+
+    package(tmp_path, lef, lib)
+    technology = tmp_path / 'technology.lef'
+    technology.write_text(LEF.replace('plain', 'technology_cell'))
+    directory = tmp_path / 'native'
+    directory.mkdir()
+    config = {'DEFAULT_CORNER': 'nom_typical', 'TECH_LEFS': {'nom_*': [str(technology)]}}
+    result = read_native_views(tmp_path, directory, adapters.Commands(directory),
+                               {'ran': True, 'exit_code': 0}, config=config)
+    assert engine.evaluate(engine.ToolResult(**result), []) == expected, result
+
+
 def test_missing_pdk_does_not_read_unresolved_macro_geometry(tmp_path):
     package(tmp_path)
     (tmp_path/'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').unlink()
