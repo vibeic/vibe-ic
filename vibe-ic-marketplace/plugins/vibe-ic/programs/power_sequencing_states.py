@@ -147,17 +147,21 @@ def _netlist_pins(path, master):
         text = re.sub(r"\n[ \t]*\+", " ", Path(path).read_text(errors="ignore"))
     except OSError:
         return None
-    ports, used, inside, elements = None, set(), False, 0
+    ports, used, depth, elements = None, set(), 0, 0
     for line in text.splitlines():
         words = line.split()
         if not words or words[0].startswith("*"):
             continue
         head = words[0].lower()
-        if head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
-            ports, inside = [word.lower() for word in words[2:] if "=" not in word], True
-        elif inside and head == ".ends":
-            return ports, used & set(ports), elements
-        elif inside and not head.startswith("."):
+        if depth and head == ".subckt":
+            depth += 1  # A local definition has its own nodes and closing .ends.
+        elif head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
+            ports, depth = [word.lower() for word in words[2:] if "=" not in word], 1
+        elif depth and head == ".ends":
+            depth -= 1
+            if not depth:
+                return ports, used & set(ports), elements
+        elif depth == 1 and not head.startswith("."):
             elements += 1
             used.update(word.lower().removesuffix("!") for word in words[1:] if "=" not in word)
     return None

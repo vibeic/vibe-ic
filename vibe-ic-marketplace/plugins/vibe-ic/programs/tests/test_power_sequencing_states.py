@@ -286,10 +286,16 @@ def test_a_pad_supply_pin_its_netlist_never_connects_is_not_a_supply(tmp_path):
     assert "mod1.vin" in {row["into"] for row in io_only["unprotected_crossings"]}
 
 
+PAD_HELPER = ".subckt helper a b\nR1 a b 1k\n.ends helper\n"
+
+
 @pytest.mark.parametrize("tail, expected, count", [
     ("", "NOT_MEASURED", None),
     (".ends\n", "PASS", 0),
     ("RI pad iovdd 1k\n.ends PADA\n", "FAIL", 1),
+    pytest.param(PAD_HELPER, "NOT_MEASURED", None, id="missing-outer-end"),
+    pytest.param(PAD_HELPER + "X1 pad iovdd helper\n.ends PADA\n", "FAIL", 1, id="off-rail-after-helper"),
+    pytest.param(PAD_HELPER + "X1 pad vdd helper\n.ends PADA\n", "PASS", 0, id="live-rail-after-helper"),
 ])
 def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
     l9, l21 = adc_like()
