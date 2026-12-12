@@ -1558,7 +1558,7 @@ def fsm_encfile_beside_netlist(gate_netlist: str) -> Optional[str]:
     return str(cand) if cand.is_file() and cand.stat().st_size > 0 else None
 
 
-def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
+def fsm_signal_names(encfile: Optional[str], *, indexed_suffixes: bool = False) -> Optional[List[str]]:
     """Read the whole FSM names that must survive wire splitting (#2209).
 
     Unknown syntax/names retain the old, unsplit recipe. None is distinct
@@ -1580,6 +1580,11 @@ def fsm_signal_names(encfile: Optional[str]) -> Optional[List[str]]:
             continue
         if words[0] == ".fsm" and len(words) == 3:
             name = words[2].removeprefix("\\")
+            # For splitnets exclusions only, a suffix after the last indexed
+            # scope protects the word under every instance without a bracket glob.
+            if indexed_suffixes and re.fullmatch(
+                    r"[A-Za-z_][A-Za-z0-9_.$]*(?:\[[0-9]+\]\.[A-Za-z_][A-Za-z0-9_.$]*)+", name):
+                name = name.rsplit("].", 1)[1]
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.$]*", name):
                 return None
             names.add(name)

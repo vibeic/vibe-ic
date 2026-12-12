@@ -2104,6 +2104,78 @@ def test_chip_eqy_proves_fsm_behavior_across_native_state_encodings(tmp_path, en
     assert "u_core.state[" not in (tmp_path/"scratch/matched.ids").read_text()
 
 
+def test_eqy_indexed_scope_keeps_fsm_words_and_splits_other_wires(tmp_path):
+    from lec_run import fsm_signal_names
+    from librelane_eqy import eqy_script
+
+    report = tmp_path / "fsm_encoding.enc"
+    report.write_text(".fsm unit lane[0].ctrl.state_q\n.map 00 --1\n"
+                      ".fsm unit lane[1].ctrl.state_q\n.map 00 --1\n"
+                      ".fsm unit top_state\n.map 01 -1-\n")
+    assert fsm_signal_names(str(report)) is None  # legacy whole-word translation
+    script = eqy_script("unit", [tmp_path / "unit.v"], tmp_path / "unit.nl.v", "cells.lib")
+    split = next(line for line in script.splitlines() if line.startswith("splitnets "))
+    assert split == ("splitnets w:* a:fsm_encoding=auto %d w:ctrl.state_q %d "
+                     "w:*.ctrl.state_q %d w:top_state %d w:*.top_state %d")
+    assert "\nfsm\n" not in script
+    for unsafe in ("lane[0]", "lane[*].state", "lane[0].ctrl.*"):
+        report.write_text(f".fsm unit {unsafe}\n.map 00 --1\n")
+        assert "splitnets" not in eqy_script("unit", [], tmp_path / "unit.nl.v", "cells.lib")
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_eqy_matches_data_beside_indexed_recoded_state(tmp_path, different):
+    if not all(shutil.which(name) for name in ("yosys", "eqy")):
+        pytest.skip("Native Yosys and EQY are required")
+    reset_docs(tmp_path)
+    rtl = """module unit(input clk,rst_n,input [1:0] start,input [7:0] d,
+                        output [1:0] done,output [7:0] y);
+    for (genvar i=0; i<2; i=i+1) begin : lane
+      reg [1:0] state;
+      always @(posedge clk) if (!rst_n) state<=0; else case (state)
+        0: if (start[i]) state<=1;
+        1: state<=2;
+        2: state<=3;
+        3: state<=0;
+      endcase
+      assign done[i] = (state==3);
+    end
+    reg [7:0] data_q;
+    always @(posedge clk) if (!rst_n) data_q<=0; else data_q<=d;
+    assign y = data_q ^ d;
+    endmodule
+    """
+    gold, source, gate, cells = [tmp_path / n for n in ("unit.v", "mapped.v", "unit.nl.v", "cells.lib")]
+    gold.write_text(rtl)
+    source.write_text(rtl.replace("state==3", "state==2") if different else rtl)
+    cells.write_text("library(neutral) {}\n")
+    report = tmp_path / "fsm_encoding.enc"
+    subprocess.run(["yosys", "-p", f"read_verilog -sv {source}; synth -top unit -flatten -encfile {report}; "
+                    f"splitnets; write_verilog -noattr -noexpr {gate}"], check=True)
+    assert ".fsm unit lane[0].state" in report.read_text()
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(cells)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY"] == ("FAIL" if different else "PASS"), result
+    matched = (tmp_path / "scratch/matched.ids").read_text()
+    assert all(f"data_q[{bit}]" in matched for bit in range(8))
+    assert ".state[" not in matched
+    # Follow the detected state wires through rename -hide into the actual proof.
+    module = json.loads((tmp_path / "gold.before-normalization.json").read_text())["modules"]["unit"]
+    states = {name for name, wire in module["netnames"].items()
+              if wire["attributes"].get("fsm_encoding") == "auto"}
+    assert len(states) == 2
+    parts = [json.loads(path.read_text()) for path in (tmp_path / "scratch/partitions").glob("*.json")]
+    internal = [(name, bits) for part in parts for name, bits in part["gold_module"]["internal"].items()
+                if name in states]
+    assert sorted(internal) == [(name, [0, 1]) for name in sorted(states)]
+    compared = [(name, bit) for part in parts for name, bits in part["partition"]["outbits"].items()
+                for bit in bits]
+    outputs = [("done", 0), ("done", 1)] + [("y", bit) for bit in range(8)]
+    assert sorted(compared) == sorted(outputs + [(f"data_q[{bit}]", 0) for bit in range(8)])
+
+
 def test_later_netlist_uses_the_synthesis_fsm_encoding_report(tmp_path):
     from flow_native_verification import synthesis_fsm_encoding
     synthesis = tmp_path / "steps/synthesis/yosys_synthesis"
