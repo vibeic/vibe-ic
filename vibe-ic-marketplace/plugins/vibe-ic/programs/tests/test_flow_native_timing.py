@@ -236,3 +236,27 @@ def test_signoff_sdc_follows_the_order_the_native_sta_reads():
     assert reader.signoff_sdc({"SIGNOFF_SDC_FILE": None, "PNR_SDC_FILE": "p", "FALLBACK_SDC": "f"}) == "p"
     assert reader.signoff_sdc({"SIGNOFF_SDC_FILE": None, "PNR_SDC_FILE": None, "FALLBACK_SDC": "f"}) == "f"
     assert reader.signoff_sdc({}) is None
+
+
+@pytest.mark.parametrize("slow_hold, expected", [
+    (None, "NOT_MEASURED"), (0, "PASS"), (1, "FAIL"),
+])
+def test_signoff_does_not_lose_a_corners_missing_violation_count(slow_hold, expected):
+    from flow_engine import TABLE, ToolResult, evaluate, measure, read_json
+    from timing_corner_coverage import PLANNED
+
+    checks = [check for check in read_json(TABLE)["steps"][93]["checks"]
+              if check.get("when") == "otherwise"]
+    metrics = {PLANNED: ["tt", "ss"]}
+    for check in checks:
+        prefix = check["metric"].removesuffix("*")
+        metrics[prefix + "tt"] = metrics[prefix + "ss"] = 0
+    hold = "timing__hold_vio__count__corner:ss"
+    if slow_hold is None:
+        del metrics[hold]
+    else:
+        metrics[hold] = slow_hold
+    result = ToolResult(True, 0, metrics)
+    observed = measure(checks, metrics, {"HOLD_VIOLATION_CORNERS": ["*"]}, {})
+    assert evaluate(result, observed) == expected
+    assert evaluate(result, measure(checks, metrics, {"HOLD_VIOLATION_CORNERS": ["tt"]}, {})) == "PASS"

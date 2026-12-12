@@ -1063,6 +1063,14 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
         matches = {name: value for name, value in metrics.items()
                    if fnmatch.fnmatchcase(name, check["metric"])}
         corners = [corner for corner in config.get(check.get("corner_config"), []) or [] if corner]
+        if (check.get("corner_config") and check.get("match") == "all"
+                and check["metric"].count("*") == 1 and check["metric"].endswith("__corner:*")):
+            from timing_corner_coverage import PLANNED
+
+            # The native STA configuration supplies the population; a corner
+            # that emitted no count must still reach the original comparator.
+            for corner in metrics.get(PLANNED, []):
+                matches.setdefault(check["metric"].removesuffix("*") + corner, None)
         if corners:
             matches = {key: value for key, value in matches.items()
                        if any(fnmatch.fnmatchcase(key.split("__corner:")[-1], corner)
