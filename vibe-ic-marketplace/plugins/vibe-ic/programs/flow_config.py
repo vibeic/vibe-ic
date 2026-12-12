@@ -583,11 +583,11 @@ def declared_power_checks(project: Path, *, config: dict | None = None, metrics:
         corners = set(re.findall(r"\b(tt|ff|ss)\b", context, re.I))
         if corners and not all(any(re.search(rf"(?:^|_){corner}(?:_|$)", actual, re.I) for actual in actual_corners) for corner in corners):
             mismatches.append("corner")
-        metric = "power__total__corner:" + ("*" + next(iter(corners)).lower() + "*" if len(corners) == 1 else "*")
-        check = {"metric": metric, "operator": "within_declared_bounds", "limit": limits, "unit": "W", "source": source, "scope": "Native estimated total current netlist power including die pads and native activity assumptions."}
+        check = {"operator": "within_declared_bounds", "limit": limits, "unit": "W", "source": source, "scope": "Native estimated total current netlist power including die pads and native activity assumptions."}
         if mismatches or not limits:
             check.update(applicable=False, reason="Run conditions differ or are unknown: " + ", ".join(mismatches) if mismatches else "Source number has no comparator; it is not a limit.", value=[value for _, value, _ in values])
-        checks.append(check)
+        selectors = [f"*{corner.lower()}*" for corner in sorted(corners)] or ["*"]
+        checks.extend({**check, "metric": f"power__total__corner:{selector}"} for selector in selectors)
     return checks
 
 

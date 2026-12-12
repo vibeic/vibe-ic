@@ -1115,3 +1115,27 @@ def test_routed_repair_preserves_authored_native_targets(tmp_path):
 def test_no_routed_margin_without_a_finite_native_budget(config):
     from flow_config import routed_repair_headroom
     assert routed_repair_headroom(config) == {}
+
+
+@pytest.mark.parametrize("ss,ff,expected", [
+    (None, 0.004, "NOT_MEASURED"),
+    (0.004, 0.004, "PASS"),
+    (0.006, 0.004, "FAIL"),
+    (0.004, 0.006, "PASS"),
+])
+def test_power_limit_on_two_declared_corner_families(tmp_path, ss, ff, expected):
+    import flow_engine as engine
+    from flow_config import declared_power_checks
+
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "quality.md").write_text("Total power at TT and SS is below 5 mW.\n")
+    config = {"STA_CORNERS": ["nom_tt", "max_ss", "min_ff"]}
+    metrics = {"power__total__corner:nom_tt": 0.003, "power__total__corner:min_ff": ff}
+    if ss is not None:
+        metrics["power__total__corner:max_ss"] = ss
+
+    checks = declared_power_checks(tmp_path, config=config, metrics=metrics)
+    measured = engine.measure(checks, metrics, config, {"always": True}, tmp_path)
+
+    assert engine.evaluate(engine.ToolResult(True, 0), measured) == expected
