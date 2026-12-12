@@ -484,6 +484,9 @@ def _views(step, project, block, options, run):
     # partial package before a later emitter or the characterization audit fails.
     for path in views:
         path.unlink(missing_ok=True)
+    if options.get("block_layout_incomplete"):
+        return {"status": "NOT_MEASURED", "detail": f"{name}: the current analog layout result has no completed block layout",
+                "outputs": []}
     result = None
     try:
         result = _characterized_views(project, directory, name, package, options, run)
