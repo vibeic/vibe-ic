@@ -1728,6 +1728,13 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     memory_budget_stop()  # kills before this run belong to no row of it
     table = table or read_json(TABLE)
     route = route or select_route(project)
+    if route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff", "ip_hardmacro"}:
+        import _tapeout_declaration as declaration
+        from _submission_template import DESIGN_ANSWERS_REL
+        declared = declaration.answer(read_json(project / DESIGN_ANSWERS_REL), "deliverable")
+        requested = "HARDMACRO" if route["delivery_target"] == "ip_hardmacro" else "DIE"
+        if declared in declaration.DELIVERABLES and declared != requested:
+            raise ValueError(f"Requested {requested} conflicts with owner deliverable {declared}.")
     diagnostic = bool(registered)
     encountered, attempts = {}, {}
     from flow_engine_frontend import OwnerSession
