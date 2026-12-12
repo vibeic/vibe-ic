@@ -1547,7 +1547,7 @@ def formal(project, directory, tool, commands):
         if listing.returncode:
             finish_tasks()
             result = commands.result(reports=reports, detail="SymbiYosys could not read its task input.")
-            result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": True,
+            result["native_steps"] = [*native_steps, {"name": "SymbiYosys.Input", "ran": True,
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
             return result
         if "$global_clock" not in model_text and re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on", body):
@@ -1610,7 +1610,7 @@ def formal(project, directory, tool, commands):
         if unresolved_task:
             finish_tasks()
             result = commands.result(reports=reports, detail="SymbiYosys could not resolve its task input.")
-            result["native_steps"] = [unresolved_task]
+            result["native_steps"] = [*native_steps, unresolved_task]
             return result
     if not finish_tasks():
         return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
