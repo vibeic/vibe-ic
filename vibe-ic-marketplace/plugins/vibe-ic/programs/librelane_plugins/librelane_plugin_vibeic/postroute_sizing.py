@@ -106,7 +106,8 @@ class RoutedDesignRuleRepair(PostRouteSizing):
     Antenna repair inside detailed routing adds diode loads after the last
     fanout repair, and a buffer inserted on routed parasitics gets its real
     wire only from the reroute. This pass measures that final route, repairs
-    slew, capacitance, fanout and negative hold slack, reopening only nets it edits.
+    slew, capacitance, fanout and negative setup or hold slack, reopening only
+    the nets it edits.
     """
 
     id = "Vibeic.RoutedDesignRuleRepair"
