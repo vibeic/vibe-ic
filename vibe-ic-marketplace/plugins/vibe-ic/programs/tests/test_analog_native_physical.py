@@ -1424,6 +1424,33 @@ def test_native_pv_default_runs_librelane_drc_and_independent_native_lvs(project
     assert result["metrics"]["drc"]["native"]["engines"]["KLayout.DRC"]["violations"]["rule_x"] == 3
 
 
+def test_block_pv_does_not_read_a_prior_drc_failure_after_preflight_refusal(project, monkeypatch):
+    import analog_a6_librelane_lvs as ll_lvs
+    import analog_a6_native_pv as pv
+    import analog_a7_post_layout_emit as extract
+    import analog_native_erc as erc
+    import analog_pdk_availability as availability
+
+    bdir, _ = physical._paths(project, "unit")
+    put(bdir / "unit.gds", "native fixture")
+    put(bdir / "a6_librelane_drc.json", {"result": "BLOCKING", "engines": {
+        "KLayout.DRC": {"violations": {"old": 3}}}})
+    def no_tech(_):
+        raise ValueError("layout technology is missing")
+
+    monkeypatch.setattr(extract, "layout_tech", no_tech)
+    monkeypatch.setattr(availability, "resolve_pdk", lambda *a, **k: {"available": True})
+    monkeypatch.setattr(pv, "run_block_pv", lambda *a, **k: {"lvs": {"verdict": "match"}})
+    monkeypatch.setattr(ll_lvs, "run", lambda *a, **k: {"status": "NOT_MEASURED"})
+    monkeypatch.setattr(erc, "select_deck", lambda *a, **k: None)
+    monkeypatch.setattr(erc, "run", lambda *a, **k: {"status": "NOT_MEASURED"})
+
+    result = physical._pv(project, "unit", "container", "image", "process", {})
+    assert result["status"] == "NOT_MEASURED"
+    assert result["metrics"]["drc"]["executed"] is False
+    assert "engines" not in result["metrics"]["drc"]["native"]
+
+
 def test_a13_prior_success_cannot_replace_a_new_missing_terminal_result(project):
     _, work = physical._paths(project, "unit")
     put(work / "A13.json", {"status": "PASS", "detail": "old extraction", "outputs": []})
