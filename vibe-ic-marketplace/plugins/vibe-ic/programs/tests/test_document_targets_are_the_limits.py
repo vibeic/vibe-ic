@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
+from _atpg_declared_fixture import stated_stuck_at
 from _signoff_declared import declare_signoff_inputs
 
 
@@ -29,6 +30,11 @@ def declare(project, **fields):
     p.write_text(json.dumps({'fields': fields}))
 
 
+def declare_fault_targets(project, **targets):
+    engine.write_json(project / 'phase1/generated_docs/L24_SIGNOFF.json',
+                      {'fields': {'fault_coverage_targets': targets}})
+
+
 @pytest.mark.parametrize('name,metrics', [
     ('functional_simulation_and_coverage', {'assertion_failures': 0,
         'coverage_line_pct': 20, 'coverage_toggle_pct': 10, 'coverage_branch_pct': 5}),
@@ -37,6 +43,10 @@ def declare(project, **fields):
     ('path_delay_atpg', {'path_fault_coverage': 35}),
 ])
 def test_measured_without_a_document_target_is_observed(tmp_path, name, metrics):
+    if name == 'early_transition_atpg':
+        declare_fault_targets(tmp_path, transition={'declaration': 'EXPLICIT_NONE'})
+    elif name == 'path_delay_atpg':
+        declare_fault_targets(tmp_path, path_delay={'declaration': 'EXPLICIT_NONE'})
     result = finish(tmp_path, name, metrics)
     assert result['status'] == 'PASS'
     assert result['native_metrics'] == metrics
@@ -47,6 +57,7 @@ def test_measured_without_a_document_target_is_observed(tmp_path, name, metrics)
 def test_raw_stuck_at_fault_coverage_without_a_target_is_observed(tmp_path):
     # The no-target case of the measured-and-observed table; row 74 no longer names a
     # document target, so there is no missing-target entry to assert.
+    declare_fault_targets(tmp_path, stuck_at={'declaration': 'EXPLICIT_NONE'})
     metrics = {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0}
     result = finish(tmp_path, 'final_test_patterns_and_test_activity', metrics)
     assert result['status'] == 'PASS'
@@ -58,6 +69,7 @@ def test_raw_stuck_at_fault_coverage_without_a_target_is_observed(tmp_path):
 def test_raw_stuck_at_fault_coverage_is_an_observation_even_with_a_target(tmp_path):
     # The declared stuck-at test-coverage target is judged on the production test set (row 98).
     declare(tmp_path, final_test_pattern_coverage={'min': 98})
+    declare_fault_targets(tmp_path, stuck_at=stated_stuck_at(98))
     result = finish(tmp_path, 'final_test_patterns_and_test_activity',
                     {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0})
     assert result['status'] == 'PASS'
@@ -81,6 +93,7 @@ def test_native_functional_failure_is_not_softened(tmp_path):
 
 def test_atpg_document_target_can_be_lower_than_old_default(tmp_path):
     declare(tmp_path, final_test_pattern_coverage={'min': 30})
+    declare_fault_targets(tmp_path, stuck_at=stated_stuck_at(30))
     assert finish(tmp_path, 'final_test_patterns_and_test_activity',
         {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0})['status'] == 'PASS'
 
@@ -93,6 +106,7 @@ def test_unfilled_targets_do_not_turn_measured_coverage_into_missing_data(tmp_pa
                     {'coverage_branch_pct': 30, 'assertion_failures': 0})
     assert result['status'] == 'PASS'
     assert 'coverage_branch_pct' in result['missing_document_targets']
+    declare_fault_targets(tmp_path, stuck_at={'declaration': 'EXPLICIT_NONE'})
     assert finish(tmp_path, 'final_test_patterns_and_test_activity',
         {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0})['status'] == 'PASS'
 
