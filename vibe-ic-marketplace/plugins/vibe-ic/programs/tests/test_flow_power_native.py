@@ -188,3 +188,54 @@ def test_implemented_upf_read_preserves_measurement_gaps(tmp_path, monkeypatch, 
     assert native.metrics == {}
     measured = engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True, "physical": True})
     assert engine.evaluate(native, measured) == expected
+
+
+@pytest.mark.parametrize("io_return", ["VSS", "VSSIO", "AGND"])
+def test_upf_uses_macro_returns_without_creating_extra_domains(tmp_path, io_return):
+    from phase1_doc_one_shot_runner import _emit_l19_to_l23_skeletons
+
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "L9.md").write_text("| Rail | Voltage | Return |\n|---|---|---|\n"
+                                f"| VDD | 1.0 V | VSS |\n| VIO | 1.8 V | {io_return} |\n")
+    macros = tmp_path / "input/macros"
+    macros.mkdir()
+    (macros / "banks.lef").write_text("".join(
+        f"MACRO {m}\n CLASS BLOCK ;\n PIN {v} DIRECTION INOUT ; USE POWER ; END {v}\n"
+        f" PIN {g} DIRECTION INOUT ; USE GROUND ; END {g}\nEND {m}\n"
+        for m, v, g in [("src", "VDD", "VSS"), ("ram", "VIO", io_return)]))
+    _emit_l19_to_l23_skeletons(tmp_path)
+    report = tmp_path / "emit.json"
+    assert emitter.main([str(tmp_path), "--json", str(report)]) == 0
+    result = json.loads(report.read_text())
+    upf = (tmp_path / result["upf"]).read_text()
+    assert result["domains"] == upf.count("create_power_domain ") == 2
+    for supply, ground in [("VDD", "VSS"), ("VIO", io_return)]:
+        assert upf.count(f"create_supply_port {supply}_port ") == 1
+        assert f"-primary_power_net {supply} -primary_ground_net {ground}\n" in upf
+
+
+@pytest.mark.parametrize("power", ["VIO", None])
+def test_upf_contradictory_supply_is_not_a_return(tmp_path, power):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"power_domains": [
+        {"name": "CORE", "power_net": "VDD", "ground_net": "VSS"},
+        {"name": "IO", "power_net": power, "ground_net": "VSS", "is_power_domain": False}]}))
+    report = tmp_path / "emit.json"
+    assert emitter.main([str(tmp_path), "--json", str(report)]) == 2
+    assert json.loads(report.read_text())["verdict"] == "NOT_MEASURED"
+    assert not (tmp_path / "phase2/stage2/constraints/chip_top.upf").exists()
+
+
+def test_upf_strategies_follow_the_real_domain_and_its_return():
+    fields = {"power_domains": [
+        {"name": "RTN", "ground_net": "RTN", "power_net": "P", "is_power_domain": False},
+        {"name": "IO", "ground_net": "RTN", "power_net": "P", "retention": True}],
+        "isolation_cells": [{"name": "iso", "supply": "P"}]}
+    upf = emitter.render_upf(fields, "core", "L21")
+    assert "set_isolation ISO_iso -domain PD_IO " in upf
+    assert "-retention_ground_net RTN" in upf
+    fields["isolation_cells"][0]["domain"] = "RTN"
+    with pytest.raises(ValueError, match="ground binding"):
+        emitter.render_upf(fields, "core", "L21")

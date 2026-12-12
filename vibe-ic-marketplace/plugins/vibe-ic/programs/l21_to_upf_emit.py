@@ -31,9 +31,35 @@ def _l21(project: Path):
     return (l_doc_fields(document), str(path.relative_to(project))) if document else (None, None)
 
 
+def _domain_rows(fields):
+    from power_sequencing_states import _net
+
+    rows = [row for row in fields.get("power_domains") or [] if isinstance(row, dict)]
+    domains = [row for row in rows if row.get("name") and row.get("is_power_domain") is not False]
+    # A macro return carries the producer's primary supply for pin binding.
+    # Each domain declares its own return independently of that supply.
+    supplies = [_net(row) for row in domains]
+    returns = [row.get("ground_net") for row in domains]
+    returns.extend(pin.get("rail") for pin in fields.get("hard_macro_supplies") or []
+                   if isinstance(pin, dict) and pin.get("use") == "GROUND" and not pin.get("integration_gap"))
+    for row in rows:
+        if row.get("is_power_domain") is not False:
+            continue
+        ground, power = row.get("ground_net"), row.get("power_net")
+        if (not ground or ground != row.get("name") or ground not in returns or ground in supplies
+                or not power or power not in supplies
+                or any(row.get(key) not in (None, power) for key in ("supply", "rail"))):
+            raise ValueError(f"Unresolved macro return {ground} with supply {power}")
+        if row.get("elements") or row.get("retention") or any(
+                (rule.get("domain") or rule.get("from")) == ground
+                for key in ("isolation_cells", "level_shifters")
+                for rule in fields.get(key) or [] if isinstance(rule, dict)):
+            raise ValueError(f"A ground binding cannot own a domain strategy: {ground}")
+    return domains
+
+
 def render_upf(fields: dict, top: str, source_rel: str) -> str:
-    domains = [d for d in (fields.get("power_domains") or [])
-               if isinstance(d, dict) and d.get("name")]
+    domains = _domain_rows(fields)
     lines = [
         "# IEEE-1801 UPF — rendered from L21_POWER_INTENT by",
         "# l21_to_upf_emit. Emission alone does not verify power behavior.",
@@ -65,22 +91,23 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
             missing.append(name)
             continue
         supply = str(_s)
+        ground = d.get("ground_net") or "VSS"
         elements = d.get("elements")
         scope = "-elements {" + " ".join(elements) + "}" if elements else "-include_scope"
         lines += [
             f"create_power_domain PD_{name} {scope}",
             f"create_supply_net {supply} -domain PD_{name}",
-            f"create_supply_net VSS -domain PD_{name} -reuse",
+            f"create_supply_net {ground} -domain PD_{name} -reuse",
             f"create_supply_port {supply}_port -domain PD_{name}",
             f"connect_supply_net {supply} -ports {supply}_port",
             f"set_domain_supply_net PD_{name} "
-            f"-primary_power_net {supply} -primary_ground_net VSS",
+            f"-primary_power_net {supply} -primary_ground_net {ground}",
         ]
         if d.get("retention"):
             lines.append(
                 f"set_retention RET_{name} -domain PD_{name} "
                 f"-retention_power_net {supply} "
-                f"-retention_ground_net VSS")
+                f"-retention_ground_net {ground}")
         lines.append("")
     for iso in (fields.get("isolation_cells") or []):
         if not isinstance(iso, dict):
@@ -161,7 +188,7 @@ def main(argv=None) -> int:
         "program": "l21_to_upf_emit", "version": "1.0.0",
         "verdict": "PASS" if rc == 0 else "FAIL",
         "upf": str(upf_path.relative_to(project)),
-        "domains": len(fields.get("power_domains") or []),
+        "domains": len(_domain_rows(fields)),
         "self_check": "upf_syntax_check rc=%d" % rc,
         "note": "UPF emission only; power behavior requires native simulation and implementation analysis.",
     }
