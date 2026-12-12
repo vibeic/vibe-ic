@@ -166,3 +166,46 @@ def test_an_active_low_scan_enable_shifts_at_the_opposite_of_its_functional_leve
 def test_without_a_documented_functional_level_the_enable_shifts_at_1(tmp_path):
     from flow_dft_steps import shift_level
     assert shift_level(tmp_path, {"scan_enable": "se"}) == 1
+
+
+@pytest.mark.parametrize(("transcript", "verdict"), [
+    ("SCAN_FLUSH checked=32 errors=0\n", "PASS"),
+    ("SCAN_FLUSH checked=32 errors=1\n", "FAIL"),
+    ("", "NOT_MEASURED"),
+    ("SCAN_FLUSH checked=32 errors=0", "NOT_MEASURED"),
+    ("SCAN_FLUSH checked=0 errors=0\n", "NOT_MEASURED"),
+    ("SCAN_FLUSH checked=31 errors=0\n", "NOT_MEASURED"),
+    ("SCAN_FLUSH checked=32 errors=0\nSCAN_FLUSH checked=32 errors=0\n", "NOT_MEASURED"),
+])
+def test_physical_scan_replay_requires_complete_flush(tmp_path, monkeypatch, transcript, verdict):
+    from types import SimpleNamespace
+
+    import flow_dft_steps as scan
+    from librelane.state import DesignFormat
+    from librelane.steps import StepException
+
+    chain = {"clock": "clk", "scan_in": "sin", "scan_out": "so", "scan_enable": "shift"}
+    reset = {"signal": "rst", "shift_value": 0}
+    config = {"DESIGN_NAME": "core", "DESIGN_DIR": tmp_path, "CLOCK_PERIOD": 20}
+    step = SimpleNamespace(config=config, step_dir=tmp_path)
+    cell = SimpleNamespace(getBits=lambda: 4)
+    group = SimpleNamespace(getScanInsts=lambda: [cell])
+    partition = SimpleNamespace(getScanLists=lambda: [group])
+    item = SimpleNamespace(getScanPartitions=lambda: [partition])
+    dft = SimpleNamespace(getScanChains=lambda: [item])
+    block = SimpleNamespace(getDft=lambda: dft)
+    monkeypatch.setattr(scan, "scan_intent", lambda *_a, **_kw: (chain, reset))
+    monkeypatch.setattr(scan, "_block", lambda _path: (None, block))
+    ports = {port: "OUTPUT" if port == "so" else "INPUT" for port in (*chain.values(), "rst")}
+    monkeypatch.setattr(scan, "_interface", lambda *_: (ports, {}))
+    monkeypatch.setattr(scan, "shift_level", lambda *_: 1)
+    monkeypatch.setattr(scan, "simulate", lambda *_: transcript)
+    state = {DesignFormat.ODB: tmp_path / "core.odb"}
+
+    if verdict == "NOT_MEASURED":
+        with pytest.raises(StepException, match="NOT_MEASURED"):
+            scan.replay(step, state, scan.PhysicalScan.metric)
+    else:
+        result = scan.replay(step, state, scan.PhysicalScan.metric)
+        assert result["dft__scan__checked_edges"] == 32
+        assert result["scan_flush_errors"] == (verdict == "FAIL")
