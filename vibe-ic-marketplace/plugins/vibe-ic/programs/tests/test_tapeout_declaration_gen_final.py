@@ -12,9 +12,8 @@ def test_final_gds_uses_published_stream_after_relocation(tmp_path):
     path = tmp_path / 'phase3/stage4/gds/design.gds'
     path.parent.mkdir(parents=True)
     path.write_bytes(b'layout fixture')
-    selected = tmp_path / 'phase3/librelane/37-default-promotion.json'
-    selected.parent.mkdir(parents=True)
-    selected.write_text(json.dumps({'canonical': '/old/project/phase3/stage4/gds/design.gds'}))
+    selected = tmp_path / 'state_out.json'
+    selected.write_text(json.dumps({'gds': '/old/project/phase3/stage4/gds/design.gds'}))
     assert declaration.final_gds(tmp_path) == path
 
 
