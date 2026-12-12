@@ -190,6 +190,15 @@ def test_implemented_upf_read_preserves_measurement_gaps(tmp_path, monkeypatch, 
     assert engine.evaluate(native, measured) == expected
 
 
+def _macro_lef(tmp_path, power, ground):
+    macros = tmp_path / "input/macros"
+    macros.mkdir(parents=True)
+    (macros / "banks.lef").write_text("".join(
+        f"MACRO {m}\n CLASS BLOCK ;\n PIN {v} DIRECTION INOUT ; USE POWER ; END {v}\n"
+        f" PIN {g} DIRECTION INOUT ; USE GROUND ; END {g}\nEND {m}\n"
+        for m, v, g in [("src", "VDD", "VSS"), ("ram", power, ground)]))
+
+
 @pytest.mark.parametrize("io_return", ["VSS", "VSSIO", "AGND"])
 def test_upf_uses_macro_returns_without_creating_extra_domains(tmp_path, io_return):
     from phase1_doc_one_shot_runner import _emit_l19_to_l23_skeletons
@@ -198,12 +207,7 @@ def test_upf_uses_macro_returns_without_creating_extra_domains(tmp_path, io_retu
     docs.mkdir(parents=True)
     (docs / "L9.md").write_text("| Rail | Voltage | Return |\n|---|---|---|\n"
                                 f"| VDD | 1.0 V | VSS |\n| VIO | 1.8 V | {io_return} |\n")
-    macros = tmp_path / "input/macros"
-    macros.mkdir()
-    (macros / "banks.lef").write_text("".join(
-        f"MACRO {m}\n CLASS BLOCK ;\n PIN {v} DIRECTION INOUT ; USE POWER ; END {v}\n"
-        f" PIN {g} DIRECTION INOUT ; USE GROUND ; END {g}\nEND {m}\n"
-        for m, v, g in [("src", "VDD", "VSS"), ("ram", "VIO", io_return)]))
+    _macro_lef(tmp_path, "VIO", io_return)
     _emit_l19_to_l23_skeletons(tmp_path)
     report = tmp_path / "emit.json"
     assert emitter.main([str(tmp_path), "--json", str(report)]) == 0
@@ -239,3 +243,34 @@ def test_upf_strategies_follow_the_real_domain_and_its_return():
     fields["isolation_cells"][0]["domain"] = "RTN"
     with pytest.raises(ValueError, match="ground binding"):
         emitter.render_upf(fields, "core", "L21")
+
+
+@pytest.mark.parametrize("ground", ["VIO", "VDD", {"name": "VSS"}, ["VSS", "AGND"]])
+def test_upf_declared_return_is_one_ground_net(ground):
+    domains = [{"name": "CORE", "power_net": "VDD", "ground_net": "VSS"},
+               {"name": "IO", "power_net": "VIO", "ground_net": ground}]
+    if isinstance(ground, dict):
+        upf = emitter.render_upf({"power_domains": domains}, "core", "L21")
+        assert "-primary_power_net VIO -primary_ground_net VSS\n" in upf
+    else:
+        with pytest.raises(ValueError):
+            emitter.render_upf({"power_domains": domains}, "core", "L21")
+
+
+@pytest.mark.parametrize("power", ["VIO", "VDD"])
+def test_upf_macro_bindings_without_a_return_table(tmp_path, power):
+    from phase1_doc_one_shot_runner import _emit_l19_to_l23_skeletons
+
+    _macro_lef(tmp_path, power, "AGND")
+    _emit_l19_to_l23_skeletons(tmp_path)
+    report = tmp_path / "emit.json"
+    rc = emitter.main([str(tmp_path), "--json", str(report)])
+    result = json.loads(report.read_text())
+    if power == "VDD":
+        assert rc == 2 and result["verdict"] == "NOT_MEASURED"
+        assert "upf" not in result
+    else:
+        assert rc == 0
+        upf = (tmp_path / result["upf"]).read_text()
+        assert "-primary_power_net VDD -primary_ground_net VSS\n" in upf
+        assert "-primary_power_net VIO -primary_ground_net AGND\n" in upf

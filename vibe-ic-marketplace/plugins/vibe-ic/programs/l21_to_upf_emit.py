@@ -32,16 +32,34 @@ def _l21(project: Path):
 
 
 def _domain_rows(fields):
+    from l21_macro_supply_rail_declared_check import _GROUND_NET_KEYS, _declared_rails, _nets_from_entry
+    from l21_macro_supply_rail_synth import PROGRAM as macro_synth
     from power_sequencing_states import _net
 
-    rows = [row for row in fields.get("power_domains") or [] if isinstance(row, dict)]
-    domains = [row for row in rows if row.get("name") and row.get("is_power_domain") is not False]
+    power_rails, _, rows = _declared_rails(fields)
+    domains = [dict(row) for row in rows if row.get("name") and row.get("is_power_domain") is not False]
     # A macro return carries the producer's primary supply for pin binding.
     # Each domain declares its own return independently of that supply.
     supplies = [_net(row) for row in domains]
+    pins = [pin for pin in fields.get("hard_macro_supplies") or []
+            if isinstance(pin, dict) and isinstance(pin.get("master"), str) and pin["master"]
+            and isinstance(pin.get("rail"), str) and pin["rail"] and not pin.get("integration_gap")]
+    power_rails.update(pin["rail"] for pin in pins if pin.get("use") == "POWER")
+    for domain, supply in zip(domains, supplies):
+        masters = {p["master"] for p in pins if p.get("use") == "POWER" and p.get("rail") == supply}
+        grounds = [p for p in pins if p["master"] in masters and p.get("use") == "GROUND"]
+        bound = {p["rail"] for p in grounds}
+        names = _nets_from_entry(domain, _GROUND_NET_KEYS)
+        if domain.get("derived_by") == macro_synth:
+            # The macro producer's global reference is not a per-supply pairing.
+            names = list(bound) if masters == {p["master"] for p in grounds} else []
+        elif not names and not masters and not any(k in domain for k in _GROUND_NET_KEYS):
+            continue  # The renderer's legacy default cannot establish a binding.
+        if (len(names) != 1 or names[0] in supplies or names[0] in power_rails
+                or (bound and names[0] not in bound)):
+            raise ValueError(f"Unresolved ground for supply {supply}")
+        domain["ground_net"] = names[0]
     returns = [row.get("ground_net") for row in domains]
-    returns.extend(pin.get("rail") for pin in fields.get("hard_macro_supplies") or []
-                   if isinstance(pin, dict) and pin.get("use") == "GROUND" and not pin.get("integration_gap"))
     for row in rows:
         if row.get("is_power_domain") is not False:
             continue
