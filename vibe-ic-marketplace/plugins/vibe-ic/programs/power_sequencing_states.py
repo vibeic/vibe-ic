@@ -174,7 +174,7 @@ def analyse(l9, l21, tables=None, project=None):
     if not cells:
         return {"status": "NOT_MEASURED", "reason": "no connected instances or pads to analyse"}
     unusable = sorted(f"{cell['name']}.{pin}" for cell in cells for pin, net in cell["connections"].items()
-                      if not isinstance(net, str))
+                      if not isinstance(net, str) or not net.strip())
     if unusable:
         return {"status": "NOT_MEASURED", "reason": "connection is not one net name: " + ", ".join(unusable)}
     # A rail the design binds but does not declare as a power domain is a supply of unknown state.
