@@ -60,6 +60,7 @@ def test_native_empty_coverage_population_keeps_real_failures(tmp_path, monkeypa
 
 @pytest.mark.parametrize("report, expected", [
     ("complete", "PASS"), ("missing", "NOT_MEASURED"), ("empty", "NOT_MEASURED"),
+    ("header-only", "NOT_MEASURED"),
     ("functional-failure", "FAIL"),
     ("missing-coverage-suite", "NOT_MEASURED"),
     ("skipped-coverage-suite", "NOT_MEASURED"),
@@ -90,6 +91,11 @@ def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expe
                 data.unlink(missing_ok=True)
             elif report == "empty":
                 data.write_text("")
+            elif report == "header-only":
+                with data.open("rb") as stream:
+                    header = stream.readline()
+                    assert header.startswith(b"#") and any(line.startswith(b"C ") for line in stream)
+                data.write_bytes(header)
             elif report in {"missing-coverage-suite", "skipped-coverage-suite"}:
                 assert data.stat().st_size > 0
                 junit = directory / "results.xml"
@@ -109,8 +115,10 @@ def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expe
     row = flow_engine.read_json(flow_engine.TABLE)["steps"][20]
     measured = flow_engine.measure(row["checks"], tool.metrics, {}, {"has_digital": True}, tmp_path)
     assert flow_engine.evaluate(tool, measured) == expected, (tool, measured)
-    if report in {"missing", "empty", "missing-coverage-suite", "skipped-coverage-suite"}:
+    if report in {"missing", "empty", "header-only", "missing-coverage-suite", "skipped-coverage-suite"}:
         assert tool.metrics["assertion_failures"] == 0
+        assert [s["status"] for s in tool.native_steps if s["name"] == "Verilator.Coverage"] == [
+            "PASS", "NOT_MEASURED"]
         assert not any(metric.startswith("coverage_") for metric in tool.metrics)
 
 
