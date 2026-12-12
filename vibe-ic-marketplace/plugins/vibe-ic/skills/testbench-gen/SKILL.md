@@ -394,3 +394,18 @@ A bench that counts passing comparisons proves those checks only when the
 failing verdict (error exit, FAIL marker or final count test) reads that counter.
 Make every counted comparison able to fail the run; a comparison that only
 increments a counter nobody reads is not a check and is not credited.
+
+## Captured rule — Model live register readback at the accepted read edge
+
+For a register that can update autonomously, derive readback from the state
+sampled at the specified read acceptance edge. Start with the supplied L7
+and interface contract. When the supplied RTL defines the behavior, trace
+its write priority, byte enables, autonomous updates and read sampling phase.
+Resolve any spec/RTL disagreement before changing the expected result.
+
+Check the write effect at its commit, then advance the reference state
+through every eligible edge before the read sample, including wait cycles.
+If the read latches the pre-edge value, apply the same-edge state update
+after sampling. Use independently predicted values at both checks so a
+missing write cannot pass. Exercise masked writes and wraparound where the
+contract defines them.
