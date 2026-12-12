@@ -143,6 +143,11 @@ def _optional_frame(frame):
 _DELIVERY_ONLY_RE = re.compile(
     r"\b(?:packages?|packaging|bare[-\s]+dies?|chip[-\s]+on[-\s]+board|wire[-\s]?bond\w*|bond(?:ing)?\s+(?:map|pads?|diagram)"
     r"|shuttle|slots?|gel[-\s]?pak|tape[-\s]+and[-\s]+reel|assembly)\b|封裝|封装|裸晶|打線|打线", re.I)
+_SCOPE_SUBJECT = (r"(?:(?:a|the|production|manufacturing)\s+)?"
+                  r"(?:scan(?:\s+(?:insertion|chains?))?|dft|atpg|packag(?:e|ing))")
+_SCOPE_EXCLUSION_RE = re.compile(
+    rf"{_SCOPE_SUBJECT}\s+(?:is|and\s+{_SCOPE_SUBJECT}\s+are)\s+"
+    r"(?:out\s+of\s+scope|outside\s+the\s+(?:prototype|design|delivery|release)\s+scope)\.", re.I)
 
 
 def _delivery_only(text: str) -> bool:
@@ -350,6 +355,11 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             continue
         if not _test_objects(text):
             pending.append((text, source))
+            continue
+        # Read a complete, standalone exclusion before splitting coordinated
+        # subjects. Other test statements and topology tables retain their say.
+        if len(mentions) == 1 and not table_chains and _SCOPE_EXCLUSION_RE.fullmatch(text):
+            excluded.append((text, source))
             continue
         # Polarity belongs to the claim about the delivered test object,
         # rather than to another obligation in the same sentence.

@@ -55,3 +55,41 @@ def test_a_denial_contradicted_in_the_same_sentence_stays_undetermined(tmp_path)
 
 def test_documents_that_never_mention_test_declare_nothing(tmp_path):
     assert _status(tmp_path, "The product multiplies two numbers.\n", heading="Function") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Production scan and a package are outside the prototype scope.", "NOT_REQUIRED"),
+    ("A package and production scan are out of scope.", "NOT_REQUIRED"),
+    ("Production scan is outside the prototype scope.", "NOT_REQUIRED"),
+    ("A package is outside the prototype scope.", None),
+    ("If production scan and a package are outside the prototype scope, discuss the test plan.",
+     "UNDETERMINED"),
+    ("Production scan is required and a package is outside the prototype scope.", "REQUIRED"),
+    ("Production scan and a package are outside the prototype scope. Provide one scan chain.",
+     "UNDETERMINED"),
+])
+def test_scope_exclusion_applies_to_each_coordinated_subject(tmp_path, text, expected):
+    assert _status(tmp_path, text, heading="Implementation") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Production scan is outside the scope",
+    "Production scan and a package are outside the prototype scope",
+    "Production scan is outside the scope of package qualification.",
+    "Production scan is outside the scope of package qualification but is required for this release.",
+    "Production scan and a package are outside the prototype scope but are required for this release.",
+    "Production scan and a package are outside the prototype scope. Scan insertion remains undecided.",
+])
+def test_incomplete_or_qualified_scope_keeps_scan_unresolved(tmp_path, text):
+    assert _status(tmp_path, text, heading="Implementation") == "UNDETERMINED"
+
+
+def test_prototype_scope_cannot_cancel_a_declared_topology(tmp_path):
+    text = ("Production scan and a package are outside the prototype scope.\n\n"
+            "## DFT scan topology\n\n"
+            "| Name | Length | Scan in | Scan out | Clock |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| core_chain | 16 | scan_in | scan_out | clk |\n")
+    assert _status(tmp_path, text, heading="Prototype background") == "UNDETERMINED"
+    fields = extract_dft_scan_topology(tmp_path)
+    assert any("header_line" in source for source in fields["scan_topology_sources"])
