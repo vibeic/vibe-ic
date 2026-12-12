@@ -791,3 +791,15 @@ def test_hardmacro_rcx_loads_the_same_libraries_as_the_route(tmp_path, monkeypat
         selection["pad"] = pad
     with pytest.raises(Selected):
         extract(None, tmp_path, None, {"DESIGN_NAME": "top", "PDK_ROOT": tmp_path}, selection, {"result"})
+
+
+def test_hardmacro_place_one_complete_stripe_group_in_a_clear_column():
+    from analog_macro_top_pdn import _stripe_offset
+
+    # Three rails span 14 database units. Two rows of placed blocks cut every
+    # default group. The open column starts at 87, leaving space for all three.
+    blocks = [(12, 87), (16, 83)]
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 5) == 22
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 23) == 23
+    # Leave the PDK pattern to the tool if no full column fits.
+    assert _stripe_offset(10, 105, blocks, 3, 2, 4, 30, 5) == 5
