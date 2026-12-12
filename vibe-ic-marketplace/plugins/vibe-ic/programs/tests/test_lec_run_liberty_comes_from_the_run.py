@@ -257,8 +257,9 @@ def _current_tool_handoff(tmp_path, pdk="pdk_neutral"):
     put(folder / 'state_out.json', {'nl': str(raw), 'metrics': {
         'design__instance_unmapped__count': 0, 'synthesis__check_error__count': 0}})
     put(folder / 'reports/stat.json', {'modules': {'\\top': {'num_cells': 1, 'num_submodules': 0}}})
-    (folder / 'reports/pre_synth_chk.rpt').write_text('')
-    (folder / 'reports/chk.rpt').write_text('')
+    clean = 'Checking module top...\nFound and reported 0 problems.\n'
+    (folder / 'reports/pre_synth_chk.rpt').write_text(clean)
+    (folder / 'reports/chk.rpt').write_text(clean)
     put(folder / 'pdk_root.json', {'cli_pdk_root': '/pdk',
                                   'mounts_under_it': [[str(root), '/pdk']],
                                   'stated_by': 'run_chain(pdk_root=...)'})
@@ -367,3 +368,16 @@ def test_refused_current_mapping_replaces_old_pass_before_proof(tmp_path, monkey
     assert report['verdict'] == 'INCONCLUSIVE' and report['compared_points'] == 0
     assert report['liberty_source'] == 'refused' and 'LL_LEC_LIB' in report['verdict_explanation']
     assert calls == []
+
+
+@pytest.mark.parametrize("name", ["pre_synth_chk.rpt", "chk.rpt"])
+@pytest.mark.parametrize("tail", ["", "Found and reported 1 problems.\n"])
+def test_incomplete_native_check_cannot_clear_handoff(tmp_path, name, tail):
+    import synth_handoff_netlist_check as handoff
+    project, _, folder, _, _ = _current_tool_handoff(tmp_path, "pdk_neutral")
+    assert handoff.bound_handoff(project)["verdict"] == "PASS"
+    (folder / "reports" / name).write_text("Checking module top...\n" + tail)
+    assert handoff.bound_handoff(project)["verdict"] == "NOT_MEASURED"
+    (folder / "reports" / name).write_text(
+        "Warning: Wire top.y is used but has no driver.\nFound and reported 1 problems.\n")
+    assert handoff.bound_handoff(project)["verdict"] == "FAIL"

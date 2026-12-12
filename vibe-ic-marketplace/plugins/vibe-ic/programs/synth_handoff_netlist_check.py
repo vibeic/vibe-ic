@@ -116,11 +116,21 @@ def _yosys_check_errors(report, resolved: dict) -> int:
 def critical_synthesis_checks(folder: Path, resolved: dict) -> dict[str, int]:
     """Count native Yosys warnings in both original CHECK reports."""
     counts = {}
+    incomplete = []
     for name in ("pre_synth_chk.rpt", "chk.rpt"):
-        with (folder / "reports" / name).open() as stream:
-            counts[name] = _yosys_check_errors(stream, resolved)
+        try:
+            text = (folder / "reports" / name).read_text()
+        except (OSError, UnicodeError):
+            incomplete.append(name)
+            continue
+        counts[name] = _yosys_check_errors(text.splitlines(keepends=True), resolved)
+        summary = re.search(r"(?m)^Found and reported (\d+) problems\.\Z", text.rstrip())
+        if not summary or int(summary[1]) != len(re.findall(r"(?m)^Warning:", text)):
+            incomplete.append(name)
     if any(counts.values()):
         raise ValueError(f"native synthesis critical CHECK errors: {counts}")
+    if incomplete:
+        raise EOFError(f"Incomplete Yosys CHECK reports: {incomplete}")
     return counts
 
 
@@ -198,9 +208,10 @@ def bound_handoff(project: Path) -> Optional[dict]:
                       canonical=str(mapped.parent / 'netlist.v'), flattened=True,
                       reason_class='native_synthesis_result')
         return report
-    except (LC.Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (LC.Refusal, OSError, EOFError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {'program': 'synth_handoff_netlist_check', 'step': '14',
-                'verdict': 'FAIL', 'reason_class': 'native_synthesis_unreadable',
+                'verdict': 'NOT_MEASURED' if isinstance(exc, EOFError) else 'FAIL',
+                'reason_class': 'native_synthesis_unreadable',
                 'findings': [str(exc)]}
 
 
