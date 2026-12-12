@@ -1344,7 +1344,8 @@ def formal(project, directory, tool, commands):
         if completed is None:
             return None
         config = output / "config.sby"
-        if frontend_aborted_the_read(completed.stdout + completed.stderr) and config.is_file():
+        if config.is_file() and frontend_aborted_the_read(
+                completed.stdout + completed.stderr, can_stage_includes=True):
             body = config.read_text()
             original_body = body
             reads = list(re.finditer(r"(?m)^read_verilog[ \t]+-formal[ \t]+-sv[ \t]+([^\n]+)", body))
