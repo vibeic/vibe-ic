@@ -424,6 +424,62 @@ def test_incremental_pvt_uses_the_violating_reference_observation(tmp_path, unit
         "FAIL" if expected == "FAIL" else "NOT_MEASURED")
 
 
+@pytest.mark.parametrize("index", [0, -1], ids=["first", "last"])
+@pytest.mark.parametrize("case,expected,value", [
+    ("intact", "PASS", 1), ("unit", "NOT_MEASURED", None),
+    ("truncated", "NOT_MEASURED", None), ("duplicate", "NOT_MEASURED", None),
+    ("missing_phase", "NOT_MEASURED", None), ("conflict", "FAIL", None),
+    ("native_unit", "NOT_MEASURED", None), ("violation_with_gap", "FAIL", 1.3),
+    ("stale_pass", "FAIL", 1.3),
+])
+def test_incremental_pvt_reference_order(tmp_path, case, index, expected, value):
+    import analog_native_sim as sim
+    import flow_engine as engine
+
+    spec = {"name": "Vref", "unit": "V", "min": .8, "max": 1.2}
+    project = project_at(tmp_path, [spec])
+    source = project / "spec.json"
+    source.write_text(json.dumps({"specs": [spec]}))
+    bindings = {"measurements": {"vref": {"analysis": "OP", "unit": "V"}}}
+    good, = sim.attributed_study_measurements(source, bindings, {"vref": 1})
+    refs = [dict(good, phase_index=i) for i in range(3)]
+    point = dict(process="ff", temperature_c=125)
+    grades = [dict(**point, name="vref", status="PASS", value=1)]
+    if case == "intact":
+        bindings["measurements"]["vref"]["unit"] = "mV"
+        equivalent, = sim.attributed_study_measurements(source, bindings, {"vref": 1000})
+        refs[index].update(equivalent)
+    elif case == "unit":
+        del refs[index]["unit"], refs[index]["native_unit"]
+    elif case == "native_unit":
+        del refs[index]["native_unit"]
+    elif case == "truncated":
+        refs[index] = {"phase_index": refs[index]["phase_index"]}
+    elif case == "duplicate":
+        refs[index] = refs[1]
+    elif case == "missing_phase":
+        del refs[index]["phase_index"]
+    elif case == "conflict":
+        grades.insert(0 if index == 0 else 1, dict(grades[0], status="FAIL"))
+    elif case == "stale_pass":
+        refs[index].update(value=1.3, native_value=1.3)
+    elif case == "violation_with_gap":
+        bad, = sim.attributed_study_measurements(source, bindings, {"vref": 1.3})
+        refs[index].update(bad)
+        refs[1] = None
+        grades[0]["status"] = "FAIL"
+    status = "FAIL" if any(g["status"] == "FAIL" for g in grades) else "PASS"
+    row = dict(**point, status=status, measurements={"vref": 1},
+               measured_outputs=["vref"], reference_observations=refs)
+    data = dict(native_step="A08", native_executed=True, stage="PRE", kind="incremental_capture",
+                total_corners=9, contexts=[row], spec_results=grades)
+    step = next(s for s in engine.read_json(engine.TABLE)["steps"]
+                if s["name"] == "analog_pre_layout_pvt_and_operating_range")
+    measured, missing = engine.measure(step["checks"], {"unit": data}, {}, {"has_analog": True}, project)
+    assert (measured["status"], measured["value"]) == (expected, value)
+    assert missing["status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("voltage,expected", [(1.2, "PASS"), (1.4, "FAIL")])
 def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, voltage, expected):
     if not shutil.which("ngspice"):

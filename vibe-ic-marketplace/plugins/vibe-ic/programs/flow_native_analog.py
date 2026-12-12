@@ -315,28 +315,21 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                         or not isinstance(process, str) or not process.strip() or not _number(temp)):
                     continue
                 outputs, values = row.get("measured_outputs"), row.get("measurements")
-                grades = {s["name"]: s.get("status") for s in results if isinstance(s, dict)
-                          and s.get("name") in ("enob", "vref") and s.get("process") == process
-                          and s.get("temperature_c") == temp} if isinstance(results, list) else {}
-                numbers, units = {}, {}
+                grades = {}
+                for result in results if isinstance(results, list) else []:
+                    if (not isinstance(result, dict) or result.get("name") not in ("enob", "vref")
+                            or result.get("process") != process or result.get("temperature_c") != temp):
+                        continue
+                    key, grade = result["name"], result.get("status")
+                    if key in grades and grades[key] != grade:
+                        grade = "FAIL" if "FAIL" in (grades[key], grade) else "NOT_MEASURED"
+                    grades[key] = grade
+                numbers = {}
                 if isinstance(outputs, list) and isinstance(values, dict):
                     numbers = {k: values[k] for k in ("enob", "vref") if k in outputs and _number(values.get(k))
                                and ("spec_results" not in current or grades.get(k) in ("PASS", "OBSERVED", "FAIL"))}
-                # The summary carries only the first reference. Use the actual
-                # violating observation even if the series did not finish.
-                refs = row.get("reference_observations")
-                refs = refs if isinstance(refs, list) else []
-                ref = next((r for r in refs if isinstance(r, dict) and r.get("violation") is True), None)
-                first = numbers.pop("vref", None)
-                if (not ref and first is not None and refs and isinstance(refs[0], dict)
-                        and refs[0].get("value") == first and not row.get("reference_gaps")
-                        and grades.get("vref") != "FAIL"):
-                    ref = refs[0]
-                if (isinstance(ref, dict) and ref.get("name") == "vref" and ref.get("status") == "PASS"
-                        and isinstance(ref.get("unit"), str) and ref["unit"].strip()):
-                    numbers["vref"], units["vref"] = ref.get("value"), ref["unit"]
                 corners.append({"name": f"{process}@{temp:g}", "simulator_run": ran, "measurements": numbers,
-                                "units": units, "grades": grades})
+                                "series": row, "grades": grades})
             if (not corners or (incremental and type(current.get("total_corners")) is not int)
                     or len(corners) != current.get("total_corners")
                     or len({row.get("name") for row in corners if row.get("name")}) != len(corners)):
@@ -432,7 +425,45 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
                         native_value = context.get("native_value") if context else None
                         native_unit = context.get("native_unit") if context else None
                         value = native_value if context and context.get("status") in ("PASS", "OBSERVED") else None
-                    if _number(value):
+                    if pvt_kind == "incremental_capture" and key == "vref" and "series" in corner:
+                        # The summary is only the first value. Any violation stands
+                        # alone, but a passing series needs a reading for every phase.
+                        series = corner["series"]
+                        refs = series.get("reference_observations")
+                        refs = refs if isinstance(refs, list) else []
+                        first, value, native_value = value, None, None
+                        phases = set()
+                        lo = spec.get("min") if _number(spec.get("min")) else None
+                        hi = spec.get("max") if _number(spec.get("max")) else None
+                        for i, ref in enumerate(refs):
+                            if (not isinstance(ref, dict) or ref.get("name") != key or ref.get("status") != "PASS"
+                                    or not _number(ref.get("native_value")) or not _number(ref.get("value"))
+                                    or not isinstance(ref.get("native_unit"), str) or not ref["native_unit"].strip()
+                                    or not isinstance(ref.get("unit"), str) or not ref["unit"].strip()):
+                                continue
+                            raw, unit = ref["native_value"], ref["native_unit"]
+                            reading, reason = _source_unit_value(raw, key, spec, unit)
+                            if reason or not _number(reading):
+                                continue
+                            if ref.get("violation") is True or _violates(reading, lo, hi):
+                                value, native_value, native_unit = reading, raw, unit
+                                corner["grades"][key] = "FAIL"
+                                break
+                            reported = reading
+                            if ref["unit"] != (spec.get("unit") or spec.get("units")):
+                                reported, _ = _source_unit_value(raw, key, ref, unit)
+                            if ref["value"] != reported:
+                                continue
+                            phase = ref.get("phase_index", 0 if len(refs) == 1 else None)
+                            if ref.get("violation") is False and type(phase) is int:
+                                phases.add(phase)
+                            if i == 0 and ref["value"] == first:
+                                value, native_value, native_unit = reading, raw, unit
+                        else:
+                            if (series.get("reference_gaps") or phases != set(range(len(refs)))
+                                    or corner["grades"].get(key) == "FAIL"):
+                                value = native_value = native_unit = None
+                    elif _number(value):
                         value, unit_reason = _source_unit_value(value, key, spec, native_unit)
                     if (has_attribution and context and
                             context.get("interpretation") == "upper_bound_when_regulated" and
