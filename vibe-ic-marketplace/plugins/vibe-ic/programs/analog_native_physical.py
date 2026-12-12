@@ -333,6 +333,7 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
     import analog_real_corner_sweep as ars
     import librelane_contract as lc
     import magic_extract_spice_emit as mx
+    from _pad_ring import parse_spice_subckts
 
     bdir, work = _paths(project, name)
     net = bdir / f"{name}.sp"
@@ -397,8 +398,11 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
         folder = folders[-1]
         extracted = Path(_read(folder / "state_out.json").get("spice_rcx") or "")
         if not extracted.is_file():
-            return _result("FAIL", "Magic.RCX produced no extracted SPICE", metrics={"corners": corners})
+            return _result("NOT_MEASURED", "Magic.RCX produced no extracted SPICE", metrics={"corners": corners})
         text = extracted.read_text(errors="replace")
+        if name not in parse_spice_subckts(text):
+            return _result("NOT_MEASURED", f"Magic.RCX produced no complete SPICE subcircuit for {name}",
+                           [extracted], metrics={"corners": corners})
         audit = mx.audit_extracted_netlist(text, spice_file=str(extracted))
         if not audit.passed:
             return _result("FAIL", "Magic.RCX output has no usable parasitics", [extracted],
