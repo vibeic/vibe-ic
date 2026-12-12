@@ -1283,8 +1283,6 @@ def formal(project, directory, tool, commands):
             evidence.native_steps.append({"name": key + ".Cover.Input", "ran": True,
                 "exit_code": compiled.returncode, "status": "NOT_MEASURED", "detail": detail})
             return None
-        if inspect_only:
-            return 0
         for module, body in modules.items():
             for name, cell in body.get("cells", {}).items():
                 if cell["type"] == "$scopeinfo" and "." not in name:
@@ -1299,6 +1297,8 @@ def formal(project, directory, tool, commands):
                         conditional.append(module + "/" + name)
                 elif kind == "cover":
                     explicit += 1
+        if inspect_only:
+            return explicit
         evidence.proof_scopes.append({"task": key, "harness_modules": sorted(modules), "subjects": sorted(subjects),
             "proves_declared_top": (authored.get("proves_declared_top") is True if authored else
                                     bool(declared_top and declared_top in subjects))})
@@ -1478,7 +1478,10 @@ def formal(project, directory, tool, commands):
             if status == "FAIL":
                 row.update(status="NOT_MEASURED", unqualified_native_status="FAIL",
                            detail=sby_budget_detail("FAIL", body))
-            cover_model(output, key, "", commands, task_parameters, evidence, inspect_only=True)
+            targets = cover_model(output, key, "", commands, task_parameters, evidence, inspect_only=True)
+            if status == "PASS" and targets == 0:
+                status = row["status"] = "NOT_MEASURED"
+                row["detail"] = "The native cover model contains no cover targets."
             if key in evidence.unmodeled_inputs:
                 status = "NOT_MEASURED"
                 row["status"] = status
