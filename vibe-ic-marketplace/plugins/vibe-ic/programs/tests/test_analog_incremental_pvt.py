@@ -102,7 +102,7 @@ def test_timeout_only_native_corner_is_unmeasured_but_real_error_stays_fail(meth
     assert result['metrics']['contexts'][0]['status'] == status
 
 
-def _native_fixture_series(context, limit=None):
+def _native_fixture_series(context, limit=None, *, complete_log=False):
     """Finite low-resolution synthetic capture, using the real decoder/fit."""
     settings = json.loads(Path(context["settings"]["path"]).read_text())
     project = Path(context["project"])
@@ -150,9 +150,15 @@ def _native_fixture_series(context, limit=None):
         def native(deck, target_dir):
             (target_dir / "conversion.dat").write_text(chosen)
             log = target_dir / "native.log"
-            log.write_text(f"Doing analysis at TEMP = {context['temperature_c']:.6f} and TNOM = 27\n" +
-                "Initial Transient Solution\n--------------------------\n\nNode Voltage\n---- -------\n" +
+            transcript = (
+                f"Doing analysis at TEMP = {context['temperature_c']:.6f} and TNOM = 27\n"
+                "Initial Transient Solution\n--------------------------\n\nNode Voltage\n---- -------\n"
                 "vdd 1.8\nref_hi 1.4\nref_lo 0.4\n\n")
+            if complete_log:
+                transcript = (f"Circuit: {deck.read_text().splitlines()[0]}\n{transcript}"
+                              f"No. of Data Rows : {len(chosen.splitlines()) - 1}\n"
+                              "Note: Simulation executed from .control section\n")
+            log.write_text(transcript)
             return {"returncode": 0, "log": str(log), "log_sha256": capture.bound.sha(log)}
         record = capture.run_point(project, bdir / "converter.sp", template, bdir / "spec.json",
             bdir / "topology.json", local, destination, native)
@@ -174,7 +180,7 @@ def populated(method, tmp_path, request):
         spec_path.write_text(json.dumps(spec))
     manifest = prepared(method, tmp_path / "pvt")
     for context in manifest["contexts"]:
-        _native_fixture_series(context)
+        _native_fixture_series(context, complete_log=True)
     return manifest
 
 
