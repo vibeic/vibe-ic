@@ -630,6 +630,8 @@ def stuck_at(project, directory, *, state, config):
 
 def path_delay(project, directory, *, state, config):
     import path_delay_fault_atpg_run as producer
+    canonical = project / "reports/phase2/dft/path_delay_coverage.json"
+    canonical.unlink(missing_ok=True)
     state, config = state or {}, config or {}
     corner = config.get("DEFAULT_CORNER", "")
     clock = config.get("CLOCK_PORT")
@@ -663,7 +665,6 @@ def path_delay(project, directory, *, state, config):
         capture_controls=controls)
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")
-    canonical = project / "reports/phase2/dft/path_delay_coverage.json"
     canonical.parent.mkdir(parents=True, exist_ok=True)
     canonical.write_text(report.read_text())
     metrics = {key: data[key] for key in ("pdf_sensitised_coverage_pct", "pdf_robust_coverage_pct",
