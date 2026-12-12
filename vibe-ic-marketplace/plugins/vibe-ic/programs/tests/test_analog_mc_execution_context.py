@@ -341,6 +341,18 @@ def test_repeated_mc_attempt_preserves_original_samples_and_native_logs(tmp_path
     assert all(path.read_bytes() == before for path, before in kept.items())
 
 
+def _yield_case(tmp_path, monkeypatch, *, target=None):
+    directory = _case(tmp_path, monkeypatch)
+    # The project and the separate MC run directory are mounted at their own paths.
+    monkeypatch.setattr(mc._ars, '_container_path', lambda container, root, path: str(path))
+    if target is not None:
+        docs = tmp_path / 'phase1/generated_docs'
+        docs.mkdir(parents=True)
+        (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+            'fields': {'mc_yield_target_pct': target}}))
+    return directory
+
+
 def _performance_source(directory):
     (directory / 'spec.json').write_text(json.dumps({'specs': [
         {'name': 'vout', 'min': 1.1, 'max': 1.3},
@@ -353,7 +365,7 @@ def _performance_source(directory):
 
 
 def test_partial_mc_output_coverage_preserves_vout_but_cannot_report_full_yield(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    directory = _yield_case(tmp_path, monkeypatch)
     _performance_source(directory)
     values = iter((1.17, 1.18))
     monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
@@ -372,7 +384,7 @@ def test_partial_mc_output_coverage_preserves_vout_but_cannot_report_full_yield(
 
 
 def test_complete_source_output_coverage_scores_without_measuring_input_conditions(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    directory = _yield_case(tmp_path, monkeypatch)
     _performance_source(directory)
     samples = iter(({'vout': 1.17, 'dropout': 0.1, 'iq': 10, 'psrr': 41},
                     {'vout': 1.18, 'dropout': 0.2, 'iq': 11, 'psrr': 42}))
@@ -386,7 +398,7 @@ def test_complete_source_output_coverage_scores_without_measuring_input_conditio
 
 
 def test_real_output_failure_keeps_precedence_over_missing_other_outputs(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    directory = _yield_case(tmp_path, monkeypatch, target=95.0)
     _performance_source(directory)
     values = iter((1.6, 1.7))
     monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
@@ -399,7 +411,7 @@ def test_real_output_failure_keeps_precedence_over_missing_other_outputs(tmp_pat
 
 
 def test_required_output_missing_from_one_sample_is_incomplete_even_with_finite_yield(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    directory = _yield_case(tmp_path, monkeypatch)
     samples = iter(({'vout': 1.17}, {'vout': 1.18}, {}))
     monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
                         (True, next(samples), 'native batch completed\n'))
@@ -411,7 +423,7 @@ def test_required_output_missing_from_one_sample_is_incomplete_even_with_finite_
 
 
 def test_native_success_without_outputs_clears_stale_aggregate_yield(tmp_path, monkeypatch):
-    directory = _case(tmp_path, monkeypatch)
+    directory = _yield_case(tmp_path, monkeypatch)
     (directory / 'corner_results.json').write_text(json.dumps({'mc_yield_pct': 100}))
     monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
                         (True, {}, 'native batch completed without measure values\n'))
@@ -435,13 +447,7 @@ def test_native_success_without_outputs_clears_stale_aggregate_yield(tmp_path, m
 ])
 def test_mc_document_target_uses_unrounded_sample_ratio(
         tmp_path, monkeypatch, values, target, expected):
-    directory = _case(tmp_path, monkeypatch)
-    monkeypatch.setattr(mc._ars, '_container_path', lambda container, root, path: str(path))
-    if target is not None:
-        docs = tmp_path / 'phase1/generated_docs'
-        docs.mkdir(parents=True)
-        (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
-            'fields': {'mc_yield_target_pct': target}}))
+    directory = _yield_case(tmp_path, monkeypatch, target=target)
     samples = iter(values)
     monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
                         (True, {'vout': next(samples)}, 'MEAS controlled source output\n'))
@@ -464,8 +470,7 @@ def test_mc_document_target_uses_unrounded_sample_ratio(
     ('identical', 'UNSCOREABLE'), ('missing_output', 'NOT_MEASURED'), ('native_failure', 'FAIL'),
 ])
 def test_yield_precision_keeps_native_evidence_validity(tmp_path, monkeypatch, condition, expected):
-    _case(tmp_path, monkeypatch)
-    monkeypatch.setattr(mc._ars, '_container_path', lambda container, root, path: str(path))
+    _yield_case(tmp_path, monkeypatch)
     samples = iter(({'vout': 1.17}, {'vout': 1.18}, {}))
     def simulator(*args, **kwargs):
         if condition == 'native_failure':
