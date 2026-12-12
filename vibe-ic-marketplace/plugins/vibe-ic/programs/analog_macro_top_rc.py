@@ -141,7 +141,8 @@ def extract(odb_path, directory, openroad, config, selection, nets):
     pdk, _ = Config.load({"DESIGN_NAME": config["DESIGN_NAME"]},
                          [*universal_flow_config_variables, rules_var], design_dir=str(directory),
                          pdk_root=str(config["PDK_ROOT"]),
-                         **{key: selection[key] for key in ("pdk", "scl", "pad")})
+                         pdk=selection["pdk"], scl=selection["scl"],
+                         **({"pad": selection["pad"]} if "pad" in selection else {}))
     corner = config["DEFAULT_CORNER"]
     matches = [Path(path) for pattern, path in pdk["RCX_RULESETS"].items()
                if fnmatchcase(corner, pattern)]

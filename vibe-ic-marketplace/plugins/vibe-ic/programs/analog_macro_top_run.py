@@ -18,11 +18,16 @@ from _atomic_artefact import write_json
 from analog_macro_top_gen import DEST, RECORD, generate
 from librelane_contract import Refusal
 
-STEPS = (
-    "OpenROAD.Floorplan", "OpenROAD.PadRing", "Odb.ManualMacroPlacement", "OpenROAD.CutRows",
+_PLACEMENT = (
+    "Odb.ManualMacroPlacement", "OpenROAD.CutRows",
     "Odb.AddPDNObstructions", "OpenROAD.AnalogMacroPDN", "Odb.RemovePDNObstructions",
+)
+_ROUTING = (
     "OpenROAD.GlobalRouting", "OpenROAD.DetailedRouting", "Odb.ReportDisconnectedPins", "KLayout.StreamOut",
 )
+STEPS = ("OpenROAD.Floorplan", "OpenROAD.PadRing", *_PLACEMENT, *_ROUTING)
+# Place the remaining signal pins after the IP grid has created its supply pins.
+MACRO_STEPS = ("OpenROAD.Floorplan", *_PLACEMENT, "OpenROAD.IOPlacement", *_ROUTING)
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 CONNECTIVITY_METRICS = (
     "design__power_grid_violation__count", "route__drc_errors", "design__disconnected_pin__count",
@@ -45,7 +50,16 @@ def sensitive_route_nets(declaration):
             for net in entries}
 
 
-def _route_measurements(project, odb_path, directory):
+def _ip_route_ports(l9):
+    """Project IP terminals into the wrapper namespace before looking at routed data."""
+    pins = {p["name"] for p in l9["ports"]}
+    literal = pins | {n for inst in l9["instances"] for n in inst["connections"].values()}
+    # A literal name remains reserved even if its wire and terminal are missing.
+    return {**{p: p for p in pins},
+            **{"core__" + p: p for p in pins if "core__" + p not in literal}}
+
+
+def _route_measurements(project, odb_path, directory, ports=None):
     path = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
     declaration = json.loads(path.read_text()) if path.is_file() else {}
     nets = sensitive_route_nets(declaration) if isinstance(declaration, dict) else set()
@@ -56,11 +70,20 @@ def _route_measurements(project, odb_path, directory):
     odb.read_db(db, str(odb_path))
     block = db.getChip().getBlock()
     rows = []
-    for net in block.getNets():
+    for name in sorted(nets):
+        if ports and name in ports:
+            pin = block.findBTerm(ports[name])
+            net = pin.getNet() if pin is not None else None
+        else:
+            net = block.findNet(name)
+        if net is None or net.isSpecial() or net.getSigType() in ("POWER", "GROUND"):
+            continue
         wire = net.getWire()
-        if (net.getName() in nets and wire is not None and not net.isSpecial()
-                and net.getSigType() not in ("POWER", "GROUND")):
-            rows.append({"net": net.getName(), "length_um": block.dbuToMicrons(wire.getLength())})
+        if wire is not None:
+            row = {"net": name, "length_um": block.dbuToMicrons(wire.getLength())}
+            if net.getName() != name:
+                row["routed_net"] = net.getName()
+            rows.append(row)
     write_json(directory / "native-route-lengths.json", rows)
     return rows
 
@@ -75,7 +98,14 @@ def execute(project, state_dir=None):
     project = Path(project).resolve()
     generated = json.loads((project / RECORD).read_text())
     selection = generated["execution"]
-    for key in ("pdk", "scl", "pad"):
+    import _tapeout_declaration as td
+    hardmacro = not td.die_outputs_owed(project)
+    if hardmacro != (generated.get("deliverable") == td.DELIVERABLE_HARDMACRO):
+        raise Refusal("A18_DIE_DECLARATION_REQUIRED", "delivery changed since top generation")
+    ports = None
+    if hardmacro:
+        ports = _ip_route_ports(json.loads((project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text()))
+    for key in (("pdk", "scl") if hardmacro else ("pdk", "scl", "pad")):
         if not isinstance(selection.get(key), str) or not selection[key]:
             raise Refusal("A18_TOOL_SELECTION_ABSENT", key)
 
@@ -108,11 +138,13 @@ def execute(project, state_dir=None):
             metrics.update({"design__power_grid_violation__count__net:" + rail: 0 for rail in intent["rails"]})
             return views, metrics
 
+    steps = MACRO_STEPS if hardmacro else STEPS
+
     class AnalogMacroTop(SequentialFlow):
-        Steps = [Step.factory.get(name) for name in STEPS]
+        Steps = [Step.factory.get(name) for name in steps]
 
     if any(step is None for step in AnalogMacroTop.Steps):
-        raise Refusal("A18_LIBRELANE_STEP_ABSENT", repr(STEPS))
+        raise Refusal("A18_LIBRELANE_STEP_ABSENT", repr(steps))
     tools = {}
     for name, executable in (("python3", sys.executable), ("openroad", AnalogMacroPDN.get_openroad_path())):
         path = Path(shutil.which(executable)).resolve()
@@ -123,7 +155,7 @@ def execute(project, state_dir=None):
                        _force_run_dir=run_dir)
     # Routing can alter contacts; verify the actual final database as well.
     final_pdn = pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path()) or {}
-    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
+    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir), ports)
               if generated.get("stand_in", False) is False else [])
     electrical = {}
     declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
@@ -134,9 +166,16 @@ def execute(project, state_dir=None):
             from librelane.config import InvalidConfig
 
             try:
+                # Extract a tied wire once, retaining each constraint under its own name.
+                names = {r["net"]: r.get("routed_net", r["net"]) for r in routes if r["net"] in derived}
                 electrical = extract(state[DesignFormat.ODB], Path(run_dir),
                                      AnalogMacroPDN.get_openroad_path(), flow.config, selection,
-                                     {row["net"] for row in routes} & derived.keys())
+                                     set(names.values()))
+                if hardmacro:
+                    for key in ("nets", "net_refusals"):
+                        if key in electrical:
+                            values = electrical[key]
+                            electrical[key] = {n: values[w] for n, w in names.items() if w in values}
             except (InvalidConfig, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
                 electrical = {"reason": str(exc)}
     pnr = project / "phase3/stage3/pnr"
@@ -180,7 +219,7 @@ def execute(project, state_dir=None):
             "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
             "supply_pin_ties": final_pdn.get("supply_pin_ties", []),
             "route_measurements": routes, "route_electrical": electrical,
-            "steps": list(STEPS),
+            "steps": list(steps),
             "native_tools": tools,
             "core_inputs": [path for path in generated["inputs"] if Path(path).suffix == ".gds"],
             "run_dir": run_dir,
