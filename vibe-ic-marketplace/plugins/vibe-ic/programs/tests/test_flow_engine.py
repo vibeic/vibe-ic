@@ -1559,6 +1559,9 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
         sizing = next(call for call in producer_result["native_steps"] if call["name"] == "Vibeic.PostRouteSizing")
         sizing.update(status="FAIL", exit_code=1)
         producer_result["native_steps"].remove(sizing)
+    sta_state = producer_dir / "openroad_stapostpnr" / "state_out.json"
+    engine.write_json(sta_state, {"nl": str(measured_netlist), "metrics": vector_metrics})
+    producer_result["reports"] = [str(sta_state)]
     engine.write_json(producer_dir / "result.json", producer_result)
     engine.write_json(producer_dir / "state_out.json", {"nl": str(measured_netlist)})
     if case in {"producer_overwritten", "producer_digest_unavailable"}:
