@@ -441,6 +441,7 @@ def test_formal_row_counts_x_after_reset(tmp_path):
     from formal_x_after_reset import KEY
 
     rtl = _project(tmp_path, defect=True)
+    # Prove q's reset value so the separate X on o is the only failed task.
     deck = tmp_path / "dut.sby"
     deck.write_text(f"""[options]
 mode prove
@@ -449,11 +450,18 @@ mode prove
 abc pdr
 
 [script]
-read_verilog -formal dut.v
-prep -top dut
+read_verilog -formal dut.v reset_check.v
+prep -top reset_check
 
 [files]
 {rtl}
+
+[file reset_check.v]
+module reset_check(input clk, rst_n, d);
+  wire q;
+  dut u(.clk(clk), .rst_n(rst_n), .d(d), .q(q));
+  always @(posedge clk) if (!$initstate && !$past(rst_n)) assert (!q);
+endmodule
 """)
     directory = tmp_path / "native"
     directory.mkdir()
