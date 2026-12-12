@@ -1711,6 +1711,11 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
 # Vendor pad libraries can instance cells before defining them; read them in the
 # order Magic asks for instead of its rewind fallback, which LibreLane counts as fatal.
 gds ordering true
+# The IO recipe can flatten small cells, hiding overlaps between core siblings.
+# Keep its named flatglobs, but preserve other leaf cells during verification.
+if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) in {Magic.DRC Magic.SpiceExtraction}} {
+    gds flatten false
+}
 if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     && [info exists ::env(PAD_LEFS)]} {
     ext2spice port makeall off
