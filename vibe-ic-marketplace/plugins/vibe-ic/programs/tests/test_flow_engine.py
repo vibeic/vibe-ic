@@ -1247,6 +1247,24 @@ def test_unknown_feature_remains_an_explicit_input_error():
         engine.predicate('missing_feature', {})
 
 
+@pytest.mark.parametrize("target,declared", [
+    ("ip_hardmacro", "DIE"), ("shippable_gds", "HARDMACRO"), ("foundry_handoff", "HARDMACRO"),
+])
+def test_physical_window_cannot_reverse_the_owner_delivery(tmp_path, target, declared):
+    name = "submission_and_implementation_interface"
+    route = {"entry_step": name, "verify_through": name,
+             "delivery_target": target, "input_contract": "structured"}
+    path = tmp_path / "input/step_0_5ic_answers.json"
+    engine.write_json(path, {"answers": {"deliverable": declared},
+                             "answer_provenance": {"deliverable": {
+                                 "answered_by": "owner", "citation": "Deliver a " + declared}}})
+    with pytest.raises(ValueError, match="deliverable"):
+        engine.run(tmp_path, route=route, from_name=name, to_name=name)
+    assert not (tmp_path / "steps" / name / "result.json").exists()
+    route["delivery_target"] = "ip_hardmacro" if declared == "HARDMACRO" else "shippable_gds"
+    [row] = engine.run(tmp_path, route=route, from_name=name, to_name=name)["steps"]
+    assert row["native_metrics"]["die_outputs_owed"] is (declared == "DIE")
+
 @pytest.mark.parametrize("target,answer,terminal", [
     ("shippable_gds", "37", "design_release"),
     ("foundry_handoff", "38", "design_release"),
