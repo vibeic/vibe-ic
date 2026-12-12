@@ -156,3 +156,37 @@ def test_the_population_is_the_longest_path_into_every_endpoint():
     paths = [{"start_kind": "ff", "arrival": float(n), "endpoint": f"e{n}"} for n in range(40)]
     selected, meta = pdf.select_topk_paths(paths, 0)
     assert len(selected) == 40 and meta["k_selected"] == meta["loc_launchable_paths"] == 40
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_pdf_requires_every_opensta_path_record(tmp_path, monkeypatch, truncated):
+    from test_path_delay_fault_atpg import STA_RPT
+
+    # One complete register-to-output path, optionally followed by a path
+    # truncated before OpenSTA finishes reporting its data arrival.
+    report = STA_RPT.split("Startpoint: _419_", 1)[0]
+    if truncated:
+        report += ("Startpoint: _392_ (rising edge-triggered flip-flop clocked by clk)\n"
+                   "Endpoint: q (output port clocked by clk)\n"
+                   "   0.0010    0.0489    0.2075    0.2075 ^ _392_/Q (DFFHQD1)\n")
+    for name in ("netlist.v", "clock.sdc", "routed.spef", "flat.v"):
+        (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
+    monkeypatch.setattr(pdf._tdf, "_selected_sequential_cells", lambda *a, **k: (None, "unit"))
+    monkeypatch.setattr(pdf._tdf, "_ensure_cut", lambda *a, **k: (True, "unit"))
+    monkeypatch.setattr(pdf._tdf, "parse_cut_ports",
+                        lambda *a: ("core", [("a", "")], [("p", ""), ("q", "")], [("_392_", "d", "q")]))
+    monkeypatch.setattr(pdf, "_run_opensta_paths", lambda *a, **k: (True, report, "unit"))
+    calls = []
+
+    def run_sat(*args, **kwargs):
+        calls.append(args)
+        return 0, ("VIBEICPDF 0 nr\nSAT proof finished - model found: FAIL!\n"
+                   "VIBEICPDF 0 r\nSAT proof finished - model found: FAIL!\n"
+                   "VIBEICPDF 1 nr\nSAT proof finished - model found: FAIL!\n"
+                   "VIBEICPDF 1 r\nSAT proof finished - model found: FAIL!\n"), ""
+
+    monkeypatch.setattr(pdf._tdf, "_run_in_docker", run_sat)
+    rc, result = pdf.run_pdf_atpg(tmp_path, "netlist.v", "cut.v", "flat.v", "netlist.v",
+        "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 0, 80, .3, None)
+    assert (rc, result["verdict"]) == ((2, "NOT_MEASURED") if truncated else (0, "PASS"))
+    assert len(calls) == int(not truncated)
