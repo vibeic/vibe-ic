@@ -106,6 +106,35 @@ def test_native_fresh_formal_author_fragment_keeps_false_properties_failing(tmp_
         assert result["metrics"]["unproved_required_properties"] == 0
 
 
+@pytest.mark.parametrize("assertion, expected", [
+    ("", "NOT_MEASURED"), ("assert (y == a);", "PASS"), ("assert (y != a);", "FAIL"),
+])
+def test_formal_requires_a_native_assertion_in_the_prove_task(tmp_path, assertion, expected):
+    if not all(shutil.which(tool) for tool in ("sby", "yosys", "yices-smt2")):
+        pytest.skip("Native SymbiYosys, Yosys and Yices are required")
+    import flow_engine
+
+    source = tmp_path / "unit.sv"
+    source.write_text("module unit(input a, output y); assign y = a; "
+                      f"always @* begin {assertion} end endmodule\n")
+    deck = tmp_path / "unit.sby"
+    deck.write_text("[tasks]\nprove\n[options]\nmode prove\n[engines]\nsmtbmc yices\n"
+                    "[script]\nread_verilog -formal -sv unit.sv\nprep -top unit\n"
+                    "[files]\nunit.sv\n")
+    output = tmp_path / "native"
+    output.mkdir()
+    result = formal(tmp_path, output, {
+        "top": "unit", "properties": [deck], "x_after_reset": False,
+    }, Commands(output))
+    native = flow_engine.ToolResult(**result)
+    row = flow_engine.read_json(flow_engine.TABLE)["steps"][21]
+    measured = flow_engine.measure(row["checks"], native.metrics, {}, {"has_digital": True}, tmp_path)
+    assert flow_engine.evaluate(native, measured) == expected, (result, measured)
+    if not assertion:
+        assert (output / "proof_1_1/status").read_text().split()[0] == "PASS"
+        assert "unproved_required_properties" not in native.metrics
+
+
 def test_independent_formal_decks_share_slots_and_keep_native_failure(tmp_path, monkeypatch):
     decks = [tmp_path / "first.sby", tmp_path / "second.sby"]
     config = "[options]\nmode prove\ndepth 8\n[engines]\nabc pdr\n"
@@ -121,7 +150,10 @@ def test_independent_formal_decks_share_slots_and_keep_native_failure(tmp_path, 
             stdout = "" if argv[1] == "--dumptasks" else config
             return subprocess.CompletedProcess(argv, 0, stdout, "")
         if argv[0] == "yosys":
-            Path(argv[-1].rsplit('"', 2)[1]).write_text('{"modules": {}}')
+            model = {"modules": {"unit": {"cells": {
+                "checked": {"type": "$assert", "connections": {"EN": ["1"]}},
+            }}}}
+            Path(argv[-1].rsplit('"', 2)[1]).write_text(json.dumps(model))
             return subprocess.CompletedProcess(argv, 0, "", "")
         assert self.sby_jobs == 1
         together.wait()
