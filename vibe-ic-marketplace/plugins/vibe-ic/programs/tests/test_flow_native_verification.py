@@ -386,7 +386,10 @@ def test_native_formal_retries_an_unsupported_sv_read_without_changing_propertie
         assert "(* anyseq *)" in lowered and "assert (q == 0)" in lowered
 
 
-@pytest.mark.parametrize("case", ["missing_formal", "missing_formal_bad", "formal_good", "formal_bad", "missing_both", "temporal"])
+@pytest.mark.parametrize("case", [
+    "missing_formal", "missing_formal_bad", "formal_good", "formal_bad", "missing_both", "temporal",
+    "collision_formal_good", "collision_formal_bad", "collision_missing_formal",
+])
 def test_native_formal_preserves_supplied_formal_include_branch(tmp_path, case):
     if not all(shutil.which(name) for name in ("sby", "yosys", "sv2v", "yices-smt2")):
         pytest.skip("Native formal tools are required")
@@ -401,6 +404,14 @@ def test_native_formal_preserves_supplied_formal_include_branch(tmp_path, case):
                       '`else\n`include "formal_checks.svh"\n`endif\n',
         "synthesis_checks.svh": "`define LOCAL_CHECK\n",
     }
+    if case.startswith("collision_"):
+        case = case.removeprefix("collision_")
+        # A disabled include with the same basename must not erase a check
+        # or supply a missing header on the active branch.
+        (vendor / "synthesis").mkdir()
+        shadow = "synthesis/formal_checks.svh"
+        headers["checks.svh"] = headers["checks.svh"].replace("synthesis_checks.svh", shadow)
+        headers[shadow] = headers.pop("synthesis_checks.svh")
     if case == "formal_bad":
         headers["formal_checks.svh"] = "`define LOCAL_CHECK assert(1'b0);\n"
     elif case == "formal_good":
@@ -425,7 +436,7 @@ def test_native_formal_preserves_supplied_formal_include_branch(tmp_path, case):
     deck = root / "proof.sby"
     deck.write_text(emit_invariant_sby([str(package), str(rtl)], str(harness),
         "proof", [], [], prove_depth=8, bmc_depth=8))
-    originals = {p: p.read_bytes() for p in [package, rtl, harness, deck, *vendor.iterdir()]}
+    originals = {p: p.read_bytes() for p in [package, rtl, harness, deck, *(vendor / name for name in headers)]}
     output = tmp_path / "output"
     output.mkdir()
     commands = Commands(output)
@@ -438,6 +449,9 @@ def test_native_formal_preserves_supplied_formal_include_branch(tmp_path, case):
     assert scope["proves_declared_top"] is False
     assert "frontend" not in scope and "frontend_notes" not in scope
     assert not any("-DSYNTHESIS" in r["command"] for r in commands.records), commands.records
+    if case == "formal_good":
+        assert result["metrics"]["formal_assertions_proven_unbounded"] == 2
+        assert result["metrics"]["formal_assertions_bounded_only"] == 2
     if case.startswith("missing_"):
         assert "unproved_required_properties" not in result["metrics"]
         assert "formal_checks.svh" in result["detail"], result

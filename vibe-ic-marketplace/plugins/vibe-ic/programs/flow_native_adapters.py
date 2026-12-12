@@ -1159,7 +1159,7 @@ def _single_slot_sby(config):
 
 def formal(project, directory, tool, commands):
     from formal_property_run import (
-        _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read, resolve_include_headers,
+        _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read,
     )
     from formal_harness_gen import _resolve_top
 
@@ -1355,15 +1355,23 @@ def formal(project, directory, tool, commands):
                 arguments = shlex.split(reads[0][1])
                 sources = [output / "src" / path for path in arguments
                            if (output / "src" / path).is_file()]
-                supplied = staged_rtl_sources(project)
-                for header in resolve_include_headers(sources, [output / "src", source.parent,
-                        *(path.parent for path in sources), *(path.parent for path in supplied)]):
-                    destination = output / "src" / header.name
-                    if not destination.exists():
-                        shutil.copyfile(header, destination)
-                        evidence.reports.append(destination)
+                # Only infer unambiguous roots for direct includes. Keep the
+                # full spelling so a qualified header never supplies a basename
+                # alias. Let sv2v select branches and resolve nested includes.
+                direct = {Path(name).parts for path in sources
+                          for name in _INCLUDE_RE.findall(path.read_text(errors="replace"))}
+                matches = {parts: [] for parts in sorted(direct, key=len, reverse=True)}
+                for path in staged_rtl_sources(project):
+                    relative = path.relative_to(project).parts
+                    for parts, dirs in matches.items():
+                        if relative[-len(parts):] == parts:
+                            dirs.append(path.parents[len(parts) - 1])
+                            break
+                roots = dict.fromkeys([source.parent, *(path.parent for path in sources),
+                                       *sorted(dirs[0] for dirs in matches.values() if len(dirs) == 1)])
                 argv = ["sv2v", "--exclude=Assert", "--exclude=SeverityTask",
-                        "-DFORMAL", "-DYOSYS", "-I.", *arguments]
+                        "-DFORMAL", "-DYOSYS", "-I.", *arguments,
+                        *(f"-I{root}" for root in roots if root != output / "src")]
                 converted = commands.run(argv, cwd=output / "src")
                 if converted is not None and converted.returncode:
                     read_error = next(iter((converted.stderr or converted.stdout).strip().splitlines()), "")
