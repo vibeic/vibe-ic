@@ -63,11 +63,40 @@ def compress_capture(path: Path) -> dict:
     return {'path': str(target), 'encoding': 'gzip'}
 
 
+def _source_name(deck, path):
+    """Compare a series-local include with its original full path, never just its basename."""
+    root = Path(deck).parent.parent / "spice-sources"
+    path = Path(path)
+    return Path("/") / path.relative_to(root) if path.is_relative_to(root) else path
+
+
+def _series_sources(project, template, root, *, create=False):
+    """Stage the selected SPICE files once before phase zero, or compare them on reuse."""
+    from analog_mc_yield_run import _source_path
+
+    def relocate(directory, name):
+        return root / _source_path(project, directory, name).relative_to("/")
+
+    includes = bound.consumed_input_views(project, template)
+    if create:
+        root.mkdir()
+    for source in [template, *(Path(v["path"]) for v in includes.values())]:
+        target = root / source.resolve().relative_to("/")
+        text = bound.contextual_template(os.fsdecode(source.read_bytes()), source.parent, relocate=relocate)
+        data = os.fsencode(text)
+        if create:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        elif target.read_bytes() != data:
+            raise ValueError("native series SPICE input differs: " + str(source))
+
+
 def declared_dut_consumed(views: dict) -> bool:
-    """An adjacent netlist hash is not evidence that native actually used it."""
+    """The declared netlist must be in the actual deck's include closure."""
     declared = views.get("netlist") or {}
+    deck = (views.get("deck") or {}).get("path", "")
     return bool(declared.get("path") and any(
-        Path(view.get("path", "")).resolve() == Path(declared["path"]).resolve()
+        _source_name(deck, Path(view.get("path", "")).resolve()) == Path(declared["path"]).resolve()
         for role, view in views.items() if role.startswith("include:")))
 
 
@@ -1355,7 +1384,7 @@ def _nominal_condition(point, conversion, declared):
     text = deck.read_text()
     project = Path(point["project"]).resolve()
     _, files = _statistical_closure(project, deck.resolve(), None)
-    sections = sorted((row["path"], row["section"].casefold())
+    sections = sorted((str(_source_name(deck, row["path"])), row["section"].casefold())
                       for row in files if row["section"] is not None)
     expected_sections = sorted((str((project / path).resolve()), section.casefold())
                                for path, section in declared["model_sections"].items())
@@ -1593,13 +1622,24 @@ def run_point(project: Path, netlist: Path, template: Path, spec_path: Path,
               topology_path: Path, settings: dict, destination: Path, run, *, input_views=None) -> dict:
     destination.mkdir(parents=True, exist_ok=True)
     spec, topology = json.loads(spec_path.read_text()), json.loads(topology_path.read_text())
-    text, clock, declaration = prepare_deck(template, spec, topology, settings, destination, netlist=netlist)
+    bench, dut = template, netlist
+    # The series launches phase zero alone, then the other phases in parallel.
+    # Standalone decks do not share their parent with a series.
+    if "phase_index" in settings and destination.name == f"point-{settings['phase_index']:03d}":
+        root = destination.resolve().parent / "spice-sources"
+        if settings["phase_index"] == 0:
+            _series_sources(project, template, root, create=True)
+        bench = root / template.resolve().relative_to("/")
+        dut = root / netlist.resolve().relative_to("/")
+    text, clock, declaration = prepare_deck(bench, spec, topology, settings, destination, netlist=dut)
     deck = destination / "conversion.sp"
     deck.write_text(text)
+    # Keep the declared paths for callers. The include views below identify
+    # the files ngspice reads, including the retained copy of the DUT.
     views = {role: {'path': str(path.resolve())} for role, path in
              (("deck", deck), ("netlist", netlist), ("testbench", template), ("spec", spec_path), ("topology", topology_path))}
     if (declaration.get("extra_node_voltages") is not None
-            and declaration["extra_node_voltages"]["netlist"] != views["netlist"]):
+            and declaration["extra_node_voltages"]["netlist"] != {"path": str(dut.resolve())}):
         raise ValueError("extra voltage observable source changed during deck preparation")
     views.update(bound.consumed_input_views(project, deck))
     views.update(input_views or {})
@@ -1732,6 +1772,11 @@ def series_main(argv, launch=None):
             if matched and native_execution_failure(record):
                 return {"status": "FAIL", "detail": "current retained native conversion failed", "result": str(point_path)}
             current, why = validate_point(record)
+            if current and matched and index == 0:
+                try:
+                    _series_sources(project, template, output / "spice-sources")
+                except (OSError, ValueError) as exc:
+                    current, why = False, str(exc)
             if not current or not matched:
                 if not matched:
                     why = "requested DUT/spec/topology/testbench/settings/image differs"
@@ -1961,6 +2006,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         if scored["status"] == "NOT_MEASURED" and not scored.get("nominal_condition_mismatch"):
             invoke(None)
             scored = actual_score()
+        if scored["status"] == "PASS":
+            _series_sources(project, template, score_path.parent.resolve() / "spice-sources")
         row.update(status=scored["status"], detail=scored.get("detail") or scored.get("scope") or "native coherent SNDR/ENOB replayed",
                    measurements=scored.get("measurements") or {})
         if "operating_condition" in scored:

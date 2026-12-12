@@ -536,6 +536,59 @@ def _method_record(tmp_path):
     return project, common_path, directory, record
 
 
+def test_series_runs_one_retained_dut_and_selected_nested_models(tmp_path, monkeypatch):
+    from analog_mc_yield_run import _statistical_closure
+
+    project, common, example, _ = _method_record(tmp_path)
+    block = project / "phase3/analog/converter"
+    net = block / "converter.sp"
+    net.write_text('.lib "../../../models/entry.lib" tt\n' + net.read_text().replace("1k", "{load}"))
+    models = project / "models"
+    (models / "parts").mkdir(parents=True)
+    (models / "entry.lib").write_text('.lib tt\n.inc "parts/values.inc"\n.endl tt\n'
+                                     '.lib ff\n.inc "unused.inc"\n.endl ff\n')
+    leaf = models / "parts/values.inc"
+    leaf.write_text(".param load=2k\n")
+    (block / "parts").mkdir()
+    (block / "parts/values.inc").write_text(".param load=3k\n")
+    series = project / "series"
+    consumed = []
+
+    def execute(deck, directory):
+        text, files = _statistical_closure(project, deck, None)
+        assert ".param load=2k" in text and "r1 ain dout {load}" in text
+        assert [f["section"] for f in files if f["section"]] == ["tt"]
+        consumed.append([Path(f["path"]) for f in files[1:]])
+        assert all(path.is_relative_to(series) for path in consumed[-1])
+        log = directory / "ngspice.log"
+        log.write_bytes((example / log.name).read_bytes())
+        if len(consumed) == 1:
+            (directory / "conversion.dat").write_bytes((example / "conversion.dat").read_bytes())
+        return {"returncode": 0, "log": str(log)}
+
+    def point(index):
+        directory = series / f"point-{index:03d}"
+        result = capture.run_point(project, net, block / "tb_converter.sp", block / "spec.json",
+            block / "topology.json", capture.phase_settings(json.loads(common.read_text()), index),
+            directory, execute)
+        (directory / "result.json").write_text(json.dumps(result))
+        return result
+
+    assert capture.validate_point(point(0))[0]
+    args = [str(project), "--block", "converter", "--settings", str(common), "--out", str(series),
+            "--container", "", "--image", "fixture", "--limit-points", "1"]
+    assert capture.series_main(args, lambda _: pytest.fail("launched twice")) == 2
+    before = (series / "score.json").read_bytes()
+    assert json.loads(before)["present"] == 1
+    leaf.write_text(".param load=1k\n")
+    monkeypatch.setattr(capture, "score_main", lambda _: pytest.fail("rescored stale input"))
+    assert capture.series_main(args, lambda _: pytest.fail("restarted stale input")) == 2
+    assert (series / "score.json").read_bytes() == before
+    net.write_text("* replaced\n")
+    assert point(1)["status"] == "NOT_MEASURED"  # No second waveform.
+    assert consumed[0] == consumed[1]
+
+
 def test_raw_and_lossless_gzip_points_remain_valid_but_bad_crc_refuses(tmp_path):
     _project, _settings, directory, record = _method_record(tmp_path)
     record["capture"] = capture.compress_capture(directory / "conversion.dat")

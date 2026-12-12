@@ -139,7 +139,7 @@ def consumed_input_views(project: Path, deck: Path) -> dict:
             for row in files if Path(row["path"]) != deck}
 
 
-def contextual_template(text: str, directory: Path) -> str:
+def contextual_template(text: str, directory: Path, *, relocate=None) -> str:
     """Keep include resolution when the derived deck lives elsewhere."""
     pattern = re.compile(r'''(?im)^(\s*\.(include|inc|lib)\s+)(?:"([^"]+)"|'([^']+)'|(\S+))([^\n]*)$''')
     def replace(match):
@@ -148,9 +148,13 @@ def contextual_template(text: str, directory: Path) -> str:
         if match.group(2).casefold() == "lib" and not match.group(6).strip():
             return match.group(0)
         path = Path(name)
-        if path.is_absolute() or "$" in name:
+        if relocate is not None:
+            path = relocate(directory, name)
+        elif path.is_absolute() or "$" in name:
             return match.group(0)
-        return match.group(1) + '"' + str((directory / path).resolve()) + '"' + match.group(6)
+        else:
+            path = (directory / path).resolve()
+        return match.group(1) + '"' + str(path) + '"' + match.group(6)
     return pattern.sub(replace, text)
 
 
