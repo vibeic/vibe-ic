@@ -225,10 +225,10 @@ def replay(step, state, metric):
     log = simulate(step, state, serial_bench(step.config["DESIGN_NAME"], ports, chain, reset,
                                              bits, float(step.config["CLOCK_PERIOD"]), supplies, bridged,
                                              shift_level(step.config["DESIGN_DIR"], chain)), "scan")
-    match = re.search(r"^SCAN_FLUSH checked=(\d+) errors=(\d+)[ \t]*\r?$", log, re.MULTILINE)
-    if not match:
-        raise StepException("NOT_MEASURED: Icarus produced no scan-flush result")
-    checked, errors = map(int, match.groups())
+    summaries = re.findall(r"^SCAN_FLUSH checked=(\d+) errors=(\d+)[ \t]*\r?\n", log, re.MULTILINE)
+    if len(summaries) != 1:
+        raise StepException("NOT_MEASURED: Icarus did not produce one complete scan-flush result")
+    checked, errors = map(int, summaries[0])
     expected = _SCAN_FLUSH_PATTERNS * _SCAN_FLUSH_SHIFTS_PER_BIT * bits
     if errors == 0 and checked != expected:
         raise StepException(f"NOT_MEASURED: Icarus scan flush checked {checked} of {expected} edges")
