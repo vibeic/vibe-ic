@@ -135,3 +135,39 @@ def test_truncated_gds_does_not_release_an_ip_kit(tmp_path, monkeypatch):
     checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
     assert engine.evaluate(engine.ToolResult(**result), checks) == "NOT_MEASURED"
     assert not (project / doc_dir("ip") / name).exists()
+
+
+@pytest.mark.parametrize("case", [
+    "empty_netlist", "unfinished_lef", "commented_lef", "compact_lef", "no_cells", "empty_cell",
+])
+def test_native_export_checks_view_contents(tmp_path, monkeypatch, case):
+    from klayout.db import Layout
+
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    if case == "empty_netlist":
+        Path(state.get("nl")).write_bytes(b"")
+    elif case.endswith("_lef"):
+        lef = Path(state.get("lef"))
+        end = f"END {name}"
+        text = lef.read_text()
+        if case == "unfinished_lef":
+            lef.write_text(text.split(end)[0])
+        elif case == "commented_lef":
+            lef.write_text(text.replace(end, end + " # end macro"))
+        else:
+            lef.write_text(text.replace(end + "\nEND LIBRARY", end + " END LIBRARY"))
+    else:
+        layout = Layout()
+        if case == "empty_cell":
+            layout.create_cell(name)
+        layout.write(str(state.get("gds")))
+
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    expected = "PASS" if case in ("commented_lef", "compact_lef") else "NOT_MEASURED"
+    assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
+    assert checks[0]["status"] == expected
+    assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
