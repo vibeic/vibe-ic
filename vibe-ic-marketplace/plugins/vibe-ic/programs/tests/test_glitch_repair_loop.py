@@ -516,6 +516,73 @@ def test_baseline_requests_guard_band_victims_one_rank_up_without_any_fail(tmp_p
     assert ledger(tmp_path)["passes"][0]["decision"] == "baseline; repair the failing victims"
 
 
+def test_guard_band_without_a_stronger_master_tries_buffer_on_the_adopted_route(tmp_path):
+    row = results(tmp_path, [], unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+    row[loop.CHECK]["status"] = row[loop.CHECK]["metrics"][-1]["status"] = "NOT_MEASURED"
+    row[loop.PRODUCER]["native_metrics"][loop.CHANGED] = 0
+    with_guard_band(tmp_path, ["g"], unresolved_count=1)
+    assert loop.after_check(tmp_path, row, ROWS)
+    assert request(tmp_path) == {"victims": {"g": 1}}
+    assert loop.after_check(tmp_path, row, ROWS)
+    trial = {"victim": "g", "method": "buffer", "target": "g", "attempt": 1}
+    assert request(tmp_path) == {"victims": {}, "edits": [trial], "trial": trial}
+    assert ledger(tmp_path)["adopted"] == 0
+    assert not loop.after_check(tmp_path, results(tmp_path, [], netlist="buffered"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 2
+
+
+def test_rejected_mixed_batch_tries_the_guard_only_subset_before_a_buffer(tmp_path):
+    violation = [("f", 1.50)]
+    mixed = results(tmp_path, violation, unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+    with_guard_band(tmp_path, ["g"], unresolved_count=1)
+    assert loop.after_check(tmp_path, mixed, ROWS)
+    assert request(tmp_path) == {"victims": {"f": 1, "g": 1}}
+    assert loop.after_check(tmp_path, mixed, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert request(tmp_path) == {"victims": {"g": 1}}
+    # Only the subset clears the guard band. The original violation remains.
+    assert loop.after_check(tmp_path, results(tmp_path, violation, netlist="subset"), ROWS)
+    assert ledger(tmp_path)["adopted"] == 2
+    assert request(tmp_path)["victims"] == {"g": 1}
+    assert request(tmp_path)["trial"]["victim"] == "f"
+
+
+def test_joint_upsize_in_main_order_precedes_stalled_guard_edits(tmp_path):
+    # A small gain stops f. Raising g alone clears f, then stalls in the guard band.
+    for violations, ranks in [([("f", 1.50)], (1, 1)), ([("f", 1.496)], (1, 2)),
+                              ([], (1, 3)), ([], (2, 2))]:
+        row = results(tmp_path, violations, unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+        with_guard_band(tmp_path, ["g"], unresolved_count=1)
+        if not violations:
+            row[loop.CHECK]["status"] = "NOT_MEASURED"
+        assert loop.after_check(tmp_path, row, ROWS)
+        assert request(tmp_path)["victims"] == dict(zip(("f", "g"), ranks))
+        assert "trial" not in request(tmp_path)
+    assert request(tmp_path)["main_order"]
+    assert not loop.after_check(tmp_path, results(tmp_path, []), ROWS)
+    assert ledger(tmp_path)["adopted"] == 4
+
+
+@pytest.mark.parametrize("refusal", ["missing_report", "setup", "hold"])
+def test_guard_buffer_needs_a_report_and_preserved_timing(tmp_path, refusal):
+    row = results(tmp_path, [], unresolved={"distributed_guard_band": 1}, unresolved_nets=["g"])
+    with_guard_band(tmp_path, ["g"], unresolved_count=1)
+    row[loop.CHECK]["status"] = "NOT_MEASURED"
+    hold = {"metric": "vyges__timing__hold__ws", "status": "PASS"}
+    row[loop.CHECK]["metrics"].append(hold)
+    assert loop.after_check(tmp_path, row, ROWS)
+    assert loop.after_check(tmp_path, row, ROWS)
+    assert request(tmp_path)["trial"]["method"] == "buffer"
+    edited = results(tmp_path, [], setup="FAIL" if refusal == "setup" else "PASS")
+    edited[loop.CHECK]["metrics"].append({**hold, "status": "FAIL" if refusal == "hold" else "PASS"})
+    if refusal == "missing_report":
+        edited[loop.CHECK]["reports"] = []
+    assert loop.after_check(tmp_path, edited, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    if refusal == "missing_report":
+        assert request(tmp_path) == {"victims": {}, "final": True}
+
+
 def test_a_guard_band_victim_that_leaves_the_list_is_adopted_although_other_cases_stay_unresolved(tmp_path):
     first = results(tmp_path, [])
     with_guard_band(tmp_path, ["g1", "g2"], unresolved_count=2088)

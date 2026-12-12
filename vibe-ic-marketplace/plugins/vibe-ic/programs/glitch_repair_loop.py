@@ -325,25 +325,34 @@ def _next_request(ledger, now):
     at most two each); once those are used up it is upsized again. Before the loop would end with
     a victim still failing, main's own search order is tried from the baseline (_main_order)."""
     adopted = ledger["passes"][ledger["adopted"]]
-    tried = {_request_key(item["victims_requested"], item["edits"]) for item in ledger["passes"]}
+    if not adopted["excess_v"]:
+        return None
+    tried = {_request_key(item["victims_requested"], item["edits"]): item for item in ledger["passes"]}
     victims = dict(adopted["victims_requested"])
     edits = list(adopted["edits"])
     stopped = ledger.get("upsizing_stopped", {})
     failing = sorted(adopted["excess_v"])
     upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
               if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}
-    if upsize:
-        request = {**victims, **upsize}
-        if _request_key(request, edits) not in tried:
-            return {"victims": request, **({"edits": edits} if edits else {})}
-    for net in failing:
-        if net not in stopped:
-            continue
-        while (trial := _fallback(ledger, adopted, net, record=True)) is not None:
-            if _request_key(victims, [*edits, trial]) not in tried:
-                return {"victims": victims, "edits": [*edits, trial], "trial": trial}
-    # Before ending with a victim still failing, try what main's own search would have tried.
-    return _main_order(ledger) if failing else None
+    request = {**victims, **upsize}
+    measured = tried.get(_request_key(request, edits))
+    if upsize and measured is None:
+        return {"victims": request, **({"edits": edits} if edits else {})}
+
+    def next_edit(nets):
+        for net in nets:
+            while (trial := _fallback(ledger, adopted, net, record=True)) is not None:
+                if _request_key(victims, [*edits, trial]) not in tried:
+                    return {"victims": victims, "edits": [*edits, trial], "trial": trial}
+
+    ordinary = next_edit(net for net in failing if net in stopped) or _main_order(ledger)
+    if ordinary:
+        return ordinary
+    # Zero excess cannot trigger the percentage stop. Only try a guard victim
+    # that stayed at zero on this exact upsize, after all ordinary requests.
+    return next_edit(net for net in adopted["guard_band"]
+                     if net in upsize and net in measured["guard_band"]
+                     and adopted["excess_v"][net] == measured["excess_v"][net] == 0.0)
 
 
 def _explain(project: Path, results: dict, text: str) -> None:
