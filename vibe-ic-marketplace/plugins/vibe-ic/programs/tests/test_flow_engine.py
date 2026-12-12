@@ -1658,3 +1658,31 @@ def test_routed_activity_requires_every_native_repeat(tmp_path, remove):
     engine.write_json(producer / "result.json", {"tool_exit_code": 0, "status": "FAIL",
         "power_netlist_sha256": digest, "native_steps": calls})
     assert engine.routed_activity_input(tmp_path, digest, tool) == (remove is None)
+
+
+@pytest.mark.parametrize("retained, expected", [
+    ('{"status":', "NOT_MEASURED"), ("[]", "NOT_MEASURED"),
+    ('{"status": "FAIL"}', "FAIL"), ('{"status": "PASS"}', "PASS"),
+])
+def test_aggregate_adjudicates_an_unreadable_retained_result(tmp_path, retained, expected):
+    rows = [command_row("physical"), *engine.read_json(engine.TABLE)["steps"][104:106]]
+    path = tmp_path / "steps/physical/result.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(retained)
+    result = execute(tmp_path, rows, from_name=rows[1]["name"])
+    assert len(result["steps"]) == 2
+    assert all(row["status"] == ("PASS" if expected == "PASS" else "FAIL") for row in result["steps"])
+    aggregate = tmp_path / "steps" / rows[1]["name"] / "aggregate.json"
+    assert json.loads(aggregate.read_text()) == {"physical": expected}
+
+
+def test_release_dependency_with_unreadable_prior_step_is_unmeasured(tmp_path):
+    table = engine.read_json(engine.TABLE)["steps"]
+    release = table[108]
+    aggregation = table[105]
+    path = tmp_path / "steps" / aggregation["name"] / "result.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"status":')
+    status, detail = engine.release_dependency_verdict(tmp_path, release, {aggregation["name"]})
+    assert status == "NOT_MEASURED"
+    assert aggregation["title"] in detail

@@ -1208,6 +1208,15 @@ def evaluate(tool: ToolResult, measurements: list) -> str:
     return "PASS"
 
 
+def retained_step_result(path: Path) -> dict:
+    """Read a prior verdict, leaving missing or damaged result files unmeasured."""
+    try:
+        result = read_json(path)
+    except (OSError, ValueError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
 def release_dependency_verdict(project: Path, row: dict, selection=None) -> tuple[str | None, str]:
     """The release row's own declared acceptance dependencies (flow109 acceptance_deps).
 
@@ -1228,7 +1237,7 @@ def release_dependency_verdict(project: Path, row: dict, selection=None) -> tupl
         number, step = by_registry[item]
         if selection is not None and step["name"] not in selection:
             continue
-        status = read_json(project / "steps" / step["name"] / "result.json").get("status", "NOT_MEASURED")
+        status = retained_step_result(project / "steps" / step["name"] / "result.json").get("status", "NOT_MEASURED")
         label = f"step {number} {step['title']} {status}"
         if status == "FAIL":
             failed.append(label)
@@ -1925,7 +1934,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 else:
                     earlier = [item for item in complete_selection
                                if positions[item["name"]] < positions[row["name"]]]
-                    previous = {item["name"]: read_json(step_root / item["name"] / "result.json") for item in earlier}
+                    previous = {item["name"]: retained_step_result(step_root / item["name"] / "result.json")
+                                for item in earlier}
                     statuses = {name: (item.get("native_result", {}).get("status", "NOT_MEASURED")
                                        if item.get("status") == "PASS_WITH_WAIVERS" or diagnostic and name in results
                                        else item.get("status", "NOT_MEASURED"))
