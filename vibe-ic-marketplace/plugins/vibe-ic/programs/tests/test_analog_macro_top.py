@@ -668,3 +668,249 @@ def test_pg_pins_on_a_rail_of_another_name_are_listed_by_the_final_check():
                          ("core", "POWER", "vdd")])
     assert pdn.supply_pin_ties(block, ["core", "vss"]) == [
         {"pin": "iovss", "rail": "vss", "count": 2}, {"pin": "vdd", "rail": "core", "count": 1}]
+
+
+def _hard_macro(root, outline):
+    l9 = declaration(root)
+    put(root, "input/docs/L1_DATASHEET.md",
+        "## External interface\n- Analog inputs `sample`, `VHI` and `VLO`.\n")
+    path = root / "input/submission_template/tapeout_declaration.json"
+    answers = {"deliverable": "HARDMACRO", "top_cell": l9["top_module"]}
+    if outline is not None:
+        answers.update(macro_area_um=outline, macro_origin_um=outline[:2])
+    put(root, path.relative_to(root), {
+        "schema": "vibe-ic/tapeout_declaration/1", "answers": answers,
+        "answer_provenance": {k: {"answered_by": "owner", "citation": "synthetic owner declaration"}
+                              for k in answers}})
+    return l9
+
+
+def test_hardmacro_owns_only_the_declared_core_and_boundary_pins(tmp_path):
+    from analog_macro_top_gen import generate
+    from analog_macro_top_run import MACRO_STEPS, STEPS
+
+    rectangle = [50, 50, 950, 950]
+    l9 = _hard_macro(tmp_path, rectangle)
+    record = generate(tmp_path)
+    assert record["deliverable"] == "HARDMACRO"
+    config = json.loads(Path(record["config"]).read_text())
+    assert config["DESIGN_NAME"] == record["chip_top_module"] == l9["top_module"]
+    assert config["DIE_AREA"] == config["CORE_AREA"] == rectangle
+    assert not [key for key in config if key.startswith("PAD_")]
+    assert config["PDN_CORE_RING"] is False and config["PDN_CORE_RING_CONNECT_TO_PADS"] is False
+    assert "bond_cell" not in config["MACROS"]
+    assert config["MACROS"]["stage_alpha"]["instances"] == {"first": l9["instances"][0]["placement"]}
+    assert "pad" not in record["execution"]
+    flat = Path(record["netlist"]).read_text()
+    assert flat.startswith("module neutral_core (") and "bond_" not in flat
+    assert "stage_alpha first (.A(sample), .Y(between), .VP(supply), .VG(VSS));" in flat
+    assert "assign serial = VSS;" in flat
+    assert "V_alias_0 serial VSS 0" in Path(record["spice"]).read_text()
+    intent = json.loads((tmp_path / "phase3/analog_top/pdn_intent.json").read_text())
+    assert intent["pads"] == [] and set(intent["core_instances"]) == {i["name"] for i in l9["instances"]}
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_APPLICABLE"
+    assert "OpenROAD.PadRing" in STEPS and "OpenROAD.PadRing" not in MACRO_STEPS
+    assert MACRO_STEPS.index("OpenROAD.AnalogMacroPDN") < MACRO_STEPS.index("OpenROAD.IOPlacement")
+    assert "Odb.ReportDisconnectedPins" in MACRO_STEPS
+
+
+@pytest.mark.parametrize("outline,reason", [
+    (None, "A18_GEOMETRY_ABSENT"), ([0, 0, 80, 80], "A18_MACRO_OUTSIDE_CORE")])
+def test_hardmacro_needs_its_own_outline_and_retains_placement_checks(tmp_path, outline, reason):
+    import analog_macro_top_gen as top
+
+    _hard_macro(tmp_path, outline)
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == reason
+
+
+@pytest.mark.parametrize("delivery", ["DIE", "HARDMACRO"])
+def test_hardmacro_cannot_displace_owner_die_or_slot(tmp_path, delivery):
+    import analog_macro_top_gen as top
+
+    _hard_macro(tmp_path, [50, 50, 950, 950])
+    owner = json.loads((tmp_path / top.DECLARATION_REL).read_text())
+    owner["answers"]["deliverable"] = delivery
+    if delivery == "HARDMACRO":
+        owner["operator_template"] = {"slot": "booked"}
+    put(tmp_path, "input/step_0_5ic_answers.json", owner)
+    with pytest.raises((top.Refusal, top.td.DeliveryRouteContradiction)):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("kind", ["PAD POWER", "RING"])
+def test_hardmacro_cannot_hide_pad_as_core_instance(tmp_path, kind):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    lef = tmp_path / l9["macros"]["stage_alpha"]["lef"]
+    lef.write_text(lef.read_text().replace("CLASS BLOCK", "CLASS " + kind))
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == "A18_MACRO_CLASS_INVALID"
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("missing", ["sample", "VHI"])
+def test_hardmacro_cannot_turn_a_declared_pin_into_an_internal_wire(tmp_path, missing):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != missing]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(ValueError, match="selected interface port rosters disagree"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("missing", ["sample", "VHI", "result", "supply"])
+def test_ip_external_terminal_survives_a_shared_port_list_omission(tmp_path, missing):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    l9["ports"].remove(next(p for p in l9["ports"] if p["name"] == missing))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == "A18_PAD_PORT_COVERAGE"
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("pins", ["datasheet", "table", "pin_table"])
+@pytest.mark.parametrize("pads", ["none", "incomplete"])
+def test_ip_input_stays_external_without_its_pad(tmp_path, pins, pads):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    if pins == "datasheet":
+        put(tmp_path, "input/docs/L1_DATASHEET.md", "## External interface\n- Analog input `SAMPLE`.\n")
+    elif pins == "table":
+        put(tmp_path, "input/docs/L1_DATASHEET.md",
+            "| Name | Direction | Width | Description |\n|---|---|---|---|\n| sample | input | 1 | Analog input |\n")
+    else:
+        put(tmp_path, "input/docs/L1_DATASHEET.md", "## External interface\n- Analog input `SAMPLE_PAD`.\n")
+        put(tmp_path, "phase1/generated_docs/L1_DATASHEET.json",
+            {"pin_table": [{"name": "SAMPLE_PAD", "rtl_name": "sample", "mode": "input"}]})
+    if pads == "none":
+        del l9["pad_instances"]
+    else:
+        l9["pad_instances"] = [p for p in l9["pad_instances"] if p["name"] != "bond_sample"]
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    assert "wire between;" in Path(top.generate(tmp_path)["netlist"]).read_text()
+    l9["ports"].remove(next(p for p in l9["ports"] if p["name"] == "sample"))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal, match="sample"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+def test_ip_needs_no_pad_list_and_keeps_internal_nodes(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    flat = Path(top.generate(tmp_path)["netlist"]).read_text()
+    assert "wire between;" in flat and "between" not in flat.splitlines()[0]
+
+
+@pytest.mark.parametrize("problem", ["missing", "collapsed", "ambiguous", "conflict", "no_source"])
+def test_ip_normalized_document_owns_distinct_terminals(tmp_path, problem):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    source = tmp_path / "input/docs/L1_DATASHEET.md"
+    normalized = tmp_path / "phase1/input_doc/L1_DATASHEET.txt"
+    normalized.parent.mkdir(parents=True)
+    source.rename(normalized)
+    table = [{"name": "VLO", "rtl_name": "VLO"}]
+    if problem == "no_source":
+        normalized.write_text("No interface given.\n")
+    elif problem == "conflict":
+        table.extend([{"name": "VHI", "rtl_name": n} for n in ("VHI", "old_high")])
+    else:
+        l9["ports"] = [p for p in l9["ports"] if p["name"] != "VHI"]
+    if problem == "collapsed":
+        table.append({"name": "VHI", "rtl_name": "VLO"})
+    if problem == "ambiguous":
+        table.extend([{"name": "VHI", "rtl_name": name} for name in ("VLO", "sample")])
+    put(tmp_path, "phase1/generated_docs/L1_DATASHEET.json", {"fields": {"pin_table": table}})
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal, match="A18_PORT"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("rename", [{"rtl_name": "ref_high"}, {"aliases": ["ref_high"]}])
+def test_ip_explicit_rename_preserves_both_reference_connections(tmp_path, rename):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    next(p for p in l9["ports"] if p["name"] == "VHI")["name"] = "ref_high"
+    next(i for i in l9["instances"] if i["name"] == "decap_hi")["connections"]["TOP"] = "ref_high"
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "phase1/generated_docs/L1_DATASHEET.json",
+        {"pin_table": [{"name": "VHI", **rename}]})
+    flat = Path(top.generate(tmp_path)["netlist"]).read_text()
+    assert "decap_hi (.TOP(ref_high)" in flat and "decap_lo (.TOP(VLO)" in flat
+    assert "wire between;" in flat and "between" not in flat.splitlines()[0]
+
+
+def test_ip_wrapper_spelling_never_shadows_a_real_net():
+    from analog_macro_top_run import _ip_route_ports
+
+    l9 = {"ports": [{"name": p} for p in ("sample", "core__sample", "result", "serial", "other")],
+          "instances": [{"connections": {"internal": "core__other"}}]}
+    bindings = _ip_route_ports(l9)
+    assert all(pin == wire for pin, wire in bindings.values())
+    pins = {name: pin for name, (pin, wire) in bindings.items()}
+    assert pins["sample"] == "sample" and pins["core__sample"] == "core__sample"
+    assert pins["core__result"] == "result" and pins["core__serial"] == "serial"
+    assert pins["serial"] == "serial" and pins["result"] == "result"
+    assert "core__other" not in pins
+
+
+@pytest.mark.parametrize("pad", [None, "io_cells"])
+def test_hardmacro_rcx_loads_the_same_libraries_as_the_route(tmp_path, monkeypatch, pad):
+    import sys
+    from types import SimpleNamespace
+    from analog_macro_top_rc import extract
+
+    class Selected(Exception):
+        pass
+
+    def load(*args, **kwargs):
+        assert kwargs["pdk"] == "tech" and kwargs["scl"] == "cells"
+        assert ("pad" in kwargs) == (pad is not None)
+        assert kwargs.get("pad") == pad
+        raise Selected
+
+    monkeypatch.setitem(sys.modules, "librelane.config", SimpleNamespace(
+        Config=SimpleNamespace(load=load), universal_flow_config_variables=[]))
+    monkeypatch.setitem(sys.modules, "librelane.steps.openroad", SimpleNamespace(
+        RCX=SimpleNamespace(config_vars=[SimpleNamespace(name="RCX_RULESETS")])))
+    selection = {"pdk": "tech", "scl": "cells"}
+    if pad is not None:
+        selection["pad"] = pad
+    with pytest.raises(Selected):
+        extract(None, tmp_path, None, {"DESIGN_NAME": "top", "PDK_ROOT": tmp_path}, selection, {"result"})
+
+
+def test_hardmacro_place_one_complete_stripe_group_in_a_clear_column():
+    from analog_macro_top_pdn import _stripe_offset
+
+    # Three rails span 14 database units. Two rows of placed blocks cut every
+    # default group. The open column starts at 87, leaving space for all three.
+    blocks = [(12, 87), (16, 83)]
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 5) == 22
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 23) == 23
+    # Leave the PDK pattern to the tool if no full column fits.
+    assert _stripe_offset(10, 105, blocks, 3, 2, 4, 30, 5) == 5

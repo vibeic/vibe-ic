@@ -44,6 +44,22 @@ def loaded_rails(block, intent):
             if term.getNet() and term.getNet().getName() in intent["rails"]}
 
 
+def _stripe_offset(left, right, blocks, count, width, spacing, pitch, offset):
+    """Without a ring, keep a complete group of vertical stripes clear of the blocks."""
+    start = left
+    candidate = None
+    for lo, hi in sorted(blocks) + [(right, right)]:
+        first = start + spacing + width / 2
+        last = lo - count * (width + spacing) + width / 2
+        if first <= last and pitch > 0:
+            if first + (left + offset - first) % pitch <= last:
+                return offset
+            if candidate is None:
+                candidate = (start + spacing - left) % pitch + width / 2
+        start = max(start, hi)
+    return offset if candidate is None else candidate
+
+
 def prepare_recipe(odb_path, config, intent, prefix, destination):
     import odb
     db = odb.dbDatabase.create()
@@ -71,9 +87,15 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
              + "-secondary_power {" + " ".join(secondary) + "}",
              f"define_pdn_grid -name a18_grid -starts_with POWER -pins {{{vertical} {horizontal}}}"]
     for axis, layer in (("V", vertical), ("H", horizontal)):
-        args = " ".join(f"-{key.lower()} {config['PDN_'+axis+key]}" for key in ("WIDTH", "PITCH", "OFFSET", "SPACING"))
+        stripe = {key: config["PDN_"+axis+key] for key in ("WIDTH", "PITCH", "OFFSET", "SPACING")}
+        if axis == "V" and not intent["pads"]:
+            boxes = [block.findInst(name).getBBox() for name in intent["core_instances"]]
+            stripe["OFFSET"] = _stripe_offset(
+                core[0], core[2], [(b.xMin(), b.xMax()) for b in boxes], len(intent["rails"]),
+                *(round(float(stripe[key])*units) for key in ("WIDTH", "SPACING", "PITCH", "OFFSET"))) / units
+        args = " ".join(f"-{key.lower()} {value}" for key, value in stripe.items())
         lines.append(f"add_pdn_stripe -grid a18_grid -layer {{{layer}}} {args} -starts_with POWER "
-                     + "-nets {" + " ".join(intent["rails"]) + "} -extend_to_core_ring")
+                     + "-nets {" + " ".join(intent["rails"]) + "}" + (" -extend_to_core_ring" if external else ""))
     width_v, width_h = float(config["PDN_CORE_RING_VWIDTH"]), float(config["PDN_CORE_RING_HWIDTH"])
     if external:
         lines.append(f"add_pdn_ring -grid a18_grid -layers {{{ring_vertical} {horizontal}}} "
