@@ -86,6 +86,45 @@ def test_bullet_bus_cannot_replace_a_declared_scalar(tmp_path):
         P1.gen_l1_datasheet(tmp_path, docs)
 
 
+@pytest.mark.parametrize("route", ["ic", "ip"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("bus,tail,cell,expected", [
+    ("[7:3]", "", None, (7, 3)),
+    ("[0:4]", " - 5-bit output", None, (0, 4)),
+    ("[7:3]", "", "5", (7, 3)),
+    ("[0:4]", "", "[0:4]", (0, 4)),
+    ("[N-1:0]", "", "[N - 1:0]", "N-1:0"),
+    ("[N-1:0]", " - 5-bit output", None, "N-1:0"),
+    ("[4:0]", " - output [0:4]", None, None),
+    ("[0:4]", "", "[4:0]", None),
+    ("[N-1:0]", "", "4", None),
+    ("[N-1:0]", "", "[N-2:0]", None),
+])
+def test_description_preserves_hdl_range(tmp_path, monkeypatch, route, reverse, bus, tail, cell, expected):
+    monkeypatch.setattr(P1, "_CLI_ROUTE", route)
+    inputs = [f"```verilog\nmodule top #(parameter N = 5) (\n output {bus} state\n);\nendmodule\n```\n",
+              f"Ports:\n- state (status){tail}\n"]
+    if cell:
+        inputs.append(f"Signal | Direction | Type | Width\n---|---|---|---\nstate | output | logic | {cell}\n")
+    if reverse:
+        inputs.reverse()
+    docs = {f"{i}.md": text for i, text in enumerate(inputs)}
+    if expected is None:
+        with pytest.raises(ValueError, match="conflicting widths for state"):
+            P1.gen_l1_datasheet(tmp_path, docs)
+        return
+    l1 = json.loads(Path(P1.gen_l1_datasheet(tmp_path, docs).path).read_text())
+    l9 = json.loads(Path(P1.gen_l9_integration_spec(tmp_path, docs, {}).path).read_text())
+    for rows in (l1["pin_table"], l9["ports"], l9["top_ports"], l9["top_module_pins"]):
+        pin, = [p for p in rows if p["name"] == "state"]
+        assert pin["mode"] == "output"
+        if isinstance(expected, str):
+            assert pin["width_symbolic"] == expected
+            assert pin.get("msb") is None and pin.get("lsb") is None
+        else:
+            assert (pin["width"], pin["msb"], pin["lsb"]) == (5, *expected)
+
+
 def test_width_prefix_form_under_bulleted_heading():
     # the cvdp_copilot_8x3_priority_encoder_0001 shape
     t = ("Design an 8x3 priority encoder.\n"

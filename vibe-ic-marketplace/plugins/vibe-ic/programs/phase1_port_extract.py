@@ -549,7 +549,8 @@ def extract_code_block_ports(text: str, *, hdl_only: bool = False) -> List[Dict[
                 line = _source_line(raw, m.start())
                 out.append({
                     "name": prt.name, "dir": prt.direction, "width": prt.width,
-                    "width_cell": "",
+                    # Keep the matched dimension even when a default resolves its size.
+                    "width_cell": (m.group(2) or "") if hdl_only else "",
                     **({"width_symbolic": m.group(2).strip()}
                        if prt.width == WIDTH_UNKNOWN and m.group(2) else {}),
                     "source": "verilog_code_region",

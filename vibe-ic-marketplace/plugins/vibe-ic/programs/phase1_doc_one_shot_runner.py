@@ -3417,15 +3417,19 @@ def _bullet_port_fields(field: str):
     return mode, width or None
 
 
-def _bullet_port_declaration(name, fields):
+def _bullet_port_declaration(name, fields, hdl_widths=()):
     """Use only stated values. A bit count does not imply a particular range."""
     modes = {mode for mode, _ in fields if mode}
     sizes = {size: _parse_port_width(size) for _, size in fields if size}
     ranges = {size: parsed for size, parsed in sizes.items() if size.startswith("[")}
     if len(modes) > 1:
         raise ValueError(f"conflicting directions for {name}")
-    if (len({parsed[0] for parsed in sizes.values()}) > 1
-            or len(set(ranges.values())) > 1):
+    widths = {parsed[0] for parsed in sizes.values()}
+    if hdl_widths:
+        # A parameter default can confirm a bit count, never the index order.
+        widths.discard(None)
+        widths.update(hdl_widths)
+    if len(widths) > 1 or len(set(ranges.values())) > 1:
         raise ValueError(f"conflicting widths for {name}")
     if any(parsed[0] == 0 for parsed in sizes.values()):
         raise ValueError(f"zero width for {name}")
@@ -5503,7 +5507,7 @@ def _v644_split_pair_names(name: str) -> List[str]:
     return out
 
 
-def _v0_3_2_emit_pins_from_gfm_tables(text: str):
+def _v0_3_2_emit_pins_from_gfm_tables(text: str, *, preserve_ranges_for=()):
     """v0.3.2 — for #491 R2. Resolve `_v0_3_2_iter_gfm_pin_tables` blocks
     into canonical port records `{name, direction, width, description,
     source_row}` (direction normalised to input/output/inout). Header /
@@ -5561,6 +5565,8 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                         w_int = int(wraw) if wraw.isdigit() else None
                     if w_int is not None:
                         width_arg = str(w_int)
+                        if name in preserve_ranges_for and _RE_PORT_WIDTH_BRACKET.fullmatch(wraw):
+                            width_arg = wraw
                     elif _parse_port_width(wraw)[3] is not None:
                         width_arg = wraw
             desc_arg = None
@@ -22935,12 +22941,15 @@ def gen_l1_datasheet(project: Path,
                if _is_port_source_allowed(f)}
     annotated = [r for rows in bullets.values() for r in rows if "_tail" in r]
     tails = {r["name"]: [] for r in annotated if any(r["_tail"])}
+    hdl_widths = {}
     if annotated:
         names = {row["name"] for row in annotated}
         for f in bullets:
             for port in _ppx.extract_code_block_ports(extracted[f] or "", hdl_only=True):
                 if port["name"] in names:
-                    size = port.get("width_symbolic") or str(port["width"])
+                    size = port["width_cell"] or str(port["width"])
+                    if port["width_cell"] and port["width"]:
+                        hdl_widths.setdefault(port["name"], set()).add(port["width"])
                     tails.setdefault(port["name"], []).append((port["dir"], size))
     if tails:
         for f, rows in bullets.items():
@@ -22952,7 +22961,7 @@ def gen_l1_datasheet(project: Path,
                     fields.append(_bullet_port_fields((row["description"] or "").split(",", 1)[0].strip()))
                     if "_tail" in row:
                         fields.append(row["_tail"])
-            for row in _v0_3_2_emit_pins_from_gfm_tables(text):
+            for row in _v0_3_2_emit_pins_from_gfm_tables(text, preserve_ranges_for=hdl_widths):
                 pin, bracket = _strip_name_bracket(row["name"])
                 if pin in tails:
                     size = bracket or row["width"]
@@ -22962,7 +22971,7 @@ def gen_l1_datasheet(project: Path,
                         # from an empty cell in a declared Width column.
                         size = str(_ppx._stated_width(row["width"]))
                     tails[pin].append((row["direction"], size))
-    declared = {name: _bullet_port_declaration(name, fields)
+    declared = {name: _bullet_port_declaration(name, fields, hdl_widths.get(name))
                 for name, fields in tails.items()}
 
     for fname, text in extracted.items():
@@ -23266,11 +23275,15 @@ def gen_l1_datasheet(project: Path,
         # elsewhere in the doc cannot leak in. `_add_pin`'s score-merge
         # dedups against the per-row-regex emitters above. Chip-AGNOSTIC.
         for _row_v032 in _v0_3_2_emit_pins_from_gfm_tables(text or ""):
+            # A matching count in a typed row must not rebase an HDL range.
+            width = _row_v032["width"]
+            if width and _row_v032["name"] in hdl_widths:
+                width = declared[_row_v032["name"]][1]
             _add_pin(
                 name=_row_v032.get("name") or "",
                 mode=_row_v032.get("direction") or "input",
                 fname=fname,
-                width=_row_v032.get("width"),
+                width=width,
                 description=_row_v032.get("description"),
                 extraction_strategy="gfm_multitable_header_role_v0_3_2",
                 source_row=_row_v032.get("source_row") or "",
@@ -23474,7 +23487,7 @@ def gen_l1_datasheet(project: Path,
             if "_tail" in entry and entry["name"] in declared:
                 mode, width = declared[entry["name"]]
                 entry["mode"] = mode or entry["mode"]
-                entry["width"] = entry["width"] or width
+                entry["width"] = width or entry["width"]
             _add_pin(
                 name=entry["name"],
                 mode=entry["mode"],
