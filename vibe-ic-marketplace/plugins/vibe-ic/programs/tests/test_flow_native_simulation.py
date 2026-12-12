@@ -61,11 +61,14 @@ def test_native_empty_coverage_population_keeps_real_failures(tmp_path, monkeypa
 @pytest.mark.parametrize("report, expected", [
     ("complete", "PASS"), ("missing", "NOT_MEASURED"), ("empty", "NOT_MEASURED"),
     ("functional-failure", "FAIL"),
+    ("missing-coverage-suite", "NOT_MEASURED"),
+    ("skipped-coverage-suite", "NOT_MEASURED"),
 ])
 def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expected):
     if not all(shutil.which(name) for name in
                ("iverilog", "verilator", "verilator_coverage", "cocotb-config")):
         pytest.skip("Native functional and coverage simulators are required")
+    import xml.etree.ElementTree as ET
     import flow_native_adapters as adapters
 
     rtl = tmp_path / "unit.v"
@@ -87,6 +90,16 @@ def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expe
                 data.unlink(missing_ok=True)
             elif report == "empty":
                 data.write_text("")
+            elif report in {"missing-coverage-suite", "skipped-coverage-suite"}:
+                assert data.stat().st_size > 0
+                junit = directory / "results.xml"
+                if report == "missing-coverage-suite":
+                    junit.unlink()
+                else:
+                    tree = ET.parse(junit)
+                    case = next(tree.iter("testcase"))
+                    ET.SubElement(case, "skipped")
+                    tree.write(junit)
         return result
 
     monkeypatch.setattr(adapters, "cocotb_run", run_bench)
@@ -96,7 +109,7 @@ def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expe
     row = flow_engine.read_json(flow_engine.TABLE)["steps"][20]
     measured = flow_engine.measure(row["checks"], tool.metrics, {}, {"has_digital": True}, tmp_path)
     assert flow_engine.evaluate(tool, measured) == expected, (tool, measured)
-    if report in {"missing", "empty"}:
+    if report in {"missing", "empty", "missing-coverage-suite", "skipped-coverage-suite"}:
         assert tool.metrics["assertion_failures"] == 0
         assert not any(metric.startswith("coverage_") for metric in tool.metrics)
 

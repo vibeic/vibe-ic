@@ -892,18 +892,20 @@ def simulation(project, directory, tool, commands):
                 failures = summary["failures"] + summary["errors"]
             completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs,
                                    parameters=parameters, full_suite=True)
-            fallback = parse_junit(run / "coverage/results.xml", testcase_classname=tb.stem)
-            if not elaborated and fallback and fallback["tests"] > 0:
+            coverage_suite = parse_junit(run / "coverage/results.xml", testcase_classname=tb.stem)
+            if not elaborated and coverage_suite and coverage_suite["tests"] > 0:
                 simulator, functional = "Verilator", completed
-                failures = (fallback["failures"] + fallback["errors"]
-                            if not fallback["skipped"] else None)
+                failures = (coverage_suite["failures"] + coverage_suite["errors"]
+                            if not coverage_suite["skipped"] else None)
                 frontend_failures.add(frontend_record)
-            data = run / "coverage/coverage.dat"
+            if (coverage_suite and coverage_suite["tests"] > 0
+                    and not any(coverage_suite[key] for key in ("failures", "errors", "skipped"))):
+                data = run / "coverage/coverage.dat"
             if report.is_file():
                 reports.append(report)
             if (run / "coverage/results.xml").is_file():
                 reports.append(run / "coverage/results.xml")
-            if data.is_file() and data.stat().st_size:
+            if data is not None and data.is_file() and data.stat().st_size:
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
