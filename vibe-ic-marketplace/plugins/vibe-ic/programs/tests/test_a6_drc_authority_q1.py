@@ -562,7 +562,7 @@ _ANT = ["Ant.a", "Ant.b_TopMetal1", "Ant.b_TopMetal2"]
 _MAIN = "/pdk/tpdk/klayout/drc/main.drc"
 
 
-def _antenna_arm(tmp_path, monkeypatch, name, antenna, main=(), magic=()):
+def _antenna_arm(tmp_path, monkeypatch, name, antenna, main=(), magic=(), extra_count=None):
     """The A12 LibreLane arm with its tool steps answered here: each step
     writes the report its deck would. Returns the project and each step's
     config."""
@@ -588,8 +588,11 @@ def _antenna_arm(tmp_path, monkeypatch, name, antenna, main=(), magic=()):
 
     def judge(folder, metrics, out, required_reports, scope):
         text = next((folder / "reports").iterdir()).read_text()
+        count = text.count("<item>")
+        if extra_count is not None and folder.name.startswith("klayout_drc_extra_"):
+            count = extra_count
         return {"verdict": "PASS", "metrics": {metrics[0]: {
-            "status": "MEASURED", "value": text.count("<item>")}}}
+            "status": "MEASURED", "value": count}}}
     monkeypatch.setattr(LL._Arm, "run", run)
     monkeypatch.setattr(lc, "judge_step", judge)
     return project, cfgs
@@ -631,6 +634,24 @@ def test_a12_librelane_arm_is_clean_when_the_antenna_deck_grades_clean(
                               _lyrdb(_ANT, []))
     assert LL.run(project, "blk", IMAGE) == 0
     assert _rec(project)["result"] == "CLEAN"
+
+
+@pytest.mark.parametrize("count,expected", [
+    (1, "BLOCKING"), (0, "CLEAN"), (False, "NOT_MEASURED"),
+    (-1, "NOT_MEASURED"), ("", "NOT_MEASURED"),
+])
+def test_extra_deck_count_with_empty_marker_list(tmp_path, monkeypatch, count, expected):
+    project, _ = _antenna_arm(tmp_path, monkeypatch, "antenna.drc",
+                              _lyrdb(_ANT, []), extra_count=count)
+    LL.run(project, "blk", IMAGE)
+    assert _rec(project)["result"] == expected
+
+
+def test_invalid_extra_count_cannot_hide_a_magic_violation(tmp_path, monkeypatch):
+    project, _ = _antenna_arm(tmp_path, monkeypatch, "antenna.drc",
+                              _lyrdb(_ANT, []), magic=["U.2"], extra_count=False)
+    LL.run(project, "blk", IMAGE)
+    assert _rec(project)["result"] == "BLOCKING"
 
 
 def test_a12_librelane_arm_selects_an_antenna_fragment_through_the_main_deck(
