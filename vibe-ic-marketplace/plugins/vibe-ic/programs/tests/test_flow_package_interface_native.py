@@ -66,3 +66,23 @@ def test_early_package_row_defers_to_native_pad_placement(tmp_path, monkeypatch,
         assert package['review_from'] == 'die_floorplan_and_macros'
     else:
         assert package['ai_review'] == 'NO_NATIVE_RESULT'
+
+
+@pytest.mark.parametrize('pad,expected', [(False, 'NOT_MEASURED'), (True, 'PASS')])
+def test_retained_core_floorplan_cannot_supply_die_pad_placement(tmp_path, pad, expected):
+    declare_signoff_inputs(tmp_path)
+    producer = 'die_floorplan_and_macros'
+    package = 'package_load_and_test_interface_feasibility'
+    floorplan = tmp_path / 'steps' / producer
+    floorplan.mkdir(parents=True)
+    native = floorplan / 'floorplan.log'
+    native.write_text('Floorplan complete.\n')
+    steps = ['OpenROAD.Floorplan'] + (['OpenROAD.PadRing'] if pad else [])
+    engine.write_json(floorplan / 'result.json', {
+        'name': producer, 'status': 'PASS', 'tool_ran': True, 'reports': [str(native)],
+        'native_steps': [{'name': name, 'ran': True, 'exit_code': 0, 'status': 'PASS'} for name in steps]})
+    route = {'entry_step': package, 'verify_through': producer,
+             'delivery_target': 'shippable_gds', 'input_contract': 'structured'}
+    [row] = engine.run(tmp_path, route=route, from_name=package, to_name=package)['steps']
+    assert row['status'] == expected
+    assert row['tool_ran'] is pad
