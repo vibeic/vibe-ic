@@ -311,6 +311,38 @@ def test_row_requires_complete_pad_subcircuit(tmp_path, tail, expected, count):
     assert native.metrics.get("illegal_power_states") == count
 
 
+@pytest.mark.parametrize("definition, tail, expected, count", [
+    ("link a b", ".ends link\nX1 pad vss link\n.ends PADX", "NOT_MEASURED", None),
+    ("VDD a b", ".ends VDD\nX1 pad vss VDD\n.ends PADX", "NOT_MEASURED", None),
+    ("IOVDD a b", ".ends IOVDD\nX1 pad vss IOVDD\n.ends PADX", "NOT_MEASURED", None),
+    ("link a b", ".ends link\nX1 pad vss link $ VDD not connected\n.ends PADX", "NOT_MEASURED", None),
+    ("link a b", ".ends link\nX1 pad vdd link\n.ends link", "NOT_MEASURED", None),
+    ("link a b", ".ends PADX\nX1 pad vdd link\n.ends PADX", "NOT_MEASURED", None),
+    ("link a b", ".ends link\nX1 pad vdd link\n", "NOT_MEASURED", None),
+    ("link a b", ".ends link\nX1 pad vdd link\n.ends PADX", "PASS", 0),
+    ("link a b", ".ends link\nX1 pad iovdd link\n.ends PADX", "FAIL", 1),
+    ("VDD a b r=1k", ".ends vdd\nX1 pad vss VDD r=2k\n.ends PADX", "NOT_MEASURED", None),
+    ("IOVDD a b r=1k", ".ends\nx1 pad VDD!\n+ IOVDD params: r = 2k\n.ends", "PASS", 0),
+    ("VDD a b r=1k", ".ends vdd\nX1 pad IOVDD VDD r=2k\n.ends padx", "FAIL", 1),
+], ids=["disconnected", "called-vdd", "called-iovdd", "comment", "wrong-outer-end", "wrong-inner-end",
+        "truncated", "live", "off", "called-vdd-params", "live-params", "off-params"])
+def test_nested_pad_call_counts_only_connected_nodes(tmp_path, definition, tail, expected, count):
+    l9 = {"top_module": "chip", "macros": {"PADX": {"spice": "pad.spi"}},
+          "pad_instances": [{"name": "p", "master": "PADX",
+                             "connections": {"pad": "in1", "vdd": "s1", "iovdd": "s2", "vss": "vss"}}]}
+    l21 = {**DOMAINS, "power_sequence": {"power_up_order": ["s1", "s2"], "power_down_order": ["s2", "s1"]}}
+    (tmp_path / "pad.spi").write_text(
+        f".subckt PADX pad vdd iovdd vss\n.subckt {definition}\nR1 a b 1k\n{tail}\n")
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
+    if count is not None:
+        report = next(Path(p) for p in native.reports if Path(p).name == "power_sequencing_states.json")
+        states = json.loads(report.read_text())
+        assert states["states_analysed"] == 1
+        assert states["supply_pins_not_connected_in_netlist"] == {"PADX": ["vdd" if count else "iovdd"]}
+
+
 def test_a_declared_netlist_that_cannot_be_read_is_not_measured(tmp_path):
     l9, l21 = adc_like()
     l9["macros"] = {"PADA": {"spice": "missing.spice"}}

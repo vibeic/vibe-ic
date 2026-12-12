@@ -147,23 +147,30 @@ def _netlist_pins(path, master):
         text = re.sub(r"\n[ \t]*\+", " ", Path(path).read_text(errors="ignore"))
     except OSError:
         return None
-    ports, used, depth, elements = None, set(), 0, 0
+    ports, used, scopes, elements = None, set(), [], 0
     for line in text.splitlines():
-        words = line.split()
+        # Stop before comments or parameter overrides, including spaced assignments.
+        words = re.split(r"\s+(?:\$|//|params:|\S+\s*=)|;", line.lower(), maxsplit=1)[0].split()
         if not words or words[0].startswith("*"):
             continue
-        head = words[0].lower()
-        if depth and head == ".subckt":
-            depth += 1  # A local definition has its own nodes and closing .ends.
-        elif head == ".subckt" and len(words) > 1 and words[1].lower() == master.lower():
-            ports, depth = [word.lower() for word in words[2:] if "=" not in word], 1
-        elif depth and head == ".ends":
-            depth -= 1
-            if not depth:
+        head = words[0]
+        if scopes and head == ".subckt":
+            if len(words) < 2:
+                return None
+            scopes.append(words[1])
+        elif head == ".subckt" and len(words) > 1 and words[1] == master.lower():
+            ports, scopes = words[2:], [words[1]]
+        elif scopes and head == ".ends":
+            if len(words) > 1 and words[1] != scopes[-1]:
+                return None
+            scopes.pop()
+            if not scopes:
                 return ports, used & set(ports), elements
-        elif depth == 1 and not head.startswith("."):
+        elif len(scopes) == 1 and not head.startswith("."):
             elements += 1
-            used.update(word.lower().removesuffix("!") for word in words[1:] if "=" not in word)
+            # Xname node ... subckt: the last positional word names the callee.
+            nodes = words[1:-1] if head.startswith("x") else words[1:]
+            used.update(word.removesuffix("!") for word in nodes)
     return None
 
 
