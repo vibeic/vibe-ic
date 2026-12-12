@@ -78,7 +78,7 @@ except ImportError:                                          # standalone gate
     import _container_exec                                   # type: ignore
 
 _MEAS_LINE_RE = re.compile(r"^.*MEAS\b(.*)$", re.MULTILINE)
-_KV_RE = re.compile(r"(\w+)=\s*([\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)")
+_KV_RE = re.compile(r"(\w+)=[ \t]*([\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)(?=[ \t,]|$)")
 # v0.2.55 — ngspice prints every `.meas`/`meas` result on its own line as
 # `name = value` (e.g. `vfinal = 1.190796e+00`). The `echo "MEAS ..."`
 # convenience line uses `$&<measvar>`, which silently yields an empty
@@ -99,7 +99,7 @@ _KV_RE = re.compile(r"(\w+)=\s*([\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)")
 # the window, the value is the measurement). The parser accepts these
 # native ngspice result rows.
 _NATIVE_MEAS_RE = re.compile(
-    r"^\s*([A-Za-z_]\w*)\s*=\s*([\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)"
+    r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*([\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)"
     r"(?:[ \t]+(?:from|to|at|targ|trig|with)[ \t]*=[ \t]*[\-+]?[0-9]*\.?[0-9]+(?:[eE][\-+]?\d+)?)*[ \t]*$",
     re.MULTILINE)
 

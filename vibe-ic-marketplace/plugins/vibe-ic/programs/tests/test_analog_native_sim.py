@@ -932,6 +932,10 @@ def test_cached_pass_word_cannot_hide_actual_native_failure_or_interruption(proj
 
 @pytest.mark.parametrize("transcript,returncode,expected", [
     ("level = 1.0 from=1e-7 to=1e-6\n", 0, "PASS"),
+    pytest.param("MEAS level=1.0e+\n", 0, "NOT_MEASURED", id="truncated-echo"),
+    pytest.param("level =\n1.0\n", 0, "NOT_MEASURED", id="split-native-record"),
+    pytest.param("MEAS level=1.0e+00\n", 0, "PASS", id="complete-echo"),
+    pytest.param("MEAS level=1.5e+00\n", 0, "FAIL", id="violating-echo"),
     ("level = 1.5\n", 0, "FAIL"),
     ("level = 1.0\nError: transient analysis failed\n", 0, "FAIL"),
     ("level = 1.0\ntran simulation(s) aborted\n", 0, "FAIL"),
