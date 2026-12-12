@@ -180,6 +180,10 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
                       if kind == "no_input_delay" for name in names}
     applied = resolved.read_text()
     drivers = resolved_sdc_drivers(applied)
+    # OpenSTA writes both constraints back, but a cell overrides the specified
+    # port slew. A port-wide default would also replace a single edge or side.
+    specified_slew = {_plain(name) for name in re.findall(
+        r"^set_input_transition .*?\[get_ports \{([^}]+)\}\]", applied, re.M)}
     applied_delays = _input_delay_coverage(applied)
     declared_delays = None
     retained_exceptions = set()
@@ -190,7 +194,7 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
     for port in re.findall(r"^INPUT_DRIVER_PORT (.+)$", process.stdout, re.M):
         name = _plain(port)
         entry = drivers.get(name, {})
-        if entry.get("cell") or any(value != 0 for value in entry.get("ohm", {}).values()):
+        if name in specified_slew or entry.get("cell") or any(value != 0 for value in entry.get("ohm", {}).values()):
             continue
         # Preserve the native unresolved noise case if a driver alone would
         # leave this port without the timing OpenSTA expects.

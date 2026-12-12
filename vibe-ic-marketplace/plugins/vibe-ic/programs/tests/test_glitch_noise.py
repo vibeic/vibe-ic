@@ -769,6 +769,25 @@ def test_input_port_net_without_a_declared_driver_is_unresolved(tmp_path):
     assert glitch.row_verdict([result])[0] is None
 
 
+@pytest.mark.parametrize("coupled", [False, True])
+@pytest.mark.parametrize("rise", [0, 2])
+def test_zero_drive_with_partial_transition_does_not_hold_a_port(tmp_path, coupled, rise):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    path = tmp_path / "port.spef"
+    path.write_text(PORT_SPEF if coupled else PORT_SPEF.replace("0.004", "0"))
+    parsed = glitch.read_spef(path)
+    ports = glitch.resolved_sdc_drivers(
+        "set_input_transition -fall -min 0.0700 [get_ports {in_a}]\n"
+        f"set_drive -rise -max {rise} [get_ports {{in_a}}]\n"
+        "set_drive -fall -max 0 [get_ports {in_a}]\n")
+    glitch.declare_port_drivers(parsed, libs, ports)
+    cases = glitch.judge(glitch.victims(parsed, libs), libs)
+    victim = [c for c in cases if c["port"] == "in_a"]
+    assert {c["state"] for c in victim} == {"low", "high"}
+    assert all(bool(c["aggressors"]) == coupled and c["holding_ohm"] is None for c in victim)
+    assert {(c["verdict"], c["reason"]) for c in victim} == {("NOT_MEASURED", "no_declared_port_driver")}
+
+
 def test_declared_port_driver_holds_the_victim(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     path = tmp_path / "port.spef"

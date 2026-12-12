@@ -540,7 +540,8 @@ def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
                 driver.update(cell=weak[0], pin=weak[1], declared="set_driving_cell")
                 if strong[:2] != weak[:2]:
                     driver["aggressor"] = {"cell": strong[0], "pin": strong[1]}
-        elif len(found.get("ohm", {})) == 2:
+        # A zero set_drive is not a holding resistance, even on a port with a specified slew.
+        elif "ohm" in found and all(0 < found["ohm"].get(state, 0) < math.inf for state in HOLD_STATES):
             driver["declared_ohm"] = {k: v * time_s / cap_f for k, v in found["ohm"].items()}
             driver["declared"] = "set_drive"
 

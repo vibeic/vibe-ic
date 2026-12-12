@@ -119,6 +119,10 @@ def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
 
 @pytest.mark.parametrize("case,complete", [
     ("driver_only", True),
+    ("specified_slew", False),
+    ("specified_fall_min", False),
+    ("specified_fall_min_zero_drive", False),
+    ("other_port_slew", True),
     ("missing_delay", False),
     ("missing_max", False),
     ("missing_fall", False),
@@ -155,6 +159,14 @@ def test_input_driver_completion_uses_native_timing(tmp_path, case, complete):
         "missing_fall": delay(" -rise"),
         "different_clock": delay(clock="separate"),
     }.get(case, delay())
+    original += {
+        "specified_slew": "set_input_transition 0.1500 [get_ports {data}]\n",
+        "specified_fall_min": "set_input_transition -fall -min 0.0700 [get_ports {data}]\n",
+        "specified_fall_min_zero_drive": (
+            "set_input_transition -fall -min 0.0700 [get_ports {data}]\n"
+            "set_drive -rise -max 0 [get_ports {data}]\nset_drive -fall -max 0 [get_ports {data}]\n"),
+        "other_port_slew": "set_input_transition 0.6100 [get_ports {clk}]\n",
+    }.get(case, "")
     if case.startswith("selective_"):
         side, check = ("max", "hold") if case == "selective_hold_exception" else ("min", "setup")
         exception = f"set_false_path -{check}\\\n    -from [get_ports {{data}}]\n"
