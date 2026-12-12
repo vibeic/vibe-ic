@@ -6530,7 +6530,7 @@
     {
       "name": "design_release",
       "title": "Design release",
-      "when": "always",
+      "when": "not hard_ip",
       "tool": {
         "kind": "adapter",
         "adapter": "design_release",

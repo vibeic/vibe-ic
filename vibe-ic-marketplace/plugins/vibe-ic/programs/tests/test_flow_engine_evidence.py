@@ -172,3 +172,17 @@ def test_a_step70_pass_through_standard_b_says_what_it_rests_on():
     assert 'a_screen_margin_fraction=0.05' in line and 'g_align_margin_fraction=0.03' in line and 'g_screen=0' in line
     assert '| other_row | measured_within_limit | PASS |' in text
     assert 'declared guard bands over a calibrated method' in publishing_html(report)
+
+
+def test_physical_milestones_require_the_routes_own_release():
+    table = engine.read_json(engine.TABLE)
+    macro, die = 'ip_release_views_and_documentation', 'design_release'
+    endpoints = {'steps': [row for row in table['steps'] if row['name'] in (macro, die)]}
+    for hard_ip, required, other in [(True, macro, die), (False, die, macro)]:
+        features = {'ic': not hard_ip, 'ip': hard_ip, 'hard_ip': hard_ip}
+        for present in (required, other):
+            report = {'steps': [result(present)], 'features': features}
+            stages = milestone_readiness(report, endpoints, engine.predicate)['milestones']
+            for stage in ('shuttle', 'volume'):
+                assert stages[stage]['required_rows'] == [required]
+                assert stages[stage]['not_measured'] == ([] if present == required else [required])

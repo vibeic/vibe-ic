@@ -18802,7 +18802,7 @@
       "name": "Design release",
       "phase": 4,
       "stage": 7,
-      "when": "always",
+      "when": "not hard_ip",
       "extension": "core",
       "origin": "OLD70_REORDER_OR_SPLIT",
       "legacy70": [
