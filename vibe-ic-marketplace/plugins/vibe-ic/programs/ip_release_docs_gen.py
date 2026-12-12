@@ -1199,7 +1199,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     try:
         from klayout.db import Layout
 
-        Layout().read(str(gds))
+        layout = Layout()
+        layout.read(str(gds))
+        if all(cell.bbox().empty() for cell in layout.top_cells()):
+            return ToolResult(detail="The native IP GDS contains no layout geometry.").__dict__
     except (ImportError, OSError, RuntimeError) as exc:
         return ToolResult(detail=f"KLayout could not read the native IP GDS: {exc}").__dict__
     project, directory = Path(project), Path(directory)
@@ -1218,6 +1221,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     name = config["DESIGN_NAME"]
     views = {extension: destination / (name + extension) for extension in tool["formats"].values()}
     kit = read_kit(project, name, views)
+    if not kit.verilog:
+        return ToolResult(detail="The exported IP netlist is empty.").__dict__
+    macro = kit.lef.get("macro")
+    if macro and not kit.lef["macro_count"]:
+        # The pin reader can recover pins before EOF. END may share a line with other tokens.
+        lef = re.sub(r"#.*", "", _read_view(views, ".lef"))
+        if not re.search(rf"(?i)(?<!\S)END\s+{re.escape(macro)}(?!\S)", lef):
+            return ToolResult(detail=f"The exported IP LEF is missing END {macro}.").__dict__
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)
     findings, checked = release_docs_check.check_release(project, "ip", documents, name,
