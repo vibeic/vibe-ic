@@ -1518,9 +1518,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             elif tool["from"] == "analog_characterized_views":
                 from analog_native_flow import missing_characterized_views
 
-                if missing_characterized_views(project, reports):
+                if missing_characterized_views(project, reports, require_blocks=features.get("analog_physical")):
                     status = "NOT_MEASURED"
-                    native.detail += " A retained analog macro view is missing or empty."
+                    native.detail += " The analog block declaration or a retained macro view is missing or empty."
     stopped = memory_budget_stop()
     if stopped and status != "PASS":
         # A tool the kernel killed at our memory limit measured nothing.
