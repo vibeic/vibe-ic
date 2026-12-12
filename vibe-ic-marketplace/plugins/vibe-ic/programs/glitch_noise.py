@@ -1932,6 +1932,43 @@ def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
                               on_settled=on_settled)
 
 
+def _reference_retry(result):
+    """Did a reference reading that decided the case use the retry with relaxed reltol?"""
+    passes = result.get("passes", ())
+    if not any(p["retry"] and p["attempt"].startswith("reference_") for p in passes):
+        return False
+
+    def relaxed(i):
+        # A reused probe supplies the aligned levels. The second retry (IO aids) keeps REF-B reltol.
+        if passes[i]["reused_probe"]:
+            i -= 1
+        return (i >= 0 and passes[i]["attempt"].startswith("reference_") and passes[i]["rows"]
+                and passes[i]["retry"] and (i == 0 or not passes[i - 1]["retry"]))
+
+    if (result.get("alignment") or {}).get("mode") == "timing_window":
+        return relaxed(len(passes) - 1)
+    aligned = [i for i, p in enumerate(passes) if p["attempt"] == "reference_aligned"]
+    if not aligned:
+        return False
+    standard = result.get("standard_b")
+    if not standard:
+        return relaxed(aligned[-1])
+
+    # The final aligned reading precedes the window readings in sample order, even for parallel pairs.
+    samples = [s for s in standard["samples"] if s["receivers_level_v"] is not None]
+    windows = [i for i, p in enumerate(passes) if p["attempt"] == "reference_window" and p["rows"]]
+    if len(windows) + 1 != len(samples):
+        return False  # Partial reads cannot identify which window supplied a level.
+    readings = list(zip(samples, [aligned[-1], *windows]))
+    if "decided_by" in standard:
+        return any(relaxed(i) for s, i in readings if s["sample"] == standard["decided_by"])
+    for pin in standard["max_level_v"]:
+        _, source = max(readings, key=lambda pair: pair[0]["receivers_level_v"][pin])
+        if relaxed(source):
+            return True
+    return False
+
+
 def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
     from collections import defaultdict
 
@@ -1956,9 +1993,11 @@ def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
                     pass_times[field].append(item[field])
                     name = item["attempt"] + ("_retry" if item["retry"] else "")
                     pass_by_attempt[name][field].append(item[field])
-        if "numerics" in result:
-            decided_by[result["numerics"]] += 1
         _decide(case, result)
+        if "numerics" in result:
+            if result["numerics"] == "REF-B" and case["verdict"] != "NOT_MEASURED" and _reference_retry(result):
+                result["numerics"] = "reference_retry"
+            decided_by[result["numerics"]] += 1
         if on_settled is not None:
             on_settled(case, result)
 
