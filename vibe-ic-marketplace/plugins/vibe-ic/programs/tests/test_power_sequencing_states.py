@@ -213,6 +213,20 @@ def test_row_requires_a_net_name_for_a_connected_output(tmp_path, net, expected,
         assert "p.y" in native.detail
 
 
+@pytest.mark.parametrize("receiver, rail, expected, count", [
+    ("p", "s2", "NOT_MEASURED", None),
+    ("q", "s2", "FAIL", 1),
+    ("q", "s1", "PASS", 0),
+])
+def test_row_cannot_merge_supply_pins_of_same_named_cells(tmp_path, receiver, rail, expected, count):
+    l9 = {"instances": [_blk("p", "s1", [{"name": "y", "direction": "output"}], {"y": "n"}),
+                        _blk(receiver, rail, [{"name": "a", "direction": "input"}], {"a": "n"})]}
+    l21 = {**DOMAINS, "power_sequence": {"power_up_order": ["s1", "s2"], "power_down_order": ["s2", "s1"]}}
+    native, status = _row_result(tmp_path, l9, l21)
+    assert status == expected, native
+    assert native.metrics.get("illegal_power_states") == count
+
+
 def test_row_fails_on_unprotected_crossings(tmp_path):
     native, status = _row_result(tmp_path, *adc_like())
     assert native.metrics["illegal_power_states"] == 2

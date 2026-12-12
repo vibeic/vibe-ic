@@ -208,6 +208,8 @@ def analyse(l9, l21, tables=None, project=None):
     supply_pins = {cell["name"]: {pin: net for pin, net in cell["connections"].items()
                                   if net in supplies and cell["directions"].get(pin) != "output"}
                    for cell in cells}
+    if len(supply_pins) != len(cells):
+        return {"status": "NOT_MEASURED", "reason": "duplicate cell names obscure the supply pin mapping"}
     # A supply pin the cell's own declared netlist never connects inside is not a supply of that cell.
     views, unread, unconnected = l9.get("macros") or {}, [], {}
     for cell in cells:
