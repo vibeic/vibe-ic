@@ -176,8 +176,8 @@ def run(project, directory, *, state, config, route=None) -> dict:
 
     Returns {"status": NONE|MEASURED|NOT_MEASURED, "metrics", "native_steps",
     "detail", "reports"}. NONE: the design declares no L10 seed. NOT_MEASURED: a
-    converted pattern could not be replayed at a corner (no compile, no applied
-    SDF delay, no result line) or compared no output bit there."""
+    functional seed was not converted, or a pattern could not be replayed at a
+    corner (no compile, no applied SDF delay, no result line) or compared no output bit there."""
     import sdf_gate_sim as native
     from flow_native_adapters import Commands, container_cpus
     from flow_native_verification import (
@@ -392,7 +392,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
                           shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured),
                           shipped_pattern_replay_timing_violations=sum(r.get("timing_violations", 0) for r in measured))
     unmeasured = [r for r in rows if r["status"] == "NOT_MEASURED"]
-    out["status"] = "NOT_MEASURED" if unmeasured or not measured else "MEASURED"
+    out["status"] = "NOT_MEASURED" if ate["not_converted"] or unmeasured or not measured else "MEASURED"
     out["detail"] = (f"Shipped ATE patterns ({', '.join(p['case'] for p in ate['patterns'])}) replayed on the "
                      f"final netlist at {len(bound)} SDF corner(s): {out['metrics']['shipped_pattern_replay_checks']} "
                      f"strobed compares, {out['metrics']['shipped_pattern_replay_mismatches']} mismatches"
