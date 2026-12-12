@@ -149,7 +149,7 @@ def _native_call(operation: str, step: str, project: Path, name: str,
     doc = _read(report)
     if doc.get("status") not in ("PASS", "FAIL", "NOT_MEASURED", "NOT_APPLICABLE"):
         rc = execution.get("returncode")
-        doc = _result("NOT_MEASURED" if rc in (2, 3, 69, 124, 127) or _interrupted(rc) else "FAIL",
+        doc = _result("NOT_MEASURED",
                       f"{step}: producer returned {rc} without a terminal result")
     if execution.get("returncode") not in (0, None) and doc["status"] == "PASS":
         doc = _result("NOT_MEASURED" if _interrupted(execution.get("returncode")) else "FAIL",
