@@ -886,13 +886,13 @@ def simulation(project, directory, tool, commands):
             functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs,
                                     parameters=parameters, full_suite=True)
             report = run / "functional/results.xml"
-            summary = parse_junit(report)
+            summary = parse_junit(report, testcase_classname=tb.stem)
             elaborated = (run / "functional/build/sim.vvp").is_file()
             if summary and summary["tests"] > 0 and not summary["skipped"]:
                 failures = summary["failures"] + summary["errors"]
             completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs,
                                    parameters=parameters, full_suite=True)
-            fallback = parse_junit(run / "coverage/results.xml")
+            fallback = parse_junit(run / "coverage/results.xml", testcase_classname=tb.stem)
             if not elaborated and fallback and fallback["tests"] > 0:
                 simulator, functional = "Verilator", completed
                 failures = (fallback["failures"] + fallback["errors"]
