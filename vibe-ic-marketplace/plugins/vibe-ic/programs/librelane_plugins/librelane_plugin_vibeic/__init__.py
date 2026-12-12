@@ -151,7 +151,10 @@ class InsertSpareCells(OdbpyStep):
             if isinstance(value, int):
                 metrics[key] = value
         violations = measured.get("check_placement_violations")
-        if not isinstance(violations, int) or violations:
+        if type(violations) is not int or violations < 0:
+            raise StepException(
+                f"NOT_MEASURED: {self.id} has no valid check_placement count; see {self._report_path()}")
+        if violations:
             # Same contract as OpenROAD.DetailedPlacement: an illegal database
             # never leaves the step. The record above stays for the reader.
             raise StepError(
