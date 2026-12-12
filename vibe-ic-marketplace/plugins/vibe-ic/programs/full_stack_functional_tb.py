@@ -410,6 +410,9 @@ _TB_VERDICT_RE = re.compile(
 _AUTHORED_VERDICT_RE = re.compile(
     r"(?m)^\s*(PASS|FAIL)\s+([A-Za-z_][A-Za-z0-9_$]*)\b")
 _ORACLE_DONE_LINE_RE = re.compile(r"(?m)^[ \t]*ORACLE_TB_DONE\b[^\r\n]*")
+_ARITH_DONE_LINE_RE = re.compile(r"(?m)^[ \t]*ARITH_SCENARIO_DONE\b[^\r\n]*")
+_ARITH_DONE_RE = re.compile(
+    r"ARITH_SCENARIO_DONE transactions=(\d+) comparisons=(\d+) errors=(\d+) held_edges=(\d+)")
 _ORACLE_DONE_RE = re.compile(r"ORACLE_TB_DONE[ \t]+pass=(\d+)/(\d+)")
 _FAIL_LINE_RE = re.compile(r"(?m)^\s*(?:\[[^\]]*\]\s*)?FAIL\b")
 _MISMATCH_RE = re.compile(r"(?m)^\s*ORACLE_MISMATCH\b")
@@ -473,18 +476,29 @@ def _score_transcript(case: str, rc: Optional[int], text: str
               if m.group(2) == case]
     fail_line = bool(_FAIL_LINE_RE.search(text) or _MISMATCH_RE.search(text))
     checks = None
-    scenario = re.findall(
-        r'^ARITH_SCENARIO_DONE transactions=(\d+) comparisons=(\d+) errors=(\d+) held_edges=(\d+)\r?$',
-        text, re.MULTILINE)
-    if scenario:
-        tx, comparisons, errors, _held = map(int, scenario[-1])
-        checks = {'total': tx, 'comparisons': comparisons, 'errors': errors}
-        if any(int(row[2]) > 0 for row in scenario) or fail_line or 'FAIL' in words or rc not in (0, None):
+    failed_count = next(((a, b) for a, b in counts if b > 0 and a != b), None)
+    scenario_lines = _ARITH_DONE_LINE_RE.findall(text)
+    if scenario_lines:
+        scenario = [tuple(map(int, match.groups())) for line in scenario_lines
+                    if (match := _ARITH_DONE_RE.fullmatch(line.strip()))]
+        failed_scenario = next((record for record in scenario if record[2] > 0), None)
+        if failed_scenario:
+            tx, comparisons, errors, _held = failed_scenario
+            checks = {'total': tx, 'comparisons': comparisons, 'errors': errors}
+        elif failed_count:
+            checks = {'passed': failed_count[0], 'total': failed_count[1]}
+        if failed_scenario or failed_count or fail_line or 'FAIL' in words or rc not in (0, None):
             return {'state': FAILED, 'checks': checks,
-                    'message': f'ARITH_SCENARIO_DONE reports errors={errors}; rc={rc}'}
-        if len(scenario) != 1 or tx == 0 or comparisons == 0:
+                    'message': f'Scenario reported a failure (checks={checks}; rc={rc})'}
+        if (len(scenario_lines) != 1 or len(scenario) != 1
+                or done and (len(done) != 1 or len(counts) != 1 or counts[0][1] == 0)):
+            return {'state': ERRORED, 'checks': None,
+                    'message': 'Scenario population is missing, damaged or ambiguous'}
+        tx, comparisons, errors, _held = scenario[0]
+        checks = {'total': tx, 'comparisons': comparisons, 'errors': errors}
+        if tx == 0 or comparisons == 0:
             return {'state': ERRORED, 'checks': checks,
-                    'message': 'ARITH_SCENARIO_DONE population is empty or ambiguous'}
+                    'message': 'ARITH_SCENARIO_DONE population is empty'}
         if 'PASS' in words and rc == 0:
             checks['passed'] = tx
             return {'state': PASSED, 'checks': checks,
@@ -492,7 +506,6 @@ def _score_transcript(case: str, rc: Optional[int], text: str
         return {'state': ERRORED, 'checks': checks,
                 'message': f'ARITH_SCENARIO_DONE has no case verdict for `{case}` (rc={rc})'}
     if done:
-        failed_count = next(((a, b) for a, b in counts if b > 0 and a != b), None)
         if failed_count or fail_line or "FAIL" in words or rc not in (0, None):
             failed = failed_count or (counts[0] if len(counts) == 1 else None)
             checks = {"passed": failed[0], "total": failed[1]} if failed else None
