@@ -31,8 +31,9 @@ def test_rows_are_cut_under_placed_macros_before_the_pdn():
         for name in ("die_floorplan_and_macros", "io_pad_ring_and_power_distribution")
     )
     assert floorplan < pdn
-    for ic in (True, False):
-        features = {"ic": ic, "analog_physical": False, "digital_physical": True}
+    for ic, fixed_pinout_wrapper in ((True, False), (False, False), (True, True)):
+        features = {"ic": ic, "fixed_pinout_wrapper": fixed_pinout_wrapper,
+                    "analog_physical": False, "digital_physical": True}
         floorplan_tool = choose_tool(table[floorplan]["tool"], features)
         pdn_tool = choose_tool(table[pdn]["tool"], features)
         assert floorplan_tool["kind"] == pdn_tool["kind"] == "librelane"
