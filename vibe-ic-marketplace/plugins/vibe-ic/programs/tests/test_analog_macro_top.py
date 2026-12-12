@@ -721,3 +721,56 @@ def test_hardmacro_needs_its_own_outline_and_retains_placement_checks(tmp_path, 
     with pytest.raises(top.Refusal) as refused:
         top.generate(tmp_path)
     assert refused.value.code == reason
+
+
+@pytest.mark.parametrize("delivery", ["DIE", "HARDMACRO"])
+def test_hardmacro_cannot_displace_owner_die_or_slot(tmp_path, delivery):
+    import analog_macro_top_gen as top
+
+    _hard_macro(tmp_path, [50, 50, 950, 950])
+    owner = json.loads((tmp_path / top.DECLARATION_REL).read_text())
+    owner["answers"]["deliverable"] = delivery
+    if delivery == "HARDMACRO":
+        owner["operator_template"] = {"slot": "booked"}
+    put(tmp_path, "input/step_0_5ic_answers.json", owner)
+    with pytest.raises((top.Refusal, top.td.DeliveryRouteContradiction)):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("kind", ["PAD POWER", "RING"])
+def test_hardmacro_cannot_hide_pad_as_core_instance(tmp_path, kind):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    lef = tmp_path / l9["macros"]["stage_alpha"]["lef"]
+    lef.write_text(lef.read_text().replace("CLASS BLOCK", "CLASS " + kind))
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == "A18_MACRO_CLASS_INVALID"
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("port", [True, False])
+def test_hardmacro_actual_net_precedes_die_wrapper_spelling(tmp_path, port):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    if port:
+        l9["ports"].append({"name": "core__sample", "direction": "input"})
+    l9["instances"][1]["connections"]["A"] = "core__sample"
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    record = top.generate(tmp_path)
+    lookup = {wrapper: net for net, wrapper in record["die_net_names"].items()}
+    assert lookup.get("core__sample", "core__sample") == "core__sample"
+    assert lookup["core__result"] == "result"
+
+
+def test_hardmacro_cannot_silently_drop_two_constraints_on_one_wire(tmp_path):
+    import analog_macro_top_run as run
+
+    design = put(tmp_path, "requirements/analog_top_route/analog_sensitive_route_constraints.json",
+                 {"limits": {"sample": {}, "core__sample": {}}})
+    with pytest.raises(run.Refusal) as refused:
+        run._route_measurements(tmp_path, design, tmp_path, {"core__sample": "sample"})
+    assert refused.value.code == "A18_NET_NAMESPACE_COLLISION"

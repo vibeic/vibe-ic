@@ -62,6 +62,8 @@ def _route_measurements(project, odb_path, directory, names=None):
     if not nets or not Path(odb_path).is_file():
         return []
     routed = {(names or {}).get(net, net): net for net in nets}
+    if len(routed) != len(nets):
+        raise Refusal("A18_NET_NAMESPACE_COLLISION", "multiple route constraints select the same net")
     import odb
     db = odb.dbDatabase.create()
     odb.read_db(db, str(odb_path))
@@ -89,7 +91,10 @@ def execute(project, state_dir=None):
     project = Path(project).resolve()
     generated = json.loads((project / RECORD).read_text())
     selection = generated["execution"]
-    hardmacro = generated.get("deliverable") == "HARDMACRO"
+    import _tapeout_declaration as td
+    hardmacro = not td.die_outputs_owed(project)
+    if hardmacro != (generated.get("deliverable") == td.DELIVERABLE_HARDMACRO):
+        raise Refusal("A18_DIE_DECLARATION_REQUIRED", "delivery changed since top generation")
     for key in (("pdk", "scl") if hardmacro else ("pdk", "scl", "pad")):
         if not isinstance(selection.get(key), str) or not selection[key]:
             raise Refusal("A18_TOOL_SELECTION_ABSENT", key)

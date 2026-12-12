@@ -53,6 +53,31 @@ def external_macro_views(project, settings):
     return catalog
 
 
+def core_only(project, l9, settings):
+    """Only a pure IP delivery of block instances has no pad supply to check."""
+    if td.die_outputs_owed(project):
+        doc, _ = td.load(project / DECLARATION_REL)
+        require(not isinstance(doc, dict) or td.answer(doc, "deliverable") != td.DELIVERABLE_HARDMACRO,
+                "A18_DIE_DECLARATION_REQUIRED", "the current delivery still requires die outputs")
+        return False
+    instances = l9.get("instances")
+    require(isinstance(instances, list) and instances and all(isinstance(i, dict) for i in instances),
+            "A18_INSTANCES_ABSENT", "L9.instances")
+    views = l9.get("macros", {})
+    catalog = settings.get("macros", {})
+    require(isinstance(views, dict) and isinstance(catalog, dict), "A18_MACRO_VIEW_ABSENT", "macro views")
+    for master in dict.fromkeys(identifier(i.get("master"), "L9 instance master") for i in instances):
+        require(master not in views or master not in catalog or views[master] == catalog[master],
+                "A18_MACRO_VIEW_CONFLICT", master)
+        view = views.get(master, catalog.get(master))
+        lef = view.get("lef") if isinstance(view, dict) else None
+        require(isinstance(lef, str) and (project / lef).is_file(),
+                "A18_MACRO_VIEW_ABSENT", f"{master}: lef")
+        require(lef_macro_classes((project / lef).read_text()).get(master) == "BLOCK",
+                "A18_MACRO_CLASS_INVALID", master)
+    return True
+
+
 def generate(project):
     project = Path(project).resolve()
     inputs = []
@@ -77,7 +102,7 @@ def generate(project):
     require(config.get("DESIGN_NAME") == core and core != "chip_top",
             "A18_CORE_TOP_MISMATCH", "0.5ic top_cell must name L9.top_module, not chip_top")
     deliverable = td.answer(declaration, "deliverable")
-    hardmacro = deliverable == td.DELIVERABLE_HARDMACRO
+    hardmacro = core_only(project, l9, settings)
     if hardmacro:
         # declaration_config takes this rectangle only from macro_area_um.
         require(config.get("FP_SIZING") == "absolute" and "DIE_AREA" in config,
@@ -282,6 +307,10 @@ def generate(project):
     # A macro's ports are its own pins; only a die wrapper renames core nets.
     internal_map = {n: n for n in port_dirs} if hardmacro else die_map
     core_internal = {n for r in core_rows for n in r["connections"].values()} - set(port_dirs) - set(rails)
+    if hardmacro:
+        # An actual macro net always wins over a hypothetical wrapper alias.
+        actual = set(port_dirs) | core_internal | set(rails)
+        die_map = {n: wrapper for n, wrapper in die_map.items() if wrapper not in actual}
     require(hardmacro or not (set(internal_map.values()) - set(rails)) & (set(port_dirs) | core_internal),
             "A18_NET_NAMESPACE_COLLISION", "core__ prefix collides with a declared net")
     for row in physical[len(instances):]:
