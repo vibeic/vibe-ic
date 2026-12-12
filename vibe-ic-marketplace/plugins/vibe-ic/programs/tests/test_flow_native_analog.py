@@ -332,6 +332,74 @@ def test_declared_pvt_checks_use_the_current_native_corners(tmp_path, case, valu
     assert all(check["report"] == str(native_report) for check in checks)
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("complete", "PASS"), ("stale", "PASS"), ("violation", "FAIL"),
+    ("missing", "NOT_MEASURED"), ("damaged", "NOT_MEASURED"),
+    ("zero", "NOT_MEASURED"), ("short", "NOT_MEASURED"),
+    ("duplicate", "NOT_MEASURED"), ("post", "NOT_MEASURED"),
+])
+def test_incremental_pvt_grades_current_native_contexts(tmp_path, case, expected):
+    import flow_engine as engine
+
+    project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])
+    legacy = project / "phase3/analog/unit/corner_results.json"
+    legacy.parent.mkdir(parents=True)
+    if case != "complete":
+        legacy.write_text(json.dumps({"corners": [
+            {"name": "old", "simulator_run": True, "enob": 13.9 if case == "stale" else 14.1}]}))
+    contexts = [{"process": process, "temperature_c": 27, "status": "PASS",
+                 "measurements": {"enob": 13.9 if case == "violation" else 14.1},
+                 "measured_outputs": ["enob"]} for process in ("tt", "ss")]
+    if case == "damaged":
+        contexts[0]["measured_outputs"] = []
+    elif case == "zero":
+        contexts.clear()
+    elif case == "short":
+        contexts.pop()
+    elif case == "duplicate":
+        contexts[1]["process"] = contexts[0]["process"]
+    native_report = tmp_path / "analog_results.json"
+    data = {"native_step": "A08", "native_executed": True, "kind": "incremental_capture",
+            "stage": "POST" if case == "post" else "PRE", "total_corners": 2, "native_report": str(native_report)}
+    if case != "missing":
+        data["contexts"] = contexts
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_pre_layout_pvt_and_operating_range")
+    checks = engine.measure(row["checks"], {"unit": data}, {}, {"has_analog": True}, project)
+    assert engine.evaluate(engine.ToolResult(True, 0), checks) == expected
+    assert all(check["report"] == str(native_report) for check in checks)
+    if case == "complete":
+        post = next(item for item in engine.read_json(engine.TABLE)["steps"]
+                    if item["name"] == "analog_post_layout_performance")
+        checks = engine.measure(post["checks"], {"unit": data}, {}, {"analog_physical": True}, project)
+        assert engine.evaluate(engine.ToolResult(True, 0), checks) == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("unit,scale,value,expected", [
+    ("V", 1, 1, "PASS"), ("mV", 1000, 1000, "PASS"),
+    ("mV", 1000, 1300, "FAIL"), (None, 1, 1, "NOT_MEASURED"),
+])
+def test_incremental_pvt_preserves_vref_units_at_a_partial_corner(tmp_path, unit, scale, value, expected):
+    import flow_engine as engine
+
+    project = project_at(tmp_path, [{"name": "Vref", "unit": unit or "V",
+                                     "min": 0.8 * scale, "max": 1.2 * scale}])
+    context = {"process": "ff", "temperature_c": 125, "status": "PASS",
+               "measurements": {"vref": value}, "measured_outputs": ["vref"],
+               "reference_observations": [{"value": value, "unit": unit}] if unit else []}
+    data = {"native_step": "A08", "native_executed": True, "kind": "incremental_capture",
+            "stage": "PRE", "total_corners": 9, "contexts": [context]}
+    step = next(item for item in engine.read_json(engine.TABLE)["steps"]
+                if item["name"] == "analog_pre_layout_pvt_and_operating_range")
+    measured, missing = engine.measure(step["checks"], {"unit": data}, {}, {"has_analog": True}, project)
+    assert measured["status"] == expected
+    assert measured["value"] == (value if unit else None)
+    assert measured["native_unit"] == unit
+    assert missing["status"] == "NOT_MEASURED"
+    assert engine.evaluate(engine.ToolResult(True, 0), [measured, missing]) == (
+        "FAIL" if expected == "FAIL" else "NOT_MEASURED")
+
+
 @pytest.mark.parametrize("voltage,expected", [(1.2, "PASS"), (1.4, "FAIL")])
 def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, voltage, expected):
     if not shutil.which("ngspice"):

@@ -1630,6 +1630,8 @@ def run_step(step_id, project, block, options, run):
             status = record.get("status") if record.get("status") in ("PASS", "FAIL") else "NOT_MEASURED"
             metrics = record.get("metrics")
             metrics = metrics if isinstance(metrics, dict) else {}
+            if incremental:
+                metrics["kind"] = "incremental_capture"
             _netlist, _deck, spec = _inputs(project, name, config)
             required = _source_measurement_coverage(spec, [])["required"]
             contexts = metrics.get("source_context_coverage")

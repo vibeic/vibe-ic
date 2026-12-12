@@ -274,12 +274,15 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
         declared_pvt = (analysis != "POST_LAYOUT" and isinstance(current, dict)
                         and current.get("native_step") == "A08"
                         and current.get("kind") == "declared_testbench")
+        incremental_pvt = (analysis != "POST_LAYOUT" and isinstance(current, dict)
+                           and current.get("native_step") == "A08"
+                           and current.get("kind") == "incremental_capture")
         if analysis == "POST_LAYOUT":
             report = project / "steps/analog_post_layout_performance/result.json"
             measured = {}
             if not isinstance(current, dict) or current.get("native_step") != "A14":
                 current = None
-        elif declared_pvt:
+        elif declared_pvt or incremental_pvt:
             measured = {}
         elif reports is None:
             measured = _read(report, {}) or {}
@@ -305,6 +308,34 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None, c
             if (not corners or len(corners) != current.get("total_corners")
                     or len({row.get("name") for row in corners if row.get("name")}) != len(corners)):
                 corners.append({})  # The available corners still report individual violations.
+        elif incremental_pvt:
+            report = Path(current.get("native_report") or report)
+            rows = current.get("contexts")
+            corners = []
+            if current.get("stage") == "PRE" and isinstance(rows, list):
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    process, temp = row.get("process"), row.get("temperature_c")
+                    if not isinstance(process, str) or not process or not _number(temp):
+                        continue
+                    values, outputs = row.get("measurements"), row.get("measured_outputs")
+                    # The collector takes Vref in source units from the first observation.
+                    refs = row.get("reference_observations")
+                    unit = (refs[0].get("unit") if isinstance(refs, list) and refs
+                            and isinstance(refs[0], dict) else None)
+                    has_unit = isinstance(unit, str) and unit.strip()
+                    corners.append({
+                        "name": f"{process} at {temp:g} °C",
+                        "executed": current.get("native_executed") is True and row.get("status") in ("PASS", "FAIL"),
+                        "units": {"vref": unit},
+                        "measurements": ({key: value for key, value in values.items()
+                                          if key in outputs and (key != "vref" or has_unit)}
+                                         if isinstance(values, dict) and isinstance(outputs, list) else {}),
+                    })
+            if (not corners or len(corners) != current.get("total_corners")
+                    or len({row["name"] for row in corners}) != len(corners)):
+                corners.append({})
         elif isinstance(current, dict) and current.get("native_step") != "A08":
             corners = current.get("corners")
             if corners:
