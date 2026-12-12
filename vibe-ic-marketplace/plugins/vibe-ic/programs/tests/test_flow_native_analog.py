@@ -191,23 +191,24 @@ def test_a06_without_a_native_command_does_not_become_pass(tmp_path, monkeypatch
     assert result["native_steps"][0]["status"] == "NOT_MEASURED"
 
 
-def test_plain_previous_native_output_is_available_to_dependent_steps(tmp_path, monkeypatch):
+def test_plain_previous_native_output_is_available_to_dependent_steps(tmp_path):
     project = project_at(tmp_path)
-    previous = project / "steps/nominal/analog_results.json"
-    previous.parent.mkdir(parents=True)
-    previous.write_text(json.dumps({"blocks": [{"step": "A07", "block": "unit", "status": "PASS",
-                                                "metrics": {"output_voltage": 1.2}}]}))
-    output = tmp_path / "output"
-    output.mkdir()
-    seen = []
+    report = project / "reports/native/nominal/analog_results.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"blocks": [{"step": "A07", "block": "unit", "status": "PASS"}]}))
+    published = project / "steps/analog_pre_layout_nominal_performance/result.json"
+    published.parent.mkdir(parents=True)
 
-    def dispatch(step, project, block, options, run):
-        seen.append(options["previous_results"]["A07"]["unit"])
-        return {"status": "NOT_MEASURED", "detail": "source corner deck absent"}
+    for step in ("analog_pre_layout_pvt_and_operating_range", "analog_pre_layout_statistics"):
+        output = tmp_path / step
+        published.write_text(json.dumps({"reports": [str(report)]}))
+        result = analog.execute(project, output, {"step": step}, Commands(output))
+        assert "nominal A07 has not passed" not in result["detail"]
 
-    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
-    analog.execute(project, output, {"step": "analog_pre_layout_pvt_and_operating_range"}, Commands(output))
-    assert seen[0]["metrics"]["output_voltage"] == 1.2
+        published.write_text(json.dumps({"reports": []}))
+        result = analog.execute(project, output, {"step": step}, Commands(output))
+        assert result["native_steps"][0]["status"] == "NOT_MEASURED"
+        assert "nominal A07 has not passed" in result["detail"]
 
 
 def test_previous_op_follows_current_public_step_report_not_newer_history(tmp_path):
@@ -351,8 +352,12 @@ def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, 
     deck = (f'PVT voltage fixture\n.include "{dut}"\nXunit out unit\nVin sweep 0 0\n'
             '.dc Vin 0 1 0.1\n.measure dc vout FIND v(out) AT=0.5\n.print dc v(out)\n.end\n')
     monkeypatch.setattr(sim, "_declared_testbench", lambda *args: (deck, {}))
-    monkeypatch.setattr(analog, "_previous_results",
-                        lambda *args, **kwargs: {"A07": {"unit": {"status": "PASS"}}})
+    nominal = project / "reports/native/nominal/analog_results.json"
+    nominal.parent.mkdir(parents=True)
+    nominal.write_text(json.dumps({"blocks": [{"step": "A07", "block": "unit", "status": "PASS"}]}))
+    published = project / "steps/analog_pre_layout_nominal_performance/result.json"
+    published.parent.mkdir(parents=True)
+    published.write_text(json.dumps({"reports": [str(nominal)]}))
     (block / "pvt_inputs.json").write_text(json.dumps({
         "pvt": {"kind": "declared_testbench", "process_sections": ["tt", "ss", "ff"]},
     }))
@@ -366,6 +371,14 @@ def test_declared_pvt_grades_real_ngspice_corner_reports(tmp_path, monkeypatch, 
     assert result["status"] == expected
     assert len(result["metrics"]) == 9
     assert {check["status"] for check in result["metrics"]} == {expected}
+
+    if expected == "PASS":
+        published.write_text(json.dumps({"reports": []}))
+        retry = project / "reports/native/retry"
+        commands = Commands(retry)
+        native = engine.ToolResult(**analog.execute(project, retry, row["tool"], commands))
+        assert not commands.records
+        assert engine.evaluate(native, []) == "NOT_MEASURED"
 
 
 @pytest.mark.parametrize("last, expected", [

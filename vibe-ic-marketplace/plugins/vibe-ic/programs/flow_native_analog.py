@@ -509,7 +509,8 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     current_nominal = step == "A14"
     options = {"container": "", "image": "", "transport": "HOST", "config": {},
                "features": features, "current_nominal": current_nominal,
-               "previous_results": _previous_results(project, current_nominal=current_nominal),
+               "previous_results": _previous_results(
+                   project, current_nominal=current_nominal or step in ("A08", "A09")),
                "pdk": str((config or {}).get("PDK") or _effective_analog_pdk(SimpleNamespace(pdk=""), project)),
                # Independent native points run side by side on the job's whole CPU grant;
                # the CPU budget never drops below the former fixed 8 a method's threads may need.
