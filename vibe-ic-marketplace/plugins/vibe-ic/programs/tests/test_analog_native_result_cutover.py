@@ -207,6 +207,13 @@ def test_native_klayout_drc_keeps_zero_limit(circuit, violations):
     (directory / "comp.json").write_text('{"result": "match"}')
     assert a6._check_block(project, "cell")[0] == ("PASS" if violations == 0 else "FAIL")
 
+    # The next deck reads the same layout but writes no database.
+    deck.write_text('source($input, $topcell)\n')
+    count, metadata = pv._klayout_drc_runner(str(deck), str(directory / "cell.gds"),
+                                            "cell", "host", directory / "native.lyrdb")
+    assert count is None
+    assert "no report (rc=0)" in metadata["reason"]
+
 
 @pytest.mark.skipif(shutil.which("ngspice") is None, reason="requires native ngspice")
 def test_native_ngspice_runs_without_stamps(tmp_path):

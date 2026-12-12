@@ -83,6 +83,26 @@ def test_incomplete_extra_runset_preserves_main_deck_violations(monkeypatch, tmp
         assert meta["authoritative"]["violations"] == {"R0": count}
 
 
+@pytest.mark.parametrize("retry", [False, True])
+def test_no_report_cannot_reuse_a_previous_attempt(monkeypatch, tmp_path, retry):
+    report = tmp_path / "drc.lyrdb"
+    report.write_text(_rdb(1, 0))
+    monkeypatch.setattr(PV, "_tool_on_path", lambda *args: "klayout")
+    monkeypatch.setattr(PV, "_to_container_path", lambda container, path: path)
+    exits = iter([139, 0] if retry else [0])
+
+    def run(*args, **kwargs):
+        rc = next(exits)
+        if rc:
+            report.write_text(_rdb(1, 0))
+        return rc, "", ""
+
+    monkeypatch.setattr(PV, "_docker_exec", run)
+    count, meta = PV._klayout_drc_runner("main.drc", "block.gds", "blk", "host", report)
+    assert count is None
+    assert "no report" in meta["reason"]
+
+
 def test_a_deck_that_graded_nothing_is_no_evidence(monkeypatch, tmp_path):
     """The false clean this closes: 0 items out of 0 rules, rc=1."""
     violations, meta = _run(monkeypatch, tmp_path, _rdb(0, 0), 1)
