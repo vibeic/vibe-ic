@@ -259,6 +259,23 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             "key_handling", "attack_surface", "side_channel_mitigation")
     observe("uses_macros", "L9", "hard_macros", "macro_instances", "macros")
     observe("uses_macros", "L21", "hard_macro_supplies")
+    features["fixed_pinout_wrapper"] = False
+    if target in {"gds", "shippable_gds", "foundry_handoff"}:
+        from _tapeout_declaration import requests_pad_ring
+        from floorplan_contract import native_top_def_template
+
+        top = route.get("top_name") or layers.get("L9", ({},))[0].get("top_module")
+        if top and not requests_pad_ring(project):
+            try:
+                template = native_top_def_template(project, top)
+            except ValueError as exc:
+                features["fixed_pinout_template_error"] = str(exc)
+            else:
+                if template is not None:
+                    path, source = template
+                    features["fixed_pinout_wrapper"] = True
+                    features["fixed_pinout_template"] = str(path)
+                    sources["fixed_pinout_wrapper"] = source
     observe("multidie", "L18", "dies", "chiplets")
     observe("package_model_required", "L1", "package_model")
     package = layers.get("L1", ({}, ""))[0].get("package_info")
@@ -564,6 +581,7 @@ class NativeChain:
         self.initialization_error: Exception | None = None
         # A run resuming after the layout exists keeps that layout's pad-ring plan.
         self.resumes_built_layout = False
+        self.fixed_pinout_template: str | None = None
         # Grounded-fill parasitics of the extraction row run by this chain (flow_fill_bound); None when
         # that row ran here and its fill arm did not measure.
         self.fill_arm_spefs = None
@@ -583,20 +601,31 @@ class NativeChain:
         from flow_config import build_native_config as build_config, create_native_flow, native_defaults
         from librelane.state import State
         from librelane.common import Toolbox
-        kind = "Chip" if self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
+        kind = "Chip" if (self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"}
+                          and not self.fixed_pinout_template) else "Classic"
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
                               **({"on_tool_run": self.observe_preparation,
                                   "on_chip_l9": self.accept_chip_l9,
                                   **({"keep_built_ring_plan": True} if self.resumes_built_layout else {})}
                                  if kind == "Chip" else {}))
+        if self.fixed_pinout_template:
+            from _physical_current import design_of
+
+            if config["DESIGN_NAME"] != design_of(self.fixed_pinout_template):
+                raise ValueError("FP_DEF_TEMPLATE top differs from the native RTL top")
+            config["FP_DEF_TEMPLATE"] = self.fixed_pinout_template
         from flow_native_adapters import container_cpus
         os.environ["_OPENLANE_MAX_CORES"] = str(min(8, container_cpus()))
         self.owner = create_native_flow(kind, config, design_dir=str(self.project),
                                         pdk_root=os.environ.get("PDK_ROOT"))
         self.toolbox = Toolbox(str(vibeic_temp.current_run() / "tool_tmp"))
-        self.owner.config = native_defaults(self.owner.config)
-        if self.route["delivery_target"] == "ip_hardmacro":
+        loaded = self.owner.config
+        self.owner.config = native_defaults(loaded)
+        if self.fixed_pinout_template:
+            # Keep the template that established the boundary when applying defaults.
+            self.owner.config = self.owner.config.copy(FP_DEF_TEMPLATE=loaded["FP_DEF_TEMPLATE"])
+        if self.route["delivery_target"] == "ip_hardmacro" or self.fixed_pinout_template:
             from _tapeout_declaration import requests_pad_ring
             overrides = read_json(self.project / "work/flow/native_overrides.json")
             if "PAD_LIBS" not in overrides and not requests_pad_ring(self.project):
@@ -615,7 +644,8 @@ class NativeChain:
                 span = (max(float(extent[2]) - float(extent[0]), float(extent[3]) - float(extent[1]))
                         if extent else None)
                 settings = current_settings(self.project, self.config, parallel_length_um=span)
-                if directory is not None and self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"}:
+                if (directory is not None and not self.fixed_pinout_template
+                        and self.route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"}):
                     from flow_chip_inputs import netlist_area, sized_floorplan
                     area = netlist_area(self.owner.config, self.state, self.toolbox,
                                         directory / "openroad_area", self.observe_preparation)
@@ -1774,6 +1804,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     selected = select_steps(table, route, features, from_name, to_name)
     complete_selection = select_steps(table, route, features, None, None)
     chain = NativeChain(project, route, pdk=pdk)
+    chain.fixed_pinout_template = features.get("fixed_pinout_template")
+    if error := features.get("fixed_pinout_template_error"):
+        chain.initialization_error = ValueError(error)
     positions = {row["name"]: i + 1 for i, row in enumerate(table["steps"])}
     results: dict[str, dict] = {}
     step_root = project / "steps"
@@ -1934,6 +1967,10 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             # has no clock tree of its own, even if a previous run left one.
             return {}
         item = retained_step_result(step_root / tool["from"] / "result.json")
+        # A fixed wrapper floorplan never places the harness pads, even in this run.
+        if (tool["from"] == "die_floorplan_and_macros" and item.get("status") == "PASS"
+                and (features["fixed_pinout_wrapper"] or features.get("fixed_pinout_template_error"))):
+            return {}
         # A hard macro also publishes a floorplan, but it never placed the die pads.
         if (tool["from"] == "die_floorplan_and_macros" and tool["from"] not in results
                 and features["ic"] and features["digital_physical"] and item.get("status") == "PASS"
