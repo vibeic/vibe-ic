@@ -225,6 +225,8 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
             active.append(line)
             continue
         fields = line.split()
+        # A missing signal terminal can put a connected cell in a PG group.
+        signal_nets.update(map(_normal, fields[1:-1]))
         master, instance = fields[-1], _normal(fields[0][1:])
         pins = terminals.get(instance, {})
         if master not in definitions or not pins or any(role not in ("POWER", "GROUND") for _, role, _ in pins.values()):
@@ -247,7 +249,6 @@ def measure(directory, config, activity, period_ns, sources, liberties, run, *, 
     nodes = {node for line in active if line[0].lower() == "x" for node in line.split()[1:-1]}
     # Keep the full GLS snapshot and Xchip interface. A header-only port with
     # no routed terminal or CDL cell connection has no device to bias.
-    signal_nets.update(map(_normal, nodes))
     unused_ports = {port for port in port_nodes if _normal(port) not in signal_nets}
     circuit = f'.include "{connected}"\n'
     circuit += "".join(f"Vinput{index} {port} 0 DC {signal_voltage(port, bias['nodes'][_normal(port)]):.17g}\n"

@@ -107,6 +107,36 @@ def test_capacitance_bias_keeps_connected_inputs_and_full_port_list(tmp_path, co
         measure(tmp_path, config, {"vcd": vcd, "scope": "dut"}, 10, [], [lib], inspect)
 
 
+@pytest.mark.parametrize("bit", ["1", "0"])
+def test_routed_input_bias_survives_a_missing_signal_terminal(tmp_path, bit):
+    lib = tmp_path / "cells.lib"
+    lib.write_text("library (cells) {\n nom_temperature : 25;\n nom_voltage : 1.5;\n}\n")
+    cell = tmp_path / "load.spice"
+    cell.write_text(".SUBCKT load A VP VG\n.ENDS load\n")
+    # The signal terminal alone is missing, so the cell enters a PG group.
+    (tmp_path / "terminals.tsv").write_text("v\tload\tVP\tPOWER\tVDD\nv\tload\tVG\tGROUND\tVSS\n")
+    (tmp_path / "ports.tsv").write_text("d[0]\tINPUT\tSIGNAL\n")
+    (tmp_path / "routed.cdl").write_text(
+        ".SUBCKT top d[0] VDD VSS\nXv\n+ \\d\\[0\\] VDD VSS load\n.ENDS top\n")
+    vcd = tmp_path / "input.vcd"
+    vcd.write_text("$timescale 1ps $end\n$scope module dut $end\n$var wire 2 ! d [1:0] $end\n"
+                   f"$upscope $end\n$enddefinitions $end\n#0\nb0{bit} !\n#10\n")
+
+    class DeckReady(Exception):
+        pass
+
+    def inspect(cmd, *, log_to):
+        deck = Path(cmd[-1]).read_text().splitlines()
+        assert "Vinput0 d[0] 0 DC 0" in deck
+        assert "Xchip d[0] VDD VSS top" in deck
+        raise DeckReady
+
+    config = {"VDD_PIN": "VP", "VDD_NETS": ["VDD"], "PDK_ROOT": tmp_path, "PDK": "test"}
+    with pytest.raises(StepException if bit == "1" else DeckReady,
+                       match=r"no signal supply voltage for d\[0\]" if bit == "1" else None):
+        measure(tmp_path, config, {"vcd": vcd, "scope": "dut"}, 10, [cell], [lib], inspect)
+
+
 def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=False, windowed=True):
     activity_dir = tmp_path / 'gls'
     activity_dir.mkdir()
