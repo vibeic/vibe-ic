@@ -241,7 +241,7 @@ def _parse_drc_violations(art: Path) -> Tuple[Optional[int], str]:
             if data.get("clean") is False:
                 return None, "clean=false (no count)"
     # (2) KLayout XML report — count <item> elements (violations), NOT the
-    # <category> rule descriptions. An empty <items></items> = 0 = clean.
+    # <category> rule descriptions. Zero needs a graded rule and an empty marker list.
     if "<report-database" in text or "<items>" in text or "</item>" in text:
         try:
             root = ET.fromstring(_sdf.strip_alias_header(text).lstrip())
@@ -251,6 +251,8 @@ def _parse_drc_violations(art: Path) -> Tuple[Optional[int], str]:
         count = len(root.findall(".//item"))
         if not count and (root.tag != "report-database" or root.find("items") is None):
             return None, "missing KLayout items"
+        if not count and root.find("./categories/category") is None:
+            return None, "no KLayout rule categories"
         return count, "klayout_items"
     # (2b) SVRF-native sign-off — a per-rule FAIL/PASS tally and NO summary
     # line. MEASURED before this branch existed: a clean 4533-PASS foundry-deck

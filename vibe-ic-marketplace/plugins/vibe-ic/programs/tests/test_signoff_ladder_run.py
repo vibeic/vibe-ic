@@ -830,6 +830,16 @@ class TestDRCRealDiscovery:
         assert r.verdict == "FAIL"
         assert r.details["violations"] == 87
 
+    def test_empty_klayout_database_without_rules_is_unmeasured(self, tmp_path):
+        report = "<report-database><categories/><items/></report-database>"
+        _write(tmp_path / "reports/phase3/drc_signoff.rpt", report)
+        assert mod.check_tier_1_drc(tmp_path).verdict == "NOT_RUN"
+
+    def test_klayout_item_without_graded_rules_still_fails(self, tmp_path):
+        report = "<report-database><categories/><items><item/></items></report-database>"
+        _write(tmp_path / "reports/phase3/drc_signoff.rpt", report)
+        assert mod.check_tier_1_drc(tmp_path).verdict == "FAIL"
+
     def test_klayout_truncated_before_first_marker_is_unmeasured(self, tmp_path):
         report = _drc_klayout_with(1).split("<item>")[0]
         _write(tmp_path / "reports/phase3/drc_signoff.rpt", report)
