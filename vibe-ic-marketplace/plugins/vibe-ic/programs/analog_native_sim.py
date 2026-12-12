@@ -1609,8 +1609,8 @@ def run_step(step_id, project, block, options, run):
             reference = {**reference, "path": str(_path(project, reference["path"], project).resolve())}
             if incremental:
                 try:
-                    _incremental_source_manifest(project, name, config, options, reference,
-                                                 "incremental_capture_pvt")
+                    _, manifest = _incremental_source_manifest(project, name, config, options, reference,
+                                                               "incremental_capture_pvt")
                 except (OSError, ValueError, TypeError) as exc:
                     return _result("NOT_MEASURED", str(exc))
             report = _attempt(project, step_id, name) / "pvt-studies.json"
@@ -1630,6 +1630,10 @@ def run_step(step_id, project, block, options, run):
             status = record.get("status") if record.get("status") in ("PASS", "FAIL") else "NOT_MEASURED"
             metrics = record.get("metrics")
             metrics = metrics if isinstance(metrics, dict) else {}
+            if incremental:
+                settings = manifest.get("common_settings")
+                metrics.update(kind=pvt["kind"], series_length=settings.get("series_length")
+                               if isinstance(settings, dict) else None)
             _netlist, _deck, spec = _inputs(project, name, config)
             required = _source_measurement_coverage(spec, [])["required"]
             contexts = metrics.get("source_context_coverage")

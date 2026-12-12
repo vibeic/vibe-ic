@@ -1056,7 +1056,7 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 specs = metrics.get("spec_results")
             else:
                 specs = declared_spec_checks(project, config=config, metrics=metrics,
-                                             analysis=check["limit_from"].get("analysis"))
+                                             analysis=check["limit_from"].get("analysis", check["metric"]))
             if specs:
                 observed.extend({**check, **item} for item in specs)
                 continue

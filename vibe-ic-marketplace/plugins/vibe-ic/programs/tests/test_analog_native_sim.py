@@ -1232,6 +1232,7 @@ def _incremental_pvt_manifest(project, fault=None):
     views = {role: {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
              for role, path in zip(('netlist', 'testbench', 'spec'), sim._inputs(project, 'stage', {}))}
     manifest = {'kind': 'incremental_capture_pvt', 'stage': 'PRE', 'block': 'stage',
+                'common_settings': {'series_length': 64},
                 'project': str(project), 'image': 'actual-pin', 'native_inputs': views}
     if fault in ('project', 'block', 'image'):
         manifest[fault] = 'another-source'
@@ -1283,6 +1284,8 @@ def test_a08_incremental_pvt_uses_real_series_driver_and_requires_both_source_ou
         return {'returncode': 1 if state == 'FAIL' or fault == 'native_rc' else 0}
     result = sim.run_step('A08', project, {'name': 'stage'}, options, run)
     assert result['status'] == expected
+    assert result['metrics']['kind'] == 'incremental_capture'
+    assert result['metrics']['series_length'] == 64
     assert 'native-series-directory' in result['outputs']
     assert 'actual-native' in result['native_inputs']
 
