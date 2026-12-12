@@ -101,6 +101,17 @@ def test_a_missing_native_corner_directory_cannot_publish_a_partial_zero(tmp_pat
     assert "ss: native check_setup section is missing" in result["detail"]
 
 
+def test_a_missing_corner_cannot_hide_a_completed_corners_violations(tmp_path):
+    corner(tmp_path, "tt", positive=True)
+    (tmp_path / "state_out.json").write_text(json.dumps({"metrics": {
+        "timing__setup__ws__corner:tt": 1, "timing__setup__ws__corner:ss": 2}}))
+    result = reader.read_sta_reports(tmp_path, {
+        "PNR_SDC_FILE": "/tmp/mig92/cal/cal_bad_port.sdc", "STA_CORNERS": ["tt", "ss"]})
+    assert result["metrics"] == {"unconstrained_endpoints": 1,
+                                  "unconstrained_required_paths": 2,
+                                  "invalid_timing_exceptions": 1}
+
+
 def test_native_output_supplies_the_deduplicated_corner_population(tmp_path):
     corner(tmp_path, "tt")
     config = {"PNR_SDC_FILE": SOURCE, "STA_CORNERS": ["tt", "min_tt", "max_tt"]}

@@ -317,11 +317,16 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
         else:
             diagnostics.append(findings)
     metrics = {}
-    if population_known and corners and len(counts) == len(corners):
-        metrics["unconstrained_endpoints"] = sum(c.get("unconstrained_endpoints", 0) for c in counts)
-        metrics["unconstrained_required_paths"] = sum(sum(c.values()) for c in counts)
-    if population_known and corners and len(diagnostics) == len(corners):
-        metrics["invalid_timing_exceptions"] = sum(map(len, diagnostics))
+    # A partial population can establish a violation, but cannot establish zero.
+    for key, value, complete in (
+        ("unconstrained_endpoints", sum(c.get("unconstrained_endpoints", 0) for c in counts),
+         len(counts) == len(corners)),
+        ("unconstrained_required_paths", sum(sum(c.values()) for c in counts),
+         len(counts) == len(corners)),
+        ("invalid_timing_exceptions", sum(map(len, diagnostics)), len(diagnostics) == len(corners)),
+    ):
+        if value > 0 or (population_known and corners and complete):
+            metrics[key] = value
     if not corners:
         details.append("No native STA corner reports exist.")
     details.insert(0, f"Read {len(corners)} native STA corners; check_setup {len(counts)}/{len(corners)}, "
