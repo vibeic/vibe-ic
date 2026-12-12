@@ -2305,7 +2305,8 @@ def serial_whole_regrade(report, netlist, top, models, expanded, directory, **op
     time zero is a mismatch of the whole tester program, so its detections are added; the fault
     list and its denominator stay the same and no fault is counted twice. What the whole program
     does not detect stays undetected and is now graded: `not_graded_on_serial_program` becomes 0.
-    A re-grade that does not complete leaves the report as it was."""
+    A re-grade that fails or is incomplete preserves the fault counts for diagnosis and
+    returns the serial replay status as the overall grade."""
     left = list(report.get("not_graded_faults") or [])
     if not left:
         return report
@@ -2320,10 +2321,11 @@ def serial_whole_regrade(report, netlist, top, models, expanded, directory, **op
                     **options)
     except (OSError, ValueError, KeyError) as exc:
         sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
-    record["status"] = sub.get("status")
-    if sub.get("status") != "PASS":
+    record["status"] = sub.get("status") or "NOT_MEASURED"
+    if record["status"] != "PASS":
         record["detail"] = sub.get("detail") or "no reason recorded"
-        report["serial_whole_regrade"] = record
+        report.update(status=record["status"], detail="Whole serial replay: " + record["detail"],
+                      fault_free=sub.get("fault_free"), serial_whole_regrade=record)
         return report
     gained = set(sub["classes"]["detected"]) & set(left)
     record["detected"] = len(gained)

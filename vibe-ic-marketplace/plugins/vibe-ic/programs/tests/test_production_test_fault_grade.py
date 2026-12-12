@@ -1749,6 +1749,63 @@ def test_the_whole_program_regrade_adds_only_its_detections_and_leaves_a_failed_
         assert out["classes"]["detected"] == [names[0]] and out["detected"] == 1
 
 
+@pytest.mark.parametrize("detections,replay_status", [(82, "FAIL"), (82, "NOT_MEASURED"), (79, "NOT_MEASURED")])
+def test_whole_serial_replay_nonpass_reaches_the_step_verdict(tmp_path, monkeypatch, detections, replay_status):
+    import flow_engine
+    import flow_native_adapters
+
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(a, b);\ninput [49:0] a;\noutput b;\nassign b = a[0];\nendmodule\n")
+    _, sites = grader.fault_sites(netlist.read_text(), "chip")
+    faults = [grader.transition_fault_name(sites, index) for index in range(2 * len(sites))]
+    remaining = faults[detections:]
+    report = {"status": "PASS", "model": "transition", "faults": len(faults), "detected": detections,
+              "fault_coverage_pct": 100 * detections / len(faults), "gross_delay_ps": 15000,
+              "possibly_detected": 0, "undetected": len(remaining), "not_modeled_sites": [],
+              "classes": {"detected": faults[:detections], "possibly_detected": [],
+                          "undetected": remaining, "not_modeled": []},
+              "fault_simulation": {"mode": "parallel_scan_load"},
+              "serial_prefix_regrade": {"faults": len(remaining), "detected": 0, "status": "PASS"},
+              "not_graded_faults": remaining, "not_graded_on_serial_program": len(remaining)}
+    if replay_status == "FAIL":
+        detail = "The fault-free replay does not match every compare."
+        serial = {"status": replay_status, "detail": detail,
+                  "fault_free": {"exit": 0, "checks": 100, "mismatches": 1}}
+    else:
+        detail = "The fault-free Icarus transcript is invalid or incomplete."
+        serial = {"status": replay_status, "detail": detail}
+
+    def grade(*args, **kwargs):
+        if "fault_subset" not in kwargs:
+            return report
+        assert kwargs["fault_subset"] == list(range(detections, len(faults)))
+        return serial
+
+    monkeypatch.setattr(grader, "grade", grade)
+    monkeypatch.setattr(grader, "serial_prefix_regrade", lambda report, *_args, **_opts: report)
+    monkeypatch.setattr(grader, "structural_classes", lambda *_: {f"{site} sa{value}": "unclassified"
+                                                                 for site in sites for value in (0, 1)})
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: {})
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: 1)
+    monkeypatch.setattr("signoff_inputs.resolve", lambda *_args, **_opts: {"inputs": {
+        "fault_coverage_targets": {"pending_models": {}, "value": {"transition": 80},
+                                   "citations": [], "convention_models": {}}}})
+
+    work = tmp_path / "grade"
+    metrics, steps, _ = flow_atpg._grade_production_set(
+        tmp_path / "program.json", work, state={"nl": netlist}, config={"DESIGN_NAME": "chip"},
+        chain=[], model="transition", serial_prefix=True)
+    checks = flow_atpg.declared_production_test_checks(tmp_path, metrics=metrics)
+    measured = flow_engine.measure(checks, metrics, {}, {}, project=tmp_path)
+    tool = flow_engine.ToolResult(ran=True, exit_code=0, native_steps=steps)
+    assert flow_engine.evaluate(tool, measured) == replay_status
+    assert steps[0]["status"] == replay_status and detail in steps[0]["detail"]
+    retained = json.loads((work / "production_test_grade.json").read_text())
+    assert retained["not_graded_faults"] == remaining
+    assert retained["fault_free"] == serial.get("fault_free")
+
+
 def test_the_row_says_what_the_whole_program_regrade_added():
     prefix = {"faults": 9, "detected": 2, "cycles": 517, "status": "PASS", "regraded": 5, "not_graded_why": "shift cone"}
     report = {"serial_prefix_regrade": prefix, "not_graded_on_serial_program": 0,
