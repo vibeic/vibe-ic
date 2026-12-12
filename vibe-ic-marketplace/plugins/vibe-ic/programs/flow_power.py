@@ -63,7 +63,7 @@ def simulation(project, directory, tool):
         from flow_config import parameter_args
         process = commands.run(["xezim", "--simulate", "--no-cache", "--error-exit",
             *parameter_args(parameters, "xezim", top),
-            "-s", _tb_top_module(bench), "--upf", upf,
+            "-s", _tb_top_module(bench), "--upf", upf, "-DVIBEIC_POWER_AWARE",
             *[arg for path in includes for arg in ("-I", path)], *files, bench], cwd=bench.parent)
         parsed = parse_l10_case_stdout(process.stdout + process.stderr) if process else {}
         measured = parsed.get("verdict") is not None and parsed.get("total", 0) > 0
