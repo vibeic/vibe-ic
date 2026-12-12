@@ -58,6 +58,49 @@ def test_native_empty_coverage_population_keeps_real_failures(tmp_path, monkeypa
         assert result["metrics"]["assertion_failures"] == 1
 
 
+@pytest.mark.parametrize("report, expected", [
+    ("complete", "PASS"), ("missing", "NOT_MEASURED"), ("empty", "NOT_MEASURED"),
+    ("functional-failure", "FAIL"),
+])
+def test_each_cocotb_bench_supplies_coverage(tmp_path, monkeypatch, report, expected):
+    if not all(shutil.which(name) for name in
+               ("iverilog", "verilator", "verilator_coverage", "cocotb-config")):
+        pytest.skip("Native functional and coverage simulators are required")
+    import flow_native_adapters as adapters
+
+    rtl = tmp_path / "unit.v"
+    rtl.write_text("`timescale 1ns/1ps\nmodule unit(input wire a, output wire z); assign z=~a; endmodule\n")
+    benches = [tmp_path / name for name in ("tb_first.py", "tb_second.py")]
+    for bench in benches:
+        wrong = bench == benches[1] and report == "functional-failure"
+        bench.write_text("import cocotb\nfrom cocotb.triggers import Timer\n"
+                         "@cocotb.test()\nasync def check(dut):\n"
+                         "    dut.a.value = 0\n    await Timer(1, unit='ns')\n"
+                         f"    assert int(dut.z.value) == {0 if wrong else 1}\n")
+    run = adapters.cocotb_run
+
+    def run_bench(directory, bench, *args, **kwargs):
+        result = run(directory, bench, *args, **kwargs)
+        if bench == benches[1] and directory.name == "coverage":
+            data = directory / "coverage.dat"
+            if report in {"missing", "functional-failure"}:
+                data.unlink(missing_ok=True)
+            elif report == "empty":
+                data.write_text("")
+        return result
+
+    monkeypatch.setattr(adapters, "cocotb_run", run_bench)
+    result = execute(tmp_path, tmp_path / "output", {"adapter": "simulation", "top": "unit",
+        "rtl": [str(rtl)], "testbenches": list(map(str, benches))}, {})
+    tool = flow_engine.ToolResult(**result)
+    row = flow_engine.read_json(flow_engine.TABLE)["steps"][20]
+    measured = flow_engine.measure(row["checks"], tool.metrics, {}, {"has_digital": True}, tmp_path)
+    assert flow_engine.evaluate(tool, measured) == expected, (tool, measured)
+    if report in {"missing", "empty"}:
+        assert tool.metrics["assertion_failures"] == 0
+        assert not any(metric.startswith("coverage_") for metric in tool.metrics)
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_commands_publish_output_before_the_process_exits(tmp_path, exit_code):
     release = tmp_path / "release"
