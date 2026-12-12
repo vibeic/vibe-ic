@@ -1362,11 +1362,16 @@ def formal(project, directory, tool, commands):
                 if converted is not None and converted.returncode:
                     miss = re.search(r'Could not find file "([^"]+)", included from "([^"]+)"',
                                      converted.stderr or converted.stdout)
-                    if miss and miss[2] in arguments and not Path(miss[1]).is_absolute():
-                        supplied = set(staged_rtl_sources(project))
-                        roots = {path.parent for path in supplied} | {project / "input/vendor_rtl"}
-                        matches = {root for root in roots if root / miss[1] in supplied}
-                        if (source.parent / miss[1]).is_file():
+                    header = Path(miss[1]) if miss and miss[2] in arguments else None
+                    if header and not header.is_absolute() and ".." not in header.parts:
+                        # Only the requested file can supply its root, never a sibling.
+                        depth = len(header.parts)
+                        matches = set()
+                        for path in staged_rtl_sources(project):
+                            relative = path.relative_to(project / "input").parts[1:]
+                            if relative[-depth:] == header.parts and path.is_file():
+                                matches.add(path.parents[depth - 1])
+                        if (source.parent / header).is_file():
                             matches.add(source.parent)
                         if len(matches) == 1:
                             converted = commands.run([*argv, f"-I{matches.pop()}"], cwd=output / "src")

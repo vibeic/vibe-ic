@@ -465,6 +465,45 @@ def test_native_formal_preserves_supplied_formal_include_branch(tmp_path, case):
         assert "assert (q ==" in path.read_text()
 
 
+@pytest.mark.parametrize("supplied, unused, declared, expected", [
+    ("both", "neither", "", "NOT_MEASURED"),
+    ("both", "formal", "", "NOT_MEASURED"),
+    ("both", "synthesis", "", "NOT_MEASURED"),
+    ("both", "both", "", "NOT_MEASURED"),
+    ("formal", "neither", "", "FAIL"),
+    ("synthesis", "neither", "", "PASS"),
+    ("both", "neither", "formal synthesis", "FAIL"),
+    ("both", "neither", "synthesis formal", "PASS"),
+])
+def test_native_formal_matches_complete_include_path(tmp_path, supplied, unused, declared, expected):
+    if not all(shutil.which(name) for name in ("sby", "yosys", "sv2v", "yices-smt2")):
+        pytest.skip("Native formal tools are required")
+    vendor = tmp_path / "input/vendor_rtl"
+    for name, op in (("formal", "!="), ("synthesis", "==")):
+        if supplied in ("both", name):
+            folder = vendor / name / "includes"
+            folder.mkdir(parents=True)
+            (folder / "checks.svh").write_text(f"always @* assert (y {op} a);\n")
+            if unused in ("both", name):
+                (vendor / name / "unused.svh").write_text("// unused\n")
+    (tmp_path / "wire_check.sv").write_text(
+        'module wire_check(input a, output y);\nassign y = a;\n`include "includes/checks.svh"\nendmodule\n')
+    roots = "".join(f" -I{vendor / name}" for name in declared.split())
+    deck = tmp_path / "wire_check.sby"
+    deck.write_text("[tasks]\nprove\n[options]\nmode prove\n[engines]\nsmtbmc yices\n"
+                    f"[script]\nread_verilog -formal -sv{roots} wire_check.sv\nprep -top wire_check\n"
+                    "[files]\nwire_check.sv\n")
+    output = tmp_path / "native"
+    output.mkdir()
+    commands = Commands(output)
+    result = formal(tmp_path, output, {"top": "wire_check", "properties": [deck], "x_after_reset": False}, commands)
+    assert [r["status"] for r in result["native_steps"] if r["name"] == "SymbiYosys.prove"] == [expected], result
+    if expected == "NOT_MEASURED":
+        assert "includes/checks.svh" in result["detail"]
+        assert "unproved_required_properties" not in result["metrics"]
+        assert not any(str(vendor) in arg for r in commands.records for arg in r["command"] if arg.startswith("-I"))
+
+
 @pytest.mark.parametrize("case", ["good", "bad", "next", "temporal"])
 def test_native_formal_retries_enum_methods_with_original_assertions(tmp_path, case):
     if not all(shutil.which(name) for name in ("sby", "yosys", "sv2v", "yices-smt2")):
