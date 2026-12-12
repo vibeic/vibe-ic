@@ -1317,6 +1317,29 @@ def test_physical_window_cannot_reverse_the_owner_delivery(tmp_path, target, dec
     [row] = engine.run(tmp_path, route=route, from_name=name, to_name=name)["steps"]
     assert row["native_metrics"]["die_outputs_owed"] is (declared == "DIE")
 
+
+@pytest.mark.parametrize("declared,route", [("DIE", "ip"), ("HARDMACRO", "ic")])
+@pytest.mark.parametrize("start,end", [("--from", "--to"), ("--entry-step", "--exit-step")])
+def test_physical_window_respects_declaration_without_answers(tmp_path, capsys, declared, route, start, end):
+    import _tapeout_declaration as declaration
+    from vibe_ic_one_shot_runner import main
+
+    doc = declaration.blank_declaration()
+    doc["answers"]["deliverable"] = declared
+    doc["answer_provenance"] = {"deliverable": {"answered_by": "owner", "citation": "Deliver a " + declared}}
+    engine.write_json(tmp_path / declaration.DECLARATION_REL, doc)
+    if start == "--from":
+        (tmp_path / "input/phase1_prompt.md").write_text("Build a synchronous counter.")
+    name = "submission_and_implementation_interface"
+    args = [str(tmp_path), start, name, end, name, "--route"]
+    result = tmp_path / "steps" / name / "result.json"
+    assert main([*args, route]) == 2
+    assert f"conflicts with owner deliverable {declared}" in capsys.readouterr().err
+    assert not result.exists()
+    assert main([*args, "ic" if declared == "DIE" else "ip"]) == 0
+    assert engine.read_json(result)["native_metrics"]["die_outputs_owed"] is (declared == "DIE")
+
+
 @pytest.mark.parametrize("target,answer,terminal", [
     ("shippable_gds", "37", "design_release"),
     ("foundry_handoff", "38", "design_release"),
