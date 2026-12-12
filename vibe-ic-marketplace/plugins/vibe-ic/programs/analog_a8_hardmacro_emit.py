@@ -805,6 +805,14 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         raise ValueError("A8 delivered testbench has no voltage source driving its declared rails")
     precision_cards, precision = _native_op_precision(cards)
     method_cards, solver = _native_op_solver(cards)
+    # For a power-on ramp reduced to its final DC bias, let ngspice step
+    # the sources after Newton instead of stepping conductances at full bias.
+    # Keep explicit convergence choices and the original transient intact.
+    if (operating_point and len(supplies) == 1 and supplies[0]["dc_selection"] == "pwl_terminal_plateau"
+            and not any(re.match(r"(?i)^\s*\.opt(?:ion|ions)?\b.*\b(?:gminsteps|srcsteps|itl6|noopiter)\b", card)
+                        for card in cards)):
+        method_cards.append(".options gminsteps=0")
+        solver["gminsteps"] = 0
     used = {token.casefold() for token in re.findall(r"[^\s(),]+", " ".join([*cards, *ports, *nodes]))}
     def fresh(prefix):
         name, suffix = prefix, 0

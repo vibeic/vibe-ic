@@ -656,6 +656,7 @@ def test_current_native_op_preserves_all_models_sources_and_loads(tmp_path, monk
     deck = (b / "a8_native_measurement.sp").read_text()
     assert all(binding in deck for binding in (".lib device.lib nom", ".lib passive.lib rnom", ".lib capacitive.lib cnom"))
     assert "VMAIN vp vn 2.3" in deck and "VREF control vn 0.4" in deck
+    assert "gminsteps" not in deck
     assert "RLOAD out vn 7k" in deck
     connected = re.search(r"(?m)^XU (\S+) (\S+) (\S+) (\S+) blk$", deck).groups()
     assert connected[2] == "control"
@@ -744,6 +745,9 @@ def test_native_op_uses_declared_poweron_plateau_without_transient(tmp_path, mon
     assert binding["power_sources"][0]["dc_plateau"] == "2.3"
     assert binding["power_sources"][0]["source_value"] == "pwl(0 0 100n 2.3 20u 2.3)"
     assert binding["power_sources"][0]["dc_selection"] == "pwl_terminal_plateau"
+    assert ".options gminsteps=0\n" in text
+    assert binding["native_op_solver"]["gminsteps"] == 0
+    assert ".options reltol=1e-05\n" in text and "\nop\n" in text
     assert "tran 1n 1u" not in text
 
 
@@ -756,6 +760,7 @@ def test_native_op_explicit_dc_takes_precedence_over_poweron_waveform(tmp_path, 
     text, binding = E._delivered_measurement_deck(project, "blk", extracted, topo["ports"], "blk", topo)
     assert "VMAIN vp vn dc 2.1\n" in text and "pwl(" not in text
     assert binding["power_sources"][0]["dc_selection"] == "explicit_dc"
+    assert "gminsteps" not in text
     assert binding["power_sources"][0]["dc_plateau"] == "2.1"
     assert extracted.read_bytes() == before
     assert "RLOAD out vn 7k" in text
@@ -773,9 +778,22 @@ def test_transient_deck_preserves_delivered_poweron_sources(tmp_path, monkeypatc
         project, "blk", b / "post_layout_extracted.spice", topo["ports"], "blk", topo,
         operating_point=False)
     assert f"VMAIN vp vn {supply}\n" in text
+    assert "gminsteps" not in text
     assert "VREF control vn 0.4\n" in text
     assert "VZERO vn 0 0\n" in text
     assert "RLOAD out vn 7k\n" in text
+
+
+@pytest.mark.parametrize("setting", ["GMINSTEPS = 12", "srcsteps=0", "itl6=0", "noopiter"])
+def test_plateau_op_keeps_delivered_convergence_options(tmp_path, monkeypatch, setting):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    tb = b / "tb_blk.sp"
+    tb.write_text(tb.read_text().replace(
+        "VMAIN vp vn 2.3", f"VMAIN vp vn pwl(0 0 100n 2.3 20u 2.3)\n.option {setting}"))
+    text, binding = E._delivered_measurement_deck(
+        project, "blk", b / "post_layout_extracted.spice", topo["ports"], "blk", topo)
+    assert f".option {setting}\n" in text
+    assert ".options gminsteps=0" not in text and "gminsteps" not in binding["native_op_solver"]
 
 
 @pytest.mark.parametrize("source,expected", [
