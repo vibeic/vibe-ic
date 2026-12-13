@@ -62,6 +62,9 @@ def test_current_views_produce_documents_without_old_records(tmp_path, monkeypat
     ("selected_second", "PASS", 3),
     ("other_extra_pin", "PASS", 3),
     ("selected_extra_pin", "FAIL", 4),
+    ("duplicate_short_first", "FAIL", "NOT_MEASURED"),
+    ("duplicate_short_last", "FAIL", "NOT_MEASURED"),
+    ("duplicate_identical", "FAIL", "NOT_MEASURED"),
 ])
 def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expected, pins):
     import time
@@ -84,6 +87,13 @@ def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expe
         selected = selected.replace(f"cell ({name})", f'cell ("{name}")')
     elif case == "selected_extra_pin":
         selected = selected.replace("pin (clk)", extra)
+    elif case.startswith("duplicate_"):
+        other = selected
+        short = "".join(line for line in selected.splitlines(True) if "pin (rst_n)" not in line)
+        if case == "duplicate_short_first":
+            other = short
+        elif case == "duplicate_short_last":
+            selected = short
     library.write_text(text[:start] + other + selected + "}\n")
 
     paths["lib"] = {"nominal": str(library)}
@@ -103,11 +113,19 @@ def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expe
         report = engine.read_json(path)
         if case == "only_other":
             assert "IP_SUPPLY_IDENTITY_MISMATCH" in {f["rule"] for f in report["findings"]}
+        elif case.startswith("duplicate_"):
+            conflicts = [f["message"] for f in report["integration"]["findings"]
+                         if f["rule"] == "IP_VIEW_CONFLICT" and f["severity"] == "ERROR"]
+            assert any(name in message and "defined more than once" in message for message in conflicts)
+            if case != "duplicate_identical":
+                assert any("rst_n" in message for message in conflicts)
+            else:
+                assert not any("LEF vs Liberty" in message for message in conflicts)
         else:
             assert any(f["rule"] == "IP_VIEW_CONFLICT" and "extra" in f["message"]
                        for f in report["integration"]["findings"])
     documents = project / doc_dir("ip") / name
-    cell = "NOT_MEASURED" if case == "only_other" else name
+    cell = "NOT_MEASURED" if case == "only_other" or case.startswith("duplicate_") else name
     for filename in ("IP_DATASHEET.md", "IP_INTEGRATION_GUIDE.md"):
         assert f"| Liberty cell name | {cell} |" in (documents / filename).read_text()
     assert f"| Timed signal pins | {pins} |" in (documents / "IP_DATASHEET.md").read_text()
